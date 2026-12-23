@@ -83,42 +83,19 @@ type PaneView = AttachmentView | "no-work";
 
 const VIEWS: readonly PaneView[] = ["none", "no-work", "retired", "unassigned"];
 
-/** The pane's address: `?component=<id>` names the level and the details, `?view=` a side list
- *  or the no-tracked-work filter. Each is absent while it names nothing, and a view this build
- *  does not know reads as none. */
 const PANE_ADDRESS = {
   [ARCHITECTURE_COMPONENT_PARAM]: textParam(),
   view: choiceParam<PaneView | "">(["", ...VIEWS], ""),
 };
 
-/** The pane's address as the page reads it, and the ways the page changes it. */
 interface PaneState {
-  /** The component `?component=` names, or null while it names none. */
   readonly component: string | null;
-  /** The props of a link to `component`, "" for the roots (`usePaneState`). */
   readonly componentLink: (component: string) => ComponentLinkProps;
-  /** A key's move to the level of `component`, "" for the roots: every other parameter of the
-   *  address stays, and the view goes. */
   readonly moveTo: (component: string) => void;
-  /** Turns the view to `view`, or off with null, and leaves the component as it is. */
   readonly setView: (view: PaneView | null) => void;
-  /** The side list or the filter `?view=` names, or null while it names none. */
   readonly view: PaneView | null;
 }
 
-/**
- * The pane's address (`PANE_ADDRESS`), read and moved through `lib/page-address.ts`. A change of
- * the view alone is a filter, so `setView` replaces the history entry, as every write of that
- * module does. A move to another component is navigation: it pushes one entry
- * through `useAddressNavigate`, so Back goes up to the level the reader came from, as the
- * breadcrumb does. `go` decides it once for a key's move and a link's click alike: a move to the
- * component the address names already changes only the view, and replaces the entry.
- *
- * A key's move (`moveTo`) keeps every other parameter of the address. A link (`componentLink`)
- * goes to the address of its component alone, which is its `href`: a plain click moves the page
- * through `go`, and a click with a modifier key or another button is left to the browser (a new
- * tab, say).
- */
 function usePaneState(): PaneState {
   const [fields, setFields] = useAddressFields(PANE_ADDRESS);
   const params = useAddressParams();
@@ -160,16 +137,6 @@ function usePaneState(): PaneState {
   };
 }
 
-/**
- * The project's Architecture tab (LEGION-191 slice 1a): the component model as a tree of rows
- * with fill bars and `D/N issues done`, a chevron into a component's children with a breadcrumb
- * back, a component's details below the rows, and the Unassigned / Not architectural lists with
- * the component picker. Reads `GET /projects/{key}/architecture`; the live socket's event feed
- * refreshes it (`api/event-refresh.ts`) on an issue write that moves a status, a parent or a
- * component attachment (or does not say what it moved), on any other write of an issue the tree
- * lists (a work row shows its title, status, priority, links and `updated_at`; a side list its
- * title and status), and on every import event, so a bar moves in place when an issue closes.
- */
 export function ArchitecturePage({ project }: { project: string }): ReactNode {
   const queryClient = useQueryClient();
   const tree = useQuery({
@@ -177,9 +144,6 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     queryFn: () => api.getArchitecture(project),
     staleTime: 15_000,
   });
-  // A rejected model comes back 200 with the reason in last_error; either way the tree's source
-  // line settles from the refetch. A refusal of the request itself is the shell's to show, with
-  // every other write's (`PendingWritesIndicator`).
   const readTree = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: ["architecture", project] }),
@@ -228,8 +192,6 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
   );
 }
 
-/** The latest Refresh: which source it asked for, whether it is still out, and the error of the
- *  request itself if it failed. */
 interface RefreshState {
   readonly error: string | null;
   readonly pending: boolean;
@@ -248,8 +210,6 @@ function ArchitectureTreeView({
   tree: ArchitectureTree;
 }): ReactNode {
   const { component: selectedId, componentLink, moveTo, setView, view } = usePaneState();
-  // Go marshals an empty slice as `null`, so each of the tree's lists is read as the empty list
-  // it means.
   const components = useMemo(() => tree.components ?? [], [tree]);
   const sources = tree.sources ?? [];
   const { childCounts, index } = useMemo(() => {
@@ -263,8 +223,6 @@ function ArchitectureTreeView({
   }, [components]);
   const hasChildren = (id: string) => (childCounts.get(id) ?? 0) > 0;
   const selected = selectedId === null ? undefined : index.get(selectedId);
-  // The level is the selected component when it has children, else its parent (the roots when
-  // nothing is selected or the selection is a root leaf).
   const levelId =
     selected === undefined ? null : hasChildren(selected.id) ? selected.id : selected.parent;
   const level = levelId === null ? undefined : index.get(levelId);
@@ -274,12 +232,9 @@ function ArchitectureTreeView({
       : childComponents(components, levelId);
   const now = Date.now();
   const distrusted = distrustedSources(sources, now);
-  // The empty state belongs to a project none of whose sources has imported a model yet.
   const neverImported =
     components.length === 0 && sources.every((source) => source.last_commit === null);
 
-  // Focus follows a keyboard level change once the new rows have rendered: the effect runs
-  // after every render and acts only when a level change armed it.
   const pendingFocus = useRef<string | null>(null);
   useEffect(() => {
     const target = pendingFocus.current;
@@ -318,8 +273,6 @@ function ArchitectureTreeView({
   };
   useKeymapScope("architecture");
   useKeymap("architecture", [
-    // Movement is what the arrow keys are for; a palette row that moves the cursor helps nobody.
-    // Every binding here moves the focus to a row, a level or a component's page.
     {
       effect: "moves the reader",
       id: "next",
@@ -345,7 +298,6 @@ function ArchitectureTreeView({
       when: () => rowAround(document.activeElement) !== null,
     },
     {
-      // Both keys do the same thing, so the palette offers it; a row presses Enter.
       effect: "moves the reader",
       id: "open",
       keys: ["Enter", "o"],
@@ -365,8 +317,6 @@ function ArchitectureTreeView({
       when: () => document.activeElement?.matches(ROW_SELECTOR) === true,
     },
     {
-      // Out of the palette: on a row with children `open` above already goes into them, and on
-      // a leaf this row would do nothing.
       effect: "moves the reader",
       id: "descend",
       keys: ["l", "ArrowRight"],
@@ -376,7 +326,6 @@ function ArchitectureTreeView({
       when: () => rowAround(document.activeElement) !== null,
     },
     {
-      // Both keys do the same thing, and its `when` needs no focused row, so it is a row.
       effect: "moves the reader",
       id: "ascend",
       keys: ["h", "ArrowLeft"],
@@ -555,9 +504,6 @@ function ArchitectureTreeView({
   );
 }
 
-/** One source's header line: `repo/branch · at <sha8> · checked <time>` (or `never synced`) with
- *  its own Refresh, which imports that source alone; under it, when the source's last import
- *  failed, the error and the commit its components still come from. */
 function SourceLine({
   now,
   onRefresh,
@@ -721,12 +667,7 @@ function ComponentRow({
                   {parents.map((parent) => parent.title).join(" / ")}
                 </p>
               )}
-              {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes the
-                  link inline-flex. As an inline-level box a `block` link shrink-wraps to its
-                  nowrap title and widens the page. A nowrap title straight inside an inline-flex
-                  link is an anonymous flex item that cannot shrink. So the link is a flex item
-                  (its width comes from the flex algorithm) and the title a `min-w-0` item
-                  that truncates inside it. */}
+              {}
               <div className="flex min-w-0">
                 <Link
                   className={`flex min-h-11 min-w-0 flex-1 items-center py-2 font-medium md:min-h-0 md:py-0 ${textPrimaryOnSurface} ${linkHoverText}`}

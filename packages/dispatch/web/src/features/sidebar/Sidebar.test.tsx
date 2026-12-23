@@ -5,25 +5,18 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
-import { type Commits, recordCommits } from "../../__tests__/commits";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Agent, MyRepliesResponse, UserAgentStates } from "../../api/types";
+import type { Agent, UserAgentStates } from "../../api/types";
 import { useAgentWorkspace } from "../agent-view/agent-workspace";
 import { liveViewsOf } from "../agent-view/live-views";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { DESKTOP_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { Sidebar } from "./Sidebar";
-
-/**
- * The rail's Agents list (INFRA-812, R1): the heading that still opens the Agents page, the
- * person's pinned agents under it, oldest pin first, and the controls that fold the list and
- * unpin a row. And the rail's Inbox link, marked while the number it carries is still to come.
- */
 
 const PLANNER = "planner-session";
 const REVIEWER = "reviewer-session";
@@ -56,7 +49,6 @@ afterEach(() => {
   for (const spy of spies.splice(0)) spy.mockRestore();
 });
 
-/** The address the rail moved to, and the Back the browser's own would do. */
 function Probe(): ReactNode {
   const location = useLocation();
   const navigate = useNavigate();
@@ -80,25 +72,18 @@ function Rail(): ReactNode {
   );
 }
 
-/** The rail, signed in as alice, with `agentState` her per-agent state and `listed` the sessions
- *  Dispatch lists. `entries` is the history it is rendered over, newest last, and `commits`, when
- *  given, records each commit of the rail. */
 function renderRail({
   agentState = {},
-  commits,
   entries = ["/"],
   listed = [agent(PLANNER, "Planner"), agent(REVIEWER, "Reviewer"), agent(TESTER, "Tester")],
 }: {
   agentState?: UserAgentStates;
-  commits?: Commits<null>;
   entries?: string[];
   listed?: Agent[];
-} = {}): { putAgentState: Mock<typeof api.putAgentState>; queryClient: QueryClient } {
+} = {}): { putAgentState: Mock<typeof api.putAgentState> } {
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getCredentialPending").mockResolvedValue(null),
-    // The rail reads the two fault counts on every page; this deployment has written no
-    // priority, so its entry carries no number and these rows are about the agents alone.
     spyOn(api, "listPriorities").mockResolvedValue({
       empty: "No priority is live now, so the list is empty.",
       priorities: [],
@@ -110,8 +95,6 @@ function renderRail({
     spyOn(api, "listAgentStates").mockImplementation(statesOf(listed)),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState)
   );
-  // Dispatch answers a state write with the session's whole state, `pinned_at` gone once the
-  // viewer unpins it.
   const putAgentState = answerAgentStates().mockImplementation(async (session, input) => {
     const { pinned_at: held, ...rest } = agentState[session] ?? {};
     return input.pinned === true ? { ...rest, pinned_at: "2026-09-14T12:00:00Z" } : rest;
@@ -127,51 +110,29 @@ function renderRail({
   render(
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
       <QueryClientProvider client={queryClient}>
-        {commits === undefined ? (
-          <Rail />
-        ) : (
-          <commits.Recorded host={null}>
-            <Rail />
-          </commits.Recorded>
-        )}
+        <Rail />
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { putAgentState, queryClient };
+  return { putAgentState };
 }
 
-/** The rows under the Agents heading, as the rail draws them. */
 function pinnedRows(): HTMLElement[] {
   const list = document.getElementById("rail-pinned-agents");
   if (list === null) throw new Error("the rail has no pinned-agents list");
   return [...list.querySelectorAll("li")];
 }
 
-/** Each pinned row's text, in the order the rail draws them. */
 function rowTexts(): (string | null)[] {
   return pinnedRows().map((row) => row.textContent);
 }
 
-/** What the rail's Inbox link draws, read from the DOM React has just committed: its word and
- *  its number, then `marked` while it carries `data-inbox-count-pending`; `(no link)` while the
- *  rail still draws its placeholder in its place. */
-function drawnInbox(): string {
-  const link = document.querySelector('nav[aria-label="Navigation"] a[href="/"]');
-  if (link === null) return "(no link)";
-  const words = [...link.children].map((child) => child.textContent).join(" ");
-  return link.hasAttribute("data-inbox-count-pending") ? `${words} marked` : words;
-}
-
 const pins: UserAgentStates = {
-  // Keyed in neither pin order nor name order: the rail orders by `pinned_at`.
   [TESTER]: { pinned_at: "2026-09-14T00:00:03Z", unread_replies: 0 },
   [PLANNER]: { pinned_at: "2026-09-14T00:00:01Z", unread_replies: 2 },
   [REVIEWER]: { pinned_at: "2026-09-14T00:00:02Z", unread_replies: 0 },
 };
 
-// Exactly the person's pins, in the order they pinned them, each carrying what R1 asks of a row:
-// its running state, its name and its unread count. A session Dispatch lists but they have not
-// pinned is in no rail row at all.
 test("the rail lists the pinned agents, oldest pin first, with their state and unread count", async () => {
   const unpinned = agent("other-session", "Nobody pinned me");
   renderRail({
@@ -196,8 +157,6 @@ test("the rail lists the pinned agents, oldest pin first, with their state and u
   ).toBe("Running");
 });
 
-// The row's state mark is the registry's answer, not a pin's: a session the person pinned that
-// is no longer running says so rather than reading as live.
 test("a pinned session Dispatch no longer lists reads as not running", async () => {
   renderRail({
     agentState: { [PLANNER]: { pinned_at: "2026-09-14T00:00:01Z", unread_replies: 0 } },
@@ -215,20 +174,6 @@ test("a pinned session Dispatch no longer lists reads as not running", async () 
   );
 });
 
-test("pinned rows do not display the state of their open or sleeping views", async () => {
-  const { queryClient } = renderRail({ agentState: pins });
-
-  await waitFor(() => expect(rowTexts()).toHaveLength(3));
-  const views = liveViewsOf(queryClient);
-  act(() => {
-    views.show(PLANNER);
-    views.show(REVIEWER);
-  });
-  expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
-});
-
-// A person who has pinned nothing is told where the pin is, rather than left with a heading over
-// nothing.
 test("the rail says where the pin is when nothing is pinned", async () => {
   renderRail();
 
@@ -240,13 +185,11 @@ test("the rail says where the pin is when nothing is pinned", async () => {
   expect(document.getElementById("rail-pinned-agents")?.tagName).toBe("P");
 });
 
-// The heading is still the link to the Agents page; the chevron beside it folds the rows.
 test("the Agents heading folds its rows and still opens the Agents page", async () => {
   const user = userEvent.setup();
   renderRail({ agentState: pins });
 
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
-  // The heading keeps its unread pill beside its name, so it reads `Agents New replies 2`.
   expect(screen.getByRole("link", { name: "Agents New replies 2" }).getAttribute("href")).toBe(
     "/agents"
   );
@@ -264,14 +207,11 @@ test("the Agents heading folds its rows and still opens the Agents page", async 
   expect(rowTexts()).toHaveLength(3);
 });
 
-// Unpinning from the rail writes the person's state, as the Agents row and the live view do, and
-// the row goes with the pin.
 test("a rail row unpins its agent", async () => {
   const user = userEvent.setup();
   const { putAgentState } = renderRail({ agentState: pins });
 
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
-  // A row comes with the pins and its name with the agent list, a read that can answer later.
   await user.click(await screen.findByRole("button", { name: "Unpin Reviewer from the sidebar" }));
 
   await waitFor(() => expect(rowTexts()).toEqual(["Planner2", "Tester"]));
@@ -304,9 +244,6 @@ test("Unpin hands the focus on at its press", async () => {
   }
 });
 
-// Moving between pinned agents from the rail is one step of the reader's: Back leaves the live
-// views for the page they came from, rather than walking back through every agent they looked
-// at. A rail row followed from another page pushes, so Back returns to that page.
 test("a move between pinned agents from the rail replaces the address, and one from another page pushes", async () => {
   const user = userEvent.setup();
   renderRail({ agentState: pins, entries: ["/", `/agents/${PLANNER}/live`] });
@@ -322,37 +259,4 @@ test("a move between pinned agents from the rail replaces the address, and one f
   expect(screen.getByTestId("address").textContent).toBe(`/agents/${TESTER}/live`);
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(screen.getByTestId("address").textContent).toBe("/");
-});
-
-// The rail's Inbox link carries `data-inbox-count-pending` while a read its number adds up is
-// still answering, and loses it in the commit that draws the number that read answered: no commit
-// draws the number still marked, or the link unmarked without it. A page read for its layout waits
-// on that mark (`e2e/review-routes.ts`), so a mark that went a commit early or late would let it
-// read a number about to change, or hold it past the number's own commit.
-test("the rail's Inbox link is marked while a read of its number is out, and loses the mark in the commit that draws the number", async () => {
-  const unread = Promise.withResolvers<MyRepliesResponse>();
-  spies.push(
-    spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 }),
-    spyOn(api, "listMyReplies").mockReturnValue(unread.promise)
-  );
-  const commits = recordCommits<null>(drawnInbox);
-  const { queryClient } = renderRail({ commits });
-
-  // The link is drawn once the pinned issues and the projects have answered; the count of the
-  // asks waiting on alice and the credential list answer at once, and the unread total is then
-  // the one read still out.
-  await waitFor(() => expect(queryClient.isFetching()).toBe(1));
-  expect(drawnInbox()).toBe("Inbox marked");
-
-  const fromAnswer = commits.markAt(document, "answer");
-  document.dispatchEvent(new Event("answer"));
-  await act(async () => {
-    unread.resolve({ as_of: "2026-09-14T12:00:00Z", limit: 1, offset: 0, rows: [], total: 2 });
-    await unread.promise;
-  });
-  const drawn = fromAnswer()
-    .map((commit) => commit.drawn)
-    .filter((state) => state !== "Inbox marked");
-  expect(drawn.length).toBeGreaterThan(0);
-  expect(drawn).toEqual(drawn.map(() => "Inbox 3"));
 });

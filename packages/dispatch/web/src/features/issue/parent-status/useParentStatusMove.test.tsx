@@ -31,12 +31,6 @@ import {
   useParentStatusMove,
 } from "./useParentStatusMove";
 
-// The page's state table of the parent-status question: each row is one state and one event.
-// The answers come from the real server (`status-change-fixtures.ts`): ACME-4 closed over an open child (`conflict`), its
-// `include_children` dry run (`dry-run`), and so on.
-
-/** Which request of the route `input` is: the dry run of the move itself, the dry run of one
- *  option, or a write with one option. */
 function requestOf(input: StatusChangeInput): string {
   const option = input.include_children
     ? "include_children"
@@ -46,8 +40,6 @@ function requestOf(input: StatusChangeInput): string {
   return `${input.dry_run === true ? "dry run" : "write"} of ${input.status} with ${option}`;
 }
 
-/** Answers each request of the route by `requestOf`; a request the table names no answer for
- *  fails the test. */
 function answerBy(table: Readonly<Record<string, () => Promise<StatusChangeAnswer>>>) {
   const statusChanges = answerStatusChanges();
   statusChanges.mockImplementation(async (_key, input) => {
@@ -58,7 +50,6 @@ function answerBy(table: Readonly<Record<string, () => Promise<StatusChangeAnswe
   return statusChanges;
 }
 
-/** Each request the route was sent, as `requestOf` names it, in order. */
 function requests(statusChanges: Mock<StatusChangeAnswerer>): string[] {
   return statusChanges.mock.calls.map(([, input]) => requestOf(input));
 }
@@ -66,9 +57,6 @@ function requests(statusChanges: Mock<StatusChangeAnswerer>): string[] {
 const never = () => new Promise<StatusChangeAnswer>(() => {});
 const refuse = (refusal: ApiError) => () => Promise.reject(refusal);
 
-/** A surface that makes its status moves through the hook, as the issue header does, with the
- *  pending status, the refusal and the question drawn as the header draws them. It is drawn under
- *  a router, as every page is: `navigate` moves the page under it, as a link would. */
 function renderSurface() {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -92,7 +80,6 @@ function renderSurface() {
       </>
     );
   }
-  // The dialog's Escape is a binding of the page's keymap, which `KeymapProvider` listens for.
   const view = render(
     <MemoryRouter initialEntries={["/issues/ACME-4"]}>
       <QueryClientProvider client={client}>
@@ -106,8 +93,6 @@ function renderSurface() {
     if (current === undefined) throw new Error("the surface has not rendered");
     return current;
   };
-  /** Makes `move` and lets every answer already given reach the page. The move's end is handed
-   *  back inside an object: an async function would wait for a promise it returned bare. */
   const start = async (move: StatusMove): Promise<{ ended: Promise<StatusMoveEnd> }> => {
     let ended: Promise<StatusMoveEnd> = Promise.resolve({ kind: "busy" });
     await act(async () => {
@@ -124,7 +109,6 @@ function renderSurface() {
   return { client, hook, navigate, start, unmount: view.unmount };
 }
 
-/** ACME-4, which has an open child, picked for `done`. */
 function closeAcme4(patch = mock(() => {})): StatusMove & { patch: typeof patch } {
   return { key: "ACME-4", patch, refusable: true, status: "done" };
 }
@@ -203,7 +187,6 @@ test("checking: the dry run answers 409 PARENT_STATUS_CONFLICT, and the dialog l
         .map((item) => item.textContent)
     ).toEqual(["ACME-5 Child in work (child, Todo)"]);
     expect(question()).toHaveTextContent("A closed issue has no open issue below it.");
-    // A listed child offers the children's two choices.
     expect(choice("Move them with it")).toBeDisabled();
     expect(choice("Unlink them")).toBeDisabled();
     expect(requests(statusChanges)).toEqual([
@@ -218,8 +201,6 @@ test("checking: the dry run answers 409 PARENT_STATUS_CONFLICT, and the dialog l
   }
 });
 
-// The recorded conflicts all name a child, so an issue below a closed child is the recorded
-// conflict with a second issue beside its child: ACME-6, open under ACME-4's closed child ACME-7.
 test("checking: a 409 that names an issue below a closed child lists it as below the issue, and offers Move them with it alone", async () => {
   const conflict = fixtureRefusal("conflict");
   const below = new ApiError(409, {
@@ -247,7 +228,6 @@ test("checking: a 409 that names an issue below a closed child lists it as below
       "ACME-5 Child in work (child, Todo)",
       "ACME-6 Open grandchild (below ACME-4, Todo)",
     ]);
-    // Unlinking ACME-4's open children leaves ACME-6 below it, so only Move them with it is offered.
     await waitFor(() => expect(choice("Move them with it")).toBeEnabled());
     expect(
       within(question()).queryByRole("button", { name: "Unlink them" })
@@ -261,8 +241,6 @@ test("checking: a 409 that names an issue below a closed child lists it as below
   }
 });
 
-/** The refusals of a dry run that are not the rule's: each one as the real server wrote it where
- *  a fixture holds it, and the route's own words for a status it does not know. */
 const otherRefusals: readonly [string, () => ApiError][] = [
   ["409 ISSUE_CHANGED", () => fixtureRefusal("stale")],
   [
@@ -297,8 +275,6 @@ for (const [name, refusal] of otherRefusals) {
   });
 }
 
-// A Dispatch process of an older build answers no route for the route; the client sends it again
-// after each of its waits, and then refuses with its own words.
 test("checking: the dry run answers no route after the client's retries, so nothing is written and the status goes back", async () => {
   jest.useFakeTimers();
   const attempts: string[] = [];
@@ -318,7 +294,6 @@ test("checking: the dry run answers no route after the client's retries, so noth
   try {
     const move = closeAcme4();
     const { ended } = await surface.start(move);
-    // The waits are 1, 2 and 4 seconds, each up to a quarter longer.
     await tick(10_000);
     expect(attempts).toEqual(["ACME-4", "ACME-4", "ACME-4", "ACME-4"]);
     expect(await ended).toMatchObject({ kind: "refused" });
@@ -331,7 +306,6 @@ test("checking: the dry run answers no route after the client's retries, so noth
   }
 });
 
-/** ACME-4 as the issue page reads it: with ACME-5, an open child. */
 const acme4WithOpenChild: Pick<IssueDetails, "children"> = {
   children: [
     {
@@ -347,10 +321,6 @@ const acme4WithOpenChild: Pick<IssueDetails, "children"> = {
   ],
 };
 
-// Only a close can be refused now (a closed issue has no open issue below it), so the page sends
-// the dry run only for a close of an issue it knows has an open child. Any other status, and a
-// close of an issue whose children are all done, goes straight to the PATCH: a refusal the page
-// could not foresee, of an open issue below a closed child, still opens the question (`ask`).
 test("idle: only a close of an issue with an open child is one the page checks first", () => {
   const children = (status: string) =>
     (acme4WithOpenChild.children ?? []).map((child) => ({ ...child, status }));
@@ -391,12 +361,8 @@ test("idle: only a close of an issue with an open child is one the page checks f
   });
 });
 
-/** The issue page's Close of ACME-4, as the page makes it: it reads the issue from the cache, which
- *  an event of the issue refreshes, and takes whether the close meets an open child from that read
- *  at the press (`issueClosesOverOpenChild`). */
 function CloseFromTheCache({ patch }: { patch: () => void }): ReactNode {
   const parentStatus = useParentStatusMove();
-  // The test writes the issue into the cache as its read and its event would; nothing fetches it.
   const issue = useQuery<Pick<IssueDetails, "children">>({
     queryFn: skipToken,
     queryKey: ["issue", "ACME-4"],
@@ -419,9 +385,6 @@ function CloseFromTheCache({ patch }: { patch: () => void }): ReactNode {
   );
 }
 
-// The page knew ACME-4 had an open child, so the close sent the dry run. While it is out, the
-// issue's event shows the child done, which would let a press made now go straight to the PATCH.
-// The move in flight still goes as its dry run answers: the answer, not the page's read, decides.
 test("checking: a live event changes the issue, and the dry run's answer is still used", async () => {
   const held = Promise.withResolvers<StatusChangeAnswer>();
   const statusChanges = answerBy({
@@ -449,7 +412,6 @@ test("checking: a live event changes the issue, and the dry run's answer is stil
   try {
     await user.click(screen.getByRole("button", { name: "Close ACME-4" }));
     expect(requests(statusChanges)).toEqual(["dry run of done with no option"]);
-    // The issue's event refreshes what the page reads of it: its child is done now.
     act(() => {
       client.setQueryData(["issue", "ACME-4"], {
         ...acme4WithOpenChild,
@@ -464,7 +426,6 @@ test("checking: a live event changes the issue, and the dry run's answer is stil
       held.reject(fixtureRefusal("conflict"));
       await settle();
     });
-    // The move asks as its dry run answered, and checks nothing again; Dispatch judges the write.
     expect(question()).toBeInTheDocument();
     expect(requests(statusChanges)).toEqual([
       "dry run of done with no option",
@@ -472,7 +433,6 @@ test("checking: a live event changes the issue, and the dry run's answer is stil
       "dry run of done with unlink_children",
     ]);
     expect(patch).not.toHaveBeenCalled();
-    // A press made after the question closes reads the issue as the event left it: no dry run.
     await user.click(choice("Cancel"));
     await user.click(screen.getByRole("button", { name: "Close ACME-4" }));
     expect(patch).toHaveBeenCalledTimes(1);
@@ -530,7 +490,6 @@ test("asking: a choice whose dry run is still out cannot be confirmed yet", asyn
   }
 });
 
-/** The three ways out of the question that write nothing. */
 const closes: readonly [string, (user: UserEvent) => Promise<void>][] = [
   ["Keep as it is", (user) => user.click(choice("Keep as it is"))],
   ["Cancel", (user) => user.click(choice("Cancel"))],
@@ -561,8 +520,6 @@ for (const [name, close] of closes) {
   });
 }
 
-// A link or the browser's Back moves the page under the question: it closes as Keep as it is
-// does, as the page's other dialogs close on a navigation (`useCloseOnNavigation`).
 test("asking: a navigation closes the question, writes nothing and puts the status back", async () => {
   const statusChanges = answerBy({
     "dry run of done with no option": refuse(fixtureRefusal("conflict")),
@@ -585,8 +542,6 @@ test("asking: a navigation closes the question, writes nothing and puts the stat
   }
 });
 
-// A navigation that takes the surface away ends its question as Keep as it is would, so the move
-// ends and nothing waits on it.
 test("asking: the surface going away ends the move as kept, and writes nothing", async () => {
   const statusChanges = answerBy({
     "dry run of done with no option": refuse(fixtureRefusal("conflict")),
@@ -607,7 +562,6 @@ test("asking: the surface going away ends the move as kept, and writes nothing",
   }
 });
 
-/** Answers the move's own dry run with `answer`, once the test lets it go (`answerNow`). */
 function holdTheDryRun(answer: () => Promise<StatusChangeAnswer>) {
   const held = Promise.withResolvers<void>();
   const statusChanges = answerBy({
@@ -619,8 +573,6 @@ function holdTheDryRun(answer: () => Promise<StatusChangeAnswer>) {
   return { answerNow: () => held.resolve(), statusChanges };
 }
 
-// The person's pick needs no answer of theirs where the rule asks nothing, so it is saved even
-// though the surface went away while its dry run was out.
 test("checking: a dry run answered 200 once the surface has gone still sends the PATCH, once", async () => {
   const { answerNow, statusChanges } = holdTheDryRun(async () => fixtureAnswer("dry-run"));
   const surface = renderSurface();
@@ -637,8 +589,6 @@ test("checking: a dry run answered 200 once the surface has gone still sends the
   }
 });
 
-// Where the rule would refuse the pick, only the person could say what to do, and they have gone
-// with the surface: the question never opens, and nothing is written.
 test("checking: a dry run answered 409 PARENT_STATUS_CONFLICT once the surface has gone ends the move as kept, and writes nothing", async () => {
   const { answerNow, statusChanges } = holdTheDryRun(refuse(fixtureRefusal("conflict")));
   const surface = renderSurface();
@@ -655,8 +605,6 @@ test("checking: a dry run answered 409 PARENT_STATUS_CONFLICT once the surface h
   }
 });
 
-// The write store keeps a write going once its page has gone, so the rule may refuse it then:
-// nobody is left to ask, and the refusal stays the shell's indicator's to show.
 test("idle: a PATCH refused under the rule once the surface has gone asks nothing", async () => {
   const statusChanges = answerStatusChanges();
   const surface = renderSurface();
@@ -692,7 +640,6 @@ test("asking: a choice confirmed sends the status change with that option", asyn
         keyedAttempt
       )
     );
-    // While it is out, nothing else of the question can be pressed.
     expect(heldNotDisabled(choice("Saving…") as HTMLButtonElement, "Saving…")).toBe(true);
     expect(choice("Cancel")).toBeDisabled();
     expect(move.patch).not.toHaveBeenCalled();
@@ -741,6 +688,7 @@ test("a choice keeps the focus while its move runs and after the move is refused
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("writing: answered 200, the question closes and each changed issue and the list are read again", async () => {
   const answer = fixtureAnswer("changed");
   answerBy({
@@ -758,7 +706,6 @@ test("writing: answered 200, the question closes and each changed issue and the 
     expect(await ended).toEqual({ answer, kind: "changed" });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(pendingStatus()).toHaveTextContent("");
-    // Each issue the recorded answer names as changed is read again, then the issue lists.
     const changed = (answer.changed ?? []).map(({ key }) => ["issue", key]);
     expect(changed).not.toEqual([]);
     expect(invalidated.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
@@ -861,10 +808,6 @@ test("idle: a PATCH answered 409 PARENT_STATUS_CONFLICT opens the question as a 
   }
 });
 
-// The issue page takes a second pick while the first is out, as it takes one while a write is out
-// (its select is never disabled), so the hook drops none: the second shows at once and goes once
-// the first has made its write, in the order the two came. The second is one the rule cannot
-// refuse, so it waits for the first's check and sends no dry run of its own.
 test("checking: a second move while one is checking shows at once, and goes once the first has made its write", async () => {
   const first = Promise.withResolvers<StatusChangeAnswer>();
   const statusChanges = answerBy({

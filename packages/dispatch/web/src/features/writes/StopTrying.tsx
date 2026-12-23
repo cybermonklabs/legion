@@ -20,9 +20,6 @@ export function StopTrying({
 }): ReactNode {
   useHeldThroughAnswer(stopping);
   if (stopping) {
-    // Refused, so the button says why it takes no press: a screen reader reads the reason beside
-    // it. A refused button stays in the tab order and keeps the focus of a reader who pressed it
-    // by keyboard (`RefusableButton`).
     return (
       <RefusableButton look="secondary-compact" refusal={STOPPING_REASON}>
         {STOPPING_LABEL}

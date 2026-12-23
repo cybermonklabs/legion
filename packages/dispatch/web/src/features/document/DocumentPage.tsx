@@ -25,14 +25,6 @@ import { useSelectionBarKeys } from "../threads/quote-reply";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { useProjectArtifact } from "./useProjectArtifact";
 
-/**
- * The document's subscribed agents, with the unsubscribe the reader makes from that list and the
- * refusal and Retry of that unsubscribe. All of it is the document's alone, and the page stays
- * mounted as the reader moves to another document - by a link in its text, or by Referenced by -
- * so the page keys this by the document (`DocumentPage`): each document is drawn with an
- * unsubscribe of its own, never under another document's refusal with that document's
- * unsubscribe as its Retry.
- */
 function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const queryClient = useQueryClient();
   const subscribers = useQuery({
@@ -40,14 +32,9 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
     queryFn: () => api.getArtifactSubscribers(artifact.id),
   });
   const agentText = useCachedAgentText();
-  // The press carries the document it unsubscribes from, its id and its name: the route takes the
-  // id, and the sentence of a stopped unsubscribe the name, from the press rather than from the
-  // render the write runs under.
   const unsubscribe = useKeyedWrite({
     label: ({ name, sessionId }: { artifactId: string; name: string; sessionId: string }) =>
       `${agentText.sessionText(sessionId, subscribers.data?.find((row) => row.session_id === sessionId)?.title)} unsubscribed from ${name}`,
-    // An unsubscribe made again after one that landed finds the session no longer subscribed
-    // (`404 SUBSCRIBER_NOT_FOUND`), which is the unsubscribe done (`removedEvenIfGone`).
     method: "DELETE",
     write: async ({ artifactId, sessionId }, bounds) => {
       await removedEvenIfGone(
@@ -111,14 +98,10 @@ export function DocumentPage(): ReactNode {
   }, []);
   const artifact = useProjectArtifact(documentRoute);
   usePageReadsPending(documentRoute !== undefined && artifact.isPending);
-  // Quote reply and Define on words of a comment or an ask in the document's margin
-  // (`threads/quote-reply.ts`).
   useSelectionBarKeys("document");
   const query = new URLSearchParams(location.search);
   const highlightTerm = firstHighlightTerm(query.get("q") ?? "");
   const project = documentRoute?.project;
-  // The title bar holds no markup, so a document's name goes in as the characters it is; the
-  // reading list's `document-page-title` (`DISPATCH_READING_SURFACES`) says why.
   useDocumentTitle(
     artifact.data === undefined || project === undefined
       ? "Document · Dispatch"
@@ -134,8 +117,6 @@ export function DocumentPage(): ReactNode {
     const keptEdits = (
       <KeptEditsNotFound owner={{ project: documentRoute.project }} slug={documentRoute.slug} />
     );
-    // A deleted document answers `410 ARTIFACT_DELETED`, which no read retries, so a reload of its
-    // address draws its deleted page at once.
     return (
       <ArtifactQueryStates
         deleted={

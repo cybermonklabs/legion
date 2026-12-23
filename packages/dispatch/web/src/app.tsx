@@ -174,12 +174,6 @@ import {
 
 type ScreenHandle = { screen: BrowserScreen };
 
-/**
- * The router's routes, drawn from `ROUTES` (`route-data.ts`): one route for each path of each
- * entry, drawing the entry's component (`ROUTE_COMPONENTS`, `route-table.tsx`) with the entry as
- * `route`. The same route objects give the shell its page and give timing the route's name and,
- * where the entry names one, the screen it times the visit as (`handle`).
- */
 export const DASHBOARD_ROUTES = createRoutesFromElements(
   ROUTES.flatMap((route) => {
     const Page = ROUTE_COMPONENTS[route.id];
@@ -191,12 +185,6 @@ export const DASHBOARD_ROUTES = createRoutesFromElements(
   })
 );
 
-/**
- * The page the address names, out of `DASHBOARD_ROUTES`. A component of its own, memoized with no
- * props, so that a render of the shell draws no page again: each render of `useRoutes` hands the
- * route context a new `matches`, and every link and every reader of the route under it, a long
- * thread's among them, draws again for it.
- */
 const ShellRoutes = memo(function ShellRoutes(): ReactNode {
   return useRoutes(DASHBOARD_ROUTES);
 });
@@ -228,9 +216,7 @@ function IssuePageFallback(): ReactNode {
           />
         </h1>
       </header>
-      {/* `overflow-hidden`: the ten labels are wider than a narrow window and this placeholder row
-          neither wraps nor scrolls, where the real tablist wraps onto a further line. Clipped, a
-          chunk's load never scrolls the page sideways. */}
+      {}
       <div className={`mb-4 flex gap-2 overflow-hidden border-b ${borderDefault}`} role="tablist">
         {ISSUE_TAB_LABELS.map((label) => (
           <span
@@ -296,9 +282,6 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
   );
 }
 
-/** The sign-in page. A session that lapsed shows what it keeps for its person (`KeptWrites`), and
- *  its sign-in link asks nothing on leaving: the page comes back to this tab, where every kept
- *  write resumes (`Writes.leavingToSignIn`). */
 function SignInPage(): ReactNode {
   const queryClient = useQueryClient();
   const { pathname, search } = useLocation();
@@ -313,7 +296,6 @@ function SignInPage(): ReactNode {
         className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
         href={addressPath("/auth/start", query)}
         onClick={(event) => {
-          // A press that opens the link elsewhere leaves this page in place.
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           writesOf(queryClient).leavingToSignIn();
         }}
@@ -370,10 +352,6 @@ function ShellSkeleton(): ReactNode {
   );
 }
 
-/** What the rail says of a sign-out that did not land, with its Retry beside it. One Dispatch
- *  refused left the person signed in. One the reader stopped may have ended the session, which the
- *  page cannot know: it says so, and that Retry - a sign-out of its own, which lands on finding
- *  the session ended (`isNoIdentity`) - signs them out either way. Neither discarded a change. */
 function signOutFailure(error: Error): string {
   return error instanceof SendStoppedError
     ? stoppedWriteNote("the sign-out", "made", {
@@ -403,7 +381,6 @@ function NavigationContents({
   onOpenInboxDrawer: () => void;
   onSearch: () => void;
   onSignOut: () => void;
-  /** What the rail says of the last sign-out where it did not land (`signOutFailure`). */
   signOutError: string | undefined;
   signOutPending: boolean;
   user: AuthenticatedUser;
@@ -432,8 +409,7 @@ function NavigationContents({
           </button>
         ) : null}
       </div>
-      {/* `$mod+k` is Cmd+K on a Mac and Ctrl+K elsewhere (`keymap.ts`'s `matchesCombo`), so the
-          button names only the key that opens the palette on this platform. */}
+      {}
       <RailButton
         ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}
         className="mt-4"
@@ -444,8 +420,7 @@ function NavigationContents({
         }}
         shortcut={MOD_KEY_LABEL === "⌘" ? "⌘K" : "Ctrl K"}
       />
-      {/* The hint is `AppShell`'s global `create` binding, written as `?` and the palette write
-          it (`c`); `aria-keyshortcuts` names the same key in ARIA's uppercase form. */}
+      {}
       <RailButton
         ariaKeyshortcuts="C"
         className="mt-1"
@@ -462,12 +437,9 @@ function NavigationContents({
         onOpenInboxDrawer={compact ? undefined : onOpenInboxDrawer}
         user={user}
       />
-      {/* Identity is chrome: who you are and how to leave are read once, while the navigation
-          above is read on every visit, so the footer sits under it rather than over it. */}
+      {}
       <div className={`mt-auto border-t pt-4 ${railBorder}`} ref={signOutFooter}>
-        {/* The login is the way in to the reader's own page: what they wrote and what reached
-            them, which no other surface lists. The underline is what tells the link from the
-            text around it, which colour alone does not. */}
+        {}
         <p className={`px-2 text-sm ${railMutedText}`}>
           Signed in as{" "}
           <Link
@@ -487,7 +459,6 @@ function NavigationContents({
           {signOutPending ? "Signing out…" : "Sign out"}
         </button>
         {signOutError === undefined ? null : (
-          // A sign-out Dispatch did not answer as done discarded nothing: every write is as it was.
           <p className={`mt-1 px-2 text-sm ${railDangerText}`} role="alert">
             {signOutError}{" "}
             <button
@@ -505,14 +476,6 @@ function NavigationContents({
   );
 }
 
-/**
- * The providers the shell mounts around everything it draws: the margin's own, and the four the
- * new issue page's frame reads (R12, R14). `drawer` is Details, which only
- * the frame passes: with it undefined the margin is the column it has always been, and no page
- * fills its slot. `navigation` is what the page's header draws its `☰` from, and `openHelp` what
- * its Keys control opens. A page publishes the names it read for its references to everything
- * under the shell, the margin beside the router among it (`ReferenceNamesProvider`).
- */
 function ShellProviders({
   agentWorkspace,
   children,
@@ -543,10 +506,6 @@ function ShellProviders({
   );
 }
 
-/** The compact top bar's one count on one control: the work waiting on the reader and the
- *  threads they have not read. On the Inbox page (`onInboxPage`) it stays plain text - the page
- *  is the Inbox already, so there is nowhere for it to go - and elsewhere it links there. The
- *  badge reads the number itself, so a fetch of it draws the badge again and not the shell. */
 function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode {
   const { count, pending } = useDrawnInboxCount();
   const counted = count !== undefined && count !== 0;
@@ -566,9 +525,6 @@ function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode
   );
 }
 
-/** The compact top bar's link to the Agents page while replies of agents wait unread, with their
- *  count, and nothing while none does. It reads the total itself, so an answer of the agent states
- *  draws it again only when the total moves, and never the shell. */
 function CompactUnreadReplies(): ReactNode {
   const unread =
     useQuery({ ...userAgentStateQuery(), refetchOnMount: false, select: totalUnreadReplies })
@@ -583,59 +539,21 @@ function CompactUnreadReplies(): ReactNode {
   );
 }
 
-/** The issue frame's icon rail, with the Inbox number it reads itself, so an answer of the
- *  number's reads draws the rail again and not the shell. */
 function ShellIconRail(props: Omit<ComponentProps<typeof IconRail>, "inboxCount">): ReactNode {
   return <IconRail {...props} inboxCount={useInboxCount()} />;
 }
 
-/** The reads the shell holds on every page, whatever the page draws: the Inbox number's, which it
- *  fetches and whose credential list it polls, and the reader's agent states. It draws nothing:
- *  each element that shows one of them reads it itself (`CompactInboxBadge`,
- *  `CompactUnreadReplies`, `ShellIconRail`, the sidebar), because a read in `AppShell` draws the
- *  shell again at each answer, and with it the whole page. */
 function ShellReads(): null {
   useInboxCountReads();
   useQuery({ ...userAgentStateQuery(), notifyOnChangeProps: [] });
   return null;
 }
 
-/**
- * The signed-in frame, in three named groups in this order:
- *
- * - **Navigation**: below the compact width, a top bar - the title, the Inbox count or Peek, the
- *   unread replies, then Menu - whose counts wrap whole onto a second row of the bar, and inside
- *   that row one count at a time, each whole, where it is still too narrow; Menu is its own item
- *   at the right, in reach however the counts wrap. The navigation itself is in a drawer the
- *   reader opens with Menu. From the compact width up it is the sidebar, or the rail the reader
- *   collapses it to; the issue frame draws its icon rail from the `md` width instead and opens
- *   the same drawer from it.
- * - **Main**: the page (`<main>`).
- * - **Margin**: the details column, which the reader collapses or resizes (`MarginColumn`).
- *
- * Below `xl` Navigation stands above Main; from `xl` the groups stand side by side, in that
- * order. The Margin's own narrow forms - its rail, the issue frame's Details drawer - are
- * `Margin`'s (`features/margin/Margin.tsx`). A page that
- * scrolls inside itself - the Inbox from its reading column's width, or below it with a row
- * open (`useInboxFillsViewport`) - gets a viewport-tall frame whose Main hands that page the
- * height left under Navigation. On a phone, once the Inbox page has drawn its own one bar, the
- * shell draws no top bar of its own and no inset above Main (`mainInset`): that bar names the
- * page and opens the navigation (`ShellNavigationButton`), and an item the reader opened takes
- * the screen under one strip (`PhoneReadingView`). Until then, and in a fallback in the page's
- * place, the shell's bar and its Menu stay. The status corner, the search bar, the Inbox drawer
- * and the dialogs float over the frame and are in none of its groups.
- */
 function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const queryClient = useQueryClient();
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [inboxDrawerOpen, setInboxDrawerOpen] = useState(false);
-  // Whether the bar is open. `$mod+k`, `/`, `g p` and the rail's Search control open the one
-  // bar: this page's actions, the person's recent items, the projects a query names and the
-  // hits, with a chip saying what it will act on.
   const [barOpen, setBarOpen] = useState(false);
-  // What the person opened, for the bar to list back while its box is empty. It is recorded in
-  // the shell rather than on each page, so every way into an item - a link, the bar itself, a
-  // reload - records it.
   useRecordRecents();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
     "shell.sidebar",
@@ -657,7 +575,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     },
     String
   );
-  // Column width and collapse are local to this shell. The tab remembers its list and panes.
   const [agentColumnHidden, setAgentColumnHidden] = useState(false);
   const [agentColumnWidth, setAgentColumnWidth] = useState<number>(DEFAULT_COLUMN_WIDTH);
   const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
@@ -667,31 +584,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const agentSheetTrigger = useRef<HTMLButtonElement>(null);
   if (agentSheetOpen && (!workspace.shown || !isCompactViewport)) setAgentSheetOpen(false);
   const location = useLocation();
-  // The new issue page's frame (R1, R14), computed here once: an issue's
-  // address, for a reader who chose the new page. In it an icon rail of 56 px stands where the
-  // sidebar stands, from Tailwind's `md` up, and below that the page's header draws the control
-  // that opens the navigation (`ShellNavigationContext`); the margin is Details, a drawer over
-  // the page. The rail is drawn by the query that is `md` itself, in `rem`, because the room the
-  // page makes for it is `md:pl-14`: a pixel query draws the rail over the page wherever the two
-  // disagree, which is every width from 768 to 959 px at a 20 px default font. Every other page,
-  // and every other reader's issue page, keeps the shell below exactly as it was.
   const [issuePageChoice] = useIssuePageChoice();
   const issueFrame =
     issuePageChoice === "outline" &&
     parseIssuePath(location.pathname, location.search) !== undefined;
   const railFits = useMediaQuery(MD_VIEWPORT_QUERY);
   const iconRailShown = issueFrame && railFits;
-  // Whether Details is open, held for the issue it was opened on: every load opens it closed, and
-  // so does every move to another issue. Leaving the issue forgets it in the same render, so
-  // coming back to it - by a link or by Back - finds it closed, as a load does.
   const detailsIssue = parseIssuePath(location.pathname)?.key;
   const drawerState = useMarginDrawerState(detailsIssue);
   const detailsDrawer = issueFrame ? drawerState : undefined;
-  // The shell reserves a gutter for a rail only where that rail exists. The collapsed-margin
-  // rail exists only where the route has a margin, so it is reserved from exactly the answer
-  // `features/margin/Margin.tsx` renders from; two answers that disagree leave 80 px of
-  // padding beside a rail that is not there. "Full width" means no expanded column on either
-  // side - on a route with no margin, a hidden sidebar is enough.
   const hasMargin = routeHasMargin(location.pathname, location.search);
   const marginRailShown = hasMargin && marginHidden;
   const agentColumnShown = workspace.shown && !agentColumnHidden;
@@ -708,31 +609,17 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           : rightRailShown
             ? shellRightRailInset
             : "";
-  // A page that scrolls inside itself gets a viewport-tall shell (dynamic viewport units where
-  // the browser has them, so a phone's collapsing toolbar is accounted for), with `<main>` a
-  // flex column that hands it the height left below the compact header, capped above an iOS
-  // on-screen keyboard while its composer has focus. The Inbox is one of them wherever its
-  // reading pane shows, and below that width while a row's reading view is open
-  // (`useInboxFillsViewport`): each scrolls in itself, which it cannot do while the page
-  // scrolls as one. Otherwise the Inbox scrolls the document as ever.
   const inboxFillsViewport = useInboxFillsViewport();
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
     (routeIsInbox(location.pathname) && inboxFillsViewport);
   const inboxOnPhone = useMediaQuery(PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
-  // How many of a page's own navigation controls are drawn now (`ShellNavigationButton`). On a
-  // phone the Inbox draws its one bar, and that control in it, only once its reads answer, so the
-  // shell keeps its own bar, with Menu, while the Inbox loads, fails or is a fallback.
   const [pageNavigation, setPageNavigation] = useState(0);
   const holdNavigation = useCallback(() => {
     setPageNavigation((count) => count + 1);
     return () => setPageNavigation((count) => count - 1);
   }, []);
   const inboxBarOnPhone = inboxOnPhone && pageNavigation > 0;
-  // `<main>`'s inset, its bottom with one owner in each case: under a page that scrolls the
-  // document, the end room the foot needs; under one that fills the screen, the inset alone. The
-  // Inbox's bar on a phone takes no inset above it, and 20 px at its sides, the room a row's
-  // checkbox square reaches into (`MarkCheckbox`).
   const mainInset = inboxBarOnPhone
     ? fillsViewport
       ? "px-5 pb-3"
@@ -755,28 +642,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       replaced
     );
   }, [pathname, replaced]);
-  // A move inside the app to a route whose first screen draws Markdown starts the Markdown
-  // engine's load after its first paint, in parallel with its reads, as `main.tsx` starts it for
-  // the first route; a route that draws none downloads none of the engine. The load keeps its one
-  // promise (`loadEngine`), so a timer left by a move away starts nothing new and needs no
-  // clearing.
   useEffect(() => {
     if (!routeAt(pathname)?.markdown) return;
     setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
   }, [pathname]);
-  // The pins were this browser's until INFRA-812 made them the person's. At the first load
-  // after the change each id the old key holds is written as a pin, so this runs once per
-  // browser and Dispatch ends up holding the union of what each of the person's browsers had
-  // kept.
-  //
-  // One write at a time, in the order the key kept them, because Dispatch stamps each pin as it
-  // arrives and `pinned_at` is the order the rail draws; and the key is removed only once every
-  // one of them has landed, since a write Dispatch refuses is the reader's to retry or discard
-  // and a key removed before that would be the person's pins gone. A refusal stops the run and
-  // leaves the key whole, so the next load writes the lot again, in the same order. The key the
-  // run began under is held here rather than read back from storage, because the key outlives
-  // the first write now: an effect that runs again - React runs it twice under StrictMode -
-  // would otherwise write every id a second time.
   const writePin = useAgentPinWrite();
   const migrated = useRef<string | null>(null);
   useEffect(() => {
@@ -796,28 +665,16 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
 
   const mainRef = useRef<HTMLElement | null>(null);
   useKeyboardFit(mainRef, fillsViewport);
-  // `<main>` is the page's column. Its edges go to the floats of the page and the shell's own
-  // beside it (`useColumnEdges`), so they keep clear of the Navigation, the margin and the rails
-  // beside the page.
   useColumnEdges(mainRef, true);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  // The status corner is the one float of the foot's status layer (`hooks/useFootInset.ts` lists
-  // the foot's layers and the elements in each). The hook holds its height and its floor, so the
-  // top layer's floats keep clear of the whole corner rather than sit over the pending-writes
-  // indicator or the connection pill. An empty corner has no box, so it counts nothing.
   const statusCornerRef = useRef<HTMLDivElement>(null);
   useFootInset(statusCornerRef, true, "status");
   useFloatEdges(statusCornerRef);
-  // In the frame the navigation's sheet is what the rail's foot control and the header's `☰`
-  // open over the page at every width, as the Menu control opens it below `xl` on every page.
   const drawer = useDialog<HTMLElement>({
     initialFocusRef: closeButtonRef,
     onClose: () => setNavigationOpen(false),
     open: navigationOpen && (isCompactViewport || issueFrame),
   });
-  // What the page's header draws its `☰` from below `md`, where the frame draws neither the
-  // shell's bar nor the rail, and what the Inbox's bar draws it from on a phone; undefined
-  // wherever the shell draws a control of its own.
   const shellNavigation = useMemo<ShellNavigation | undefined>(
     () =>
       (issueFrame && !railFits) || inboxOnPhone
@@ -826,27 +683,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     [holdNavigation, inboxOnPhone, issueFrame, navigationOpen, railFits]
   );
   const navigate = useNavigate();
-  // The registry as described when `?` fired (focus still on the caller); `null` while closed.
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
-  // What a page's own Keys control does (`features/issue-page/shortcut-help-opener.tsx`): what
-  // `?` does.
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const [createOpen, setCreateOpen] = useState(false);
-  // An address of the new issue page alone is none the shell knows where the reader draws
-  // today's page, as on `main` (`unknownToShell`): it names no project and no issue here.
   const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
-  // Each binding says what it does to the reader (`effect`, `features/shell/keymap.ts`): every
-  // one that opens a dialog, the bar or the drawer, or goes to another page, moves them, and so
-  // does `Shift+M` in the new issue page's frame, which opens Details with the focus on its Close
-  // and closes it giving the focus back (`Margin.tsx`); the sidebar's toggle and the margin's only
-  // redraw the page around what the reader is reading, which the page's keepers hold them
-  // through, and move nothing.
   useKeymap("global", [
     {
-      // Opens only: while the bar is open the `dialog` scope is the only one consulted, and
-      // the bar's own `$mod+k` binding closes it. It fires while the reader is writing, so
-      // the key reaches the bar from inside a document's editor too.
       effect: "moves the reader",
       id: "search",
       inEditable: true,
@@ -855,9 +698,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       run: () => setBarOpen(true),
     },
     {
-      // The same bar. No row: chosen from the bar it would only reopen the bar. Not
-      // `inEditable`, so a slash typed into a document stays a slash, and the Agents page
-      // shadows it with its own filter box.
       effect: "moves the reader",
       id: "search-only",
       keys: "/",
@@ -913,8 +753,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       when: () => routeProject !== undefined,
     },
     {
-      // The same bar again, where a reader after a project types its name: its projects are
-      // rows of the one list. No row, for `/`'s reason.
       effect: "moves the reader",
       id: "go-project",
       keys: "g p",
@@ -928,8 +766,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       keys: "i",
       label: "Open the inbox",
       run: () => setInboxDrawerOpen((open) => !open),
-      // The Inbox page already shows everything the drawer would, so a peek over itself is
-      // never offered; `g i` still gets the reader there from anywhere else.
       when: () => !routeIsInbox(location.pathname),
     },
     {
@@ -940,23 +776,14 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       run: () => {
         const focused = document.activeElement;
         const region = workspace.area.current?.parentElement;
-        // This shortcut can disable the focused workspace control without changing the viewport.
         if (workspace.shown && focused !== null && region?.contains(focused)) {
           armHandOff(focused, region);
         }
-        // A bar action this narrows into More keeps the focus there, as the reader's own act
-        // (`armBarFor`); the module doc of `components/focus-place.ts` states the rule.
         armBarFor(focused);
         setSidebarHidden(!sidebarHidden);
       },
-      // Below `xl` the sidebar is a sheet with its own Menu control, and the preference is inert;
-      // so it is in the new issue page's frame, whose navigation is its icon rail.
       when: () => !isCompactViewport && !issueFrame,
     },
-    // In the new issue page's frame the margin is Details, which `Shift+M` opens and closes at
-    // every width; elsewhere it toggles the margin. Each is a binding of its own, whose id
-    // follows the gate, so that crossing it registers the binding again and the list of keys
-    // reads the label of the shell it is in.
     detailsDrawer === undefined
       ? {
           effect: "moves nothing",
@@ -964,17 +791,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           keys: "Shift+M",
           label: "Toggle margin",
           run: () => {
-            // As the sidebar's toggle above arms the bar (`armBarFor`).
             armBarFor(document.activeElement);
             setMarginHidden(!marginHidden);
           },
-          // Below `xl` the margin is a sheet the route opens itself: `Margin` reads the
-          // preference only from `xl`, so a toggle there would change nothing on screen and flip
-          // it for later.
           when: () => !isCompactViewport && hasMargin,
         }
       : {
-          // Opening Details puts the focus on its Close, and closing it gives the focus back.
           effect: "moves the reader",
           id: "toggle-details",
           keys: "Shift+M",
@@ -983,40 +805,20 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         },
   ]);
   const login = user.login;
-  // Each press signs out the person signed in when it was made, and carries their login: the
-  // channel's words of how it ended name that person, and its refusal is theirs alone (below).
   const signOut = useKeyedWrite({
-    // A session that lapses while the sign-out is still out has ended as it asked: the sign-out
-    // lands, and its landing discards (`Writes.signedIn`).
     endsWithSession: true,
     inline: true,
     keyed: false,
     label: (_signingOut: string) => "Sign out",
-    // Refused or stopped, the sign-out discarded nothing: the person is still signed in, and every
-    // other tab lets their writes go on, as this one's store does (`Writes.release`).
     onError: (_error, signingOut) => signIns.stillSignedIn(signingOut),
     onSuccess: (_answer, signingOut) => {
       identifyBrowserUser(undefined, signingOut);
-      // `resetQueries` (not `clear`) forces the active `["whoami"]` observer in AuthGate to
-      // refetch immediately — a signed-out user must land on sign-in without a manual reload.
       void queryClient.resetQueries({ queryKey: ["whoami"] });
       queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
-      // Only now, with Dispatch's answer, are the person's writes discarded, in every tab of this
-      // browser: none outlives their session, the next person to sign in here resumes nothing of
-      // theirs and sees none of their refusals, and the page stops asking to confirm leaving.
-      // Their drafts go with them (`Writes.onSignedOut`, which `AuthGate` listens to).
       writesOf(queryClient).signedOut(signingOut);
       signIns.signedOut(signingOut);
     },
-    // A reload never takes the sign-out up again: no request of it goes through `api.send` to be
-    // kept.
     method: "POST",
-    // Dispatch's own 401 (`NO_IDENTITY`) says the session the sign-out would end is already gone
-    // - an earlier attempt ended it and its answer was lost, or a sign-out in another browser
-    // revoked it - so the sign-out has done what it was for, whatever the sign-in check can be
-    // read to say. A 401 from something in front of Dispatch, an authenticating proxy among
-    // them, says nothing of the session: that sign-out did not go through, and is refused with
-    // Retry like any other refusal.
     write: () =>
       api
         .logout()
@@ -1024,27 +826,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           isNoIdentity(error) ? { ok: true as const } : Promise.reject(error)
         ),
   });
-  // A sign-out's refusal, and the Retry beside it, are the person's it was pressed for, so they go
-  // once someone else is signed in: under their name the refusal would say a false thing, and its
-  // Retry would sign them out (`useRefusalOfSubject`). Another person signed in from another tab
-  // is drawn a shell of their own (`AuthGate`), which unmounts this one; the check holds the
-  // refusal to its person in any render that still draws it for someone else.
   const signOutRefused = useRefusalOfSubject(signOut, (signingOut) => signingOut === login);
-  // A page that goes while its sign-out is out says nothing of how it ended, because it does not
-  // know: its `{gone}` leaves every other tab to read who is signed in and decide (`holderGone`).
-  //
-  // Whether the page is asking the other tabs what a sign-out would discard there.
   const [askingTabs, setAskingTabs] = useState(false);
-  // Track each page identity with its router entry, so another tab's stored preference cannot
-  // trigger a landing at an unchanged location. The module doc of `components/focus-place.ts`
-  // gives the focus rule.
   const pageIdentity =
     (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
     parseProjectPath(location.pathname)?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
-  // A page's own replacement of its address that goes on with a following whose landing had
-  // ended lands nowhere (`continuesExpiredFollowing`); Back and Forward to that entry, and every
-  // other move, land as any page change does. The same module doc says why.
   const continuesExpired = replaced && continuesExpiredFollowing(location);
 
   const previousPage = useRef(pageIdentity);
@@ -1070,13 +857,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       onOpenInboxDrawer={() => setInboxDrawerOpen(true)}
       onSearch={() => setBarOpen(true)}
       onSignOut={() => {
-        // Signing out discards the person's own writes in every tab of this browser, so it asks
-        // first while any is unsent, naming each once - this tab's, and every other tab's, which
-        // it asks for first (`SignInChannel.unsentElsewhere`), by key, since a tab duplicated
-        // from another holds the same writes; Cancel keeps them signed in and their writes as
-        // they are. Confirmed, nothing of theirs goes out in any tab until Dispatch answers the
-        // sign-out (`Writes.holdFor`), and only its landing discards them - a session that lapses
-        // under it has ended as the sign-out asked, so that lands too (`endsWithSession`).
         if (askingTabs) return;
         setAskingTabs(true);
         void signIns.unsentElsewhere(login).then((elsewhere) => {
@@ -1121,21 +901,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         >
           Skip to content
         </a>
-        {/* The shell's status corner: the pending-writes indicator and the word on drafts the tab
-            cannot keep for a reload above the connection pill. It is a float of the foot's status
-            layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in each): it
-            uses the `--foot-layer-inset` the hook writes on the corner to clear elements fixed or
-            stuck at the foot, without dropping below its breakpoint floor (`--foot-floor`).
-            Only what it shows takes the pointer. A socket Dispatch refuses carries no status the
-            page can read, so nothing in the pill is terminal: after two minutes of reconnecting it
-            offers a reload, and the page keeps trying underneath. The corner keeps 1rem from the
-            edges of the page's region (`--page-start`, `--page-end`: `hooks/useColumnEdges.ts`),
-            which are the window's where nothing stands beside the page, and stands beside the
-            margin, its collapsed rail or Details rather than over them. Its width is the region's
-            less those two rems: a corner narrower than that wraps its words onto more lines, and
-            one taller than the room between the update banner and an element stuck at the foot
-            - the Agents page's broadcast composer on a phone - is lifted above that element,
-            over content no end room can bring out from under it. */}
+        {}
         <div
           className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
@@ -1163,12 +929,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             </p>
           ) : null}
         </div>
-        {/* Every box below whose place hangs on the 1280 px breakpoint - this bar, the sidebar's
-            column and rail, and the margin's (`features/margin/Margin.tsx`) - takes its display
-            from an `xl:` class, the clock the shell's own `xl:flex` runs on. The browser applies
-            those in the frame a window crosses the breakpoint, while `isCompactViewport` follows
-            a task or two later, so a box this state placed would draw a frame or two of the other
-            layout. So the state chooses what a box holds, and never where the box goes. */}
+        {}
         {isCompactViewport && !issueFrame && !inboxBarOnPhone ? (
           <header
             className={`flex items-center justify-between border-b px-3 xl:hidden ${railBorder} ${railBg} ${railText}`}
@@ -1223,11 +984,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         ) : null}
         {(isCompactViewport || issueFrame) && navigationOpen ? (
           <>
-            {/* A modal drawer stands with its backdrop over the page, so nothing of the page can
-                be pressed while it is open. It comes before `<main>` in the document, so at an
-                equal layer what `<main>` holds would be drawn over it: `z-50` is above Details
-                (`z-40`) and the selection bar (`z-30`). The status corner takes `z-50` too, and
-                comes before the drawer, so the drawer is drawn over it. */}
+            {}
             <div
               aria-hidden="true"
               className={`fixed inset-0 z-50 ${backdrop50}`}
@@ -1252,11 +1009,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             user={user}
           />
         ) : issueFrame ? null : isCompactViewport ? (
-          // Below `xl` the navigation is the drawer's, and this column holds none of it. It is
-          // drawn all the same, hidden until `xl`, so that the frame which already lays the
-          // desktop shell out while this render is still the compact one holds the sidebar's
-          // width, and `<main>` is laid out at the width it keeps rather than across the
-          // sidebar's column. A collapsed sidebar's gutter is `<main>`'s own padding.
           sidebarHidden ? null : (
             <div
               aria-hidden="true"
@@ -1279,33 +1031,17 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             </button>
           </aside>
         ) : (
-          // The sidebar is first in the document and as tall as the viewport, so left to itself
-          // Chromium's scroll anchoring picks it as the anchor node - and since it never moves,
-          // nothing is ever compensated. Excluding it makes the browser anchor inside <main>, so
-          // content growing above the reader (a card's thread loading, Markdown rendering) no
-          // longer shifts what they are looking at.
           <aside
             aria-label="Navigation"
             className={`relative hidden order-1 w-80 max-w-none border-r [overflow-anchor:none] xl:block ${workspace.shown ? "box-content" : ""} ${railBorder} ${railBg} ${railText}`}
           >
-            {/* The aside stretches to the page's height, so the navigation is a viewport-tall
-                column that sticks inside it: on a long issue the links stay reachable, and the
-                identity footer sits at the bottom of the screen rather than the bottom of the
-                document. Firefox makes a box that scrolls and holds controls a Tab stop of its
-                own, which Chromium and WebKit do not: -1 takes that stop away, while each link
-                and control in it still takes the focus by Tab and is scrolled into view. */}
+            {}
             <div className="sticky top-0 flex h-dvh flex-col overflow-y-auto p-5" tabIndex={-1}>
               {navigation}
             </div>
           </aside>
         )}
-        {/* In the frame `<main>` has no padding of its own: the page's header, its view row, its
-            Contents pane and its column each keep the inset the prototype gives them, the pane
-            against the rail, which `md:pl-14` makes room for. Its references open no card on
-            hover (R6). Outside the frame, on a page that does not fill the screen, `main`
-            carries `data-document-scroll`, so the foot's end room goes here; in the frame the
-            column beside the Contents pane carries it (`IssueOutlinePage.tsx`; `FOOT_LAYERS` in
-            `hooks/useFootInset.ts` says why). */}
+        {}
         <PageReadTogether page={location.pathname}>
           <main
             className={
@@ -1327,11 +1063,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                 <ShellRoutes />
               </Suspense>
             </ErrorBoundary>
-            {/* The live views the person has open, inside `<main>` so each takes the layout and
-              the iOS keyboard fit the live route already has, and beside the routes rather than
-              under them: a view outlives the address that opened it, so neither leaving the
-              live route, nor another page's throw, nor a lazy page suspending may unmount it.
-              The live route's own element renders nothing. */}
+            {}
             <MountedLiveViews
               collapsed={agentColumnHidden}
               compact={isCompactViewport}
@@ -1370,11 +1102,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
 }
 
 function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
-  // Signed in, and before any page's own write, the writes this person's reload interrupted go
-  // on under their keys, and their refusals show again (`write-store.ts`): a composer's send, a
-  // broadcast, a pin, a read mark and every other write. In an effect, not in the render: a
-  // resume sends requests and writes to the store, which a render must not do, and React runs the
-  // render twice under StrictMode. The store takes them up once, so a later effect does nothing.
   const queryClient = useQueryClient();
   const login = user.login;
   useEffect(() => {
@@ -1382,10 +1109,6 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   }, [login, queryClient]);
   const githubAccount = useQuery(githubAccountQuery(user.principal_key));
   useGitHubAccountSharing(user.principal_key, githubAccount.data);
-  // Set the partition before child layout effects paint. Source waits for the first account
-  // read where a verified principal exists, rather than drawing under an unknown generation. A
-  // failed account read partitions as unlinked, so public snippets still draw; the server bounds
-  // each answer's authority, and the next account read that succeeds moves the partition.
   setGitHubSnippetReader(
     login,
     user.principal_key ?? "",
@@ -1394,8 +1117,6 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
       : (githubAccount.data ?? "pending")
   );
   useEventFeed();
-  // Every Markdown body the shell renders - routes, the margin, the inbox drawer, previews and
-  // dialogs - draws a decision block in its text as the read-only card (`TextAskCard`).
   return (
     <KeymapProvider>
       <AgentRegistryPoller />
@@ -1406,28 +1127,18 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   );
 }
 
-/** Where the tabs of one browser tell each other who is signed in, and what a sign-out in one of
- *  them does to the person's writes in all of them (`SignInChannel`). A page outside a secure
- *  context has no `navigator.locks` (`null` where nothing implements it at all), and holds a
- *  sign-out on its renewal lease instead. */
 const signIns = new SignInChannel(
   typeof BroadcastChannel === "undefined" ? undefined : new BroadcastChannel("dispatch-sign-in"),
   typeof window === "undefined" ? undefined : window,
   typeof navigator === "undefined" ? undefined : (navigator.locks ?? undefined)
 );
 
-/** What of `login`'s a sign-out would discard here: every write of theirs they can see that
- *  Dispatch has not made - out, waiting its turn, or refused and holding their draft - by its key
- *  and name. A read mark is never shown, and is no change of theirs to lose. */
 export function unsentChanges(rows: readonly Write[], login: string): UnsentChange[] {
   return rows
     .filter((row) => row.login === login && row.presentation !== "quiet" && row.status !== "made")
     .map((row) => ({ key: row.key, label: row.label }));
 }
 
-/** What signing out asks while `unsent` changes - this tab's and the other tabs' - would be
- *  discarded, naming each, and while a tab that did not answer in time (`unanswered`) may hold
- *  more. */
 export function signOutQuestion(unsent: readonly string[], unanswered = false): string {
   const elsewhere = "any unsent changes in your other Dispatch tabs";
   if (unsent.length === 0) return `Sign out and discard ${elsewhere}?`;
@@ -1436,28 +1147,8 @@ export function signOutQuestion(unsent: readonly string[], unanswered = false): 
   return `Sign out and discard ${what}?\n\n${unsent.map((label) => `• ${label}`).join("\n")}`;
 }
 
-/** What becomes of the writes this tab held for another tab's sign-out, once that tab is gone
- *  without having said how the sign-out ended (`SignInListener.holderGone`): Dispatch decides,
- *  since only it knows whether the sign-out landed. This tab reads who is signed in - its own
- *  cookie is that browser session's - and a `401 NO_IDENTITY` is the sign-out landed, so
- *  `login`'s writes go, as the person chose when they confirmed it (`Writes.dropLogin`), rather
- *  than waiting for a sign-in they already discarded them before.
- *
- *  An answer that still names them settles nothing on its own: the gone tab's own request may
- *  have reached Dispatch as that tab died, and the session ends a moment after this read. So the
- *  hold stays on - nothing of theirs goes out while the question is open, which is what the hold
- *  is for - over `SIGN_OUT_SETTLE_MS`, and the check is read again. Only then do their writes go
- *  on, and as an unsettled release (`Writes.releaseUnsettled`), so a lapse that still follows is
- *  that sign-out landing late rather than a lapse. A read that cannot be made is no landing
- *  either, and waits the same way. An answer naming anyone but `login` is the sign-in check's
- *  news too, so it is read again here, and the gate drops their writes as it would any other
- *  login's; one that goes out before that read lands carries their `Dispatch-Login` and is
- *  refused `409 LOGIN_CHANGED` before it runs.
- */
 async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): Promise<void> {
   const writes = writesOf(queryClient);
-  // The hold this read decides about. A sign-out of the same person that begins while it reads
-  // takes a hold of its own, which this release must not lift (`Writes.heldSignOut`).
   const held = writes.heldSignOut(login);
   const signedInNow = async () =>
     api.whoAmI().then(
@@ -1480,23 +1171,12 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
-  // A sign-in check that comes back 401 ends this page's session: every read it holds was made
-  // for the person who has gone, and the sign-in that follows - in this tab or another - answers
-  // with an `event_head` of its own, which the feed resumes from. So the cache is emptied as a
-  // sign-out empties it, and the app that mounts next reads everything afresh rather than
-  // keeping rows older than its new head.
   const signedOut = whoAmI.isError && isUnauthorized(whoAmI.error);
   useEffect(() => {
     if (!signedOut) return;
     setGitHubSnippetReader("");
     queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
   }, [queryClient, signedOut]);
-  // A sign-out that lands ends the person's session at this browser, whichever way it lands: this
-  // tab's, another tab's, or one a lapse lands (`Writes.onSignedOut`). Whoever signs in next here
-  // must find nothing they typed, so every draft store forgets their drafts, in the page and in
-  // the tab's storage, and takes none until someone signs in, the ones a field hands it as the
-  // shell goes among them (`DraftStore.signedOut`). It listens before the effect below tells the
-  // write store who is signed in, since a lapse that effect tells of can land a sign-out.
   useEffect(
     () =>
       writesOf(queryClient).onSignedOut((person) => {
@@ -1506,24 +1186,11 @@ export function AuthGate(): ReactNode {
       }),
     [queryClient]
   );
-  // A write belongs to the person who pressed it: once someone else is signed in here - in place,
-  // from another tab - every write of another login is dropped and stops trying, and once no one
-  // is (the session lapsed), every write stops trying and waits, kept, for the sign-in that
-  // follows: the same person's takes them up again (`Writes.signedIn`). Every other tab of this
-  // browser is told to read who is signed in again, so it does the same. A draft the person typed
-  // and has not sent is theirs too, in every draft store, which outlives the shell as the write
-  // store does and keeps each draft in the tab's storage for a reload: another person's sign-in
-  // forgets it there too, a lapse keeps it (a sign-out is no lapse, above), and the first sign-in
-  // of a page that loaded takes up only the drafts that person kept (`DraftStore.signedIn`).
   const login = signedOut ? undefined : whoAmI.data?.login;
   const known = signedOut || whoAmI.data !== undefined;
   useLayoutEffect(() => {
     if (known) identifyBrowserUser(login);
   }, [known, login]);
-  // A new shell waits for the stores to load the named person's drafts before any composer
-  // mounts. Forget the previous readiness in the render that takes that shell away, so even
-  // the same person signing back in waits for the sign-in effect to replace any closed registry.
-  // A background check that still names the same person leaves the shell mounted.
   const [shellFor, setShellFor] = useState<string>();
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
   useEffect(() => {
@@ -1539,13 +1206,10 @@ export function AuthGate(): ReactNode {
     return signIns.listen({
       changed: () => void askSignInAgain(queryClient),
       holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
-      // The person signed out in another tab: every write they pressed goes here too, its file
-      // with it, so no tab holds a write whose file another tab let go of.
       signedOut: (signedOut) => {
         writes.dropLogin(signedOut);
         identifyBrowserUser(undefined, signedOut);
       },
-      // Their sign-out there is out: nothing of theirs goes out here until Dispatch answers it.
       signingOut: (signingOut) => writes.holdFor(signingOut),
       stillSignedIn: (still) => writes.release(still),
       unsent: (of) => unsentChanges(writes.rows(), of),
@@ -1555,8 +1219,6 @@ export function AuthGate(): ReactNode {
   if (whoAmI.isPending) {
     return <ShellSkeleton />;
   }
-  // A definitive auth outcome always wins, even over stale "signed in" data from before a
-  // session expired or was revoked — otherwise a revoked user keeps the authenticated shell.
   if (signedOut) {
     return <SignInPage />;
   }

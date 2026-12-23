@@ -132,9 +132,6 @@ test("Enter does nothing while the input is empty", async () => {
   }
 });
 
-// A reader typing Chinese, Japanese or Korean confirms a word with Enter: that Enter is the input
-// method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as
-// Safari sends it (WebKit bug 165004). It saves nothing; a plain Enter after it saves.
 test("the Enter that confirms an input method's word saves no version, and a plain Enter saves", async () => {
   const user = userEvent.setup();
   const saved: string[] = [];
@@ -202,8 +199,6 @@ test("a failed save keeps the dialog and the typed summary and shows the error i
   }
 });
 
-// A version the reader stopped may have been named: the dialog says so, and that Save is a press
-// of its own, rather than a failure it cannot know of.
 test("a version the reader stopped says it may have been named, not that it failed", () => {
   const view = render(
     <NameVersionDialog

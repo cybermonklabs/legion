@@ -39,7 +39,6 @@ export type AttachmentView = "unassigned" | "none" | "retired";
 
 const secondaryButton = secondaryButtonCompact;
 
-/** The write's server-side refusal, under the row it belongs to. */
 function RowError({ error }: { error: string | null }): ReactNode {
   return error === null ? null : (
     <p className={`text-xs ${dangerText}`} role="alert">
@@ -56,15 +55,6 @@ function SavingNote(): ReactNode {
   );
 }
 
-/**
- * The side lists under the tree (spec item 12): **Unassigned** — issues no ancestor chain
- * attached, each with the component picker (`explicit`) and a `Not architectural…` reason form
- * (`none`); **Not architectural** — each with its reason, the ancestor it inherited from, and
- * `Reconsider` (`inherit`) on an issue's own row; **Retired** — issues whose set names components
- * a re-import retired, with the picker to re-attach them. Every write goes through
- * `useIssueComponents`: the row moves in the tree cache at once and stays visible here, in its
- * place, marked saving, until the PATCH resolves; a failure brings it back with the error inline.
- */
 export function AttachmentLists({
   project,
   tree,
@@ -116,18 +106,13 @@ export function AttachmentLists({
   );
 }
 
-/** Keeps a row in its list while its write is in flight (`ListSection` owns the set). */
 interface InFlightRegistry<Row> {
-  /** Lets the row leave once its write settles, landing the focus at its index when `owed`.
-   *  An accepted write with no landing keeps only scroll room the reader still needs. */
   finish: (key: string, owed: boolean, accepted: boolean) => void;
-  /** Whether `node` is inside the drawn row of the issue `key`. */
   inRow: (key: string, node: Node) => boolean;
   start: (row: Row) => void;
 }
 
 interface InFlightRow<Row> {
-  /** The row's index in the list when its write started, so it keeps its place. */
   at: number;
   row: Row;
 }
@@ -165,8 +150,6 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
   const range = useAttachmentRange(testId);
   const registry: InFlightRegistry<Row> = {
     finish: (key, owed, accepted) => {
-      // Hold the measured local box before React removes the saved row: even the first layout
-      // read after removal must still have room for the reader's current offsets.
       if (accepted && !owed) range.retain();
       const list = listRef.current;
       const item =
@@ -230,7 +213,6 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
             {visible.map((row) => (
               <li
                 className={`rounded-lg border px-3 py-2 ${borderDefault}`}
-                // The row's own mark of its issue, by which its write's watch finds it.
                 data-attachment-key={row.key}
                 data-testid={`attachment-${row.key}`}
                 key={row.key}
@@ -245,15 +227,12 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
   );
 }
 
-/** Runs a components write for `issue`, keeping its row in the list while it is in flight. */
 function useListWrite<Row extends ArchitectureTreeIssueRef>(
   issue: Row,
   project: string,
   registry: InFlightRegistry<Row>
 ): IssueComponentsWrite {
   const write = useIssueComponents({ ...issue, project });
-  // The row stays drawn under its key until `registry.finish` lets it leave, so the watch of its
-  // write lives as long as the write; `ListSection` says what ends it.
   const leaving = useLeavingWatch();
   return {
     ...write,
@@ -267,14 +246,10 @@ function useListWrite<Row extends ArchitectureTreeIssueRef>(
   };
 }
 
-/** The key · title link and status pill: a full line on phones so the controls stack under it,
- *  sharing the line on wider screens. */
 function RowHead({ issue }: { issue: ArchitectureTreeIssueRef }): ReactNode {
   return (
     <div className="flex min-w-0 flex-1 basis-full items-center gap-x-3 sm:basis-0">
-      {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes the link
-          inline-flex. `truncate` must sit on an inner span: a flex container cannot ellipsize
-          its own nowrap text. */}
+      {}
       <Link
         className={`flex min-w-0 flex-1 font-medium ${linkText} ${linkHoverText}`}
         to={buildIssuePath({ key: issue.key, kind: "issue" })}
@@ -335,9 +310,7 @@ function UnassignedRow({
       </div>
       {reasonOpen ? (
         <form className="flex flex-wrap items-end gap-2" onSubmit={declareNone}>
-          {/* The form lays its boxes out in a row, so the label the field wraps the box in is
-              what flexes. An empty reason is refused by `declareNone` rather than by the
-              browser, the box being the shared field now. */}
+          {}
           <MentionField
             body={reason}
             className="min-h-11! text-sm"
@@ -401,9 +374,7 @@ function NotArchitecturalRow({
         {write.pending ? <SavingNote /> : null}
       </div>
       <p className={`text-sm ${textSecondaryOnSurface}`}>
-        {/* No `source`: why the reason is no record is the reading list's
-            `not-architectural-reason` (`DISPATCH_READING_SURFACES`). It is drawn from the tree
-            the architecture read sends of it (`reason_tree`). */}
+        {}
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={issue.reason}
@@ -430,9 +401,6 @@ function RetiredRow({
   tree: ArchitectureTree;
 }): ReactNode {
   const write = useListWrite(issue, project, registry);
-  // The issue's surviving live attachments: its own set's components (`direct`), or the set it
-  // inherits from an ancestor (`inherited`). The picker starts from them so a re-attach adds
-  // the pick instead of replacing the whole set with it.
   const live = (tree.components ?? [])
     .filter((component) =>
       (component.issues ?? []).some(

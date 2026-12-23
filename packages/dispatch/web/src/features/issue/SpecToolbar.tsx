@@ -16,11 +16,8 @@ import type { DocumentToolbar } from "../doc/ProofDocument";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import type { DispatchReferenceRoute } from "../refs/routes";
 
-/** The toolbar's button: a 44 px tap target through tablet widths, 32 px from `md`. */
 const toolbarButton = `min-h-11 shrink-0 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
 
-/** Compact primary-Spec controls displayed at the end of the active issue tab row. `reference`
- *  is the document as shown — the spec, or a historical version of it. */
 export function SpecToolbar({
   isClosed,
   onShowDiffChange,
@@ -40,31 +37,22 @@ export function SpecToolbar({
 }): ReactNode {
   const [copyFeedback, setCopyFeedback] = useState<"copied" | "failed" | undefined>(undefined);
   const [versionsOpen, setVersionsOpen] = useState(false);
-  // The list's value for the version shown: `""` is the current document, as the route says.
   const shown = version === undefined ? "" : String(version);
   const versionLabels = new Map(
     toolbar.versions.map((item) => [
       String(item.number),
-      // A version's summary, as its writer gave it: the reading list's `spec-version-summary`.
       `Version ${item.number}${item.named && item.summary !== null ? ` — ${item.summary}` : ""}`,
     ])
   );
   return (
     <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:ml-auto md:w-auto">
-      {/* The control names itself rather than carrying a separate label element: every option
-          says "version", so the closed list reads as a version picker and the strip still
-          shares the tab row instead of taking a chrome row above the document. Its text box
-          narrows the versions as the reader types. */}
+      {}
       <MultiSelect
         emptyMessage="No version matches that."
         label="Version"
         mode="single"
         onOpenChange={setVersionsOpen}
         onPick={(value) => {
-          // The version shown already is no move, as a `<select>` set to the value it holds
-          // fires nothing. The list put the focus on its trigger before this pick, and the
-          // strip the new route draws is the same one, so the focus is on the trigger at the
-          // version picked.
           if (value !== shown) onVersionChange(value === "" ? null : Number(value));
         }}
         open={versionsOpen}
@@ -80,10 +68,6 @@ export function SpecToolbar({
         aria-label={toolbar.isNamingVersion ? "Naming version…" : "Name version"}
         className={`${toolbarButton} ${secondaryButtonDisabledText}`}
         disabled={isClosed}
-        // Held, not disabled, while the version it names is saving: the naming dialog gives the
-        // focus back to this button as it closes, in the commit before the page learns that the
-        // save has ended (`isNamingVersion`), and a disabled button there would drop that focus
-        // onto the page's body.
         {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
         type="button"
       >

@@ -32,32 +32,10 @@ import {
   enqueueBroadcast,
 } from "./broadcast-queue";
 
-/**
- * The Agents page's hold on its broadcasts (`broadcast-queue.ts`). Send hands its request off at
- * the press (`enqueue`) - the page clears the draft and the selection with it, so the next
- * broadcast can be written at once - and the writes go one request at a time, in press order,
- * each under its key until Dispatch decides it. A send carries its own request, so a waiting send
- * keeps the draft it was pressed with. The request is all a send orders: Dispatch answers as soon
- * as the broadcast is made and delivers behind that answer, so two broadcasts can reach one agent
- * in either order.
- *
- * `rows` is every send the queue holds, newest press first, each with its own state, so a later
- * send never hides an earlier one's failure. Nothing navigates while a send is queued or on the
- * wire; once the only send the strip lists succeeds, and it was pressed on this visit, the page
- * opens its broadcast as it always has, unless the human has already started another
- * (`composing`). While the strip lists any other send, a failure kept from an earlier visit
- * included, the page stays and each row links its broadcast. A sent row leaves with the page; a
- * failed one stays until Retry or Restore draft takes it; and one still out when the page unmounts
- * is shown with its outcome on the next visit, or after a reload.
- */
 export function useBroadcastQueue(composing: boolean): {
   enqueue: (send: BroadcastSend) => void;
-  /** Takes a failed send off the list: for Restore draft to hand its draft back, or for Discard
-   *  to drop one that ended without Dispatch's verdict. */
   dismiss: (row: BroadcastSendRow) => void;
-  /** Sends a failed send's very request again, at the back of the line and in its own row. */
   retry: (row: BroadcastSendRow) => void;
-  /** Stops trying a late send once the attempt in flight settles (Stop trying). */
   stop: (row: BroadcastSendRow) => void;
   rows: readonly BroadcastSendRow[];
 } {
@@ -65,8 +43,6 @@ export function useBroadcastQueue(composing: boolean): {
   const writes = useWrites();
   const rows = useWriteSelection("broadcasts", [EVERY_WRITE], broadcastRows);
   const [openedAt] = useState(Date.now);
-  // A same-tick double press reaches the handler twice before React re-renders without the
-  // composer, so the second would queue the same request; this ref drops it until the next task.
   const press = useSubmitGuard();
   const composingNow = useRef(composing);
   composingNow.current = composing;
@@ -82,8 +58,6 @@ export function useBroadcastQueue(composing: boolean): {
     ) {
       return;
     }
-    // The exclusions travel with the navigation: they are a fact about this send, not about the
-    // broadcast, so the server stores none and this is the only place they can be shown.
     void navigate(`/agents/broadcasts/${only.created.id}`, {
       state: { excluded: only.created.excluded },
     });
@@ -115,9 +89,6 @@ function agentCount(count: number): string {
   return `${count} ${count === 1 ? "agent" : "agents"}`;
 }
 
-/** How a made broadcast's deliveries stand, from each recipient's latest attempt (`undefined`
- *  where it has none): delivering while any is pending, then not delivered to the failed ones,
- *  then queued for the ones not running, else delivered. */
 function deliveriesText(states: readonly (DeliveryAttemptState | undefined)[]): string {
   const count = (wanted: DeliveryAttemptState) => states.filter((state) => state === wanted).length;
   const delivering = count("pending");
@@ -129,8 +100,6 @@ function deliveriesText(states: readonly (DeliveryAttemptState | undefined)[]): 
   return " — delivered";
 }
 
-/** Why sending to `count` ended, in the reader's words. Both named refusals extend
- *  `SendStoppedError`, so each is read before it. */
 function endedReason(error: Error, count: string): string {
   if (error instanceof SendInterruptedError) {
     return error.message;
@@ -144,26 +113,6 @@ function endedReason(error: Error, count: string): string {
   return `Could not send to ${count}: ${error.message}`;
 }
 
-/**
- * The page's sends, one row each, newest press first so the send just pressed is in view: held
- * while the sender's sign-out in another tab is out, saying so; queued, on the wire, still being
- * tried under its key once past its deadline (with Stop trying), sent
- * (linking its broadcast, with the send's exclusions, and how its deliveries stand: delivering
- * while any recipient's is still on its way, from the live feed, then delivered), or refused with
- * the server's reason - or stopped - with Retry and Restore draft. One that ended without
- * Dispatch's verdict (`SendStoppedError`) also offers Discard, since its person can always drop a
- * write nobody refused: one they stopped, in this page or before a reload, or one a reload took up
- * after its request went out, reads `Stopped sending to N agents:` with the error's own words;
- * one a reload interrupted before any request of it went out (`SendInterruptedError`) says so in
- * the error's own words alone; one whose key Dispatch no longer holds (`SendExpiredError`) reads
- * `Sending to N agents ended:` with the error's own words, which say a Retry of it is a new
- * write. A retried send keeps its row's place. Each row shows its text on one line: a sent one
- * the body Dispatch stored, drawn from the tree its answer carries, and any other the draft it
- * holds, since the page holds no answer of a send Dispatch has not made. The strip sits above the
- * composer, outside it, because the composer goes whenever the selection empties - at every
- * press - and a send outlives it. Restore draft refuses, and says why under its row, while the
- * host says putting a draft back would replace one (`restoreRefusal`).
- */
 export function BroadcastSends({
   className = "",
   onDiscard,
@@ -173,7 +122,6 @@ export function BroadcastSends({
   restoreRefusal,
   rows,
 }: {
-  /** Placement only, as the host lays the strip out. */
   className?: string;
   onDiscard: (row: BroadcastSendRow) => void;
   onRestore: (row: BroadcastSendRow) => void;
@@ -213,11 +161,8 @@ export function BroadcastSends({
                   <SentBroadcast created={row.created} />
                 )}
               </span>
-              {/* No `source` on either mount: why a broadcast send is no record is the reading
-                  list's `broadcast-send-row` (`DISPATCH_READING_SURFACES`). */}
+              {}
               {row.status === "sent" ? (
-                // A made broadcast is drawn from Dispatch's answer: the body it stored and the
-                // reading the server made of it (`body_tree`), so the page parses nothing of it.
                 <MarkdownPreview
                   taskComments={WHOLE_TEXT}
                   className={`min-w-0 flex-1 ${textMutedOnSurface}`}
@@ -229,9 +174,6 @@ export function BroadcastSends({
                   wholeText
                 />
               ) : (
-                // A send not made yet - queued, on the wire, late or failed - has no stored text,
-                // so the row draws the draft it holds, which the page parses, as it parses every
-                // write the server has not stored.
                 <MarkdownPreview
                   taskComments={WHOLE_TEXT}
                   className={`min-w-0 flex-1 ${textMutedOnSurface}`}
@@ -246,7 +188,6 @@ export function BroadcastSends({
                 <StopTrying onStop={() => onStop(row)} stopping={row.stopping} />
               ) : null}
               {row.status === "queued" ? (
-                // Never sent, so dropping it sends nothing.
                 <button
                   className={secondaryButtonCompact}
                   onClick={() => onDiscard(row)}
@@ -299,17 +240,6 @@ export function BroadcastSends({
   );
 }
 
-/**
- * A made broadcast's row: its link, its exclusions, and how its deliveries stand. Dispatch answered
- * once it had made the broadcast and goes on delivering behind that answer, finishing each
- * delivery itself, so the row reads the broadcast again as the live feed reports each delivery
- * (`["broadcast"]`, which every recipient's delivery event refreshes): delivering while any
- * recipient's attempt is still pending, then delivered - or not, to a recipient whose attempt
- * failed, which the broadcast's own page retries, or queued, for a recipient the listener knows
- * and that is not running, which gets the message when it runs again. A queued copy is counted on
- * its own, because a message that waits is not a message delivered. The broadcast is made either
- * way; nothing here is a write still unconfirmed.
- */
 function SentBroadcast({ created }: { created: BroadcastCreated }): ReactNode {
   const read = useQuery({ ...broadcastQuery(created.id), initialData: created }).data;
   const states = (read.recipients ?? []).map((recipient) => {

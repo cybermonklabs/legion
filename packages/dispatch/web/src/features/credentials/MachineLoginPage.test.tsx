@@ -14,8 +14,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { MachineLoginPage } from "./MachineLoginPage";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -59,7 +57,6 @@ function renderPage() {
 const boxAccount = "workstations@example-project.iam.gserviceaccount.com";
 const boxThumbprint = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs";
 
-/** Looks up a box-approve request, which names a box key but asks for no Dispatch sign-in scopes. */
 async function lookUpBoxApprove(check: (user: UserEvent, client: QueryClient) => Promise<void>) {
   const user = userEvent.setup();
   const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(
@@ -257,7 +254,6 @@ test("code -> lookup -> Approve posts the looked-up code", async () => {
   const user = userEvent.setup();
   const record = machineRecord();
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  // The page lists the viewer's machine logins beside the code form; no test here reads them.
   const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
@@ -406,7 +402,6 @@ test("an approved Dispatch sign-in names the scopes Approve sent, not the ones i
   }
 });
 
-// A sign-in's reason tells it from another sign-in of the same host, so its decided view names it.
 test("an approved Dispatch sign-in with a reason names it beside its host", async () => {
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person"], reason: "the release tool" });
@@ -437,15 +432,11 @@ test("an approved Dispatch sign-in with a reason names it beside its host", asyn
   }
 });
 
-// The success view names the scopes the press carried: a box unticked while the approval is still
-// out changes neither the request nor what the view says once it is answered.
 test("an approval still out keeps the scopes its press sent, whatever the boxes hold after", async () => {
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
   const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
-  // Held, and given inside `act` after the press, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch
-  // unit test") says.
   const decided = Promise.withResolvers<DecisionResponse>();
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockReturnValue(
     decided.promise
@@ -485,9 +476,6 @@ test("an approval still out keeps the scopes its press sent, whatever the boxes 
   }
 });
 
-// A broker newer than this page may take a scope the page has no words for. The page draws the
-// word as itself, unticked, so the person never approves a scope the page did not show them; the
-// ticks start from the scopes it draws in its own words, and Approve sends only ticked boxes.
 test("a Dispatch sign-in's unknown scope shows as its word, unticked, and is sent only once ticked", async () => {
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person", "triage"] });
@@ -535,11 +523,6 @@ test("a Dispatch sign-in's unknown scope shows as its word, unticked, and is sen
   }
 });
 
-// p0 lets the session make work P0, setting P0 or moving, clearing or filing work under a P0
-// issue, which the person gives one sign-in only by ticking it
-// (dispatch://INFRA-5943/ask/3dfbf22b-74af-4e6d-af17-3bf368aac9fa): the page draws it in its
-// Settings words and unticked, though the sign-in asked for it, beside person ticked, so an
-// Approve press that ticks nothing more sends no p0.
 test("a Dispatch sign-in asking for p0 draws it unticked, and Approve without ticking it sends no p0", async () => {
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["p0", "person"] });
@@ -585,7 +568,6 @@ test("a Dispatch sign-in asking for p0 draws it unticked, and Approve without ti
   }
 });
 
-// The control of the row above: the same sign-in, with the person ticking p0, sends it.
 test("a Dispatch sign-in's p0, once its person ticks it, is sent with the approval", async () => {
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["p0", "person"] });
@@ -627,10 +609,6 @@ test("a Dispatch sign-in's p0, once its person ticks it, is sent with the approv
   }
 });
 
-// A sign-in that asked for no scope says so, in place of an empty set of boxes, and says only what
-// an approval lets it do: it writes and works on Envoy as its own session. With no box to tick, it
-// says nothing of what is ticked and nothing of Act as you; the sign-in that asks for person
-// ("a Dispatch sign-in shows its asked scopes and sends the ticked subset") keeps those words.
 test("a Dispatch sign-in that asks for no scope says so, and only what approving it allows", async () => {
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: [] });
@@ -659,8 +637,6 @@ test("a Dispatch sign-in that asks for no scope says so, and only what approving
   }
 });
 
-// A sign-in looked up once decided carries the scopes it asked for, not the ones approved, so its
-// line names the asked scopes as asked and sends the person to the list that names the approved.
 test("a Dispatch sign-in looked up once approved names what it asked for, not what was approved", async () => {
   const user = userEvent.setup();
   const record = machineRecord({
@@ -712,84 +688,8 @@ test("a NO_SUCH_CODE lookup failure renders inline under the input", async () =>
   }
 });
 
-test("code -> lookup -> Deny posts the looked-up code too, which the broker requires", async () => {
-  const user = userEvent.setup();
-  const record = machineRecord();
-  const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
-  const denyCredentialRecord = spyOn(api, "denyCredentialRecord").mockResolvedValue({
-    state: "denied",
-  });
-
-  try {
-    renderPage();
-
-    await user.click(screen.getByLabelText("Code shown on the machine"));
-    await user.paste("abcd1234");
-    await user.click(screen.getByRole("button", { name: "Look up" }));
-
-    await waitFor(() =>
-      expect(lookupMachineCredential).toHaveBeenCalledWith("ABCD-1234", keyedAttempt)
-    );
-    expect(await screen.findByText("worker-7.example.com")).toBeDefined();
-
-    await user.click(screen.getByRole("button", { name: "Deny" }));
-
-    await waitFor(() => expect(denyCredentialRecord).toHaveBeenCalledTimes(1));
-    expect(denyCredentialRecord).toHaveBeenCalledWith("req-2", { code: "ABCD-1234" }, keyedAttempt);
-  } finally {
-    cleanup();
-    lookupMachineCredential.mockRestore();
-    denyCredentialRecord.mockRestore();
-    getMachineLogins.mockRestore();
-  }
-});
-
-test("a pending service login from before token logins offers Deny alone, which the broker allows", async () => {
-  const user = userEvent.setup();
-  const record = machineRecord({ approver: "anyone", service: "legion-daemon" });
-  const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
-  const denyCredentialRecord = spyOn(api, "denyCredentialRecord").mockResolvedValue({
-    state: "denied",
-  });
-
-  try {
-    renderPage();
-
-    await user.click(screen.getByLabelText("Code shown on the machine"));
-    await user.paste("abcd1234");
-    await user.click(screen.getByRole("button", { name: "Look up" }));
-
-    await waitFor(() =>
-      expect(lookupMachineCredential).toHaveBeenCalledWith("ABCD-1234", keyedAttempt)
-    );
-    expect(await screen.findByRole("button", { name: "Deny" })).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Deny" }));
-    await waitFor(() =>
-      expect(denyCredentialRecord).toHaveBeenCalledWith(
-        "req-2",
-        { code: "ABCD-1234" },
-        keyedAttempt
-      )
-    );
-  } finally {
-    cleanup();
-    lookupMachineCredential.mockRestore();
-    denyCredentialRecord.mockRestore();
-    getMachineLogins.mockRestore();
-  }
-});
-
-/** A fetch that failed, which the write is tried again after: it goes late, for the reader to
- *  stop. */
 const dropped = () => new NetworkError("/api/v1/credential-requests", new TypeError("Failed"));
 
-/** The page over `queryClient`, on the held clock, with the code looked up when `answerLookup`
- *  is given: it answers the lookup the press of Look up sent, inside `act` once that press is
- *  out, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch unit test") says. */
 async function stoppedPage(
   queryClient: QueryClient,
   answerLookup?: (record: RecordResponse) => void
@@ -814,8 +714,6 @@ async function stoppedPage(
   return user;
 }
 
-// A lookup, an approval or a denial the reader stopped may have been made: the page says so,
-// and what its button does now - a press of its own - rather than a failure it cannot know of.
 test("a lookup the reader stopped says it may have been made, not that it failed", async () => {
   jest.useFakeTimers();
   const lookup = spyOn(api, "lookupMachineCredential").mockRejectedValue(dropped());

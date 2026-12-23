@@ -40,10 +40,6 @@ export function KeptWriteNotice({
   );
 }
 
-/** A kept write as a control's own hook reads it for the subject it controls (`useAskHandOn`,
- *  `useAskSnooze`, `useInboxDismiss`): what the control says of it (`keptNote`) - not sent, not
- *  confirmed, or Dispatch's refusal of a control's own Retry of it - whether that note is an
- *  `alert` (`KeptSurfaceWrite.alert`), and its Retry and Discard. */
 export interface KeptNote {
   readonly alert: boolean;
   readonly discard: () => void;
@@ -51,7 +47,6 @@ export interface KeptNote {
   readonly retry: () => void;
 }
 
-/** `kept` drawn as every kept write is (`KeptWriteNotice`); every other prop goes on the line. */
 export function KeptNoteNotice({
   kept,
   ...line

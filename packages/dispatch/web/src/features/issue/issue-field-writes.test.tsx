@@ -61,11 +61,6 @@ import { RepoControl } from "./RepoControl";
 import { useIssueDueDate } from "./useIssueDueDate";
 import { useIssueFieldWrite } from "./useIssueFieldWrite";
 
-// The rows of dispatch://INFRA-299: every pick of a priority, an assignee or a repository joins
-// the page's write store as it is made, on its issue's line, and the pick's write - not the
-// picker - keeps it on screen over every answer until Dispatch has stored it.
-
-/** The refused pick the picker still shows, identified by the key it sent. */
 function claimedPick(key: string | undefined) {
   return expect.objectContaining({ claimed: true, key, status: "refused" });
 }
@@ -147,20 +142,13 @@ const detailKey = issueQuery(issue.key).queryKey;
 const listKey = ["issues", "project", issue.project] as const;
 const inboxKey = ["inbox"] as const;
 
-/** What Dispatch stores of CORE-1 that a pick or a read of it carries. */
 type Stored = Pick<Issue, "assignee" | "priority" | "updated_at">;
 
-/** Dispatch's side of the three reads a pick shows on: each read is composed as it reaches
- *  Dispatch, from what Dispatch stores then, and answers once the row lets the reads it holds go
- *  (`hold`). */
 interface Reads {
   readonly detail: () => Promise<IssueDetails>;
   readonly inbox: () => Promise<InboxRow[]>;
   readonly list: () => Promise<IssueSummary[]>;
-  /** Holds every read that starts from now on until the returned function lets them answer. */
   readonly hold: () => () => void;
-  /** What Dispatch stores from now on: a save landed - the priority, and the assignee and the
-   *  moment of the change (`updated_at`) where `change` names them. */
   readonly store: (
     priority: IssuePriority | null,
     change?: Partial<Pick<Stored, "assignee" | "updated_at">>
@@ -203,13 +191,10 @@ function dispatchReads(): Reads {
   };
 }
 
-/** The page's query client, signed in, holding CORE-1 as Dispatch last answered it on its detail,
- *  its project's list and the Inbox. */
 function signedIn(): DispatchQueryClient {
   return signedInHolding([detailKey, details], [listKey, [summary]], [inboxKey, [inboxRow]]);
 }
 
-/** A priority picker, as every surface renders one: with the priority it reads from the issue. */
 function CachedPriority({ reads }: { reads: Reads }): ReactNode {
   const cached = useQuery({
     ...issueQuery(issue.key),
@@ -220,8 +205,6 @@ function CachedPriority({ reads }: { reads: Reads }): ReactNode {
   return <PriorityControl issueKey={cached.data.key} priority={issuePriority(cached.data)} />;
 }
 
-/** The three surfaces a priority shows on beside its picker: the issue, a project list's row and
- *  an Inbox row, each reading its own query. */
 function Surfaces({ reads }: { reads: Reads }): ReactNode {
   const forever = { staleTime: Number.POSITIVE_INFINITY };
   const detail = useQuery({ ...issueQuery(issue.key), ...forever, queryFn: reads.detail });
@@ -236,12 +219,10 @@ function Surfaces({ reads }: { reads: Reads }): ReactNode {
   );
 }
 
-/** Renders `children` in the app `client` is the query client of. */
 function renderIn(client: DispatchQueryClient, children: ReactNode): RenderResult {
   return render(<QueryClientProvider client={client}>{children}</QueryClientProvider>);
 }
 
-/** The priority each cache holds for CORE-1 now. */
 function cachedPriorities(client: DispatchQueryClient) {
   return {
     detail: client.getQueryData<IssueDetails>(detailKey)?.priority,
@@ -250,7 +231,6 @@ function cachedPriorities(client: DispatchQueryClient) {
   };
 }
 
-/** The priority each surface shows for CORE-1 now. */
 function shownPriorities() {
   return {
     detail: screen.getByTestId("issue-priority").textContent,
@@ -259,26 +239,19 @@ function shownPriorities() {
   };
 }
 
-/** The priority lists of CORE-1 the page draws: the triggers of the shared list's single picks,
- *  each named `Priority of CORE-1` and then the priority it shows. */
 function priorityTriggers(): HTMLElement[] {
   return screen.getAllByRole("button", { name: pickNamed("Priority of CORE-1") });
 }
 
-/** Picks `priority` - `P0` to `P3`, or `Unset` - from the `index`th priority list of CORE-1,
- *  as a reader does: a press of its trigger, then of the option. The trigger is found once: it is
- *  the same element with its list open or shut. */
 async function pickPriority(user: UserEvent, priority: string, index = 0): Promise<void> {
   const trigger = priorityTriggers()[index] as HTMLElement;
   await pickIn(user, () => trigger, priority);
 }
 
-/** The priority the `index`th priority list of CORE-1 shows: `P0` to `P3`, or `Priority`. */
 function shownPriority(index = 0): string {
   return shownBy(priorityTriggers()[index] as HTMLElement);
 }
 
-/** A save Dispatch answers by storing the change: its answer is the issue with it. */
 const stores = (_key: string, input: UpdateIssueInput): Promise<Issue> =>
   Promise.resolve({ ...issue, ...input } as Issue);
 
@@ -292,8 +265,6 @@ test("each pick joins the issue's line in the write store when it is made", asyn
   try {
     await pickPriority(user, "P0");
     await pickPriority(user, "P3");
-    // The second pick is the store's from its press, behind the first on `issue:CORE-1`, so it
-    // is kept for a reload and goes out after the first whatever becomes of the picker.
     expect(
       writesOf(client)
         .rows()
@@ -330,7 +301,6 @@ test("a pick behind a waiting pick of the same field takes it out: one request c
       ["CORE-1 set to P0", "sending"],
       ["CORE-1 set to P2", "queued"],
     ]);
-    // The pick taken out puts nothing back: every cache shows the newest.
     expect(shownPriority()).toBe("P2");
     expect(cachedPriorities(client)).toEqual({ detail: 2, inbox: 2, list: 2 });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -351,8 +321,6 @@ test("a pick behind a waiting pick of the same field takes it out: one request c
   }
 });
 
-// An Inbox row and its reading pane each draw a picker of the issue's priority: a pick in one
-// takes out a waiting pick of the other, as two picks in one picker do.
 test("two pickers of one field share one line: a pick in either takes out the other's waiting pick", async () => {
   const first = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches()
@@ -397,8 +365,6 @@ test("two pickers of one field share one line: a pick in either takes out the ot
   }
 });
 
-// A pick takes out only the waiting picks of its own field: every other write of the issue that
-// waits in its line - its status, its labels, a board move, a pick of another field - is sent.
 test("a pick takes out no waiting write of the issue but a pick of its own field", async () => {
   const first = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches()
@@ -494,7 +460,6 @@ test("a refused pick shows Dispatch's reason with Retry and puts back the assign
     )
     .mockResolvedValueOnce({ ...issue, assignee: "carol", last_seq: 3 });
   const client = signedIn();
-  // The issue's read, which the test seeds: the one asked of it is the issue read again.
   const detailRead = mock(() =>
     Promise.reject<IssueDetails>(new Error("the test seeds this query"))
   );
@@ -511,23 +476,17 @@ test("a refused pick shows Dispatch's reason with Retry and puts back the assign
   const user = userEvent.setup();
   const trigger = () => screen.getByRole("button", { name: pickNamed("Assignee of CORE-1") });
   try {
-    // The people are read once the reader reaches for the control, and its list, opened, holds
-    // them.
     await user.hover(trigger());
     await user.click(trigger());
     await waitFor(() => expect(rows(panelOf(trigger())).length).toBe(4));
     await pickIn(user, trigger, "bob");
     await waitFor(() => expect(client.getQueryData<IssueDetails>(detailKey)?.last_seq).toBe(2));
-    // The landing has the issue read again, as Dispatch now holds it.
     await waitFor(() => expect(detailRead).toHaveBeenCalledTimes(1));
     await pickIn(user, trigger, "carol");
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent('"carol" has not signed in to Dispatch');
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
-    // So does the refusal.
     await waitFor(() => expect(detailRead).toHaveBeenCalledTimes(2));
-    // Back on the assignee Dispatch stored last, which the landing answered: not the one the
-    // issue had before the first pick.
     expect(shownBy(trigger())).toBe("bob");
     expect(client.getQueryData<IssueSummary[]>(listKey)?.[0]?.assignee).toBe("bob");
     const [row] = client.getQueryData<InboxRow[]>(inboxKey) ?? [];
@@ -545,8 +504,6 @@ test("a refused pick shows Dispatch's reason with Retry and puts back the assign
   }
 });
 
-// The screen shows the newer pick, which Dispatch will store last, so the older one's refusal is
-// reported with no Retry: a Retry would join the back of the line and be stored last.
 test("an older pick refused while a newer one is live keeps the newer one on screen and reports the refusal with no Retry until the newer one lands", async () => {
   const first = Promise.withResolvers<Issue>();
   const second = Promise.withResolvers<Issue>();
@@ -578,7 +535,6 @@ test("an older pick refused while a newer one is live keeps the newer one on scr
     });
     await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
     expect(bodies(patchIssue)).toEqual([{ priority: 0 }, { priority: 2 }]);
-    // Dispatch holds the newer pick now: the refusal has nothing left to report.
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     expect(shownPriority()).toBe("P2");
   } finally {
@@ -587,9 +543,6 @@ test("an older pick refused while a newer one is live keeps the newer one on scr
   }
 });
 
-// The other way the report ends: the person picks again while the newer pick is still out. The
-// new pick is the one the screen shows and Dispatch stores last, so the older refusal has nothing
-// left to report.
 test("an older pick refused while a newer one is live reports the refusal with no Retry until the person picks again", async () => {
   const first = Promise.withResolvers<Issue>();
   const second = Promise.withResolvers<Issue>();
@@ -613,7 +566,6 @@ test("an older pick refused while a newer one is live reports the refusal with n
     expect(alert).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 
-    // P2 is still out when the person picks P3: the report clears with the press.
     await pickPriority(user, "P3");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(shownPriority()).toBe("P3");
@@ -634,8 +586,6 @@ test("an older pick refused while a newer one is live reports the refusal with n
   }
 });
 
-// "Until the person picks again" holds whatever picker they pick in: a pick of the field in
-// another picker of it - the Inbox drawer's row over the issue page - ends the report too.
 test("an older pick refused while a newer one is live reports the refusal with no Retry until the person picks again in another picker of the field", async () => {
   const first = Promise.withResolvers<Issue>();
   const second = Promise.withResolvers<Issue>();
@@ -671,7 +621,6 @@ test("an older pick refused while a newer one is live reports the refusal with n
     expect(alert).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 
-    // P2 is still out when the person picks P3 in the drawer's row: the issue page's report ends.
     await pickPriority(user, "P3", 1);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(priorityTriggers().map(shownBy)).toEqual(["P3", "P3"]);
@@ -691,7 +640,6 @@ test("an older pick refused while a newer one is live reports the refusal with n
   }
 });
 
-/** Has the page's store make a save of CORE-1's status, from the issue page's header. */
 function saveStatus(client: DispatchQueryClient): void {
   act(() => {
     void writesOf(client)
@@ -709,8 +657,6 @@ function saveStatus(client: DispatchQueryClient): void {
 
 const closed = () => new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" });
 
-// The report stands for the newer pick of its field, not for any write of the issue: a save of
-// another field that lands meanwhile - the issue's status - leaves it as it is.
 test("an older pick's refusal reported with no Retry stays while a save of another field of the issue lands, until the newer pick lands", async () => {
   const first = Promise.withResolvers<Issue>();
   const status = Promise.withResolvers<Issue>();
@@ -740,7 +686,6 @@ test("an older pick's refusal reported with no Retry stays while a save of anoth
       await status.promise;
     });
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(3));
-    // The status landed and P2 is out: the refusal still stands for the newer pick.
     expect(screen.getByRole("alert")).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(
       within(screen.getByRole("alert")).queryByRole("button", { name: "Retry" })
@@ -760,10 +705,6 @@ test("an older pick's refusal reported with no Retry stays while a save of anoth
   }
 });
 
-// A refused save of the field of another kind - the priority set from the issues table - that the
-// reader retries from the Pending changes list while an older pick is out joins the back of the
-// line, behind the pick: from its Retry on it is a newer live write of the field. Its landing ends
-// the pick's refusal reported with no Retry, as a newer pick's does.
 test("an older pick's refusal reported with no Retry ends once a save of the field retried before that refusal lands", async () => {
   const table = Promise.withResolvers<Issue>();
   const first = Promise.withResolvers<Issue>();
@@ -783,7 +724,6 @@ test("an older pick's refusal reported with no Retry ends once a save of the fie
   );
   const user = userEvent.setup();
   try {
-    // P3 from the table goes out first, and the pick of P0 waits behind it.
     act(() => {
       void writesOf(client)
         .run({
@@ -802,7 +742,6 @@ test("an older pick's refusal reported with no Retry ends once a save of the fie
       await table.promise.catch(() => undefined);
     });
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 3 }, { priority: 0 }]));
-    // P0 is out when the reader retries P3: it joins the line again, behind P0.
     const pending = within(screen.getByTestId("pending-writes"));
     await user.click(pending.getByRole("button", { name: "Retry" }));
     await act(async () => {
@@ -823,7 +762,6 @@ test("an older pick's refusal reported with no Retry ends once a save of the fie
       await again.promise;
     });
     await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
-    // Dispatch holds P3, saved after the refused pick: the refusal has nothing left to report.
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     expect(shownPriority()).toBe("P3");
   } finally {
@@ -832,8 +770,6 @@ test("an older pick's refusal reported with no Retry ends once a save of the fie
   }
 });
 
-/** Two pickers of CORE-1's priority, on the issue page and in the Inbox drawer opened over it,
- *  each with its own report. */
 function renderTwoPickers(client: DispatchQueryClient, reads: Reads): RenderResult {
   return renderIn(
     client,
@@ -852,8 +788,6 @@ function renderTwoPickers(client: DispatchQueryClient, reads: Reads): RenderResu
 const onPage = () => within(screen.getByRole("region", { name: "Issue page" }));
 const inDrawer = () => within(screen.getByRole("region", { name: "Inbox drawer" }));
 
-// The newer pick ends without landing and no other newer write of the field is left: the older
-// refusal is then a refused pick with no newer live pick of its field, which R3 reports with Retry.
 test("an older pick's refusal reported with no Retry offers Retry once the newer pick, made in another picker, is refused", async () => {
   const first = Promise.withResolvers<Issue>();
   const second = Promise.withResolvers<Issue>();
@@ -917,7 +851,6 @@ test("an older pick's refusal reported with no Retry offers Retry once the newer
     const reported = await onPage().findByRole("alert");
     expect(within(reported).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 
-    // P2 still waits behind the status: the person discards it from the Pending changes list.
     const pending = inDrawer().getByTestId("pending-writes");
     expect(pending).toHaveTextContent("CORE-1 set to P2 — Waiting to send");
     await user.click(within(pending).getByRole("button", { name: "Discard" }));
@@ -935,9 +868,6 @@ test("an older pick's refusal reported with no Retry offers Retry once the newer
   }
 });
 
-/** Makes each of `picks`, a priority, in a page whose first save never answers, and reloads: the
- *  page that made them goes (its kept writes with it), and the next one finds what the tab kept,
- *  as pressed `pressedAgo` before the reload, and takes it up signed in as the same person. */
 async function pickAndReload(picks: readonly string[], pressedAgo: number) {
   const client = signedIn();
   const view = renderIn(client, <CachedPriority reads={dispatchReads()} />);
@@ -961,15 +891,12 @@ test("picks kept across a reload are sent again within five minutes, in the orde
     });
   try {
     const after = await pickAndReload(["0", "3"], 0);
-    // The page after the reload holds nothing yet: the first read of the issue to answer, which
-    // Dispatch composed before it had either pick, has the newest pick laid over it.
     const reads = dispatchReads();
     await act(() => after.fetchQuery({ ...issueQuery(issue.key), queryFn: reads.detail }));
     expect(after.getQueryData<IssueDetails>(detailKey)?.priority).toBe(3);
 
     await act(async () => resent.resolve());
     await waitFor(() => expect(writesOf(after).rows()).toEqual([]));
-    // The first page sent the first pick; the next sends it again under its key, then the second.
     expect(bodies(patchIssue)).toEqual([{ priority: 0 }, { priority: 0 }, { priority: 3 }]);
     const keys = patchIssue.mock.calls.map((call) => call[2].key);
     expect(keys[1]).toBe(keys[0] as string);
@@ -1007,8 +934,6 @@ test("picks kept across a reload for more than five minutes are not sent again, 
   }
 });
 
-/** Has `client` read CORE-1's detail, its project's list and the Inbox, as Dispatch answers
- *  them through `reads`. */
 function readAll(client: DispatchQueryClient, reads: Reads) {
   return act(() =>
     Promise.all([
@@ -1019,9 +944,6 @@ function readAll(client: DispatchQueryClient, reads: Reads) {
   );
 }
 
-// Case 3 of the roll-back row: a page after a reload holds nothing when its kept picks start
-// again, so the value Dispatch last confirmed is the field in its newest answer since the reload -
-// not its first, and never one from before it - read before the newest pick is shown over it.
 test("picks kept across a reload and refused put back the priority of Dispatch's newest answer since it, on every surface, before the issue is read again", async () => {
   const refuse = Promise.withResolvers<void>();
   const patchIssue = answerIssuePatches()
@@ -1033,18 +955,14 @@ test("picks kept across a reload and refused put back the priority of Dispatch's
   let surfaces: RenderResult | undefined;
   try {
     const after = await pickAndReload(["0", "3"], 0);
-    // The page after the reload draws the issue, its project's list and the Inbox: its first
-    // answers carry P1, the priority Dispatch held before either pick.
     const reads = dispatchReads();
     surfaces = renderIn(after, <Surfaces reads={reads} />);
     await waitFor(() =>
       expect(shownPriorities()).toEqual({ detail: "P3", inbox: "P3", list: "P3" })
     );
-    // Another person sets P2, and the next answers carry it.
     reads.store(2);
     await readAll(after, reads);
     expect(shownPriorities()).toEqual({ detail: "P3", inbox: "P3", list: "P3" });
-    // The reads the refusal starts are held until what it put back is checked.
     const answerReads = reads.hold();
 
     await act(async () => refuse.resolve());
@@ -1065,7 +983,6 @@ test("picks kept across a reload and refused put back the priority of Dispatch's
   }
 });
 
-/** The row of the write labelled `label` in the shell's Pending changes list. */
 function pendingRow(label: string) {
   const row = within(screen.getByTestId("pending-writes"))
     .getByText(label, { exact: false })
@@ -1074,10 +991,6 @@ function pendingRow(label: string) {
   return within(row);
 }
 
-// R3: a pick puts a value back only if the page showed it. A pick a reload kept for more than
-// five minutes stands refused in the Pending changes list and never joined its line, so nothing
-// showed it. A later pick of P2 lands, and another person's P0 is read. The reader then discards
-// the kept pick: the page keeps P0, Dispatch's newest answer, and reads nothing again.
 test("a pick a reload kept refused, which the page never showed, puts nothing back when it is discarded: the page keeps Dispatch's newest answer", async () => {
   const patchIssue = answerIssuePatches()
     .mockImplementationOnce(() => Promise.withResolvers<Issue>().promise)
@@ -1103,25 +1016,21 @@ test("a pick a reload kept refused, which the page never showed, puts nothing ba
       expect(shownPriorities()).toEqual({ detail: "P1", inbox: "P1", list: "P1" })
     );
     expect(line()).toEqual([["CORE-1 set to P3", "refused"]]);
-    // A later pick of P2 lands, and the app reads the issue, the list and the Inbox again.
     reads.store(2);
     await pickPriority(user, "P2");
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 3 }, { priority: 2 }]));
     await waitFor(() => expect(line()).toEqual([["CORE-1 set to P3", "refused"]]));
     await waitFor(() => expect(after.isFetching()).toBe(0));
     expect(shownPriorities()).toEqual({ detail: "P2", inbox: "P2", list: "P2" });
-    // Another person sets P0, and every surface reads it.
     reads.store(0);
     await readAll(after, reads);
     expect(shownPriorities()).toEqual({ detail: "P0", inbox: "P0", list: "P0" });
-    // A read the Discard started would be held, so what shows is what the Discard left.
     const answerReads = reads.hold();
 
     await user.click(pendingRow("CORE-1 set to P3").getByRole("button", { name: "Discard" }));
     await waitFor(() => expect(writesOf(after).rows()).toEqual([]));
     expect(cachedPriorities(after)).toEqual({ detail: 0, inbox: 0, list: 0 });
     expect(shownPriorities()).toEqual({ detail: "P0", inbox: "P0", list: "P0" });
-    // Nothing was put back, so nothing is read again.
     expect(after.isFetching()).toBe(0);
     answerReads();
   } finally {
@@ -1130,11 +1039,6 @@ test("a pick a reload kept refused, which the page never showed, puts nothing ba
   }
 });
 
-// R3: a refusal puts a value back once. A pick a reload kept refused is retried from the Pending
-// changes list: it joins its line and shows, Dispatch refuses it, and the value Dispatch last
-// confirmed is put back. Another person's P0 is then read. The pick still stands refused in the
-// list, and the reader discards it: that puts nothing back a second time, so the page keeps P0
-// and reads nothing again.
 test("a pick a reload kept, retried and refused again, puts nothing back a second time when it is then discarded", async () => {
   const again = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches()
@@ -1155,7 +1059,6 @@ test("a pick a reload kept, retried and refused again, puts nothing back a secon
     await waitFor(() =>
       expect(shownPriorities()).toEqual({ detail: "P1", inbox: "P1", list: "P1" })
     );
-    // Retried, the pick shows; refused, it puts back P1 and the page reads again.
     await user.click(pendingRow("CORE-1 set to P3").getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 3 }, { priority: 3 }]));
     expect(shownPriorities()).toEqual({ detail: "P3", inbox: "P3", list: "P3" });
@@ -1172,11 +1075,9 @@ test("a pick a reload kept, retried and refused again, puts nothing back a secon
     );
     await waitFor(() => expect(after.isFetching()).toBe(0));
     expect(shownPriorities()).toEqual({ detail: "P1", inbox: "P1", list: "P1" });
-    // Another person sets P0, and every surface reads it.
     reads.store(0);
     await readAll(after, reads);
     expect(shownPriorities()).toEqual({ detail: "P0", inbox: "P0", list: "P0" });
-    // A read the Discard started would be held, so what shows is what the Discard left.
     const answerReads = reads.hold();
 
     await user.click(pendingRow("CORE-1 set to P3").getByRole("button", { name: "Discard" }));
@@ -1191,12 +1092,6 @@ test("a pick a reload kept, retried and refused again, puts nothing back a secon
   }
 });
 
-// R3: a refusal reported with no Retry stands until a newer write of the field lands, and a
-// write is as new as its last place in the line. A pick of P3 a reload kept stands refused in the
-// Pending changes list. P0 is picked and refused while P2, picked after it, is live: reported,
-// with no Retry. The reader retries the kept P3, which joins the back of the line, behind P2;
-// P2 is refused, and P3 goes out, lands and is stored. P3 is the newest write of the priority and
-// Dispatch holds it, so the report ends.
 test("a refusal reported with no Retry ends once a kept pick the reader retried after it lands", async () => {
   const older = Promise.withResolvers<Issue>();
   const newer = Promise.withResolvers<Issue>();
@@ -1229,7 +1124,6 @@ test("a refusal reported with no Retry ends once a kept pick the reader retried 
     const reported = await screen.findByRole("alert");
     expect(within(reported).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 
-    // P2 is out when the reader retries the kept P3: it joins the line again, behind P2.
     await user.click(pendingRow("CORE-1 set to P3").getByRole("button", { name: "Retry" }));
     expect(writesOf(after).rows()).toEqual([
       expect.objectContaining({ label: "CORE-1 set to P3", status: "queued" }),
@@ -1252,7 +1146,6 @@ test("a refusal reported with no Retry ends once a kept pick the reader retried 
         { priority: 3 },
       ])
     );
-    // P3 is live behind the refused P2: the refusal is still reported with no Retry.
     expect(
       within(screen.getByRole("alert")).queryByRole("button", { name: "Retry" })
     ).not.toBeInTheDocument();
@@ -1264,7 +1157,6 @@ test("a refusal reported with no Retry ends once a kept pick the reader retried 
       await retried.promise;
     });
     await waitFor(() => expect(writesOf(after).rows()).toEqual([]));
-    // Dispatch holds P3, the newest write of the priority: the refusal has nothing left to report.
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     expect(shownPriority()).toBe("P3");
   } finally {
@@ -1273,10 +1165,6 @@ test("a refusal reported with no Retry ends once a kept pick the reader retried 
   }
 });
 
-// Case 4 of the roll-back row: a lapse lets go of every value confirmed (`reset`), and the app
-// empties its cache (`AuthGate`) and draws the page again once the same person signs in, while
-// the pick is still out: the value put back is the field in Dispatch's newest answer since that
-// sign-in.
 test("a pick refused after a lapse and the same person's sign-in puts back the priority of Dispatch's newest answer since the sign-in, on every surface, before the issue is read again", async () => {
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementationOnce(() => save.promise);
@@ -1304,18 +1192,14 @@ test("a pick refused after a lapse and the same person's sign-in puts back the p
       client.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
     });
     act(() => writes.signedIn("alice"));
-    // The page drawn after the sign-in: its first answers carry P1, the priority Dispatch held
-    // before the pick.
     const reads = dispatchReads();
     surfaces = renderIn(client, <Surfaces reads={reads} />);
     await waitFor(() =>
       expect(shownPriorities()).toEqual({ detail: "P0", inbox: "P0", list: "P0" })
     );
-    // Another person sets P2, and the next answers carry it.
     reads.store(2);
     await readAll(client, reads);
     expect(shownPriorities()).toEqual({ detail: "P0", inbox: "P0", list: "P0" });
-    // The reads the refusal starts are held until what it put back is checked.
     const answerReads = reads.hold();
 
     await act(async () => {
@@ -1337,9 +1221,6 @@ test("a pick refused after a lapse and the same person's sign-in puts back the p
   }
 });
 
-/** A pick of P0 out on a page that read CORE-1 at P1, whose writes `drop` then has the store
- *  drop, with every read sent from then on held: what the store holds, and what each cache and
- *  each surface shows, right after the drop. */
 async function dropPick(drop: (writes: Writes) => void) {
   const patchIssue = answerIssuePatches().mockImplementation(
     () => Promise.withResolvers<Issue>().promise
@@ -1378,23 +1259,16 @@ async function dropPick(drop: (writes: Writes) => void) {
   }
 }
 
-/** What a dropped pick of P0 leaves on a page that read CORE-1 at P1, before any read answers. */
 const putBackAtOnce = {
   cached: { detail: 1, inbox: 1, list: 1 },
   held: 0,
   shown: { detail: "P1", inbox: "P1", list: "P1" },
 };
 
-// R3: a dropped pick puts back the value Dispatch last confirmed, as a refused one does. Another
-// person signs in on the page while P0 is out: the store drops the pick, and the page shows P1,
-// which Dispatch answered the person before, from the drop on - not P0 until a read answers. The
-// store lets go of what Dispatch answered that person only after it has dropped their writes.
 test("a pick dropped as another person signs in on the page puts back the priority Dispatch last confirmed at once, before any read answers", async () => {
   expect(await dropPick((writes) => writes.signedIn("bob"))).toEqual(putBackAtOnce);
 });
 
-// The same where a lapse drops the pick: its person's sign-out in another tab held their writes
-// here, and the lapse is that sign-out landing (`Writes.dropLogin`).
 test("a pick dropped as its person's sign-out in another tab lands puts back the priority Dispatch last confirmed at once, before any read answers", async () => {
   const lapse = (writes: Writes) => {
     writes.holdFor("alice");
@@ -1416,8 +1290,6 @@ test("an answer that lands while a pick is unsaved keeps the pick on the issue, 
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 2 }]));
     picker.unmount();
 
-    // Reads composed before Dispatch has the pick, answered while it is out, and the answer of
-    // another write to the issue, merged: each holds the old priority.
     await act(() =>
       Promise.all(
         [detailKey, listKey, inboxKey].map((queryKey) => client.refetchQueries({ queryKey }))
@@ -1426,7 +1298,6 @@ test("an answer that lands while a pick is unsaved keeps the pick on the issue, 
     act(() => mergeIssue(client, { ...issue, priority: 1, title: "Review the spec again" }));
     expect(cachedPriorities(client)).toEqual({ detail: 2, inbox: 2, list: 2 });
     expect(shownPriorities()).toEqual({ detail: "P2", inbox: "P2", list: "P2" });
-    // The answer is taken whole but for the pick: the title the merge carried is shown.
     expect(client.getQueryData<IssueDetails>(detailKey)?.title).toBe("Review the spec again");
 
     reads.store(2);
@@ -1454,7 +1325,6 @@ test("a read that answers after the pick landed with the value from before it do
   try {
     await pickPriority(user, "P2");
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 2 }]));
-    // Three reads reach Dispatch before the save does, and are still out when it lands.
     const answerEarlyReads = reads.hold();
     const early = Promise.all(
       [detailKey, listKey, inboxKey].map((queryKey) => client.refetchQueries({ queryKey }))
@@ -1466,8 +1336,6 @@ test("a read that answers after the pick landed with the value from before it do
     });
     await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
 
-    // Their answers land after the landing, each carrying the priority from before the pick; the
-    // reads the landing asks for are still out.
     const answerLateReads = reads.hold();
     await act(async () => {
       answerEarlyReads();
@@ -1488,12 +1356,6 @@ test("a read that answers after the pick landed with the value from before it do
   }
 });
 
-// A read held at a landing that the page then cancels (`cancelQueries`, as a board's drop, the
-// Inbox's writes and a components save do) is given up: its answer never lands, and the list
-// keeps the landed value. The watch of the client's picks lives as long as the client does, so
-// the list's next read, sent after the landing, answers for itself: with P3, which another person
-// set since. No row sees the cancel end the read's hold: the next read ends it as it is sent, so
-// the hold's end at the cancel (`givenUp` in `answered`) frees its memory and nothing more.
 test("a read held at a landing that is then cancelled leaves the list at the landed value, and its next read answers for itself", async () => {
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
@@ -1505,8 +1367,6 @@ test("a read held at a landing that is then cancelled leaves the list at the lan
   try {
     await pickPriority(user, "P2");
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 2 }]));
-    // A read of the project's list reaches Dispatch before the save does, and is out when it
-    // lands: the landing holds it.
     void client.prefetchQuery({ queryFn: reads.list, queryKey: listKey });
     reads.store(2);
     await act(async () => {
@@ -1530,10 +1390,6 @@ test("a read held at a landing that is then cancelled leaves the list at the lan
   }
 });
 
-// A read sent before a write of the field landed is older than that write's answer, whenever it
-// arrives: P2 lands while P0 waits behind it and three reads sent before the landing are out;
-// their answers, carrying P1 from before P2, land after it, and P0 is then refused. What it puts
-// back is P2, Dispatch's answer to the landing, not P1.
 test("a read sent before a pick landed that answers after it is older than the landing: a refusal after it puts back the landed value", async () => {
   const save = Promise.withResolvers<Issue>();
   const refusal = Promise.withResolvers<Issue>();
@@ -1564,7 +1420,6 @@ test("a read sent before a pick landed that answers after it is older than the l
       await early;
     });
     expect(shownPriorities()).toEqual({ detail: "P0", inbox: "P0", list: "P0" });
-    // The reads the refusal starts are held until what it put back is checked.
     const answerReads = reads.hold();
 
     await act(async () => {
@@ -1585,13 +1440,6 @@ test("a read sent before a pick landed that answers after it is older than the l
   }
 });
 
-// R2 and R3: once the last live write of the field ends, every page shows the value Dispatch
-// stored, and a read sent before a write of the field landed is older than that write's answer,
-// whenever it arrives. P2 lands while P0, picked after it, is live, and reads of the issue, the
-// project's list and the Inbox sent before the landing are out. P0 is refused before they answer,
-// and P2 is put back. Their answers then land with P1, from before P2, and every surface keeps P2:
-// the list and the Inbox, which no rule of their own keeps from an older answer, as the issue,
-// whose query keeps the landing's newer answer (`issueQuery`).
 test("a read sent before a pick landed that answers after a later pick's refusal does not show the value from before the landing", async () => {
   const save = Promise.withResolvers<Issue>();
   const refusal = Promise.withResolvers<Issue>();
@@ -1613,12 +1461,10 @@ test("a read sent before a pick landed that answers after a later pick's refusal
     await pickPriority(user, "P2");
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 2 }]));
     await pickPriority(user, "P0");
-    // Three reads reach Dispatch before the save of P2 does.
     const answerEarlyReads = reads.hold();
     const early = Promise.all(
       [detailKey, listKey, inboxKey].map((queryKey) => client.refetchQueries({ queryKey }))
     );
-    // Every read sent from now on - those the refusal starts - waits.
     const answerLaterReads = reads.hold();
     reads.store(2, { updated_at: landedAt });
     await act(async () => {
@@ -1674,7 +1520,6 @@ test("a refused priority pick with no newer live pick puts back the confirmed pr
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(cachedPriorities(client)).toEqual({ detail: 1, inbox: 1, list: 1 });
     expect(shownPriority()).toBe("P1");
-    // The issue is read again, as Dispatch holds it.
     await waitFor(() => expect(detailRead).toHaveBeenCalledTimes(1));
     expect(shownPriority()).toBe("P1");
   } finally {
@@ -1683,11 +1528,6 @@ test("a refused priority pick with no newer live pick puts back the confirmed pr
   }
 });
 
-// Case 1 of the roll-back row, the sequence that tells the value Dispatch last confirmed from the
-// value before a pick: P1 goes out, P2 waits behind it, P1 is refused while P2 is live, then P2 is
-// refused. The value on screen before the pick of P2 was P1, which Dispatch never stored; what it
-// last confirmed is the P3 the issue showed at the first pick, which shows before the issue's
-// read again answers.
 test("a refused pick whose older pick was refused before it puts back the priority shown at the first pick, not the older pick, with the fixed line and Retry, and reads the issue again", async () => {
   const first = Promise.withResolvers<Issue>();
   const second = Promise.withResolvers<Issue>();
@@ -1715,7 +1555,6 @@ test("a refused pick whose older pick was refused before it puts back the priori
       ["CORE-1 set to P2", "queued"],
     ]);
 
-    // P1 is refused with P2 live: P2 stays on screen, and the refusal is reported with no Retry.
     await act(async () => {
       first.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
       await first.promise.catch(() => undefined);
@@ -1727,11 +1566,8 @@ test("a refused pick whose older pick was refused before it puts back the priori
     expect(shownPriority()).toBe("P2");
     expect(cachedPriorities(client)).toEqual({ detail: 2, inbox: 2, list: 2 });
     const readsBefore = detailRead.mock.calls.length;
-    // The issue's read again is held until the roll-back is checked, so what shows is the
-    // roll-back's alone.
     const answerReads = reads.hold();
 
-    // P2 is refused with no newer live pick: back on P3, the value Dispatch last confirmed.
     await act(async () => {
       second.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
       await second.promise.catch(() => undefined);
@@ -1743,7 +1579,6 @@ test("a refused pick whose older pick was refused before it puts back the priori
     expect(alert).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(shownPriority()).toBe("P3");
     expect(cachedPriorities(client)).toEqual({ detail: 3, inbox: 3, list: 3 });
-    // The issue is read again, as Dispatch holds it.
     await waitFor(() => expect(detailRead.mock.calls.length).toBeGreaterThan(readsBefore));
     await act(async () => answerReads());
     expect(shownPriority()).toBe("P3");
@@ -1754,12 +1589,6 @@ test("a refused pick whose older pick was refused before it puts back the priori
   }
 });
 
-// Case 2 of the roll-back row: the value Dispatch last confirmed is the field in its newest
-// answer, kept apart from the pick shown over it. P1 is out when a read of the issue answers with
-// P0, which another person set; P1 is then refused, and from the refusal until the app's read of
-// the issue answers, the page shows P0, not the P3 from before the pick. That read is the app's
-// one read of the issue after the refusal: Dispatch answers it with P2, which another person set
-// meanwhile, and the page then shows P2.
 test("a refused pick puts back the priority of Dispatch's newest answer, another person's P0 read while it was out, until the app's one read of the issue after it answers with another", async () => {
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementationOnce(() => save.promise);
@@ -1775,14 +1604,10 @@ test("a refused pick puts back the priority of Dispatch's newest answer, another
   try {
     await pickPriority(user, "P1");
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 1 }]));
-    // Another person sets P0, and a read of the issue answers with it while P1 is out: P1 stays
-    // shown over it.
     reads.store(0);
     await act(() => client.refetchQueries({ queryKey: detailKey }));
     expect(shownPriority()).toBe("P1");
     expect(cachedPriorities(client)).toEqual({ detail: 1, inbox: 1, list: 1 });
-    // Another person sets P2 before the refusal. The read the refusal starts is held until what
-    // the refusal put back is checked.
     reads.store(2);
     const answerReads = reads.hold();
     const readsBefore = detailRead.mock.calls.length;
@@ -1809,11 +1634,6 @@ test("a refused pick puts back the priority of Dispatch's newest answer, another
   }
 });
 
-// R3: the put-back is the field in the newest answer Dispatch gave, and of two reads that each
-// hold the issue the newer is the one whose request went out last - whichever cache it filled,
-// and whichever of the two answered first since the page began keeping answers. Each order is a
-// row: a put-back that takes the first answer it keeps, or that ranks one cache over another,
-// fails one of the two.
 for (const [older, newer] of [
   ["detail", "list"],
   ["list", "detail"],
@@ -1837,7 +1657,6 @@ for (const [older, newer] of [
       await waitFor(() =>
         expect(shownPriorities()).toEqual({ detail: "P3", inbox: "P3", list: "P3" })
       );
-      // Both reads go out while the page keeps every answer: the older at P3, the newer at P1.
       await act(() => client.refetchQueries({ queryKey: keys[older] }));
       reads.store(1);
       await act(() => client.refetchQueries({ queryKey: keys[newer] }));
@@ -1846,7 +1665,6 @@ for (const [older, newer] of [
 
       await pickPriority(user, "P0");
       await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 0 }]));
-      // The reads the refusal starts are held until what it put back is checked.
       const answerReads = reads.hold();
       await act(async () => {
         save.reject(closed());
@@ -1876,11 +1694,6 @@ for (const [older, newer] of [
   });
 }
 
-// R3: a read is as new as its request, whether a pick was live when it went out or not. P1
-// lands, and the app reads the issue again; another person sets P0, and a read of the issue goes
-// out while no pick is live. The person picks P2 while that read is out, the read answers with
-// P0, and P2 is refused: what the refusal puts back is P0, Dispatch's newest answer, sent after
-// P1 landed - not P1.
 test("a read sent while no pick is live is as new as its request: a refusal after its answer puts back its value, not an older landing's", async () => {
   const first = Promise.withResolvers<Issue>();
   const second = Promise.withResolvers<Issue>();
@@ -1911,7 +1724,6 @@ test("a read sent while no pick is live is as new as its request: a refusal afte
     await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
     await waitFor(() => expect(client.isFetching()).toBe(0));
     see("P1 lands and is read again");
-    // Another person sets P0, and a read of the issue goes out while no pick is live.
     reads.store(0);
     const answerRead = reads.hold();
     const read = client.refetchQueries({ queryKey: detailKey });
@@ -1923,7 +1735,6 @@ test("a read sent while no pick is live is as new as its request: a refusal afte
       await read;
     });
     see("the read answers P0");
-    // The reads the refusal starts are held until what it put back is checked.
     const answerReads = reads.hold();
 
     await act(async () => {
@@ -1952,12 +1763,6 @@ test("a read sent while no pick is live is as new as its request: a refusal afte
   }
 });
 
-// R3: a landing is as new as its answer's arrival, and every read it starts goes out after it. A
-// save of CORE-1's status from its header is refused and retried from the Pending changes list,
-// where no press awaits it: its retry answers with P1, another person then sets P2, and the store
-// reads every query again, which answers P2. P0 is picked and refused: from the refusal until the
-// re-read answers, every surface shows P2, the newer answer of the reads the retry's landing
-// started - never the P1 of the retry's own answer before them.
 test("a refused pick puts back the priority the reads a retried save's landing started answered, not the older answer of that save", async () => {
   const retried = Promise.withResolvers<Issue>();
   const save = Promise.withResolvers<Issue>();
@@ -1996,8 +1801,6 @@ test("a refused pick puts back the priority the reads a retried save's landing s
     const [refused] = writesOf(client).rows();
     act(() => writesOf(client).retry(refused?.id ?? 0));
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(2));
-    // Dispatch answers the retry at P1, and another person sets P2 before the reads its landing
-    // starts reach it.
     reads.store(2);
     await act(async () => {
       retried.resolve({ ...issue, priority: 1, status: "done" });
@@ -2009,7 +1812,6 @@ test("a refused pick puts back the priority the reads a retried save's landing s
     await pickPriority(user, "P0");
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(3));
     see("P0 picked");
-    // The reads the refusal starts are held until what it put back is checked.
     const answerReads = reads.hold();
 
     await act(async () => {
@@ -2036,13 +1838,6 @@ test("a refused pick puts back the priority the reads a retried save's landing s
   }
 });
 
-// R3: the value Dispatch last confirmed is the field in Dispatch's newest answer, never the pick
-// shown over it. An assignee save is out and a priority pick, P0, waits behind it. Another person
-// sets P2, and a read of the issue reaches Dispatch before the save does and answers, with P2,
-// after the save landed: that answer is older than the landing's (`updated_at`), so the issue's
-// query keeps the cached issue, which shows P0 over the landing's answer (`issueQuery`). P0 is
-// then refused before a newer read answers: what it puts back is P2, the priority that read
-// answered - not P0, nor the P1 the issue showed at the pick.
 test("a pick refused after a read older than the cached issue answered puts back the priority that read answered, not the refused pick", async () => {
   const assign = Promise.withResolvers<Issue>();
   const refusal = Promise.withResolvers<Issue>();
@@ -2074,11 +1869,9 @@ test("a pick refused after a read older than the cached issue answered puts back
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ assignee: "bob" }]));
     await pickPriority(user, "P0");
     see("P0 picked behind the assignee save");
-    // Another person sets P2, and a read of the issue reaches Dispatch before the assignee save.
     reads.store(2, { updated_at: "2026-09-09T00:00:30Z" });
     const answerEarlyRead = reads.hold();
     const early = client.refetchQueries({ queryKey: detailKey });
-    // Every read sent from now on - those the landing and the refusal start - waits.
     const answerLaterReads = reads.hold();
     reads.store(2, { assignee: "bob", updated_at: landedAt });
     await act(async () => {
@@ -2090,7 +1883,6 @@ test("a pick refused after a read older than the cached issue answered puts back
       answerEarlyRead();
       await early;
     });
-    // The read's answer is older than the landing's: the issue keeps the landing's, P0 over it.
     expect(client.getQueryData<IssueDetails>(detailKey)).toMatchObject({
       assignee: "bob",
       priority: 0,
@@ -2124,9 +1916,6 @@ test("a pick refused after a read older than the cached issue answered puts back
   }
 });
 
-/** Has the page's store save CORE-1's title, as the issue page's header does (`updateIssue` in
- *  `IssueHeader`): on the issue's line, its answer merged into the issue, and the lists read
- *  again. */
 function saveTitle(client: DispatchQueryClient, title: string): void {
   act(() => {
     void writesOf(client)
@@ -2148,12 +1937,6 @@ function saveTitle(client: DispatchQueryClient, title: string): void {
   });
 }
 
-// R3: the value Dispatch last confirmed is the field in Dispatch's newest answer for the issue,
-// whatever write of it gave that answer. The issue, the project's list and the Inbox are read at
-// P1; another person sets P2, and the reader saves the issue's title from its header, whose answer
-// carries P2 and is merged into the issue. P0 is picked and refused before any read sent after
-// the title save answers: until the reads answer, every surface shows P2, the title save's answer
-// - never the P1 of the reads before it.
 test("a refused pick puts back the priority a save of the issue's title answered, not the older reads' one", async () => {
   const title = Promise.withResolvers<Issue>();
   const save = Promise.withResolvers<Issue>();
@@ -2161,7 +1944,6 @@ test("a refused pick puts back the priority a save of the issue's title answered
     .mockImplementationOnce(() => title.promise)
     .mockImplementationOnce(() => save.promise);
   const client = signedInHolding();
-  // The page's store is made with the app, before any read goes out, so each read is kept.
   writesOf(client);
   const reads = dispatchReads();
   const view = renderIn(
@@ -2183,8 +1965,6 @@ test("a refused pick puts back the priority a save of the issue's title answered
     );
     await waitFor(() => expect(client.isFetching()).toBe(0));
     see("the issue, the list and the Inbox read at P1");
-    // Another person sets P2. Every read sent from now on - the lists' after the title save,
-    // those the refusal starts - waits.
     reads.store(2);
     const answerReads = reads.hold();
     saveTitle(client, "Review the spec again");
@@ -2224,11 +2004,6 @@ test("a refused pick puts back the priority a save of the issue's title answered
   }
 });
 
-// R3 inside the kind: a pick's answer is the whole issue, so an assignee pick's answer carries its
-// priority too. The issue, the project's list and the Inbox are read at P1; bob is picked, and P0
-// waits behind him. Another person sets P2, and the assignee save lands with it; P0 then goes out
-// and is refused before any read sent after that landing answers: until the reads answer, every
-// surface shows P2, the assignee save's answer - never the P1 of the reads before it.
 test("a refused priority pick puts back the priority an assignee pick that landed before it answered, not the older reads' one", async () => {
   const assign = Promise.withResolvers<Issue>();
   const refusal = Promise.withResolvers<Issue>();
@@ -2264,8 +2039,6 @@ test("a refused priority pick puts back the priority an assignee pick that lande
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ assignee: "bob" }]));
     await pickPriority(user, "P0");
     see("P0 picked behind the assignee save");
-    // Another person sets P2 before the assignee save reaches Dispatch. Every read sent from now
-    // on - those the landing and the refusal start - waits.
     reads.store(2, { assignee: "bob" });
     const answerReads = reads.hold();
     await act(async () => {
@@ -2302,9 +2075,6 @@ test("a refused priority pick puts back the priority an assignee pick that lande
   }
 });
 
-/** Has the page's store release CORE-1's claim, as the issue page's header does (`releaseClaim`
- *  in `IssueHeader`): off the issue's line, `answer` being Dispatch's, the issue, merged into
- *  the issue, and the lists read again. */
 function releaseClaim(client: DispatchQueryClient, answer: Promise<Issue>): void {
   act(() => {
     void writesOf(client)
@@ -2328,13 +2098,6 @@ function releaseClaim(client: DispatchQueryClient, answer: Promise<Issue>): void
   });
 }
 
-// R3 with a write off the issue's line: a landing is stamped as its answer arrives, which is the
-// order Dispatch stored the writes in only on the issue's line, which sends one at a time. The
-// issue, the project's list and the Inbox are read at P1; P0 is picked, and the claim is released
-// from the issue's header while it is out, off the issue's line. Dispatch stores the release
-// first, so its answer carries P1, then P0, and P0's answer arrives first. P2 is then picked and
-// refused before any read sent after the release's answer answers: until the reads answer, every
-// surface shows P0, the newest value Dispatch stored - never the older P1 of the release's answer.
 test("a refused pick puts back the priority a pick that landed answered, not the older one a claim release off the issue's line answered after it", async () => {
   const pick = Promise.withResolvers<Issue>();
   const refusal = Promise.withResolvers<Issue>();
@@ -2343,7 +2106,6 @@ test("a refused pick puts back the priority a pick that landed answered, not the
     .mockImplementationOnce(() => pick.promise)
     .mockImplementationOnce(() => refusal.promise);
   const client = signedInHolding();
-  // The page's store is made with the app, before any read goes out, so each read is kept.
   writesOf(client);
   const reads = dispatchReads();
   const view = renderIn(
@@ -2371,8 +2133,6 @@ test("a refused pick puts back the priority a pick that landed answered, not the
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 0 }]));
     releaseClaim(client, release.promise);
     see("P0 picked and the claim released, both out");
-    // Dispatch stores the release at P1, then P0. Every read sent from now on - those P0's
-    // landing, the release and the refusal start - waits.
     reads.store(0, { updated_at: pickedAt });
     const answerReads = reads.hold();
     await act(async () => {
@@ -2418,12 +2178,6 @@ test("a refused pick puts back the priority a pick that landed answered, not the
   }
 });
 
-// R3 on an Inbox row: Dispatch answers the person an ask without an explicit recipient waits on as its issue's
-// assignee, else its project's default. CORE-1 is unassigned and its ask waits on dave, CORE's
-// default; the Inbox is read, then the issue's detail, and the client holds no read of the
-// defaults. carol is picked and refused: until the re-read answers, the row shows CORE-1
-// unassigned and waiting on dave, as Dispatch's newest Inbox answer named him - never on carol,
-// though the newest answer of the assignee is the detail's.
 test("a refused assignee pick puts back the person an Inbox row waited on in Dispatch's newest Inbox answer, though the issue's detail was read after it", async () => {
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementationOnce(() => save.promise);
@@ -2454,7 +2208,6 @@ test("a refused assignee pick puts back the person an Inbox row waited on in Dis
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  // The page's write store is made before any read, as the app's shell makes it.
   const assignee = renderHook(() => useIssueFieldWrite(issue.key, "assignee", issue.assignee), {
     wrapper,
   });
@@ -2476,7 +2229,6 @@ test("a refused assignee pick puts back the person an Inbox row waited on in Dis
     });
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ assignee: "carol" }]));
     see("carol picked");
-    // The reads the refusal starts are held until what it put back is checked.
     const held = Promise.withResolvers<void>();
     gate = held.promise;
 
@@ -2511,7 +2263,6 @@ test("a refused assignee pick puts back the person an Inbox row waited on in Dis
   }
 });
 
-/** CORE, whose default repository, acme/widgets, is the one repository the list suggests. */
 const projects: Project[] = [
   {
     created_at: "2026-10-01T00:00:00Z",
@@ -2524,14 +2275,8 @@ const projects: Project[] = [
   },
 ];
 
-/** A repository picker on CORE-1, whose own repository is `repo` and which resolves to
- *  `resolved`, with the project list read once the reader reaches for it. The picker is the
- *  shared list's single pick: its list suggests the project's default repository and the issue's
- *  own after Inherit, a pick of a row writes it, a repository it does not suggest is given as
- *  typed text, and the Inherit row is an Inherit pick: the issue inherits a repository again. */
 function renderRepo(repo: string | null, resolved: string | null) {
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
-  // The issue's read, which the test seeds: the one asked of it is the issue read again.
   const detailRead = mock(() =>
     Promise.reject<IssueDetails>(new Error("the test seeds this query"))
   );
@@ -2556,7 +2301,6 @@ function renderRepo(repo: string | null, resolved: string | null) {
   }
   const view = renderIn(client, <CachedRepo />);
   const trigger = () => screen.getByRole("button", { name: pickNamed("Repository of CORE-1") });
-  /** The repositories the open list suggests, its options after Inherit. */
   const suggestions = () => repoSuggestions(panelOf(trigger()));
   return {
     client,
@@ -2587,7 +2331,6 @@ test("a refused repository pick puts back the repository Dispatch last confirmed
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("acme/gadgets cannot be the repository of CORE-1");
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
-    // The issue's own repository is the row its list marks picked: none, so Inherit.
     await user.click(trigger());
     expect(within(panelOf(trigger())).getByRole("option", { name: "Inherit" })).toHaveAttribute(
       "aria-selected",
@@ -2598,7 +2341,6 @@ test("a refused repository pick puts back the repository Dispatch last confirmed
     );
     const [row] = client.getQueryData<IssueSummary[]>(listKey) ?? [];
     expect([row?.repo, row?.resolved_repo]).toEqual([null, "acme/widgets"]);
-    // The issue is read again, as Dispatch holds it.
     await waitFor(() => expect(detailRead).toHaveBeenCalledTimes(1));
   } finally {
     unmount();
@@ -2637,13 +2379,6 @@ test("an Inherit pick of the repository shows the repository the issue showed be
   }
 });
 
-// The rows below: an issue's due date, a day of the calendar or none, is a
-// field of the write store as its repository is - one pick of it on the issue's line, kept across
-// a reload, put back as Dispatch last confirmed it - and a Dispatch that predates the field still
-// settles a pick of every other field from its answer.
-
-/** Dispatch's side of CORE-1's due date: the day it stores (`store`), which a read of the issue's
- *  detail answers (`detail`). */
 function dueDateReads(day: string | null) {
   let stored = day;
   return {
@@ -2654,9 +2389,6 @@ function dueDateReads(day: string | null) {
   };
 }
 
-/** The write engine of CORE-1's due date in the page whose query client is `client`, as a control
- *  drawn on the issue's detail runs it: with the day the detail holds, which `detailRead` answers
- *  when the page reads the issue again. */
 function renderDueDate(client: DispatchQueryClient, detailRead: () => Promise<IssueDetails>) {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -2674,8 +2406,6 @@ function renderDueDate(client: DispatchQueryClient, detailRead: () => Promise<Is
   );
 }
 
-/** CORE-1's due date as each cache a pick shows on holds it now: its detail and its row of its
- *  project's list. The Inbox draws no due date. */
 function cachedDueDates(client: DispatchQueryClient) {
   return {
     detail: client.getQueryData<IssueDetails>(detailKey)?.due_date,
@@ -2693,7 +2423,6 @@ test("a due-date pick joins the issue's line in the write store and patches due_
   const dispatch = dueDateReads(null);
   const dueDate = renderDueDate(client, dispatch.detail);
   try {
-    // Another write of the issue is out ahead of the pick: its status, from the issue page.
     act(() => {
       void writesOf(client)
         .run({
@@ -2710,8 +2439,6 @@ test("a due-date pick joins the issue's line in the write store and patches due_
       dueDate.result.current.submit("2026-12-10");
       await Promise.resolve();
     });
-    // The pick waits its turn on the issue's line behind the status, and shows on the issue's
-    // detail and its row of the project's list from its press.
     expect(
       writesOf(client)
         .rows()
@@ -2728,7 +2455,6 @@ test("a due-date pick joins the issue's line in the write store and patches due_
       status.resolve({ ...issue, status: "done" });
       await status.promise;
     });
-    // Its request is the issue's PATCH of the due date alone.
     await waitFor(() =>
       expect(bodies(patchIssue)).toEqual([{ status: "done" }, { due_date: "2026-12-10" }])
     );
@@ -2739,7 +2465,6 @@ test("a due-date pick joins the issue's line in the write store and patches due_
       await save.promise;
     });
     await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
-    // Landed, the issue is read again, as Dispatch holds it.
     await waitFor(() => expect(dispatch.detail).toHaveBeenCalledTimes(1));
     expect(cachedDueDates(client)).toEqual({ detail: "2026-12-10", list: "2026-12-10" });
     expect(dueDate.result.current.shown).toBe("2026-12-10");
@@ -2768,8 +2493,6 @@ test("a due-date pick behind a waiting due-date pick takes it out: one request c
     await pick("2026-12-03");
     await pick("2026-12-10");
     await pick("2026-12-17");
-    // The second pick, waiting unsent behind the first, is taken out by the third: it puts
-    // nothing back, and every cache shows the newest.
     expect(writes.rows().map((row) => [writes.requestOf(row.id)?.body, row.status])).toEqual([
       [{ due_date: "2026-12-03" }, "sending"],
       [{ due_date: "2026-12-17" }, "queued"],
@@ -2794,10 +2517,6 @@ test("a due-date pick behind a waiting due-date pick takes it out: one request c
   }
 });
 
-// The day put back is the one in Dispatch's newest answer, kept apart from the pick shown over
-// it: 2026-12-10 is out when a read of the issue answers 2026-12-05, which another person set.
-// Once 2026-12-10 is refused, every surface shows 2026-12-05 - the project's list, which nothing
-// reads again here, among them - not the 2026-12-03 the issue showed before the pick.
 test("a refused due-date pick puts back the day Dispatch last confirmed", async () => {
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementationOnce(() => save.promise);
@@ -2823,7 +2542,6 @@ test("a refused due-date pick puts back the day Dispatch last confirmed", async 
     await waitFor(() => expect(dueDate.result.current.failed).toBe(true));
     expect(cachedDueDates(client)).toEqual({ detail: "2026-12-05", list: "2026-12-05" });
     expect(dueDate.result.current.shown).toBe("2026-12-05");
-    // The issue is read again, as Dispatch holds it.
     await waitFor(() => expect(dispatch.detail).toHaveBeenCalledTimes(2));
     expect(dueDate.result.current.shown).toBe("2026-12-05");
   } finally {
@@ -2848,19 +2566,14 @@ test("a due-date pick kept across a reload is sent again", async () => {
       await Promise.resolve();
     });
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ due_date: "2026-12-10" }]));
-    // The page that made the pick goes, its kept writes with it, and the next one finds what the
-    // tab kept and takes it up signed in as the same person.
     reloadKeepingWrites(dueDate.unmount);
     const after = signedInHolding();
     writesOf(after).resume("alice");
-    // The first read of the issue after the reload, composed before Dispatch had the pick, has it
-    // laid over it.
     await act(() => after.fetchQuery({ ...issueQuery(issue.key), queryFn: async () => details }));
     expect(after.getQueryData<IssueDetails>(detailKey)?.due_date).toBe("2026-12-10");
 
     await act(async () => resent.resolve());
     await waitFor(() => expect(writesOf(after).rows()).toEqual([]));
-    // Sent again under its key, as the request it was.
     expect(bodies(patchIssue)).toEqual([{ due_date: "2026-12-10" }, { due_date: "2026-12-10" }]);
     const keys = patchIssue.mock.calls.map((call) => call[2].key);
     expect(keys[1]).toBe(keys[0] as string);
@@ -2869,17 +2582,11 @@ test("a due-date pick kept across a reload is sent again", async () => {
   }
 });
 
-/** `answer` as a Dispatch that predates due dates answers it: with no `due_date`. */
 function predatingDueDates(answer: Issue): Issue {
   const { due_date: _dueDate, ...older } = answer;
   return older as Issue;
 }
 
-// A Dispatch that predates due dates answers a save with an issue that carries no `due_date`,
-// and that answer still settles a pick of every other field: each shows what Dispatch stored and
-// resolved - the canonical email of the person picked, the priority and the repository the issue
-// inherits - not the value picked, on the issue's detail and on its row of the project's list,
-// which nothing reads again here.
 test("an assignee, a priority and a repository pick answered by a Dispatch that predates due dates still settle from the answer", async () => {
   const assignee = Promise.withResolvers<Issue>();
   const priority = Promise.withResolvers<Issue>();
@@ -2924,14 +2631,12 @@ test("an assignee, a priority and a repository pick answered by a Dispatch that 
       pickers.result.current.repo.submit(null);
       await Promise.resolve();
     });
-    // Dispatch stores the person by their canonical email.
     const assigned = { ...issue, ...own, assignee: "bob@example.com", last_seq: 2 };
     await act(async () => {
       assignee.resolve(predatingDueDates(assigned));
       await assignee.promise;
     });
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(2));
-    // With no priority of its own, the issue works at the P0 it inherits from CORE-0.
     const inheriting = {
       ...assigned,
       last_seq: 3,
@@ -2944,7 +2649,6 @@ test("an assignee, a priority and a repository pick answered by a Dispatch that 
       await priority.promise;
     });
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(3));
-    // With no repository of its own, it works in its project's default.
     await act(async () => {
       repo.resolve(
         predatingDueDates({ ...inheriting, last_seq: 4, repo: null, resolved_repo: "acme/widgets" })
@@ -2976,7 +2680,6 @@ test("an assignee, a priority and a repository pick answered by a Dispatch that 
   }
 });
 
-// The shell's indicator names each pick by its issue, its field and its value.
 test("pickLabel names a due date and its clear", () => {
   const set = pickLabel({ field: "due_date", issueKey: "CORE-1", value: "2026-12-03" });
   const cleared = pickLabel({ field: "due_date", issueKey: "CORE-1", value: null });
@@ -3009,7 +2712,6 @@ test("a second pick waits in the Pending changes list as Waiting to send, and it
     const pending = screen.getByTestId("pending-writes");
     expect(pending).toHaveTextContent("CORE-1 set to P3 — Waiting to send");
     await user.click(within(pending).getByRole("button", { name: "Discard" }));
-    // The pick still out is the newest live one: it shows, and nothing is refused.
     expect(shownPriority()).toBe("P0");
     expect(cachedPriorities(client)).toEqual({ detail: 0, inbox: 0, list: 0 });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -3040,7 +2742,6 @@ test("a pick discarded from the Pending changes list with no other live pick put
   );
   const user = userEvent.setup();
   try {
-    // Another write of the issue is out ahead of the pick: its status, from the issue page.
     act(() => {
       void writesOf(client)
         .run({
@@ -3080,7 +2781,6 @@ test("a pick shows on the issue tables of the Priorities view, over their answer
   try {
     await pickPriority(user, "P2");
     expect(shown()).toBe(2);
-    // The table's read, composed before Dispatch has the pick, answers while it is out.
     await act(() => client.fetchQuery({ queryFn: async () => [summary], queryKey: advancesKey }));
     expect(shown()).toBe(2);
 
@@ -3090,8 +2790,6 @@ test("a pick shows on the issue tables of the Priorities view, over their answer
     });
     await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
     expect(shown()).toBe(2);
-    // Landed, the pick is laid over no answer: a read the table makes afterwards shows what
-    // Dispatch holds then, here a priority somebody set since.
     await act(() =>
       client.fetchQuery({
         queryFn: async () => [{ ...summary, priority: 0 }],
@@ -3105,13 +2803,9 @@ test("a pick shows on the issue tables of the Priorities view, over their answer
   }
 });
 
-/** The key of the first page of a table of the Priorities view read in pages
- *  (`listingFirstPageQuery`), an infinite read whose data is that one page. */
 const pagedKey = ["issues", "advances", "priority-1", "open", "pages"] as const;
-/** The issue before CORE-1 on that first page. */
 const firstPageRow: IssueSummary = { ...summary, key: "CORE-2" };
 
-/** That first page, CORE-1 on it after CORE-2, at `priority`. */
 function pagesHolding(priority: IssuePriority | null): InfiniteData<IssueSummaryPage, number> {
   return {
     pageParams: [0],
@@ -3119,14 +2813,10 @@ function pagesHolding(priority: IssuePriority | null): InfiniteData<IssueSummary
   };
 }
 
-/** The pages of that table the client holds: its first page alone. */
 function heldPages(client: DispatchQueryClient) {
   return client.getQueryData<InfiniteData<IssueSummaryPage, number>>(pagedKey)?.pages;
 }
 
-// A table read in pages draws its first page, an infinite read of one page with its rows under
-// `issues`: a pick shows on the row in that page, over each answer of it while the pick is out,
-// and that answer is what a refusal puts back, as on a table read whole.
 test("a pick shows on a table's first page, over its answers, and a refusal puts back the priority it answered", async () => {
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementationOnce(() => save.promise);
@@ -3143,10 +2833,7 @@ test("a pick shows on a table's first page, over its answers, and a refusal puts
     await pickPriority(user, "P1");
     const picked = heldPages(client);
     expect(picked?.[0]?.issues?.[1]?.priority).toBe(1);
-    // The row that is not the issue is the same row.
     expect(picked?.[0]?.issues?.[0]).toBe(before?.[0]?.issues?.[0]);
-    // Another person sets P0, and a read of the first page answers with it while P1 is out: P1
-    // stays shown over it.
     reads.store(0);
     await act(() =>
       client.fetchInfiniteQuery({
@@ -3159,9 +2846,6 @@ test("a pick shows on a table's first page, over its answers, and a refusal puts
     expect(heldPages(client)?.[0]?.issues?.[1]?.priority).toBe(1);
     expect(shownPriority()).toBe("P1");
 
-    // P1 is refused: back on P0, the newest answer, the first page's read, not the issue's P3
-    // before it.
-    // The issue's read the refusal starts is held until what the refusal put back is checked.
     const answerReads = reads.hold();
     await act(async () => {
       save.reject(closed());
@@ -3178,8 +2862,6 @@ test("a pick shows on a table's first page, over its answers, and a refusal puts
   }
 });
 
-// Where the client keeps no answer - its caches were written by hand - a refusal puts back what
-// the caches showed at the first pick, which a table read in pages holds on its first page.
 test("a refused pick puts back the priority a table's first page showed at the first pick, where the client keeps no answer", async () => {
   const patchIssue = answerIssuePatches().mockRejectedValueOnce(closed());
   const client = signedInHolding([pagedKey, pagesHolding(3)]);
@@ -3219,11 +2901,8 @@ test("a board move to another priority lane made over a live pick is the priorit
   });
   const user = userEvent.setup();
   try {
-    // A pick of P0: the issue is at P1, and a pick of the priority it holds writes nothing.
     await pickPriority(user, "P0");
     expect(cachedPriorities(client)).toEqual({ detail: 0, inbox: 0, list: 0 });
-    // The pick is still out when the card is dragged into the P3 lane: the move joins the issue's
-    // line behind it, and Dispatch will store the move's priority last.
     let moved: Promise<void> | undefined;
     act(() => {
       moved = board.result.current.moveCardToLane(issue.key, "todo", 3, 0);
@@ -3247,8 +2926,6 @@ test("a board move to another priority lane made over a live pick is the priorit
   }
 });
 
-/** The priority Dispatch stores for CORE-1 once it has applied every save sent so far, in the
- *  order they were sent. */
 function storedPriority(patchIssue: { mock: { calls: unknown[][] } }): IssuePriority | null {
   let stored = issuePriority({ priority: issue.priority }).own;
   for (const [key, input] of patchIssue.mock.calls) {
@@ -3258,10 +2935,6 @@ function storedPriority(patchIssue: { mock: { calls: unknown[][] } }): IssuePrio
   return stored;
 }
 
-/** The project's board as the Board reads it (`projectIssuesQuery`, whose read waits until every
- *  board move on the project is answered), showing the priority of CORE-1's card, and, given
- *  `commits`, the card's own priority picker, as each card of the board draws one, each commit of
- *  it recorded there with the card's priority. */
 function BoardCard({ commits }: { commits?: Commits<IssuePriority | null> }): ReactNode {
   const board = useQuery({
     ...projectIssuesQuery(issue.project, []),
@@ -3280,12 +2953,6 @@ function BoardCard({ commits }: { commits?: Commits<IssuePriority | null> }): Re
   );
 }
 
-/** A board on CORE beside the issue's own picker - or, `onCard`, with the picker on CORE-1's card
- *  alone, as the board page draws it - with `others` on it besides CORE-1, whose list and detail
- *  Dispatch answers with the priority it stores as each read reaches it (`stored`), once the row
- *  lets the reads it holds go (`hold`). The client holds the list as Dispatch last answered it,
- *  or, `unread`, holds none yet, so the board reads it. `commits` records each commit of the
- *  card's picker, `onCard`: what its select holds and what its badge says. */
 function renderBoard(
   client: DispatchQueryClient,
   stored: () => IssuePriority | null,
@@ -3333,8 +3000,6 @@ function renderBoard(
   });
   return {
     commits,
-    /** Holds every read of the board and the issue that starts from now on until the returned
-     *  function lets them answer. */
     hold: () => {
       const held = Promise.withResolvers<void>();
       gate = held.promise;
@@ -3350,9 +3015,6 @@ function renderBoard(
   };
 }
 
-// R2: a drag to another priority lane made after a pick is newer than it, so the board shows the
-// card in that drag's lane; a second drag is newer again, from the moment it is made, although
-// it waits in its board's scope, out of the store, until the first is answered.
 test("two drags of a card over its live pick show the card in the newest drag's lane from that drag on", async () => {
   const pick = Promise.withResolvers<Issue>();
   const first = Promise.withResolvers<Issue>();
@@ -3417,10 +3079,6 @@ test("two drags of a card over its live pick show the card in the newest drag's 
   }
 });
 
-// R2: a drag that lands as the last live write of the priority is what Dispatch stores, so a read
-// of the issue that reached Dispatch before it, while Dispatch held the pick the drag took over,
-// and answers after it does not put that pick back: over its answer the drag's lane shows again,
-// on the issue as on the board.
 test("a read composed before a drag of the card landed as the last write of its priority answers with the drag's lane, not the pick before it", async () => {
   const pick = Promise.withResolvers<Issue>();
   const drag = Promise.withResolvers<Issue>();
@@ -3448,7 +3106,6 @@ test("a read composed before a drag of the card landed as the last write of its 
     });
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(2));
     see("pick lands, drag out");
-    // A read of the issue reaches Dispatch while it holds P2, and answers once the drag landed.
     const answerReads = board.hold();
     const read = client.refetchQueries({ queryKey: detailKey });
     stored = 0;
@@ -3478,8 +3135,6 @@ test("a read composed before a drag of the card landed as the last write of its 
   }
 });
 
-// The drag is refused once the pick has landed: Dispatch holds the pick, which every surface the
-// pick's write showed the drag on - the board, the issue, the Inbox - shows again.
 test("a refused drag of a card over its pick puts the pick back on every surface", async () => {
   const pick = Promise.withResolvers<Issue>();
   const drag = Promise.withResolvers<Issue>();
@@ -3521,11 +3176,6 @@ test("a refused drag of a card over its pick puts the pick back on every surface
   }
 });
 
-// R3: what Dispatch last confirmed is never a drag's lane it has not stored. P2 lands while a drag
-// of the card to P0 is out behind it, and the person picks P1 behind the drag: the issue shows P0
-// then, which the drag put there, so what Dispatch last confirmed stays P2, the landing's answer.
-// Someone closes the issue, and Dispatch refuses the drag, then P1: from P1's refusal until the
-// reads it starts answer, every surface shows P2, not P0.
 test("a pick made behind a live drag of its card and refused after the drag puts back the value Dispatch last confirmed, not the drag's lane", async () => {
   const pick = Promise.withResolvers<Issue>();
   const drag = Promise.withResolvers<Issue>();
@@ -3558,7 +3208,6 @@ test("a pick made behind a live drag of its card and refused after the drag puts
     see("P2 lands, drag to P0 out");
     await pickPriority(user, "P1");
     see("P1 picked behind the drag");
-    // The reads the refusals start are held until what the refusals put back is checked.
     const answerReads = board.hold();
 
     await act(async () => {
@@ -3592,12 +3241,6 @@ test("a pick made behind a live drag of its card and refused after the drag puts
   }
 });
 
-// R3 on the board page alone, which holds no read of the issue: the card is dragged to P0 while no
-// pick is live, and the person picks P2 on the card while the drag is out. The board shows the
-// drag's lane then, which Dispatch has not stored, so nothing is confirmed until a read answers.
-// Someone closes the issue, and Dispatch refuses the drag, then the pick, before the board's read
-// answers: the card never shows P0 again, and shows P1, the priority Dispatch holds, once the
-// reads answer.
 test("a pick made on a card while its drag is out and refused after the drag never puts back the drag's lane", async () => {
   const drag = Promise.withResolvers<Issue>();
   const pick = Promise.withResolvers<Issue>();
@@ -3619,7 +3262,6 @@ test("a pick made on a card while its drag is out and refused after the drag nev
     see("drag to P0 out");
     await pickPriority(user, "P2");
     see("P2 picked on the card behind it");
-    // The reads the refusals start are held until what the refusals put back is checked.
     const answerReads = board.hold();
 
     await act(async () => {
@@ -3655,9 +3297,6 @@ test("a pick made on a card while its drag is out and refused after the drag nev
 
 const neighbour: IssueSummary = { ...summary, key: "CORE-2", rank: "V", title: "Plan the work" };
 
-// A drag of the card made after a pick, which still waits its turn behind another card's move, is
-// a newer live write of the priority than the pick: the pick's refusal keeps the drag on screen,
-// and is reported with no Retry.
 test("a pick refused while a later drag of its card still waits behind another card's move reports no Retry and keeps the card in the drag's lane", async () => {
   const pick = Promise.withResolvers<Issue>();
   const other = Promise.withResolvers<Issue>();
@@ -3680,7 +3319,6 @@ test("a pick refused while a later drag of its card still waits behind another c
     act(() => {
       void board.moves().moveCardToLane(issue.key, "todo", 3, 0);
     });
-    // The drag waits in the board's scope, so it is not in the store.
     expect(
       writesOf(client)
         .rows()
@@ -3698,8 +3336,6 @@ test("a pick refused while a later drag of its card still waits behind another c
     expect(board.shown()).toBe("P3");
     expect(cachedPriorities(client)).toMatchObject({ detail: 3, inbox: 3 });
 
-    // The other card's move lands, and the drag joins the line and goes out: a drag is no pick,
-    // so the report stands while it is out.
     await act(async () => {
       other.resolve({ ...issue, key: neighbour.key });
       await other.promise;
@@ -3712,7 +3348,6 @@ test("a pick refused while a later drag of its card still waits behind another c
     expect(screen.getByRole("alert")).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(board.shown()).toBe("P3");
 
-    // The drag lands: the report ends with it.
     await act(async () => {
       drag.resolve({ ...issue, priority: 3 });
       await drag.promise;
@@ -3728,16 +3363,6 @@ test("a pick refused while a later drag of its card still waits behind another c
   }
 });
 
-// A pick made on a card while a drag of that card still waits its turn behind another card's
-// move is older than the drag (`fieldWritesOf`): the pick goes out first, Dispatch stores the
-// drag's lane last, and the card shows that lane. The card's picker draws the card's own priority
-// in every commit from the pick on - never a pick the card does not draw - and the drag's lane
-// once every write has landed, whichever of the pick and the other card's move Dispatch answers
-// first, with no picker drawn again. The row asserts that and not "never P2": when the other
-// card's move lands first, the card itself draws P2 for one commit, while the drag has left its
-// board's queue and not yet joined the issue's line, so `fieldWritesOf` counts it as neither and
-// the pick is the newest write for those microtasks. That gap is the write engine's; the picker
-// draws P2 there because its card does.
 for (const first of ["the pick", "the other card's move"] as const) {
   test(`a pick made on a card while a drag of it waits behind another card's move draws the card's priority in every commit, when ${first} lands first`, async () => {
     const other = Promise.withResolvers<Issue>();
@@ -3770,7 +3395,6 @@ for (const first of ["the pick", "the other card's move"] as const) {
       act(() => {
         void board.moves().moveCardToLane(issue.key, "todo", 3, 0);
       });
-      // The drag waits in the board's scope, out of the store.
       expect(
         writesOf(client)
           .rows()
@@ -3810,12 +3434,6 @@ for (const first of ["the pick", "the other card's move"] as const) {
   });
 }
 
-// R2, for drags of a card that still wait their turn on the board: a pick of P2 is out, and so
-// is another card's move, so two drags of this card - to P3, then to P0 - both wait behind that
-// move, out of the store. A waiting drag is newer than every write on the issue's line, and of
-// two waiting drags the later made is newer: the board and the issue show P0 from the second
-// drag on - once the other card's move is answered and the first drag joins the line while the
-// second still waits, through the pick's landing and the first drag's - and P0 once all landed.
 test("two drags of a card that wait behind another card's move, made over its live pick, show the newest drag's lane from that drag on", async () => {
   const pick = Promise.withResolvers<Issue>();
   const other = Promise.withResolvers<Issue>();
@@ -3852,7 +3470,6 @@ test("two drags of a card that wait behind another card's move, made over its li
       void board.moves().moveCardToLane(issue.key, "todo", 0, 0);
     });
     see("drag 2 to P0 waits");
-    // Neither drag is in the store: both wait in the board's scope.
     expect(line()).toEqual(["CORE-1 set to P2", "CORE-2 moved on the board"]);
 
     await act(async () => {
@@ -3899,11 +3516,6 @@ test("two drags of a card that wait behind another card's move, made over its li
   }
 });
 
-// R3 on a page that read the issue before its board: the issue's detail is read at P3 and stays
-// in the cache. The card is then dragged to the P1 lane and the drag is saved, so the board
-// reads its list again, at P1, and nothing reads the issue again. P0 is picked and refused:
-// until the re-read answers, the board and the issue show P1, the board's newer answer - never
-// the P3 the older read of the issue holds.
 test("a refused pick puts back the priority of the newest read across the caches: the board's, read again after a drag of the card was saved", async () => {
   const drag = Promise.withResolvers<Issue>();
   const pick = Promise.withResolvers<Issue>();
@@ -3929,14 +3541,12 @@ test("a refused pick puts back the priority of the newest read across the caches
       drag.resolve({ ...issue, priority: 1 });
       await drag.promise;
     });
-    // The board reads its list again once the drag is saved.
     await waitFor(() => expect(api.listIssues).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(client.isFetching()).toBe(0));
     see("the issue read at P3, the card dragged to P1 and the board read again");
     await pickPriority(user, "P0");
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(2));
     see("P0 picked");
-    // The reads the refusal starts are held until what it put back is checked.
     const answerReads = board.hold();
 
     await act(async () => {
@@ -3963,11 +3573,6 @@ test("a refused pick puts back the priority of the newest read across the caches
   }
 });
 
-// R3 for a drag that lands while no pick is live: Dispatch's answer to it is its newest for the
-// card's priority until the board's read after it answers. The issue and the board are read at
-// P3; the card is dragged to the P1 lane and the drag is saved, and the board's read again is
-// held. P0 is then picked and refused: until the reads answer, the issue and the board show P1,
-// the drag's lane - never the P3 from before the drag.
 test("a drag saved while no pick is live is the priority a later refused pick puts back, before the board's read after the drag answers", async () => {
   const drag = Promise.withResolvers<Issue>();
   const pick = Promise.withResolvers<Issue>();
@@ -3985,7 +3590,6 @@ test("a drag saved while no pick is live is the priority a later refused pick pu
     await waitFor(() => expect(board.shown()).toBe("P3"));
     await waitFor(() => expect(priorityTriggers()).toHaveLength(1));
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    // Every read from now on - the board's after the drag, those the refusal starts - waits.
     const answerReads = board.hold();
     act(() => {
       void board.moves().moveCardToLane(issue.key, "todo", 1, 0);
@@ -4026,12 +3630,6 @@ test("a drag saved while no pick is live is the priority a later refused pick pu
   }
 });
 
-// R3 for a drag that lands with no answer while no pick is live: Dispatch had stored it and kept
-// no answer for it (`409 KEY_COMMITTED`), so the store's end of its write tells nothing of what it
-// set, and the drag's lane is what Dispatch stored. The issue and the board are read at P3; the
-// card is dragged to the P1 lane, and the reads its landing starts are held. P0 is then picked and
-// refused: until the reads answer, the issue and the board show P1, the drag's lane - never the
-// P3 from before the drag.
 test("a drag that landed with no answer while no pick is live is the priority a later refused pick puts back, before the reads after it answer", async () => {
   const pick = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches()
@@ -4048,7 +3646,6 @@ test("a drag that landed with no answer while no pick is live is the priority a 
     await waitFor(() => expect(board.shown()).toBe("P3"));
     await waitFor(() => expect(priorityTriggers()).toHaveLength(1));
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    // Every read from now on - those the drag's landing starts, those the refusal starts - waits.
     const answerReads = board.hold();
     stored = 1;
     act(() => {
@@ -4085,15 +3682,11 @@ test("a drag that landed with no answer while no pick is live is the priority a 
   }
 });
 
-/** The Inbox as a page reads it, drawing nothing. */
 function InboxRead({ reads }: { reads: Reads }): ReactNode {
   useQuery({ queryFn: reads.inbox, queryKey: inboxKey, staleTime: Number.POSITIVE_INFINITY });
   return null;
 }
 
-/** CORE-1's detail, with its priority picker, and an Inbox row of it, each reading its own query,
- *  beside a board move of it (`useBoardMoves`) made from the project's list the client holds, with
- *  CORE-1 at P3, which no read refreshes: no surface reads that list. */
 function renderDetailAndInbox(client: DispatchQueryClient, reads: Reads) {
   client.setQueryData(listKey, [{ ...summary, priority: 3 }]);
   const view = renderIn(
@@ -4117,12 +3710,6 @@ function renderDetailAndInbox(client: DispatchQueryClient, reads: Reads) {
   };
 }
 
-// R3 for a drag that lands with no answer (`409 KEY_COMMITTED`): its landing is as new as that
-// answer's arrival, and the reads the store starts at it - every query, since nothing tells what
-// the drag stored - go out after it, before the drag's move settles. The issue and its Inbox row
-// are read at P3; the card is dragged to the P1 lane, another person then sets P2, and the
-// drag's landing has the issue and the Inbox read again, at P2. P0 is picked and refused: until
-// the re-read answers, the issue and the Inbox show P2, those reads' answer - never the drag's P1.
 test("a refused pick puts back the priority the reads a drag's landing with no answer started answered, not the drag's older lane", async () => {
   const drag = Promise.withResolvers<Issue>();
   const pick = Promise.withResolvers<Issue>();
@@ -4146,7 +3733,6 @@ test("a refused pick puts back the priority the reads a drag's landing with no a
       void page.moves().moveCardToLane(issue.key, "todo", 1, 0);
     });
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(1));
-    // Dispatch stores the drag's P1 and loses its answer; another person then sets P2.
     reads.store(2);
     await act(async () => {
       drag.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }));
@@ -4158,7 +3744,6 @@ test("a refused pick puts back the priority the reads a drag's landing with no a
     await pickPriority(user, "P0");
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(2));
     see("P0 picked");
-    // The reads the refusal starts are held until what it put back is checked.
     const answerReads = reads.hold();
 
     await act(async () => {
@@ -4185,13 +3770,6 @@ test("a refused pick puts back the priority the reads a drag's landing with no a
   }
 });
 
-// R3 for a read of the board that waits for a drag of its card (`projectIssuesQuery`): its
-// request goes out once the drag's move is answered, after the drag landed, so it is newer than
-// the drag's answer. The issue and the board are read at P3; the card is dragged to the P1 lane,
-// and the board is read again while the drag is out, which waits. Dispatch answers the drag at
-// P1, another person then sets P2, and the board's read goes out and answers P2. P0 is picked and
-// refused: until the re-read answers, the issue and the board show P2, the board's answer - never
-// the drag's P1.
 test("a refused pick puts back the priority a read of the board that waited for a drag answered, not the drag's older answer", async () => {
   const drag = Promise.withResolvers<Issue>();
   const pick = Promise.withResolvers<Issue>();
@@ -4213,15 +3791,10 @@ test("a refused pick puts back the priority a read of the board that waited for 
       void board.moves().moveCardToLane(issue.key, "todo", 1, 0);
     });
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(1));
-    // The board is read again while the drag is out, as an event of the project has it: the read
-    // waits for the drag's move, and its answer is held until the board's read after the drag
-    // has gone out too.
     const answerWaiting = board.hold();
     act(() => {
       void client.invalidateQueries({ queryKey: listKey });
     });
-    // Dispatch answers the drag at P1, and another person sets P2 before the waiting read goes
-    // out.
     stored = 2;
     await act(async () => {
       drag.resolve({ ...issue, priority: 1 });
@@ -4263,14 +3836,6 @@ test("a refused pick puts back the priority a read of the board that waited for 
 
 const unavailable = () => new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
 
-// R3: a read is as new as its request, and each retry of a read sends a request of its own,
-// which TanStack makes within the read's one fetch. CORE-1 shows P3. The issue is read again
-// while a save of its status from its header is out, and Dispatch refuses the read with a 503
-// while the page is hidden, so the read's retry waits until the page is shown (TanStack goes on
-// with a retry only on a page that shows). Dispatch answers the save with P1, another person
-// then sets P2, and the page is shown: the retry goes out and answers P2. P0 is picked and
-// refused: until the re-read answers, every surface shows P2, the retry's answer - never the P1
-// of the save, which landed before the retry went out.
 test("a refused pick puts back the priority a read's retry answered, not the older answer of a save that landed before the retry went out", async () => {
   const save = Promise.withResolvers<Issue>();
   const pick = Promise.withResolvers<Issue>();
@@ -4285,7 +3850,6 @@ test("a refused pick puts back the priority a read's retry answered, not the old
   client.setQueryDefaults(detailKey, { retry: 1, retryDelay: 0 });
   const reads = dispatchReads();
   reads.store(3);
-  // The issue's first read from now on is refused; every one after it answers.
   const refusal = Promise.withResolvers<IssueDetails>();
   let detailReads = 0;
   const refusedOnce: Reads = {
@@ -4311,7 +3875,6 @@ test("a refused pick puts back the priority a read's retry answered, not the old
   try {
     saveStatus(client);
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(1));
-    // The issue is read again, as an event of it has it, and the page is hidden.
     let read = Promise.resolve();
     act(() => {
       read = client.refetchQueries({ queryKey: detailKey });
@@ -4323,7 +3886,6 @@ test("a refused pick puts back the priority a read's retry answered, not the old
       await refusal.promise.catch(() => undefined);
     });
     await waitFor(() => expect(client.getQueryState(detailKey)?.fetchStatus).toBe("paused"));
-    // Dispatch answers the save at P1, and another person sets P2 before the retry goes out.
     await act(async () => {
       save.resolve({ ...issue, priority: 1, status: "done" });
       await save.promise;
@@ -4339,7 +3901,6 @@ test("a refused pick puts back the priority a read's retry answered, not the old
     await pickPriority(user, "P0");
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(2));
     see("P0 picked");
-    // The reads the refusal starts are held until what it put back is checked.
     const answerReads = reads.hold();
 
     await act(async () => {
@@ -4367,11 +3928,8 @@ test("a refused pick puts back the priority a read's retry answered, not the old
   }
 });
 
-/** The key of CORE's open issues, as the issues table reads them. */
 const openKey = projectIssuesQuery(issue.project, [], true).queryKey;
 
-/** CORE's open issues as the issues table reads them (`projectIssuesQuery` with `open`, whose
- *  read waits until every board move on the project is answered), showing CORE-1's priority. */
 function OpenIssues(): ReactNode {
   const open = useQuery({
     ...projectIssuesQuery(issue.project, [], true),
@@ -4382,16 +3940,6 @@ function OpenIssues(): ReactNode {
   );
 }
 
-// R3 for a read of a project's list that waits for the project's board moves and is retried:
-// each attempt of it waits for the moves unanswered as it starts, and its request goes out once
-// they are answered, so each attempt is as new as its own request. The issue and CORE's open
-// issues are read at P3. The card is dragged to the P1 lane, and the open issues are read again
-// while the drag is out, which waits; Dispatch answers the drag at P1, and the read goes out and
-// is refused with a 503 while the page is hidden, so its retry waits until the page is shown. The
-// card is dragged again meanwhile, to the P0 lane, and the retry, which starts as the page is
-// shown, waits for that drag in turn. Dispatch answers it at P0, another person then sets P2, and
-// the retry goes out and answers P2. P1 is picked and refused: until the re-read answers, the
-// issue and the open issues show P2, the retry's answer - never the second drag's P0.
 test("a refused pick puts back the priority a retried read of the open issues answered after it waited for a later drag, not that drag's older answer", async () => {
   const first = Promise.withResolvers<Issue>();
   const second = Promise.withResolvers<Issue>();
@@ -4401,7 +3949,6 @@ test("a refused pick puts back the priority a retried read of the open issues an
     .mockImplementationOnce(() => second.promise)
     .mockImplementationOnce(() => pick.promise);
   const client = signedInHolding();
-  // The board the card is dragged on, which no surface reads.
   client.setQueryData(listKey, [{ ...summary, priority: 3 }]);
   client.setQueryDefaults(openKey, { retry: 1, retryDelay: 0 });
   const reads = dispatchReads();
@@ -4433,8 +3980,6 @@ test("a refused pick puts back the priority a retried read of the open issues an
       void board.result.current.moveCardToLane(issue.key, "todo", 1, 0);
     });
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(1));
-    // The open issues are read again while the drag is out, as an event of the project has it:
-    // the read waits for the drag, and Dispatch refuses its request.
     const refusal = Promise.withResolvers<IssueSummary[]>();
     listIssues.mockImplementationOnce(() => refusal.promise);
     act(() => {
@@ -4456,12 +4001,9 @@ test("a refused pick puts back the priority a retried read of the open issues an
       void board.result.current.moveCardToLane(issue.key, "todo", 0, 0);
     });
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(2));
-    // The page is shown: the retry starts, and waits for the second drag.
     await act(async () => focusManager.setFocused(true));
     await waitFor(() => expect(client.getQueryState(openKey)?.fetchStatus).toBe("fetching"));
     expect(listIssues).toHaveBeenCalledTimes(2);
-    // Dispatch answers the second drag at P0, and another person sets P2 before the retry goes
-    // out; its answer is held until the read of the open issues after the drag has gone out too.
     const answerRetry = reads.hold();
     reads.store(2);
     await act(async () => {
@@ -4507,11 +4049,6 @@ test("a refused pick puts back the priority a retried read of the open issues an
   }
 });
 
-// R2 and R3 for a pick past its deadline: a pick Dispatch has not answered within it is late and
-// still being tried, so it is live. P0 is answered 503 at every try, and P2, picked after it,
-// waits behind it and shows. The reader stops P0 from the Pending changes list: P2 stays on
-// every surface, the picker reports the stopped pick with no Retry - one would join behind P2
-// and be stored last - and P2 goes out and is stored, which ends the report.
 test("Stop trying on a late pick with a newer pick live behind it keeps the newer pick on every surface, reports the stopped pick with no Retry, and the newer pick is stored", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -4546,8 +4083,6 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
     await user.click(pendingRow("CORE-1 set to P0").getByRole("button", { name: "Stop trying" }));
     await jump(1_000);
     const alert = screen.getByRole("alert");
-    // A pick the reader stopped may have been saved: the picker says so rather than that it
-    // failed, and, with no Retry offered, that the newer pick goes after it.
     expect(alert).toHaveTextContent(
       stoppedWriteNote("the priority of CORE-1", "saved", {
         anew: "The newer change shown goes to Dispatch after it, so that one is stored last.",
@@ -4557,7 +4092,6 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
     expect(shownPriority()).toBe("P2");
     expect(cachedPriorities(client)).toEqual({ detail: 2, inbox: 2, list: 2 });
     expect(shownPriorities()).toEqual({ detail: "P2", inbox: "P2", list: "P2" });
-    // The picker holds the stopped pick while P2 is out.
     expect(writesOf(client).rows()).toEqual([
       claimedPick(patchIssue.mock.calls[0]?.[2].key),
       expect.objectContaining({ label: "CORE-1 set to P2", status: "sending" }),
@@ -4571,7 +4105,6 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
     });
     await jump(1_000);
     expect(line()).toEqual([]);
-    // Dispatch holds P2, picked after the stopped pick: the report has nothing left to say.
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(shownPriorities()).toEqual({ detail: "P2", inbox: "P2", list: "P2" });
     const sent = bodies(patchIssue).map((body) => (body as UpdateIssueInput).priority);
@@ -4583,9 +4116,6 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
   }
 });
 
-// R2: a late pick is live with no newer pick behind it as well. P0 is answered 503 at every try
-// and goes late; reads of the issue, the project's list and the Inbox answer then, with the P1
-// Dispatch still holds, and P0 stays shown over each. Dispatch then answers a try and stores P0.
 test("a pick that is late and still being tried stays shown over the reads that answer while it is late, until Dispatch stores it", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();

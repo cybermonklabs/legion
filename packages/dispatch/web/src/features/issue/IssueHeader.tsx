@@ -95,27 +95,17 @@ import type { IssuePriorityWrite } from "./useIssuePriority";
 
 const titleRefusals = new Set(["CAP_EXCEEDED", "ISSUE_CLOSED"]);
 
-/** The Status list's trigger carries this attribute, valued with the status it shows (`Todo`
- *  shows `todo`): the issue page's `s` and Escape find the trigger by it, since the shared list
- *  hands out no element of its own, and a reader outside the page (the docs' screenshots) reads
- *  the status off it as it read a select's value. */
 const STATUS_TRIGGER_ATTRIBUTE = "data-issue-status";
-/** The Status list's trigger (`STATUS_TRIGGER_ATTRIBUTE`). */
 export const STATUS_TRIGGER_SELECTOR = `[${STATUS_TRIGGER_ATTRIBUTE}]`;
 
-/** The Status list's marks: its trigger's attribute, valued with the status it shows. */
 function statusMarks(shown: string): ListMarks {
   return { trigger: { [STATUS_TRIGGER_ATTRIBUTE]: shown } };
 }
 
-/** Whether `input` is the Status pill's pick alone: that control shows its write in the shell's
- *  indicator and rolls back on a refusal, where every other header field holds its draft and
- *  says why itself. */
 function statusPickOnly(input: IssueUpdateInput | undefined): boolean {
   return input !== undefined && Object.keys(input).length === 1 && input.status !== undefined;
 }
 
-/** What the shell's indicator names one header write of `key`. */
 function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
   const field = Object.keys(input)[0] ?? "field";
   return input.status === undefined ? `${key}: ${field} saved` : `${key} set to ${input.status}`;
@@ -123,23 +113,6 @@ function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
 
 const headerGroup = "flex min-w-0 max-w-full flex-wrap items-center gap-2";
 
-/**
- * Today's issue header. It draws its elements in these groups, in this order, each element in one
- * group; when the header is too narrow a group moves to the next line whole (`headerGroup`), and
- * nothing in it scrolls sideways:
- *
- * 1. Identity: the issue's key and its copy control, the title, and the pin. A closed issue reads
- *    "This issue is closed." above it, with Reopen.
- * 2. State: the status, the priority, the assignee, the progress of its tasks and children, and the
- *    approval chip of the primary document or the gate's steps.
- * 3. Attention: whose turn it is (waiting on you, or on agents), a route that reaches nobody
- *    (unreachable, unresponsive, or unknown and why), and the claim with Release beside it.
- * 4. Labels: the labels, at most 10 and then "+N", and the control that edits them, at the left
- *    of the header's last line.
- * 5. Actions: Close issue, at the right end of that line.
- * 6. Details: one disclosure (`HeaderDetails`) beside Actions, whose panel holds every other
- *    property as a name and a value, each with the control that edits it.
- */
 export function IssueHeader({
   documentArtifact,
   isClosed,
@@ -150,22 +123,14 @@ export function IssueHeader({
   documentArtifact: Artifact | undefined;
   isClosed: boolean;
   issue: IssueDetails;
-  /** The page's one priority write, shared with the keyboard's `0`–`3` and the palette's Set
-   *  priority rows, so a refusal of any of them is reported once and by this header. */
   priorityWrite: IssuePriorityWrite;
   state: UserIssueState;
 }): ReactNode {
   const queryClient = useQueryClient();
   const [editingTitle, setEditingTitle] = useState(false);
   const returningTitleFocus = useRef(false);
-  // Whether the route's and the parent's editors in Details are open: the header holds them,
-  // since Details closing closes them. The Advances picker saves its draft as it closes, which a
-  // press outside it does, so it needs no such hold.
   const [routeEditing, setRouteEditing] = useState(false);
   const [parentEditing, setParentEditing] = useState(false);
-  /** The route a save landed with when Dispatch kept no answer for it, and the issue's sequence
-   *  then, until the issue is read again (`onSuccess`): the route's warnings would otherwise
-   *  judge the route the issue held before the save. */
   const [routeUnread, setRouteUnread] = useState<{ route: string; seq: number } | null>(null);
   const [subscribersOpen, setSubscribersOpen] = useState(false);
   const [referencesOpen, setReferencesOpen] = useState(false);
@@ -175,13 +140,8 @@ export function IssueHeader({
     queryFn: () => api.getIssueSubscribers(issue.key),
   });
   const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
-  // The count is a claim about who is subscribed, so only a read that answered makes it.
   const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
-  // Every write here names `write` before its callbacks: its answer and its variables are what
-  // the callbacks below read.
   const unsubscribe = useKeyedWrite({
-    // An unsubscribe made again after one that landed finds the session no longer subscribed
-    // (`404 SUBSCRIBER_NOT_FOUND`), which is the unsubscribe done (`removedEvenIfGone`).
     method: "DELETE",
     write: (sessionId: string, bounds) =>
       removedEvenIfGone(
@@ -195,8 +155,6 @@ export function IssueHeader({
       readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", issue.key] })),
   });
   const releaseClaim = useKeyedWrite({
-    // A release made again after one that landed needs no `removedEvenIfGone`: Dispatch answers a
-    // release of an issue nobody holds with the issue, as it answers the first.
     method: "DELETE",
     write: (_variables, bounds) => api.releaseIssueClaim(issue.key, bounds),
     inline: true,
@@ -215,33 +173,17 @@ export function IssueHeader({
       }
     },
   });
-  // The Attention group, whose own hand-off (`useFocusPlace`) answers a focus a press of the
-  // reader's took away with a control of the group: Release, once its release has landed and the
-  // claim has gone with it. No Claim control takes its place, so the focus goes to the control
-  // now at Release's place, else to the nearest one before it that the reader can see, walking
-  // back over the page's main content where the group holds none, rather than to the page's body.
   const attention = useRef<HTMLDivElement>(null);
   const noteAttentionFocus = useFocusPlace(
     () => attention.current,
     () => null
   );
-  // Every status write of the header - the Status pick, Close, Reopen and the palette's rows - goes
-  // through the rule's question (`useIssueStatusMove`): a dry run first for a close of an issue
-  // with an open child, then the write below, or the question where Dispatch's rule would refuse
-  // it.
   const statusMove = useIssueStatusMove(issue);
-  // A title, route, parent or close the header shows refused itself, beside its draft; a status
-  // pick is a control, so its refusal is the shell's (`PendingWritesIndicator`), and the pick
-  // rolls back. Every field write goes in the issue's line (`issue:<key>`), so an older one still
-  // being tried never lands after a newer one, whatever left the page meanwhile. A landing with no
-  // answer to give is merged by reading the issue again.
   const updateIssue = useKeyedWrite({
     inline: (input) => !statusPickOnly(input),
     label: (input) => issueUpdateLabel(issue.key, input),
     target: () => `issue:${issue.key}`,
     request: (input: IssueUpdateInput) => issuePatchRequest(issue.key, input),
-    // A status the page took for one the rule could not refuse, which Dispatch refused under it
-    // all the same, asks as a refused dry run does (`statusMove.onError`).
     onError: (error, input) => {
       statusMove.onError(error, issue.key, input);
     },
@@ -280,13 +222,7 @@ export function IssueHeader({
   const requestStatus = (status: string) => {
     statusMove.move(status, () => drafts.requestStatusSubmit(status));
   };
-  // A write of the header's fields is out - its status, title, route or parent - or the rule's
-  // question is checking or asking about a status: no second status write can start.
   const statusBusy = updateIssue.isPending || statusMove.pending !== undefined;
-  // Palette-only: closing and reopening an issue are too consequential for a single key, so they
-  // are reachable from `$mod+k` alone, through the same handlers and the same guards as the
-  // Close and Reopen buttons below. `IssuePage` pushes the `issue` scope these are offered under.
-  // Each is a write of the issue and moves nobody: the palette that offers it took the focus.
   useKeymap("issue", [
     {
       effect: "moves nothing",
@@ -294,9 +230,6 @@ export function IssueHeader({
       keys: [],
       label: "Close issue",
       run: () => requestStatus("done"),
-      // The button is held (`heldPress`) while a write of the header's fields or the rule's
-      // question is out (`statusBusy`), and `isClosed` decides whether it is rendered at all; a
-      // row offered while a status write is in flight would submit a second one.
       when: () => !isClosed && !statusBusy,
     },
     {
@@ -317,15 +250,11 @@ export function IssueHeader({
       when: () => !(isClosed || updateIssue.isPending),
     })),
   ]);
-  // The status the Status pick and the closed line show while it is out: the one the rule's question
-  // is checking or asking about, else the one the write is saving.
   const checkingStatus = statusMove.pending;
   const statusSaving =
     checkingStatus !== undefined ||
     (updateIssue.isPending && updateIssue.variables?.status !== undefined);
   const routeSaving = updateIssue.isPending && updateIssue.variables?.route !== undefined;
-  // A route saved with no answer stands for the issue until the issue is read again: until then
-  // the issue's own route, and the reach Dispatch judged for it, are the route before the save.
   const routeAwaitsRead =
     routeUnread !== null &&
     routeUnread.seq === issue.last_seq &&
@@ -334,17 +263,10 @@ export function IssueHeader({
     checkingStatus ?? (statusSaving ? updateIssue.variables?.status : undefined);
   const statusSavingId = useId();
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
-  // The status the Status shows: `pendingStatus`, else the issue's.
   const shownStatus = pendingStatus ?? issue.status;
   const [statusOpen, setStatusOpen] = useState(false);
-  // A closed issue's Status takes no pick, and while a write of the header's fields is out, or the
-  // rule's question is checking or asking about a status (`statusBusy`), it takes no second one.
-  // Either way it is held (`aria-disabled`), never disabled: it keeps the focus the reader's pick
-  // handed back to it, and a press of it opens nothing.
   const statusHeld = isClosed || statusBusy;
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
-  // The detail carries waiting_on on every open ask; a response without it cannot say whose
-  // turn it is, so the indicator stays off rather than shown wrong.
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
   const waitingForHuman = waitingOnHuman(openAsks);
   const waitingOnAgents = openAsks.length - waitingForHuman.length;
@@ -356,9 +278,6 @@ export function IssueHeader({
         : `Waiting on agents (${waitingOnAgents})`;
   const approvalRequestOpen = openAsks.some((ask) => ask.kind === "approval");
   const entries = gatedStepEntries(issue);
-  // Which document a step reviews is `gated-steps.ts`'s to say, so the chip asks the drawn
-  // entries rather than the gate's words: a gate that names no step for the primary document
-  // leaves that document's own state and its two controls to the chip.
   const stepHoldsPrimaryDocument = entries.some(
     (entry) => entry.document?.id === issue.primary_artifact_id
   );
@@ -367,9 +286,6 @@ export function IssueHeader({
     (documentArtifact.approval.state !== "draft" || approvalRequestOpen);
   const pinGuard = useSubmitGuard();
   const updateState = useKeyedWrite({
-    // A read of the state asked while the pin is out could be answered before Dispatch takes it,
-    // with the pin as it was: it waits for the answer, for at most `SEND_DEADLINE_MS`. The state
-    // is the viewer's alone, so the wait keeps back nobody else's change.
     holds: () => ({ keys: [userStateQuery().queryKey] }),
     label: (pinned: boolean) => `${issue.key} ${pinned ? "pinned" : "unpinned"}`,
     method: "PUT",
@@ -398,7 +314,6 @@ export function IssueHeader({
     },
     onSuccess: (next) => {
       if (next === null) return;
-      // Over any read of the state still out, asked before the answer (`replaceQueryData`).
       replaceQueryData<UserState>(queryClient, userStateQuery().queryKey, (current) => ({
         ...current,
         [issue.key]: next,
@@ -409,8 +324,6 @@ export function IssueHeader({
     drafts.requestTitleSubmit();
     setEditingTitle(false);
   };
-  // The one way each editor of Details gives up an edit: its own Cancel and Escape, and Details
-  // closing over it.
   const cancelRouteEdit = () => {
     drafts.discardRoute();
     setRouteEditing(false);
@@ -419,10 +332,6 @@ export function IssueHeader({
     drafts.discardParent();
     setParentEditing(false);
   };
-  // A refused parent save (PARENT_INPUT, ISSUE_CLOSED) renders the server's reason inline,
-  // like a route validation error, instead of the generic update failure line. One the reader
-  // stopped may have been saved; the editor has closed, and saving it again is a press of its own
-  // (`requestParentSubmit`).
   const parentSaveFailed = updateIssue.isError && updateIssue.variables?.parent !== undefined;
   const parentError =
     updateIssue.error instanceof SendStoppedError
@@ -430,9 +339,6 @@ export function IssueHeader({
           anew: "Saving it again sends it as a new write.",
         })
       : apiErrorMessage(updateIssue.error, "Could not save parent.");
-  // A title Dispatch refused (CAP_EXCEEDED past ISSUE_TITLE_MAX, ISSUE_CLOSED) shows its reason
-  // with no Retry, since the same title is refused every time; any other failure keeps the generic
-  // line and its Retry.
   const titleRefusal =
     updateIssue.isError &&
     updateIssue.variables?.title !== undefined &&
@@ -453,10 +359,6 @@ export function IssueHeader({
   };
   const detailsRows: HeaderDetailsRow[] = [
     {
-      // The priorities the issue advances, each the chip of its place in the order, and the
-      // picker's "+". Advances is one of the properties Details holds; the State group holds the
-      // issue's own status and priority, not the priorities it advances (dispatch://INFRA-5200,
-      // which moves them from the state row and the old details row #4316 placed them in).
       id: "advances",
       label: "Advances",
       value: <IssuePriorityLine disabled={isClosed} issue={issue} />,
@@ -552,8 +454,6 @@ export function IssueHeader({
       ),
     },
     {
-      // The day the issue is due, beside the repository. Dispatch refuses it on a closed issue
-      // (`ISSUE_CLOSED`), as it refuses the repository there.
       id: "due-date",
       label: "Due date",
       value: <DueDateControl disabled={isClosed} dueDate={issue.due_date} issueKey={issue.key} />,
@@ -586,18 +486,8 @@ export function IssueHeader({
         ),
       })),
   ];
-  // The title slot has one flex-basis whether it shows the heading or the editor: below 2xl the
-  // title always takes its own row (basis-full) and the State and Attention groups share the row
-  // beneath it; from 2xl the slot is content-sized (basis-auto) so they join the title's row when
-  // they fit. A basis that changed between view and edit mode would move every other control on
-  // the blur a mousedown causes, and Chromium would deliver the mouseup — and so the click — to a
-  // different element, swallowing the first click after a title edit.
 
   return (
-    // `data-issue-header` is load-bearing for the keyboard: the `issue` scope's bindings find
-    // the Status, priority, labels, title and pin controls through it, and scoping to it is
-    // what keeps a child issue's row in the Children tab, which carries the same accessible
-    // names, out of their reach.
     <header
       className={`mb-3 min-w-0 rounded-xl border p-3 ${card}`}
       data-issue-header=""
@@ -611,9 +501,6 @@ export function IssueHeader({
           <button
             aria-label="Reopen issue"
             className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-            // Held, not disabled, while a write of the header's fields or the rule's question is
-            // out (`statusBusy`): the pressed Reopen keeps the keyboard focus, and a second press
-            // sends nothing.
             {...heldPress(statusBusy, () => requestStatus("backlog"))}
             title="Reopen into Backlog"
             type="button"
@@ -649,10 +536,6 @@ export function IssueHeader({
                 onBlur={saveTitle}
                 onChange={(event) => drafts.writeTitle(event.target.value)}
                 onKeyDown={(event) => {
-                  // A key that ends an input method's composition - the Enter that takes the word
-                  // composed, the Escape that drops it - is no key of the reader's: it neither
-                  // writes the title nor closes its editor. Safari sends it after its
-                  // compositionend, with `isComposing` false and keyCode 229 (`inputMethodKey`).
                   if (inputMethodKey(event)) return;
                   if (event.key === "Escape") {
                     drafts.discardTitle();
@@ -725,13 +608,7 @@ export function IssueHeader({
           data-testid="issue-state-actions"
         >
           <div className={headerGroup} data-testid="issue-state">
-            {/* The Status is the shared list's single pick, whose text box narrows the statuses
-                as the reader types. Its trigger fills the pill, which draws the keyboard focus
-                ring round it as `badge-select.ts`'s wrappers do. A pick goes through the rule's
-                question (`requestStatus`) and then writes through `updateIssueGuard`
-                (`requestStatusSubmit`), and a pick of the status it shows writes nothing, as a
-                select set to the value it holds fires nothing. A list that stood open as the hold
-                began picks nothing. */}
+            {}
             <span
               className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold uppercase tracking-wide md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
             >
@@ -774,11 +651,7 @@ export function IssueHeader({
               issueKey={issue.key}
             />
             <ProgressChips bar progress={issue.progress} />
-            {/* A root issue of a gated project reads its gate step by step, after the chip's
-                place; the chip itself stays beside those steps whenever no step drawn reviews the
-                primary document, since otherwise an open request on that document could not be
-                answered on this page at all. An issue read with no named steps keeps that
-                chip for the primary document alone. */}
+            {}
             {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : (
               <ApprovalChip
                 artifact={documentArtifact}
@@ -832,10 +705,6 @@ export function IssueHeader({
                 <button
                   aria-label={`Release the claim on ${issue.key}`}
                   className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-                  // Held, not disabled, while its release is out: the pressed Release keeps the
-                  // keyboard focus, and a second press sends nothing. Once the release lands, the
-                  // claim goes and Release with it, and the header draws no Claim control in their
-                  // place, so the group's hand-off (`noteAttentionFocus`) sends the focus on.
                   {...heldPress(releaseClaim.isPending, () => releaseClaim.mutate())}
                   title="Release this claim so another agent can take the issue"
                   type="button"
@@ -886,9 +755,6 @@ export function IssueHeader({
               <button
                 aria-label="Close issue"
                 className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-                // Held, not disabled, while a write of the header's fields or the rule's question
-                // is out (`statusBusy`): the pressed Close keeps the keyboard focus, and a second
-                // press sends nothing.
                 {...heldPress(statusBusy, () => requestStatus("done"))}
                 type="button"
               >
@@ -971,9 +837,6 @@ export function IssueHeader({
             {titleRefusal}
           </p>
         ) : (
-          // A title or a route save. Its Retry is the field's own submit (`drafts.retry`): a press
-          // of its own, of what the field holds now, so a stopped save is never made again under
-          // its key from here.
           <QueryError
             message={
               updateIssue.error instanceof SendStoppedError
@@ -987,8 +850,7 @@ export function IssueHeader({
           />
         )
       ) : null}
-      {/* The rule's question and the notes it leaves: a status the rule stops asks here, and the
-          answer it gives is written from here (`parent-status/IssueStatusNotes`). */}
+      {}
       <IssueStatusNotes
         issueKey={issue.key}
         noteClassName={`mt-1 text-sm ${dangerText}`}

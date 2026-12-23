@@ -114,10 +114,6 @@ test("Escape pressed outside an open dialog still closes it", async () => {
     </KeymapProvider>
   );
   try {
-    // The dialog takes the focus in the commit that opens it, and user-event sends its key to
-    // whatever holds the focus, so the focus the dialog took is given up here: the key has to
-    // reach the dialog from outside it, as one does after a press on the dialog's own text has
-    // given the focus to the page.
     act(() => (document.activeElement as HTMLElement | null)?.blur());
     await user.keyboard("{Escape}");
     expect(closed).toBe(1);
@@ -148,8 +144,6 @@ test("Escape closes only the innermost of two nested open dialogs", async () => 
 });
 
 test("Escape closes the most recently opened of two sibling (non-nested) open dialogs", async () => {
-  // Mirrors the phone nav sheet and the Inbox drawer its Peek button opens on top of it
-  // (LEGION-547): neither contains the other, so containment alone can't say which is topmost.
   const user = userEvent.setup();
   const closed = { drawer: 0, nav: 0 };
   const view = render(
@@ -166,8 +160,6 @@ test("Escape closes the most recently opened of two sibling (non-nested) open di
   }
 });
 
-/** The issue header's Approve, with Request changes over it that Shift+R opens, its focus to start
- *  on the reason field below its Cancel, and `children` drawn inside it after that field. */
 function ApproveOrRequestChanges({
   children,
   onApprove,
@@ -207,11 +199,7 @@ function ApproveOrRequestChanges({
   );
 }
 
-// The dialog takes the focus in the commit that opens it, so the keys typed straight after the
-// press that opened it are its own. A key that still reached the opener pressed it.
 test("keys typed straight after a dialog opens land in its initial focus and none in its opener", async () => {
-  // No wait between two keys, so Shift+R and the keys after it run in one task; and no frame
-  // runs, so nothing a frame would do has happened by the time they are typed.
   const user = userEvent.setup({ delay: null });
   const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
   let approvals = 0;
@@ -230,7 +218,6 @@ test("keys typed straight after a dialog opens land in its initial focus and non
     expect(document.activeElement, "the focus did not start on the reason").toBe(reason);
     expect(reason).toHaveValue("One change.");
 
-    // What held the focus before the dialog took it is where closing gives it back.
     await user.keyboard("{Escape}");
     expect(view.queryByRole("dialog", { name: "Request changes" })).toBeNull();
     expect(document.activeElement, "closing left the focus off Approve").toBe(approve);
@@ -240,17 +227,12 @@ test("keys typed straight after a dialog opens land in its initial focus and non
   }
 });
 
-/** A field that focuses itself in a passive effect as it mounts, as the margin sheet's composer
- *  does once the sheet is open (`MentionComposer`'s `autoFocus`). */
 function FocusesItselfInAnEffect(): ReactNode {
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => field.current?.focus(), []);
   return <textarea aria-label="Comment" ref={field} />;
 }
 
-/** A sheet a press on Open opens, whose Comment field focuses itself: by its own passive effect,
- *  or by `autoFocus`, which React carries out in the commit before any layout effect of the
- *  sheet's. Its Close comes first, where the sheet's own initial focus would go. */
 function SheetAroundAField({ field }: { field: "autoFocus" | "effect" }): ReactNode {
   const [open, setOpen] = useState(false);
   const dialog = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
@@ -274,12 +256,6 @@ function SheetAroundAField({ field }: { field: "autoFocus" | "effect" }): ReactN
   );
 }
 
-// A field inside the dialog that focuses itself as the dialog opens keeps that focus: one that
-// did so first is left alone, and one that does so after the dialog has moved the focus moves it
-// last. Either way, closing gives the focus back to the control the dialog was opened from, as
-// WAI-ARIA's dialog pattern has it, and not to the page's body. So it does after the `autoFocus`
-// field, which takes the focus in the commit that opens the dialog, before any layout effect of
-// the dialog's, and which the dialog's close unmounts.
 test("a field that focuses itself as its dialog opens keeps the focus, and closing gives it back to the opener", async () => {
   for (const field of ["autoFocus", "effect"] as const) {
     const user = userEvent.setup();
@@ -308,8 +284,6 @@ test("a field that focuses itself as its dialog opens keeps the focus, and closi
   }
 });
 
-/** A control that opens a dialog over itself, as Approve's Shift+R opens Request changes over
- *  Approve, and counts its own presses. */
 function ControlUnderADialog({ onPress }: { onPress: () => void }) {
   const [open, setOpen] = useState(false);
   return (
@@ -331,10 +305,6 @@ function ControlUnderADialog({ onPress }: { onPress: () => void }) {
   );
 }
 
-// A dialog that names no control gives the focus to its first control a frame after it opens, and
-// a loaded machine draws that frame late. A key typed before it reaches nothing behind the dialog:
-// the dialog holds the focus itself from the commit that opens it. The frame is held here, so the
-// first control never takes it.
 test("a key typed in a dialog's first frame presses nothing behind the dialog", async () => {
   const user = userEvent.setup();
   let pressed = 0;
@@ -357,10 +327,6 @@ test("a key typed in a dialog's first frame presses nothing behind the dialog", 
   }
 });
 
-// In its first frame the dialog itself holds the focus, and it is the first element of the dialog
-// in the Tab order, so a Shift+Tab from it would leave the dialog for the control behind it. The
-// hook sends that Shift+Tab to the dialog's last control instead, and the key typed after it
-// lands there, not on the control that opened the dialog.
 test("a Shift+Tab and a key in a dialog's first frame stay inside the dialog", async () => {
   const user = userEvent.setup();
   let pressed = 0;
@@ -391,8 +357,6 @@ test("a Shift+Tab and a key in a dialog's first frame stay inside the dialog", a
   }
 });
 
-/** Holds every animation frame the hook asks for until `run`, as a loaded machine draws its next
- *  frame late. A cancelled frame does not run. */
 function holdFrames(): { pending: () => number; restore: () => void; run: () => void } {
   const held = new Map<number, FrameRequestCallback>();
   let next = 0;
@@ -419,9 +383,6 @@ function holdFrames(): { pending: () => number; restore: () => void; run: () => 
   };
 }
 
-// The frame after it opens, the dialog gives the focus to its first control, and its element is
-// focusable no longer: a press on the dialog's text puts the focus on the page's body, as it did
-// before the dialog took the focus as it opened.
 test("the frame after it opens, a dialog gives the focus to its first control and is no longer focusable", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -447,12 +408,6 @@ test("the frame after it opens, a dialog gives the focus to its first control an
   }
 });
 
-// The trap wraps at the stops the keyboard reaches, in the browser's Tab order: a disclosure's
-// summary is one, as a button is, and a control the page took out of the Tab order with
-// `tabindex="-1"` is none, as a tab of a tab list other than the selected one is not; nor is a
-// `disabled` control, which the keyboard passes over. A trap that took either control for the
-// dialog's last stop would let Tab from the summary leave the dialog for the page behind it, and
-// aim Shift+Tab from the first control at a control no key reaches.
 test("Tab wraps from a dialog's last stop the keyboard reaches, past a control with tabindex -1 and a disabled control, and stops on a disclosure's summary", async () => {
   const user = userEvent.setup();
   const frames = holdFrames();
@@ -498,8 +453,6 @@ test("Tab wraps from a dialog's last stop the keyboard reaches, past a control w
   }
 });
 
-/** A control that opens a dialog naming its Confirm button as the control it opens on
- *  (`initialFocusRef`), as `ConfirmDialog` does, and counts the presses of that Confirm. */
 function ConfirmOverAControl({ onConfirm }: { onConfirm: () => void }): ReactNode {
   const [open, setOpen] = useState(false);
   const confirm = useRef<HTMLButtonElement>(null);
@@ -525,11 +478,6 @@ function ConfirmOverAControl({ onConfirm }: { onConfirm: () => void }): ReactNod
   );
 }
 
-// A named button is no field to type into: an Enter or a Space typed in the dialog's first frame,
-// before the reader has seen what the dialog asks, would press it, and a Confirm would confirm.
-// So a dialog that names one holds the focus itself as it opens, as one that names nothing does,
-// and gives the focus to the button a frame later. A loaded machine draws that frame late, so the
-// row holds it while it types.
 test("an Enter or a Space typed in the first frame of a dialog that names its Confirm presses nothing, and the frame gives Confirm the focus", async () => {
   const user = userEvent.setup();
   let confirmed = 0;
@@ -557,12 +505,6 @@ test("an Enter or a Space typed in the first frame of a dialog that names its Co
   }
 });
 
-// A dialog that names a text field gives it the focus in the commit that opens it, so the field
-// holds the focus from then on, and a move of the focus from it to the page or the body before the
-// dialog's first frame is the reader's: an Escape that the page takes from the field for itself
-// takes the caret out of it and leaves the focus on the body (`ThreadRecord.tsx`). A first frame
-// drawn after that, as a loaded machine draws it, leaves the focus there and does not hand it back
-// to the field. The row holds the frame while the focus moves.
 test("a focus moved off a dialog's named text field to the body before its first frame stays on the body", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -588,11 +530,6 @@ test("a focus moved off a dialog's named text field to the body before its first
   }
 });
 
-// A dialog that opens inside one whose first frame is still to run, with the focus in a panel of
-// its own, gives the focus back to that dialog's element (`giveBackToEnclosing`), and closed before
-// that frame it puts the focus there. That focus is the hook's, not the reader's, even in a dialog
-// whose named text field took the focus as it opened: the frame hands it to the field, and the
-// element stops being focusable.
 test("a focus a dialog inside gives back to a dialog's element before its first frame goes to the dialog's named text field", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -644,12 +581,6 @@ test("a focus a dialog inside gives back to a dialog's element before its first 
   }
 });
 
-/** A sheet whose own Search closes it and opens another dialog in one handler, as the navigation
- *  sheet's Search and New issue do (`app.tsx`). With `staysMounted`, the closed sheet keeps its
- *  element and its Search, as the margin sheet's `aside` does; otherwise it is removed. With
- *  `withInner`, Search opens a second dialog inside the Search dialog, in a child component, in
- *  the same commit. With `withList`, the Search dialog holds its own Status list, open from the
- *  commit that opens it, whose box takes the focus as it mounts (`AutofocusedStatusList`). */
 function SheetThatOpensAnother({
   onMenu,
   staysMounted,
@@ -709,10 +640,6 @@ function SheetThatOpensAnother({
   );
 }
 
-// A dialog opened in the commit that closes another holds the focus from its first frame: the
-// closing dialog gives the focus back to nothing behind it. On close it gives the focus back where
-// the closing one would have, to the control that opened that one, whether the closing one's
-// element went with it or stayed with the control that opened the new dialog inside it.
 for (const staysMounted of [false, true]) {
   test(`a dialog opened as another closes keeps the focus, then gives it back to that one's opener${staysMounted ? ", the closing one's element still mounted" : ""}`, async () => {
     const user = userEvent.setup();
@@ -752,10 +679,6 @@ for (const staysMounted of [false, true]) {
   });
 }
 
-// A pair of nested dialogs - one in a child component of the other - opened in the commit that
-// closes another dialog. The outer one has no target of its own, and the closing one gives it its
-// own; the inner one's target is the outer element, which stays. So the outer one gives the focus
-// back to the closed one's opener.
 test("a nested pair opened as another closes gives the focus back in turn, then to that one's opener", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -788,9 +711,6 @@ test("a nested pair opened as another closes gives the focus back in turn, then 
   }
 });
 
-/** Two dialogs, one in a child component of the other, opened by one press. The child's layout
- *  effect runs before the parent's. Without `outerControl`, the outer one has no control of its
- *  own: its only controls are the inner one's. */
 function NestedInAChild({
   children,
   outerControl = true,
@@ -825,11 +745,6 @@ function NestedInAChild({
   );
 }
 
-/** `NestedInAChild`'s two dialogs drawn by one component, the outer one's hook first, as the
- *  margin sheet and its thread are (`MarginSheet`): the outer's layout effect runs before the
- *  inner's, and both run after the layout effects of `children`, drawn inside the inner dialog.
- *  With `withMiddle`, a third dialog of the component stands between the two, its hook between
- *  theirs, so the three run their layout effects outermost first. */
 function NestedInOneComponent({
   children,
   outerTabIndex,
@@ -892,7 +807,6 @@ function NestedInOneComponent({
   );
 }
 
-/** A child component so its dialog's opening layout effect runs before its parent's hooks. */
 function ChildDialog({
   children,
   label,
@@ -917,9 +831,6 @@ function ChildDialog({
   );
 }
 
-// A dialog in a child component of another, opened with it in one commit, takes the focus first.
-// When it closes the focus goes to the outer dialog's first control, and when the outer one
-// closes the focus goes back to the control that opened both.
 test("two nested dialogs of a parent and a child opened in one commit give the focus back in turn", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -961,10 +872,6 @@ test("two nested dialogs of a parent and a child opened in one commit give the f
   }
 });
 
-// The late frame this hook is for: the inner dialog closes before the outer one's frame has run.
-// Until that frame the inner one gives the focus back to the outer element, which is focusable
-// for it (happy-dom focuses an element without `tabindex` too, so the row reads the attribute).
-// The outer's frame then gives the focus to its first control.
 test("a dialog inside another that closes before the outer's frame gives the focus to the outer", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -998,10 +905,6 @@ test("a dialog inside another that closes before the outer's frame gives the foc
   }
 });
 
-// A dialog whose only controls are a dialog's inside it is its own field: when the inner one
-// closes the focus goes to the outer element, which stays focusable for it, and not to a control
-// the inner one took with it. happy-dom focuses an element without `tabindex` too, where a browser
-// leaves the focus on the body, so the row reads the attribute after the frames.
 test("a dialog whose only controls are inside a dialog inside it gets the focus back on itself", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -1036,8 +939,6 @@ test("a dialog whose only controls are inside a dialog inside it gets the focus 
   }
 });
 
-/** A sheet whose own control closes it and opens a pair of nested dialogs of one component, the
- *  outer one's hook first, as the margin sheet and its thread are (`MarginSheet`). */
 function SheetThatOpensASheetWithThread() {
   const [sheet, setSheet] = useState(false);
   const [pair, setPair] = useState(false);
@@ -1081,11 +982,6 @@ function SheetThatOpensASheetWithThread() {
   );
 }
 
-// A nested pair of one component, the outer hook first, opened in the commit that closes another
-// dialog: both hold the focus, the outer's record comes first and has no target, and the inner's
-// names the outer. The closing dialog gives its target to every holder whose own is none, so the
-// outer gives the focus back to the closed one's opener: a hand-over to the last holder alone
-// would leave the outer none.
 test("a pair of one component opened as another closes gives the focus back in turn, then to that one's opener", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -1117,8 +1013,6 @@ test("a pair of one component opened as another closes gives the focus back in t
   }
 });
 
-// A dialog opened inside another in the same commit gives the focus back, when it closes, to the
-// other one's first control: that one is still open, so the focus stays in it.
 test("a dialog opened inside another in one commit gives the focus back into the other", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -1148,9 +1042,6 @@ test("a dialog opened inside another in one commit gives the focus back into the
   }
 });
 
-/** A palette with a text field first and a Filter panel of its own, from inside which a Status
- *  list opens, as the search bar's Filter panel and its Status list do (`SearchPalette`). Each
- *  panel is portalled to the body, outside the palette's element (`AnchoredPanel`). */
 function Palette({ onClose }: { onClose: () => void }) {
   const [filter, setFilter] = useState(false);
   const [status, setStatus] = useState(false);
@@ -1185,10 +1076,6 @@ function PageWithPalette() {
   );
 }
 
-// A loaded machine draws the palette's frame late: after the reader has opened its Filter panel,
-// or the Status list inside that, and the focus is on a control there. That panel is the palette's
-// own, though it is portalled outside the palette's element, so the frame leaves the focus where
-// it is and does not put it on the palette's field.
 for (const { control, opens, where } of [
   { control: "Author", opens: ["Filter"], where: "a panel of its own" },
   { control: "Todo", opens: ["Filter", "Status"], where: "a panel opened inside its own panel" },
@@ -1225,11 +1112,6 @@ for (const { control, opens, where } of [
   });
 }
 
-/** A More panel on the page, with a control of its own, a Labels list opened from inside it, and
- *  a Search that opens the palette drawn inside the panel's element, as a dialog is drawn among a
- *  phone reading view's More controls (`usePanelDismiss`). The palette names no text field: the
- *  frame of a dialog whose named text field took the focus as it opened, as Request changes' does,
- *  takes no such focus. */
 function PaletteInsideAPanel() {
   const [more, setMore] = useState(false);
   const [labels, setLabels] = useState(false);
@@ -1252,9 +1134,6 @@ function PaletteInsideAPanel() {
   );
 }
 
-// The panel a dialog is drawn inside, and a panel opened from inside that one, stay open under the
-// dialog, but neither is the dialog's own: a focus there when the late frame of a dialog that names
-// no text field comes is outside the dialog, and the frame puts it on the dialog's field.
 for (const { control, list, where } of [
   { control: "Snooze", list: "More", where: "the panel the dialog is drawn inside" },
   { control: "bug", list: "Labels", where: "a panel opened inside the panel it is drawn inside" },
@@ -1288,8 +1167,6 @@ for (const { control, list, where } of [
   });
 }
 
-// A control of the page that holds the focus when the late frame of a dialog that names no text
-// field comes is no control of the dialog's: the frame puts the focus on the dialog's field.
 test("a dialog's late frame takes the focus from a control of the page to its field", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -1330,11 +1207,6 @@ function PanelThatOpensThePalette() {
   );
 }
 
-// An open panel hears a dialog open through a listener its layout effect adds and its cleanup
-// takes away (`closeUnderDialogs`). Under React's StrictMode, as the app is drawn (`main.tsx`), the
-// panel's effect runs, is cleaned up and runs again as it mounts, so the listener that hears is the
-// one the second run added: the panel closes as the palette opens outside it, and again once the
-// reader has closed the palette and opened both a second time.
 test("under StrictMode a panel closes as a dialog opens outside it, and again once both are opened again", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -1382,11 +1254,6 @@ function AutofocusedStatusList() {
   );
 }
 
-/** A sheet a press opens with its own Status list open from the commit that opens it, anchored
- *  inside the sheet, as a page opens a panel from a choice it stored. The list's box takes the
- *  focus as it mounts (React's `autoFocus`), in that commit's layout phase and before the sheet's
- *  layout effect reads where the focus is; it is not the list's first control, which the list
- *  focuses as it opens where the focus is not in it already. */
 function SheetWithAnAutofocusedList() {
   const [open, setOpen] = useState(false);
   const sheet = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
@@ -1405,9 +1272,6 @@ function SheetWithAnAutofocusedList() {
   );
 }
 
-// A focus the sheet owns as it opens - on a box of its own list, which took it as it mounted, in
-// the list portalled outside the sheet's element - stays where it is: the sheet neither takes it
-// as it opens nor at its frame.
 test("a dialog opened with its own panel in one commit leaves the focus on the panel's box that took it as it mounted", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -1440,12 +1304,6 @@ test("a dialog opened with its own panel in one commit leaves the focus on the p
   }
 });
 
-// Two nested dialogs opened by one press, the inner one holding its own Status list open from that
-// commit, whose box takes the focus as it mounts. The inner dialog is in a child component, whose
-// layout effect runs before the outer's, or in the outer's own component after the outer's hook,
-// whose layout effect runs after the outer's. In either order the box keeps the focus while the
-// list is open; once the list and then the inner dialog have closed, the focus is the outer
-// dialog's: on its element before the outer's frame, which then gives it to its first control.
 for (const { afterInitialFrames, oneComponent } of [
   { afterInitialFrames: false, oneComponent: false },
   { afterInitialFrames: true, oneComponent: false },
@@ -1528,12 +1386,6 @@ for (const { afterInitialFrames, oneComponent } of [
   });
 }
 
-// A dialog opened in the commit that closes another, holding its own Status list open from that
-// commit, owns the focus the list's box took as it mounted, in the list portalled outside the
-// dialog's element: the closing dialog gives the focus to nothing behind it, not even for a moment,
-// and the open dialog's frame leaves the focus on the box. The row records each element that takes
-// the focus from the press on, because the list moves a focus that lands outside it to its own
-// first control as it mounts (`AnchoredPanel`), which would hide a focus given behind the dialog.
 for (const staysMounted of [false, true]) {
   test(`a dialog opened with its own autofocused panel as another closes leaves the focus on the panel's box${staysMounted ? ", the closing one's element still mounted" : ""}`, async () => {
     const user = userEvent.setup();
@@ -1600,10 +1452,6 @@ for (const staysMounted of [false, true]) {
   });
 }
 
-// Three dialogs of one component, the outermost's hook first, opened by one press with the
-// innermost's own Status list, whose box takes the focus as it mounts. Each dialog gives the focus
-// back to the nearest one around it, not to the outermost: each frame points that at the dialog's
-// own first control and takes off the `tabindex` the dialog was given for the one inside it.
 test("three nested dialogs of one component, the outer hook first, opened with the innermost's own autofocused panel give the focus back each to the nearest one around it", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -1661,11 +1509,6 @@ test("three nested dialogs of one component, the outer hook first, opened with t
   }
 });
 
-// A dialog in a child component inside the inner one of a pair of one component, the outer's hook
-// first, opened with the pair by one press and holding its own Status list, whose box takes the
-// focus as it mounts. The child's layout effect runs first, then the outer's, then the inner's: the
-// inner takes over the target the outer took from the child, so the child gives the focus back to
-// the inner dialog and the inner to the outer, each at its own first control.
 test("a dialog in a child component inside a nested pair of one component, opened with them and its own autofocused panel, gives the focus back to the pair's inner dialog, which gives it to the outer", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -1719,10 +1562,6 @@ test("a dialog in a child component inside a nested pair of one component, opene
   }
 });
 
-// A dialog whose first frame has run stands ready to take the focus back no more: its element is
-// not focusable, and no frame of its own will point a record at its field. A dialog opened inside
-// it later, with its own Status list whose box takes the focus as it mounts, leaves it so; where
-// the focus goes when that dialog closes is not this row's question.
 test("a dialog opened with its own autofocused panel inside a dialog whose first frame has run leaves that dialog unfocusable", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -1773,10 +1612,6 @@ test("a dialog opened with its own autofocused panel inside a dialog whose first
   }
 });
 
-/** An open sheet whose control opens a thread inside it, whose element stays when it closes, as
- *  the margin sheet's thread section does (`MarginSheet`). The thread holds a Status list whose
- *  open state is the sheet's, so it stays open as the thread closes. `closeThread` is set to the
- *  thread's close, a change of state that moves no focus. */
 function SheetWithAMountedThread({ closeThread }: { closeThread: { current: () => void } }) {
   const [thread, setThread] = useState(false);
   const [list, setList] = useState(false);
@@ -1801,10 +1636,6 @@ function SheetWithAMountedThread({ closeThread }: { closeThread: { current: () =
   );
 }
 
-// A dialog that stays mounted as it closes, inside an open sheet, with the focus in a list of its
-// own, portalled outside its element: that focus is still the closing dialog's, though the list's
-// anchor is inside the sheet too, so the sheet holds no focus, and the closing dialog gives the
-// focus back to the control that opened it. The close is a change of state that moves no focus.
 test("a dialog that stays mounted as it closes, the focus in its own panel, gives the focus back to its opener", async () => {
   const user = userEvent.setup();
   const closeThread = { current: () => {} };
@@ -1838,8 +1669,6 @@ test("a dialog that stays mounted as it closes, the focus in its own panel, give
   }
 });
 
-// A tabindex the page set on a dialog's element is the page's: the fallback that chains a nested
-// dialog to it (`giveBackToEnclosing`) adds none and takes none away, before or after its frames.
 test("tester: a nested dialog of one component keeps the tabindex its page set on the outer element", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -1883,8 +1712,6 @@ test("tester: a nested dialog of one component keeps the tabindex its page set o
   }
 });
 
-// Unlike a tabindex the page set, one the hook added remains its responsibility when another
-// dialog opens before its frame: making it focusable again must keep the flag that removes it.
 test("a dialog whose first frame is pending keeps ownership of its temporary tabindex when a child opens with its own autofocused panel", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -2004,12 +1831,9 @@ test("a vetoed hidden parent gives its surviving nested dialog no return target"
     expect(document.activeElement, "the nested dialog took no focus before the parent closed").toBe(
       childField
     );
-    // happy-dom keeps a hidden control active; supply the engine's focus fixup for the hide.
     act(() => childField.blur());
     view.rerender(draw(false, true));
     expect(document.activeElement, "hiding the vetoed parent moved the focus").toBe(document.body);
-    // The surviving child later closes in the hidden subtree. Its inherited parent field is
-    // still connected, but it is no permitted return target.
     await user.keyboard("{Escape}");
     view.rerender(draw(false, false));
     expect(document.activeElement, "the surviving dialog restored its vetoed parent's target").toBe(

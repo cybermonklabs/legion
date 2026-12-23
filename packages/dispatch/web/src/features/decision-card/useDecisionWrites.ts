@@ -50,24 +50,18 @@ export function useDecisionWrites({
   name,
 }: {
   decision: DecisionEntry;
-  /** The document the decision's block stands in (`decisionDocumentId`), which both writes
-   *  name. */
   documentId: string;
   issueKey: string;
-  /** The decision's heading as plain words (`useDecisionHeadingWords`), which both writes are
-   *  named after (`decision-heading-words`). */
   name: string;
 }): { change: CardChangeAct | undefined; keep: CardKeepAct | undefined } {
   const queryClient = useQueryClient();
   const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
   const [, holdThroughRead] = useReadBound(decisionsKey);
-  // Read once per answer of the decisions read, which is when the decision is a new object.
   const quote = useMemo(() => anchorQuote(decision), [decision]);
   const blockId = decisionBlockId(decision);
   const keep = useKeyedWrite({
     inline: true,
     issue: issueKey,
-    // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${DECISION_ACT_WORDS.keep} ${name}`,
     method: "POST",
     write: (input: { block: string; document: string }, bounds) =>
@@ -88,20 +82,14 @@ export function useDecisionWrites({
         : undefined,
   });
   const send = useKeyedWrite({
-    // Taken up only while the card draws the decision's controls (`DecisionCard`'s `acts`), so
-    // a kept Change the card would not show stays in Pending changes.
     drawnFor:
       decision.waiting_review && !decision.replaced && quote !== undefined
         ? changeSubject(decision.ref)
         : undefined,
     inline: true,
-    // A write's label holds no markup: the reading list's `decision-heading-words`. It names the
-    // write as the Decisions tab names it: "Change to <heading>".
     label: () => `${DECISION_ACT_WORDS.change_to} ${name}`,
     ...changeWrite(issueKey, documentId, decision.ref),
   });
-  // Whether the send is reading its anchor, and the send itself (`useChangeSend`): Send change and
-  // a kept Change's Retry and Discard are held while it reads, as they are while a Change is out.
   const { reading, sendChange } = useChangeSend({ decision, documentId, queryClient, quote, send });
   const { kept } = send;
   return {
@@ -111,7 +99,6 @@ export function useDecisionWrites({
         : {
             change: sendChange,
             error: send.error,
-            // The words a kept Change carried, read back from the request it was kept as.
             kept: kept === undefined ? undefined : { ...kept, body: changeWordsOf(kept.body) },
             pending: reading || send.isPending || send.keptPending,
             quote,

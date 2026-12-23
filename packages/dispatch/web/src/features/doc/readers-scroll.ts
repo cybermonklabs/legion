@@ -1,51 +1,18 @@
-/**
- * What the reader does to the page, and whether their own scroll is still moving it.
- *
- * Three watches keep a reader's place while a document is drawn around them: the keepers
- * (`keepTheReadersPlace`, `readers-place.ts`), which answer a growth above the reader in the task
- * it is seen in; the landing correction (`refocusWhenSettled`, `refocus-when-settled.ts`), which
- * puts the reader back on a target in the frame after the drawing around it moved; and the Inbox's
- * answer keeper (`keepAnswerPlace`, `features/inbox/answer-place.ts`), which holds an open
- * question's answer form still while its thread changes above it. Each must let go of the reader
- * the moment the reader moves on, and only then: an input means the reader has moved on when it
- * moves their place or their focus, and not otherwise. This module is the one answer to that, and
- * it reads and writes no scroll.
- *
- * The answer is a table (`THE_READERS_INPUTS`) rather than a rule per watch, because a rule
- * written for one kind of input at a time missed the next kind: the page's own
- * letter shortcuts, which move the focus or switch a tab, read as letters typed; a tap, which
- * moves nothing, read as a drag. Every input that reaches the page is an entry, with one of
- * three effects, and each watch tells whether the reader has moved on through exactly the events
- * the table names.
- */
-
 import { appKeymap, isEditableTarget, type ShortcutEffect } from "../shell/keymap";
 
-/** What an input does to the reader: moves their place or their focus, moves neither, or cannot
- *  be told at its start - a finger going down is a tap or the start of a drag - and is read at
- *  the first sign that it has begun to move them, which is an entry of its own. A key the page
- *  binds declares one of the first two where it is bound (`KeyBinding.effect`). */
 export type WhatItDoes = ShortcutEffect | "unknown until it moves";
 
-/** The events the page hears the reader's inputs by. */
 type ReadersEvent = "keydown" | "pointerdown" | "scroll" | "touchmove" | "touchstart" | "wheel";
 
-/** One input that reaches the page, and what it does to the reader. */
 interface ReadersInput {
-  /** The input, as a reader would name it. */
   readonly input: string;
-  /** The event the page hears it by. */
   readonly heard: ReadersEvent;
-  /** Whether `event`, heard as above, is this input. The first entry that answers yes is the
-   *  one an event is read by, so an entry stands before the wider one it narrows. */
   readonly is: (event: Event) => boolean;
   readonly does: WhatItDoes;
 }
 
-/** Every entry of one event is this input. */
 const always = (): boolean => true;
 
-/** The key a keyboard reported, or `undefined` for a `keydown` that names none. */
 function keyOf(event: Event): string | undefined {
   return event instanceof KeyboardEvent ? event.key : undefined;
 }
@@ -70,10 +37,6 @@ export function knowThePagesOwnScroll(
   pageScrollsRecorded = count;
 }
 
-/** Whether a pointer is held down on the page: from its `pointerdown` to its `pointerup` or
- *  `pointercancel`, for as long as a watch is on the page to hear both (`followThePress`). A
- *  press is an input whose effect is unknown at its start, and a scroll while it is held is the
- *  first sign that it has moved the reader. */
 let aPressIsHeld = false;
 /** The count of the page's own scrolls the held press went down at (`thePageMovedIt`). */
 let pressBeganAt = 0;
@@ -130,9 +93,6 @@ export function aPressIsHeldNow(): boolean {
   return aPressIsHeld;
 }
 
-/** Follows the reader's presses for as long as the watch that calls it stands, and returns the
- *  dispose: what the table reads a scroll by (`THE_READERS_INPUTS`). `capture`, so a press is
- *  heard wherever on the page it lands; `passive`, because this moves nothing. */
 export function followThePress(): () => void {
   watchesFollowingThePress += 1;
   if (watchesFollowingThePress === 1) {
@@ -157,8 +117,6 @@ export function followThePress(): () => void {
   };
 }
 
-/** The keys whose own default action scrolls the box the reader is in: Space, the arrows, Home
- *  and End. A field takes them for itself, and so does a control Space presses. */
 const KEYS_THAT_SCROLL: Record<string, true> = {
   " ": true,
   ArrowDown: true,
@@ -169,8 +127,6 @@ const KEYS_THAT_SCROLL: Record<string, true> = {
   Home: true,
 };
 
-/** The `<input>` types Space presses or ticks rather than scrolling past: the button family, a
- *  checkbox and a radio. A `<button>` is the other control it presses. */
 const INPUTS_SPACE_PRESSES: Record<string, true> = {
   button: true,
   checkbox: true,
@@ -368,13 +324,10 @@ const THE_READERS_INPUTS: readonly ReadersInput[] = [
   },
 ];
 
-/** The events both watches listen for: every one the table reads an input by, and no other. */
 export const THE_READERS_EVENTS: readonly ReadersEvent[] = [
   ...new Set(THE_READERS_INPUTS.map((entry) => entry.heard)),
 ];
 
-/** What `event` does to the reader, by the first entry of the table it is. An event the table
- *  names no entry for is none of the reader's inputs, and moves nothing. */
 export function whatItDoes(event: Event): WhatItDoes {
   for (const entry of THE_READERS_INPUTS) {
     if (entry.heard === event.type && entry.is(event)) {
@@ -384,49 +337,21 @@ export function whatItDoes(event: Event): WhatItDoes {
   return "moves nothing";
 }
 
-/** Whether `event` moves the reader: the one question both watches ask of an input. One whose
- *  effect is unknown until it moves does not, at its start; its first sign of moving is an entry
- *  of its own, which does. */
 export function movesTheReader(event: Event): boolean {
   return whatItDoes(event) === "moves the reader";
 }
 
-/**
- * How many frames in a row with no scroll anywhere on the page end the reader's own scroll. An
- * engine that animates the scroll a wheel asks for - WebKit does, over five to twelve frames -
- * reports a scroll in the frame the wheel arrives in and in every frame after it until the
- * movement ends. Measured on this pod in Playwright's WebKit, 24 wheels of 300 and 2,000 px with
- * the main thread idle or busy for 12 or 40 ms of each frame: the first scroll came in the
- * wheel's own frame every time, and none of the 221 frames from a wheel's first scroll to its
- * last went without one. A key's scroll reads the same: of 18 presses in WebKit the first scroll
- * came in the key's own frame 16 times and in the next one twice, and none of the 173 frames
- * from a key's first scroll to its last went without one. One still frame is the movement over;
- * the second is room for a frame an engine skips.
- */
 const STILL_FRAMES = 2;
 
-/** The reader's own scroll while it may still be moving the page: from the input that began it
- *  until the page has gone `STILL_FRAMES` frames without a scroll. `moved` is whether this frame
- *  has seen an input or a scroll, and `scrolled` whether any scroll came since it began.
- *  `undefined` while the reader is not scrolling. */
 let readersScroll: { frame: number; moved: boolean; scrolled: boolean; still: number } | undefined;
 
-/** The keepers on the page, each told when the reader's scroll is over and whether it scrolled
- *  anything. The listeners that watch for that scroll stand while one of them does, and so does
- *  the following of the reader's press (`followThePress`), which they release with the last. */
 const keepers = new Set<(scrolled: boolean) => void>();
 let releaseThePress: (() => void) | undefined;
 
-/** Whether the reader's own scroll may still be moving the page, which a keeper's write would
- *  end in the engine that animates it: the keepers write nothing while it is. */
 export function theReaderIsScrolling(): boolean {
   return readersScroll !== undefined;
 }
 
-/** The reader has done something, or a box on the page has scrolled. An input that moves the
- *  reader begins their scroll, or keeps it moving; one that moves nothing, or cannot tell yet,
- *  leaves the keepers at work. A scroll during the reader's own is that scroll moving on, and a
- *  scroll while a press is held is the press's first movement (`THE_READERS_INPUTS`). */
 function theReaderActs(event: Event): void {
   const scrolled = event.type === "scroll";
   if (readersScroll !== undefined) {
@@ -447,8 +372,6 @@ function theReaderActs(event: Event): void {
   };
 }
 
-/** A frame of the reader's own scroll: the scroll is over once `STILL_FRAMES` of them in a row
- *  have passed with no scroll, and every keeper is told whether it scrolled anything. */
 function aFrameOfTheirScroll(): void {
   const scroll = readersScroll;
   if (scroll === undefined) {
@@ -466,21 +389,7 @@ function aFrameOfTheirScroll(): void {
   }
 }
 
-/**
- * Watches for the reader's own scroll for as long as the keeper that calls it stands, and
- * returns the dispose. `over` is called each time that scroll ends, with whether it scrolled
- * anything: a scroll that did moved the reader, and the keeper takes their place afresh from
- * where it left them; one that scrolled nothing - a wheel at the end of the page, a zoom, Tab to
- * a control already on screen, PageDown at the end - moved nobody, and the keeper answers
- * whatever grew meanwhile against the place it held before the input, as if the input had never
- * come.
- *
- * `capture`, because a column's scroll does not bubble, and because a key is read as the
- * registry stands before its own listener takes the key and moves a chord on (`effectOf`);
- * `passive`, because this moves nothing and must not hold up the scroll it watches.
- */
 export function watchTheReadersScroll(over: (scrolled: boolean) => void): () => void {
-  // A function of its own, so a keeper that passes the same one twice is two keepers.
   const keeper = (scrolled: boolean) => over(scrolled);
   keepers.add(keeper);
   if (keepers.size === 1) {

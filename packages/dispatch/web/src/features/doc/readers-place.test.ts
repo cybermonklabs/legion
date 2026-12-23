@@ -25,9 +25,6 @@ import {
   whereTheReaderIs,
 } from "./readers-place";
 
-// The reader's own scroll, the table of their inputs and the window the keepers stand down in
-// are `readers-scroll.ts`'s, and so are their rows (`readers-scroll.test.ts`); the page and the
-// browser both files' rows stand in are the harness's.
 holdThePagePortForEachRow();
 afterEach(restoreTheBrowser);
 
@@ -74,9 +71,6 @@ test("a reader who has scrolled is kept where they are now, never pulled back", 
   }
 });
 
-// The browser's own scroll anchoring and a block link's focus both move the scroll themselves.
-// Where they left the reader is where the reader is, so a scroll this module did not make is
-// read as their place and nothing is answered for twice.
 test("growth something else has already answered for is not answered for twice", () => {
   const page = pageOf(40, 0);
   page.scrollTo(1_250);
@@ -97,8 +91,6 @@ test("a panel landing before the page got to a frame is still answered for", () 
   page.scrollTo(1_250);
   const release = keepTheReadersPlace(page.drawn);
   try {
-    // The scroll is read as it is told, not in a frame of its own, so a growth that lands
-    // before that frame is measured against where the reader is now.
     page.scrollTo(2_500);
     page.grow(3, 332);
     page.resized();
@@ -109,17 +101,10 @@ test("a panel landing before the page got to a frame is still answered for", () 
   }
 });
 
-// The keeper stays on a document in a tab the reader has switched away from: the issue page
-// hides the tab's panel and leaves its editor bound. Measured as its all-zero rectangle, the
-// block the reader was on moved the tab they switched to by their place's own offset - once the
-// chord's window closed having seen no scroll, in a tab tall enough that the browser clamps
-// nothing, and at once for a click on the tab's own button or the palette's row, which opens no
-// window (1,040 to 1,080).
 test("a tab chord that hides the document under the reader scrolls nothing", () => {
   const page = pageOf(40, 0);
   page.scrollTo(1_040);
   const release = keepTheReadersPlace(page.drawn);
-  // `t v`, the Activity tab's chord, which hides the Spec's panel.
   const tabs = appKeymap.register("global", [
     {
       effect: "moves the reader",
@@ -137,7 +122,6 @@ test("a tab chord that hides the document under the reader scrolls nothing", () 
       { key: "t", onThePage: true, type: "keydown" },
       { key: "v", onThePage: true, type: "keydown" },
     ]);
-    // The chord's own frame, then the two still frames that close its window with no scroll.
     page.frame();
     page.frame();
     page.frame();
@@ -165,9 +149,6 @@ test("a click that hides the document under the reader scrolls nothing", () => {
   }
 });
 
-// Nor is a hidden document a run wholly above the reader, held by its own bottom edge: read so,
-// its all-zero bottom was the line the keeper held them on, and the tab shown again moved the
-// page by the whole document's height.
 test("a document shown again after the reader read another tab leaves the page where it stood", () => {
   const page = pageOf(40, 0);
   page.scrollTo(1_040);
@@ -175,7 +156,6 @@ test("a document shown again after the reader read another tab leaves the page w
   try {
     page.hide(true);
     page.resized();
-    // The reader scrolls the tab they switched to, and then switches back.
     page.scrollTo(500);
     page.hide(false);
     page.resized();
@@ -224,7 +204,6 @@ for (const initiallyFolded of [true, false]) {
       page.grow(0, 200);
       page.resized();
       expect(page.scrollY()).toBe(foldedAt);
-      // The scroll listener must stand down too, without waiting for the fold's mutation.
       page.scrollTo(foldedAt + 10);
       page.grow(0, 50);
       page.resized();
@@ -294,17 +273,11 @@ test("the page is left alone once the document has gone", () => {
   expect(page.scrollY()).toBe(1_250);
 });
 
-// The Inbox's reading pane draws the document in a column of its own, whose top is not the top
-// of the window. Read against the window, the block a reader is on in that column is one that
-// scrolled out of it above them - every block between the window's top and the column's - and a
-// growth inside that block moves every word they can see while this module answers nothing.
 test("a card landing above the reader in a reading column leaves their words where they were", () => {
   const column = columnOf(40, 0);
   column.scrollTo(1_250);
   const release = keepTheReadersPlace(column.drawn);
   try {
-    // A decision card drawn into its block's shell, which is the growth the Inbox's column
-    // meets: the block the reader scrolled past grows under them as its card lands.
     column.grow(3, 332);
     column.resized();
 
@@ -314,10 +287,6 @@ test("a card landing above the reader in a reading column leaves their words whe
   }
 });
 
-// The one reading of where a reader is, and the port they read in, taken against the box that
-// scrolls what they are reading. In the Inbox's reading column the window's own offset is a
-// number the reader never moves, so a surface that reads it records the wrong place, measures
-// the wrong distance and answers the wrong thing about whether the reader is at the top.
 test("where the reader is is read down the reading column, not down the window", () => {
   const column = columnOf(40, 0);
   column.scrollTo(1_250);
@@ -327,8 +296,6 @@ test("where the reader is is read down the reading column, not down the window",
   expect(whereTheReaderIs(box)).toBe(1_250);
   expect(scrollportTop(box)).toBe(COLUMN_TOP);
   expect(scrollportHeight(box)).toBe(COLUMN_HEIGHT);
-  // The window stands where it stood: a reading taken from it would say the reader had never
-  // moved.
   expect(window.scrollY).toBe(0);
 });
 
@@ -344,10 +311,6 @@ test("on a document page the same readings are the page's own, and unchanged", (
   expect(scrollportHeight(box)).toBe(document.documentElement.clientHeight);
 });
 
-// The scrollport is the box's padding box: a box clips what it scrolls at its padding edge, so
-// the first line of the document a reader can see in a bordered column is a border-width under
-// the column's own top, and the page's port is what its document element shows - the window
-// less a horizontal scrollbar, which `window.innerHeight` counts and the page cannot draw into.
 test("the port a bordered column shows starts under its border, and the page's above its scrollbar", () => {
   const { box } = borderedListOf(500, 40);
   thePagePort.height = window.innerHeight - 15;
@@ -365,15 +328,9 @@ test("the port a bordered column shows starts under its border, and the page's a
   }
 });
 
-/** Where a list that scrolls in a box of its own stands, and how tall it is. */
 const LIST_TOP = 100;
 const LIST_HEIGHT = 300;
 
-/** That list, with one row drawn `rowTop` down its content and `rowHeight` tall: happy-dom lays
- *  nothing out, computes no overflow and clamps no scroll, so what `whatScrolls` reads to find
- *  the box, the rectangles `placeInView` measures, and how far the box may scroll are all
- *  stated here. The box clamps as a browser does, which is what a row written past its end
- *  reads back. */
 function listOf(
   rowTop: number,
   rowHeight: number
@@ -409,8 +366,6 @@ test("a row below the fold is brought to the bottom edge, and the page says it m
   const { box, row } = listOf(500, 40);
 
   try {
-    // `nearest`, the browser's own rule for a highlighted row the arrows have reached: the row
-    // is below the box, so its bottom edge comes to the box's bottom edge and no further.
     placeInView(row, { block: "nearest" });
 
     expect(box.scrollTop).toBe(240);
@@ -448,8 +403,6 @@ test("a row already in view is left where it is, and nothing is recorded", () =>
     placeInView(row, { block: "nearest" });
 
     expect(box.scrollTop).toBe(450);
-    // The reader put it here, so the page must not claim it: a box the page is standing by is
-    // one the stop rule would go on watching through a move the reader made next.
     expect(thePageLeftItThere(box)).toBe(false);
   } finally {
     box.remove();
@@ -460,9 +413,6 @@ test("a row taller than the box is brought to the top edge rather than its own e
   const { box, row } = listOf(500, 500);
 
   try {
-    // The browser's `nearest` aligns the far edge of a row that is off the far edge - except
-    // where the row is taller than the box, when bringing its end up would carry its first
-    // line out of sight.
     placeInView(row, { block: "nearest" });
 
     expect(box.scrollTop).toBe(500);
@@ -476,10 +426,6 @@ test("a row taller than the box that starts above it is brought to its own end",
   const { box, row } = listOf(300, 500);
 
   try {
-    // The other half of that rule, and the browser's own (CSSOM View, "scroll a target into
-    // view": edge A outside and the element taller aligns edge B). The row starts above the
-    // box and ends inside it, so bringing its top down to the box's top would carry the end
-    // the reader is reading out of sight below; its own end comes to the box's end instead.
     box.scrollTop = 600;
 
     placeInView(row, { block: "nearest" });
@@ -487,8 +433,6 @@ test("a row taller than the box that starts above it is brought to its own end",
     expect(box.scrollTop).toBe(500);
     expect(row.getBoundingClientRect().bottom).toBe(LIST_TOP + LIST_HEIGHT);
 
-    // And a row whose both edges are outside the box covers it: the reader is inside the row
-    // already, and neither edge is brought anywhere.
     box.scrollTop = 450;
 
     placeInView(row, { block: "nearest" });
@@ -526,15 +470,8 @@ test("a message asked for the start of the box lands on its top edge", () => {
   }
 });
 
-/** How thick the next row's scroller draws its top border: the slash list of the agent thread
- *  and the palette's dialog each carry one (`features/agent-view/AgentThread.tsx`,
- *  `features/search/SearchPalette.tsx`). */
 const LIST_BORDER = 10;
 
-/** The same list, drawn with a border around it. The border box is what
- *  `getBoundingClientRect` answers and the padding box is what a scroll lands content in, so
- *  the two differ by `clientTop` - which happy-dom lays out as 0 and is stated here, as every
- *  other rectangle in this file is. */
 function borderedListOf(rowTop: number, rowHeight: number): { box: HTMLElement; row: HTMLElement } {
   const content = 4_000;
   let scrolled = 0;
@@ -550,8 +487,6 @@ function borderedListOf(rowTop: number, rowHeight: number): { box: HTMLElement; 
       scrolled = Math.max(0, Math.min(next, content - LIST_HEIGHT));
     },
   });
-  // The border box: the padding box starts `LIST_BORDER` under its top and is `LIST_HEIGHT`
-  // tall, so the border box stands `2 * LIST_BORDER` taller than the port.
   box.getBoundingClientRect = () =>
     ({
       bottom: LIST_TOP + LIST_BORDER * 2 + LIST_HEIGHT,
@@ -579,9 +514,6 @@ test("a row is placed in the port a bordered scroller shows, not in its border b
     const { box, row } = borderedListOf(500, 40);
 
     try {
-      // What the browser aligns is the scrollport - the padding box - and a border read as
-      // part of it places every row one border-width off (`clientTop`, which `scrollportTop`
-      // adds to the border box's own top).
       placeInView(row, { block });
 
       expect({ block, lands: box.scrollTop }).toEqual({ block, lands });
@@ -591,18 +523,10 @@ test("a row is placed in the port a bordered scroller shows, not in its border b
   }
 });
 
-/** Where the clipping dialog of the next row stands, how much of its own column it shows, and
- *  how far down that column the list inside it is drawn. Its column is that list and what
- *  stands above it, so what the dialog can scroll is what the list hangs past it by. */
 const DIALOG_HEIGHT = 200;
 const LIST_IN_DIALOG = 220;
 const DIALOG_CONTENT = LIST_IN_DIALOG + LIST_HEIGHT;
 
-/** The search palette's shape at a short window: a dialog that clips its own column
- *  (`overflow: hidden`, a box the reader cannot drag and the page can still scroll) with the
- *  list that scrolls inside it, drawn so far down that column that the list's own port starts
- *  below what the dialog shows. Both boxes are stated, as `listOf` states its one: happy-dom
- *  lays nothing out and clamps no scroll. */
 function clippedListOf(
   rowTop: number,
   rowHeight: number
@@ -660,16 +584,10 @@ test("a row in a list the dialog around it clips is placed by moving both boxes"
   const { dialog, list, row } = clippedListOf(500, 40);
 
   try {
-    // The search palette at a short window: the row is below its own list's port, and that port
-    // is below what the dialog shows. Bringing the row to the list's own bottom edge leaves it
-    // where nobody can see it, so the dialog is scrolled as well - which is what the browser's
-    // own call does, walking every box that scrolls the element rather than the nearest one
-    // (`e2e/keyboard-palette.stub.e2e.ts`, the short-window row).
     placeInView(row, { block: "nearest" });
 
     expect(list.scrollTop).toBe(500 + 40 - LIST_HEIGHT);
     expect(dialog.scrollTop).toBe(DIALOG_CONTENT - DIALOG_HEIGHT);
-    // Which is the row inside the part of the dialog that is drawn, at its far edge.
     expect(row.getBoundingClientRect().bottom).toBe(DIALOG_HEIGHT);
     expect(thePageLeftItThere(list)).toBe(true);
     expect(thePageLeftItThere(dialog)).toBe(true);
@@ -685,8 +603,6 @@ test("a reader who scrolls after a placement leaves the box standing somewhere e
     placeInView(row, { block: "nearest" });
     expect(thePageLeftItThere(box)).toBe(true);
 
-    // A scrollbar drag, a find-in-page jump, an assistive tool: the box stands where none of
-    // this module's calls left it, and the landing correction watching it stops.
     box.scrollTop = 900;
 
     expect(thePageLeftItThere(box)).toBe(false);
@@ -714,9 +630,6 @@ test("a transcript written to its end is recorded where the box clamped it", () 
   const { box, content } = listOf(500, 40);
 
   try {
-    // How the live view asks for its own end: a write past the end of the box, which the
-    // browser clamps. The record is taken after the write, so it is the place the box clamped
-    // the write to rather than the number that was asked for.
     putTheBoxAt(box, content);
 
     expect(box.scrollTop).toBe(content - LIST_HEIGHT);
@@ -730,9 +643,6 @@ test("a list moved across alone says the page left it there", () => {
   const { box } = listOf(500, 40);
 
   try {
-    // A landing that brings a control the list's side cuts into view: the box moves across and
-    // not down, which is the page's own move all the same, so the box the page has never moved
-    // before says the page left it where it stands.
     moveTheBox(box, 0, 8);
 
     expect(box.scrollLeft).toBe(8);
@@ -750,8 +660,6 @@ test("a card the page itself scrolls is placed by moving the page, which says it
   document.body.append(card);
 
   try {
-    // A comment a link names on an issue page: no column carries it, so the box is the page
-    // itself and what the document element shows is the port.
     placeInView(card, { block: "nearest" });
 
     expect(page.scrollY()).toBe(1_050 - thePagePort.height);
@@ -763,9 +671,6 @@ test("a card the page itself scrolls is placed by moving the page, which says it
 
 test("the page's port is what its document element shows, not the window a scrollbar crosses", () => {
   const page = pageOf(1, 0);
-  // A page with a horizontal scrollbar: the bar stands inside the window and under the
-  // document element, so `window.innerHeight` counts it and `documentElement.clientHeight`,
-  // which is what the browser places against, does not.
   thePagePort.height = window.innerHeight - 15;
   const card = document.createElement("div");
   card.getBoundingClientRect = () =>
@@ -775,22 +680,14 @@ test("the page's port is what its document element shows, not the window a scrol
   try {
     placeInView(card, { block: "nearest" });
 
-    // The card's end on the last line the page shows, rather than 15 px under it, behind the
-    // scrollbar.
     expect(page.scrollY()).toBe(1_050 - (window.innerHeight - 15));
   } finally {
     card.remove();
   }
 });
 
-/** Where the next row's fixed list stands: a box the page's own scroll does not move, holding
- *  a list that ends on the window's last line - the search palette's shape
- *  (`fixed inset-x-0 top-12 bottom-0`, `features/search/SearchPalette.tsx`). */
 const FIXED_LIST_TOP = window.innerHeight - LIST_HEIGHT;
 
-/** How much of the page's own bottom a scroll may not land content in, below 1280px
- *  (`html { scroll-padding-bottom: 5rem }`, `web/src/styles.css`), which holds the fixed review
- *  sheet's height clear of whatever the page scrolls to. */
 const PAGE_SCROLL_PADDING = 80;
 
 test("a row in a list a fixed box carries is placed without scrolling the page behind it", () => {
@@ -810,8 +707,6 @@ test("a row in a list a fixed box carries is placed without scrolling the page b
       scrolled = Math.max(0, Math.min(next, 4_000 - LIST_HEIGHT));
     },
   });
-  // A fixed box stands where the window puts it, whatever the page is scrolled to, and so does
-  // everything in it: that is why the page's own scroll cannot place a row of this list.
   list.getBoundingClientRect = () =>
     ({
       bottom: FIXED_LIST_TOP + LIST_HEIGHT,
@@ -831,12 +726,6 @@ test("a row in a list a fixed box carries is placed without scrolling the page b
   page.scrollTo(1_000);
 
   try {
-    // The palette's highlighted row, arrowed down to the foot of its list: the list brings it
-    // to its own bottom edge, which is the window's last line and so inside the page's bottom
-    // `scroll-padding`. The page's own delta for it is not zero - and the page is not a box
-    // that scrolls this row at all, since no scroll of the page moves a fixed box. Scrolling
-    // the page would leave the row exactly where it stands and ask for the same move again,
-    // on every arrow press and every `ResizeObserver` call the palette makes.
     placeInView(row, { block: "nearest" });
 
     expect(list.scrollTop).toBe(500 + 40 - LIST_HEIGHT);
@@ -855,11 +744,6 @@ test("an element with no box of its own is left where it is, as the browser leav
 
     try {
       box.scrollTop = 500;
-      // A browser draws no box for an element that is `display: none` or `display: contents`,
-      // so it reports no client rects and a bounding rect of zeros - which happy-dom, laying
-      // nothing out, is told here. Its `scrollIntoView` stops there (CSSOM View,
-      // `scrollIntoView()`: an element with no associated box is left alone); measured as the
-      // all-zero box, the row would be brought to the list's end from above it, 400 px off.
       row.style.display = display;
       row.getClientRects = () => [] as unknown as DOMRectList;
       row.getBoundingClientRect = () => ({ bottom: 0, height: 0, top: 0 }) as DOMRect;
@@ -878,17 +762,10 @@ test("an element with no box of its own is left where it is, as the browser leav
   ]);
 });
 
-// The two places `placeInView` is known to answer otherwise than the browser, each named in its
-// docstring: both turn on which ancestor is an element's containing block, which the DOM does
-// not report. These rows hold the module to what that docstring says it does.
 test("a named difference: an out-of-flow row whose containing block is outside its list scrolls the list", () => {
   const { box, row } = listOf(500, 40);
 
   try {
-    // An absolutely placed row whose containing block is the page rather than the list: the
-    // list does not carry it, so its rectangle stays where it is whatever the list is scrolled
-    // to, and the browser's own call leaves the list at 0. The walk here goes up the element's
-    // parents, which the list is one of, and moves it by what the row's end hangs past it.
     row.style.position = "absolute";
     row.getBoundingClientRect = () => ({ bottom: 640, height: 40, top: 600 }) as DOMRect;
 
@@ -902,9 +779,6 @@ test("a named difference: an out-of-flow row whose containing block is outside i
 
 test("a named difference: a fixed card under a transformed ancestor does not scroll the page", () => {
   const page = pageOf(1, 0);
-  // A transform makes its element the containing block of a fixed box inside it, so that box
-  // scrolls with the page and the browser's own call scrolls the page to bring it in. The walk
-  // here reads a fixed box as one the window holds still, and leaves the page where it is.
   const transformed = document.createElement("div");
   transformed.style.transform = "translateY(0)";
   const card = document.createElement("div");

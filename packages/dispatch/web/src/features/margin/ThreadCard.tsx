@@ -71,21 +71,11 @@ import {
   type ThreadComment,
 } from "./useMarginItems";
 
-/** The name every comment edit's save sits beneath, followed by the comment's id. */
 const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
 
-/** The classes set a 44 px minimum below 1280 px, matching the floor where a pointer of the
- *  device is coarse. The minimum is 32 px in the desktop margin. */
 const suggestionActionButton =
   "min-h-11 rounded-lg border px-3 py-2 text-xs font-semibold disabled:cursor-not-allowed xl:min-h-8 xl:py-1";
 
-/** The replacement a suggestion proposes: the anchored text struck through, the new text
- *  beneath. `clamp` keeps a collapsed card's preview to two lines of each.
- *
- *  A diff is one of the four shapes a host can have (`ReferenceHostIs`): what it swaps is the
- *  exact characters of each side, so a `dispatch://` address in either reads as those
- *  characters and no title is drawn over it. Accepting the suggestion writes those characters
- *  into the document, and a reader has to see what they would be. */
 function SuggestionDiff({
   clamp,
   firstText = false,
@@ -97,18 +87,11 @@ function SuggestionDiff({
   quote: string | undefined;
   suggestion: Suggestion;
 }): ReactNode {
-  // The clamp sits on the padded `<del>`/`<ins>` itself: `overflow: hidden` clips at the padding
-  // edge, not the content edge, so a clamped element with vertical padding can show the top of
-  // the line it cut - a fragment of a third line under the ellipsis. Moving the clamp onto an
-  // inner span (leaving the padding on the outer element) avoids that.
   const clampClass = clamp ? "line-clamp-2" : "";
   const { elementtiming } = useTurnFirstScreen();
-  // When the collapsed card has no prose preview, the diff supplies its first text.
   const mark = firstText ? elementtiming : undefined;
   const quoteMark = mark !== undefined && quote?.trim() ? mark : undefined;
   return (
-    // No `source` on either side: why a suggestion's two sides are no record is the reading
-    // list's `margin-suggestion-diff` (`DISPATCH_READING_SURFACES`).
     <ReferenceHostIs host="diff">
       {quote === undefined ? null : (
         <del
@@ -138,20 +121,14 @@ function SuggestionDiff({
   );
 }
 
-/** The send name of a card that has no reply composer of its own: no send is ever out under it. */
 const NO_REPLY_SEND: MutationKey = ["thread-card", "no-reply-composer"];
 
 export interface ThreadCardProps {
   actionFailure: CommentActionFailure | undefined;
   artifactSlug: string | undefined;
   className?: string;
-  /** The reply a deep link named, which only the Conversation passes: that reply's row carries
-   *  `aria-current`, as the card itself does when the link names its root. */
   currentReplyId?: string;
   composerClassName?: string;
-  /** Another composer answers this thread - the Conversation's docked composer, or a phone
-   *  thread's own - so the card's reply composer stays mounted, hidden, keeping an unsent draft
-   *  for when that reply ends. */
   hideReplyComposer?: boolean;
   expanded: boolean;
   hovered: boolean;
@@ -161,48 +138,22 @@ export interface ThreadCardProps {
   onRetryAction(): void;
   onSelect?(): void;
   onToggle(): void;
-  /** Quote reply on words selected in the thread (`threads/quote-reply.ts`), where another
-   *  composer than the card's own answers it (the Conversation's), and `null` while that host
-   *  takes no reply (a send of its own is out). By default the card opens its reply composer,
-   *  where it has one, and quotes the words there. */
   onQuoteReply?: ((blocks: readonly string[]) => void) | null;
   owner: MarginOwner;
-  /** This thread's action is saving, or waiting its turn behind another thread's save. The
-   *  buttons stay enabled meanwhile - a disabled button drops the focus it holds and turns a
-   *  click into a silent no-op; the margin queues the click instead. */
   pendingAction: boolean;
-  /** Renders the root and reply delivery attempts where the owner has event-sourced deliveries. */
   renderDeliveries?(comment: ThreadComment): ReactNode;
-  /** The host's own control that opens this thread again, which the card names when it keeps a
-   *  reply the reader left - the Conversation's Expand thread. A card with none draws a Reply of
-   *  its own beside the line. */
   reopenControl?: string;
-  /** Names the reply composer's send and the thread the held-send store holds it for, so the
-   *  reply composer that mounts whenever the card expands shows a reply still out, or its refusal
-   *  and draft, whatever unmounted the last one; and a host that holds its own Replies while one
-   *  of its sends is out (the Conversation tab) holds them for this one too. */
   replyMutationKey?: MutationKey;
-  /** Conversation owns the turn-level copy control outside this card. */
   showReference?: boolean;
-  /** Document margins pulse an orphaned block; timeline cards link to the document instead. */
   pulseOrphanBlock?: boolean;
-  /** The thread named by the current document URL; it can be selected without expanding on phone. */
   selected?: boolean;
   thread: Thread;
   viewerLogin: string;
-  /** The comment whose inline editor is open; owned by the host - the margin, the Conversation by
-   *  thread - so a card drawn again keeps an edit in progress: one that moves between the anchored
-   *  and discussion lists, or a phone thread view opened again. The editor keeps what the reader
-   *  wrote while the card is closed or gone (`useKeptDrafts`'s `awayName`). */
   editingCommentId: string | undefined;
-  /** The comment whose edit save is in flight; owned with the shared editor state. */
   savingCommentEditId: string | undefined;
   onEditingChange(id: string | undefined): void;
 }
 
-/** The collapsed card's preview of its root, and beside it the ` · edited` the expanded card's
- *  byline carries: a collapsed card draws no byline, so the mark sits after the text it marks,
- *  outside the clamp that would cut it. */
 function CollapsedRootPreview({
   className = "",
   comment,
@@ -292,7 +243,7 @@ function CommentBody({
     <>
       {anchor === null ? null : (
         <blockquote className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}>
-          {/* The document's own words, as they are: the reading list's `anchor-quote`. */}
+          {}
           {anchor.quote}
         </blockquote>
       )}
@@ -351,7 +302,7 @@ function CommentByline({
 }): ReactNode {
   return (
     <p className={`mt-2 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
-      {/* A flex item, so the box that holds the byline's text. */}
+      {}
       <span {...{ elementtiming: elementTiming }}>
         <AgentName actor={comment.author} inline kind={staticActor ? "static" : undefined} /> ·{" "}
         <Timestamp at={comment.created_at} />
@@ -362,18 +313,6 @@ function CommentByline({
   );
 }
 
-/**
- * The edit the reader kept for a comment its author has since deleted. Dispatch saves no edit of
- * a deleted post (`409 POST_DELETED`), so the card opens no editor over one (`editing`): the
- * comment reads as deleted where its body was, never as an empty field or the words it had. The
- * edit waits as the reader's own - a save Dispatch refused or the reader stopped, or what the
- * editor held as the delete came, which it kept for the comment as it went (`useKeptDrafts`'
- * `awayName`) - and the card says it is kept in this browser, drawing none of its words: an edit
- * is mostly the words of the comment it was written over, and the delete took those off every
- * surface (INFRA-1523, R3). Copy my edit puts the whole edit on the clipboard, and a copy the
- * browser refuses says so and keeps the edit; Discard my edit drops it where it is kept. Nothing
- * is saved meanwhile, and a save still out draws nothing until Dispatch answers it.
- */
 function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
   const mutationKey = [...COMMENT_EDIT_SEND_KEY, commentId];
   const store = useHeldSends();
@@ -381,8 +320,6 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
   const unsent = useUnsentDrafts();
   const { copy, status } = useCopyFeedback();
   const name = composerNameOf(mutationKey);
-  // An edit's address is the comment its send name names, so its draft is kept for no reply and
-  // no words of a document.
   const kept = unsent
     .useAway(name)
     .find((away) => away.replyTo === null && away.anchor === undefined);
@@ -426,19 +363,12 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
   );
 }
 
-/**
- * A never-sent reply stays visible after its suggestion is accepted or rejected, which leaves its
- * thread no reply: the card draws it with `KeptReplyOffer`, after words that say the suggestion was
- * decided (`DECIDED_REPLY_WORDS`). Discard removes it from `unsent-drafts.ts`.
- * Pending, refused and stopped sends retain their composer instead.
- */
 function KeptReplyToDecided({
   accepted,
   actor,
   mutationKey,
 }: {
   accepted: boolean;
-  /** The suggestion's author. */
   actor: Actor;
   mutationKey: MutationKey;
 }): ReactNode {
@@ -512,17 +442,12 @@ export function ThreadCard({
     rootDeleted !== null ||
     (root.body !== "Suggested replacement." && root.body.trim() !== "");
   const proseHasWords = showProsePreview && (rootDeleted !== null || !proseIsWordless);
-  // An unanchored suggestion can still show replacement text when it has no prose.
   const showSuggestionDiff =
     rootSuggestion !== null &&
     (proseHasWords
       ? root.anchor !== null
       : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
-  // The server refuses accept and reject on an orphaned anchor (409 ANCHOR_ORPHANED), so the
-  // card offers neither; the thread is closed with Resolve like a comment. It refuses accept on a
-  // suggestion tied to no text ("accept requires an anchored suggestion"), and takes its reject,
-  // so the card offers Reject alone there.
   const actionableSuggestion =
     !isClosed &&
     rootSuggestion !== null &&
@@ -535,7 +460,6 @@ export function ThreadCard({
       : rootSuggestion?.accepted === false
         ? "Rejected"
         : "Resolved";
-  // The shared thread read mark: an open thread is read once its newest reply has been on screen.
   const newestReply = thread.replies.at(-1);
   const markRead = useMarkThreadRead({
     enabled: expanded,
@@ -543,21 +467,13 @@ export function ThreadCard({
     owner: owner.kind === "issue" ? { issue: owner.key } : { artifact: owner.artifactId },
     threadId: root.id,
   }).ref;
-  // A margin thread folds nothing - it is the thread's own page - so the order alone places its
-  // replies and the reply box (`features/threads/thread-layout.ts`).
   const [threadOrder] = useThreadOrder();
   const { composerFirst, shown } = threadLayout({
     collapse: false,
     order: threadOrder,
     replies: thread.replies,
   });
-  // The thread's posts, root first: the post a reply quotes is looked up among them.
   const threadItems = [root, ...thread.replies];
-  // An edit whose save is out, or was refused, is the held-send store's: its editor stays open on
-  // its comment until the save lands or the reader drops it, whatever closed the card meanwhile.
-  // A comment its author deleted takes no edit (`409 POST_DELETED`), so no editor opens over it,
-  // whatever held one open: the comment reads as deleted, and an edit kept for it waits under it
-  // (`DeletedCommentEdit`).
   const heldEdits = useHeldSendsUnder(COMMENT_EDIT_SEND_KEY);
   const editing = (comment: ThreadComment) =>
     postDeletion(comment) === null &&
@@ -594,8 +510,6 @@ export function ThreadCard({
       />
     </div>
   );
-  /* A deleted post takes no new text: the server refuses an edit of one (409), so its author is
-     offered none and the editor never opens on an empty body. */
   const editButton = (comment: ThreadComment) =>
     savingCommentEditId === undefined &&
     !isClosed &&
@@ -612,9 +526,6 @@ export function ThreadCard({
       </button>
     ) : null;
   const heldReply = useHeldSend(replyMutationKey);
-  // Whether the reply composer keeps a draft, which only the closed card says (`keptReply`): an
-  // open card reads no name, so the first or last character typed in its own composer does not
-  // draw every reply of the thread again.
   const unsentReply = useUnsentDrafts().useKept(
     expanded || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
   );
@@ -630,23 +541,6 @@ export function ThreadCard({
     replyClosed.current = byReader;
     onToggle();
   };
-  /* Mounted while the card is expanded, under the thread's reply send name, so a reply still
-     out or refused - which the held-send store keeps for the thread - is there each time the
-     card expands. A closed issue takes a reply as it takes any comment, so the composer shows
-     and sends there too (`closed` only hides the kinds a closed issue refuses), while Resolve,
-     Reopen, Edit, Accept and Reject stay hidden; on a decided suggestion's thread, which offers
-     no reply, it shows only a reply of its own still out or its refusal, and still sends
-     (`finishing`). A deleted root takes no reply either - the server refuses one (409) - so the
-     composer stays away from it. Its quote of the root marks the root edited as the root's own
-     byline does (`replyParent`). `contents`, so the composer's own box is the one laid out. It
-     sits next to the newest message: under the root in Newest first, at the foot of the thread
-     in Oldest first. Its Cancel reply, and Escape in its field, close the thread and keep the
-     draft for it, typed or refused or stopped, which the closed card says (`keptReply`). Once
-     the suggestion is accepted or rejected, the card draws no composer for a reply typed and
-     never sent: it draws that reply's words instead, open or closed, with Discard my draft
-     (`KeptReplyToDecided`). The composer answers the card's own comment alone, which leaves
-     the page with the card, so no line of it can outlive the comment it names, and it is
-     handed no `listed`. */
   const replyComposer =
     expanded && rootDeleted === null && !decidedWithNoSend ? (
       <div className="contents" hidden={hideReplyComposer} ref={replyLeft}>
@@ -667,15 +561,6 @@ export function ThreadCard({
         />
       </div>
     ) : null;
-  // A reply the card keeps while it is closed - typed and never sent, or a send Dispatch refused
-  // or the reader stopped - is out of sight with its composer, under the thread's reply send name
-  // (`MentionComposer`'s `inline`). The card says so, whose comment it answers and how to go on
-  // with it, until the reader opens the thread again: nothing is sent until they press. Under a
-  // root its author deleted the card draws no reply composer, so no Reply goes on with the reply:
-  // its own words are drawn instead, open or closed, saying the comment was deleted and giving
-  // no word of it, with Discard my draft (`KeptReplyToDeleted`). Under a suggestion accepted or
-  // rejected, with no send of the reply held, no reply composer remains. Its typed draft is
-  // drawn instead, open or closed, with Discard my draft (`KeptReplyToDecided`).
   const keptReply =
     rootDeleted === null &&
     !expanded &&
@@ -708,9 +593,6 @@ export function ThreadCard({
         mutationKey={replyMutationKey}
       />
     );
-  // Quote reply on the thread's words: the host's, else the card's own reply composer, which the
-  // press opens on a folded card. None while the thread takes no reply: a decided suggestion's,
-  // one whose root its author deleted, and one whose reply is on its way.
   const articleRef = useRef<HTMLElement>(null);
   const { sending: replySending } = useSending(replyMutationKey ?? NO_REPLY_SEND);
   useQuoteTarget(
@@ -873,9 +755,6 @@ export function ThreadCard({
             {shown.length === 0 ? null : (
               <ol aria-label="Replies" className={`mt-3 space-y-2 border-t pt-3 ${borderDefault}`}>
                 {shown.map((reply) => {
-                  // The quoted post, read once in the thread's own items: its author names the
-                  // quote, its deletion and its edit mark it, and the record its text is names
-                  // the quote's source.
                   const quoted =
                     reply.reply_block == null
                       ? undefined
@@ -928,11 +807,6 @@ export function ThreadCard({
             )}
           </>
         ) : (
-          // The collapsed card is a record a reader reads - it is the Conversation tab's whole
-          // default view of a turn - so its references are links, as they were before the host
-          // decided it (`links="live"` at both previews below). The button around it opens the
-          // thread; it is not the link-or-button shape R6 names, which is a reference drawn
-          // inside a control that navigates somewhere else.
           <button
             aria-expanded={false}
             className={`block w-full text-left ${textPrimaryOnSurface}`}
@@ -949,8 +823,7 @@ export function ThreadCard({
             ref={expandButton}
             type="button"
           >
-            {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes this
-                button inline-flex. One block wrapper keeps the preview's rows stacked. */}
+            {}
             <span className="block w-full">
               {showSuggestionDiff ? (
                 <>
@@ -970,7 +843,7 @@ export function ThreadCard({
                 <blockquote
                   className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}
                 >
-                  {/* The document's own words: the reading list's `anchor-quote`. */}
+                  {}
                   {root.anchor.quote}
                 </blockquote>
               )}

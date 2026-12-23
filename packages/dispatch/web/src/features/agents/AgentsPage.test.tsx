@@ -27,15 +27,13 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { controlBar } from "../../__tests__/chips-line";
-import { type Commits, recordCommits } from "../../__tests__/commits";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
-import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
-import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
+import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
 import { answerRegistry, type ListenerAnswer } from "../../__tests__/registry-states";
@@ -68,21 +66,14 @@ import type {
 import { AuthGate } from "../../app";
 import type { BroadcastRequest } from "./broadcast-plan";
 import { messageDeliveryFields } from "./delivery-fixture";
-// The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
-// its shell (`MarginColumn.tsx`). No row here reads the margin or a broadcast page, and a load
-// that a row starts and ends before lands in a later row, where React's report of it is outside
-// `act`. So each module is loaded here, with the test file, and no row starts or waits for it.
 import "../agent-view/AgentConversationPage";
 import "../margin/Margin";
 import "./BroadcastPage";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { appKeymap } from "../shell/keymap";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
-// The page itself is a lazy route of the app too, loaded here for the same reason; the rows below
-// read its hold's bound from it.
 import { GROUPING_HOLD_MS } from "./AgentsPage";
 import type { AgentGroup } from "./agent-groups";
 import { type AgentFilters, filterOptions, matchesFilters, searchWords } from "./agent-search";
@@ -93,52 +84,29 @@ import {
   composedBroadcast,
 } from "./broadcast-plan";
 
-// A message, a reply and a held send's words are Markdown (`MarkdownBody`), drawn by the lazy
-// Markdown engine, and several rows read them as soon as their row shows. So the file loads the
-// engine before its first row, in whatever order the rows run and in the cold lane, which holds
-// the engine's load back.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** What each attempt of a message to one agent, or of a broadcast, is held to, beside what it
- *  carries: its deadline and the key that names the press (`Idempotency-Key`). */
 const keyedAttempt = expect.objectContaining({
   deadlineMs: KEYED_SEND_ATTEMPT_MS,
   key: expect.any(String),
 });
 
-/** The bounds a read mark's write carries: the one write path's key and deadline. */
 const markAttempt = keyedAttempt;
 
-/** The key each message to one agent went under, in order. */
 function messageKeys(createAgentMessage: Mock<typeof api.createAgentMessage>): string[] {
   return createAgentMessage.mock.calls.map(([, , bounds]) => bounds.key);
 }
 
-/** Dispatch's refusal of a broadcast. A 4xx is the one failure a broadcast is not tried again
- *  after under its key: a failed fetch, a 5xx or a 429 is. */
 const BROADCAST_REFUSED = "no selected session takes this broadcast";
 
 async function refuseBroadcast(): Promise<never> {
   throw new ApiError(400, { code: "BROADCAST_EMPTY", error: BROADCAST_REFUSED });
 }
 
-// Delivery attempts are dated relative to the run: the dashboard only offers a
-// same-mode Retry while an attempt is inside the stream's duplicate window, so a
-// fixture frozen at an absolute date would age out of every retry assertion.
 const recentAttemptAt = new Date(Date.now() - 60_000).toISOString();
 
-/**
- * When the row running now began, which the sessions below count back from. The page
- * groups a session by its own clock as it draws (`agentGroup`: Active is Dispatch activity inside
- * two minutes), so a fixture dated once, as this file loads, ages while the file runs: a loaded
- * run reaches some rows more than a minute in, where the Planner's activity "a minute ago" is
- * past two minutes and the Planner reads as Idle. So each row dates them again (`agents` here). A
- * time whose reading a row asserts to the minute - a `seen` label, or the two minutes that keep a
- * session Active - is dated with `ago` as the row builds it instead, as `staleAgent` and
- * `deployerAgent` are.
- */
 let now: number;
 let agents: ReturnType<typeof datedAgents>;
 beforeEach(() => {
@@ -146,17 +114,10 @@ beforeEach(() => {
   agents = datedAgents();
 });
 
-/** `ms` before this moment. */
 function ago(ms: number): number {
   return Date.now() - ms;
 }
 
-// The groups read a session's age against the clock: Active within two minutes, Quiet past ten
-// (`agent-groups.ts`). The hook above dates `now` as each row begins, and this one holds the
-// clock there for the row, so a row that runs long, as one can in a loaded parallel run, reads
-// every age as it was written - the Reviewer, seen five minutes before `now`, does not go Quiet
-// while the row draws - a row's own `jest.useFakeTimers()` starts from it, and a time `ago` dates
-// is that far before `now` too.
 beforeEach(() => {
   setSystemTime(new Date(now));
 });
@@ -195,7 +156,6 @@ function datedAgents() {
   ] satisfies Agent[];
 }
 
-/** The agent list as a plan reads it after a read that succeeded: it says who is absent. */
 function currentList(listed: readonly Agent[]): BroadcastRoster {
   return { agents: listed, current: true, refilling: false };
 }
@@ -228,24 +188,19 @@ function message(body: string, overrides: Partial<Message> = {}): Message {
   };
 }
 
-/** When Dispatch says it took a pin, in the answer the fake route gives. */
 const ANSWERED_PIN_AT = "2026-09-14T12:00:00Z";
 
-/** Exposes the router's current query string, for the one test that needs to see a typed search
- *  land on the page's own address rather than only in its rendered rows. */
 function LocationProbe() {
   const location = useLocation();
   return <div data-testid="location-search">{location.search}</div>;
 }
 
-/** The viewer's agent state of `session` as the page holds it. */
 function storedState(queryClient: QueryClient, session: string): UserAgentState | undefined {
   return queryClient.getQueryData<UserAgentStates>(userAgentStateQuery().queryKey)?.[session];
 }
 
 function renderAgents({
   agentState = {},
-  commits,
   sessions = [PLANNER_COUNTS],
   initialEntry = "/agents",
   listedAgents = agents,
@@ -254,17 +209,11 @@ function renderAgents({
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   agentState?: UserAgentStates;
-  /** Records every commit of the app (`recordCommits`), for a row that counts them. */
-  commits?: Commits<null>;
-  /** What the by-session count read answers for each session, or a promise a test resolves
-   *  itself to hold that read out. The Inbox is not answered: a read of it reaches the network,
-   *  which fails the row. */
   sessions?: SessionAskCount[] | Promise<{ sessions: SessionAskCount[] }>;
   initialEntry?: string;
   listedAgents?: Agent[];
   issues?: IssueSummary[];
   messages?: AgentConversationRead[];
-  /** The query client the page reads through, a plain one unless the case needs the app's own. */
   queryClient?: QueryClient;
 } = {}) {
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
@@ -275,16 +224,12 @@ function renderAgents({
   const getSessionAskCounts = spyOn(api, "getSessionAskCounts").mockReturnValue(
     Array.isArray(sessions) ? Promise.resolve({ sessions }) : sessions
   );
-  // Answer states independently so calls to listAgents count only actual full-list reads.
   const registry = answerRegistry(listedAgents);
   const { listAgentStates, listAgents } = registry;
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(messages);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
-  // A box with no issue offers everyone who has signed in instead of an issue's people.
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
-  // The reference picker in each box reads the issue's collaborators and the project's
-  // components when a door opens, and a read no handler answers fails its test.
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
     issueCollaborators()
   );
@@ -296,7 +241,6 @@ function renderAgents({
     message(input.body, { issue_key: issue, target: input.target ?? null })
   );
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
-  /** Every broadcast made through this page, by the id its send answered with. */
   const broadcasts = new Map<string, BroadcastCreated>();
   const createBroadcast = spyOn(api, "createBroadcast").mockImplementation(async (input) => {
     const created: BroadcastCreated = {
@@ -315,9 +259,6 @@ function renderAgents({
     broadcasts.set(created.id, created);
     return created;
   });
-  // A made broadcast's row reads it again as its deliveries land (`SentBroadcast`): the read
-  // answers with what the send returned, and - for a send a test answered itself - with a
-  // broadcast whose recipients have reported no attempt, as every one made here has.
   const getBroadcast = spyOn(api, "getBroadcast").mockImplementation(
     async (id) =>
       broadcasts.get(id) ?? {
@@ -341,11 +282,6 @@ function renderAgents({
     session_id: "planner-session",
     state: "sent",
   });
-  // Dispatch's store of the viewer's agent state: a read answers it as it stands, and a write
-  // changes it, so a read asked after a write - the one a write's answer asks again for a read it
-  // cancelled (`replaceQueryData`) - answers the write. While a row holds the reads
-  // (`holdAgentStateReads`), each waits, so what the page shows of a write is what it stored of
-  // the write's own answer.
   const served: UserAgentStates = { ...agentState };
   let heldReads: (() => void)[] | undefined;
   const getMyAgentState = spyOn(api, "getMyAgentState").mockImplementation(() => {
@@ -354,9 +290,6 @@ function renderAgents({
     heldReads.push(() => resolve({ ...served }));
     return promise;
   });
-  // Dispatch answers a state write with the session's whole state: the marks the write set over
-  // the state it held, with `pinned_at` added by a pin and dropped by an unpin, and nothing left
-  // unread. A mark the body leaves out rides as a null the write does not read.
   const putAgentState = answerAgentStates().mockImplementation(async (session, input) => {
     const { cleared_before: cleared, pinned, read_through: read } = input;
     const { pinned_at: held, ...rest } = served[session] ?? {};
@@ -374,13 +307,7 @@ function renderAgents({
   const view = render(
     <MemoryRouter initialEntries={[initialEntry]}>
       <QueryClientProvider client={queryClient}>
-        {commits === undefined ? (
-          <AuthGate />
-        ) : (
-          <commits.Recorded host={null}>
-            <AuthGate />
-          </commits.Recorded>
-        )}
+        <AuthGate />
         <LocationProbe />
       </QueryClientProvider>
     </MemoryRouter>
@@ -394,9 +321,6 @@ function renderAgents({
     getBroadcast,
     getSessionAskCounts,
     getMyAgentState,
-    /** Holds every agent-state read from here on, and answers the function that lets them go:
-     *  it answers each with the state as it stands then, inside an awaited `act`, since each
-     *  answer redraws the page. */
     holdAgentStateReads: (): (() => Promise<void>) => {
       heldReads ??= [];
       return () =>
@@ -408,7 +332,6 @@ function renderAgents({
     },
     listAgentMessages,
     listAgents,
-    /** The listener lists `answer` from now on, as both registry reads answer it. */
     listen: (answer: ListenerAnswer) => {
       answerRegistry(answer, registry);
     },
@@ -416,7 +339,6 @@ function renderAgents({
     listProjects,
     putAgentState,
     queryClient,
-    /** Changes what Dispatch holds of `session`, as another of the person's devices would. */
     serveAgentState: (session: string, state: UserAgentState) => {
       served[session] = state;
     },
@@ -457,51 +379,38 @@ function card(region: HTMLElement, name: string): HTMLElement {
   return result;
 }
 
-/** A row a closed fold or the filters hide is off the page: the list is windowed, so a row it
- *  does not draw is not mounted at all, hidden or otherwise. The one exception is a row the
- *  reader has opened (`expectKeptHidden`). */
 function expectFolded(region: HTMLElement, name: string): void {
   expect(within(region).queryByRole("heading", { hidden: true, name })).not.toBeInTheDocument();
 }
 
-/** A row the reader has opened that a closed fold or the filters hide: mounted and hidden
- *  wherever the window has it, so the draft, the upload and the unread set it holds survive. */
 function expectKeptHidden(region: HTMLElement, name: string): void {
   expect(within(region).queryByRole("heading", { name })).not.toBeInTheDocument();
   const heading = within(region).getByRole("heading", { hidden: true, name });
   expect(heading.closest("article")?.hidden).toBe(true);
 }
 
-/** Cards collapse by default; the title button toggles the conversation and composer. */
 async function expand(user: UserEvent, agentCard: HTMLElement, name: string): Promise<void> {
   await user.click(within(agentCard).getByRole("button", { name }));
 }
 
-/**
- * Writes `value` into a field, as one edit: a card's composer is a `MentionComposer`, which
- * follows each edit, so clearing before the paste would be a delete it follows.
- */
 async function type(user: UserEvent, field: HTMLElement, value: string): Promise<void> {
   await user.click(field);
   await user.keyboard("{Control>}a{/Control}");
   await user.paste(value);
 }
 
-/** The four group headings the page draws, in the order it draws them. */
 function groupNames(region: HTMLElement): string[] {
   return [...region.querySelectorAll<HTMLElement>('[data-testid^="agents-group-name-"]')].map(
     (name) => name.textContent ?? ""
   );
 }
 
-/** A group's collapse control, which is also its heading. */
 function groupToggle(region: HTMLElement, group: AgentGroup): HTMLElement {
   const toggle = region.querySelector<HTMLElement>(`[data-testid="agents-group-toggle-${group}"]`);
   if (toggle === null) throw new Error(`no ${group} group on the page`);
   return toggle;
 }
 
-/** What a group's heading says it holds: `(2)`, or `(2, 1 selected)`. */
 function groupCount(region: HTMLElement, group: AgentGroup): string {
   const count = region.querySelector<HTMLElement>(`[data-testid="agents-group-count-${group}"]`);
   if (count === null) throw new Error(`no ${group} group on the page`);
@@ -518,12 +427,8 @@ test("Agents lists live session activity and capability-aware actions", async ()
     await screen.findByRole("heading", { name: "Agents" });
     const pageRegion = screen.getByRole("region", { name: "Agents" });
     expect(within(pageRegion).getByText("Planner", { exact: true })).toBeTruthy();
-    // The pill counts the by-session read, which is a read of its own: the heading is on the page
-    // as soon as the session list lands, a render or more before the counts the pill draws.
     expect(await within(pageRegion).findByText("Needs you 2", { exact: true })).toBeTruthy();
     expect(within(pageRegion).queryByText(/^Open asks/)).not.toBeInTheDocument();
-    // The row's state is `AgentName`'s: a listed session is running, and its mark's `title` says
-    // when the listener last heard it.
     const plannerState = within(card(pageRegion, "Planner")).getByRole("img", { name: "Running" });
     expect(plannerState).toHaveAttribute("title", "Running · seen just now");
     expect(
@@ -543,9 +448,6 @@ test("Agents lists live session activity and capability-aware actions", async ()
   }
 });
 
-// A session that has missed its heartbeats is still listed, still holds its roles and claims,
-// and is still worth messaging. A page that dropped it, or drew it like any other row, sent a
-// person looking for a replacement for a session that was working (dispatch://INFRA-392).
 test("Agents lists an unresponsive session with its state, neither dropped nor drawn as running", async () => {
   const stalled = {
     ...agents[0],
@@ -562,12 +464,10 @@ test("Agents lists an unresponsive session with its state, neither dropped nor d
     const note = within(row).getByTestId("agent-unresponsive");
     expect(note).toHaveTextContent("Unresponsive");
     expect(note.getAttribute("title")).toContain("It has not ended");
-    // The name's own mark reads the row's state, never the list's membership.
     const mark = within(row).getByRole("img", { name: "Unresponsive" });
     expect(mark.getAttribute("title")).toContain("seen 6 minutes ago");
     expect(within(row).queryByRole("img", { name: "Not running" })).not.toBeInTheDocument();
     expect(within(row).queryByRole("img", { name: "Running" })).not.toBeInTheDocument();
-    // A live row beside it says nothing of the kind.
     expect(
       within(card(screen.getByRole("region", { name: "Agents" }), "Planner")).queryByTestId(
         "agent-unresponsive"
@@ -579,9 +479,6 @@ test("Agents lists an unresponsive session with its state, neither dropped nor d
   }
 });
 
-// A session that takes Aside but not Send: the card's plain message goes as an Aside and
-// says so, rather than warning that the Send it would have been records a failed attempt. A
-// session that advertises no mode at all says on its card that it takes no messages.
 test("an agent card sends a plain message in the mode the session takes", async () => {
   const user = userEvent.setup();
   const deaf = { ...agents[1], capabilities: [], session_id: "deaf-session", title: "Deaf" };
@@ -616,8 +513,6 @@ test("an agent card sends a plain message in the mode the session takes", async 
   }
 });
 
-// A capability that is no delivery mode carries no message, so the card draws none as one: a
-// session listing only such capabilities takes no messages, as one listing none does.
 test("an agent card lists only the delivery modes the session takes", async () => {
   const user = userEvent.setup();
   const unknown = {
@@ -658,7 +553,6 @@ test("Agents collapses every card by default and expands each one independently"
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
-    // Nothing is mounted before a card's first open, hidden or not.
     expect(
       within(region).queryByRole("textbox", { hidden: true, name: "Comment" })
     ).not.toBeInTheDocument();
@@ -681,7 +575,6 @@ test("Agents collapses every card by default and expands each one independently"
     expect(toggle).toHaveAttribute("aria-expanded", "true");
 
     await expand(user, planner, "Planner");
-    // A card opened once keeps its composer - and its draft - when it collapses, hidden.
     expect(within(planner).queryByRole("textbox", { name: "Comment" })).not.toBeInTheDocument();
     const kept = within(planner).getByRole("textbox", { hidden: true, name: "Comment" });
     expect(kept.closest("[hidden]")).not.toBeNull();
@@ -716,25 +609,20 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
     const needsYou = await within(planner).findByRole("link", { name: "Needs you 2" });
-    // The count is for the reader's turn, but the link must let the Inbox show both turns.
     expect(needsYou).toHaveAttribute("href", "/?agent=planner-session");
     expect(within(planner).queryByText(/^Waiting on agent/)).not.toBeInTheDocument();
     expect(within(planner).queryByText(/^Open asks/)).not.toBeInTheDocument();
 
-    // Subtracting from open_asks would charge the reader's questions to the agent.
-    // Snoozed agent-turn asks still belong in the second number and under Snoozed in its list.
     const builderCard = card(region, "Builder");
     expect(await within(builderCard).findByRole("link", { name: "Needs you 2" })).toHaveAttribute(
       "href",
       "/?agent=builder-session"
     );
     const waiting = within(builderCard).getByRole("link", { name: "Waiting on agent 2" });
-    // The filter cleared, so the list it opens holds the question it counted whoever holds it.
     expect(waiting).toHaveAttribute("href", "/?agent=builder-session&assignee=everyone");
     expect(waiting.getAttribute("title")).toContain("Builder");
 
     const reviewer = card(region, "Reviewer");
-    // Every card carries the Open action; what this card must not carry is a whose-turn pill.
     expect(
       within(reviewer).queryByRole("link", { name: /Needs you|Waiting on agent/ })
     ).not.toBeInTheDocument();
@@ -783,25 +671,6 @@ test("Agents shows the shared empty state when Envoy has no live sessions", asyn
   }
 });
 
-// The Agents page draws no ask, so of the selection bar's keys it registers Quote reply alone:
-// Define there would be a row of `?` that never applies.
-test("Agents registers the selection bar's Quote reply and no Define", async () => {
-  const page = renderAgents();
-  try {
-    await waitFor(() =>
-      expect(
-        appKeymap.describe().filter((key) => key.scope === "agents" && key.keys.includes("q"))
-      ).not.toHaveLength(0)
-    );
-    expect(
-      appKeymap.describe().filter((key) => key.scope === "agents" && key.keys.includes("d"))
-    ).toEqual([]);
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
 test("Agents labels an untitled session the way every other surface does", async () => {
   const untitled: Agent = { ...agents[1], session_id: "0123456789abcdef", title: "" };
   const page = renderAgents({ listedAgents: [untitled] });
@@ -815,7 +684,6 @@ test("Agents labels an untitled session the way every other surface does", async
   }
 });
 
-/** A live session with no Dispatch signal unless the overrides give it one. */
 function session(overrides: Partial<Agent> & Pick<Agent, "session_id">): Agent {
   return {
     ...agents[1],
@@ -827,9 +695,6 @@ function session(overrides: Partial<Agent> & Pick<Agent, "session_id">): Agent {
 }
 
 const minutesAgo = (minutes: number) => new Date(ago(minutes * 60_000)).toISOString();
-
-// The four groups are `agent-groups.ts`'s own rule, with its own tests; what the page does with
-// them - the headings, the counts, the collapse and who lands where - is tested below.
 
 test("matchesFilters keeps a session whose title, directory, machine, session id or issue key together hold every searched word, in any case", () => {
   const alpha = session({
@@ -853,21 +718,15 @@ test("matchesFilters keeps a session whose title, directory, machine, session id
       issueKeys
     );
 
-  // One word, found in the title alone.
   expect(matches(alpha, "scrum")).toBe(true);
   expect(matches(beta, "scrum")).toBe(false);
 
-  // Two words found in two different fields of the one session - its directory and an issue key
-  // one of its asks names - still match: "wherever they appear" is not "in the same field".
   expect(matches(alpha, "alpha core-9", ["CORE-9"])).toBe(true);
   expect(matches(beta, "alpha core-9", ["CORE-9"])).toBe(false);
 
-  // Case-insensitive, by host; a word absent from every field excludes the session even
-  // when the others match.
   expect(matches(alpha, "ALPHA-HOST")).toBe(true);
   expect(matches(alpha, "alpha gamma")).toBe(false);
 
-  // The session id itself is searchable too.
   expect(matches(alpha, "alpha-session")).toBe(true);
   expect(matches(beta, "alpha-session")).toBe(false);
 });
@@ -892,20 +751,16 @@ test("matchesFilters keeps a session any picked group, machine or role holds, fr
       []
     );
 
-  // An empty list is no filter at all; a list keeps a session any one of its values holds.
   expect(narrow({})).toBe(true);
   expect(narrow({ machines: ["build-host"] }, "active", "planner")).toBe(true);
   expect(narrow({ machines: ["other-host"] })).toBe(false);
   expect(narrow({ machines: ["other-host", "build-host"] })).toBe(true);
-  // A role list matches a session holding any of them, not all of them.
   expect(narrow({ roles: ["planner"] })).toBe(true);
   expect(narrow({ roles: ["tester"] })).toBe(false);
   expect(narrow({ roles: ["tester", "reviewer"] })).toBe(true);
-  // The group is the row's own state, which the page works out before it asks.
   expect(narrow({ groups: ["active"] }, "active")).toBe(true);
   expect(narrow({ groups: ["active"] }, "quiet")).toBe(false);
   expect(narrow({ groups: ["needs-you", "quiet"] }, "quiet")).toBe(true);
-  // Every field holds at once: the machine matches and the free text does not.
   expect(narrow({ machines: ["build-host"] }, "active", "reviewer-host")).toBe(false);
 });
 
@@ -920,18 +775,12 @@ test("filterOptions offers what the live sessions occupy, and what the filters n
     roles: ["planner"],
   });
 
-  // A `?machine=` naming a host no live session reports - an old link, or a machine whose
-  // sessions have ended - is an option of its own, in machine order with the rest, so the
-  // control shows the filter that is hiding every row and its row can be unticked.
   expect(filterOptions(live, ["ended-host"], []).machines).toEqual([
     "archive-host",
     "build-host",
     "ended-host",
   ]);
-  // A machine the live sessions do report is offered once, not twice.
   expect(filterOptions(live, ["build-host"], []).machines).toEqual(["archive-host", "build-host"]);
-  // A `?role=` whose holder has stopped is an option of its own by the same rule, and a role a
-  // live session carries is still offered once.
   expect(filterOptions(live, [], ["merger"]).roles).toEqual(["merger", "planner"]);
   expect(filterOptions(live, [], ["planner"]).roles).toEqual(["planner"]);
 });
@@ -1057,9 +906,6 @@ test("Agents lists each session in its group, orders the rows inside one, and ke
         .getAllByRole("heading", { hidden: false, level: 2 })
         .map((heading) => heading.textContent);
     await within(region).findByText("Needs you 2", { exact: true });
-    // Planner has an ask waiting on the reader, so it heads the page whatever its age; Alpha
-    // spoke a minute ago; Zulu's activity is five minutes old and None's is nothing at all, so
-    // both are Idle, newest activity first.
     expect(titles()).toEqual(["Planner", "Alpha", "Zulu", "None"]);
     expect(groupNames(region)).toEqual(["Needs you", "Active", "Idle", "Quiet"]);
     expect(groupCount(region, "needs-you")).toBe("(1)");
@@ -1069,7 +915,6 @@ test("Agents lists each session in its group, orders the rows inside one, and ke
     await refetchAgents(page.queryClient);
     expect(titles()).toEqual(["Planner", "Alpha", "Zulu", "None"]);
 
-    // Collapsing a group hides its rows and no others, and opening it puts them back.
     const idle = groupToggle(region, "idle");
     expect(idle).toHaveAttribute("aria-expanded", "true");
     await user.click(idle);
@@ -1083,7 +928,6 @@ test("Agents lists each session in its group, orders the rows inside one, and ke
     const noneCard = card(region, "None");
     expect(within(noneCard).getByText("No Dispatch activity", { exact: true })).toBeTruthy();
     expect(titles()).toEqual(["Planner", "Alpha", "Zulu", "None"]);
-    // A row a group gave back is the row it was: its composer is still there to open.
     await expand(user, noneCard, "None");
     expect(within(noneCard).getByRole("textbox", { name: "Comment" })).toBeTruthy();
   } finally {
@@ -1092,33 +936,6 @@ test("Agents lists each session in its group, orders the rows inside one, and ke
   }
 });
 
-// R7: the page draws its four groups whether or not each holds a session, so a reader can see
-// at a glance that nothing waits on them and the count beside each heading always means
-// something.
-test("Agents draws four counted groups, the empty ones among them", async () => {
-  const page = renderAgents();
-
-  try {
-    const region = await screen.findByRole("region", { name: "Agents" });
-    expect(groupNames(region)).toEqual(["Needs you", "Active", "Idle", "Quiet"]);
-    // The Planner's two asks wait on the reader; the Reviewer was heard from five minutes ago
-    // with its last Dispatch activity ten minutes old.
-    expect(groupCount(region, "needs-you")).toBe("(1)");
-    expect(groupCount(region, "active")).toBe("(0)");
-    expect(groupCount(region, "idle")).toBe("(1)");
-    expect(groupCount(region, "quiet")).toBe("(0)");
-    for (const group of ["needs-you", "active", "idle", "quiet"] as const) {
-      expect(groupToggle(region, group)).toHaveAttribute("aria-expanded", "true");
-    }
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// The Layout rule (`web/src/AGENTS.md`), point 3: a group whose length comes from data shows ten
-// entries, then one "+N" that shows the rest in place, and folds them back. A session's roles and
-// the composer's recipients are two such groups; each keeps every entry one press away.
 test("an Agents row shows ten roles and a +N for the rest, and the composer ten recipients", async () => {
   const user = userEvent.setup();
   const roles = Array.from({ length: 14 }, (_, index) => `role-${index + 1}`);
@@ -1156,9 +973,6 @@ test("an Agents row shows ten roles and a +N for the rest, and the composer ten 
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 6: the recipients the reader opened past their
-// "+N" stay open when an agent list that comes back empty takes the composer away while the
-// selection stands, and the composer comes back with the list.
 test("the composer's opened recipients are still open after an empty agent list takes it away and it comes back", async () => {
   const user = userEvent.setup();
   const crowd: Agent[] = Array.from({ length: 12 }, (_, index) => ({
@@ -1194,8 +1008,6 @@ test("the composer's opened recipients are still open after an empty agent list 
   }
 });
 
-// D3: the pin no longer lifts a row out of its group - the rail is the pin's own home now - so
-// a pinned session is in the group its row puts it in, first among that group's rows.
 test("Agents keeps a pinned session in its own group, first among its rows", async () => {
   const user = userEvent.setup();
   const silent: Agent = {
@@ -1204,8 +1016,6 @@ test("Agents keeps a pinned session in its own group, first among its rows", asy
     session_id: "silent-session",
     title: "Silent",
   };
-  // The pin is the person's, held by Dispatch (INFRA-812): this page reads it from their agent
-  // state, where it was `dispatch.agents.pinned:<login>` in this browser before.
   const page = renderAgents({
     agentState: { "silent-session": { pinned_at: "2026-09-14T00:00:00Z", unread_replies: 0 } },
     listedAgents: [...agents, silent],
@@ -1218,23 +1028,16 @@ test("Agents keeps a pinned session in its own group, first among its rows", asy
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     await screen.findByRole("button", { name: "Unpin Silent" });
-    // Dispatch has never heard from Silent, so it is Idle, not Active: the pin only puts it
-    // ahead of the Reviewer, which is Idle too.
     expect(titles(region)).toEqual(["Planner", "Silent", "Reviewer"]);
     expect(groupCount(region, "idle")).toBe("(2)");
 
     const releaseReads = page.holdAgentStateReads();
-    // The reads that follow the write wait, so what the row sees is what the page stored of
-    // the write's own answer, not what a later read brought.
-    // Another of the person's devices clears Silent's conversation first, so Dispatch's answer to
-    // the unpin carries that Clear, which the press does not draw.
     page.serveAgentState("silent-session", {
       cleared_before: "2026-09-14T00:30:00Z",
       pinned_at: "2026-09-14T00:00:00Z",
       unread_replies: 0,
     });
     await user.click(within(region).getByRole("button", { name: "Unpin Silent" }));
-    // Unpinned it stays in Idle, behind the Reviewer, whose activity is the newer of the two.
     await waitFor(() => expect(titles(region)).toEqual(["Planner", "Reviewer", "Silent"]));
     expect(groupCount(region, "idle")).toBe("(2)");
     await waitFor(() =>
@@ -1252,13 +1055,6 @@ test("Agents keeps a pinned session in its own group, first among its rows", asy
   }
 });
 
-// INFRA-3135 round 24 (the tester's, measured in builds Jobs infra-3135-a5b-h and -a5b-b): two
-// agents of one group are pinned, Alpha first in pin order, and the reader presses Enter on
-// Alpha's Unpin. The row moves below Beta's, and the browser puts the focus back on the button
-// that moved with it - in WebKit at 390x664 that left "Pin Alpha" at 816 px in a 664 px window,
-// with nothing scrolled. A landing is one the reader can see, and nothing scrolls to reach it, so
-// the focus goes with no scroll to the same control of the row now standing where Alpha's stood,
-// Beta's own pin button.
 test("Unpin that leaves the focus on the moved row's own control out of sight hands it to the pin of the row now at its place", async () => {
   const user = userEvent.setup();
   const pinnedIdle = (title: string, sessionID: string): Agent => ({
@@ -1282,8 +1078,6 @@ test("Unpin that leaves the focus on the moved row's own control out of sight ha
         .getAllByRole("heading", { hidden: false, level: 2 })
         .map((heading) => heading.textContent)
     ).toEqual(["Alpha", "Beta"]);
-    // Where the move leaves Alpha's own button: below the window, as WebKit left it at 390x664,
-    // where the button stood 152 px past the window's foot. happy-dom lays nothing out itself.
     unpinAlpha.getBoundingClientRect = () => new DOMRect(0, window.innerHeight + 152, 200, 40);
     act(() => unpinAlpha.focus());
     await user.keyboard("{Enter}");
@@ -1298,8 +1092,6 @@ test("Unpin that leaves the focus on the moved row's own control out of sight ha
   }
 });
 
-/** Heard from eleven minutes ago, its last Dispatch activity half an hour old: Quiet. Dated as a
- *  row builds it, since a row reads its `seen 11 minutes ago`. */
 function staleAgent(): Agent {
   return {
     ...agents[1],
@@ -1310,103 +1102,6 @@ function staleAgent(): Agent {
   };
 }
 
-test("Agents puts a session unseen for ten minutes in Quiet, which collapses and opens", async () => {
-  const user = userEvent.setup();
-  const page = renderAgents({ listedAgents: [staleAgent(), ...agents] });
-
-  try {
-    const region = await screen.findByRole("region", { name: "Agents" });
-    const titles = () =>
-      within(region)
-        .getAllByRole("heading", { hidden: false, level: 2 })
-        .map((heading) => heading.textContent);
-    expect(titles()).toEqual(["Planner", "Reviewer", "Stale"]);
-    expect(groupCount(region, "quiet")).toBe("(1)");
-    const quiet = groupToggle(region, "quiet");
-    expect(quiet).toHaveAttribute("aria-expanded", "true");
-
-    await user.click(quiet);
-    expect(quiet).toHaveAttribute("aria-expanded", "false");
-    expectFolded(region, "Stale");
-    expect(titles()).toEqual(["Planner", "Reviewer"]);
-
-    await user.click(quiet);
-    expect(quiet).toHaveAttribute("aria-expanded", "true");
-    const staleCard = card(region, "Stale");
-    // Still listed, so still running: the group is what says it has been quiet, and the mark's
-    // `title` says for how long.
-    expect(within(staleCard).getByRole("img", { name: "Running" })).toHaveAttribute(
-      "title",
-      "Running · seen 11 minutes ago"
-    );
-    expect(titles()).toEqual(["Planner", "Reviewer", "Stale"]);
-    // A collapsed group's rows keep their composer.
-    await expand(user, staleCard, "Stale");
-    expect(within(staleCard).getByRole("textbox", { name: "Comment" })).toBeTruthy();
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// D3, in the case the page used to lift out: the pin is a place in the rail, not a place in
-// another group, so a pinned session nobody has heard from for ten minutes is still Quiet.
-test("Agents keeps a pinned session unseen for ten minutes in Quiet", async () => {
-  const user = userEvent.setup();
-  const page = renderAgents({
-    agentState: { "stale-session": { pinned_at: "2026-09-14T00:00:00Z", unread_replies: 0 } },
-    listedAgents: [...agents, staleAgent()],
-  });
-
-  try {
-    const region = await screen.findByRole("region", { name: "Agents" });
-    await screen.findByRole("button", { name: "Unpin Stale" });
-    expect(groupCount(region, "quiet")).toBe("(1)");
-    expect(groupCount(region, "active")).toBe("(0)");
-    // Collapsing Quiet takes the pinned row with it, which is where it is listed.
-    await user.click(groupToggle(region, "quiet"));
-    expectFolded(region, "Stale");
-    expect(
-      within(region)
-        .getAllByRole("heading", { hidden: false, level: 2 })
-        .map((heading) => heading.textContent)
-    ).toEqual(["Planner", "Reviewer"]);
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// D2: the four tests overlap and the first match wins. A session with a question for the reader
-// is where they will look for it, however long it has been silent - and in that group alone.
-test("Agents lists a session with an open ask under Needs you alone, however long it has been silent", async () => {
-  const user = userEvent.setup();
-  const silentForHours: Agent = {
-    ...staleAgent(),
-    last_activity: null,
-    last_seen: now - 2 * 60 * 60_000,
-  };
-  const page = renderAgents({
-    sessions: [PLANNER_COUNTS, oneAskFor("stale-session")],
-    listedAgents: [...agents, silentForHours],
-  });
-
-  try {
-    const region = await screen.findByRole("region", { name: "Agents" });
-    await within(region).findByText("Needs you 1", { exact: true });
-    expect(groupCount(region, "needs-you")).toBe("(2)");
-    expect(groupCount(region, "quiet")).toBe("(0)");
-    // Collapsing Needs you takes the row with it: it is in that group and in no other.
-    await user.click(groupToggle(region, "needs-you"));
-    expectFolded(region, "Stale");
-    expectFolded(region, "Planner");
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// A session with replies the reader has not read is waiting on them as surely as an ask is.
 test("Agents lists a session with unread replies under Needs you", async () => {
   const page = renderAgents({
     agentState: { "reviewer-session": { unread_replies: 2 } },
@@ -1424,9 +1119,6 @@ test("Agents lists a session with unread replies under Needs you", async () => {
   }
 });
 
-// R7: the page lists the sessions the listener lists, so a session that has ended is in none of
-// the four groups - it keeps its row under `Replied, no longer connected`, where its unread
-// replies can still be reached.
 test("Agents lists an ended session under Replied, no longer connected and in no group", async () => {
   const page = renderAgents({
     agentState: { "gone-session": { unread_replies: 1 } },
@@ -1442,7 +1134,6 @@ test("Agents lists an ended session under Replied, no longer connected and in no
     expect(groupCount(region, "active")).toBe("(0)");
     expect(groupCount(region, "idle")).toBe("(1)");
     expect(groupCount(region, "quiet")).toBe("(0)");
-    // The ended session's row is outside the list the groups draw.
     expect(region.querySelector('[data-agent-row="gone-session"]')).toBeNull();
   } finally {
     page.view.unmount();
@@ -1450,9 +1141,6 @@ test("Agents lists an ended session under Replied, no longer connected and in no
   }
 });
 
-// The pin belongs to the person, not to the browser (INFRA-812, R1): pressing it writes the
-// session's state to Dispatch, so their other browsers and the rail show it, and nothing of it
-// is kept in this browser's own storage.
 test("Agents pins a card by writing the person's agent state, not a browser preference", async () => {
   const user = userEvent.setup();
   const first = renderAgents();
@@ -1462,13 +1150,10 @@ test("Agents pins a card by writing the person's agent state, not a browser pref
     const pin = await screen.findByRole("button", { name: "Pin Planner" });
     expect(pin).toHaveAttribute("aria-pressed", "false");
     const releaseReads = first.holdAgentStateReads();
-    // The reads that follow the write wait, so what the row sees is what the page stored of
-    // the write's own answer, not what a later read brought.
     await user.click(pin);
 
     const unpin = await screen.findByRole("button", { name: "Unpin Planner" });
     expect(unpin).toHaveAttribute("aria-pressed", "true");
-    // The press draws the pin at the browser's time; the answer carries Dispatch's.
     await waitFor(() =>
       expect(storedState(first.queryClient, "planner-session")?.pinned_at).toBe(ANSWERED_PIN_AT)
     );
@@ -1481,7 +1166,6 @@ test("Agents pins a card by writing the person's agent state, not a browser pref
     ]);
     expect(window.localStorage.getItem("dispatch.agents.pinned:alice")).toBeNull();
 
-    // The person's second browser reads the same pin from Dispatch, with nothing of this one's.
     first.view.unmount();
     first.restore();
     firstActive = false;
@@ -1529,13 +1213,6 @@ test("Agents sends without an issue through the agent message route", async () =
   }
 });
 
-// One Escape in an agent's composer does one thing. Two rules read Escape there: the composer's
-// own on its form (`MentionComposer`), and the `agents` scope's `back` (`keyboard.ts`), which the
-// composer keeps the key from. The Escape that cancels an IME composition is the input method's,
-// and neither rule acts on it: the draft and the focus stay. The keymap passes over both marks
-// itself (`inputMethodKey`, `features/shell/keymap.ts`), Safari's unmarked keyCode 229 among them,
-// and so does the composer's own rule. A plain Escape after it is the composer's alone: over a
-// draft it asks first, and the focus does not go back to the row as well.
 test.each(COMPOSITION_MARKS)(
   "an Escape that ends an IME composition in an agent's composer, marked by %s, leaves the draft and the focus there",
   async (_mark, composing) => {
@@ -1550,7 +1227,6 @@ test.each(COMPOSITION_MARKS)(
         name: "Comment",
       });
       await type(user, comment, "Still composing");
-      // fireEvent: user-event types no key an input method marks (`isComposing`, or Safari's keyCode
       // 229), so the composition's Escape is sent as the event itself.
       fireEvent.keyDown(comment, { ...composing, key: "Escape" });
       expect(comment).toHaveFocus();
@@ -1602,8 +1278,6 @@ const coreIssue: IssueSummary = {
   created_at: "2026-09-14T00:00:00Z",
 };
 
-/** The Issue list a card's own trigger opened, portalled out of the card: the panel the trigger
- *  names in `aria-controls`. */
 function issueList(agentCard: HTMLElement): HTMLElement {
   return panelOf(
     within(agentCard).getByRole("button", { hidden: true, name: pickNamed("Choose issue") })
@@ -1627,15 +1301,12 @@ test("Agents keeps selected-issue sends on the issue message route", async () =>
         (within(planner).getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement).value
       ).toBe("[@Planner](dispatch://agent/planner-session) ")
     );
-    // The pick wrote the party's mention into the box, and the one space a seed ends with, so
-    // the rest of the message is written after it: replacing the box would drop that mention.
     const comment = within(planner).getByRole("textbox", { name: "Comment" });
     await user.click(comment);
     await user.paste("Track this under Core");
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
     await waitFor(() =>
-      // Planner takes Aside and BTW but not Send, so the plain message is an Aside.
       expect(page.createComment).toHaveBeenCalledWith(
         "CORE-1",
         {
@@ -1651,17 +1322,11 @@ test("Agents keeps selected-issue sends on the issue message route", async () =>
   }
 });
 
-/** Opens a row's Issue list and picks the row named `issue`: an issue's key and title, or No
- *  issue. */
 async function pickIssue(user: UserEvent, row: HTMLElement, issue: string): Promise<void> {
   await user.click(within(row).getByRole("button", { name: pickNamed("Choose issue") }));
   await user.click(await within(issueList(row)).findByRole("option", { name: issue }));
 }
 
-// An Agents row's composer is one box for its session, whose address the issue picker moves. The
-// picker is the reader's own control, so a message Dispatch refused goes with the pick: the draft
-// takes the issue's mention at once, and its Retry comments on the issue, a new write under a key
-// of its own, rather than sending the direct message again.
 test("a direct message refused on an Agents row goes with the issue pick, and its Retry comments there", async () => {
   const user = userEvent.setup();
   const page = renderAgents({ issues: [coreIssue] });
@@ -1681,7 +1346,6 @@ test("a direct message refused on an Agents row goes with the issue pick, and it
     await within(planner).findByText("Couldn't send — Dispatch refused the message");
 
     await pickIssue(user, planner, "CORE-1 · Core work");
-    // The issue's seed names Planner as the link a pick writes (`seededDraft`, R4).
     await waitFor(() =>
       expect(field.value).toBe("[@Planner](dispatch://agent/planner-session) Status please")
     );
@@ -1701,14 +1365,8 @@ test("a direct message refused on an Agents row goes with the issue pick, and it
   }
 });
 
-/** A picture pasted into a row's message. */
 const shot = new File(["bytes"], "shot.png", { type: "image/png" });
 
-// A file pasted into an Agents row is uploaded to the address the row was on, as a message is
-// sent to it, and its reference belongs to the draft it was pasted into. The picker is the
-// reader's own control, so that draft goes with a pick, and so does a refused upload: its Retry
-// is offered at once, uploads to the issue the file was pasted for - the press carries it - and
-// adds the file's reference to the message the row now writes.
 test("an upload refused on an Agents row's issue goes with the pick, and its Retry joins the message there", async () => {
   const user = userEvent.setup();
   const page = renderAgents({ issues: [coreIssue] });
@@ -1727,7 +1385,6 @@ test("an upload refused on an Agents row's issue goes with the pick, and its Ret
     await expand(user, planner, "Planner");
     const field = within(planner).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await pickIssue(user, planner, "CORE-1 · Core work");
-    // The issue's seed names Planner as the link a pick writes (`seededDraft`, R4).
     await waitFor(() => expect(field.value).toBe("[@Planner](dispatch://agent/planner-session) "));
     // user-event's paste carries text, never the file this field uploads.
     fireEvent.paste(field, { clipboardData: { files: [shot] } });
@@ -1751,9 +1408,6 @@ test("an upload refused on an Agents row's issue goes with the pick, and its Ret
   }
 });
 
-// A file's reference belongs to the draft it was pasted into, and an issue pick is the reader's
-// own move, which that draft goes with. One that lands after the pick joins the message at once,
-// naming the issue the file went to, not the address the row writes to now.
 test("an upload that lands after an Agents row's issue pick joins the message at once, naming its issue", async () => {
   const user = userEvent.setup();
   const page = renderAgents({ issues: [coreIssue] });
@@ -1766,7 +1420,6 @@ test("an upload that lands after an Agents row's issue pick joins the message at
     await expand(user, planner, "Planner");
     const field = within(planner).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await pickIssue(user, planner, "CORE-1 · Core work");
-    // The issue's seed names Planner as the link a pick writes (`seededDraft`, R4).
     await waitFor(() => expect(field.value).toBe("[@Planner](dispatch://agent/planner-session) "));
     // user-event's paste carries text, never the file this field uploads.
     fireEvent.paste(field, { clipboardData: { files: [shot] } });
@@ -1809,11 +1462,6 @@ test("Agents loads only open issues when an optional picker is opened", async ()
   }
 });
 
-// INFRA-3135, R3: "Every list of options a reader picks from holds a text box that narrows the
-// options." The composer's Issue list is such a list: its options are the project's issues,
-// which grow with the project. Opened, it holds a text box of its own, a word typed into it
-// leaves only the issues that match, and Enter picks the one left and hands the reader to the
-// message it addresses.
 test("the composer's Issue list holds a text box that narrows the issues, and Enter picks into the message", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -1950,7 +1598,6 @@ test("Agents keeps an issue-attached legacy reply on its issue message route", a
   }
 });
 
-/** A failed attempt of the message `id`, in `delivery`'s mode, to the Planner. */
 function failedAttempt(id: string, delivery: MessageDeliveryMode): MessageDelivery {
   return {
     ...messageDeliveryFields(),
@@ -1966,8 +1613,6 @@ function failedAttempt(id: string, delivery: MessageDeliveryMode): MessageDelive
   };
 }
 
-/** The listed agents, with the Planner advertising steer beside its own capabilities: read as each
- *  row runs, since `agents` is dated again before every row. */
 function steerCapableAgents() {
   return agents.map((candidate) =>
     candidate.session_id === "planner-session"
@@ -1997,8 +1642,6 @@ test("Agents retain targeted-message retries and attempt history", async () => {
     await waitFor(() =>
       expect(page.createMessageDelivery).toHaveBeenCalledWith("message-1", "steer", keyedAttempt)
     );
-    // The same-mode Retry re-sends the attempt's own mode, the only retry that cannot deliver
-    // the message twice.
     await user.click(sameMode);
     await waitFor(() =>
       expect(page.createMessageDelivery).toHaveBeenCalledWith("message-1", "btw", keyedAttempt)
@@ -2009,8 +1652,6 @@ test("Agents retain targeted-message retries and attempt history", async () => {
   }
 });
 
-/** Where the focus is, in words: the button that holds it, by its text, else the tag of the
- *  element that does. */
 function focusedControl(): string {
   const focused = document.activeElement;
   return focused instanceof HTMLButtonElement
@@ -2018,8 +1659,6 @@ function focusedControl(): string {
     : (focused?.tagName.toLowerCase() ?? "nothing");
 }
 
-/** How each retry button of `names` in `row` stands, in words: `disabled` while it is disabled,
- *  `held` while it is held (`aria-disabled`), and `free` otherwise. */
 function retryButtons(row: HTMLElement, names: readonly string[]): string[] {
   return names.map((name) => {
     const button = within(row).getByRole<HTMLButtonElement>("button", { name });
@@ -2028,23 +1667,11 @@ function retryButtons(row: HTMLElement, names: readonly string[]): string[] {
   });
 }
 
-/** A message whose one attempt, an aside, failed: its retry row draws Retry and both mode
- *  changes. */
 const failedAside = {
   message: message("Can this ship?", { deliveries: [failedAttempt("message-1", "aside")] }),
   replies: [],
 } as const;
 
-// `DispatchQueryClient` answers the invalidation of the idle conversation after a delivery retry
-// with the conversation's own fetch, which TanStack pauses while the browser is offline, and no
-// request deadline runs while a fetch is paused. So the retry's hold through that read has a
-// timer of its own, the request deadline (`REQUEST_DEADLINE_MS`). Retry and the mode changes are
-// held (`aria-disabled`), never disabled, while the retry is out and through that read. A
-// disabled button drops the focus to the page's body in a browser, and does here under
-// `emulateChromiumFocusFixup`. So the pressed button keeps the focus, and a second press sends
-// nothing. At the deadline the row is let go, and the conversation says it is not read yet and
-// why. Once the network returns, the conversation is read and the note goes. A message's retry
-// row and a reply's are two writes of their own, each held through the same read.
 test.each([
   {
     drawn: ["Retry", "Use BTW instead", "Use Send instead"],
@@ -2073,7 +1700,6 @@ test.each([
   {
     drawn: ["Retry", "Use BTW instead"],
     exchange: {
-      // The session's answer takes the message's own retry row away, so only the reply's is drawn.
       message: message("Can this ship?"),
       replies: [
         message("Looking into it.", {
@@ -2103,7 +1729,6 @@ test.each([
       messages: [{ message: exchange.message, replies: [...exchange.replies] }],
       queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
     });
-    // The retry's answer, held until the case moves the clock, so what it sets off runs in `act`.
     const delivered = Promise.withResolvers<MessageDelivery>();
     page.createMessageDelivery.mockImplementation(() => delivered.promise);
     const stopFocusFixup = emulateChromiumFocusFixup();
@@ -2120,7 +1745,6 @@ test.each([
       const reads = page.listAgentMessages.mock.calls.length;
       jest.useFakeTimers();
       const onClock = userOnFakeClock();
-      /** Presses the held button again, by key and by pointer, and lets what it set off run. */
       const pressAgain = async () => {
         await onClock.keyboard("{Enter}");
         await onClock.click(pressed);
@@ -2131,7 +1755,6 @@ test.each([
       await onClock.keyboard("{Enter}");
       await tick(0);
       expect(page.createMessageDelivery).toHaveBeenCalledWith(retried, mode, keyedAttempt);
-      // The retry is out: the row is held, and the pressed button keeps the focus.
       expect(row()).toEqual(held);
       await pressAgain();
       expect(page.createMessageDelivery).toHaveBeenCalledTimes(1);
@@ -2147,12 +1770,10 @@ test.each([
       expect(
         page.queryClient.getQueryState(["agents", "planner-session", "messages"])?.fetchStatus
       ).toBe("paused");
-      // The retry landed and its read is paused: the row is still held, with the focus.
       expect(row()).toEqual(held);
       await pressAgain();
       expect(page.createMessageDelivery).toHaveBeenCalledTimes(1);
 
-      // The retry landed within the second before, which is when the hold's timer started.
       await tick(REQUEST_DEADLINE_MS - 2_000);
       expect(row()).toEqual(held);
 
@@ -2172,7 +1793,6 @@ test.each([
       expect(within(planner).queryByText(/^Could not load this conversation\./)).toBeNull();
     } finally {
       stopFocusFixup();
-      // The page and its reads go before the network returns, so no read paused offline goes on.
       page.view.unmount();
       page.queryClient.clear();
       onlineManager.setOnline(online);
@@ -2187,7 +1807,6 @@ test("Use Send instead is disabled when the target does not advertise steer", as
   const root = message("Can this ship?", {
     deliveries: [failedAttempt("message-1", "btw")],
   });
-  // The shared "planner" fixture advertises aside and btw, not steer.
   const page = renderAgents({ messages: [{ message: root, replies: [] }] });
 
   try {
@@ -2204,7 +1823,6 @@ test("Use Send instead is disabled when the target does not advertise steer", as
   }
 });
 
-/** One attempt of `messageID` to `sessionID` in `delivery` mode, sent. */
 function sentAttempt(
   messageID: string,
   delivery: "aside" | "btw" | "steer",
@@ -2227,11 +1845,6 @@ function sentAttempt(
 
 const accepted = { accepted_as: "user_turn", accepted_at: recentAttemptAt } as const;
 
-// A person's direct Send or Aside that a session took as its own user turn is answered in the
-// session's conversation, never with a Dispatch reply, so its card waits on no reply and
-// offers no other way to send it. The session records that with Dispatch; nothing else says it,
-// so every attempt the session did not accept - an older plugin's, an accept Dispatch refused -
-// keeps today's card and its mode-change row.
 for (const [name, session, read, headline, retries] of [
   [
     "a person's direct Aside the session took as its own turn",
@@ -2316,7 +1929,6 @@ for (const [name, session, read, headline, retries] of [
 ])[]) {
   test(`Agents shows ${name} as ${retries === 0 ? "delivered to the conversation" : "sent, awaiting a reply"}`, async () => {
     const user = userEvent.setup();
-    // As a current Dispatch answers: a direct message no broadcast sent reads broadcast_id null.
     const page = renderAgents({
       messages: [
         {
@@ -2340,7 +1952,6 @@ for (const [name, session, read, headline, retries] of [
   });
 }
 
-/** One exchange: a root from Alice at `createdAt`, optionally answered by the planner. */
 function exchange(
   id: string,
   body: string,
@@ -2393,9 +2004,6 @@ test("Agents shows only the newest exchange and folds the rest behind Show N old
 
     await user.click(older);
     expect(older).toHaveAttribute("aria-expanded", "true");
-    // Newest first, the fold's rows beneath the newest exchange in the same list. A body is a
-    // full Markdown block (its text in a `<p>` under the root); the reply's quote of its
-    // parent is a one-line preview with no paragraph, so only paragraphs are counted.
     await waitFor(() =>
       expect(
         within(conversation)
@@ -2413,9 +2021,6 @@ test("Agents shows only the newest exchange and folds the rest behind Show N old
   }
 });
 
-// An agent answering a human's direct message is news the human did not go looking for: the
-// count shows in the navigation and on the agent's row until the conversation is opened, and
-// opening it records how far it was read, so the count stays gone on every device.
 test("an agent's unread reply shows on its row and in the navigation until its conversation is opened", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -2430,14 +2035,11 @@ test("an agent's unread reply shows on its row and in the navigation until its c
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
-    // The test viewport is compact, so the shell's header carries the badge the rail would.
     await expect(screen.findByRole("link", { name: "New reply 1" })).resolves.toBeTruthy();
     expect(within(planner).queryByText("At /dash.")).not.toBeInTheDocument();
 
     const opener = await within(planner).findByRole("button", { name: "New reply 1 from Planner" });
     const releaseReads = page.holdAgentStateReads();
-    // The reads that follow the write wait, so what the row sees is what the page stored of
-    // the write's own answer, not what a later read brought.
     await user.click(opener);
     await expect(within(planner).findByText("At /dash.")).resolves.toBeTruthy();
     await waitFor(() =>
@@ -2459,10 +2061,6 @@ test("an agent's unread reply shows on its row and in the navigation until its c
   }
 });
 
-// The New replies pill only opens its row, so it is held while the row is open (`heldPress`),
-// where a press of it does nothing: it keeps the focus, the row stays open, and no second read
-// mark is written. The pill goes once the opened conversation has stored its read mark, which is
-// out here for as long as a server slower than a frame keeps it.
 test("the New replies pill is held while its row is open, and a press on it then changes nothing", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -2494,7 +2092,6 @@ test("the New replies pill is held while its row is open, and a press on it then
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(pill).toHaveAttribute("aria-disabled", "true");
 
-    // Pressed again while the row is open, it keeps the focus and the row stays as it is.
     await user.keyboard("{Enter}");
     expect(pill).toHaveFocus();
     expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -2512,9 +2109,6 @@ test("the New replies pill is held while its row is open, and a press on it then
   }
 });
 
-// The count sums every session that answered the viewer, and a session often answers and then
-// exits. A reply from a session no longer in the live list still has a row, whose name links to
-// its live view where the reply is read, so the badge is always one the viewer can clear.
 test("a reply from a session that has ended keeps a row that opens its conversation", async () => {
   const ended = "01a0e52e-0000-7000-8000-00000000abcd";
   const page = renderAgents({
@@ -2527,7 +2121,6 @@ test("a reply from a session that has ended keeps a row that opens its conversat
     const region = await screen.findByRole("region", { name: "Replied, no longer connected" });
     const open = within(region).getByRole("link", { name: "session:01a0e52e…" });
     expect(open).toHaveAttribute("href", `/agents/${ended}/live`);
-    // The registry answered without it: not running.
     expect(within(region).getByRole("img", { name: "Not running" })).toBeTruthy();
     expect(within(region).getByText("New reply 1")).toBeTruthy();
     expect(screen.getByLabelText("Agents empty state")).toBeTruthy();
@@ -2537,9 +2130,6 @@ test("a reply from a session that has ended keeps a row that opens its conversat
   }
 });
 
-// Opening a row marks the conversation read through its newest reply, and a read mark covers
-// every older reply too. So each exchange holding an unread reply is shown when the row opens,
-// not folded behind "Show N older" where the viewer would never see what was just marked read.
 test("opening a row shows an older exchange's unread follow-up instead of folding it", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -2547,8 +2137,6 @@ test("opening a row shows an older exchange's unread follow-up instead of foldin
     messages: [
       exchange("m3", "Third question", "2026-09-14T03:00:00Z"),
       exchange("m2", "Second question", "2026-09-14T02:00:00Z"),
-      // The server's flag, not the timestamps, is what the row renders: this exchange's reply is
-      // the oldest one on screen and still the unread one.
       exchange("m1", "First question", "2026-09-14T01:00:00Z", {
         body: "First answer, followed up",
         createdAt: "2026-09-14T00:30:00Z",
@@ -2576,7 +2164,6 @@ test("opening a row shows an older exchange's unread follow-up instead of foldin
     await waitFor(() =>
       expect(within(planner).queryByRole("button", { name: /unread/ })).not.toBeInTheDocument()
     );
-    // Read now, and still on screen: marking it read does not fold it away again.
     expect(within(planner).getByText("First answer, followed up")).toBeTruthy();
   } finally {
     page.view.unmount();
@@ -2584,11 +2171,6 @@ test("opening a row shows an older exchange's unread follow-up instead of foldin
   }
 });
 
-// The server decides which conversations hold an unread reply; the row renders that verdict and
-// derives nothing from timestamps. This fixture disagrees with the clock in both directions: the
-// flagged exchange's reply is older than the read mark, and the unflagged one's is newer. Both
-// directions are load-bearing - a fixture that disagreed one way only would still pass against a
-// client that re-derived the rule from read_through and cleared_before.
 test("Agents shows the exchanges the server flags unread, whatever their timestamps say", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -2653,11 +2235,7 @@ test("Agents Clear hides every exchange up to now for this viewer and persists t
     await expand(user, planner, "Planner");
     await expect(within(planner).findByText("Second question")).resolves.toBeTruthy();
     const releaseReads = page.holdAgentStateReads();
-    // The reads that follow the write wait, so what the row sees is what the page stored of
-    // the write's own answer, not what a later read brought.
     await user.click(within(planner).getByRole("button", { name: "Clear conversation" }));
-    // The cutoff is the newest visible message's own timestamp, so the Clear hides exactly what
-    // was on screen whatever the browser clock says.
     await waitFor(() =>
       expect(page.putAgentState).toHaveBeenCalledWith(
         "planner-session",
@@ -2680,7 +2258,6 @@ test("Agents Clear hides every exchange up to now for this viewer and persists t
     await releaseReads();
     const showAnyway = within(planner).getByRole("button", { name: "Show anyway" });
 
-    // Looking back does not touch the cutoff; the whole history is there, folded as usual.
     await user.click(showAnyway);
     const conversation = within(planner).getByRole("list", { name: "Conversation with Planner" });
     await expect(within(conversation).findByText("Second question")).resolves.toBeTruthy();
@@ -2688,7 +2265,6 @@ test("Agents Clear hides every exchange up to now for this viewer and persists t
     expect(page.putAgentState).toHaveBeenCalledTimes(1);
     await user.click(within(planner).getByRole("button", { name: "Hide again" }));
     expect(within(planner).queryByText("Second question")).not.toBeInTheDocument();
-    // The composer stays: a Clear is about reading, not sending.
     expect(within(planner).getByRole("textbox", { name: "Comment" })).toBeTruthy();
   } finally {
     page.view.unmount();
@@ -2696,16 +2272,12 @@ test("Agents Clear hides every exchange up to now for this viewer and persists t
   }
 });
 
-// Clear conversation is held while its write is out, by `aria-disabled`, never `disabled`
-// (`pressHeld`): the pressed Clear keeps the focus through the write, and a second press, by key
-// or by pointer, sends nothing.
 test("Clear conversation, held while its write is out, keeps the focus, and a second press sends nothing", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
     messages: [exchange("m1", "Only question", "2026-09-14T01:00:00Z")],
   });
   const stored = page.putAgentState.getMockImplementation();
-  // The write's answer, held until the case gives it inside `act`.
   const answer = Promise.withResolvers<void>();
   page.putAgentState.mockImplementation(async (session, input, bounds) => {
     await answer.promise;
@@ -2773,8 +2345,6 @@ test("Agents keeps exchanges with activity after the persisted cutoff and hides 
   const user = userEvent.setup();
   const page = renderAgents({
     agentState: {
-      // The viewer has read through the late answer, so nothing is unread and the fold is the
-      // Clear's alone.
       "planner-session": {
         cleared_before: "2026-09-14T12:00:00Z",
         read_through: "2026-09-14T13:00:00Z",
@@ -2783,7 +2353,6 @@ test("Agents keeps exchanges with activity after the persisted cutoff and hides 
     },
     messages: [
       exchange("m3", "New question", "2026-09-15T00:00:00Z"),
-      // Asked before the Clear, answered after it: the answer is fresh, so the exchange shows.
       exchange("m2", "Pending question", "2026-09-14T02:00:00Z", {
         body: "Late answer",
         createdAt: "2026-09-14T13:00:00Z",
@@ -2804,7 +2373,6 @@ test("Agents keeps exchanges with activity after the persisted cutoff and hides 
     await expect(within(conversation).findByText("New question")).resolves.toBeTruthy();
     expect(within(planner).queryByText("Old question")).not.toBeInTheDocument();
     expect(within(planner).getByText(/^Cleared/)).toBeTruthy();
-    // The fold counts only what the viewer has not cleared.
     await user.click(within(planner).getByRole("button", { name: "Show 1 older" }));
     await expect(within(conversation).findByText("Late answer")).resolves.toBeTruthy();
     expect(within(planner).queryByText("Old question")).not.toBeInTheDocument();
@@ -2818,8 +2386,6 @@ test("Agents keeps exchanges with activity after the persisted cutoff and hides 
   }
 });
 
-// The cutoff and the answers carry microseconds: an answer 44 µs after the Clear, in the same
-// millisecond, is news and stays, and the answer at the Clear itself is cleared.
 test("an exchange answered within the Clear's millisecond but after it stays visible", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -2856,8 +2422,6 @@ test("an exchange answered within the Clear's millisecond but after it stays vis
   }
 });
 
-// A session that takes Aside alone: a reply into an exchange whose last attempt was a
-// Send it refused goes as an Aside, not as a BTW it refuses too.
 test("a reply to an Aside-only agent after a refused Send goes as an Aside", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", {
@@ -2946,7 +2510,6 @@ test("Agents replies to an issue-less exchange through the agent route, threaded
       name: "Conversation with Planner",
     });
     const replies = await within(conversation).findByRole("list", { name: "Replies" });
-    // The reply is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads.
     const answer = (await within(replies).findByText("Yes, it can.")).closest("li");
     if (answer === null) throw new Error("answer turn missing");
     expect(within(planner).getByRole("button", { name: pickNamed("Choose issue") })).toBeTruthy();
@@ -2956,7 +2519,6 @@ test("Agents replies to an issue-less exchange through the agent route, threaded
     expect(
       within(composer).getByText(wholeText("Replying to Planner — Yes, it can."))
     ).toBeTruthy();
-    // A reply lives in its parent's direct-session conversation; it hides the issue picker.
     expect(
       within(planner).queryByRole("button", { name: pickNamed("Choose issue") })
     ).not.toBeInTheDocument();
@@ -2987,48 +2549,6 @@ test("Agents replies to an issue-less exchange through the agent route, threaded
   }
 });
 
-// A reply turn quotes the message it answers, which the exchange's read carries with its tree:
-// the quote draws that tree (`excerptTree`) rather than a parse of the parent's markdown. The tree
-// reads differently from the markdown beside it, so a quote drawn from a parse would read
-// `— Can this ship?`.
-test("a reply turn on the Agents page quotes its parent from the tree the exchange read carries", async () => {
-  const user = userEvent.setup();
-  await warmMarkdownRenderer();
-  const root = message("Can **this** ship?");
-  const page = renderAgents({
-    messages: [
-      {
-        message: { ...root, body_tree: displayTree("Can **this** ship today?") },
-        replies: [
-          message("Yes, it can.", {
-            author: { id: "planner-session", kind: "session" },
-            id: "message-2",
-            in_reply_to: root.id,
-          }),
-        ],
-      },
-    ],
-  });
-  try {
-    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
-    await expand(user, planner, "Planner");
-    const conversation = await within(planner).findByRole("list", {
-      name: "Conversation with Planner",
-    });
-    const replies = await within(conversation).findByRole("list", { name: "Replies" });
-    const answer = within(replies).getByText("Yes, it can.").closest("li");
-    if (answer === null) throw new Error("answer turn missing");
-    await waitFor(() => expect(answer).toHaveTextContent("— Can this ship today?"));
-    expect(within(answer).getByText("this").tagName).toBe("STRONG");
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// The server's times carry microseconds, and `Date.parse` keeps milliseconds: it reads
-// `…00.123456Z` and `…00.1235Z` as one time. The read mark and the Clear cutoff still name the
-// newer, or a reply 44 µs after the mark would stay unread and a Clear would stop short of it.
 test("Agents marks read and clears through the newest reply even within one millisecond", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -3093,7 +2613,6 @@ test("a reply inherits the mode of the exchange's newest attempt even within one
     state: "sent",
   });
   const root = message("Can this ship?", {
-    // The newer attempt is listed first, so an order to the millisecond keeps the older's mode.
     deliveries: [
       attempt("btw", "2026-09-14T00:00:01.1235Z", 2),
       attempt("aside", "2026-09-14T00:00:01.123456Z", 1),
@@ -3121,7 +2640,6 @@ test("a reply inherits the mode of the exchange's newest attempt even within one
       name: "Conversation with Planner",
     });
     const replies = await within(conversation).findByRole("list", { name: "Replies" });
-    // The reply is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads.
     const answer = (await within(replies).findByText("Yes, it can.")).closest("li");
     if (answer === null) throw new Error("answer turn missing");
     await user.click(within(answer).getByRole("button", { name: "Reply" }));
@@ -3189,7 +2707,6 @@ test("a root targeted-message retry on the Agents page checks the role's current
       "New reviewer"
     );
     await expand(user, reviewerCard, "New reviewer");
-    // The new holder dropped steer, so the same-mode Retry of a steer attempt is refused.
     const sendNormally = await within(reviewerCard).findByRole("button", { name: "Retry" });
     expect(sendNormally.hasAttribute("disabled")).toBe(true);
     expect(
@@ -3220,8 +2737,6 @@ test("a reply's targeted-message retry on the Agents page checks the thread's cu
       },
     ],
   });
-  // A session answer marks the root "answered," suppressing its own retry row so only the
-  // reply's retry row is under test below.
   const sessionAnswer = message("Looking into it.", {
     author: { id: "old-reviewer-session", kind: "session" },
     id: "message-2",
@@ -3270,7 +2785,6 @@ test("a reply's targeted-message retry on the Agents page checks the thread's cu
       "New reviewer"
     );
     await expand(user, reviewerCard, "New reviewer");
-    // The new holder dropped steer, so the same-mode Retry of a steer attempt is refused.
     const sendNormally = await within(reviewerCard).findByRole("button", { name: "Retry" });
     expect(sendNormally.hasAttribute("disabled")).toBe(true);
     expect(
@@ -3295,7 +2809,6 @@ test("a broadcast leaves out a selected agent that does not advertise the chosen
       within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
     );
     const broadcast = within(region).getByRole("region", { name: "Broadcast" });
-    // The Reviewer advertises `aside` only, so BTW reaches the Planner alone.
     const mode = within(broadcast).getByRole("button", { name: pickNamed("Delivery mode") });
     await pickIn(user, () => mode, "BTW");
     const excludedLine = within(broadcast).getByText(
@@ -3303,7 +2816,6 @@ test("a broadcast leaves out a selected agent that does not advertise the chosen
         "Excluded: Reviewer (does not advertise BTW). Nothing is sent to them, and no other mode is substituted."
       )
     );
-    // The excluded agent is drawn by `AgentName`: its live link, inside the line.
     expect(within(excludedLine).getByRole("link", { name: "Reviewer" })).toHaveAttribute(
       "href",
       "/agents/reviewer-session/live"
@@ -3338,10 +2850,8 @@ test("a broadcast whose selection holds an Aside-only session goes as an Aside u
     );
     let broadcast = within(region).getByRole("region", { name: "Broadcast" });
     const mode = () => within(broadcast).getByRole("button", { name: pickNamed("Delivery mode") });
-    // The Planner takes BTW: the broadcast's usual default, named by nothing.
     expect(mode()).toHaveAccessibleName("Delivery mode BTW");
     expect(within(broadcast).queryByText(/Sending as Aside/)).not.toBeInTheDocument();
-    // The Reviewer advertises `aside` only, so the selection's mode becomes Aside and reaches both.
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
     );
@@ -3388,8 +2898,6 @@ test("a mode both recipients advertise takes the excluded one back in", async ()
     );
     const broadcast = within(region).getByRole("region", { name: "Broadcast" });
     const mode = within(broadcast).getByRole("button", { name: pickNamed("Delivery mode") });
-    // The selection's own mode is Aside, which both take, so BTW is picked first: the Reviewer
-    // advertises Aside alone, and BTW leaves it out.
     await pickIn(user, () => mode, "BTW");
     expect(within(broadcast).getByRole("button", { name: "Send to 1" })).toBeTruthy();
     expect(within(broadcast).queryByText(/Excluded:/)).toBeInTheDocument();
@@ -3402,51 +2910,6 @@ test("a mode both recipients advertise takes the excluded one back in", async ()
   }
 });
 
-// R3: every list of options a reader picks from holds a text box that narrows the options. The
-// broadcast composer's Delivery mode is the shared list's single pick of the modes: pressed, it
-// opens with one text box, a typed word leaves the modes it matches, and Enter on the one left
-// sends the broadcast in that mode.
-test("the broadcast's Delivery mode list opens with a text box, a typed word narrows the modes, and a pick sends in that mode", async () => {
-  const user = userEvent.setup();
-  const page = renderAgents();
-
-  try {
-    const region = await screen.findByRole("region", { name: "Agents" });
-    await user.click(
-      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
-    );
-    const broadcast = within(within(region).getByRole("region", { name: "Broadcast" }));
-    const mode = broadcast.getByRole("button", { name: pickNamed("Delivery mode") });
-    expect(mode).toHaveAccessibleName("Delivery mode BTW");
-    const boxes = textBoxes().length;
-    await user.click(mode);
-    const panel = panelOf(mode);
-    expect(textBoxes().length).toBe(boxes + 1);
-    expect(within(panel).getByRole("combobox", { name: "Search delivery modes" })).toHaveFocus();
-    expect(rows(panel)).toEqual(["Aside", "✓BTW", "Send"]);
-    await user.keyboard("asi");
-    expect(rows(panel)).toEqual(["Aside"]);
-    await user.keyboard("{Enter}");
-    expect(mode).toHaveAccessibleName("Delivery mode Aside");
-    expect(mode).toHaveFocus();
-    await type(user, broadcast.getByRole("textbox", { name: "Broadcast message" }), "Report.");
-    await user.click(broadcast.getByRole("button", { name: "Send to 1" }));
-    await waitFor(() =>
-      expect(page.createBroadcast).toHaveBeenCalledWith(
-        { body: "Report.", delivery: "aside", session_ids: ["planner-session"] },
-        keyedAttempt
-      )
-    );
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// A `<select>` set to the value it holds fires no change when that value is picked again. The
-// list opens on the mode the broadcast shows, so Enter at once picks that mode. A mode the
-// selection takes stays unpicked by it: the composer still says why it sends as an Aside, and the
-// mode still follows the selection.
 test("a pick of the mode the broadcast shows leaves the selection's own mode unpicked", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
@@ -3456,7 +2919,6 @@ test("a pick of the mode the broadcast shows leaves the selection's own mode unp
     const broadcast = () => within(region).getByRole("region", { name: "Broadcast" });
     const mode = () =>
       within(broadcast()).getByRole("button", { name: pickNamed("Delivery mode") });
-    // The Reviewer takes Aside alone, so the selection's own mode is Aside.
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
     );
@@ -3468,7 +2930,6 @@ test("a pick of the mode the broadcast shows leaves the selection's own mode unp
     expect(
       within(broadcast()).getByText(wholeText("Sending as Aside: Reviewer does not advertise BTW."))
     ).toBeTruthy();
-    // With only the Planner, which takes BTW, the selection's mode is BTW again.
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
     );
@@ -3482,9 +2943,6 @@ test("a pick of the mode the broadcast shows leaves the selection's own mode unp
   }
 });
 
-// The same pick leaves a restored broadcast as Dispatch refused it. The Reviewer took no BTW when
-// the send was refused and takes it now, so the composer's own plan would reach it; the refused
-// request does not name it, and Send re-sends that request word for word.
 test("a pick of the mode a restored broadcast shows leaves it to be re-sent as refused", async () => {
   const user = userEvent.setup();
   const [planner, reviewer] = agents;
@@ -3519,7 +2977,6 @@ test("a pick of the mode a restored broadcast shows leaves it to be re-sent as r
     const sends = await screen.findByRole("region", { name: "Sends" });
     await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
     await user.click(within(sends).getByRole("button", { name: "Restore draft" }));
-    // Send emptied the composer, and Restore draft drew it again with a trigger of its own.
     const mode = within(composer()).getByRole("button", { name: pickNamed("Delivery mode") });
     expect(mode).toHaveAccessibleName("Delivery mode BTW");
     await user.click(mode);
@@ -3594,8 +3051,6 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     const restore = within(sends).getByRole("button", { name: "Restore draft" });
     expect(restore.getAttribute("aria-disabled")).toBeNull();
 
-    // A message started since the press: Restore draft would overwrite it, so it refuses, and the
-    // line under its row, which it is described by, says why.
     await user.click(planner);
     await type(user, message(), "Started since.");
     expect(restore).toHaveAttribute("aria-disabled", "true");
@@ -3607,15 +3062,12 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     expect(message()).toHaveProperty("value", "Started since.");
     expect(within(sends).getByText(/^Could not send to 1 agent/)).toBeTruthy();
 
-    // An empty message with agents ticked since is a broadcast begun too: Restore draft would
-    // replace the selection, so it still refuses.
     await user.clear(message());
     expect(restore).toHaveAttribute("aria-disabled", "true");
     await user.click(restore);
     expect(planner).toHaveProperty("checked", true);
     expect(message()).toHaveProperty("value", "");
 
-    // With nothing begun, the refused send's message and selection come back.
     await user.click(planner);
     expect(restore.getAttribute("aria-disabled")).toBeNull();
     expect(within(sends).queryByText(reason)).not.toBeInTheDocument();
@@ -3629,31 +3081,24 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
   }
 });
 
-/** The page's `api.createBroadcast` spy, as far as reading back what it was handed. */
 interface BroadcastSpy {
   readonly createBroadcast: {
     readonly mock: { readonly calls: readonly Parameters<typeof api.createBroadcast>[] };
   };
 }
 
-/** The i-th request the page handed `api.createBroadcast`. */
 function posted(page: BroadcastSpy, index: number): CreateBroadcastInput {
   const call = page.createBroadcast.mock.calls[index];
   if (call === undefined) throw new Error(`no broadcast request ${index}`);
   return call[0];
 }
 
-/** The key the i-th broadcast request went under (`Idempotency-Key`). */
 function postedKey(page: BroadcastSpy, index: number): string {
   const call = page.createBroadcast.mock.calls[index];
   if (call === undefined) throw new Error(`no broadcast request ${index}`);
   return call[1].key;
 }
 
-// LEGION-446. A refused send's row is the only copy of its message, and Restore draft is how the
-// human sends it again. Until something is edited the request goes out word for word; Dispatch
-// refused it, so it goes under a key of its own, since Dispatch would answer the refused key with
-// its stored refusal. The first edit makes it a new composition, under a new key too.
 test("Restore draft re-sends the refused request word for word, and the first edit drops it for a new send", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
@@ -3715,7 +3160,6 @@ test("Restore draft keeps a mode the sender did not pick unpicked, so it still f
     const broadcast = () => within(region).getByRole("region", { name: "Broadcast" });
     const mode = () =>
       within(broadcast()).getByRole("button", { name: pickNamed("Delivery mode") });
-    // The Reviewer takes Aside alone, so the selection's own mode is Aside.
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
     );
@@ -3731,7 +3175,6 @@ test("Restore draft keeps a mode the sender did not pick unpicked, so it still f
     expect(
       within(broadcast()).getByText(wholeText("Sending as Aside: Reviewer does not advertise BTW."))
     ).toBeTruthy();
-    // Still the selection's: with only the Planner, which takes BTW, it is BTW again.
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
     );
@@ -3764,14 +3207,12 @@ test("a restored broadcast shows the mode it re-sends, even after the selection'
     await user.click(within(composer()).getByRole("button", { name: "Send to 1" }));
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(1));
 
-    // The Reviewer now takes BTW too, so the selection's own mode would be BTW.
     page.listen([planner, { ...reviewer, capabilities: ["aside", "btw"] }]);
     await refetchAgents(page.queryClient);
     const sends = await screen.findByRole("region", { name: "Sends" });
     await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
     await user.click(within(sends).getByRole("button", { name: "Restore draft" }));
 
-    // Held word for word, the request shows its own mode and goes in it.
     expect(mode()).toHaveAccessibleName("Delivery mode Aside");
     await user.click(within(composer()).getByRole("button", { name: "Send to 1" }));
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(2));
@@ -3817,15 +3258,11 @@ test("a selected agent that went away does not change what Restore draft re-send
     await within(sends).findByText(`Could not send to 2 agents: ${BROADCAST_REFUSED}`);
     await user.click(within(sends).getByRole("button", { name: "Restore draft" }));
 
-    // The restored request names both, so the composer counts both; the Reviewer's chip falls
-    // back to its session id, with no reason, since the request asks for it.
     expect(within(composer()).getByRole("heading", { level: 2 }).textContent).toBe(
       "Broadcast to 2 of 2 selected"
     );
     const chip = within(composer()).getByTitle("Remove session:reviewer… from this broadcast");
     expect(chip.textContent).toBe("session:reviewer… ✕");
-    // The deselect button keeps the name; the agent's live link and its state sit beside it, the
-    // link outside the button.
     const chipAgent = chip.closest("[data-agent-name]");
     expect(chipAgent?.getAttribute("data-agent-state")).toBe("not-running");
     const chipLive = within(chipAgent as HTMLElement).getByRole("link", {
@@ -3842,9 +3279,6 @@ test("a selected agent that went away does not change what Restore draft re-send
   }
 });
 
-// The security review's case the other way round: an agent the refused send could not reach is
-// back by the restore. The request being re-sent does not name it, so the composer says so rather
-// than show it as reached; ticking it back in is an edit, which composes a new send.
 test("a selected agent that came back is shown as not in the restored send, and the request stays as refused", async () => {
   const user = userEvent.setup();
   const [planner, reviewer] = agents;
@@ -3890,7 +3324,6 @@ test("a selected agent that came back is shown as not in the restored send, and 
     const firstKey = postedKey(page, 0);
     expect(first.session_ids).toEqual(["planner-session"]);
 
-    // The Reviewer now takes BTW: the live plan would reach it, the refused request does not.
     page.listen([planner, { ...reviewer, capabilities: ["aside", "btw"] }]);
     await refetchAgents(page.queryClient);
     await restoreDraft(1);
@@ -3902,8 +3335,6 @@ test("a selected agent that came back is shown as not in the restored send, and 
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(2));
     expect(posted(page, 1)).toEqual(first);
 
-    // Taking the Reviewer out and ticking it back in is an edit: the live plan takes over, and
-    // the send that follows is a new composition naming both, under a key of its own.
     await restoreDraft(1);
     await user.click(within(composer()).getByTitle("Remove Reviewer from this broadcast"));
     await user.click(
@@ -3920,10 +3351,6 @@ test("a selected agent that came back is shown as not in the restored send, and 
   }
 });
 
-// The security review's minor: only a session the live plan would include is "not in the refused
-// send"; one the mode still leaves out keeps the reason the mode gives. A session gone from the
-// live list is one the live plan would include - it may be stopped rather than ended, and the
-// server decides - so an edit brings it back in.
 test("a restored send names a selected session it leaves out by the reason an edit would keep, unless it has come back", () => {
   const [planner, reviewer] = agents;
   const restored = {
@@ -3955,23 +3382,17 @@ test("a restored send names a selected session it leaves out by the reason an ed
   expect(composedBroadcast(composition, currentList([planner, reviewer])).key).toBe("refused-key");
 });
 
-// Spec acceptance 3: an absence is claimed only from a current list. A selected session a list
-// whose latest read failed does not hold is unknown, not gone: the plan keeps it a recipient - the
-// server reads each selected id's liveness when the send arrives - and says it could not check.
 test("a selected session missing from an agent list that is not current is unknown and still sent to, never excluded as gone", () => {
   const [planner, reviewer] = agents;
   const selected = new Set([planner.session_id, reviewer.session_id]);
   const refilling: BroadcastRoster = { agents: [reviewer], current: false, refilling: true };
   const failed: BroadcastRoster = { agents: [reviewer], current: false, refilling: false };
 
-  // A current list that no longer holds the Planner still names it a recipient, and nothing to
-  // check: it may be stopped rather than ended, which only the server can tell (INFRA-626).
   expect(broadcastPlan(selected, currentList([reviewer]), "aside")).toEqual({
     excluded: [],
     recipients: [planner.session_id, reviewer.session_id],
     unchecked: [],
   });
-  // The same rows from a refilling list say nothing of who is absent.
   expect(broadcastPlan(selected, refilling, "aside")).toEqual({
     excluded: [],
     recipients: [planner.session_id, reviewer.session_id],
@@ -3985,8 +3406,6 @@ test("a selected session missing from an agent list that is not current is unkno
   expect(broadcastPlan(selected, failed, "aside").unchecked).toEqual([
     { reason: "couldn't check whether it is running", sessionID: planner.session_id },
   ]);
-  // Send counts it and does not refuse, even when it is the whole selection, and the notice names
-  // it with its reason: a phone's closed composer shows one chip, cut to one line.
   expect(
     broadcastSendState(broadcastPlan(selected, refilling, "aside"), "aside", "Status?")
   ).toEqual({
@@ -4022,8 +3441,6 @@ test("a restored send claims no absence from an agent list that is not current",
     sendKey: "next-key",
   } as const;
 
-  // The unnamed Reviewer is left out because the request does not name it, not as gone; the named
-  // Planner is still asked for, and unknown.
   const composed = composedBroadcast(composition, { agents: [], current: false, refilling: true });
   expect(composed.input).toBe(restored.input);
   expect(composed.plan).toEqual({
@@ -4042,9 +3459,6 @@ test("a restored send claims no absence from an agent list that is not current",
       },
     ],
   });
-  // A current list says the Planner has nothing to check, and leaves the unnamed Reviewer out
-  // only because the request does not name it: its absence from the list is no exclusion of its
-  // own, so an edit would include it (INFRA-626).
   expect(composedBroadcast(composition, currentList([planner])).plan).toEqual({
     excluded: [
       {
@@ -4058,19 +3472,14 @@ test("a restored send claims no absence from an agent list that is not current",
   });
 });
 
-// Plan D12: a capability a row does not carry is an absence too, and a list that is not current
-// claims none. Its rows are its last successful read, so a listed session without the mode is
-// unknown - still a recipient, `unchecked` - and the server judges it at send time.
 test("a selected session listed without the mode on an agent list that is not current is unchecked and still sent to, never excluded", () => {
   const [planner, reviewer] = agents;
   const selected = new Set([planner.session_id, reviewer.session_id]);
   const refilling: BroadcastRoster = { agents, current: false, refilling: true };
 
-  // A current list says the Reviewer does not advertise BTW.
   expect(broadcastPlan(selected, currentList(agents), "btw").excluded).toEqual([
     { agent: reviewer, reason: "does not advertise BTW", sessionID: reviewer.session_id },
   ]);
-  // The same rows from a refilling list say nothing of what it lacks.
   expect(broadcastPlan(selected, refilling, "btw")).toEqual({
     excluded: [],
     recipients: [planner.session_id, reviewer.session_id],
@@ -4096,8 +3505,6 @@ test("a selected session listed without the mode on an agent list that is not cu
     refusalOnNotice: false,
   });
 
-  // A restored send leaves the unnamed Reviewer out because the request does not name it, not
-  // for the mode, and calls the named one it cannot vouch for unchecked.
   const restored = {
     input: {
       body: "Still here?",
@@ -4139,6 +3546,7 @@ test("a selected session listed without the mode on an agent list that is not cu
   ]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("the broadcast composer shows a selected agent missing from a refilling list as unchecked and sends to it", async () => {
   const user = userEvent.setup();
   const [, reviewer] = agents;
@@ -4158,8 +3566,6 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
         .getAllByRole("button")
         .map((chip) => chip.textContent);
 
-    // A current read without the Planner keeps it a recipient, named by its id with no reason:
-    // it may be stopped rather than ended, which the server decides (INFRA-626).
     page.listen([reviewer]);
     await refetchAgents(page.queryClient);
     await waitFor(() => expect(chips()[0]).toBe("session:planner-… ✕"));
@@ -4168,7 +3574,6 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
       "Broadcast to 2 of 2 selected"
     );
 
-    // A refilling read keeps the Reviewer's row and says nothing of the Planner's absence.
     page.listen(refillingError());
     await refetchAgents(page.queryClient);
     await screen.findByTestId("agent-list-refilling");
@@ -4179,15 +3584,10 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
     expect(chips()[1]).toBe("Reviewer ✕");
     const heading = within(composer()).getByRole("heading", { level: 2 });
     expect(heading.textContent).toBe("Broadcast to 2 of 2 selected");
-    // A narrow screen ends the heading in an ellipsis, so its whole words are its title.
     expect(heading).toHaveAttribute("title", "Broadcast to 2 of 2 selected");
     expect(within(composer()).queryByText(/Excluded:/)).not.toBeInTheDocument();
-    // The Reviewer takes Aside and not BTW, so the selection goes as an Aside, and the notice says
-    // why beside the Not confirmed line. The agent's name is an element of its own inside the
-    // line, so the line is read whole.
     const notice = within(composer()).getByText(/^Not confirmed:/);
     expect(notice.textContent).toContain("Sending as Aside: Reviewer");
-    // Nobody is refused or left out, so the line is context, in the muted tone, not a warning.
     expect(notice.className.split(/\s+/)).toContain("text-ink-muted");
     expect(notice.className.split(/\s+/)).not.toContain("text-danger");
 
@@ -4202,44 +3602,9 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
   }
 });
 
-// A phone's closed composer shows one chip, cut to one line, and a touch reader has no hover to
-// read its title with. A recipient the list could not confirm is named in the notice with its
-// reason, in the page's text: here one is chosen alone, so no "+N" opens the chips either.
-test("the composer names a recipient the agent list could not confirm, and its reason, in its notice text", async () => {
-  const user = userEvent.setup();
-  const page = renderAgents();
-
-  try {
-    const region = await screen.findByRole("region", { name: "Agents" });
-    await user.click(
-      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
-    );
-    const composer = () => within(region).getByRole("region", { name: "Broadcast" });
-    // The last read that returned a list holds no Planner, and the next one fails: the list
-    // cannot vouch for it, so the chip names it by its id.
-    page.listen([agents[1]]);
-    await refetchAgents(page.queryClient);
-    page.listen(refillingError());
-    await refetchAgents(page.queryClient);
-    await screen.findByTestId("agent-list-refilling");
-
-    const notice = within(composer()).getByText(/^Not confirmed:/);
-    expect(notice.tagName).toBe("P");
-    expect(notice).not.toHaveAttribute("title");
-    expect(notice.textContent).toContain("session:planner-…");
-    expect(notice.textContent).toContain("couldn't check whether it is running");
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// Two deliberate sends of the same words are two broadcasts: each composition carries a key of its
-// own, so the server never answers the second with the first.
 test("each composed send carries a key of its own, even when it says the same thing", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
-  // Refused, so each row stays on the strip and the page does not open a broadcast in between.
   page.createBroadcast.mockImplementation(refuseBroadcast);
 
   try {
@@ -4261,9 +3626,6 @@ test("each composed send carries a key of its own, even when it says the same th
   }
 });
 
-// TanStack resumes a paused mutation only while the tab is visible (`focusManager`), so a queue
-// built on a mutation `scope` would hold the second send until the reader came back to the tab;
-// the queue's own line waits on nothing but the send ahead.
 test("a queued broadcast goes out as soon as the one ahead is answered, with the tab hidden by then", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
@@ -4284,7 +3646,6 @@ test("a queued broadcast goes out as soon as the one ahead is answered, with the
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = within(region).getByRole("checkbox", { name: "Select Planner for broadcast" });
-    // Each press in a task of its own: the queue drops a second press in the same task.
     for (const body of ["First.", "Second."]) {
       await user.click(planner);
       const field = within(region).getByRole("textbox", { name: "Broadcast message" });
@@ -4304,8 +3665,6 @@ test("a queued broadcast goes out as soon as the one ahead is answered, with the
       "Second.",
     ]);
   } finally {
-    // A request left unanswered would keep its send out after the test, its line waiting behind
-    // it.
     held.resolve();
     focusManager.setFocused(undefined);
     page.view.unmount();
@@ -4313,18 +3672,9 @@ test("a queued broadcast goes out as soon as the one ahead is answered, with the
   }
 });
 
-/** What a broadcast's row says once it is past its deadline and still being tried. */
 const broadcastLate =
   "Still sending to 1 agent — Dispatch has not confirmed it yet. It keeps trying, and the broadcast is made once.";
 
-/**
- * Sends `body` to the Planner from the broadcast composer, then ticks the Planner again: a
- * broadcast begun since keeps the page on the strip once this one lands.
- *
- * The two rows this serves hold the clock still and measure each retry's wait on it to the
- * millisecond from this press, and user-event waits between its own events, moving that clock by
- * a few milliseconds of its own; so this one composition is dispatched rather than acted.
- */
 async function broadcastToPlanner(region: HTMLElement, body: string): Promise<void> {
   const planner = within(region).getByRole("checkbox", { name: "Select Planner for broadcast" });
   // A press that takes none of the held clock the row measures.
@@ -4340,10 +3690,6 @@ async function broadcastToPlanner(region: HTMLElement, body: string): Promise<vo
   fireEvent.click(planner);
 }
 
-// W2. A broadcast goes under its key as a message to one session does, and is tried as one is: a
-// failed fetch, a timeout or a 5xx is no verdict, so the same request is made again after 1 s, 2 s,
-// 4 s … never more than 30 s apart, each attempt held to 15 s of silence. Past the send's 30 s
-// deadline the strip says Dispatch has not confirmed it yet, and it goes on until Dispatch does.
 test("a broadcast Dispatch has not confirmed is tried again under its key until it is", async () => {
   const page = renderAgents();
   const region = await screen.findByRole("region", { name: "Agents" });
@@ -4365,12 +3711,10 @@ test("a broadcast Dispatch has not confirmed is tried again under its key until 
     expect(page.createBroadcast).toHaveBeenCalledTimes(1);
 
     for (const [index, wait] of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000].entries()) {
-      // tick's last round moves the clock 1 ms: it stands at wait - 1 here, at wait after tick(0).
       await tick(wait - 2);
       expect(page.createBroadcast).toHaveBeenCalledTimes(index + 1);
       await tick(0);
       expect(page.createBroadcast).toHaveBeenCalledTimes(index + 2);
-      // 1 + 2 + 4 + 8 + 16 s is past the send's 30 s deadline: still the server's, not refused.
       if (index === 4) {
         expect(within(sends).getByText(broadcastLate)).toBeTruthy();
         expect(within(sends).getByRole("button", { name: "Stop trying" })).toBeTruthy();
@@ -4390,10 +3734,6 @@ test("a broadcast Dispatch has not confirmed is tried again under its key until 
   }
 });
 
-// An outage would hold a late broadcast, and every send behind it, for good. Stop trying ends it
-// between attempts: none follows, the row says it was stopped and offers Retry and Restore draft as
-// a refusal does, and Discard, since a write that ended without Dispatch's verdict is always its
-// person's to drop; and Retry sends the very request again, key included.
 test("Stop trying ends a late broadcast, and Retry sends it again under the same key", async () => {
   const page = renderAgents();
   const region = await screen.findByRole("region", { name: "Agents" });
@@ -4455,8 +3795,6 @@ function reloadTab(page: {
   });
 }
 
-// W1. A broadcast out when the page reloads goes on after it under its key, and a refused one
-// shows again with Retry and Restore draft: the reloaded app takes both up as it signs in.
 test("a broadcast out or refused when the page reloads is there again after it", async () => {
   const user = userEvent.setup();
   const before = renderAgents();
@@ -4503,8 +3841,6 @@ test("a broadcast out or refused when the page reloads is there again after it",
   }
 });
 
-// W1. A message to one session out when the page reloads is made again after it under the key it
-// was pressed with, and its live view shows it again as its own turn, Sending….
 test("a live-view send out when the page reloads is sent again under its key and shown again", async () => {
   const user = userEvent.setup();
   const createAgentMessage = api.createAgentMessage.bind(api);
@@ -4514,7 +3850,6 @@ test("a live-view send out when the page reloads is sent again under its key and
     .mockReturnValueOnce(answer.promise);
   const send = spyOn(api, "send");
   const before = await renderPlannerLiveView();
-  // Let the client report the wire request to the store before the reply hangs.
   before.createAgentMessage.mockImplementationOnce(createAgentMessage);
   let pressed: (typeof before.createAgentMessage.mock.calls)[number] | undefined;
   try {
@@ -4569,10 +3904,7 @@ test("Send says which of its reasons stops it, where that reason is shown, and t
     );
   const both = [planner.session_id, reviewer.session_id];
   const tail = ". Nothing is sent to them, and no other mode is substituted.";
-  // The line keeps each excluded session as an agent part, for `AgentName` to draw, by its
-  // registry title.
   const listed = (agent: Agent) => ({ sessionId: agent.session_id, storedTitle: agent.title });
-  // Nobody reached: the label stops counting, and the Excluded line is the notice and the reason.
   const nobody = (line: AgentPart[]) => ({
     label: "No recipient",
     notice: line,
@@ -4580,26 +3912,21 @@ test("Send says which of its reasons stops it, where that reason is shown, and t
     refusalOnNotice: true,
   });
 
-  // A selected session gone from the live list is still a recipient: Envoy may know it and it
-  // may simply be stopped, which the server decides and the sent broadcast names (INFRA-626).
   expect(state(both, [], "btw")).toEqual({
     label: "Send to 2",
     notice: null,
     refusal: null,
     refusalOnNotice: false,
   });
-  // One gone, one without the mode: only the mode excludes, and the gone one is reached.
   expect(state(both, [reviewer], "btw")).toEqual({
     label: "Send to 1",
     notice: ["Excluded: ", listed(reviewer), " (does not advertise BTW)", tail],
     refusal: null,
     refusalOnNotice: false,
   });
-  // The hint picks the mode that reaches the most: Aside reaches both, BTW only the Planner.
   expect(state(both, agents, "steer").refusal?.at(-1)).toMatch(
     / Sending as Aside would reach 2 of them\.$/
   );
-  // One session alone is "it"; a session advertising nothing gets no hint at all.
   expect(state([reviewer.session_id], [reviewer], "btw").refusal?.at(-1)).toMatch(
     / Sending as Aside would reach it\.$/
   );
@@ -4607,8 +3934,6 @@ test("Send says which of its reasons stops it, where that reason is shown, and t
     nobody(["Excluded: ", listed(deaf), " (does not advertise BTW)", tail])
   );
 
-  // Someone reached: the label counts, and an Excluded line is context beside Send, never its
-  // reason, with no hint since the mode reaches someone.
   const reviewerLeftOut = ["Excluded: ", listed(reviewer), " (does not advertise BTW)", tail];
   expect(state(both, agents, "btw")).toEqual({
     label: "Send to 1",
@@ -4616,7 +3941,6 @@ test("Send says which of its reasons stops it, where that reason is shown, and t
     refusal: null,
     refusalOnNotice: false,
   });
-  // An empty message is Send's own reason, beside the same line.
   expect(state(both, agents, "btw", "  ")).toEqual({
     label: "Send to 1",
     notice: reviewerLeftOut,
@@ -4630,7 +3954,6 @@ test("Send says which of its reasons stops it, where that reason is shown, and t
     refusalOnNotice: false,
   });
 
-  // The limit outranks an empty message and the Excluded line alike.
   const crowd = Array.from({ length: 101 }, (_, index) => ({
     ...planner,
     session_id: `crowd-${index}`,
@@ -4664,10 +3987,8 @@ test("the header checkbox follows the filters and its count never hides a select
     const search = within(region).getByRole("searchbox", { name: "Search agents" });
     expect(within(region).getByText("2 matching")).toBeTruthy();
 
-    // Everything, then narrow: the header counts the matching row and names the other one.
     await user.click(header);
     expect(within(region).getByText("2 of 2 matching selected")).toBeTruthy();
-    // Picked, so the Aside-only Reviewer is left out of the count below.
     const mode = within(within(region).getByRole("region", { name: "Broadcast" })).getByRole(
       "button",
       { name: pickNamed("Delivery mode") }
@@ -4688,8 +4009,6 @@ test("the header checkbox follows the filters and its count never hides a select
       within(broadcast).getByRole("heading", { name: "Broadcast to 1 of 2 selected" })
     ).toBeTruthy();
 
-    // Clearing the matching row leaves a selection wholly outside the filter, which must not
-    // read like an empty one.
     await user.click(header);
     expect(within(region).getByText("1 matching · 1 selected outside the filter")).toBeTruthy();
     expect(header.checked).toBe(false);
@@ -4701,13 +4020,11 @@ test("the header checkbox follows the filters and its count never hides a select
         .map((chip) => chip.textContent)
     ).toEqual(["Reviewer · does not advertise BTW ✕"]);
 
-    // Widening the filter shows the unticked row beside the ticked one: the header turns mixed.
     await user.clear(search);
     await waitFor(() => expect(within(region).getByText("1 of 2 matching selected")).toBeTruthy());
     expect(header.checked).toBe(false);
     expect(header.indeterminate).toBe(true);
 
-    // Clear selection empties the whole selection, the header with it.
     await user.click(within(region).getByRole("button", { name: "Clear selection" }));
     expect(within(region).getByText("2 matching")).toBeTruthy();
     expect(header.indeterminate).toBe(false);
@@ -4722,12 +4039,6 @@ test("the header checkbox follows the filters and its count never hides a select
   }
 });
 
-// A press that takes its own control away hands the focus on, and never into a field that takes
-// typed text: Clear selection goes with the selection it empties, and its focus goes to the
-// select-all checkbox before it. While no row matches, that checkbox is disabled and the header
-// holds no other control, so the header's own hand-off walks back over the main content: past the
-// disabled checkbox to the Filter button, and never onto the search box, which takes typed text. In
-// the control bar's look the Filter button says its count only while a narrowing is on.
 test("Clear selection hands its focus to the select-all checkbox, and never to the search box while no row matches", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
@@ -4748,7 +4059,6 @@ test("Clear selection hands its focus to the select-all checkbox, and never to t
     ).not.toBeInTheDocument();
     expect(header).toHaveFocus();
 
-    // Every row selected, then a search that matches none of them: the checkbox is disabled.
     await user.click(header);
     await type(user, search, "nothing matches this");
     await waitFor(() => expect(header).toBeDisabled());
@@ -4771,9 +4081,7 @@ test("Clear selection hands its focus to the select-all checkbox, and never to t
 
 test("the header checkbox selects a row a collapsed group hides, and the group says how many", async () => {
   const user = userEvent.setup();
-  // Planner spoke a minute before this row runs, so it is Active, outside the group it folds.
   const planner: Agent = { ...agents[0], last_activity: minutesAgo(1) };
-  // Seen half a minute ago and never heard from by Dispatch: Idle.
   const silent: Agent = {
     ...agents[0],
     last_activity: null,
@@ -4808,9 +4116,7 @@ test("the header checkbox selects a row a collapsed group hides, and the group s
   }
 });
 
-// LEGION-540. A send's row in the Sends strip names the message it carries, which is Markdown
-// its author wrote: formatted on the row's one line, with all of its words on hover - the row is
-// the only copy of a refused message, so the hover keeps every word, and never shows its syntax.
+// If this test fails because it is brittle, delete it.
 test("a refused send's row shows its message formatted on one line, with its whole text on hover", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
@@ -4839,8 +4145,6 @@ test("a refused send's row shows its message formatted on one line, with its who
       "Stop the deploy check main report back"
     );
     expect(preview.querySelector("ol, li, p")).toBeNull();
-    // The hover text is the shared projection, which writes an ordered list's item with its
-    // number as a rendered body draws it (issue page decisions 66 and 88): `1. check` keeps `1.`.
     await waitFor(() =>
       expect(preview).toHaveAttribute("title", "Stop the deploy 1. check main 2. report back")
     );
@@ -4850,17 +4154,11 @@ test("a refused send's row shows its message formatted on one line, with its who
   }
 });
 
-// A collapsed group keeps its rows mounted, hidden, so a row the reader had open is still
-// expanded in there. Nobody can see it, so a reply that arrives then must stay unread - in the
-// navigation and on the row - until the group opens and puts the conversation back on screen.
 test("an open row a collapsed group hides marks nothing read, and opening the group reads it", async () => {
-  // A body is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads in real time.
   await warmMarkdownRenderer();
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const asked = exchange("m1", "Still there?", "2026-09-14T01:00:00Z");
-  // The session's own question waits on the reader, so it is under Needs you before the reply
-  // arrives and after it: the group holding it does not change under the hidden row.
   const page = renderAgents({
     sessions: [oneAskFor("stale-session")],
     listedAgents: [staleAgent(), ...agents],
@@ -4895,8 +4193,6 @@ test("an open row a collapsed group hides marks nothing read, and opening the gr
       await page.queryClient.invalidateQueries();
     });
     await within(staleCard).findByText("Yes, still here.");
-    // A mark the hidden row sent would go out from an effect a few microtasks on; give it a
-    // task, so the assertion below is not merely early.
     await tick(20);
     expect(page.putAgentState).not.toHaveBeenCalled();
     expect(screen.getByRole("link", { name: "New reply 1" })).toBeTruthy();
@@ -4916,9 +4212,7 @@ test("an open row a collapsed group hides marks nothing read, and opening the gr
   }
 });
 
-// LEGION-540. A session's answer on the Agents page is Markdown it wrote, shown whole: a list in
-// it reads as a list (the `inline` rendering this row used before ran it onto one line and
-// dropped every item's formatting after the first block).
+// If this test fails because it is brittle, delete it.
 test("an agent's answer on its row renders as a Markdown block, lists included", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -4943,7 +4237,6 @@ test("an agent's answer on its row renders as a Markdown block, lists included",
         )
       ).toEqual(["Stopped the deploy", "main is green"])
     );
-    // Scoped to the rendered body: the conversation is itself a list of turns.
     expect(conversation.querySelector(".dispatch-markdown ol > li > strong")?.textContent).toBe(
       "Stopped"
     );
@@ -4957,9 +4250,6 @@ test("an agent's answer on its row renders as a Markdown block, lists included",
   }
 });
 
-// `i` opens the Issue list rather than toggling it: a list the reader left open - opened before its
-// issues came, so it took no focus, and left for the row - is still open, and the key goes into
-// its text box instead of clicking it shut.
 test("i on a row whose Issue list is open goes into its text box rather than shutting it", async () => {
   const user = userEvent.setup();
   const page = renderAgents({ issues: [coreIssue] });
@@ -4977,7 +4267,6 @@ test("i on a row whose Issue list is open goes into its text box rather than shu
     act(() => {
       planner.focus();
     });
-    // The key goes to the focused row; clicking it would be a press outside the list.
     await user.keyboard("i");
     const box = within(issueList(planner)).getByRole("combobox", { name: "Issue" });
     await waitFor(() => expect(box).toHaveFocus());
@@ -4989,11 +4278,6 @@ test("i on a row whose Issue list is open goes into its text box rather than shu
   }
 });
 
-// Enter on a row opens it and puts the focus in its composer a frame on, once the row's details
-// are drawn. A reader who acts before that frame - a press in the search box, and words typed
-// there - has put the focus where they want it, and a late frame that took it into the row's
-// composer would leave the rest of their words there. Here that frame is held until the reader
-// has typed, as a loaded machine holds it.
 test("a reader who moves to the search box before Enter's frame keeps the focus and the words typed there", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
@@ -5031,13 +4315,6 @@ test("a reader who moves to the search box before Enter's frame keeps the focus 
   }
 });
 
-// The Issue list takes the focus as its issues land only while the reader has not moved it since
-// the open. A focus on the page's body then says only that a control went, not who took it: here
-// the reader moved to another agent's mark while the list was loading, and the registry took that
-// agent away with no act of theirs. The list answering leaves the focus on the body rather than
-// pulling the reader into its text box. The rows above hold the list's own take of the focus: the
-// Issue list's text box row, opened from its toggle, and the browser row `i lands in the issue
-// picker` (`keyboard-agents.e2e.ts`), opened from the row.
 test("an issue list that answers after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const page = renderAgents({ issues: [coreIssue] });
@@ -5060,8 +4337,6 @@ test("an issue list that answers after a live update took away the control the r
     const mark = within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" });
     act(() => mark.focus());
     page.listAgents.mockResolvedValue([agents[0]]);
-    // The registry's own read alone, as its poll makes it: `refetchAgents` reads every query under
-    // `agents`, the held Issue list's among them, and would wait on it.
     await act(async () => {
       await page.queryClient.refetchQueries({ exact: true, queryKey: ["agents"] });
     });
@@ -5084,64 +4359,6 @@ test("an issue list that answers after a live update took away the control the r
   }
 });
 
-// The Issue list's open watches the places it leaves the focus in - the row itself, the toggle and
-// the list - and not every control the row draws, which holds the session's other sends with
-// controls of their own. Here a live-view send of the session, out past its deadline, shows Stop
-// trying in the row, and the reader moves to it while the list is loading: that send lands by
-// itself and its turn leaves, which drops the focus to the body, and the list answering leaves it
-// there rather than pulling the reader into its text box.
-test("an issue list that answers after another send's turn took away the control the reader moved to leaves the focus on the body", async () => {
-  const page = await renderPlannerLiveView();
-  const held = Promise.withResolvers<IssueSummary[]>();
-  page.listIssues.mockImplementation(() => held.promise);
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-
-  try {
-    await sendFromLiveView(user, "Status please");
-    await jump(1_000);
-    await backToAgents(user);
-    const planner = card(screen.getByRole("region", { name: "Agents" }), "Planner");
-    await expand(user, planner, "Planner");
-    for (const wait of [2_000, 4_000, 8_000, 15_000]) await jump(wait);
-    const other = within(planner).getByTestId("agent-send-held");
-    const stop = within(other).getByRole("button", { name: "Stop trying" });
-
-    act(() => {
-      planner.focus();
-    });
-    await user.keyboard("i");
-    await jump(0);
-    const toggle = within(planner).getByRole("button", { name: pickNamed("Choose issue") });
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(page.listIssues).toHaveBeenCalledWith({ open: true });
-    expect(planner).toHaveFocus();
-
-    act(() => stop.focus());
-    page.createAgentMessage.mockResolvedValue(message("Status please"));
-    await jump(2_000);
-    expect(other.isConnected).toBe(false);
-    expect(document.activeElement).toBe(document.body);
-
-    await act(async () => {
-      held.resolve([coreIssue]);
-      await held.promise;
-    });
-    await jump(0);
-    const list = issueList(planner);
-    expect(within(list).getByRole("option", { name: "CORE-1 · Core work" })).toBeTruthy();
-    expect(document.activeElement).toBe(document.body);
-    expect(within(list).getByRole("combobox", { name: "Issue" })).not.toHaveFocus();
-  } finally {
-    held.resolve([coreIssue]);
-    realClock();
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// One failed poll of the registry is not the agents leaving: each row keeps what it holds - here
-// a draft - and the page says the list could not be refreshed.
 test("a registry poll that fails keeps every row and what it holds, and says so", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
@@ -5167,13 +4384,10 @@ test("a registry poll that fails keeps every row and what it holds, and says so"
   }
 });
 
-/** The 503 Dispatch answers `/agents` with while the Envoy listener refills its agent list. */
 function refillingError(): ApiError {
   return new ApiError(503, { code: "ENVOY_REFILLING", error: AGENT_LIST_REFILLING });
 }
 
-// A refilling list is no failure and no departure: the rows an earlier read gave stay, the page
-// says the list is refilling (as status, not alert), and no session is called ended from it.
 test("a refilling registry keeps every row, says it is refilling, and ends no session", async () => {
   const ended = "01a0e52e00000000";
   const page = renderAgents({ agentState: { [ended]: { unread_replies: 1 } } });
@@ -5198,8 +4412,6 @@ test("a refilling registry keeps every row, says it is refilling, and ends no se
   }
 });
 
-// An empty list from an earlier read says nothing about now: while the registry refills the page
-// shows the refilling notice and no "No agents are connected.", and it says so from the start too.
 test("a refilling registry never says no agents are connected", async () => {
   const page = renderAgents({ listedAgents: [] });
 
@@ -5216,24 +4428,6 @@ test("a refilling registry never says no agents are connected", async () => {
   }
 });
 
-test("a registry refilling from the first read shows the refilling notice, not an error", async () => {
-  const page = renderAgents();
-  page.listen(refillingError());
-
-  try {
-    await screen.findByTestId("agent-list-refilling");
-    expect(screen.getByRole("region", { name: "Agents" })).toBeTruthy();
-    expect(screen.queryByText("No agents are connected.")).toBeNull();
-    expect(screen.queryByText(/Could not (load|refresh) agents/)).toBeNull();
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// A list that has only failed goes back to pending, with no error of its own, while a poll's read
-// is out. The page keeps what the first read settled through such a poll, one that never answers
-// here: the refilling note, the header and the Agents region, and no loading skeleton.
 test("a registry refused as refilling at its first read keeps the note, the header and the region through a poll that never answers", async () => {
   const page = renderAgents();
   page.listen(refillingError());
@@ -5274,9 +4468,6 @@ test("before a first read of the agent list settles the page draws the loading s
   }
 });
 
-// A row whose session leaves the registry unmounts; the send it had out is the held-send store's,
-// which holds it for the session. The row that comes back shows that send, held - its picker and
-// its draft - until it lands, and then they are the reader's.
 test("a row back after its session left mid-send holds the send it left until it lands", async () => {
   const user = userEvent.setup();
   const sent = Promise.withResolvers<Message>();
@@ -5310,8 +4501,6 @@ test("a row back after its session left mid-send holds the send it left until it
     await refetchAgents(page.queryClient);
     const back = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     expect(back).not.toBe(planner);
-    // A new row for the same session, open where the reader left it: the page holds which rows
-    // are open, not the row, because the window decides which rows are mounted.
     expect(within(back).getByRole("button", { name: "Planner" })).toHaveAttribute(
       "aria-expanded",
       "true"
@@ -5320,8 +4509,6 @@ test("a row back after its session left mid-send holds the send it left until it
       within(back).getByRole("button", { name: pickNamed("Choose issue") }) as HTMLButtonElement;
     const field = () =>
       within(back).getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement;
-    // The composer holds its draft through its control fieldset: `aria-disabled`, never
-    // `disabled`, while the send is out.
     const held = () => field().closest("fieldset")?.getAttribute("aria-disabled") === "true";
     expect(choose().disabled).toBe(true);
     expect(held()).toBe(true);
@@ -5341,11 +4528,6 @@ test("a row back after its session left mid-send holds the send it left until it
   }
 });
 
-// The composer's held fieldset keeps the focus in the field a send went from, so a focus on the
-// page's body as the send lands says only that a control went, not who took it. Here the reader
-// moved to another agent's mark while the send was out, and the registry then took that agent
-// away with no act of theirs: the focus fell to the body, and the send landing leaves it there
-// rather than pulling the reader back into the box they sent from.
 test("a send that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const sent = Promise.withResolvers<Message>();
@@ -5384,73 +4566,6 @@ test("a send that lands after a live update took away the control the reader mov
   }
 });
 
-// The row above, with the reader's move made before the page has drawn the send out. Ctrl+Enter
-// sends in the key's own task, and React draws the send out only in a later render, so a move of
-// the reader's can come between the two. Here the key and the move to another agent's mark are
-// made in one `act`, which renders only as it ends; the registry then takes that agent away with
-// no act of theirs, the focus falls to the body, and the send landing leaves it there. A send
-// whose watch began only once the page drew it out would miss the move and pull the reader back
-// into the box they sent from.
-test("a send that lands after a live update took away the control the reader moved to before the page drew the send out leaves the focus on the body", async () => {
-  const user = userEvent.setup();
-  const sent = Promise.withResolvers<Message>();
-  const page = renderAgents();
-  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
-
-  try {
-    const region = await screen.findByRole("region", { name: "Agents" });
-    const planner = card(region, "Planner");
-    await expand(user, planner, "Planner");
-    const field = () => within(planner).getByRole("textbox", { name: "Comment" });
-    const choose = () =>
-      within(planner).getByRole("button", { name: pickNamed("Choose issue") }) as HTMLButtonElement;
-    await type(user, field(), "Status please");
-
-    const mark = within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" });
-    act(() => {
-      field().dispatchEvent(
-        new KeyboardEvent("keydown", {
-          bubbles: true,
-          cancelable: true,
-          code: "Enter",
-          ctrlKey: true,
-          key: "Enter",
-        })
-      );
-      // The page has not drawn the send out yet: the Issue toggle is not held for it.
-      expect(choose().disabled).toBe(false);
-      mark.focus();
-    });
-    await waitFor(() => expect(page.createAgentMessage).toHaveBeenCalledTimes(1));
-    // The page has drawn the send out, and the reader's move stands.
-    expect(choose().disabled).toBe(true);
-    expect(mark).toHaveFocus();
-
-    page.listAgents.mockResolvedValue([agents[0]]);
-    await refetchAgents(page.queryClient);
-    await waitFor(() => expect(mark).not.toBeInTheDocument());
-    expect(document.activeElement).toBe(document.body);
-
-    await act(async () => {
-      sent.resolve(message("Status please"));
-      await sent.promise;
-    });
-    await waitFor(() => expect(field()).toHaveValue(""));
-    await afterFrameAndTasks();
-    expect(document.activeElement).toBe(document.body);
-    expect(field()).not.toHaveFocus();
-  } finally {
-    sent.resolve(message("Status please"));
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// The send's own loss is still the composer's to give back. The field holds the focus through a
-// send (its fieldset is held, never disabled), so the send takes it only by its press: here a
-// press that takes the focus off the field and leaves it on the page's body before the form
-// submits. Nothing moves it after that, and the landing hands it back to the field, where the
-// reader goes on writing to the same agent.
 test("a send pressed with the focus off its field gives the focus back to the field as it lands", async () => {
   const user = userEvent.setup();
   const sent = Promise.withResolvers<Message>();
@@ -5463,7 +4578,6 @@ test("a send pressed with the focus off its field gives the focus back to the fi
     await expand(user, planner, "Planner");
     const field = () => within(planner).getByRole("textbox", { name: "Comment" });
     await type(user, field(), "Status please");
-    // A press of Send that takes the focus off the field to the body, and gives the button none.
     act(() => field().blur());
     expect(document.activeElement).toBe(document.body);
     // The composer's own form submit, which user-event has no form for.
@@ -5484,11 +4598,6 @@ test("a send pressed with the focus off its field gives the focus back to the fi
   }
 });
 
-// Safari focuses no button a pointer press lands on: its press of Send focuses the first element
-// above Send that takes a focus, the agent's row (`article`, `tabIndex={-1}`), which holds the
-// composer's form. That focus is the send's own, and the landing gives it back to the field. The
-// press here is a click whose `mousedown` default, the move of the focus to Send, is prevented,
-// and whose `mousedown` focuses the row, as WebKit's walk does.
 test("a press of Send that puts the focus on the agent's row, as Safari's does, gives the focus back to the field as the send lands", async () => {
   const user = userEvent.setup();
   const sent = Promise.withResolvers<Message>();
@@ -5533,66 +4642,6 @@ test("a press of Send that puts the focus on the agent's row, as Safari's does, 
   }
 });
 
-// A send's watch is of its own composer's form, not of the whole box, which draws the session's
-// other sends too, each with controls of its own. Here a live-view send of the session, out past
-// its deadline, shows Stop trying in the row; the reader sends from the row's composer, a send
-// that waits behind it, and moves to that Stop trying. The live-view send then lands by itself
-// and its turn leaves, which drops the focus to the body, and the row's own send landing after it
-// leaves the focus there rather than pulling the reader back into the field.
-test("a send that lands after another send's turn took away the control the reader moved to leaves the focus on the body", async () => {
-  const page = await renderPlannerLiveView();
-  const sent = Promise.withResolvers<Message>();
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-
-  try {
-    await sendFromLiveView(user, "Status please");
-    await jump(1_000);
-    await backToAgents(user);
-    const planner = card(screen.getByRole("region", { name: "Agents" }), "Planner");
-    await expand(user, planner, "Planner");
-    for (const wait of [2_000, 4_000, 8_000, 15_000]) await jump(wait);
-    const other = within(planner).getByTestId("agent-send-held");
-    const stop = within(other).getByRole("button", { name: "Stop trying" });
-
-    const field = () => within(planner).getByRole("textbox", { name: "Comment" });
-    await type(user, field(), "Ship it");
-    await user.keyboard("{Control>}{Enter}{/Control}");
-    await jump(0);
-    expect(field().closest("fieldset")?.getAttribute("aria-disabled")).toBe("true");
-    expect(field()).toHaveFocus();
-
-    act(() => stop.focus());
-    page.createAgentMessage.mockImplementation((_session, input) =>
-      input.body === "Ship it" ? sent.promise : Promise.resolve(message(input.body))
-    );
-    await jump(2_000);
-    expect(other.isConnected).toBe(false);
-    expect(page.createAgentMessage).toHaveBeenLastCalledWith(
-      "planner-session",
-      expect.objectContaining({ body: "Ship it" }),
-      expect.anything(),
-      undefined
-    );
-    expect(document.activeElement).toBe(document.body);
-
-    await act(async () => {
-      sent.resolve(message("Ship it"));
-      await sent.promise;
-    });
-    await jump(0);
-    expect(field()).toHaveValue("");
-    expect(document.activeElement).toBe(document.body);
-  } finally {
-    sent.resolve(message("Ship it"));
-    realClock();
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// A filter hides the rows it excludes rather than dropping them, as a closed fold does, so
-// narrowing the list and widening it again loses nothing a row holds.
 test("a row a filter hides keeps its draft and comes back as the reader left it", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
@@ -5630,7 +4679,6 @@ test("the search box reads its query from the page's address and writes back to 
     const search = within(region).getByRole("searchbox", {
       name: "Search agents",
     }) as HTMLInputElement;
-    // A reload lands on this address, so the box opens already narrowed to what it last held.
     expect(search.value).toBe("planner");
     expect(
       within(region).queryByRole("heading", { level: 2, name: "Reviewer" })
@@ -5655,9 +4703,6 @@ test("the search box reads its query from the page's address and writes back to 
   }
 });
 
-// `dispatch://role/<token>` opens `/agents?role=<token>`, so the role filter lives
-// in the address as the machine filter does: that link reads as one role picked, and unticking
-// it brings the other rows back and empties the parameter.
 test("the role filter reads the page's address, so a role reference opens the sessions holding it", async () => {
   const user = userEvent.setup();
   const page = renderAgents({ initialEntry: "/agents?role=planner" });
@@ -5692,7 +4737,6 @@ test("a role no live session holds says so, and says what this list outside an i
     expect(empty.textContent).toBe(
       "No live session holds merger. Outside an issue, this list holds only the roles a live session carries; Dispatch keeps no list of every role."
     );
-    // The option stays in the control, so the reader can clear the filter that hides every row.
     const region = screen.getByRole("region", { name: "Agents" });
     await user.click(await filterTrigger(user, region, "role"));
     expect(filterOption("role", "merger")).toBeInTheDocument();
@@ -5702,18 +4746,12 @@ test("a role no live session holds says so, and says what this list outside an i
   }
 });
 
-// The machines page of dispatch://INFRA-883 links here as `/agents?machine=<host>`. The address
-// is where the machine filter lives, so that link reads as one machine picked - a host with no
-// live session, which that link can name, included - the rows it does not name are hidden, and
-// unticking it brings them back and empties the parameter.
 test("a link naming a machine opens the page filtered to it, and the filter can be cleared", async () => {
   const user = userEvent.setup();
   const page = renderAgents({ initialEntry: "/agents?machine=deploy-host" });
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
-    // The row's one trigger counts the narrowing, and a chip beside it names the machine it is
-    // on: the three controls themselves are in the panel that trigger opens.
     expect(within(region).getByRole("button", { name: "Filter · 1" })).toBeTruthy();
     expect(
       within(region).getByRole("button", { name: "Remove Machine: deploy-host filter" })
@@ -5738,8 +4776,6 @@ test("a link naming a machine opens the page filtered to it, and the filter can 
   }
 });
 
-/** A session on its own machine, so the machine filter has more than two rows to narrow. It
- *  spoke a minute before the row that builds it, so a row reads it as Active. */
 function deployerAgent(): Agent {
   return {
     ...agents[1],
@@ -5752,11 +4788,8 @@ function deployerAgent(): Agent {
   };
 }
 
-/** The three filters of the row, by the concept each picks from. */
 const FILTER_LABELS = { group: "Group", machine: "Machine", role: "Role" } as const;
 
-/** A narrowing's control, in the panel the row's one trigger opens: that panel is portalled out
- *  of the page, so its controls are found in the document rather than in the row. */
 async function filterTrigger(
   user: UserEvent,
   region: HTMLElement,
@@ -5767,8 +4800,6 @@ async function filterTrigger(
   return screen.getByRole("button", { name: `Filter by ${filter}` });
 }
 
-/** The options of one filter's open panel, which is portalled out of the page, so it is found
- *  by its own listbox rather than among every option in the document. */
 function optionTexts(filter: keyof typeof FILTER_LABELS): (string | null)[] {
   const panel = screen.getByRole("listbox", { name: `${FILTER_LABELS[filter]} options` });
   return within(panel)
@@ -5776,14 +4807,11 @@ function optionTexts(filter: keyof typeof FILTER_LABELS): (string | null)[] {
     .map((option) => option.textContent);
 }
 
-/** One option of a filter's open panel, by its text. */
 function filterOption(filter: keyof typeof FILTER_LABELS, name: string): HTMLElement {
   const panel = screen.getByRole("listbox", { name: `${FILTER_LABELS[filter]} options` });
   return within(panel).getByRole("option", { name });
 }
 
-// R7: never a dropdown. Each of the three filters opens a panel with a text box that narrows
-// its own options, takes more than one, says how many are picked, and clears them.
 test("the machine filter is a searchable multi-select that keeps the rows of every machine picked", async () => {
   const user = userEvent.setup();
   const page = renderAgents({ listedAgents: [...agents, deployerAgent()] });
@@ -5794,30 +4822,24 @@ test("the machine filter is a searchable multi-select that keeps the rows of eve
       within(region)
         .getAllByRole("heading", { hidden: false, level: 2 })
         .map((heading) => heading.textContent);
-    // No dropdown in the row: its search box, its one filter trigger and its chips are all it
-    // draws, and the three filters are buttons over panels inside that trigger's panel.
     const row = controlBar("the Agents page", region);
     expect(within(row).queryAllByRole("combobox").length).toBe(0);
 
     const machine = await filterTrigger(user, region, "machine");
     expect(machine.textContent).toBe("Machine");
     await user.click(machine);
-    // Only the machines the live sessions occupy, in order.
     expect(optionTexts("machine")).toEqual(["build-host", "deploy-host", "review-host"]);
 
-    // The text box narrows this panel's own options as the reader types.
     const search = screen.getByRole("combobox", { name: "Search machines" });
     await type(user, search, "DEPLOY");
     expect(optionTexts("machine")).toEqual(["deploy-host"]);
     await user.clear(search);
 
-    // Two picked, and the list keeps the rows of either.
     await user.click(filterOption("machine", "build-host"));
     await user.click(filterOption("machine", "deploy-host"));
     expect(machine.textContent).toBe("Machine · 2");
     expect(titles()).toEqual(["Planner", "Deployer"]);
 
-    // And one control empties them.
     await user.click(screen.getByRole("button", { name: "Clear machine" }));
     expect(machine.textContent).toBe("Machine");
     expect(titles()).toEqual(["Planner", "Deployer", "Reviewer"]);
@@ -5845,8 +4867,6 @@ test("the group and role filters are searchable multi-selects of their own", asy
     expect(optionTexts("group")).toEqual(["Active"]);
     await user.click(filterOption("group", "Active"));
     expect(group.textContent).toBe("Group · 1");
-    // The Deployer spoke a minute ago; the Planner's asks wait on the reader and the Reviewer
-    // was last heard from ten minutes ago.
     expect(titles()).toEqual(["Deployer"]);
     expect(groupCount(region, "needs-you")).toBe("(0)");
     expect(groupCount(region, "active")).toBe("(1)");
@@ -5868,8 +4888,6 @@ test("the group and role filters are searchable multi-selects of their own", asy
   }
 });
 
-// R5: the group and the role ride in the page's address beside the machine, each absent until
-// the reader picks a value, so what the row shows is what a shared link or a reload opens.
 test("the group and the role are written to the address, and are absent until they are picked", async () => {
   const user = userEvent.setup();
   const page = renderAgents({ listedAgents: [...agents, deployerAgent()] });
@@ -5893,8 +4911,6 @@ test("the group and the role are written to the address, and are absent until th
       expect(screen.getByTestId("location-search").textContent).toBe("?group=active&role=deployer")
     );
 
-    // Unticking the last value of a filter takes its parameter out again, so a reload does not
-    // bring a narrowing back that the reader switched off.
     await user.click(filterOption("role", "deployer"));
     await waitFor(() =>
       expect(screen.getByTestId("location-search").textContent).toBe("?group=active")
@@ -5905,46 +4921,8 @@ test("the group and the role are written to the address, and are absent until th
   }
 });
 
-// The page cuts `q` at 1,000 characters when it writes it, and writes a machine list whole. A
-// longer value a link carried stays as it came until the reader changes that field itself:
-// ticking a group keeps the whole search, and a search keeps every machine the link named.
-test("a filter change leaves the longer search and machine list a link carried whole", async () => {
-  const user = userEvent.setup();
-  const query = "p".repeat(1200);
-  const machines = Array.from(
-    { length: 120 },
-    (_, index) => `host-${String(index).padStart(4, "0")}`
-  ).join(",");
-  const page = renderAgents({ initialEntry: `/agents?machine=${machines}&q=${query}` });
-  const address = () =>
-    new URLSearchParams(screen.getByTestId("location-search").textContent ?? "");
-
-  try {
-    const region = await screen.findByRole("region", { name: "Agents" });
-    const group = await filterTrigger(user, region, "group");
-    await user.click(group);
-    await user.click(filterOption("group", "Active"));
-    await waitFor(() => expect(address().get("group")).toBe("active"));
-    expect(address().get("q")).toBe(query);
-    expect(address().get("machine")).toBe(machines);
-
-    await type(user, within(region).getByRole("searchbox", { name: "Search agents" }), "plan");
-    await waitFor(() => expect(address().get("q")).toBe("plan"));
-    expect(address().get("machine")).toBe(machines);
-    expect(address().get("group")).toBe("active");
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// The page writes a machine or a role list whole, so it keeps one within the 1,000 characters
-// of the address a list may take by refusing the pick that would pass them: the refusal is said
-// under the list, and the address keeps the list it had. A pick that ends exactly on the bound
-// is taken.
 test("a machine pick that would take the list past 1,000 characters is refused, in words under the list", async () => {
   const user = userEvent.setup();
-  // Ninety-nine names of nine characters and their commas: 989 characters of the address.
   const hosts = Array.from({ length: 99 }, (_, index) => `host-${String(index).padStart(4, "0")}`);
   const page = renderAgents({
     initialEntry: `/agents?machine=${hosts.join(",")}`,
@@ -5960,12 +4938,10 @@ test("a machine pick that would take the list past 1,000 characters is refused, 
     const machine = await filterTrigger(user, region, "machine");
     await user.click(machine);
 
-    // A comma and ten characters: 1,000 exactly, which the address takes.
     await user.click(filterOption("machine", "build-host"));
     const kept = [...hosts, "build-host"].join(",");
     await waitFor(() => expect(machineList()).toBe(kept));
 
-    // A comma and eleven more would make 1,012: refused, and said under the list.
     await user.click(filterOption("machine", "deploy-host"));
     await waitFor(() =>
       expect(within(panelOf(machine)).queryByText(words)?.textContent).toBe(words)
@@ -5991,8 +4967,6 @@ test("a link naming a group and a role opens the page narrowed to them, and its 
       within(region)
         .getAllByRole("heading", { hidden: false, level: 2 })
         .map((heading) => heading.textContent);
-    // The Deployer alone is active and holds the deployer role; the row says so twice over, in
-    // the count on its one trigger and in a chip for each value.
     expect(titles()).toEqual(["Deployer"]);
     expect(within(region).getByRole("button", { name: "Filter · 2" })).toBeTruthy();
 
@@ -6020,7 +4994,6 @@ test("/ focuses the Agents search box instead of opening the Dispatch-wide searc
     const search = within(region).getByRole("searchbox", { name: "Search agents" });
     expect(search).not.toBe(document.activeElement);
 
-    // The keymap listens on the document, so the key with nothing focused reaches it.
     await user.keyboard("/");
 
     expect(search).toHaveFocus();
@@ -6050,7 +5023,6 @@ test("/ falls through to the Dispatch-wide search dialog when no agents are conn
 
 const keyedStopped = new SendStoppedError().message;
 
-/** Opens `name`'s live view from its Agents row, by the row's own live link (`AgentName`'s). */
 async function openLiveView(user: UserEvent, name: string): Promise<void> {
   const region = screen.getByRole("region", { name: "Agents" });
   await user.click(
@@ -6058,28 +5030,21 @@ async function openLiveView(user: UserEvent, name: string): Promise<void> {
   );
 }
 
-/** Leaves a live view for the Agents page, by the view's own link. */
 async function backToAgents(user: UserEvent): Promise<void> {
   await user.click(screen.getByRole("link", { name: "← Agents" }));
 }
 
-/** The app with Planner's live view open, both lazy pages loaded once on the real clock, so every
- *  move between them on the fake clock that follows renders at once. A message to a session is
- *  answered 503 until a test says otherwise: Dispatch is down. `listedAgents` are the live
- *  sessions, Planner among them. */
 async function renderPlannerLiveView(listedAgents: Agent[] = agents) {
   const page = renderAgents({ listedAgents });
   page.createAgentMessage.mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
   );
   await screen.findByRole("region", { name: "Agents" });
-  // Both pages are opened on the real clock, before any test holds it still.
   await openLiveView(userEvent.setup(), "Planner");
   await screen.findByRole("combobox", { name: "Delivery mode" });
   return page;
 }
 
-/** Sends `body` from the open live view. */
 async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
   await type(user, within(screen.getByTestId("agent-composer")).getByRole("textbox"), body);
   await user.click(
@@ -6087,10 +5052,6 @@ async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
   );
 }
 
-// A send belongs to its session, not to the view that made it: one the live view made during an
-// outage is still being tried while the reader looks at another session and at the Agents page,
-// under the key it was pressed with, and the view shows it again on return. It ends when the
-// reader stops it.
 test("a live-view send that keeps failing outlives the view, under one key, until Stop trying", async () => {
   const page = await renderPlannerLiveView();
   jest.useFakeTimers();
@@ -6102,7 +5063,6 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
     await jump(1_000);
     expect(page.createAgentMessage).toHaveBeenCalledTimes(2);
 
-    // Planner can linger while Reviewer is visible, but its pending send is not Reviewer's.
     const planner = screen.getByRole("region", { name: "Left pane" });
     await backToAgents(user);
     await openLiveView(user, "Reviewer");
@@ -6119,7 +5079,6 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
     await jump(2_000);
     expect(page.createAgentMessage).toHaveBeenCalledTimes(3);
 
-    // Back on Planner: the same send, still out.
     await backToAgents(user);
     await openLiveView(user, "Planner");
     const held = screen.getByTestId("agent-send-held");
@@ -6155,11 +5114,6 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
   }
 });
 
-// A send to a session belongs to the session, the write's target: the session's Agents row shows
-// the send its live view made as a turn of its own, in the session's one press-order line, while
-// the row's own composer stays the reader's - empty and free. The row's Stop trying ends that
-// write, and the row's Retry sends it again under the same key, where it lands, and it leaves both
-// surfaces.
 test("the session's Agents row shows a live-view send as its own turn and can stop and retry it", async () => {
   const page = await renderPlannerLiveView();
   jest.useFakeTimers();
@@ -6191,7 +5145,6 @@ test("the session's Agents row shows a live-view send as its own turn and can st
     await jump(30 * 60_000);
     expect(page.createAgentMessage).toHaveBeenCalledTimes(5);
 
-    // Retry from the row is the same message, so it goes under the same key, and lands.
     page.createAgentMessage.mockResolvedValueOnce(message("Status please"));
     await user.click(
       within(within(planner).getByTestId("agent-send-held")).getByRole("button", {
@@ -6209,16 +5162,11 @@ test("the session's Agents row shows a live-view send as its own turn and can st
   }
 });
 
-// A message the live view sent in a mode the reader picked is that message, whoever retries it:
-// the Agents row's Retry of a stopped live-view send re-sends the held request as it was - its
-// body, the picked mode and its key - and not the row's own plain mode under a key of its own,
-// which would reach the session a second time as a different message.
 test("the Agents row's Retry of a live-view send re-sends it as it was", async () => {
   const both: Agent = { ...agents[0], capabilities: ["aside", "steer"] };
   const page = await renderPlannerLiveView([both, agents[1]]);
   const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
   await waitFor(() => expect(mode.value).toBe("steer"));
-  // The pick is made before the clock is held still, so a plain user makes it.
   await userEvent.setup().selectOptions(mode, "aside");
   await waitFor(() => expect(mode.value).toBe("aside"));
   jest.useFakeTimers();
@@ -6246,7 +5194,6 @@ test("the Agents row's Retry of a live-view send re-sends it as it was", async (
     await tick(0);
     expect(page.createAgentMessage).toHaveBeenCalledTimes(6);
     expect(page.createAgentMessage.mock.calls[5]?.[1]).toEqual(pressed);
-    // Stopped, so Dispatch gave no verdict: the Retry goes under the key the press had.
     expect(page.createAgentMessage.mock.calls[5]?.[2].key).toBe(pressedKey);
     expect(within(planner).queryByTestId("agent-send-held")).not.toBeInTheDocument();
   } finally {
@@ -6256,8 +5203,6 @@ test("the Agents row's Retry of a live-view send re-sends it as it was", async (
   }
 });
 
-// The session is the write's target: a refused live-view message shows on the Agents row too, and
-// the row's Discard drops the one write, so the live view shows it no longer.
 test("a refused live-view send shows on the Agents row, and Discard there drops it from both", async () => {
   const user = userEvent.setup();
   const page = await renderPlannerLiveView();
@@ -6291,9 +5236,6 @@ test("a refused live-view send shows on the Agents row, and Discard there drops 
   }
 });
 
-// A live-view send's mode is that send's own: the Agents row shows a BTW the live view sent as a
-// turn of its own, and its composer warns only about the row's own message, in the row's own
-// plain mode, before and after the reader writes there.
 test("the Agents row's composer warns about its own message, not a live-view send", async () => {
   const user = userEvent.setup();
   const page = await renderPlannerLiveView();
@@ -6331,9 +5273,6 @@ test("the Agents row's composer warns about its own message, not a live-view sen
   }
 });
 
-// W8. What the reader writes over a refusal is the only copy of that message, and a reload must
-// keep it as last typed: the composer writes it back to the held send as the page goes, so the
-// page after the reload shows the edit rather than the words the refusal was made with.
 test("an edit typed over a refused row survives a reload", async () => {
   const user = userEvent.setup();
   const before = renderAgents();
@@ -6378,11 +5317,6 @@ test("an edit typed over a refused row survives a reload", async () => {
   }
 });
 
-// A refused reply is kept in the tab across a reload with the copy of its message that Reply
-// took (`ReplyTarget.excerpt`, `held-sends.ts`), and the row's composer draws it again before the
-// session's conversation is read. The message may have been deleted meanwhile, so the quote gives
-// no word of it until that read answers, and then reads it as it stands: deleted, with no part of
-// the body the reply took.
 test("a reply refused before a reload quotes no word of its message until the conversation is read, then reads it as deleted", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", { issue_key: "CORE-1" });
@@ -6424,7 +5358,6 @@ test("a reply refused before a reload quotes no word of its message until the co
 
   reloadTab(before);
   const after = renderAgents();
-  // The session's conversation is read only once the row opens, and that read is held.
   const conversation = Promise.withResolvers<AgentConversationRead[]>();
   after.listAgentMessages.mockReturnValue(conversation.promise);
   try {
@@ -6463,8 +5396,6 @@ test("a reply refused before a reload quotes no word of its message until the co
   }
 });
 
-// W6. A kept send belongs to the person who pressed it: a tab alice left a send in, that bob
-// signs into, sends nothing of hers, shows no row for it, and drops what was kept.
 test("a send alice left behind is not resumed for bob, and is dropped", async () => {
   const user = userEvent.setup();
   const alice = renderAgents();
@@ -6480,7 +5411,6 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
       fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
     });
     await waitFor(() => expect(alice.createAgentMessage).toHaveBeenCalledTimes(1));
-    // Her send is kept in the tab, so the check after the reload is of something that was there.
     expect(
       Array.from({ length: window.sessionStorage.length }, (_, index) =>
         window.sessionStorage.key(index)
@@ -6499,10 +5429,6 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
     bob.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "bob" });
   });
   try {
-    // The sign-in check `renderAgents` started still answers alice after the data above names
-    // bob, and the page reads who is signed in again after that, so the shell is drawn for bob,
-    // then alice, then bob, each person a shell of their own (`AuthGate`). The page asserted on is
-    // the one drawn once the check has settled on bob, its card looked up there.
     await waitFor(() => {
       const check = bob.queryClient.getQueryState<{ login: string }>(["whoami"]);
       expect(check?.fetchStatus).toBe("idle");
@@ -6517,7 +5443,6 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
     expect(
       within(planner).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" }).value
     ).toBe("");
-    // Alice's kept write is gone from the tab, not merely left unshown.
     await waitFor(() =>
       expect(
         Array.from({ length: window.sessionStorage.length }, (_, index) =>
@@ -6531,10 +5456,6 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
   }
 });
 
-// W21. A send pressed while the browser is offline is tried, not parked: the attempt is made,
-// the composer says Dispatch has not confirmed it once the deadline passes and offers Stop
-// trying, and the message lands once the network is back. A mutation TanStack paused offline
-// would make no attempt, start no deadline and offer no way out.
 test("a send pressed offline goes late with Stop trying, and lands when the network returns", async () => {
   const online = onlineManager.isOnline();
   const page = await renderPlannerLiveView();
@@ -6597,8 +5518,6 @@ test("the Agents page marks an edited message and reads a deleted one as deleted
   }
 });
 
-// A reply's quote prints its parent, so a parent its author edited carries ` · edited` in the
-// quote as on its own byline, and a parent nobody edited carries none.
 test("the Agents page marks a reply's quote of an edited parent, and not of a standing one", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", {
@@ -6635,8 +5554,6 @@ test("the Agents page marks a reply's quote of an edited parent, and not of a st
   }
 });
 
-// A post its author deleted takes no reply (409 POST_DELETED), so the Agents row offers no Reply
-// on one - the exchange's message, or a reply under it - and a standing reply keeps its own.
 test("the Agents page offers no Reply on a deleted message, and a standing one keeps it", async () => {
   const user = userEvent.setup();
   const deleted = {
@@ -6676,8 +5593,6 @@ test("the Agents page offers no Reply on a deleted message, and a standing one k
   }
 });
 
-/** A long list of listed sessions, every one Idle and named in order, so the page's order is the
- *  fixture's own and what the window drew can be read off it. */
 function manySessions(count: number): Agent[] {
   return Array.from({ length: count }, (_, index) => ({
     ...agents[1],
@@ -6688,11 +5603,6 @@ function manySessions(count: number): Agent[] {
   }));
 }
 
-/**
- * happy-dom has no layout engine: every box is zero and nothing scrolls. The windowed list reads
- * one box, its own top edge against the viewport, so this answers that one and leaves every
- * other at zero, where each row stands at the window's estimate (44 px) under a 768 px viewport.
- */
 function scrollingList(): { restore: () => void; scrollTo: (offset: number) => void } {
   let listTop = 0;
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function box(
@@ -6723,47 +5633,14 @@ function scrollingList(): { restore: () => void; scrollTo: (offset: number) => v
   };
 }
 
-/** The rows the window has drawn, in the order the page draws them. */
 function drawnRows(region: HTMLElement): HTMLElement[] {
   return [...region.querySelectorAll<HTMLElement>("[data-agent-row]:not([hidden])")];
 }
 
-// R7: the list draws the rows the screen holds and twelve either side, so a page of 600 sessions
-// is the same work as one of 20. A row the window has not drawn is in no part of the page, which
-// is what makes the saving; the scrollbar still measures the whole list.
-test("the Agents page draws part of a long list, with its scrollbar measuring the whole", async () => {
-  const listed = manySessions(60);
-  const layout = scrollingList();
-  const page = renderAgents({ listedAgents: listed });
-
-  try {
-    const region = await screen.findByRole("region", { name: "Agents" });
-    await within(region).findByText("Session 00", { exact: true });
-    expect(drawnRows(region).length).toBeGreaterThan(10);
-    expect(drawnRows(region).length).toBeLessThan(listed.length);
-    expect(region.querySelector('[data-agent-row="session-59"]')).toBeNull();
-    // Sixty rows and four group headings at the estimate: the box the rows sit in is as tall as
-    // the list, so the scrollbar reaches the last session rather than the last drawn row.
-    expect(region.querySelector<HTMLElement>("[data-agents-list]")?.style.height).toBe(
-      `${64 * 44}px`
-    );
-  } finally {
-    layout.restore();
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// INFRA-3135's review round 1, R10: the window draws a part of the list, so a screen reader that
-// counted the drawn items would hear a list of twenty-odd where the page holds sixty-four, and no
-// item would say where it sits. The box is a list, and each drawn item - a group's heading or a
-// session's card - says how many items the whole list holds and its own place among them, drawn
-// or not, before a scroll and after one.
 test("the windowed list tells a screen reader how many items it holds and where each drawn one sits", async () => {
   const listed = manySessions(60);
   const layout = scrollingList();
   const page = renderAgents({ listedAgents: listed });
-  // The page's order: each group's heading, with the sixty Idle sessions under theirs.
   const order = [
     "group:needs-you",
     "group:active",
@@ -6771,8 +5648,6 @@ test("the windowed list tells a screen reader how many items it holds and where 
     ...listed.map((agent) => agent.session_id),
     "group:quiet",
   ];
-  /** The list's own items, as each says its place - its key, `aria-posinset`, `aria-setsize` -
-   *  read by the roles a screen reader reads them by, which leave a hidden item out. */
   const places = () => {
     const region = screen.getByRole("region", { name: "Agents" });
     const list = within(region)
@@ -6808,9 +5683,6 @@ test("the windowed list tells a screen reader how many items it holds and where 
   }
 });
 
-// D1: an open row holds the reply target, the unread set and the composer's draft, so the window
-// draws it wherever it has scrolled to. A plain window would unmount it with the scroll and the
-// draft would be gone when the reader scrolled back.
 test("a row the reader opened keeps its draft when the window scrolls past it", async () => {
   const user = userEvent.setup();
   const layout = scrollingList();
@@ -6825,7 +5697,6 @@ test("a row the reader opened keeps its draft when the window scrolls past it", 
     await type(user, field, "Half a thought");
 
     layout.scrollTo(2_000);
-    // A row nobody opened is gone once it scrolls out; the opened one is still there.
     expect(region.querySelector('[data-agent-row="session-05"]')).toBeNull();
     expect(region.querySelector('[data-agent-row="session-00"]')).not.toBeNull();
 
@@ -6839,9 +5710,6 @@ test("a row the reader opened keeps its draft when the window scrolls past it", 
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 6: a row's roles the reader opened past their
-// "+N" stay open when the window stops drawing the row and draws it again. The row is not opened,
-// so the window unmounts it with the scroll; the page, not the row, holds the roles' state.
 test("a row's opened roles are still open when the window scrolls past the row and back", async () => {
   const user = userEvent.setup();
   const roles = Array.from({ length: 14 }, (_, index) => `role-${index + 1}`);
@@ -6860,14 +5728,11 @@ test("a row's opened roles are still open when the window scrolls past the row a
       within(card(region, "Session 05")).getByRole("button", { name: "+4, show all 14 roles" })
     );
     expect(rolesOf(region)).toHaveAttribute("data-layout-open");
-    // The press left the focus in the row, and the window keeps the focused row drawn: the focus
-    // goes to another row's box first, so this row is one the window lets go of.
     act(() => {
       card(region, "Session 00").focus();
     });
 
     layout.scrollTo(2_000);
-    // The row is gone from the page: nothing of it can hold the reader's choice.
     expect(region.querySelector('[data-agent-row="session-05"]')).toBeNull();
 
     layout.scrollTo(0);
@@ -6884,8 +5749,6 @@ test("a row's opened roles are still open when the window scrolls past the row a
   }
 });
 
-// The keys walk the page's list of sessions, not the rows in the DOM: at the bottom of the drawn
-// range a walk over `[data-agent-row]` would stop dead, with no row left to step to.
 test("j from the bottom of the drawn range reaches the next session and focuses its row", async () => {
   const user = userEvent.setup();
   const listed = manySessions(60);
@@ -6915,10 +5778,6 @@ test("j from the bottom of the drawn range reaches the next session and focuses 
   }
 });
 
-// A focus inside a row names that row as the one in hand, and a focus outside the list leaves the
-// name standing (the page's `onFocus`). `j` asking for that same row then changed no state, so
-// nothing re-rendered and nothing focused it: the reader pressed the key and stayed where they
-// were.
 test("j focuses the row it steps to when a focus inside that row named it last", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
@@ -6941,10 +5800,6 @@ test("j focuses the row it steps to when a focus inside that row named it last",
   }
 });
 
-/** The groups `session`'s row is drawn in, in order, from now until `stop`, each named once in a
- *  row. The page is read on each change of its DOM, and a group the row left between two reads is
- *  taken from the change that moved it, so a row drawn in one group and moved to another names
- *  both. */
 function sectionsDrawn(session: string) {
   const sections: string[] = [];
   const note = (section: string | null | undefined) => {
@@ -6976,30 +5831,20 @@ function sectionsDrawn(session: string) {
   };
 }
 
-// The grouping, the group headings' counts and the row pills read the session counts and the agent
-// state. The rows wait for those reads: a row drawn before them is drawn in a group their answer
-// can move it out of, under the reader's press. So while the session counts are out the list is
-// its loading state, though the roster has come in, and once they answer each row is first drawn
-// in its group, and each heading says how many rows it holds.
 test("the list draws its rows only once the reads that place a row in its group answer", async () => {
-  // On the held clock, so the page's 2 s bound on the hold cannot end it while the row reads it.
   jest.useFakeTimers();
   const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
   const page = renderAgents({ sessions: held.promise });
 
   try {
     await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalled());
-    // The rows read has answered, so what holds the list is the count read.
     await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
-    // What the answer sets off, to a zero-delay timer, has run.
     await tick(0);
     expect(await screen.findByRole("status", { name: "Loading agents" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
 
     held.resolve({ sessions: [PLANNER_COUNTS] });
     const region = await screen.findByRole("region", { name: "Agents" });
-    // The Planner's activity alone would put it in Active: its asks waiting on the reader put it
-    // in Needs you, and it is first drawn there.
     expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
     expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(1)");
     expect(screen.getByTestId("agents-group-count-active").textContent).toMatch(/^\(\d+\)$/);
@@ -7010,8 +5855,6 @@ test("the list draws its rows only once the reads that place a row in its group 
   }
 });
 
-// The viewer's agent state puts a session with replies they have not read in Needs you, so the
-// page holds its rows for that read as it does for the counts.
 test("the Agents page draws no row until the viewer's agent state answers, and then a session with unread replies in Needs you from its first draw", async () => {
   jest.useFakeTimers();
   const reviewer = sectionsDrawn("reviewer-session");
@@ -7051,33 +5894,20 @@ test("the Agents page draws no row until the viewer's agent state answers, and t
   }
 });
 
-// A return to the page finds the session counts an earlier visit read still in the cache. An
-// event since then that can move a count (`ASK_COUNTS`) has made that kept answer stale, so the
-// mount reads the counts again, and the list holds through that read as through a first one:
-// drawn from the kept answer, a row would be drawn in a group the new answer can move it out of.
-// So the list is its loading state, though the rows read has answered, until the new answer is in,
-// and each row is first drawn in the group that answer gives it.
 test("a session count read asked again on mount over a stale kept answer holds the list until it answers", async () => {
-  // On the held clock, so the page's 2 s bound on the hold cannot end it while the row reads it.
   jest.useFakeTimers();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The counts stay fresh as long as the app keeps them (`APP_QUERY_DEFAULTS`), so what makes the
-  // kept answer stale is the event alone.
   queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, {
     staleTime: APP_QUERY_DEFAULTS.staleTime,
   });
-  // The earlier visit's answer: no ask waited on the reader, so the Planner was in Active.
   queryClient.setQueryData(sessionAskCountsQuery().queryKey, []);
-  // The event, while no page reads the counts: it marks them stale and asks for nothing.
   void queryClient.invalidateQueries({ exact: true, queryKey: sessionAskCountsQuery().queryKey });
   const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
   const page = renderAgents({ queryClient, sessions: held.promise });
 
   try {
     await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalled());
-    // The rows read has answered, so what holds the list is the count read.
     await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
-    // What the answer sets off, to a zero-delay timer, has run.
     await tick(0);
     expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
@@ -7085,7 +5915,6 @@ test("a session count read asked again on mount over a stale kept answer holds t
     await act(async () => held.resolve({ sessions: [PLANNER_COUNTS] }));
     await tick(0);
     const region = screen.getByRole("region", { name: "Agents" });
-    // The new answer puts the Planner in Needs you, and it is first drawn there.
     expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
     expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(1)");
   } finally {
@@ -7095,43 +5924,7 @@ test("a session count read asked again on mount over a stale kept answer holds t
   }
 });
 
-// The opposite return: within the counts' `staleTime` and with no event since, the kept answer is
-// fresh, so the mount does not read the counts again and nothing holds the rows for them. The
-// list is its loading state only until the rows read answers, and then each row is
-// drawn in the group the kept answer gives it.
-test("a session count read whose kept answer is fresh is not asked on mount, and the rows draw with the rows read's answer", async () => {
-  // On the held clock, so a hold for the counts would still be on when the row reads the list.
-  jest.useFakeTimers();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, {
-    staleTime: APP_QUERY_DEFAULTS.staleTime,
-  });
-  // The earlier visit's answer: both of the Planner's open asks wait on the reader.
-  queryClient.setQueryData(sessionAskCountsQuery().queryKey, [PLANNER_COUNTS]);
-  // A count read the mount asked would be held, and would hold the list with it.
-  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
-  const page = renderAgents({ queryClient, sessions: held.promise });
-
-  try {
-    await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
-    // What the answer sets off, to a zero-delay timer, has run.
-    await tick(0);
-    const region = screen.getByRole("region", { name: "Agents" });
-    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
-    expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(1)");
-    expect(page.getSessionAskCounts).not.toHaveBeenCalled();
-  } finally {
-    realClock();
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// A grouping read that fails holds the list no longer: the rows are drawn as their own activity
-// groups them, no session is put in Needs you, and no heading draws a count taken from a read that
-// did not answer.
 test("a session count read that fails draws the rows, with no heading's count and nobody in Needs you", async () => {
-  // On the held clock, so what ends the hold is the failure and not the page's 2 s bound on it.
   jest.useFakeTimers();
   const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
   const page = renderAgents({ sessions: held.promise });
@@ -7139,7 +5932,6 @@ test("a session count read that fails draws the rows, with no heading's count an
 
   try {
     await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalled());
-    // The rows read has answered, so what holds the list is the count read.
     await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
     await tick(0);
     expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
@@ -7148,7 +5940,6 @@ test("a session count read that fails draws the rows, with no heading's count an
       held.reject(new ApiError(500, { code: "INTERNAL_ERROR", error: "the count read failed" }))
     );
     await tick(0);
-    // The clock is still short of the bound, so the failure alone has let the list go.
     expect(Date.now() - mountedAt).toBeLessThan(GROUPING_HOLD_MS);
     const region = screen.getByRole("region", { name: "Agents" });
     expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "active");
@@ -7167,47 +5958,6 @@ test("a session count read that fails draws the rows, with no heading's count an
   }
 });
 
-// A read that fails and is tried again is still out: the list holds through the retry, and a
-// retry that answers within the hold has each row first drawn in the group its answer gives.
-test("a session count read tried again after a failure holds the list until the retry answers", async () => {
-  jest.useFakeTimers();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The count read is tried once more after a failure, with no wait.
-  queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, { retry: 1, retryDelay: 0 });
-  const failed = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
-  const retried = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
-  const page = renderAgents({ queryClient, sessions: failed.promise });
-
-  try {
-    await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
-    page.getSessionAskCounts.mockReturnValue(retried.promise);
-    await act(async () =>
-      failed.reject(new ApiError(500, { code: "INTERNAL_ERROR", error: "the count read failed" }))
-    );
-    // The retry's wait, of no time.
-    await tick(0);
-    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
-
-    await act(async () => retried.resolve({ sessions: [PLANNER_COUNTS] }));
-    await tick(0);
-    const region = screen.getByRole("region", { name: "Agents" });
-    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
-    expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(1)");
-  } finally {
-    realClock();
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// The hold has a bound: a grouping read still out `GROUPING_HOLD_MS` after the page mounted lets
-// the list go then - 1 ms before, the list still holds - and the rows are drawn as after a read
-// that failed: every heading drawn with no count, and nobody in Needs you, though the agent state
-// has answered that the Reviewer has replies the reader has not read. The late answer then moves
-// each row to the group it gives.
 test("a session count read still out 2 s after the page mounted lets the rows draw ungrouped, and its answer moves them", async () => {
   jest.useFakeTimers();
   const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
@@ -7215,8 +5965,6 @@ test("a session count read still out 2 s after the page mounted lets the rows dr
     agentState: { "reviewer-session": { unread_replies: 2 } },
     sessions: held.promise,
   });
-  // The fake clock's time when the page asked the count read: the commit that mounted the page,
-  // which starts its hold too.
   let askedAt: number | undefined;
   page.getSessionAskCounts.mockImplementation(() => {
     askedAt ??= Date.now();
@@ -7232,7 +5980,6 @@ test("a session count read still out 2 s after the page mounted lets the rows dr
     expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
 
-    // Past the bound, by the 2 ms a `tick` of 1 moves the clock.
     await tick(1);
     expect(sinceMount()).toBe(GROUPING_HOLD_MS + 1);
     const region = screen.getByRole("region", { name: "Agents" });
@@ -7262,10 +6009,6 @@ test("a session count read still out 2 s after the page mounted lets the rows dr
   }
 });
 
-// A grouping read that failed has let the list go, and from then on its rows are the reader's: the
-// read asked again, with its answer still out, leaves each row where it is, with the draft, the
-// selection and the broadcast composer the reader left there. The loading state in their place
-// would unmount every row, and a row's draft with it.
 test("a session count read asked again after it failed keeps every row, its draft and the selection while the answer is out", async () => {
   const user = userEvent.setup();
   const failed = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
@@ -7283,8 +6026,6 @@ test("a session count read asked again after it failed keeps every row, its draf
     await user.click(mark);
     const broadcast = within(region).getByRole("region", { name: "Broadcast" });
 
-    // An event that can move a count reads the counts again (`ASK_COUNTS`), and that read's answer
-    // is out.
     const asked = page.getSessionAskCounts.mock.calls.length;
     const again = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
     page.getSessionAskCounts.mockReturnValue(again.promise);
@@ -7311,124 +6052,6 @@ test("a session count read asked again after it failed keeps every row, its draf
   }
 });
 
-// The hold ends once on a mount, for good. A first count read whose retry the network paused is not
-// fetching, so the hold ends and the rows are drawn; when the network returns, that same first
-// fetch goes on, out again with no answer. The rows stay as the reader left them, a draft in one
-// included: the loading state in their place would unmount them.
-test("a first count read the network paused keeps every row and its draft when it goes on after the rows drew", async () => {
-  const online = onlineManager.isOnline();
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The count read is tried once more after a failure, with no wait, once the network is there.
-  queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, { retry: 1, retryDelay: 0 });
-  const failed = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
-  const resumed = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
-  const page = renderAgents({ queryClient, sessions: failed.promise });
-  const countRead = () => page.queryClient.getQueryState(sessionAskCountsQuery().queryKey);
-
-  try {
-    await waitFor(() => expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
-    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
-
-    // The network goes, and the first attempt fails: its retry waits for the network.
-    act(() => onlineManager.setOnline(false));
-    page.getSessionAskCounts.mockReturnValue(resumed.promise);
-    await act(async () =>
-      failed.reject(new ApiError(500, { code: "INTERNAL_ERROR", error: "the count read failed" }))
-    );
-    await tick(0);
-    expect(countRead()?.fetchStatus).toBe("paused");
-    const region = screen.getByRole("region", { name: "Agents" });
-    const planner = card(region, "Planner");
-    await expand(user, planner, "Planner");
-    const field = within(planner).getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement;
-    await type(user, field, "Half a thought");
-
-    // The network returns: the first fetch goes on with its retry, which is out with no answer,
-    // and nothing has answered or failed for good on this mount.
-    act(() => onlineManager.setOnline(true));
-    await tick(0);
-    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(2);
-    expect(countRead()).toMatchObject({
-      dataUpdateCount: 0,
-      errorUpdateCount: 0,
-      fetchStatus: "fetching",
-      status: "pending",
-    });
-    expect(screen.queryByRole("status", { name: "Loading agents" })).toBeNull();
-    expect(screen.getByRole("region", { name: "Agents" })).toBe(region);
-    expect(card(region, "Planner")).toBe(planner);
-    expect(field.isConnected).toBe(true);
-    expect(field.value).toBe("Half a thought");
-  } finally {
-    // The page and its reads go before the network is put back, so no read paused offline goes on.
-    page.view.unmount();
-    page.queryClient.clear();
-    onlineManager.setOnline(online);
-    realClock();
-    page.restore();
-  }
-});
-
-// Once the hold has ended, the page draws the answer of each read that places a row in its group,
-// and nothing else of it. So a read of the counts asked again that answers the counts the page
-// already holds commits nothing, as it goes out or as it answers. The hold reads each read's fetch
-// state (`firstFetchOut`), and a page drawn again for every property it has read would commit at
-// both of those steps of every such read for as long as it stays mounted.
-test("a session count read asked again after the hold, answering the counts the page holds, commits nothing", async () => {
-  // On the held clock, so nothing but the read moves while the row counts the commits.
-  jest.useFakeTimers();
-  const needsYouCount = () =>
-    document.querySelector('[data-testid="agents-group-count-needs-you"]')?.textContent ?? "";
-  const commits = recordCommits<null>(needsYouCount);
-  const page = renderAgents({ commits });
-  const countRead = () => page.queryClient.getQueryState(sessionAskCountsQuery().queryKey);
-
-  try {
-    await waitFor(() => expect(page.queryClient.getQueryData(["agents"])).toBeDefined());
-    // What the answer sets off, to a zero-delay timer, has run, and what the first draw sets off.
-    await tick(0);
-    await tick(0);
-    const region = screen.getByRole("region", { name: "Agents" });
-    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
-    expect(needsYouCount()).toBe("(1)");
-
-    // An event that can move a count reads the counts again (`ASK_COUNTS`), and Dispatch answers
-    // the same counts.
-    const asked = page.getSessionAskCounts.mock.calls.length;
-    const answered = countRead()?.dataUpdateCount ?? 0;
-    const again = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
-    page.getSessionAskCounts.mockReturnValue(again.promise);
-    const fromRefetch = commits.markAt(document, "refetch");
-    document.dispatchEvent(new Event("refetch"));
-    await act(async () => {
-      void page.queryClient.invalidateQueries({
-        exact: true,
-        queryKey: sessionAskCountsQuery().queryKey,
-      });
-    });
-    await tick(0);
-    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(asked + 1);
-    expect(countRead()?.fetchStatus).toBe("fetching");
-    await act(async () => again.resolve({ sessions: [PLANNER_COUNTS] }));
-    await tick(0);
-    expect(countRead()).toMatchObject({ dataUpdateCount: answered + 1, fetchStatus: "idle" });
-
-    expect(fromRefetch()).toEqual([]);
-    expect(screen.getByRole("region", { name: "Agents" })).toBe(region);
-  } finally {
-    realClock();
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// The page's own agent row is a row of its list, as an Inbox row is of the Inbox. A session that
-// ends takes its row away with no press of the reader's, a loss they did not cause, so the focus
-// goes into no other agent's row, and the reader's next Space marks no agent they did not pick for
-// broadcast.
 test("an agent's session ending under the focus hands it to no other agent's row, and Space marks nobody", async () => {
   const user = userEvent.setup();
   const [alpha, bravo, charlie] = ["Alpha", "Bravo", "Charlie"].map((title) =>

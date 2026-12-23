@@ -19,8 +19,6 @@ import { stoppedWriteNote } from "../writes/keyed-write";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -29,8 +27,6 @@ const words = "find out why the rota is empty and write it up";
 const session = "session-one";
 const issueKey = "CORE-7";
 
-/** One hit, so the words answer to something and the new-issue offer is not in the list beside
- *  this one: this row is about the agent, not about what the search found. */
 function oneHit() {
   return searchAnswer([
     {
@@ -107,9 +103,6 @@ interface Stubs {
   readonly restore: () => void;
 }
 
-/** The bar over the issue page, with the issue read answering the claim given and the send
- *  stubbed. The registry answers nothing: the claim's own `holder_state` is what the issue read
- *  reports, and it is what the bar judges the holder by. */
 function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | null): Stubs {
   const search = spyOn(api, "search").mockResolvedValue(oneHit());
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueDetails(claim, holderState));
@@ -140,18 +133,12 @@ function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | 
   };
 }
 
-/** Puts the words in the box and waits for the hits, so a row still absent after this is absent
- *  because the bar does not offer it and not because the bar has not answered yet. */
 async function typeWords(user: UserEvent): Promise<void> {
   await user.click(screen.getByRole("combobox", { name: "Search" }));
   await user.paste(words);
   await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(0));
 }
 
-/** The writing cursor inside a block of the page behind the bar, as a reader writing in the
- *  document leaves it. The bar reads it on the render that opens it (`scopeAtCursor`), so this
- *  is put in place before `openBar`; it answers what that render will find, and the caller
- *  takes it off the page again. */
 function placeCaretInBlock(text: string): { readonly chip: string; readonly remove: () => void } {
   const editable = document.createElement("div");
   editable.setAttribute("contenteditable", "true");
@@ -170,7 +157,6 @@ function placeCaretInBlock(text: string): { readonly chip: string; readonly remo
   return { chip: `the block “${text}”`, remove: () => editable.remove() };
 }
 
-/** Presses one key on the bar's box, which is where the two keys that move the chip act. */
 async function pressOnBox(user: UserEvent, key: string): Promise<void> {
   await user.click(screen.getByRole("combobox", { name: "Search" }));
   await user.keyboard(`{${key}}`);
@@ -230,7 +216,6 @@ test("approving sends one message naming the issue and the words, and the bar sa
         `the agent on ${issueKey}`
       )
     );
-    // One approval is one message: the row is gone, so there is no second press to make.
     expect(screen.queryByText(offerLabel)).toBeNull();
     expect(bar.createAgentMessage).toHaveBeenCalledTimes(1);
   } finally {
@@ -238,9 +223,6 @@ test("approving sends one message naming the issue and the words, and the bar sa
   }
 });
 
-// INFRA-626. A session that stopped between the bar's read and the send has the words stored for
-// it rather than refused: the bar says so in the words every queued attempt reads, and offers no
-// second press, which would store a second copy.
 test("a send the listener queued for a session that has stopped says so, and is not offered again", async () => {
   const user = userEvent.setup();
   const bar = openBar(sessionClaim, "live");
@@ -291,7 +273,6 @@ test("Backspace widens the chip to the project, which no agent holds, so the row
   const user = userEvent.setup();
   const bar = openBar(sessionClaim, "live");
   try {
-    // Backspace acts on an empty box alone, so it is pressed before the words are typed.
     await pressOnBox(user, "Backspace");
     await typeWords(user);
 
@@ -325,9 +306,6 @@ test("Tab narrows the chip to the block, and the message names that block before
   }
 });
 
-// A send the person stopped may have reached the agent: the line says so, and that pressing the
-// row again sends a new message, rather than "Could not send it" in the stopped write's own
-// words, which promise a Retry the bar does not offer.
 test("a send the person stopped says it may have been sent, not that it could not be", async () => {
   const user = userEvent.setup();
   const bar = openBar(sessionClaim, "live");
