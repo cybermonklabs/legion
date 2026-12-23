@@ -191,7 +191,7 @@ func readMigrations(t *testing.T, dir string) migrationsRead {
 	slices.Sort(paths)
 	var read migrationsRead
 	state := migrationState{queries: map[string]string{}, created: map[string]bool{}, functions: map[string][]migrationFunction{},
-		triggers: map[string]migrationTrigger{}, rules: map[string]migrationRule{}, children: map[string]migrationChild{}}
+		triggers: map[string]migrationTrigger{}, rules: map[string]migrationRule{}, children: map[string]migrationChild{}, routines: map[string][]childLink{}}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -375,7 +375,8 @@ func migrationStatements(text string) ([]string, error) {
 // migrationState is what readMigrations has read of the migrations so far: the query of each view
 // by its name, each extension created, each definition of each function and aggregate by its
 // name, each in public (dynamicFault, publicAlone), each trigger and each rule by
-// "<table>.<name>", and each partition and inheritance child by its name.
+// "<table>.<name>", each partition and inheritance child by its name, and each child the body of
+// a routine the migrations leave adds, by the routine (routineKey).
 type migrationState struct {
 	queries   map[string]string
 	created   map[string]bool
@@ -383,6 +384,7 @@ type migrationState struct {
 	triggers  map[string]migrationTrigger
 	rules     map[string]migrationRule
 	children  map[string]migrationChild
+	routines  map[string][]childLink
 }
 
 // migrationFunction is one definition of a function a migration creates: its signature
@@ -402,8 +404,9 @@ type migrationFunction struct {
 // definition of its signature or, where it names none, of its name, and an alter of one, which
 // leaves each definition of its name written in no SQL the census reads. And it answers the
 // statement's fault: a string literal whose text, read as a migration's, creates an object
-// (stringCreate), dynamic SQL the census does not read (dynamicFault), writeRuns', a create's, and
-// an alter of a domain's check (domainCheck).
+// (stringCreate), dynamic SQL the census does not read (dynamicFault), writeRuns', a child taken
+// off that a routine the migrations leave adds again (routineTakes), a create's, and an alter of a
+// domain's check (domainCheck).
 func (state migrationState) read(statement string) string {
 	scanned, err := pgquery.Scan(statement)
 	if err != nil {
@@ -417,7 +420,11 @@ func (state migrationState) read(statement string) string {
 	if fault := dynamicFault(statement, tokens, 0); fault != "" {
 		return fault
 	}
-	if fault := state.writeRuns(statement, false); fault != "" {
+	before := childLinks(state.children)
+	if fault := state.writeRuns(statement); fault != "" {
+		return fault
+	}
+	if fault := state.routineTakes(before); fault != "" {
 		return fault
 	}
 	is := tokenIs(tokens)

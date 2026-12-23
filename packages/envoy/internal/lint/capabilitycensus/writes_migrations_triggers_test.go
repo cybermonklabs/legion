@@ -243,6 +243,83 @@ create trigger people_2026_a_deleted after delete on people_2026_a for each row 
 	}
 }
 
+// An alter of a table's enable or disable trigger, by the trigger's name, all or user, sets the
+// copy of each of its row triggers on each partition of the table, at any depth, as Postgres's
+// EnableDisableTrigger does, unless only names the table; an alter of a partition sets its copy of
+// a parent's row trigger; a partition attached later takes a copy in the mode the trigger has on
+// its parent; and none of this reaches a statement trigger or an inheritance child. The trigger's
+// pin holds the mode of each copy.
+func TestAnEnableOrDisableReachesThePartitionsAsPostgresSetsThem(t *testing.T) {
+	t.Parallel()
+	const tables = auditedFunction + `
+create table tokens_2026 partition of agent_tokens for values in ('a');
+create table tokens_2026_a partition of tokens_2026 for values in ('b');
+create trigger tokens_inserted after insert on agent_tokens for each row execute function audited();
+create trigger tokens_statement after insert on agent_tokens execute function audited();
+create table sessions_archive () inherits (user_sessions);
+create trigger sessions_inserted after insert on user_sessions for each row execute function audited();
+`
+	pin := func(key, alters string) string {
+		t.Helper()
+		return pins(writeRunFaultsOf(t, tables+alters, admittedWrites, nil))[key]
+	}
+	const (
+		row       = "trigger agent_tokens.tokens_inserted"
+		statement = "trigger agent_tokens.tokens_statement"
+		inherited = "trigger user_sessions.sessions_inserted"
+		late      = "create table tokens_late (like agent_tokens);\nalter table agent_tokens attach partition tokens_late for values in ('c');\n"
+	)
+	enabled := pin(row, "")
+	recursive := pin(row, "alter table agent_tokens disable trigger tokens_inserted;")
+	only := pin(row, "alter table only agent_tokens disable trigger tokens_inserted;")
+	partition := pin(row, "alter table tokens_2026 disable trigger tokens_inserted;")
+	for name, code := range map[string]string{"only": only, "a partition's": partition} {
+		if code == enabled || code == recursive {
+			t.Errorf("the row trigger disabled by %s alter pins %s, as created (%s) or disabled on every partition (%s)", name, code, enabled, recursive)
+		}
+	}
+	if only == partition {
+		t.Errorf("the row trigger disabled on its own table alone and on a partition alone pins one code, %s", only)
+	}
+	for _, which := range []string{"all", "user"} {
+		if code := pin(row, "alter table agent_tokens disable trigger "+which+";"); code != recursive {
+			t.Errorf("a disable of %s the triggers pins the row trigger as %s, want %s, as a disable of it by its name", which, code, recursive)
+		}
+		if code := pin(row, "alter table only agent_tokens disable trigger "+which+";"); code != only {
+			t.Errorf("a disable of %s the triggers of only the table pins the row trigger as %s, want %s, as one of it by its name", which, code, only)
+		}
+	}
+	if code := pin(row, "alter table only tokens_2026 disable trigger tokens_inserted;"); code == partition {
+		t.Errorf("a disable of the copy on only tokens_2026 pins %s, as one that reaches tokens_2026_a too", code)
+	}
+	copied := pin(row, "alter table agent_tokens disable trigger tokens_inserted;\n"+late)
+	if copied == recursive || copied != pin(row, "alter table agent_tokens disable trigger tokens_inserted;\n"+late+"alter table tokens_late disable trigger tokens_inserted;") {
+		t.Errorf("a partition attached to a table whose row trigger is disabled pins %s, want a code apart from %s, as its copy disabled", copied, recursive)
+	}
+	if pin(statement, "alter table agent_tokens disable trigger tokens_statement;") != pin(statement, "alter table only agent_tokens disable trigger tokens_statement;") {
+		t.Error("a statement trigger's pin moves with only, as if Postgres copied it onto the partitions")
+	}
+	if pin(inherited, "alter table user_sessions disable trigger sessions_inserted;") != pin(inherited, "alter table only user_sessions disable trigger sessions_inserted;") {
+		t.Error("a row trigger's pin moves with only on a table with an inheritance child, as if Postgres copied it onto the child")
+	}
+}
+
+// The reader names each table with its schema as tableName does, so an entry of
+// Census.Resolution that names other.agent_tokens finds what runs on that table, and not what runs
+// on public's agent_tokens.
+func TestAnEntryOfAnotherSchemaFindsWhatRunsOnItsTableAlone(t *testing.T) {
+	t.Parallel()
+	migration := auditedFunction + `
+create trigger other_inserted after insert on other.agent_tokens for each row execute function audited();
+create trigger public_inserted after insert on public.agent_tokens for each row execute function audited();`
+	other := []ResolutionWrite{
+		{Site: SiteKey{Function: "api.server.personalTokenActor", Form: "Exec", Ordinal: 1}, Table: "other.agent_tokens", Columns: []string{"last_used_at"}},
+	}
+	wantWriteRunFaults(t, migration, other, nil, []string{
+		"the trigger other.agent_tokens.other_inserted can fire on the write of api.server.personalTokenActor (Exec 1), and runs audited",
+	})
+}
+
 // auditedFunction is a migration's create of the function audited, which a trigger of the tests of
 // writeRunFaults runs.
 const auditedFunction = "create function audited() returns trigger language plpgsql as $$ begin insert into audit values (new.id); return new; end $$;"
@@ -299,12 +376,14 @@ func writeRunFaultsOf(t *testing.T, migration string, writes []ResolutionWrite, 
 // (CreateTrigStmt.Events); each column of its update's OF list, none where it has none; whether it
 // fires for each row, where it fires for each statement otherwise; its function, by name; its
 // statement; the mode the latest alter of its table's enable or disable trigger leaves it in
-// (triggerModes); and, once readMigrations has read every migration, the text of each definition
-// of its function they leave.
+// (triggerModes); the mode of its copy on each partition of its table, at any depth, where it is
+// not the one a create gives (enableTriggers); and, once readMigrations has read every
+// migration, the text of each definition of its function they leave.
 type migrationTrigger struct {
 	table, name, function, statement, enabled string
 	events                                    int32
 	columns, functions                        []string
+	clones                                    map[string]string
 	row                                       bool
 }
 
@@ -350,16 +429,44 @@ func (trigger migrationTrigger) fires(columns []string) bool {
 	return false
 }
 
-// addLines adds to lines what a reason that leans on trigger reads: its statement, its mode where
-// it is not the one a create gives, and each definition of its function.
+// addLines adds to lines what a reason that leans on trigger reads: its statement, its mode and
+// that of its copy on each partition where it is not the one a create gives, and each definition
+// of its function.
 func (trigger migrationTrigger) addLines(lines map[string]bool) {
 	lines["trigger "+trigger.key()+" "+trigger.statement] = true
 	if trigger.enabled != "" {
 		lines["trigger "+trigger.key()+" enabled "+trigger.enabled] = true
 	}
+	for _, partition := range slices.Sorted(maps.Keys(trigger.clones)) {
+		lines["trigger "+trigger.key()+" on "+partition+" enabled "+trigger.clones[partition]] = true
+	}
 	for _, definition := range trigger.functions {
 		lines["function "+trigger.function+" "+definition] = true
 	}
+}
+
+// modeOn is the mode of trigger on table: its own where table is its table, else that of its copy
+// on table, a partition of its table.
+func (trigger migrationTrigger) modeOn(table string) string {
+	if table == trigger.table {
+		return trigger.enabled
+	}
+	return trigger.clones[table]
+}
+
+// withClone is trigger with its copy on partition in mode.
+func (trigger migrationTrigger) withClone(partition, mode string) migrationTrigger {
+	clones := maps.Clone(trigger.clones)
+	switch {
+	case mode == "":
+		delete(clones, partition)
+	case clones == nil:
+		clones = map[string]string{partition: mode}
+	default:
+		clones[partition] = mode
+	}
+	trigger.clones = clones
+	return trigger
 }
 
 // migrationRule is a rule the migrations leave on a table, as the latest create, rename and drop
@@ -376,11 +483,13 @@ func (rule migrationRule) key() string {
 
 // migrationChild is a table the migrations leave as a partition or an inheritance child of
 // another, as the latest create, attach, inherit, detach, rename and drop of it and of its parents
-// leave it: its name, each table whose writes it takes, and each statement that made it a child.
+// leave it: its name, each table whose writes it takes, each statement that made it a child, and
+// whether it is a partition, whose parent's row triggers Postgres copies onto it.
 type migrationChild struct {
 	table      string
 	parents    []string
 	statements []string
+	partition  bool
 }
 
 // writeRunFaults is the fault of what runs where a write of a table an entry of writes
@@ -503,236 +612,231 @@ func writeRunFaults(read migrationsRead, writes []ResolutionWrite, named map[str
 }
 
 // writeRuns reads, by Postgres's parser, a statement of a migration into state where it changes
-// what runs where a write of a table runs: a create, a rename or a drop of a trigger or of a rule;
-// an alter of a table's enable or disable trigger or rule (triggerModes, ruleModes); a create of a
-// partition or of an inheritance child, a foreign table's among them, an attach, an inherit, a
-// detach and a no inherit; a rename of a column, whose triggers' OF lists keep to it; a rename of
-// a table, whose triggers, rules and children keep to it, or a drop of one, which drops its
-// triggers and rules; and a do block or a create of a function, each statement of whose body it
-// reads so (bodyRuns). Where body is set, statement is one of a do block's, an execute's or a
-// function's body, which need not run: there it reads what adds a trigger, a rule or a child, and
-// answers the fault of what would take away or change one state holds. It answers the fault of a
-// statement the parser does not read, since the census then cannot tell what it changes.
-func (state migrationState) writeRuns(statement string, body bool) string {
+// what runs where a write of a table runs, each table by relationName: a create, a rename or a
+// drop of a trigger or of a rule; an alter of a table's enable or disable trigger or rule
+// (enableTriggers, ruleModes); a create of a partition or of an inheritance child, a foreign
+// table's among them, an attach, an inherit, a detach and a no inherit; a rename of a column,
+// whose triggers' OF lists keep to it; a rename of a table, whose triggers, rules and children keep
+// to it, or a drop of one, which drops its triggers and rules; a do block or a create of a
+// function, each statement of whose body it reads so (bodyTexts, standardTexts, bodyRuns), each
+// child a routine's body adds kept with the routine (migrationState.routines) until a drop of the
+// routine; and a rename of a routine. It answers the fault of a statement the parser does not
+// read, since the census then cannot tell what it changes, and of a body (bodyRuns).
+func (state migrationState) writeRuns(statement string) string {
 	tree, err := pgquery.Parse(statement)
 	if err != nil || len(tree.GetStmts()) != 1 {
 		return "holds a statement that Postgres's parser does not read as one statement, so the census cannot tell what it changes"
-	}
-	// changes is the fault of a statement that takes away or changes what, "" outside a body.
-	changes := func(what string) string {
-		if !body {
-			return ""
-		}
-		return "runs, in a do block, an execute or a function's body, which need not run, SQL that " + what + ", which the census cannot tell runs: " +
-			"run it in a statement of its own"
 	}
 	parsed := tree.GetStmts()[0].GetStmt()
 	switch node := parsed.GetNode().(type) {
 	case *pg_query.Node_CreateTrigStmt:
 		created := node.CreateTrigStmt
 		function := nodeNames(created.GetFuncname())
-		trigger := migrationTrigger{table: created.GetRelation().GetRelname(), name: created.GetTrigname(), function: function[len(function)-1],
+		trigger := migrationTrigger{table: relationName(created.GetRelation()), name: created.GetTrigname(), function: function[len(function)-1],
 			statement: statement, events: created.GetEvents(), columns: nodeNames(created.GetColumns()), row: created.GetRow()}
-		if _, ok := state.triggers[trigger.key()]; ok {
-			if fault := changes("replaces the trigger " + trigger.key()); fault != "" {
-				return fault
-			}
-		}
 		state.triggers[trigger.key()] = trigger
 	case *pg_query.Node_RuleStmt:
-		rule := migrationRule{table: node.RuleStmt.GetRelation().GetRelname(), name: node.RuleStmt.GetRulename(), statement: statement}
-		if held, ok := state.rules[rule.key()]; ok {
-			if fault := changes("replaces the rule " + rule.key()); fault != "" {
-				return fault
-			}
-			// Postgres's replace of a rule keeps its mode, where a replace of a trigger resets it.
-			rule.enabled = held.enabled
-		}
+		rule := migrationRule{table: relationName(node.RuleStmt.GetRelation()), name: node.RuleStmt.GetRulename(), statement: statement}
+		// Postgres's replace of a rule keeps its mode, where a replace of a trigger resets it.
+		rule.enabled = state.rules[rule.key()].enabled
 		state.rules[rule.key()] = rule
 	case *pg_query.Node_CreateStmt, *pg_query.Node_CreateForeignTableStmt:
 		created := cmp.Or(parsed.GetCreateStmt(), parsed.GetCreateForeignTableStmt().GetBaseStmt())
 		for _, parent := range created.GetInhRelations() {
-			state.inherit(created.GetRelation().GetRelname(), parent.GetRangeVar().GetRelname(), statement)
+			state.inherit(relationName(created.GetRelation()), relationName(parent.GetRangeVar()), statement, created.GetPartbound() != nil)
 		}
 	case *pg_query.Node_AlterTableStmt:
 		switch altered := node.AlterTableStmt; altered.GetObjtype() {
 		case pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_FOREIGN_TABLE:
-			return state.alterTable(altered.GetRelation().GetRelname(), altered.GetCmds(), statement, changes)
+			state.alterTable(altered.GetRelation(), altered.GetCmds(), statement)
 		}
 	case *pg_query.Node_DropStmt:
 		for _, object := range node.DropStmt.GetObjects() {
 			names := nodeNames(object.GetList().GetItems())
 			switch removes := node.DropStmt.GetRemoveType(); {
 			case removes == pg_query.ObjectType_OBJECT_TRIGGER && len(names) >= 2:
-				if key := names[len(names)-2] + "." + names[len(names)-1]; state.triggers[key].name != "" {
-					if fault := changes("drops the trigger " + key); fault != "" {
-						return fault
-					}
-					delete(state.triggers, key)
-				}
+				delete(state.triggers, qualifiedName(names[:len(names)-1])+"."+names[len(names)-1])
 			case removes == pg_query.ObjectType_OBJECT_RULE && len(names) >= 2:
-				if key := names[len(names)-2] + "." + names[len(names)-1]; state.rules[key].name != "" {
-					if fault := changes("drops the rule " + key); fault != "" {
-						return fault
-					}
-					delete(state.rules, key)
-				}
+				delete(state.rules, qualifiedName(names[:len(names)-1])+"."+names[len(names)-1])
 			case (removes == pg_query.ObjectType_OBJECT_TABLE || removes == pg_query.ObjectType_OBJECT_FOREIGN_TABLE) && len(names) >= 1:
-				if table := names[len(names)-1]; state.holds(table) {
-					if fault := changes("drops the table " + table + ", with what runs on it"); fault != "" {
-						return fault
-					}
-					state.dropTable(table)
-				}
+				state.dropTable(qualifiedName(names))
+			case removes == pg_query.ObjectType_OBJECT_FUNCTION || removes == pg_query.ObjectType_OBJECT_PROCEDURE || removes == pg_query.ObjectType_OBJECT_ROUTINE:
+				state.dropRoutine(object.GetObjectWithArgs())
 			}
 		}
 	case *pg_query.Node_RenameStmt:
 		renamed := node.RenameStmt
-		table, from, to := renamed.GetRelation().GetRelname(), renamed.GetSubname(), renamed.GetNewname()
+		table, from := relationName(renamed.GetRelation()), renamed.GetSubname()
 		switch renamed.GetRenameType() {
 		case pg_query.ObjectType_OBJECT_TRIGGER:
 			if trigger, ok := state.triggers[table+"."+from]; ok {
-				if fault := changes("renames the trigger " + trigger.key()); fault != "" {
-					return fault
-				}
 				delete(state.triggers, trigger.key())
-				trigger.name = to
+				trigger.name = renamed.GetNewname()
 				state.triggers[trigger.key()] = trigger
 			}
 		case pg_query.ObjectType_OBJECT_RULE:
 			if rule, ok := state.rules[table+"."+from]; ok {
-				if fault := changes("renames the rule " + rule.key()); fault != "" {
-					return fault
-				}
 				delete(state.rules, rule.key())
-				rule.name = to
+				rule.name = renamed.GetNewname()
 				state.rules[rule.key()] = rule
 			}
 		case pg_query.ObjectType_OBJECT_COLUMN:
-			for _, key := range slices.Sorted(maps.Keys(state.triggers)) {
-				trigger := state.triggers[key]
-				at := slices.Index(trigger.columns, from)
-				if trigger.table != table || at < 0 {
-					continue
+			for key, trigger := range state.triggers {
+				if at := slices.Index(trigger.columns, from); trigger.table == table && at >= 0 {
+					trigger.columns = slices.Clone(trigger.columns)
+					trigger.columns[at] = renamed.GetNewname()
+					state.triggers[key] = trigger
 				}
-				if fault := changes("renames the column " + from + " of " + table + ", which the OF list of the trigger " + key + " names"); fault != "" {
-					return fault
-				}
-				trigger.columns = slices.Clone(trigger.columns)
-				trigger.columns[at] = to
-				state.triggers[key] = trigger
 			}
 		case pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_FOREIGN_TABLE:
-			if state.holds(table) {
-				if fault := changes("renames the table " + table); fault != "" {
-					return fault
-				}
-				state.renameTable(table, to)
-			}
+			state.renameTable(table, tableName(renamed.GetRelation().GetSchemaname(), renamed.GetNewname()))
+		case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE:
+			state.renameRoutine(renamed.GetObject().GetObjectWithArgs(), renamed.GetNewname())
 		}
 	case *pg_query.Node_DoStmt:
 		language, source := bodyOf(node.DoStmt.GetArgs(), "plpgsql")
-		return state.bodyRuns(statement, language, source)
-	case *pg_query.Node_CreateFunctionStmt:
-		if node.CreateFunctionStmt.GetSqlBody() == nil {
-			language, source := bodyOf(node.CreateFunctionStmt.GetOptions(), "")
-			return state.bodyRuns(statement, language, source)
+		texts, why := bodyTexts(statement, language, source)
+		if why != "" {
+			return why
 		}
+		return state.bodyRuns(texts)
+	case *pg_query.Node_CreateFunctionStmt:
+		created := node.CreateFunctionStmt
+		texts, why := standardTexts(created.GetSqlBody())
+		if created.GetSqlBody() == nil {
+			language, source := bodyOf(created.GetOptions(), "")
+			texts, why = bodyTexts(statement, language, source)
+		}
+		if why != "" {
+			return why
+		}
+		before := childLinks(state.children)
+		if fault := state.bodyRuns(texts); fault != "" {
+			return fault
+		}
+		state.keepRoutine(routineKey(lastName(created.GetFuncname()), parameterTypes(created.GetParameters())), before)
 	}
 	return ""
 }
 
-// alterTable reads into state each command of statement, an alter of table, that changes what
-// runs where a write of a table runs (writeRuns): an attach, a detach, an inherit and a no inherit,
-// and an enable or a disable of a trigger or of a rule. changes is the fault of a command that
-// takes away or changes what state holds, "" where state reads it.
-func (state migrationState) alterTable(table string, commands []*pg_query.Node, statement string, changes func(what string) string) string {
+// alterTable reads into state each command of statement, an alter of relation, that changes what
+// runs where a write of a table runs (writeRuns): an attach, which gives the partition a copy of
+// the parent's row triggers (clone), a detach, which takes those copies off, an inherit and a no
+// inherit, and an enable or a disable of a trigger (enableTriggers) or of a rule.
+func (state migrationState) alterTable(relation *pg_query.RangeVar, commands []*pg_query.Node, statement string) {
+	table := relationName(relation)
 	for _, command := range commands {
 		altered := command.GetAlterTableCmd()
 		switch subtype := altered.GetSubtype(); subtype {
 		case pg_query.AlterTableType_AT_AttachPartition:
-			state.inherit(altered.GetDef().GetPartitionCmd().GetName().GetRelname(), table, statement)
+			state.inherit(relationName(altered.GetDef().GetPartitionCmd().GetName()), table, statement, true)
 		case pg_query.AlterTableType_AT_DetachPartition, pg_query.AlterTableType_AT_DetachPartitionFinalize:
-			if child := altered.GetDef().GetPartitionCmd().GetName().GetRelname(); state.inherits(child, table) {
-				if fault := changes("detaches " + child + " from " + table); fault != "" {
-					return fault
-				}
-				state.disinherit(child, table)
-			}
+			partition := relationName(altered.GetDef().GetPartitionCmd().GetName())
+			state.clone(partition, table, true)
+			state.disinherit(partition, table)
 		case pg_query.AlterTableType_AT_AddInherit:
-			state.inherit(table, altered.GetDef().GetRangeVar().GetRelname(), statement)
+			state.inherit(table, relationName(altered.GetDef().GetRangeVar()), statement, false)
 		case pg_query.AlterTableType_AT_DropInherit:
-			if parent := altered.GetDef().GetRangeVar().GetRelname(); state.inherits(table, parent) {
-				if fault := changes("makes " + table + " no longer inherit " + parent); fault != "" {
-					return fault
-				}
-				state.disinherit(table, parent)
-			}
+			state.disinherit(table, relationName(altered.GetDef().GetRangeVar()))
 		default:
 			if mode, ok := triggerModes[subtype]; ok {
-				for _, key := range slices.Sorted(maps.Keys(state.triggers)) {
-					trigger := state.triggers[key]
-					if trigger.table != table || altered.GetName() != "" && trigger.name != altered.GetName() || trigger.enabled == mode {
-						continue
-					}
-					if fault := changes("enables or disables a trigger on " + table); fault != "" {
-						return fault
-					}
-					trigger.enabled = mode
-					state.triggers[key] = trigger
-				}
+				state.enableTriggers(table, altered.GetName(), mode, relation.GetInh())
 			}
 			if mode, ok := ruleModes[subtype]; ok {
-				if rule, held := state.rules[table+"."+altered.GetName()]; held && rule.enabled != mode {
-					if fault := changes("enables or disables a rule on " + table); fault != "" {
-						return fault
-					}
+				if rule, held := state.rules[table+"."+altered.GetName()]; held {
 					rule.enabled = mode
 					state.rules[rule.key()] = rule
 				}
 			}
 		}
 	}
-	return ""
 }
 
-// inherits reports whether child takes the writes of parent.
-func (state migrationState) inherits(child, parent string) bool {
-	return slices.Contains(state.children[child].parents, parent)
-}
-
-// holds reports whether state holds a trigger or a rule on table, or table as a child or a parent.
-func (state migrationState) holds(table string) bool {
-	if _, ok := state.children[table]; ok {
-		return true
+// enableTriggers sets to mode each trigger of table named name, each of its triggers where name
+// is "", as Postgres's EnableDisableTrigger does (trigger.c): its own, and the copy on table of
+// each row trigger of a table it is a partition of, at any depth. Unless only names table, where
+// recurse is false, a row trigger it sets sets its copy on each partition of table too.
+func (state migrationState) enableTriggers(table, name, mode string, recurse bool) {
+	owners := append([]string{table}, state.ancestors(table)...)
+	targets := []string{table}
+	if recurse {
+		targets = append(targets, state.partitions(table)...)
 	}
-	for _, trigger := range state.triggers {
+	for key, trigger := range state.triggers {
+		if !slices.Contains(owners, trigger.table) || name != "" && trigger.name != name || trigger.table != table && !trigger.row {
+			continue
+		}
 		if trigger.table == table {
-			return true
+			trigger.enabled = mode
 		}
-	}
-	for _, rule := range state.rules {
-		if rule.table == table {
-			return true
+		for _, target := range targets {
+			if target != trigger.table && trigger.row {
+				trigger = trigger.withClone(target, mode)
+			}
 		}
+		state.triggers[key] = trigger
 	}
-	for _, inherited := range state.children {
-		if slices.Contains(inherited.parents, table) {
-			return true
-		}
-	}
-	return false
 }
 
-// inherit makes child take the writes of parent, by statement.
-func (state migrationState) inherit(child, parent, statement string) {
+// clone gives partition, a partition of parent, and each partition of its own, a copy of each row
+// trigger on parent and on each table parent is a partition of, in the mode the trigger has on
+// parent, as Postgres's CloneRowTriggersToPartition does at an attach or a create of a partition
+// (tablecmds.c); where off is set, it takes those copies off, as DropClonedTriggersFromPartition
+// does at a detach.
+func (state migrationState) clone(partition, parent string, off bool) {
+	owners := append([]string{parent}, state.ancestors(parent)...)
+	targets := append([]string{partition}, state.partitions(partition)...)
+	for key, trigger := range state.triggers {
+		if !trigger.row || !slices.Contains(owners, trigger.table) {
+			continue
+		}
+		mode := trigger.modeOn(parent)
+		if off {
+			mode = ""
+		}
+		for _, target := range targets {
+			trigger = trigger.withClone(target, mode)
+		}
+		state.triggers[key] = trigger
+	}
+}
+
+// partitions is each table state holds as a partition of table, at any depth.
+func (state migrationState) partitions(table string) []string {
+	var found []string
+	for _, child := range slices.Sorted(maps.Keys(state.children)) {
+		if inherited := state.children[child]; inherited.partition && slices.Contains(inherited.parents, table) && !slices.Contains(found, child) {
+			found = append(append(found, child), state.partitions(child)...)
+		}
+	}
+	return found
+}
+
+// ancestors is each table state holds table as a partition of, at any depth, the nearest first.
+func (state migrationState) ancestors(table string) []string {
+	var found []string
+	for inherited, ok := state.children[table]; ok && inherited.partition && len(inherited.parents) == 1; inherited, ok = state.children[inherited.parents[0]] {
+		if slices.Contains(found, inherited.parents[0]) {
+			break
+		}
+		found = append(found, inherited.parents[0])
+	}
+	return found
+}
+
+// inherit makes child take the writes of parent, by statement, as a partition where partition is
+// set, which gives it a copy of the parent's row triggers (clone).
+func (state migrationState) inherit(child, parent, statement string, partition bool) {
 	inherited := state.children[child]
-	inherited.table = child
+	inherited.table, inherited.partition = child, partition
 	if !slices.Contains(inherited.parents, parent) {
 		inherited.parents = append(inherited.parents, parent)
 	}
 	inherited.statements = append(inherited.statements, statement)
 	state.children[child] = inherited
+	if partition {
+		state.clone(child, parent, false)
+	}
 }
 
 // disinherit makes child take the writes of parent no more.
@@ -749,14 +853,19 @@ func (state migrationState) disinherit(child, parent string) {
 	state.children[child] = inherited
 }
 
-// renameTable moves the triggers, the rules and the children of table from to its new name, to.
+// renameTable moves the triggers, the rules, the children and the trigger copies of table from to
+// its new name, to.
 func (state migrationState) renameTable(from, to string) {
 	for _, key := range slices.Sorted(maps.Keys(state.triggers)) {
-		if trigger := state.triggers[key]; trigger.table == from {
-			delete(state.triggers, key)
-			trigger.table = to
-			state.triggers[trigger.key()] = trigger
+		trigger := state.triggers[key]
+		if mode, ok := trigger.clones[from]; ok {
+			trigger = trigger.withClone(from, "").withClone(to, mode)
 		}
+		delete(state.triggers, key)
+		if trigger.table == from {
+			trigger.table = to
+		}
+		state.triggers[trigger.key()] = trigger
 	}
 	for _, key := range slices.Sorted(maps.Keys(state.rules)) {
 		if rule := state.rules[key]; rule.table == from {
@@ -779,14 +888,31 @@ func (state migrationState) renameTable(from, to string) {
 	}
 }
 
-// dropTable takes off table's triggers and rules, and table as a child and as a parent.
+// dropTable takes off table's triggers and rules, the trigger copies on it and on its partitions,
+// which Postgres drops with it, and table as a child and as a parent.
 func (state migrationState) dropTable(table string) {
+	dropped := append([]string{table}, state.partitions(table)...)
+	for key, trigger := range state.triggers {
+		for _, each := range dropped {
+			trigger = trigger.withClone(each, "")
+		}
+		state.triggers[key] = trigger
+	}
 	maps.DeleteFunc(state.triggers, func(_ string, trigger migrationTrigger) bool { return trigger.table == table })
 	maps.DeleteFunc(state.rules, func(_ string, rule migrationRule) bool { return rule.table == table })
 	delete(state.children, table)
 	for child := range state.children {
 		state.disinherit(child, table)
 	}
+}
+
+// qualifiedName is the name of the table names gives, a qualified name's parts, as tableName
+// names a table.
+func qualifiedName(names []string) string {
+	if len(names) >= 2 {
+		return tableName(names[len(names)-2], names[len(names)-1])
+	}
+	return names[len(names)-1]
 }
 
 // nodeNames is the name each of nodes, String nodes of a parse tree, holds.

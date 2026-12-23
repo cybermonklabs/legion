@@ -19,12 +19,13 @@ import (
 // joined by || from string literals and calls of format whose text is a literal, each %s of it
 // taking a literal or an integer variable its body declares once, which stands as $0. What that
 // text creates is a fault, as a literal's is, a trigger among it. An execute of anything else, a
-// do block in a language other than PL/pgSQL or whose body the scanner does not read, a do block
-// or a PL/pgSQL function whose body Postgres's PL/pgSQL parser does not read, SQL a body runs that
-// Postgres's parser does not read, a create of an extension, a domain, a type, a trigger or an
-// event trigger in a literal, a rename in a literal, and an object created or moved outside
-// public, or one a set search path or a create of an extension with cascade could make there, are
-// faults too; a create in public by its schema's name and a function's own search path are none.
+// do block in a language other than PL/pgSQL or whose body the scanner does not read, a function
+// in a language other than SQL and PL/pgSQL, a do block or a PL/pgSQL function whose body
+// Postgres's PL/pgSQL parser does not read, SQL a body runs that Postgres's parser does not read, a
+// create of an extension, a domain, a type, a trigger or an event trigger in a literal, a rename in
+// a literal, and an object created or moved outside public, or one a set search path or a create
+// of an extension with cascade could make there, are faults too; a create in public by its
+// schema's name and a function's own search path are none.
 func TestTheMigrationsPutTogetherTheirDynamicSQLAndReportWhatTheyCannot(t *testing.T) {
 	t.Parallel()
 	const (
@@ -77,6 +78,8 @@ func TestTheMigrationsPutTogetherTheirDynamicSQLAndReportWhatTheyCannot(t *testi
 			"holds a do block or a function whose body Postgres's PL/pgSQL parser does not read"},
 		{"an execute whose SQL Postgres's parser does not read", `do $$ begin execute 'alter table'; end $$;`, unparsed},
 		{"an SQL function whose body Postgres's parser does not read", `create function f() returns int language sql as $$ select from where $$;`, unparsed},
+		{"a function in a language the census does not read", `create function f() returns int language plpython3u as $$ return 1 $$;`,
+			`holds a do block or a function in the language "plpython3u"`},
 	} {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "0001_dynamic.up.sql"), []byte(row.migration), 0o600); err != nil {
@@ -95,11 +98,11 @@ func TestTheMigrationsPutTogetherTheirDynamicSQLAndReportWhatTheyCannot(t *testi
 // A do block's, an execute's or a function's body, which need not run, adds a partition or an
 // inheritance child, with the trigger on it, as a migration's own statement does: a static
 // statement of a PL/pgSQL body, as Postgres's PL/pgSQL parser reads it, a variable of a table's
-// row type among its declarations, an execute's SQL the census puts together, and a statement of
-// an SQL function's body. A detach, a no inherit, a drop of a trigger and an enable or a disable of
-// a trigger or of a rule there, which would take away or change what the census holds, report
-// themselves, where a drop of a table and an enable of a trigger that change nothing it holds are
-// none.
+// row type among its declarations, an execute's SQL the census puts together, a statement of an
+// SQL function's body, and one of a standard body (begin atomic), which Postgres's deparser
+// writes. A detach, a no inherit, a drop of a trigger and an enable or a disable of a trigger or of
+// a rule there, which would take away or change what the census holds, report themselves, where a
+// drop of a table and an enable of a trigger that change nothing it holds are none.
 func TestABodyAddsAChildAsAStatementDoesAndReportsWhatItTakesAway(t *testing.T) {
 	t.Parallel()
 	const legacy = auditedFunction + `
@@ -119,6 +122,7 @@ create trigger legacy_used after update of last_used_at on tokens_legacy for eac
 			"declare p public.agent_tokens%rowtype;\nbegin\n  select * into p from agent_tokens limit 1;\n  p.id := 1;\n" +
 			"  alter table agent_tokens attach partition tokens_legacy for values in ('x');\nend $$;"},
 		{"an SQL function's statement", "create function attach() returns void language sql as $$ alter table tokens_legacy inherit agent_tokens $$;"},
+		{"a standard body's statement", "create function attach() returns void language sql begin atomic alter table tokens_legacy inherit agent_tokens; end;"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			wantWriteRunFaults(t, legacy+row.body, admittedWrites, nil, attached)
@@ -151,6 +155,94 @@ create trigger legacy_used after update of last_used_at on tokens_legacy for eac
 			t.Errorf("%s: the migration gives the faults %q, want none", row.name, faults)
 		case row.want != "" && (len(faults) != 1 || !strings.HasPrefix(faults[0], taken+row.want)):
 			t.Errorf("%s: the migration gives the faults %q, want one starting %q", row.name, faults, taken+row.want)
+		}
+	}
+}
+
+// A PL/pgSQL statement whose text the JSON of Postgres's PL/pgSQL parser holds at no key the
+// census reads, a static statement's or an execute's, is a fault, where the same JSON with the key
+// gives its text.
+func TestAPLpgSQLStatementWithNoTextIsAFault(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, source, kind, path string }{
+		{"a static statement", " begin alter table agent_tokens attach partition tokens_legacy for values in ('x'); end ", "PLpgSQL_stmt_execsql", "sqlstmt"},
+		{"an execute", " begin execute 'alter table tokens_legacy inherit agent_tokens'; end ", "PLpgSQL_stmt_dynexecute", "query"},
+	} {
+		parsed, err := pgquery.ParsePlPgSqlToJSON("do $$" + row.source + "$$")
+		var functions any
+		if err == nil {
+			err = json.Unmarshal([]byte(parsed), &functions)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if texts, why := plpgsqlTextsOf(functions, row.source); why != "" || len(texts) != 1 {
+			t.Errorf("%s: the census reads the texts %q, and the fault %q, want one text and none", row.name, texts, why)
+		}
+		if !withoutQuery(functions, row.kind, row.path) {
+			t.Fatalf("%s: the JSON holds no %s with a query at %s", row.name, row.kind, row.path)
+		}
+		const want = "holds a PL/pgSQL statement whose text the census does not find"
+		if _, why := plpgsqlTextsOf(functions, row.source); !strings.HasPrefix(why, want) {
+			t.Errorf("%s: with its query taken off, the census gives the fault %q, want one starting %q", row.name, why, want)
+		}
+	}
+}
+
+// withoutQuery takes the query off each statement of kind within node, JSON of Postgres's PL/pgSQL
+// parser, at its key path, and reports whether it took one off.
+func withoutQuery(node any, kind, path string) bool {
+	removed := false
+	switch node := node.(type) {
+	case []any:
+		for _, each := range node {
+			removed = withoutQuery(each, kind, path) || removed
+		}
+	case map[string]any:
+		if expression, ok := jsonAt(node[kind], path, "PLpgSQL_expr").(map[string]any); ok {
+			delete(expression, "query")
+			removed = true
+		}
+		for _, value := range node {
+			removed = withoutQuery(value, kind, path) || removed
+		}
+	}
+	return removed
+}
+
+// A child a routine's body adds stays the routine's while the migrations leave the routine, since a
+// call of it adds the child again: a later statement of a migration that detaches the child, or
+// makes it no longer inherit, reports, the routine renamed among them; one after a drop of the
+// routine, by its arguments or by its name alone, or after a do block, which runs once, adds it, is
+// none.
+func TestAChildARoutineAddsCannotBeTakenOffWhileTheRoutineStands(t *testing.T) {
+	t.Parallel()
+	const (
+		legacy = "create table tokens_legacy (like agent_tokens);\n"
+		attach = "create function attach(p integer) returns void language plpgsql as $$ " +
+			"begin alter table agent_tokens attach partition tokens_legacy for values in ('x'); end $$;\n"
+		detach = "alter table agent_tokens detach partition tokens_legacy;"
+	)
+	for _, row := range []struct{ name, migration, want string }{
+		{"a detach while the routine stands", legacy + attach + detach, "detaches tokens_legacy from agent_tokens, which the routine attach(int4) the migrations leave"},
+		{"a no inherit while the routine stands", legacy + "create function adopt() returns void language sql as $$ alter table tokens_legacy inherit agent_tokens $$;\n" +
+			"alter table tokens_legacy no inherit agent_tokens;", "makes tokens_legacy no longer inherit agent_tokens, which the routine adopt() the migrations leave"},
+		{"a detach after a rename of the routine", legacy + attach + "alter function attach(int4) rename to attached;\n" + detach,
+			"detaches tokens_legacy from agent_tokens, which the routine attached(int4) the migrations leave"},
+		{"a detach after a drop of the routine", legacy + attach + "drop function attach(integer);\n" + detach, ""},
+		{"a detach after a drop of the routine by its name", legacy + attach + "drop function attach;\n" + detach, ""},
+		{"a detach after a do block attached", legacy + "do $$ begin alter table agent_tokens attach partition tokens_legacy for values in ('x'); end $$;\n" + detach, ""},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "0001_routine.up.sql"), []byte(row.migration), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		faults := readMigrations(t, dir).faults
+		switch {
+		case row.want == "" && len(faults) > 0:
+			t.Errorf("%s: the migration gives the faults %q, want none", row.name, faults)
+		case row.want != "" && (len(faults) != 1 || !strings.HasPrefix(faults[0], "0001_routine.up.sql "+row.want)):
+			t.Errorf("%s: the migration gives the faults %q, want one starting %q", row.name, faults, row.want)
 		}
 	}
 }
@@ -305,23 +397,43 @@ func bodyOf(options []*pg_query.Node, language string) (string, string) {
 	return language, body
 }
 
-// bodyRuns reads into state, by writeRuns as a body's, each statement that source, the body of
-// statement, a do block or a create of a function, in language, runs: in SQL, each statement of
-// source; in PL/pgSQL, each statement plpgsqlTexts gives. A body in another language runs no SQL
-// the census reads (dynamicFault reports a do block's). It answers the fault of what the census
-// cannot read of the body, and writeRuns'.
-func (state migrationState) bodyRuns(statement, language, source string) string {
-	texts := []string{source}
+// bodyTexts is the SQL that source, the body of statement, a do block or a create of a function,
+// in language, runs: in SQL, source; in PL/pgSQL, each statement plpgsqlTexts gives. why is the
+// fault of a body in another language, which the census does not read, or of what plpgsqlTexts
+// cannot read.
+func bodyTexts(statement, language, source string) (texts []string, why string) {
 	switch language {
 	case "sql":
+		return []string{source}, ""
 	case "plpgsql":
-		var why string
-		if texts, why = plpgsqlTexts(statement, source); why != "" {
-			return why
-		}
-	default:
-		return ""
+		return plpgsqlTexts(statement, source)
 	}
+	return nil, "holds a do block or a function in the language " + strconv.Quote(language) + ", whose body the census does not read: " +
+		"write it in SQL or PL/pgSQL"
+}
+
+// standardTexts is the text of each statement of body, a function's standard body (begin atomic),
+// as Postgres's deparser writes it, none for a return's expression or no body. why is the fault of
+// a statement the deparser does not write.
+func standardTexts(body *pg_query.Node) (texts []string, why string) {
+	for _, list := range body.GetList().GetItems() {
+		for _, statement := range list.GetList().GetItems() {
+			text, err := pgquery.Deparse(&pg_query.ParseResult{Stmts: []*pg_query.RawStmt{{Stmt: statement}}})
+			if err != nil {
+				return nil, "holds a function whose standard body Postgres's deparser does not write, so the census cannot tell what it runs: " + err.Error()
+			}
+			texts = append(texts, text)
+		}
+	}
+	return texts, ""
+}
+
+// bodyRuns reads into state, by writeRuns, each statement of texts, the SQL a do block's, an
+// execute's or a function's body runs. A body need not run, so a statement there may add a
+// trigger, a rule or a child, and it answers the fault of one that takes away or changes what
+// state held before it (taken). It answers too the fault of a text Postgres's parser does not
+// read, and writeRuns'.
+func (state migrationState) bodyRuns(texts []string) string {
 	for _, text := range texts {
 		statements, err := migrationStatements(text)
 		if err != nil {
@@ -329,19 +441,195 @@ func (state migrationState) bodyRuns(statement, language, source string) string 
 				"changes: " + strconv.Quote(text)
 		}
 		for _, each := range statements {
-			if fault := state.writeRuns(each, true); fault != "" {
+			before := state.snapshot()
+			if fault := state.writeRuns(each); fault != "" {
 				return fault
+			}
+			if what := state.taken(before); what != "" {
+				return "runs, in a do block, an execute or a function's body, which need not run, SQL that " + what + ", which the census cannot " +
+					"tell runs: run it in a statement of its own"
 			}
 		}
 	}
 	return ""
 }
 
+// snapshot is state's triggers, rules and children as they stand, which writeRuns leaves as they
+// are where it changes state.
+func (state migrationState) snapshot() migrationState {
+	return migrationState{triggers: maps.Clone(state.triggers), rules: maps.Clone(state.rules), children: maps.Clone(state.children)}
+}
+
+// taken is what state no longer holds, or holds otherwise, of what before held: a child's parent
+// (childLink.taken), a trigger, its statement, its OF list, its mode or that of its copy on a
+// partition before held, a rule, its statement and its mode; "" where state holds all before held.
+func (state migrationState) taken(before migrationState) string {
+	now := childLinks(state.children)
+	for _, link := range childLinks(before.children) {
+		if !slices.Contains(now, link) {
+			return link.taken()
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(before.triggers)) {
+		was := before.triggers[key]
+		trigger, ok := state.triggers[key]
+		switch {
+		case !ok:
+			if slices.ContainsFunc(slices.Collect(maps.Values(state.triggers)), func(each migrationTrigger) bool {
+				return each.statement == was.statement && before.triggers[each.key()].name == ""
+			}) {
+				return "renames the trigger " + key + " or its table"
+			}
+			return "drops the trigger " + key
+		case trigger.statement != was.statement:
+			return "replaces the trigger " + key
+		case !slices.Equal(trigger.columns, was.columns):
+			return "renames a column the OF list of the trigger " + key + " names"
+		}
+		for _, table := range append([]string{was.table}, before.partitions(was.table)...) {
+			if trigger.modeOn(table) != was.modeOn(table) {
+				return "enables or disables a trigger on " + table
+			}
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(before.rules)) {
+		was := before.rules[key]
+		switch rule, ok := state.rules[key]; {
+		case !ok:
+			return "drops or renames the rule " + key
+		case rule.statement != was.statement:
+			return "replaces the rule " + key
+		case rule.enabled != was.enabled:
+			return "enables or disables a rule on " + was.table
+		}
+	}
+	return ""
+}
+
+// childLink is a table, child, that takes the writes of another, parent, as a partition of it
+// where partition is set, an inheritance child otherwise.
+type childLink struct {
+	child, parent string
+	partition     bool
+}
+
+// taken is what a statement that takes link off does: a detach of a partition, a no inherit of an
+// inheritance child.
+func (link childLink) taken() string {
+	if link.partition {
+		return "detaches " + link.child + " from " + link.parent
+	}
+	return "makes " + link.child + " no longer inherit " + link.parent
+}
+
+// childLinks is each table of children with each table whose writes it takes.
+func childLinks(children map[string]migrationChild) []childLink {
+	var links []childLink
+	for _, child := range slices.Sorted(maps.Keys(children)) {
+		for _, parent := range children[child].parents {
+			links = append(links, childLink{child: child, parent: parent, partition: children[child].partition})
+		}
+	}
+	return links
+}
+
+// keepRoutine keeps with routine, a routine just created (routineKey), each child its body added
+// to state, which held before; a create of the routine again replaces them.
+func (state migrationState) keepRoutine(routine string, before []childLink) {
+	var added []childLink
+	for _, link := range childLinks(state.children) {
+		if !slices.Contains(before, link) {
+			added = append(added, link)
+		}
+	}
+	delete(state.routines, routine)
+	if len(added) > 0 {
+		state.routines[routine] = added
+	}
+}
+
+// dropRoutine takes off what state keeps with the routine dropped names, each routine of its name
+// where it names no arguments.
+func (state migrationState) dropRoutine(dropped *pg_query.ObjectWithArgs) {
+	name := lastName(dropped.GetObjname())
+	if dropped.GetArgsUnspecified() {
+		maps.DeleteFunc(state.routines, func(routine string, _ []childLink) bool { return strings.HasPrefix(routine, name+"(") })
+		return
+	}
+	delete(state.routines, routineKey(name, argumentTypes(dropped.GetObjargs())))
+}
+
+// renameRoutine moves what state keeps with the routine renamed names to its new name, to.
+func (state migrationState) renameRoutine(renamed *pg_query.ObjectWithArgs, to string) {
+	types := argumentTypes(renamed.GetObjargs())
+	if links, ok := state.routines[routineKey(lastName(renamed.GetObjname()), types)]; ok {
+		delete(state.routines, routineKey(lastName(renamed.GetObjname()), types))
+		state.routines[routineKey(to, types)] = links
+	}
+}
+
+// routineTakes is the fault of a statement of a migration that took off a child of before, the
+// children state held before it, that the body of a routine the migrations leave adds again where
+// something calls it, "" for none.
+func (state migrationState) routineTakes(before []childLink) string {
+	now := childLinks(state.children)
+	for _, link := range before {
+		if slices.Contains(now, link) {
+			continue
+		}
+		for _, routine := range slices.Sorted(maps.Keys(state.routines)) {
+			if slices.Contains(state.routines[routine], link) {
+				return link.taken() + ", which the routine " + routine + " the migrations leave adds again where something calls it, so the census " +
+					"cannot tell it is gone: drop the routine first"
+			}
+		}
+	}
+	return ""
+}
+
+// routineKey is the routine name with the types of its arguments, types, as Postgres tells two
+// routines of one name apart: each by the last part of its name, with [] for each dimension of an
+// array, so integer and int4 read alike.
+func routineKey(name string, types []*pg_query.TypeName) string {
+	words := make([]string, 0, len(types))
+	for _, each := range types {
+		words = append(words, lastName(each.GetNames())+strings.Repeat("[]", len(each.GetArrayBounds())))
+	}
+	return name + "(" + strings.Join(words, ", ") + ")"
+}
+
+// lastName is the last of names, a qualified name's parts: the object's own name.
+func lastName(names []*pg_query.Node) string {
+	parts := nodeNames(names)
+	return parts[len(parts)-1]
+}
+
+// parameterTypes is the type of each of parameters, a create of a routine's, that tells it apart
+// (routineKey): each but an out and a table column.
+func parameterTypes(parameters []*pg_query.Node) []*pg_query.TypeName {
+	var types []*pg_query.TypeName
+	for _, each := range parameters {
+		switch parameter := each.GetFunctionParameter(); parameter.GetMode() {
+		case pg_query.FunctionParameterMode_FUNC_PARAM_OUT, pg_query.FunctionParameterMode_FUNC_PARAM_TABLE:
+		default:
+			types = append(types, parameter.GetArgType())
+		}
+	}
+	return types
+}
+
+// argumentTypes is the type each of arguments, a drop or a rename of a routine's, names.
+func argumentTypes(arguments []*pg_query.Node) []*pg_query.TypeName {
+	types := make([]*pg_query.TypeName, 0, len(arguments))
+	for _, each := range arguments {
+		types = append(types, each.GetTypeName())
+	}
+	return types
+}
+
 // plpgsqlTexts is the SQL each statement of source, the PL/pgSQL body of statement, a do block or
-// a create of a function, runs, in the order of their lines, as Postgres's PL/pgSQL parser reads
-// the body (plpgsqlRuns): a static statement's text, and the SQL of an execute (executeText),
-// each %s taking a literal or an integer variable source declares once (integerVariables). why is
-// the fault of what the census cannot read there, "" where it reads it all.
+// a create of a function, runs, as Postgres's PL/pgSQL parser reads the body (plpgsqlTextsOf).
+// why is the fault of what the census cannot read there, "" where it reads it all.
 func plpgsqlTexts(statement, source string) (texts []string, why string) {
 	parsed, err := pgquery.ParsePlPgSqlToJSON(rowtypesAsRecords(statement, source))
 	var functions any
@@ -351,6 +639,15 @@ func plpgsqlTexts(statement, source string) (texts []string, why string) {
 	if err != nil {
 		return nil, "holds a do block or a function whose body Postgres's PL/pgSQL parser does not read, so the census cannot tell what it runs: " + err.Error()
 	}
+	return plpgsqlTextsOf(functions, source)
+}
+
+// plpgsqlTextsOf is the SQL each statement of source, a PL/pgSQL body, runs, as functions, the JSON
+// Postgres's PL/pgSQL parser gives for it, holds them (plpgsqlRuns), in the order of their lines: a
+// static statement's text, and the SQL of an execute (executeText), each %s taking a literal or an
+// integer variable source declares once (integerVariables). why is the fault of a statement whose
+// text the census does not find there, or of what it cannot read, "" where it reads it all.
+func plpgsqlTextsOf(functions any, source string) (texts []string, why string) {
 	var runs []plpgsqlRun
 	plpgsqlRuns(functions, &runs)
 	slices.SortStableFunc(runs, func(one, other plpgsqlRun) int { return cmp.Compare(one.line, other.line) })
@@ -359,7 +656,11 @@ func plpgsqlTexts(statement, source string) (texts []string, why string) {
 		integers = integerVariables(source, codeTokens(scanned.GetTokens()))
 	}
 	for _, run := range runs {
-		if !run.execute {
+		switch {
+		case run.text == "":
+			return nil, "holds a PL/pgSQL statement whose text the census does not find where Postgres's PL/pgSQL parser gives it, so it cannot " +
+				"tell what the statement runs"
+		case !run.execute:
 			texts = append(texts, run.text)
 			continue
 		}
