@@ -1284,7 +1284,6 @@ test("a rebuild whose turns reach the DOM a commit later still finds the reader'
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a view that wakes at a stored place reports the reader placed only once the replay has drawn their turn back where they left it", async () => {
   jest.useFakeTimers();
   const live = startHarness([], { id: "c", top: -10 });
@@ -1305,6 +1304,7 @@ test("a view that wakes at a stored place reports the reader placed only once th
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a waking Send anchor waits for its stored row even after the live replay", async () => {
   jest.useFakeTimers();
   const place = { dispatchTurn: "dispatch:m1", id: "send:k1", top: -10 };
