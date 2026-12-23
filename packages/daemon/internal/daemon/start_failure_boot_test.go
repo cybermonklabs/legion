@@ -29,9 +29,7 @@ func TestABootDropsTheStartFailureOfAClaimWhoseAgentCameUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	idle := earlierBootClaim(project, running, "LEGION-941", "ses_941", supervise.StateIdle, 1)
 	ready := earlierBootClaim(project, unrecorded, "LEGION-942", "ses_942", supervise.StateReady, 2)
 	ready.Locator = nil
