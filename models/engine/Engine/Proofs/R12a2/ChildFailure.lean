@@ -14,14 +14,16 @@ private theorem enqueueRouting {e : RuleRunner.Event} {key : ParentDutyKey}
     (seen : timedEvent e = some (enqueue key)) :
     e = .fleet (enqueue key) ∨ e = .gap (.fleet (enqueue key)) := by
   cases e <;> simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent,
-    RuleRunner.EligibilityVerdict.event, ParentCapacityControls.enqueueEvent] at seen
+    ParentCapacityControls.enqueueEvent] at seen
   case fleet => exact .inl (congrArg RuleRunner.Event.fleet seen)
   case gap event =>
     cases event <;> simp at seen
     exact .inr (congrArg (fun x => RuleRunner.Event.gap (.fleet x)) seen)
-  case dutyInput => cases ‹NativeDuties.Duty› <;> cases seen
+  case dutyInput =>
+    cases ‹NativeDuties.Duty› <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at seen
   case duties =>
-    cases ‹NativeDuties.Event› <;> try (cases ‹NativeDuties.Duty›) <;> cases seen
+    cases ‹NativeDuties.Event› <;> try (cases ‹NativeDuties.Duty›) <;>
+      simp [NativeDuties.Event.timedEvent] at seen
 
 private theorem plainDrop {s good : RuleRunner.State} {key : ParentDutyKey}
     (cause : key.cause = .childArchitectFailed) (configured : s.native.limits.isSome = true)
@@ -33,12 +35,14 @@ private theorem plainDrop {s good : RuleRunner.State} {key : ParentDutyKey}
       ⟨rfl, cause, configured, mode, permits, native, drain⟩
   | admission actual mode gap permits parent native drain =>
     cases actual with
-    | native raw => exact .dropChildFailureDuty s key gap raw
+    | native raw =>
+      exact .dropChildFailureDuty s key gap raw
         ⟨rfl, cause, configured, State.keepsModeAtOfKeepsMode mode, permits, native, drain⟩
     | _ => contradiction
   | parent actual mode gap permits native drain =>
     cases actual with
-    | native raw _ => exact .dropChildFailureDuty s key gap raw
+    | native raw _ =>
+      exact .dropChildFailureDuty s key gap raw
         ⟨rfl, cause, configured, State.keepsModeAtOfKeepsMode mode, permits, native, drain⟩
     | _ => contradiction
   | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault

@@ -174,6 +174,27 @@ private theorem replyDrain (merge : OpaqueMerge.State) (bad : Bool) :
       subst effect
       exact ⟨afterRow, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
 
+private def refusedAt (merge : OpaqueMerge.State) :=
+  let s := fork merge
+  capture s answerEvent (answerAs s.fleet request)
+
+private def staleCommittedAt (merge : OpaqueMerge.State) :=
+  let s := fork merge
+  capture s answerEvent (answerAs s.fleet { request with basis := afterRow.row.basis })
+
+private theorem exactReplyFork (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (fork merge) .dispatch (.fleet answerEvent) (refusedAt merge) ∧
+    RuleRunner.Step staleRules (fork merge) .dispatch (.fleet answerEvent) (staleCommittedAt merge) := by
+  let cut := fork merge
+  have good : TimedFleet.Step cut.fleet .dispatch answerEvent (answerAs cut.fleet request) :=
+    .base _ _ _ _ (.admission _ _ _ _ (.answer _ 3 request rfl rfl rfl) trivial trivial) trivial trivial
+  have bad : AdmissionControls.MoveWith staleRules.admission cut.fleet .dispatch answerEvent
+      (answerAs cut.fleet { request with basis := afterRow.row.basis }) :=
+    .ignoresGrantRevision _ 3 request afterRow rfl rfl rfl rfl rfl (by decide)
+  exact ⟨liftUnattached (.native good) rfl rfl trivial (.inl rfl) ⟨trivial, trivial⟩ (replyDrain merge false),
+    .admission _ bad (by intro _ impossible; cases impossible) rfl trivial (.inl rfl) ⟨trivial, trivial⟩
+      (replyDrain merge true)⟩
+
 /-- A configured prefix reserves revision 1, reparents the issue, and publishes
 an eligible verdict at revision 2. Only the stale-revision mutant commits the
 request for revision 1, recording the mode-stamped grant receipt. -/
@@ -187,19 +208,47 @@ theorem configuredStaleGrantFork (merge : OpaqueMerge.State) :
       RuleRunner.Step staleRules cut .dispatch (.fleet answerEvent) bad ∧
       (fleet good).grantReplies 3 = some (.refused .staleRevisionOrStatus) ∧
       (fleet bad).grantReplies 3 = some (.committed ⟨0, 3⟩) := by
-  let cut := fork merge
-  have good : TimedFleet.Step cut.fleet .dispatch answerEvent (answerAs cut.fleet request) :=
-    .base _ _ _ _ (.admission _ _ _ _ (.answer _ 3 request rfl rfl rfl) trivial trivial) trivial trivial
-  have bad : AdmissionControls.MoveWith staleRules.admission cut.fleet .dispatch answerEvent
-      (answerAs cut.fleet { request with basis := afterRow.row.basis }) :=
-    .ignoresGrantRevision _ 3 request afterRow rfl rfl rfl rfl rfl (by decide)
-  refine ⟨cut, _, _, ?_, rfl, rfl, rfl, rfl, rfl, by decide,
-    liftUnattached (.native good) rfl rfl trivial (.inl rfl) ⟨trivial, trivial⟩ (replyDrain merge false),
-    .admission _ bad (by intro _ impossible; cases impossible) rfl trivial (.inl rfl) ⟨trivial, trivial⟩
-      (replyDrain merge true), rfl, rfl⟩
+  refine ⟨fork merge, refusedAt merge, staleCommittedAt merge, ?_, rfl, rfl, rfl, rfl, rfl, by decide,
+    (exactReplyFork merge).1, (exactReplyFork merge).2, rfl, rfl⟩
   exact .next (.next (.next (.next (.next (.next .initial
     (grantLaunchStep merge 0 (by decide))) (grantLaunchStep merge 1 (by decide)))
     (grantLaunchStep merge 2 (by decide))) (createParent merge)) (reparent merge)) (publish merge)
+
+private def staleReleaseEvent : TimedFleet.Event := .base (.admission (.release 3))
+
+private def releasedRefusedFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
+  let s := (refusedAt merge).fleet
+  let w := s.fleet.engine.world
+  { s with fleet := { s.fleet with
+    engine := { s.fleet.engine with world := { w with daemon := { w.daemon with slots := [] } } }
+    occupied := [] } }
+
+private def releasedRefused (merge : OpaqueMerge.State) : RuleRunner.State :=
+  capture (refusedAt merge) staleReleaseEvent (releasedRefusedFleet merge)
+
+private theorem releaseRefusedSlot (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (refusedAt merge) .daemon (.fleet staleReleaseEvent) (releasedRefused merge) := by
+  let s := refusedAt merge
+  let t := releasedRefusedFleet merge
+  have release : TimedFleet.Step s.fleet .daemon staleReleaseEvent t :=
+    .base _ _ _ _ (.admission _ _ _ _
+      (.release _ request (List.mem_cons_self ..) (.inl ⟨.staleRevisionOrStatus, rfl⟩))
+      trivial trivial) trivial trivial
+  exact liftUnattached (.native release) rfl rfl trivial (.inl rfl) ⟨trivial, trivial⟩
+    (uncommitted (fun _ x found => ⟨x, found, rfl, rfl⟩)
+      (by rintro _ ⟨kind, _⟩; cases kind <;> rfl)
+      (by rintro _ ⟨kind, _⟩; cases kind <;> rfl))
+
+/-- Refusal does not activate the issue. This actual daemon release restores
+capacity without manufacturing either an activation or a stop. -/
+theorem configuredStaleRefusalReleasesSlot (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (fork merge) .dispatch (.fleet answerEvent) (refusedAt merge) ∧
+    RuleRunner.Step Original (refusedAt merge) .daemon (.fleet staleReleaseEvent) (releasedRefused merge) ∧
+    (fleet (releasedRefused merge)).occupied = [] ∧
+    (world (releasedRefused merge)).dispatch.issues 0 = some afterRow := by
+  exact ⟨(exactReplyFork merge).1, releaseRefusedSlot merge, rfl, rfl⟩
+
+#print axioms configuredStaleRefusalReleasesSlot
 
 #print axioms configuredStaleGrantFork
 
