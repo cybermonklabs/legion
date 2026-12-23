@@ -38,17 +38,26 @@ func assertGoingCancel(t *testing.T, reason, code string, tryOther bool) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Dispatch did not start the answerer")
 	}
-	cancelPath := "/api/v2/going-requests/" + run.ID + "/cancel"
+	cancelPath := "/api/v2/going-requests/" + run.ID + "/cancellation"
 	body := map[string]string{"reason": reason}
 	if tryOther {
-		wantStatus(t, "another person's cancellation", dispatchRequest(t, rig.handler, http.MethodPost, cancelPath, body, "bob"), http.StatusNotFound)
+		refused := wantStatus(t, "another person's cancellation", dispatchRequest(t, rig.handler, http.MethodPut, cancelPath, body, "bob"), http.StatusNotFound)
+		missing := wantStatus(t, "missing card cancellation", dispatchRequest(t, rig.handler, http.MethodPut,
+			"/api/v2/going-requests/00000000-0000-4000-8000-000000000000/cancellation", body, "bob"), http.StatusNotFound)
+		if refused.Body.String() != missing.Body.String() {
+			t.Fatalf("foreign and missing cards returned different cancellation bodies: %s and %s", refused.Body, missing.Body)
+		}
 		select {
 		case err := <-held.stopped:
 			t.Fatalf("another person's cancel stopped the model: %v", err)
 		default:
 		}
 	}
-	wantStatus(t, "owner cancellation", dispatchRequest(t, rig.handler, http.MethodPost, cancelPath, body, "alice"), http.StatusOK)
+	response := wantStatus(t, "owner PUT cancellation", dispatchRequest(t, rig.handler, http.MethodPut, cancelPath, body, "alice"), http.StatusOK)
+	cancelled := decodeBody[goingCancellation](t, response)
+	if cancelled.ID != run.ID || cancelled.CancelledAt.IsZero() {
+		t.Fatalf("cancellation = %+v, want run %s and a cancellation time", cancelled, run.ID)
+	}
 	select {
 	case err := <-held.stopped:
 		if err == nil || err.Error() != code {
@@ -57,6 +66,18 @@ func assertGoingCancel(t *testing.T, reason, code string, tryOther bool) {
 	case <-time.After(time.Second):
 		t.Fatal("cancel did not reach the running model within one second")
 	}
+	otherReason := "superseded"
+	if reason == otherReason {
+		otherReason = "stopped"
+	}
+	repeated := wantStatus(t, "repeat owner cancellation", dispatchRequest(t, rig.handler, http.MethodPut, cancelPath,
+		map[string]string{"reason": otherReason}, "alice"), http.StatusOK)
+	again := decodeBody[goingCancellation](t, repeated)
+	if again.ID != cancelled.ID || !again.CancelledAt.Equal(cancelled.CancelledAt) {
+		t.Fatalf("repeat cancellation = %+v, want original receipt %+v", again, cancelled)
+	}
+	oldPath := "/api/v2/going-requests/" + run.ID + "/cancel"
+	wantStatus(t, "retired POST cancel", dispatchRequest(t, rig.handler, http.MethodPost, oldPath, body, "alice"), http.StatusNotFound)
 	stream := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/going-requests/"+run.ID+"/stream", nil, "alice")
 	wantStatus(t, "owner stream", stream, http.StatusOK)
 	if !strings.Contains(stream.Body.String(), `"code":"`+code+`"`) {
