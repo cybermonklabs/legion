@@ -18,14 +18,11 @@ function jsonAnswer(answer: RouteAnswer): DispatchToolResult {
   return { text: JSON.stringify(answer.payload, null, 2), details: {}, refused };
 }
 
-function startAuthorityEpoch(context: CommandContext): number | null {
-  const raw = context.input.env?.LEGION_AUTHORITY_EPOCH;
-  if (raw === undefined) return null;
+function startAuthorityEpoch(context: CommandContext): number | string | undefined {
+  const raw = context.input.env?.["LEGION_AUTHORITY_EPOCH"];
+  if (raw === undefined) return undefined;
   const epoch = Number(raw);
-  if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(epoch)) {
-    throw new Error("LEGION_AUTHORITY_EPOCH must be a positive whole number.");
-  }
-  return epoch;
+  return /^[1-9]\d*$/.test(raw) && Number.isSafeInteger(epoch) ? epoch : raw;
 }
 
 export async function workReadCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -35,16 +32,17 @@ export async function workReadCommand(context: CommandContext): Promise<Dispatch
 async function sendWorkFile(
   context: CommandContext,
   method: "POST" | "PUT",
-  endpoint: string
+  endpoint: string,
+  authorityEpoch?: number | string
 ): Promise<DispatchToolResult> {
   const named = stringArg(context.args, "file");
   const file = named === "-" ? named : resolve(context.input.cwd, named);
   let body = readFileText(file);
   try {
-    if (endpoint === "decisions") {
-      const decision: unknown = JSON.parse(body);
-      if (decision !== null && typeof decision === "object" && !Array.isArray(decision)) {
-        body = JSON.stringify({ ...decision, authority_epoch: startAuthorityEpoch(context) });
+    if (authorityEpoch !== undefined) {
+      const request: unknown = JSON.parse(body);
+      if (request !== null && typeof request === "object" && !Array.isArray(request)) {
+        body = JSON.stringify({ ...request, authority_epoch: authorityEpoch });
       }
     }
     return jsonAnswer(
@@ -58,11 +56,11 @@ async function sendWorkFile(
 }
 
 export function workDecideCommand(context: CommandContext): Promise<DispatchToolResult> {
-  return sendWorkFile(context, "POST", "decisions");
+  return sendWorkFile(context, "POST", "decisions", startAuthorityEpoch(context));
 }
 
 export function workDeliverySetCommand(context: CommandContext): Promise<DispatchToolResult> {
-  return sendWorkFile(context, "PUT", "delivery-set");
+  return sendWorkFile(context, "PUT", "delivery-set", startAuthorityEpoch(context));
 }
 
 export function workReportCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -83,7 +81,7 @@ export async function workCloseCommand(context: CommandContext): Promise<Dispatc
     request_id: crypto.randomUUID(),
     run_epoch,
     mode_epoch,
-    authority_epoch: startAuthorityEpoch(context),
+    authority_epoch: startAuthorityEpoch(context) ?? null,
     expected_revision: issueRow.last_seq,
     expected_record_revision: record_revision,
     obligation_ids: [],

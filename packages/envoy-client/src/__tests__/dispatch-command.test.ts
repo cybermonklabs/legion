@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type DispatchToolSpec,
   dispatchToolSchema,
@@ -1513,6 +1516,51 @@ test.each([
   expect((await result).refused).toBe(true);
   const sent = requests.find((request) => request.method === "POST");
   expect(JSON.parse(sent?.body ?? "{}").authority_epoch).toBe(epoch);
+});
+
+test("work delivery-set uses its start epoch and returns the stale refusal", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "dispatch-delivery-set-"));
+  try {
+    const file = join(dir, "delivery.json");
+    const input = {
+      authority_epoch: 2,
+      request_id: "b816223b-fc63-405c-a880-45d5eb453efc",
+      delivers: "Report readers",
+    };
+    writeFileSync(file, JSON.stringify(input));
+    const { result, requests } = run(
+      "dispatch_work_delivery_set",
+      { issue: "CORE-1", file },
+      ({ body }) =>
+        JSON.parse(body).authority_epoch === 1
+          ? Response.json(
+              {
+                request_id: input.request_id,
+                request_kind: "delivery_set",
+                answer: "refused",
+                reason: "authority_stale",
+                current_revision: 21,
+                result: null,
+              },
+              { status: 409 }
+            )
+          : Response.json({
+              request_id: input.request_id,
+              request_kind: "delivery_set",
+              answer: "committed",
+              reason: null,
+              current_revision: 21,
+              result: {},
+            }),
+      { LEGION_AUTHORITY_EPOCH: "1" }
+    );
+    expect(JSON.parse((await result).text).reason).toBe("authority_stale");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("PUT");
+    expect(JSON.parse(requests[0]?.body ?? "{}")).toEqual({ ...input, authority_epoch: 1 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // `dispatch project-update` turns a project's proven-sessions setting on with a PUT and off with a

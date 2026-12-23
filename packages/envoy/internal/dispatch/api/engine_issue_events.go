@@ -65,7 +65,7 @@ func issueEngineEvents(appendRow func(model.Event) (*model.Event, error), writer
 	if slices.Contains(changed, "labels") {
 		var event engineevent.IssueLabelsChangedEngine
 		event.RunEpoch, event.Mode, event.ModeEpoch = after.RunEpoch, after.Mode, after.ModeEpoch
-		event.Payload.Legion = slices.Contains(after.Labels, "legion")
+		event.Payload.Legion = carriesLegion(after.Labels)
 		var ordinary engineevent.IssueLabelsChangedArchitect
 		ordinary.Payload.Legion, ordinary.Payload.Labels = event.Payload.Legion, after.Labels
 		if err := appendEvent("issue.labels_changed", ordinary.Payload, event); err != nil {

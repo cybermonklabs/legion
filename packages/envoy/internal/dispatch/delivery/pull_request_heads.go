@@ -87,7 +87,6 @@ type PullRequestHead struct {
 	URL                 string
 	EventAt             *time.Time
 	CheckedAt           *time.Time
-	finalizationUnread  bool
 	// MergeCommitSHA is the commit GitHub made when this pull request merged, and MergedAt the
 	// time it merged. Each is set only for a merged pull request, and only by a writer that read
 	// it; one that did not read it leaves it empty, which keeps what the row holds
@@ -599,7 +598,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	}
 	if broker != nil && head.State != "open" {
-		finalized, err := finalizeObservedPullRequest(ctx, tx, broker, head.Repo, head.Number, head.finalizationUnread)
+		finalized, err := finalizePullRequest(ctx, tx, broker, head.Repo, head.Number)
 		if err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
@@ -3609,8 +3608,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
 		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
-		finalizationUnread: unread,
-		MergeCommitSHA:     payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
+		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check,
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
 	})

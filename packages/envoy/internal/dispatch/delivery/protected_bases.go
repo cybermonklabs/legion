@@ -69,14 +69,19 @@ func ensureProtectedBase(ctx context.Context, pool *store.Pool, client *githubap
 	if client == nil {
 		return nil
 	}
-	var needsSeed bool
-	err := pool.QueryRow(ctx, `select exists (select 1 from (`+configuredRepositories+`) c where c.repo=lower($1))
-		and not exists (select 1 from repository_protected_bases b
-			where b.repo=lower($1) and (b.source='github_default' or b.base_ref=$2))`, repo, base).Scan(&needsSeed)
+	needsSeed, err := protectedBaseNeedsDefault(ctx, pool, repo, base)
 	if err != nil || !needsSeed {
 		return err
 	}
 	return seedProtectedDefault(ctx, pool, client, repo)
+}
+
+func protectedBaseNeedsDefault(ctx context.Context, q store.Queryer, repo, base string) (bool, error) {
+	var needsSeed bool
+	err := q.QueryRow(ctx, `select exists (select 1 from (`+configuredRepositories+`) c where c.repo=lower($1))
+		and not exists (select 1 from repository_protected_bases b
+			where b.repo=lower($1) and (b.source='github_default' or b.base_ref=$2))`, repo, base).Scan(&needsSeed)
+	return needsSeed, err
 }
 
 func seedProtectedDefault(ctx context.Context, pool *store.Pool, client *githubapp.Client, repo string) error {

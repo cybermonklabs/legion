@@ -117,6 +117,16 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 			Scan(&unreadReason); err != nil || unreadReason == "" {
 			t.Fatalf("failed branch read did not leave an unread outcome: %q (%v)", unreadReason, err)
 		}
+		payload["action"], payload["updated_at"] = "labeled", at.Add(time.Minute).Format(time.RFC3339)
+		if _, err := intake.recordPullRequestHead(ctx, payload, 621); err != nil {
+			t.Fatal(err)
+		}
+		var outcome string
+		if err := pool.QueryRow(ctx, `select outcome from work_pr_finalized where issue_key=$1`, issue).
+			Scan(&outcome); err != nil || outcome != "unread" {
+			t.Fatalf("a later labeled webhook must leave the unknown base unread: %q (%v)", outcome, err)
+		}
+		payload["action"], payload["updated_at"] = "closed", at.Add(2*time.Minute).Format(time.RFC3339)
 		var unread, obligations int
 		if err := pool.QueryRow(ctx, `select
 			(select count(*) from events where issue_key=$1 and type='pull_request.finalized'

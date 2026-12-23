@@ -618,15 +618,20 @@ func TestV2IssuePullRequestHeadsAreOptInAndRespectIssueVisibility(t *testing.T) 
 	other := rig.issue(t, privateTestProject, "An unrelated issue", nil)
 	empty := rig.issue(t, privateTestProject, "An issue without a known head", nil)
 	rig.makePrivate(t)
-	const repo = "acme/widgets"
+	var repo, otherSpelling string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select least($1::text,$2::text), greatest($1::text,$2::text)`,
+		"Acme/Widgets", "acme/widgets").Scan(&repo, &otherSpelling); err != nil {
+		t.Fatal(err)
+	}
 	writePullRequestHeads(t, rig.database,
 		pullRequestHead{repo: repo, number: 41, state: "merged", issue: issue},
+		pullRequestHead{repo: otherSpelling, number: 41, state: "open", issue: issue},
 		pullRequestHead{repo: repo, number: 42, state: "open", issue: other},
 	)
 	const branch = "infra-3570/e6-dispatch"
 	const finalHead = "aeb8d5570bb98a1b41dba840a653b5eacd140dee"
 	if _, err := rig.database.Pool.Exec(t.Context(), `update pull_request_heads
-		set head_ref=$2,head_sha=$3,merge_commit_sha=repeat('f',40) where issue_key=$1`, issue, branch, finalHead); err != nil {
+		set head_ref=$2,head_sha=$3,merge_commit_sha=repeat('f',40) where issue_key=$1 and repo=$4`, issue, branch, finalHead, repo); err != nil {
 		t.Fatal(err)
 	}
 	path := "/api/v2/issues/" + issue + "?exclude=artifacts"
