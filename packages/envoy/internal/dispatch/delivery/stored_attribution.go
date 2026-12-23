@@ -86,35 +86,22 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	}
 	decideStoredWrites(judged)
 	var moved []model.Event
+	var receiptOwners []string
 	if broker != nil {
-		for i := range judged {
-			moved = append(moved, judged[i].moveEvents()...)
-		}
-		if len(moved) > 0 {
-			if err := broker.LockOwners(ctx, tx, moved...); err != nil {
-				return 0, fmt.Errorf("attribute stored pull requests: %w", err)
-			}
+		receiptOwners, err = lockStoredFinalizations(ctx, tx, judged)
+		if err != nil {
+			return 0, err
 		}
 	}
 	if err := lockWrittenDeliveryRows(ctx, tx, judged); err != nil {
 		return 0, err
 	}
 	if broker != nil {
-		moved = moved[:0]
 		for i := range judged {
 			moved = append(moved, judged[i].moveEvents()...)
 		}
-		var repositories []string
-		for _, j := range judged {
-			if j.write == writeMoveHead {
-				repositories = append(repositories, strings.ToLower(j.head.repo))
-			}
-		}
-		slices.Sort(repositories)
-		for _, repo := range slices.Compact(repositories) {
-			if err := lockRepositoryProtection(ctx, tx, repo); err != nil {
-				return 0, err
-			}
+		if err := lockFinalizationProjects(ctx, tx, receiptOwners); err != nil {
+			return 0, err
 		}
 	}
 	writes := storedWrites(judged)
@@ -144,9 +131,6 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 			if err != nil {
 				return 0, err
 			}
-			if resolved.bound {
-				continue
-			}
 			finalized, err := writeFinalization(ctx, tx, broker, strings.ToLower(j.head.repo), j.number, resolved)
 			if err != nil {
 				return 0, err
@@ -165,6 +149,90 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		broker.Publish(event)
 	}
 	return writes.changed, nil
+}
+
+func lockStoredFinalizations(ctx context.Context, tx pgx.Tx, judged []storedJudgement) ([]string, error) {
+	type candidate struct {
+		repo   string
+		number int
+		to     *string
+	}
+	var candidates []candidate
+	var repositories, attributed []string
+	for _, j := range judged {
+		if j.write != writeMoveHead && j.write != writeMoveUnheaded {
+			continue
+		}
+		from := j.issue
+		to, _ := j.verdict()
+		if j.write == writeMoveHead {
+			from = j.head.issue
+			repo := strings.ToLower(j.head.repo)
+			candidates = append(candidates, candidate{repo, j.number, to})
+			repositories = append(repositories, repo)
+		}
+		if from != nil {
+			attributed = append(attributed, *from)
+		}
+		if to != nil {
+			attributed = append(attributed, *to)
+		}
+	}
+	if len(attributed) == 0 && len(candidates) == 0 {
+		return nil, nil
+	}
+	slices.Sort(repositories)
+	repositories = slices.Compact(repositories)
+	readOwners := func(tx pgx.Tx) ([]string, error) {
+		keys := slices.Clone(attributed)
+		for _, c := range candidates {
+			f, err := readFinalizationForAttribution(ctx, tx, c.repo, c.number, c.to, true)
+			if err != nil {
+				return nil, err
+			}
+			for _, owner := range []*string{f.previousIssue, f.issue} {
+				if owner != nil {
+					keys = append(keys, *owner)
+				}
+			}
+		}
+		slices.Sort(keys)
+		return slices.Compact(keys), nil
+	}
+	for {
+		keys, err := readOwners(tx)
+		if err != nil {
+			return nil, err
+		}
+		save, err := tx.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		owners := make([]store.Owner, len(keys))
+		for i, key := range keys {
+			owners[i] = store.IssueOwner(key)
+		}
+		err = store.LockOwners(ctx, save, owners...)
+		for _, repo := range repositories {
+			if err == nil {
+				err = lockRepositoryProtection(ctx, save, repo)
+			}
+		}
+		var current []string
+		if err == nil {
+			current, err = readOwners(save)
+		}
+		if err != nil {
+			_ = save.Rollback(ctx)
+			return nil, err
+		}
+		if slices.Equal(keys, current) {
+			return keys, save.Commit(ctx)
+		}
+		if err := save.Rollback(ctx); err != nil {
+			return nil, err
+		}
+	}
 }
 
 // storedWrite is what the pass writes of one stored row (AttributePullRequests).

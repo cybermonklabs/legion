@@ -74,7 +74,7 @@ func TestFinalizedMergeBindingAndProtectionCanChangeAfterTheReceipt(t *testing.T
 			_, err = tx.Exec(ctx, `delete from work_pr_bindings where repo='acme/widgets' and number=623`)
 		} else {
 			_, err = tx.Exec(ctx, `insert into work_pr_bindings(repo,number,issue_key,task_id,carrier_issue)
-				values ('acme/widgets',623,$1,$2,$1) on conflict (repo,number) do update set task_id=excluded.task_id`, issue, *task)
+				values ('acme/widgets',623,$1,$2,$1) on conflict (repo,number,issue_key) do update set task_id=excluded.task_id`, issue, *task)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -360,5 +360,118 @@ func TestAnUnattributedMergeKeepsItsProtectionUntilTheFirstBinding(t *testing.T)
 		where issue_key=$1 and repo='acme/widgets' and number=625`, issue).Scan(&task, &gotCommit, &protected)
 	if err != nil || task != "late-binding" || gotCommit != commit || !protected {
 		t.Fatalf("late binding: task=%q commit=%q protected=%t (%v)", task, gotCommit, protected, err)
+	}
+}
+
+func TestFinalizedReceiptMovesItsOpenObligation(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	a, b := seedHeadIssue(t, ctx, pool, 631), seedHeadIssue(t, ctx, pool, 632)
+	if _, err := pool.Exec(ctx, `update issues set mode='a2' where key in ($1,$2)`, a, b); err != nil {
+		t.Fatal(err)
+	}
+	broker := events.NewBroker()
+	observe := func(issue *string) {
+		t.Helper()
+		if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
+			Repo: "acme/widgets", Number: 631, State: "merged", BaseRef: "main", EventAt: time.Now(),
+			IssueKey: issue, AttributionComplete: true, HeadSHA: strings.Repeat("a", 40), MergeCommitSHA: strings.Repeat("b", 40),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readReceipt := func(want *string) *string {
+		t.Helper()
+		var owner, id *string
+		err := pool.QueryRow(ctx, `select issue_key,obligation_id::text from work_pr_finalized
+			where repo='acme/widgets' and number=631`).Scan(&owner, &id)
+		if err != nil || !sameText(owner, want) || (id == nil) != (want == nil) {
+			t.Fatalf("receipt owner=%v obligation=%v (%v); want owner=%v with matching obligation presence", owner, id, err, want)
+		}
+		return id
+	}
+	assertState := func(id, owner, want string) {
+		t.Helper()
+		var state string
+		var cancelled int
+		err := pool.QueryRow(ctx, `select state,
+			(select count(*) from events where issue_key=$2 and type='work.obligation_cancelled'
+				and payload->'payload'->>'obligation_id'=$1)
+			from work_obligations where obligation_id=$1::text::uuid and addressed_issue=$2`, id, owner).Scan(&state, &cancelled)
+		if err != nil || state != want || (cancelled == 1) != (want == "cancelled") {
+			t.Fatalf("obligation %s on %s: state=%q cancel events=%d (%v); want %s", id, owner, state, cancelled, err, want)
+		}
+	}
+	observe(&a)
+	first := readReceipt(&a)
+	assertState(*first, a, "open")
+	observe(&b)
+	second := readReceipt(&b)
+	assertState(*first, a, "cancelled")
+	assertState(*second, b, "open")
+	observe(nil)
+	readReceipt(nil)
+	assertState(*second, b, "cancelled")
+	observe(&a)
+	third := readReceipt(&a)
+	if *third == *first {
+		t.Fatal("returning receipt reused the cancelled obligation")
+	}
+	assertState(*third, a, "open")
+	observe(&a)
+	if replay := readReceipt(&a); *replay != *third {
+		t.Fatal("replaying the same receipt opened another obligation")
+	}
+}
+
+func TestDroppingABindingMovesTheReceiptObligationToItsCarrier(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	owner, carrier := seedHeadIssue(t, ctx, pool, 633), seedHeadIssue(t, ctx, pool, 634)
+	if _, err := pool.Exec(ctx, `update issues set mode='a2' where key in ($1,$2)`, owner, carrier); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into work_pr_bindings(repo,number,issue_key,task_id,carrier_issue)
+		values ('acme/widgets',633,$1,'ship',$2)`, owner, carrier); err != nil {
+		t.Fatal(err)
+	}
+	broker := events.NewBroker()
+	if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
+		Repo: "acme/widgets", Number: 633, State: "merged", BaseRef: "main", IssueKey: &carrier,
+		AttributionComplete: true, HeadSHA: strings.Repeat("a", 40), MergeCommitSHA: strings.Repeat("b", 40),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var priorID string
+	if err := pool.QueryRow(ctx, `select obligation_id::text from work_pr_finalized
+		where repo='acme/widgets' and number=633 and issue_key=$1 and task_id='ship'`, owner).Scan(&priorID); err != nil {
+		t.Fatalf("read the bound receipt and its obligation: %v", err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := store.LockOwners(ctx, tx, store.IssueOwner(owner), store.IssueOwner(carrier)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `delete from work_pr_bindings where repo='acme/widgets' and number=633`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RefreshFinalizedBindings(ctx, tx, broker, owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var oldState, newState string
+	err = pool.QueryRow(ctx, `select old.state, replacement.state
+		from work_pr_finalized f join work_obligations replacement on replacement.obligation_id=f.obligation_id
+			and replacement.addressed_issue=f.issue_key
+		join work_obligations old on old.obligation_id=$1::text::uuid
+		where f.repo='acme/widgets' and f.number=633 and f.issue_key=$2 and f.task_id is null`,
+		priorID, carrier).Scan(&oldState, &newState)
+	if err != nil || oldState != "cancelled" || newState != "open" {
+		t.Fatalf("carrier receipt obligation: old=%q new=%q (%v); want cancelled and open", oldState, newState, err)
 	}
 }

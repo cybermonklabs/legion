@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,6 +24,7 @@ type engineRequest struct {
 	CloseTargets                          []string
 	ClosePlacement                        map[string]*closeCheckPlacement
 	PublishEngineAnswer                   bool
+	DeliveryBindings                      []engineevent.EngineDeliveryPullRequest
 }
 
 type engineIssue struct {
@@ -157,7 +159,11 @@ func (s *server) storeEngineRequest(
 			return answer, false, err
 		}
 	}
-	if err := store.LockOwners(ctx, tx, owners...); err != nil {
+	if req.Kind == "delivery_set" {
+		if err := delivery.LockDeliverySet(ctx, tx, key, req.DeliveryBindings); err != nil {
+			return answer, false, err
+		}
+	} else if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return answer, false, err
 	}
 	issue, err := scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key = $1`, key))

@@ -141,18 +141,11 @@ func TestDeliverySetRetainsItsRevisionAndInvalidatesOnlyForARequestedMember(t *t
 	assertSet(new(int64(3)))
 }
 
-func TestDeliverySetMovesAndDropsBindingsButCannotTakeAnotherIssuesPullRequest(t *testing.T) {
+func TestDeliverySetMovesAndDropsBindings(t *testing.T) {
 	t.Parallel()
 	rig, caller, key, revision := newWorkLedgerRig(t)
 	ctx := t.Context()
 	if _, err := rig.database.Pool.Exec(ctx, `update projects set default_repo='acme/widgets' where key='WORK'`); err != nil {
-		t.Fatal(err)
-	}
-	foreign := createTestIssue(t, rig.handler, "OTHER", "Another project's work")
-	if err := delivery.UpsertPullRequestHead(ctx, rig.database.Pool, rig.deps.Events, delivery.PullRequestHead{
-		Repo: "acme/widgets", Number: 27, HeadSHA: strings.Repeat("a", 40), BaseRef: "main", State: "open",
-		IssueKey: &foreign, AttributionSource: "branch", AttributionComplete: true,
-	}); err != nil {
 		t.Fatal(err)
 	}
 	put := func(recordRevision int, members ...engineevent.EngineDeliveryPullRequest) *httptest.ResponseRecorder {
@@ -177,8 +170,137 @@ func TestDeliverySetMovesAndDropsBindingsButCannotTakeAnotherIssuesPullRequest(t
 	if !rows.Next() || rows.Scan(&number, &task) != nil || number != 31 || task != "corrected" || rows.Next() {
 		t.Fatalf("wanted only corrected binding for pull request 31, got %d/%q", number, task)
 	}
-	rows.Close()
-	requireTaken(t, "refuse a pull request attributed to another project", put(2, pull(27, "foreign")), http.StatusConflict)
+}
+
+func TestDeliverySetDoesNotReserveAnotherIssuesPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		configured bool
+		attributed bool
+		carrierB   bool
+	}{
+		{name: "unconfigured repository"},
+		{name: "attributed elsewhere", configured: true, attributed: true},
+		{name: "attribution discovered after binding", configured: true},
+		{name: "unattributed foreign carrier", configured: true, carrierB: true},
+		{name: "attributed foreign carrier", configured: true, attributed: true, carrierB: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, caller, a, revA := newWorkLedgerRig(t)
+			ctx := t.Context()
+			b := createTestIssue(t, rig.handler, "OTHER", "Canonical delivery issue")
+			token := liveNamedToken(caller.jkt)
+			token.Session, token.Projects = "architect", []string{"OTHER"}
+			rig.broker.Says("other-architect", token)
+			var revB int64
+			if err := rig.database.Pool.QueryRow(ctx, `update issues set mode='a2',
+				claimed_by='{"kind":"session","id":"architect"}', claimed_at=now()
+				where key=$1 returning last_seq`, b).Scan(&revB); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rig.database.Pool.Exec(ctx, `update projects set default_repo='acme/widgets'
+				where key='OTHER' or (key='WORK' and $1)`, tc.configured); err != nil {
+				t.Fatal(err)
+			}
+			observe := func(state string) {
+				t.Helper()
+				if err := delivery.UpsertPullRequestHead(ctx, rig.database.Pool, rig.deps.Events, delivery.PullRequestHead{
+					Repo: "acme/widgets", Number: 27, HeadSHA: strings.Repeat("a", 40), BaseRef: "main", State: state,
+					IssueKey: &b, AttributionSource: "branch", AttributionComplete: true, MergeCommitSHA: strings.Repeat("b", 40),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put := func(issue, holder, carrier, task string, revision, recordRevision int64) *httptest.ResponseRecorder {
+				t.Helper()
+				body := deliverySetWire(revision, "repository")
+				body["expected_record_revision"] = recordRevision
+				body["pull_requests"] = []engineevent.EngineDeliveryPullRequest{
+					{Repo: "acme/widgets", Number: 27, TaskID: task, CarrierIssue: carrier},
+				}
+				return rig.serve(caller.presenting(t, http.MethodPut, "/api/v2/issues/"+issue+"/work-record/delivery-set", holder, body))
+			}
+			if tc.attributed {
+				observe("open")
+			}
+			carrier := a
+			if tc.carrierB {
+				carrier = b
+			}
+			requireTaken(t, "A records the pull request", put(a, "architect", carrier, "proposed", revA, 0), http.StatusOK)
+			bindB := func() {
+				t.Helper()
+				requireTaken(t, "B binds its own pull request", put(b, "other-architect", b, "ship", revB, 0), http.StatusOK)
+			}
+			bindBeforeHead := !tc.configured || tc.carrierB && !tc.attributed
+			if bindBeforeHead {
+				bindB()
+			}
+			if !tc.configured {
+				if _, err := rig.database.Pool.Exec(ctx, `update projects set default_repo='acme/widgets' where key='WORK'`); err != nil {
+					t.Fatal(err)
+				}
+				requireTaken(t, "B still holds the binding after A configures the repository",
+					put(b, "other-architect", b, "ship", revB, 1), http.StatusOK)
+			}
+			observe("merged")
+			var owner string
+			var task *string
+			readReceipt := func() {
+				t.Helper()
+				if err := rig.database.Pool.QueryRow(ctx, `select issue_key,task_id from work_pr_finalized
+					where repo='acme/widgets' and number=27`).Scan(&owner, &task); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !bindBeforeHead {
+				readReceipt()
+				if owner != b || task != nil {
+					t.Fatalf("canonical receipt before B binds: issue=%s task=%v; want %s with no task", owner, task, b)
+				}
+				bindB()
+			}
+			readReceipt()
+			if owner != b || task == nil || *task != "ship" {
+				t.Fatalf("canonical receipt after B binds: issue=%s task=%v; want %s/ship", owner, task, b)
+			}
+		})
+	}
+}
+
+func TestDeliverySetStillRejectsTwoEffectiveBindings(t *testing.T) {
+	t.Parallel()
+	rig, caller, a, revA := newWorkLedgerRig(t)
+	ctx := t.Context()
+	b := createTestIssue(t, rig.handler, "WORK", "Another task on the same repository")
+	var revB int64
+	if err := rig.database.Pool.QueryRow(ctx, `update issues set mode='a2',
+		claimed_by='{"kind":"session","id":"architect"}', claimed_at=now()
+		where key=$1 returning last_seq`, b).Scan(&revB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `update projects set default_repo='acme/widgets' where key='WORK'`); err != nil {
+		t.Fatal(err)
+	}
+	put := func(issue string, revision int64) *httptest.ResponseRecorder {
+		t.Helper()
+		set := deliverySetWire(revision, "repository")
+		set["pull_requests"] = []engineevent.EngineDeliveryPullRequest{
+			{Repo: "acme/widgets", Number: 28, TaskID: "ship", CarrierIssue: issue},
+		}
+		return rig.serve(caller.presenting(t, http.MethodPut, "/api/v2/issues/"+issue+"/work-record/delivery-set", "architect", set))
+	}
+	requireTaken(t, "first effective binding", put(a, revA), http.StatusOK)
+	response := put(b, revB)
+	requireTaken(t, "second effective binding", response, http.StatusConflict)
+	answer := decodeBody[engineevent.EngineHTTPAnswer](t, response)
+	var result engineevent.EngineRequestPlanCannotRunResult
+	if err := json.Unmarshal(answer.Result, &result); err != nil || answer.Reason == nil ||
+		*answer.Reason != "plan_cannot_run" || result.Detail != "pull_request_bound_twice" {
+		t.Fatalf("duplicate binding: %s (%v)", response.Body, err)
+	}
 }
 
 func TestOnlyA2TakesAnArchitectSessionRequest(t *testing.T) {

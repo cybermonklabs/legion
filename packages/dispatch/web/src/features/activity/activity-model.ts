@@ -415,7 +415,7 @@ export type ActivityItem =
 
 export interface ActivityInput {
   events: DispatchEvent[];
-  /** `user_issue_state.last_read_seq`; the Conversation is its only writer. */
+  /** The reader's watermark from `user_issue_state.last_read_seq`. */
   lastReadSeq: number;
   /** Local YYYY-MM-DD. */
   today: string;

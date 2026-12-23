@@ -229,7 +229,7 @@ test("the history leaves out a check's state at a head, as it leaves out the che
 test("the history keeps the original issue write but not its engine copies", () => {
   const at = "2026-11-15T09:00:00Z";
   const events = [
-    event("issue.updated", at, { status: "todo", changed_fields: ["status", "labels", "parent"] }),
+    event("issue.updated", at, { status: "todo", changed: ["status", "labels", "parent"] }),
     event("issue.status_changed", at, {}),
     event("issue.labels_changed", at, {}),
     event("issue.parent_changed", at, {}),

@@ -118,21 +118,31 @@ func lockProtectionPromotion(ctx context.Context, tx pgx.Tx, repo string, bases 
 func promoteProtectedMerges(ctx context.Context, tx pgx.Tx, repo string, bases []string) ([]model.Event, error) {
 	rows, err := tx.Query(ctx, `update work_pr_finalized f set protected_base=true
 		where repo=$1 and base_ref=any($2) and outcome='merged' and not protected_base
-		returning issue_key,number,task_id,base_ref,merged_commit,obligation_id::text,`+currentDeliveryMembership, repo, bases)
+		returning issue_key,(select project_key from issues where key=f.issue_key),
+			number,task_id,base_ref,merged_commit,obligation_id::text,`+currentDeliveryMembership, repo, bases)
 	if err != nil {
 		return nil, err
 	}
 	type promotion struct {
-		issue *string
-		fact  engineevent.EngineWorkFinalized
+		issue, project *string
+		fact           engineevent.EngineWorkFinalized
 	}
 	protected := true
 	promotions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (promotion, error) {
 		p := promotion{fact: engineevent.EngineWorkFinalized{Repo: repo, Outcome: "merged", ProtectedBase: &protected}}
-		err := row.Scan(&p.issue, &p.fact.Number, &p.fact.TaskID, &p.fact.BaseRef, &p.fact.MergedCommit, &p.fact.ObligationID, &p.fact.InDeliverySet)
+		err := row.Scan(&p.issue, &p.project, &p.fact.Number, &p.fact.TaskID, &p.fact.BaseRef, &p.fact.MergedCommit, &p.fact.ObligationID, &p.fact.InDeliverySet)
 		return p, err
 	})
 	if err != nil {
+		return nil, err
+	}
+	projects := make([]string, 0, len(promotions))
+	for _, p := range promotions {
+		if p.project != nil {
+			projects = append(projects, *p.project)
+		}
+	}
+	if err := events.LockEngineProjects(ctx, tx, projects); err != nil {
 		return nil, err
 	}
 	var written []model.Event
