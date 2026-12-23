@@ -2503,7 +2503,7 @@ func identityOrder(a, b State) int {
 // checkOrder ranks two records' copies of one check for MergeStates, above zero where a ranks
 // higher: the higher run id, as checkRunIDIsOlder keeps it, then the later time it was observed
 // at, a time that reads ranking above one that does not (observedOrder), then the further status
-// (progressRank), then a conclusion over none, then the conclusion, and last the rest of the copy
+// (CheckRunProgressRank), then a conclusion over none, then the conclusion, and last the rest of the copy
 // as written, so two copies that differ in anything rank the same way in any order. Of two copies
 // of one run neither of which carries a time, the one that finished ranks highest, where the
 // listener would keep whichever came last.

@@ -23,13 +23,16 @@ const (
 	windowReadinessSweepLease = "merge-window-github-readiness-sweep"
 	// windowReadinessSweepInterval is the minimum gap between sweeps.
 	windowReadinessSweepInterval = 5 * time.Minute
-	// windowReadinessSweepTimeout bounds one repository sweep. Two attempts fit in the
-	// 15-minute coverage limit.
+	// windowReadinessSweepTimeout bounds one repository sweep.
+	// 578 candidates took an estimated 95 GitHub seconds. At 18 seconds per minute
+	// that is 5m17s before storage; two complete 6m30s attempts fit the 15-minute limit.
 	windowReadinessSweepTimeout = 6*time.Minute + 30*time.Second
 	// windowReadinessSweepShare and windowReadinessEventShare cap each reader's GraphQL
 	// time per minute independently of the ordinary window and CI readers.
+	// In a 24-hour window of production GitHub receipts, the busiest installation's
+	// active-minute p95 was 18.08 s for ordinary window reads and 4.08 s for CI rollups.
 	windowReadinessSweepShare = 18 * time.Second
-	windowReadinessEventShare = 6 * time.Second
+	windowReadinessEventShare = 6 * time.Second // a measured 2.2s batch becomes 22s after pacing
 	// windowReadinessCheckBatch bounds the number of full candidate reads in one query.
 	windowReadinessCheckBatch = 20
 )
