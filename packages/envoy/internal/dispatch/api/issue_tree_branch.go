@@ -8,9 +8,11 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-
-	"github.com/jackc/pgx/v5"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -69,11 +71,13 @@ func parseIssueTreeQuery(values url.Values, who model.Actor, projectScope string
 		if asked.branch != "" || asked.kind != "" {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "comments_before does not go beside branch or kind")
 		}
-		p, ok := parseThreadPosition(before)
-		if !ok {
+		at, id, _ := strings.Cut(before, ",")
+		stamp, timeErr := time.Parse(threadActivityTime, at)
+		parsed, idErr := uuid.Parse(id)
+		if timeErr != nil || idErr != nil || stamp.UTC().Format(threadActivityTime)+","+parsed.String() != before {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "comments_before must be <made_at>,<id>")
 		}
-		asked.before = &treeCommentPosition{madeAt: p.at, id: p.id}
+		asked.before = &treeCommentPosition{madeAt: stamp, id: parsed.String()}
 	}
 	if text := values.Get("cursor"); text != "" {
 		if len(text) > 4096 {
