@@ -69,4 +69,54 @@ theorem selectedWakeFrame (r : Runner Original) (n : Nat) (issue : IssueId) (ask
 
 #print axioms selectedWakeFrame
 
+private theorem routedWakeGuard {s t : RuleRunner.State} {e : RuleRunner.Event} {issue : IssueId}
+    (limits : Limits) (configured : s.native.limits = some limits)
+    (move : RuleRunner.Step Original s .daemon e t) (seen : timedEvent e = some (wakeLabel issue)) :
+    Original.permitsWake s issue ∧ (∀ cursor, s.gap = some cursor → cursor.connected = true) := by
+  rcases wakeRouting seen with rfl | rfl
+  · constructor
+    · have guard : ∃ f, Original.permitsNativeFleet s (wakeLabel issue) f := by
+        cases move <;> exact ⟨_, by assumption⟩
+      obtain ⟨f, guard⟩ := guard
+      unfold RuleRunner.Rules.permitsNativeFleet at guard
+      rw [configured] at guard
+      exact guard.2
+    · intro cursor found
+      have noGap : s.gap = none := by cases move <;> assumption
+      rw [noGap] at found
+      cases found
+  · cases move
+    expose_names
+    have guard := native
+    unfold RuleRunner.Rules.permitsNativeGap at guard
+    rw [configured] at guard
+    unfold RuleRunner.Rules.permitsNativeFleet at guard
+    rw [configured] at guard
+    refine ⟨guard.2, ?_⟩
+    intro other found
+    have same := Option.some.inj (tracked.symm.trans found)
+    subst other
+    cases move
+    exact (show Part.daemon ≠ .daemon ∨ cursor.connected = true from by assumption).resolve_left (fun h => h rfl)
+
+/-- A configured wake of this registration requires the current native
+owner and a connected replay cursor, if replay is attached. These are
+simultaneous requirements of the one actual edge. -/
+theorem offeredWakeNeedsJointCut {s t : RuleRunner.State} {e : RuleRunner.Event}
+    (limits : Limits) (configured : s.native.limits = some limits) (key : EscalationKey) (ask : Nat)
+    (waiting : CurrentWait s key ask)
+    (move : RuleRunner.Step Original s .daemon e t) (seen : timedEvent e = some (wakeLabel key.issue)) :
+    RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∧
+      (∀ cursor, s.gap = some cursor → cursor.connected = true) := by
+  obtain ⟨guard, online⟩ := routedWakeGuard limits configured move seen
+  obtain ⟨actual, payload, registered, found, _, _, _, authorized⟩ := guard
+  obtain ⟨samePayload, stored, belongs, _, registration, _, _⟩ := waiting
+  have same := Option.some.inj (registered.symm.trans registration)
+  subst actual
+  have payloadEq := Option.some.inj (found.symm.trans stored)
+  subst payload
+  exact ⟨belongs ▸ authorized.resolve_right (by decide), online⟩
+
+#print axioms offeredWakeNeedsJointCut
+
 end Engine.V7.Contracts.Proofs.R9
