@@ -80,7 +80,6 @@ import type { ChannelNotificationOutcome } from "./envoy-channel-server"
 import type { InboxTakenReport } from "./inbox-taken-report"
 import { attemptOfInboxRow } from "./inbox-uuid"
 import {
-  HANDOFF_RETRY_MS,
   type InboxDrop,
   InboxDropError,
   type InboxHold,
@@ -90,7 +89,6 @@ import {
   InboxRowUnsavedError,
   InboxUnansweredError,
   inboxLineUUID,
-  RECEIPTS_BACKOFF_MAX_MS,
 } from "./legion-inbox"
 import { ModRequestNotSentError, ModRequestUnansweredError, writeClass } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
@@ -111,6 +109,9 @@ import {
 const ACCEPT_TIMEOUT_MS = 10_000
 
 export const HANDOFF_ROUTE_RECHECK_MS = 10 * 60_000
+
+const DISPATCH_RETRY_MS = 1_000
+const DISPATCH_RETRY_MAX_MS = 30_000
 
 const PICTURES_TIMEOUT_MS = 20_000
 
@@ -348,7 +349,7 @@ function mayHaveBeenPosted(error: unknown): boolean {
   )
 }
 
-function handoffRouteAbsent(error: unknown): boolean {
+function routeAbsent(error: unknown): boolean {
   return (
     error instanceof DispatchServiceError &&
     error.fromDispatch &&
@@ -485,6 +486,7 @@ export interface UserTurnRouterOptions {
   readonly commandWaitingMs?: number
   readonly nativeSends?: () => Promise<readonly NativeSendText[]>
   readonly retryAfter?: (retry: () => void, ms: number) => void
+  readonly signal?: AbortSignal
 }
 
 type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
@@ -712,7 +714,26 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     handoffRouteAbsentAt === undefined ||
     state.now() - handoffRouteAbsentAt >= HANDOFF_ROUTE_RECHECK_MS
   const retryAfter = options.retryAfter ?? retryWithTimer
-  const handoffsHeld = new Map<string, OwedHandoffRecord>()
+  /** The waits of one write Dispatch has not taken yet. Past shutdown no wait is armed, and one
+   *  armed before it never ends, so nothing asks Dispatch again once the plugin stops. */
+  const retrySchedule = (): (() => Promise<void>) => {
+    let wait = DISPATCH_RETRY_MS
+    return () => {
+      const waited = Promise.withResolvers<void>()
+      if (options.signal?.aborted === true) return waited.promise
+      retryAfter(() => {
+        if (options.signal?.aborted !== true) waited.resolve()
+      }, wait)
+      wait = Math.min(wait * 2, DISPATCH_RETRY_MAX_MS)
+      return waited.promise
+    }
+  }
+  /** Dispatch takes an attempt's receipts, handoff record and clear only from the session that
+   *  accepted it, which this one is no longer after a /clear. */
+  const receiptActor = (key: string): string =>
+    acceptedBy.get(key) ??
+    [...lateWrites.values()].find((late) => late.key === key)?.actor ??
+    options.sessionId()
   const recordsHandoff = (): boolean => receiptBridge && handoffRouteServed()
   const inboxReceipts = options.inbox?.receipts
   if (receiptBridge !== (inboxReceipts !== undefined)) {
@@ -756,7 +777,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       saveRow: (hold, row) => rehanded(hold, row),
       unread: (hold, _reason, taken) => answerUnreadLine(state, hold, taken),
       taken: (hold, taken) => answerTakenLine(hold, taken),
-      handedOver: (hold) => recordHandoff(hold),
+      handedOver: (hold) => recordHandoff(state, hold),
     })
   }
 
@@ -769,7 +790,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const started = Date.now()
     try {
       await dispatch.recordMessageDeliveryHandoff(attempt.messageId, attempt.attempt, {
-        actor: { kind: "session", id: options.sessionId() },
+        actor: {
+          kind: "session",
+          id: receiptActor(handledAttemptKey(attempt.messageId, attempt.attempt)),
+        },
       })
     } catch (refusal) {
       return { refusal }
@@ -788,14 +812,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     owed: () => boolean,
   ): OwedHandoffRecord => {
     const send = `the Send of attempt ${attempt.attempt} of message ${attempt.messageId}`
-    let wait = HANDOFF_RETRY_MS
+    const pause = retrySchedule()
     let held = false
-    const pause = (): Promise<void> => {
-      const waited = Promise.withResolvers<void>()
-      retryAfter(waited.resolve, wait)
-      wait = Math.min(wait * 2, RECEIPTS_BACKOFF_MAX_MS)
-      return waited.promise
-    }
     const late = async (): Promise<void> => {
       for (;;) {
         await pause()
@@ -813,7 +831,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           )
           return
         }
-        if (handoffRouteAbsent(asked.refusal)) handoffRouteRefusedSince ??= state.now()
+        if (routeAbsent(asked.refusal)) handoffRouteRefusedSince ??= state.now()
       }
     }
     const step = async (): Promise<"handed" | "refused" | "held"> => {
@@ -834,7 +852,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         )
         return "refused"
       }
-      if (handoffRouteAbsent(refusal)) {
+      if (routeAbsent(refusal)) {
         const now = state.now()
         handoffRouteRefusedSince ??= now
         if (!owed()) {
@@ -868,7 +886,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     return { step, pause }
   }
 
-  const recordHandoff = async (hold: InboxHold): Promise<"refused" | "wait" | undefined> => {
+  const recordHandoff = async (
+    receipts: ReceiptTurnState,
+    hold: InboxHold,
+  ): Promise<"refused" | undefined> => {
     const key = heldAttempt(hold)
     const attempt =
       key === undefined
@@ -883,17 +904,21 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return undefined
     }
     const id = handledAttemptKey(attempt.messageId, attempt.attempt)
-    const record =
-      handoffsHeld.get(id) ??
-      owedHandoffRecord(attempt, key, () => key !== undefined && state.handoffOwed(key))
-    const step = await record.step()
-    if (step === "held") {
-      handoffsHeld.set(id, record)
-      return "wait"
+    // The bridge keeps no record of a handoff_refused ack, so it asks again after a dropped
+    // connection or a restart, when no reservation is left to show the Send was given up.
+    if (receipts.handoffRefused(id)) return "refused"
+    const record = owedHandoffRecord(
+      attempt,
+      key,
+      () => key !== undefined && state.handoffOwed(key),
+    )
+    for (;;) {
+      const step = await record.step()
+      if (step === "handed") return undefined
+      if (step === "refused") break
+      await record.pause()
     }
-    handoffsHeld.delete(id)
-    if (step === "handed") return undefined
-    if (key !== undefined) await actOnAttempt(key, () => state.retireReservation(key))
+    await actOnAttempt(id, () => receipts.refuseHandoff(id))
     return "refused"
   }
 
@@ -904,10 +929,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
       if (dispatch === undefined) throw new Error("Dispatch is not configured to clear a handoff")
       await dispatch.clearMessageDeliveryHandoff(attempt.messageId, attempt.attempt, {
-        actor: { kind: "session", id: options.sessionId() },
+        actor: { kind: "session", id: receiptActor(key) },
       })
     } catch (error) {
-      if (!handoffRouteAbsent(error)) {
+      if (!routeAbsent(error)) {
         warn(
           `could not clear the handoff record of attempt ${attempt.attempt} of message ${attempt.messageId} in Dispatch, which a later pass asks again: ${messageFor(error)}`,
         )
@@ -934,7 +959,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     await receipts.rowUnsyncedAtBridge(key)
     rememberBounded(cannotTell, key, ANSWERED_DELIVERIES_MAX)
     if (lateWrite(hold) === undefined) {
-      const actor = acceptedBy.get(key) ?? options.sessionId()
+      const actor = receiptActor(key)
       lateWrites.set(hold[1], {
         key,
         messageId: attempt.messageId,
@@ -965,23 +990,45 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       }
       return
     }
-    await actOnAttempt(key, async () => {
-      if (takenPosted.has(key) || (late !== undefined && lateWrites.get(hold[1]) !== late)) return
-      try {
-        await syncedWrite({
-          report: taken,
-          delivery: { id: attempt.messageId, attempt: attempt.attempt },
-          actor: late?.actor ?? options.sessionId(),
-        })
-      } catch (error) {
-        if (!refusedForGood(error)) throw error
-        warn(
-          `Dispatch refused the taken receipt of attempt ${key} for good, so the Legion bridge's taken line of it is acknowledged with none posted: ${messageFor(error)}`,
-        )
-        return
-      }
-      rememberBounded(takenPosted, key, ANSWERED_DELIVERIES_MAX)
-    })
+    const pause = retrySchedule()
+    let held = false
+    for (;;) {
+      const ended = await actOnAttempt(key, async (): Promise<boolean> => {
+        if (takenPosted.has(key) || (late !== undefined && lateWrites.get(hold[1]) !== late)) {
+          return true
+        }
+        try {
+          await syncedWrite({
+            report: taken,
+            delivery: { id: attempt.messageId, attempt: attempt.attempt },
+          })
+        } catch (error) {
+          // A newer replica, or Dispatch rolled forward, takes the report this router has no
+          // route for, so the line waits for it; Dispatch's own 400 refuses its form, which
+          // every later post of the same report repeats.
+          if (routeAbsent(error)) {
+            if (!held) {
+              held = true
+              warn(
+                `Dispatch has no route for the taken receipt of attempt ${key}, as a build older than this plugin's or an older replica during a rolling deploy answers, so the Legion bridge's taken line of it waits unacknowledged, with the receipts connection kept open, and the receipt is asked again until Dispatch takes it: ${messageFor(error)}`,
+              )
+            }
+            return false
+          }
+          const formRefused =
+            error instanceof DispatchServiceError && error.fromDispatch && error.status === 400
+          if (!refusedForGood(error) && !formRefused) throw error
+          warn(
+            `Dispatch refused the taken receipt of attempt ${key} for good, so the Legion bridge's taken line of it is acknowledged with none posted: ${messageFor(error)}`,
+          )
+          return true
+        }
+        rememberBounded(takenPosted, key, ANSWERED_DELIVERIES_MAX)
+        return true
+      })
+      if (ended) return
+      await pause()
+    }
   }
 
   const confirmAs = async (actor: string, messageId: string, attempt: number): Promise<void> => {
@@ -1020,7 +1067,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       )
     }
     void syncedWrite({ taken: { sessionId: rowRecipient, messageId: attempt.messageId }, key })
-    const actor = acceptedBy.get(key) ?? options.sessionId()
+    const actor = receiptActor(key)
     void nativeWrite(key, () => confirmAs(actor, attempt.messageId, attempt.attempt)).catch(
       (error: unknown) =>
         warn(`could not confirm the native write of attempt ${key}: ${messageFor(error)}`),
@@ -1042,7 +1089,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     state.kind === "receipt"
       ? state.saveLateWrites(
           [...lateWrites].map(
-            ([uuid, { key, row, take }]): LateWrite => ({ key, uuid, row, take }),
+            ([uuid, { key, actor, row, take }]): LateWrite => ({ key, uuid, actor, row, take }),
           ),
         )
       : Promise.resolve()
@@ -1623,7 +1670,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     | {
         readonly report: InboxTakenReport
         readonly delivery: Pick<DispatchDelivery, "id" | "attempt">
-        readonly actor: string
       }
 
   const keepTakes = async (sync: Promise<void>): Promise<void> => {
@@ -1647,14 +1693,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const postReport = async (
     report: InboxTakenReport,
     delivery: Pick<DispatchDelivery, "id" | "attempt">,
-    actor: string,
   ): Promise<void> => {
     const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
     if (dispatch === undefined) throw new Error("Dispatch is not configured to record a take")
     await posted(
       delivery,
       dispatch.confirmMessageDeliveryWritten(delivery.id, delivery.attempt, {
-        actor: { kind: "session", id: actor },
+        actor: {
+          kind: "session",
+          id: receiptActor(handledAttemptKey(delivery.id, delivery.attempt)),
+        },
         taken: report,
       }),
     )
@@ -1667,7 +1715,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return taking
     }
     if ("watched" in write) return postWatched(write.watched)
-    if ("report" in write) return postReport(write.report, write.delivery, write.actor)
+    if ("report" in write) return postReport(write.report, write.delivery)
     return keepTakes(write)
   }
 
@@ -1727,7 +1775,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   const restoredActor = options.sessionId()
-  for (const { key, uuid, row, take } of state.kind === "receipt" ? state.lateWrites() : []) {
+  for (const { key, uuid, actor = restoredActor, row, take } of state.kind === "receipt"
+    ? state.lateWrites()
+    : []) {
     const attempt = parseAttemptKey(key)
     if (attempt === undefined) continue
     const late: LateWatch = {
@@ -1736,12 +1786,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       confirm: () =>
         confirmWrite(
           () => options.dispatch(ACCEPT_TIMEOUT_MS),
-          restoredActor,
+          actor,
           attempt.messageId,
           attempt.attempt,
         ),
       restored: true,
-      actor: restoredActor,
+      actor,
       row,
       take,
     }
@@ -2291,11 +2341,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             state.uncover(key)
             takeByAnswer()
             await bridgeTake(state, key, bridgeWritten)
-            void syncedWrite({
-              report: { reason: "row_unsaved" },
-              delivery,
-              actor: acceptingSessionId,
-            }).catch((reportError: unknown) => warn(replyWarning(delivery.id, reportError)))
+            void syncedWrite({ report: { reason: "row_unsaved" }, delivery }).catch(
+              (reportError: unknown) => warn(replyWarning(delivery.id, reportError)),
+            )
             for (const address of pictures.shown) shownPictures.add(address)
             return "taken"
           }
@@ -2331,7 +2379,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                 messageId: turn.messageId,
                 confirm,
                 restored: false,
-                actor: acceptingSessionId,
+                actor: receiptActor(key),
                 row,
                 take: false,
               })
@@ -2382,6 +2430,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           } else {
             state.uncover(key)
             if (!receiptBridge && !(error instanceof InboxLegacyConflictError)) await unhand(state)
+            // A Send given up at its handoff record settles here, so the relay neither offers it
+            // again, to be accepted anew, nor shows a failure notice of it.
+            if (state.kind === "receipt" && state.handoffRefused(key)) return "refused"
           }
           throw error
         }
@@ -2783,9 +2834,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     delivery: Pick<DispatchDelivery, "id" | "attempt">,
     report: InboxTakenReport,
   ): Promise<void> => {
-    const key = handledAttemptKey(delivery.id, delivery.attempt)
-    await syncedWrite({ report, delivery, actor: acceptedBy.get(key) ?? options.sessionId() })
-    await records.takenStatusPosted(key)
+    await syncedWrite({ report, delivery })
+    await records.takenStatusPosted(handledAttemptKey(delivery.id, delivery.attempt))
   }
 
   const answerByRecord = async (
@@ -2822,7 +2872,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               : undefined,
           )
         } else {
-          await syncedWrite({ report: taken, delivery, actor: options.sessionId() })
+          await syncedWrite({ report: taken, delivery })
           rememberBounded(takenPosted, key, ANSWERED_DELIVERIES_MAX)
           await recordReply(key)
           takenReports.delete(key)

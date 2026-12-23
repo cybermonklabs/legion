@@ -732,12 +732,13 @@ test("a handoff line whose record Dispatch refused for good is acknowledged hand
   ])
 })
 
-/** A notifier on `inbox` whose waits before a handoff record is asked again are listed in `waits`
- *  and tried only when the row fires `retries`, and whose reopenings of the receipts connection are
- *  listed in `reopens` and never made. */
-function handoffNotifier(inbox: Awaited<ReturnType<typeof bridge>>) {
-  const waits: number[] = []
-  const retries: (() => void)[] = []
+// While Dispatch does not take a Send's handoff record, the host's answer to the bridge's handoff
+// line stays pending, as the host asks Dispatch again on its own timer: the line's ack waits with
+// the receipts connection kept open, so another line on it keeps its ack, and the handoff ack comes
+// on that same connection once the record is taken. Control: a teardown that ends the connection
+// at a record not taken.
+test("a handoff line whose record waits keeps the receipts connection open, another line on it is acknowledged, and its ack comes on that connection", async () => {
+  const inbox = await bridge(() => undefined)
   const reopens: number[] = []
   const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, {
     signal: inbox.signal,
@@ -745,71 +746,26 @@ function handoffNotifier(inbox: Awaited<ReturnType<typeof bridge>>) {
       reopens.push(ms)
       return () => undefined
     },
-    retryHandoffAfter: (retry, ms) => {
-      waits.push(ms)
-      retries.push(retry)
-      return () => undefined
-    },
   })
-  return { notifier, waits, retries, reopens }
-}
-
-// While Dispatch does not take a Send's handoff record, the host answers the bridge's handoff line
-// `wait`: the line's ack stays pending and the record is asked again on the retry timer, with the
-// receipts connection kept open, so another line on it keeps its ack, and the handoff ack comes on
-// that same connection once the record is taken. Control: today's teardown, which ends the
-// connection at a record not taken.
-test("a handoff line whose record waits keeps the receipts connection open across its tries, another line on it is acknowledged, and its ack comes on that connection", async () => {
-  const inbox = await bridge(() => undefined)
-  const { notifier, retries, reopens } = handoffNotifier(inbox)
-  const answers: ("wait" | undefined)[] = ["wait", "wait", undefined]
+  const recording = Promise.withResolvers<undefined>()
   const { host, handoffs } = recordingHost([["evt-saved", "uuid-saved"]], {
-    handedOver: async () => answers.shift(),
+    handedOver: () => recording.promise,
   })
   notifier.receipts?.bind(host)
   const receipts = await until("the receipts connection", () => inbox.receipts[0])
   send(receipts, { kind: "handoff", id: "evt-send", uuid: "uuid-send" })
-  await until(
-    "the record's next try, its ack, or a reopening",
-    () => retries.length > 0 || inbox.acks().length > 0 || reopens.length > 0,
-  )
-  expect(reopens).toEqual([])
-  expect(inbox.acks()).toEqual([])
+  await until("the record asked", () => handoffs.length === 1)
   send(receipts, { kind: "taken", id: "evt-other", uuid: "uuid-other" })
   await until("the other line's acknowledgement", () => inbox.acks().length > 0)
   expect(inbox.acks()).toEqual([{ kind: "ack", id: "evt-other", uuid: "uuid-other", of: "taken" }])
-  for (const tries of [2, 3]) {
-    for (const retry of retries.splice(0)) retry()
-    await until("the record asked again", () => handoffs.length === tries)
-  }
+  expect(reopens).toEqual([])
+  recording.resolve(undefined)
   await until("the handoff line's acknowledgement", () => inbox.acks().length === 2)
   expect(inbox.acks()[1]).toEqual({ kind: "ack", id: "evt-send", uuid: "uuid-send", of: "handoff" })
+  expect(handoffs).toHaveLength(1)
   expect(inbox.receipts).toHaveLength(1)
   expect(receipts.destroyed).toBe(false)
   expect(reopens).toEqual([])
-})
-
-// The tries of a handoff record that waits are 1 s apart, then twice the wait before, up to 30 s.
-test("a handoff line whose record waits is asked again after 1 s, each wait doubling up to 30 s", async () => {
-  const inbox = await bridge(() => undefined)
-  const { notifier, waits, retries, reopens } = handoffNotifier(inbox)
-  const { host, handoffs } = recordingHost([["evt-saved", "uuid-saved"]], {
-    handedOver: async () => (handoffs.length <= 7 ? "wait" : undefined),
-  })
-  notifier.receipts?.bind(host)
-  const receipts = await until("the receipts connection", () => inbox.receipts[0])
-  send(receipts, { kind: "handoff", id: "evt-send", uuid: "uuid-send" })
-  for (let tries = 1; tries <= 7; tries += 1) {
-    await until(
-      "the record's next try, its ack, or a reopening",
-      () => retries.length > 0 || inbox.acks().length > 0 || reopens.length > 0,
-    )
-    expect(retries).toHaveLength(1)
-    for (const retry of retries.splice(0)) retry()
-    await until("the record asked again", () => handoffs.length === tries + 1)
-  }
-  await until("the handoff line's acknowledgement", () => inbox.acks().length > 0)
-  expect(waits).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000])
 })
 
 // A transcript_unread line that carries the bridge's report of the take hands that report to the
