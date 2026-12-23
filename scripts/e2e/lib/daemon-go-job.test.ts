@@ -3526,6 +3526,7 @@ test.each([
   ["tested-tree allowance", "TestAllowedOnlyByTheTestedTree", 0, false],
   ["test also selected by CI", "TestOptInCorpus", 4, false],
   ["missing skip detail", "TestPrioritiesReadTimeOnTheClock", 3, false],
+  ["missing policy report", "TestPrioritiesReadTimeOnTheClock", 3, false],
   ["skip before a repeated pass", "TestArtifact/database", 4, false],
   ["evaluated opt-in selector", "TestOptInCorpus", 4, false],
   ["skip-only report with different wording", "TestPrioritiesReadTimeOnTheClock", 4, false],
@@ -3536,6 +3537,8 @@ test.each([
   ["stale allowance in a race build", "TestPrioritiesReadTimeOnTheClock", 1, true],
   ["whole-package opt-in", "TestOptInCorpus", 0, true],
   ["normalized Envoy directory", "TestArtifact/database", 4, false],
+  ["older checkout with a skipped subtest", "TestArtifact/database", 0, false],
+  ["older checkout with a skipped named test", "TestPrioritiesReadTimeOnTheClock", 4, false],
 ] as const)(
   "the client judges an Envoy %s using CI's database skip rule",
   (scenario, skipped, code, whole) => {
@@ -3543,6 +3546,7 @@ test.each([
     const Package = "github.com/sjawhar/envoy/internal/dispatch/api";
     const checker = "packages/envoy/scripts/database-skips.sh";
     const policy = readFileSync(join(root, checker), "utf8");
+    const older = scenario.startsWith("older checkout");
     const skipOnly = scenario === "skip-only report with different wording";
     const race =
       scenario === "allowance outside a race build" ||
@@ -3591,6 +3595,10 @@ ${scenario === "test also selected by CI" ? 'go_test_part(name = "api_ci_test", 
           ? fixturePolicy.replace("TestPrioritiesReadTimeOnTheClock", skipped)
           : fixturePolicy,
     });
+    if (older) {
+      fixtureGit(repo, ["rm", "--", checker]);
+      fixtureGit(repo, ["commit", "-qm", "tested tree without the skip checker"]);
+    }
     const goLog = join(dir, "go.log");
     const tests = skipOnly
       ? [skipped]
@@ -3756,14 +3764,22 @@ esac
       }
     );
     expect(ran.exitCode, ran.stderr.toString()).toBe(0);
+    // The new client carries the checker, even though the revision it runs does not.
+    if (older) {
+      mkdirSync(dirname(join(repo, checker)), { recursive: true });
+      copyFileSync(join(root, checker), join(repo, checker));
+    }
     if (
       scenario === "missing skip detail" ||
+      scenario === "missing policy report" ||
       scenario === "missing disposition" ||
       scenario === "substituted subtest"
     ) {
       const path = join(fixture, "run.json");
       const run = JSON.parse(readFileSync(path, "utf8"));
-      if (scenario === "missing skip detail") {
+      if (scenario === "missing policy report") {
+        run.database_skip_checks[0] = null;
+      } else if (scenario === "missing skip detail") {
         run.database_skip_checks[0].tests = [];
       } else if (scenario === "substituted subtest") {
         run.database_skip_checks[0].tests[0].test = "TestArtifact/different";
@@ -3777,6 +3793,27 @@ esac
     const result = step(join(dir, "out"), {}, whole ? "*" : tests.join(","), selection);
     const stdout = result.stdout.toString();
     expect({ code: result.exitCode, stdout }).toMatchObject({ code });
+    if (older) {
+      expect(
+        stdout.split("\n").filter((line) => line.includes(checker) && line.includes("not applied"))
+      ).toHaveLength(1);
+      expect(stdout).not.toContain("ALLOWED SKIP");
+      if (skipped.includes("/")) {
+        expect(stdout).toContain(
+          `RESULT TestArtifact pass packages=${packageDir} skipped_subtests=1`
+        );
+        expect(stdout).toContain("VERDICT pass\n");
+      } else {
+        expect(stdout).toContain(`RESULT ${skipped} skip`);
+        expect(stdout).toContain(`VERDICT skip tests=${skipped}\n`);
+      }
+      return;
+    }
+    if (scenario === "missing policy report") {
+      expect(result.stderr.toString()).toContain("no database skip verdict for Envoy step");
+      expect(stdout).not.toContain("VERDICT pass\n");
+      return;
+    }
     if (scenario === "missing skip detail" || scenario === "substituted subtest") {
       expect(result.stderr.toString()).toContain("no Envoy skip detail");
       expect(stdout).not.toContain("VERDICT pass\n");

@@ -72,7 +72,8 @@
 // (20261206010100_priority_members_fields.up.sql), a lock-only body with control flow (`if …
 // else`), which only trigger functions call, directly or through priority_members_trigger_lock, so
 // no statement the server's Go code sends takes its lock past the helpers. The server's code holds
-// none of these forms; review, not this rule, holds a new one to it.
+// one of these forms, a lock clause passed as a parameter (api/going_grant.go's goingTokenCaller;
+// cmd/dispatch/doc.go says more); review, not this rule, holds it and any new one to it.
 //
 // An exemption's reason is checked as far as its statement shows it (reason.problem): a row lock
 // whose answer its caller reads selects data, neither a constant, a bare advisory lock nor a call
@@ -268,6 +269,8 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/api/going.go": {
 		"appendGoingEvent": {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}},
 		"goingNextFrame":   {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/going_grant.go": {
+		"goingGrantCallerOn": {{"from going_run_grants where run_id = $1::uuid for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/inbox_read.go": {
 		"markInboxReadAgentReplies": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
 	"internal/dispatch/api/message_delivery.go": {
@@ -334,7 +337,9 @@ var Exemptions = map[string]map[string][]exemption{
 			{"from artifacts where id = $1 and issue_key is null for no key update", rowLockReadsItsAnswer},
 			{"from issues where key = $1 for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/goingrun/lease.go": {
-		"lockLease": {{"with lease as materialized ( select lease_ends_at from going_runs", lockInsideALargerStatement}}},
+		"ReleaseInstance": {{"select id::text from going_runs where lease_owner = $1 and state = 'working' order by id for no key update", rowLockReadsItsAnswer}},
+		"ReserveDecision": {{"with held as materialized ( select id, lease_ends_at,", lockInsideALargerStatement}},
+		"lockLease":       {{"with lease as materialized ( select lease_ends_at from going_runs", lockInsideALargerStatement}}},
 	"internal/dispatch/goingrun/terminal.go": {
 		"Stop": {{"select r.state from going_runs r where", rowLockReadsItsAnswer}}},
 	"internal/dispatch/graphcensus/backfill_asks.go": {

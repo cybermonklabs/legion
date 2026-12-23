@@ -627,6 +627,15 @@ check_steps=$(jq -c --slurpfile steps <(printf '%s' "$step_json") '
   $steps[0] | to_entries[] | select(.value.dir == "packages/envoy") |
   {index: .key, whole: (.value.whole_package // false), check: $run.database_skip_checks[.key]}
 ' "$out/run.json") || exit 3
+# Use the patched test index, not the staged checker's presence or the report's absence.
+if [ -n "$check_steps" ]; then
+  checker=packages/envoy/scripts/database-skips.sh
+  tested_checker=$(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- "$checker") || exit 3
+  if [ -z "$tested_checker" ]; then
+    printf 'The tested tree has no %s; the Envoy database skip rule is not applied.\n' "$checker"
+    check_steps=''
+  fi
+fi
 while IFS= read -r step; do
   [ -n "$step" ] || continue
   number=$(jq -er '.index + 1' <<<"$step") || exit 3
