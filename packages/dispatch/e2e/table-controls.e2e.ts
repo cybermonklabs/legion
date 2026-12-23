@@ -115,6 +115,7 @@ import { holdReadMarks, seedAgentThread, seedCommentThread, THREAD_SESSION } fro
 import {
   bandHeadings,
   bandLabel,
+  chooseView,
   countsOf,
   drawnIds,
   lastActivity,
@@ -1010,9 +1011,7 @@ test("the four parameters this change adds ride in the address and survive a rel
   );
 
   // The drawer's own state is its own: narrowing it over the project List writes no parameter.
-  // The narrowing takes in the drawer: its bar takes the narrow layout in every window 768 px
-  // wide or wider, so no chip stands in its line, Filter's badge stands for the one narrowing,
-  // and the open panel lists it at its top with its remove control (R8).
+  // The drawer's Filter badge and the selected question option both describe its narrowing.
   await openIssuesTab(page, scene.project, "List");
   await expect(page.locator("[data-issue-row]").first()).toBeVisible();
   const before = page.url();
@@ -1023,10 +1022,9 @@ test("the four parameters this change adds ride in the address and survive a rel
   const peekBar = controlRow(peek);
   await expect(control(peekBar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
   await expect(control(peekBar, CONTROL.chip), "a chip stands in the drawer's line").toHaveCount(0);
-  await expect(
-    (await openFilterPanel(page, peek)).getByRole("button", { name: REMOVE_CHIP }),
-    "the drawer's Filter panel does not list its narrowing"
-  ).toHaveCount(1);
+  const { options, trigger } = await openInboxOptions(page, peek, "type");
+  await expect(options.getByRole("option", { selected: true })).toHaveAccessibleName(/^Question,/);
+  await trigger.click();
   await closeControlPanel(peek);
   expect(page.url(), "the drawer wrote its narrowing into the page's address").toBe(before);
 });
@@ -1085,6 +1083,31 @@ async function barChip(
   );
 }
 
+/** Open one compact field in the Inbox surface that owns the filter. */
+async function openInboxOptions(page: Page, within: Locator, field: string) {
+  const panel = await openFilterPanel(page, within);
+  const trigger = panel.getByRole("button", { exact: true, name: `Filter by ${field}` });
+  await trigger.click();
+  const options = panel.getByRole("listbox", { name: new RegExp(`^${field} options$`, "iu") });
+  await expect(options).toBeVisible();
+  return { options, trigger };
+}
+
+/** Read a stored native radio without changing it, then shut only its nested choices. */
+async function expectInboxViewChoice(
+  menu: Locator,
+  section: string,
+  value: string,
+  message: string
+): Promise<void> {
+  const field = menu.getByRole("button", { exact: true, name: section });
+  await field.click();
+  const choice = displayChoice(menu, section, value);
+  await expect(choice, message).toBeChecked();
+  await choice.press("Escape");
+  await expect(choice).toBeHidden();
+}
+
 /** Every option each Inbox field offers on the k-keep row's seed. */
 const INBOX_FIELD_OPTIONS = {
   assignee: ["unassigned", "alice", "bob", "carol"],
@@ -1137,12 +1160,11 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   const { rows } = await seedEveryField();
   const at = await lastActivity();
   const main = page.getByTestId("main-content");
-  const chips = control(controlRow(main), CONTROL.chip);
   await page.goto("/?assignee=everyone");
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
 
-  // Each narrowing in turn: only the matching rows are left, a chip is in the bar, and every
-  // option of each other field counts the rows that the narrowing kept.
+  // Each narrowing in turn: only the matching rows and one selected option remain; each
+  // other field counts the rows that the narrowing kept.
   for (const [field, value, matches] of [
     ["type", /^Question,/, (row: (typeof rows)[number]) => row.type === "question"],
     ["priority", /^P0,/, (row: (typeof rows)[number]) => row.priority === "P0"],
@@ -1158,7 +1180,9 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
       expectedIds.length
     );
     expect([...(await drawnIds(page))].sort(), `the ${field} field`).toEqual(expectedIds);
-    await expect(chips.filter({ hasText: new RegExp(`^${field}`, "i") })).not.toHaveCount(0);
+    const { options, trigger } = await openInboxOptions(page, main, field);
+    await expect(options.getByRole("option", { selected: true })).toHaveAccessibleName(value);
+    await trigger.click();
     await expectInboxFacetCounts(page, main, field, narrowed);
   }
 
@@ -1166,12 +1190,9 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
   await pickAssignee(page, "bob");
   await closeAssigneeFilter(page);
-  await expect(
-    chips.and(
-      controlRow(main).getByRole("button", { exact: true, name: "Remove Assignee: bob filter" })
-    ),
-    "picking Bob draws no Assignee: bob chip in the Inbox bar"
-  ).toBeVisible();
+  const bob = await openInboxOptions(page, main, "assignee");
+  await expect(bob.options.getByRole("option", { selected: true })).toHaveAccessibleName(/^bob,/);
+  await bob.trigger.click();
   const bobs = rows.filter((row) => row.assignee === "bob");
   await expect(page.locator("[data-inbox-row]")).toHaveCount(bobs.length);
   expect([...(await drawnIds(page))].sort(), "the assignee control").toEqual(
@@ -1182,8 +1203,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   // The six sorts and the seven groupings, worked from the display menu.
   await page.goto("/?assignee=everyone&group=none");
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
-    const menu = await openDisplayMenu(page, "View", main);
-    await menu.getByRole("group", { name: "Sort by" }).locator(`input[value="${sort}"]`).click();
+    await chooseView(page, "Sort by", sort);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     expect(await drawnIds(page), `the ${sort} sort`).toEqual(sortedIds(rows, sort, at));
   }
@@ -1200,8 +1220,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     "waiting-on",
     "none",
   ] as const) {
-    const menu = await openDisplayMenu(page, "View", main);
-    await menu.getByRole("group", { name: "Group by" }).locator(`input[value="${group}"]`).click();
+    await chooseView(page, "Group by", group);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     const expected =
       group === "none"
@@ -1220,11 +1239,13 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect(page).toHaveURL(/[?&]show=done(&|$)/);
   await pressDone(page, "inbox");
   await expect(page).not.toHaveURL(/[?&]show=/);
-  const menu = await openDisplayMenu(page, "View", main);
-  await menu.getByRole("group", { name: "Thread order" }).locator("input").last().click();
-  await expect(
-    menu.getByRole("group", { name: "Thread order" }).locator("input").last()
-  ).toBeChecked();
+  await chooseView(page, "Thread order", "oldest");
+  await expectInboxViewChoice(
+    page.getByRole("dialog", { exact: true, name: "View" }),
+    "Thread order",
+    "oldest",
+    "the chosen thread order"
+  );
   await page.keyboard.press("Escape");
 
   // Mark all read, from the bar's More, and the fold of one group.
@@ -1243,12 +1264,13 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
 
   // Clear filters takes off the four fields, the assignee and the agent, and leaves the text, the
   // sort, the grouping and the view. The agent is the session that asked the seed's questions,
-  // so the narrowing is on and its chip drawn before the press.
+  // so the narrowing is listed by name inside Filter before the press.
   await page.goto(
     `/?assignee=bob&type=question&priority=P0&urgency=blocking&project=CORE&agent=${encodeURIComponent(THREAD_SESSION.session_id)}&q=rule&sort=priority&group=type&show=done`
   );
-  await expect(controlRow(main).getByRole("button", { name: /^Remove Asks from / })).toBeVisible();
-  await controlRow(main).getByRole("button", { exact: true, name: "Clear filters" }).click();
+  const clear = await openFilterPanel(page, main);
+  await expect(clear.getByRole("button", { name: /^Remove Asks from / })).toBeVisible();
+  await clear.getByRole("button", { exact: true, name: "Clear filters" }).click();
   await expect(page).not.toHaveURL(/[?&]agent=/);
   const address = new URL(page.url());
   for (const gone of ["assignee", "type", "priority", "urgency", "project", "agent"]) {
@@ -1271,7 +1293,9 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect(page, "a field's narrowing took the section off").toHaveURL(
     /[?&]section=needs-you(&|$)/
   );
-  await controlRow(main).getByRole("button", { exact: true, name: "Clear filters" }).click();
+  await (await openFilterPanel(page, main))
+    .getByRole("button", { exact: true, name: "Clear filters" })
+    .click();
   await expect(page).not.toHaveURL(/[?&]type=/);
   await expect(page, "Clear filters took the section off").toHaveURL(/[?&]section=needs-you(&|$)/);
 
@@ -2730,10 +2754,9 @@ async function shutDisplay(root: Locator): Promise<void> {
 // Paths under `web/src/`, and how the row drives each:
 // - Fields: priority, urgency, type and project (`features/inbox/InboxBar.tsx:227-249`), the
 //   assignee control (:250-257, `features/inbox/AssigneeFilter.tsx:26-87`) and the search box
-//   (`features/inbox/Inbox.tsx:1513-1522`); a chip for each value that is on
-//   (`InboxBar.tsx:149-181`, :260-275); and Clear filters (:183-187, :276-283). Each put on, the
-//   rows it leaves read, and its chip taken off; Clear filters read for what it takes off and
-//   what it leaves.
+//   (`features/inbox/Inbox.tsx`); selected values and Clear filters in the compact Filter panel
+//   (`features/inbox/InboxPanels.tsx`). Each value is selected, read and removed in its own field;
+//   Clear filters is read for what it takes off and what it leaves.
 // - Sorts: newest, priority, urgency, type, project and assignee (`features/inbox/ViewMenu.tsx:169-180`,
 //   `features/refs/routes.ts:76`, :84). Each chosen and the order read.
 // - Groupings: the five fields, Waiting on and None (`ViewMenu.tsx:181-192`, `routes.ts:91`). Each
@@ -2775,12 +2798,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   const at = await lastActivity();
   const peek = drawer(page);
   const listed = peek.locator("[data-inbox-row]");
-  // The drawer's bar is narrower than 640 px at every window this row drives but the one it
-  // widens for Clear filters, so its chips stand at the top of its Filter panel rather than in its
-  // line (R8): each narrowing is read, and taken off, there. `lineChips` are the line's.
-  const chips = page
-    .getByRole("dialog", { name: "Filter" })
-    .getByRole("button", { name: REMOVE_CHIP });
+  // Narrowings live in their field pickers, not as chips in the drawer's bar.
   const lineChips = control(controlRow(peek), CONTROL.chip);
   const drawerTrigger = control(controlRow(peek), CONTROL.panelTrigger);
   const rowOf = (id: string) => peek.locator(`[data-inbox-row="${id}"]`);
@@ -2840,24 +2858,29 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await assignee.click();
   await closeControlPanel(peek);
   await expect(listed, "the assignee control").toHaveCount(rows.length);
-  await openFilterPanel(page, peek);
-  await expect(chips.filter({ hasText: "Assignee: everyone" })).toHaveCount(1);
+  const everyone = await openInboxOptions(page, peek, "assignee");
+  await expect(everyone.trigger).toHaveText(/Assignee · everyone/u);
+  await expect(everyone.options.getByRole("option", { selected: true })).toHaveCount(0);
+  await everyone.trigger.click();
   await closeControlPanel(peek);
 
-  // The four fields, each with its chip, which the Filter panel lists and takes off.
-  for (const [field, value, chip, matches] of [
-    ["type", /^Question,/, "Type: Question", (row: ViewRow) => row.type === "question"],
-    ["priority", /^P0,/, "Priority: P0", (row: ViewRow) => row.priority === "P0"],
-    ["urgency", /^Blocking,/, "Urgency: Blocking", (row: ViewRow) => row.urgency === "blocking"],
-    ["project", /^CORE,/, "Project: CORE", (row: ViewRow) => row.project === "CORE"],
+  // Each field lists its selected value once and permits removing that value.
+  for (const [field, value, matches] of [
+    ["type", /^Question,/, (row: ViewRow) => row.type === "question"],
+    ["priority", /^P0,/, (row: ViewRow) => row.priority === "P0"],
+    ["urgency", /^Blocking,/, (row: ViewRow) => row.urgency === "blocking"],
+    ["project", /^CORE,/, (row: ViewRow) => row.project === "CORE"],
   ] as const) {
     await pickInboxField(page, field, value, peek);
     const expected = idsOf(matches);
     await expect(listed, `the drawer's ${field} field`).toHaveCount(expected.length);
     expect((await drawnIds(peek)).sort(), `the drawer's ${field} field`).toEqual(expected);
-    await openFilterPanel(page, peek);
-    await expect(chips.filter({ hasText: chip }), `the ${field} field's chip`).toHaveCount(1);
-    await chips.filter({ hasText: chip }).click();
+    const { options, trigger } = await openInboxOptions(page, peek, field);
+    const selected = options.getByRole("option", { selected: true });
+    await expect(selected, `the drawer's selected ${field} value`).toHaveAccessibleName(value);
+    await selected.click();
+    await expect(selected).toHaveCount(0);
+    await trigger.click();
     await closeControlPanel(peek);
     await expect(listed).toHaveCount(rows.length);
   }
@@ -2873,21 +2896,31 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   ).toHaveAccessibleName(
     `Question, ${idsOf((row) => row.priority === "P0" && row.type === "question").length} rows`
   );
-  await typeTrigger.click();
-  await closeControlPanel(peek);
-  await openFilterPanel(page, peek);
-  await chips.filter({ hasText: "Priority: P0" }).click();
-  await closeControlPanel(peek);
-  await expect(listed).toHaveCount(rows.length);
+  await test.step("Inbox drawer reset after priority cross-count", async () => {
+    await typeTrigger.click();
+    await expect(page.getByRole("listbox", { name: "Type options" })).toHaveCount(0);
+    const priority = await openInboxOptions(page, peek, "priority");
+    const selected = priority.options.getByRole("option", { selected: true });
+    await expect(selected).toHaveAccessibleName(/^P0,/);
+    await selected.click();
+    await expect(selected).toHaveCount(0);
+    await priority.trigger.click();
+    await closeControlPanel(peek);
+    await expect(listed).toHaveCount(rows.length);
+  });
 
   // The six sorts, under no banding, and the seven groupings. Each sort's order is the client's
   // (`sortRows`, `features/inbox/grouping.ts`), the assignee's as much as the others', which
   // `sortedIds` models from the seed.
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Group by", "none").click();
+  await chooseView(page, "Group by", "none", peek);
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
-    const menu = await openDisplayMenu(page, "View", peek);
-    await displayChoice(menu, "Sort by", sort).click();
-    await expect(displayChoice(menu, "Sort by", sort)).toBeChecked();
+    await chooseView(page, "Sort by", sort, peek);
+    await expectInboxViewChoice(
+      page.getByRole("dialog", { exact: true, name: "View" }),
+      "Sort by",
+      sort,
+      "the drawer's chosen sort"
+    );
     await expect
       .poll(() => drawnIds(peek), { message: `the drawer's ${sort} sort` })
       .toEqual(sortedIds(rows, sort, at));
@@ -2901,8 +2934,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     "waiting-on",
     "none",
   ] as const) {
-    const menu = await openDisplayMenu(page, "View", peek);
-    await displayChoice(menu, "Group by", group).click();
+    await chooseView(page, "Group by", group, peek);
     const expected =
       group === "none"
         ? []
@@ -2915,7 +2947,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
       .poll(() => bandHeadings(peek), { message: `the drawer's ${group} grouping` })
       .toEqual(expected);
   }
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Sort by", "newest").click();
+  await chooseView(page, "Sort by", "newest", peek);
   await shutDisplay(peek);
   await expect.poll(() => drawnIds(peek)).toEqual(sortedIds(rows, "newest", at));
 
@@ -3082,9 +3114,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
 
   // Under Blocked on you a field's narrowing stands beside it, and Clear filters takes off the
   // fields and the assignee and leaves the words, the sort, the grouping and the switch's choice
-  // (ST7 rows 5, 6 and 11). The drawer's bar draws Clear filters only where it is 640 px wide or
-  // wider, which it is where the drawer is as wide as a window below 768 px, so the window is
-  // that wide for it.
+  // (ST7 rows 5, 6 and 11). At 720 px the drawer fills the window and View is in the bar.
   await pickInboxField(page, "type", /^Question,/, peek);
   await expect(blocked, "a field's narrowing took Blocked on you off").toHaveAttribute(
     "aria-pressed",
@@ -3100,15 +3130,17 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     "View in the bar's line"
   ).toBeVisible();
   await search.fill("rule");
-  const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
     ["Sort by", "priority"],
     ["Group by", "type"],
   ] as const) {
-    await displayChoice(menu, section, value).click();
+    await chooseView(page, section, value, peek);
   }
   await shutDisplay(peek);
-  await controlRow(peek).getByRole("button", { exact: true, name: "Clear filters" }).click();
+  await (await openFilterPanel(page, peek))
+    .getByRole("button", { exact: true, name: "Clear filters" })
+    .click();
+  await closeControlPanel(peek);
   await expect(lineChips, "Clear filters left a narrowing on").toHaveCount(0);
   await expect(drawerTrigger, "Clear filters left a narrowing on").toHaveAccessibleName("Filter");
   await expect(search, "Clear filters took the words").toHaveValue("rule");
@@ -3129,18 +3161,14 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     ["Sort by", "priority"],
     ["Group by", "type"],
   ] as const) {
-    await expect(
-      displayChoice(kept, section, value),
-      `Clear filters took the ${section}`
-    ).toBeChecked();
+    await expectInboxViewChoice(kept, section, value, `Clear filters took the ${section}`);
   }
   await shutDisplay(peek);
 
   // The thread order and a folded band, stored for the reader and found again after a reload.
   await pressDone(page, "inbox", peek);
-  const view = await openDisplayMenu(page, "View", peek);
-  await displayChoice(view, "Group by", "priority").click();
-  await displayChoice(view, "Thread order", "newest").click();
+  await chooseView(page, "Group by", "priority", peek);
+  await chooseView(page, "Thread order", "newest", peek);
   await shutDisplay(peek);
   await search.fill("");
   const p0 = peek.getByTestId("inbox-list").locator("h2 button").filter({ hasText: /^P0 / });
@@ -3151,10 +3179,12 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await peekTrigger(page).click();
   await expect(listed.first()).toBeVisible();
   await expect(p0, "the folded band, after a reload").toHaveAttribute("aria-expanded", "false");
-  await expect(
-    displayChoice(await openDisplayMenu(page, "View", peek), "Thread order", "newest"),
+  await expectInboxViewChoice(
+    await openDisplayMenu(page, "View", peek),
+    "Thread order",
+    "newest",
     "the thread order, after a reload"
-  ).toBeChecked();
+  );
   await shutDisplay(peek);
 
   // `o` opens the row's issue, which takes the reader out of the drawer.
@@ -4848,66 +4878,39 @@ test("a bulk action that takes the marked rows out of the project List's view ha
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// INFRA-3135, round 24 (the tester's, from the architect's goal red team of 2026-11-22T11:06Z;
-// measured in builds Job infra-3135-s-h-z2mdn at 3fce6150): with the Inbox narrowed to the
-// Planner's asks and to questions, the Type chip is the shared `Chip`, a `<button
-// data-control="chip">`, but the agent's is `<a aria-label="Clear agent filter" class="inline-flex
-// min-h-11 items-center rounded-full">` around a `LabelPill` reading "Asks from Planner · clear",
-// which `features/inbox/Inbox.tsx` builds, with no `data-control`, at 1440 and at 390 px alike.
-// Spec v8, R2: "no file under `features/` holds a search box, the panel of a narrowing control,
-// a chip, ... of its own". The agent's live link beside its chip, "Open live conversation with
-// Planner", opens the agent's page and is no chip. Read at 1440 alone: the chip's markup is the
-// same at every width.
-test("the Inbox's agent narrowing draws the shared chip, as the row's other narrowings do", async ({
+// Agent and Type are counted separately. Removing the agent returns to the default
+// Inbox narrowings, as leaving the agent's asks does.
+test("the Inbox lists the named agent beside Type in Filter and exits the agent narrowing", async ({
   page,
 }) => {
   await seedAgents();
   await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto(`/?agent=${encodeURIComponent(plannerSession.session_id)}&type=question`);
-  const row = controlRow(page.getByTestId("main-content"));
-  const typeChip = row.getByRole("button", { exact: true, name: "Remove Type: Question filter" });
-  await expect(typeChip).toBeVisible();
-  // The agent narrowing's chip is drawn from the address, and names the agent by its title.
-  await expect(row.getByText(/Planner/).first()).toBeVisible();
-  // One read is the answer: both chips are drawn, and nothing redraws the row now.
-  const type = await typeChip.evaluate((chip) => ({
-    class: chip.getAttribute("class") ?? "",
-    tag: chip.tagName.toLowerCase(),
-  }));
-  // One read is the answer: both chips are drawn, and nothing redraws the row now.
-  const agentChips = await row.evaluate((node) =>
-    [...node.querySelectorAll("a, button")]
-      .map((chip) => ({
-        class: chip.getAttribute("class") ?? "",
-        control: chip.getAttribute("data-control"),
-        name: (chip.getAttribute("aria-label") ?? "").trim(),
-        tag: chip.tagName.toLowerCase(),
-        text: (chip.textContent ?? "").trim(),
-      }))
-      .filter(
-        (chip) =>
-          `${chip.name} ${chip.text}`.includes("Planner") &&
-          !chip.name.startsWith("Open live conversation with")
-      )
+  const id = plannerSession.session_id;
+  await page.goto(`/?agent=${encodeURIComponent(id)}&type=question`);
+  const main = page.getByTestId("main-content");
+  const panel = await openFilterPanel(page, main);
+  await expect(panel.getByText("2 filters applied", { exact: true })).toBeVisible();
+  const agent = panel.getByRole("group", { exact: true, name: "Agent" });
+  await expect(
+    agent.getByRole("link", { exact: true, name: "Open live conversation with Planner" })
+  ).toBeVisible();
+  const remove = agent.getByRole("button", {
+    exact: true,
+    name: "Remove Asks from Planner filter",
+  });
+  await expect(remove).toBeVisible();
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get("agent") === id && url.searchParams.get("type") === "question"
   );
-  const wrong: string[] = [];
-  if (agentChips.length !== 1) {
-    wrong.push(
-      `the row draws ${agentChips.length} controls naming the Planner where its one chip is: ${agentChips.map((chip) => `${chip.tag} "${chip.name || chip.text}"`).join(", ")}`
-    );
-  }
-  for (const chip of agentChips) {
-    const what = `the agent's chip, ${chip.tag} "${chip.name || chip.text}"`;
-    if (chip.control !== CONTROL.chip) {
-      wrong.push(`${what}, carries data-control=${chip.control ?? "none"}, not "${CONTROL.chip}"`);
-    }
-    if (chip.tag !== type.tag || chip.class !== type.class) {
-      wrong.push(
-        `${what}, is not drawn as the Type chip is: <${chip.tag} class="${chip.class}"> against <${type.tag} class="${type.class}">`
-      );
-    }
-  }
-  expect(wrong, wrong.join("; ")).toEqual([]);
+  const { options, trigger } = await openInboxOptions(page, main, "type");
+  await expect(options.getByRole("option", { selected: true })).toHaveAccessibleName(/^Question,/);
+  await trigger.click();
+  await remove.click();
+  await expect(agent).toHaveCount(0);
+  await expect(page).toHaveURL(
+    (url) => url.pathname === "/" && !url.searchParams.has("agent") && !url.searchParams.has("type")
+  );
+  await expect(panel.getByRole("button", { name: "Clear filters" })).toHaveCount(0);
 });
 
 // SLOW(>=2s): three live agents pinned again at each of two widths, and the Agents page opened

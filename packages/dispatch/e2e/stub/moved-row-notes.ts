@@ -79,12 +79,12 @@ export const movedRowNotes: Record<string, string> = {
     newInInfra3135,
   "table-controls.stub.e2e.ts › each page's pager, selection bar and column filters take the size the page passes: compact on the List, comfortable on the Inbox":
     newInInfra3135,
-  "table-controls.stub.e2e.ts › one search box and chip across the Inbox and the Board, one bar trigger across the Board and the List, and the List's compact row behaving alike":
+  "table-controls.stub.e2e.ts › Inbox and Board share search and Filter style; Inbox, Board and List can remove a narrowing":
     newInInfra3135,
   "table-controls.stub.e2e.ts › the Inbox is rows with their marks and no table, and opening one opens the reading pane at its own width":
     newInInfra3135,
   "table-controls.stub.e2e.ts › k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone": `${newInInfra6781}; the Inbox drawer's and the desktop Inbox's header lines are read on each page's single visit, with every assertion, with no narrowing and with six at each of their original widths`,
-  "table-controls.stub.e2e.ts › k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone":
+  "table-controls.stub.e2e.ts › k-bar: each page draws its controls quiet at rest, and Filter counts and lists the chosen values @phone":
     newInInfra6781,
   "table-controls.stub.e2e.ts › k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone":
     newInInfra6781,

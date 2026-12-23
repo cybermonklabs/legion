@@ -651,7 +651,9 @@ test.describe("inbox search without a reading column", () => {
       await expect(inboxRow(page, scene.retryAskId)).toBeVisible();
       // What the narrowing keeps is the question itself, on its row's first line.
       await expect(
-        inboxRow(page, scene.retryAskId).getByText("How many attempts before the lease")
+        inboxRow(page, scene.retryAskId)
+          .locator('[data-row-part="preview"]')
+          .getByText("How many attempts before the lease is dropped?", { exact: true })
       ).toBeVisible();
       expect(new URL(page.url()).searchParams.get("q")).toBe("ledger lease");
 
