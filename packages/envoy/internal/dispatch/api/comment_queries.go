@@ -476,7 +476,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		}
 		var second pgx.Batch
 		var err error
-		if applySides, err = queueCommentSideTables(&second, who, comments); err != nil {
+		if applySides, err = queueCommentSideTables(ctx, &second, who, comments); err != nil {
 			return err
 		}
 		applyCut = queueCommentsAtTheCut(ctx, &second, comments, func(index int) string {
@@ -811,16 +811,16 @@ func hydrateCommentSides(ctx context.Context, q queryer, comments []model.Commen
 }
 
 // queueCommentSideTables queues in b the reads hydrateCommentSideTables makes, its one statement
-// of mentions and delivery attempts (inboxsql.CommentSideTables) and the blocks the replies answer,
-// and answers the apply that stamps them onto comments once the stage has released its
-// connection.
-func queueCommentSideTables(b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
+// of mentions and delivery attempts (inboxsql.CommentSideTablesAtCut, held to ctx's cut) and the
+// blocks the replies answer, and answers the apply that stamps them onto comments once the stage
+// has released its connection.
+func queueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
 	ids := make([]string, len(comments))
 	for index := range comments {
 		ids[index] = comments[index].ID
 	}
 	var sides map[string]commentSideRows
-	b.Queue(inboxsql.CommentSideTables, ids).Query(func(rows pgx.Rows) error {
+	b.Queue(inboxsql.CommentSideTablesAtCut, ids, mentionCut(ctx)).Query(func(rows pgx.Rows) error {
 		var err error
 		sides, err = scanCommentSideTables(rows)
 		return err

@@ -97,7 +97,7 @@ var (
 	singleAskThreadStage   = readStage{"replyChainQuery(ask_id)", "askEditsAndRewriteStatement", "askAnswersStatement", "asks.FollowersQuery", "inboxsql.AskReaches"}
 	listedAskThreadStage   = readStage{"inboxsql.AskReplyChains", "inboxsql.AskEdits", "inboxsql.AskFollowers", "inboxsql.AskReaches"}
 	approvalGateStage      = readStage{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"}
-	readReplySides         = readStage{"inboxsql.CommentSideTables", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
+	readReplySides         = readStage{"inboxsql.CommentSideTablesAtCut", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
 	readDocumentStage      = readStage{"artifactByIDStatement"}
 	readCommentStage       = readStage{"commentRowQuery", "commentThreadRepliesQuery"}
 	readCommentBlocksStage = readStage{"itemBlockRowsQueries(comment)", "refs.loadCommentNodes"}
@@ -249,11 +249,11 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"inboxsql.AskReaches":     inboxsql.AskReaches,
 		"inboxsql.AskFollowers":   inboxsql.AskFollowers,
 		"inboxsql.AskReplyChains": inboxsql.AskReplyChains, "routeRosterQuery": routeRosterQuery,
-		"replyChainQuery(ask_id)":    fmt.Sprintf(replyChainQuery, "ask_id"),
-		"commentThreadRepliesQuery":  commentThreadRepliesQuery,
-		"commentRowQuery":            commentRowQuery,
-		"inboxsql.CommentSideTables": inboxsql.CommentSideTables,
-		"inboxsql.GateReviews":       inboxsql.GateReviews, "inboxsql.GateVersions": inboxsql.GateVersions,
+		"replyChainQuery(ask_id)":         fmt.Sprintf(replyChainQuery, "ask_id"),
+		"commentThreadRepliesQuery":       commentThreadRepliesQuery,
+		"commentRowQuery":                 commentRowQuery,
+		"inboxsql.CommentSideTablesAtCut": inboxsql.CommentSideTablesAtCut,
+		"inboxsql.GateReviews":            inboxsql.GateReviews, "inboxsql.GateVersions": inboxsql.GateVersions,
 		"inboxsql.GateOpenAsks": inboxsql.GateOpenAsks, "inboxsql.GateOpenAsksAtCut": inboxsql.GateOpenAsksAtCut,
 		"itemBlockRowsQueries(comment)": itemBlockRowsQueries[refs.ItemComment],
 		"listIssueAsksQueryAll":         listIssueAsksQueryAll, "listArtifactAsksQueryAll": listArtifactAsksQueryAll,
@@ -560,7 +560,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 			}
 			stages[i] = append(stages[i], statement)
 		}
-		if slices.Contains(stage, "inboxsql.CommentSideTables") {
+		if slices.Contains(stage, "inboxsql.CommentSideTablesAtCut") {
 			stages[i] = append(stages[i], commentAbsenceStage...)
 		}
 	}
@@ -884,7 +884,7 @@ func requireInboxDeliveryIDs(t *testing.T, trips []storetest.RoundTrip, names ma
 	count := 0
 	for _, trip := range trips {
 		for _, statement := range trip.Statements {
-			if names[statement.SQL] != "inboxsql.CommentSideTables" {
+			if names[statement.SQL] != "inboxsql.CommentSideTablesAtCut" {
 				continue
 			}
 			ids, ok := statement.Strings(0)

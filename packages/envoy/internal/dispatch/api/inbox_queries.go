@@ -259,7 +259,7 @@ func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Ac
 	// The side tables and the cut's omissions are queued for a thread with no reply too, so the
 	// stage's statements, each an exchange of its own at a cut, do not depend on the replies.
 	var sides pgx.Batch
-	applySides, err := queueCommentSideTables(&sides, who, replies)
+	applySides, err := queueCommentSideTables(ctx, &sides, who, replies)
 	if err != nil {
 		return err
 	}
