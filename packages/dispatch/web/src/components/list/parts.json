@@ -284,7 +284,6 @@
     { "file": "features/refs/SessionName.tsx", "parts": ["age"] },
     { "file": "features/refs/RefPickerList.tsx", "parts": ["age"] },
     { "file": "features/machines/MachinePage.tsx", "parts": ["age"] },
-    { "file": "features/delivery/PipelinePage.tsx", "parts": ["age"] },
     { "file": "features/delivery/lib/freshness.ts", "parts": ["age"] },
     { "file": "features/activity/ActivityTab.tsx", "parts": ["age"] },
     { "file": "features/activity/EventBody.tsx", "parts": ["age"] },
