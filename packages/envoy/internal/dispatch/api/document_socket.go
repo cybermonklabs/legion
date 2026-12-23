@@ -107,12 +107,14 @@ func (s *server) documentSocketStillReadsRoom(r *http.Request) error {
 	if !judged || s.deps.Store == nil {
 		return errSocketNotAdmitted
 	}
-	allowed, err := reader.credential.canReadRoom(r.Context(), s.deps.Store.Pool, r.PathValue("room"))
+	room := r.PathValue("room")
+	allowed, err := reader.credential.canReadRoom(r.Context(), s.deps.Store.Pool, room)
 	if err != nil {
+		s.log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
 		return err
 	}
 	if !allowed {
-		return errorf(apicode.ArtifactNotFound, "the admitted credential no longer reads the project of document %s", r.PathValue("room"))
+		return errorf(apicode.ArtifactNotFound, "the admitted credential no longer reads the project of document %s", room)
 	}
 	return nil
 }

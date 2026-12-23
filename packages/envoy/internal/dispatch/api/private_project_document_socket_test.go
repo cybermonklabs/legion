@@ -8,10 +8,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -63,6 +65,28 @@ type reissuedDocumentCaller struct{ *docs.Service }
 func (socket reissuedDocumentCaller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reader := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
 	socket.Service.ServeHTTP(w, r.WithContext(docs.WithSocketCaller(r.Context(), docs.PersonCaller(reader.actor.ID))))
+}
+
+func TestADocumentSocketProjectReadLogsDatabaseError(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true})
+	var log bytes.Buffer
+	server := &server{deps: Deps{Store: rig.database, Logger: slog.New(slog.NewJSONHandler(&log, nil))}}
+	request := httptest.NewRequest(http.MethodGet, "/ws/doc/"+rig.private.document, nil)
+	request.SetPathValue("room", rig.private.document)
+	ctx, err := withDocumentSocketCaller(request.Context(), docs.PersonCaller(brokerTestPerson), model.BrowserActor(brokerTestPerson))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := server.documentSocketStillReadsRoom(request.WithContext(ctx)); err == nil {
+		t.Fatal("the canceled database read succeeded")
+	}
+	if got := strings.Count(log.String(), `"level":"ERROR"`); got != 1 {
+		t.Fatalf("the failed project read logged %d ERROR lines, want 1: %s", got, &log)
+	}
+	t.Logf("the failed project read logged one ERROR: %s", bytes.TrimSpace(log.Bytes()))
 }
 
 func testDocumentSocketProjectLoss(t *testing.T, write, reissue bool) {
