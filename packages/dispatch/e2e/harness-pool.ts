@@ -184,11 +184,11 @@ async function terminate(signal: TerminatingSignal): Promise<void> {
   // server that is still up. The wait is bounded, so a start that never settles still ends.
   if (starting !== undefined) await Promise.race([starting, sleep(terminateGraceMs)]);
   // Stacks that are up are stopped keeping what a failed run keeps, since nothing here knows how
-  // the run ended: the log directories of a run of more than one stack (a run of one stack, such
-  // as e2e/harness-up.ts's, has none, and `clearRunDir` removes its directory either way). No
-  // container's log is printed for them: a SIGTERM is how e2e/visual-run.sh ends harness-up after
-  // every run, passed or failed, and printing there would put a whole Postgres log in every visual
-  // job's output. A signal that lands while stacks are still starting ends that start: the log of
+  // the run ended: the log directories for multiple stacks, or the one-stack PostgreSQL log
+  // when explicitly requested. No container's log is printed for them: a SIGTERM is how
+  // e2e/visual-run.sh ends harness-up after every run, passed or failed, and printing there
+  // would put a whole Postgres log in every visual job's output. A signal that lands
+  // while stacks are still starting ends that start: the log of
   // each stack's container that had come up is printed as the start stops it, and a container
   // still waiting to answer is removed unread; a start that has not settled within
   // `terminateGraceMs` is left, and the stacks that are up are stopped here, printing nothing.
@@ -450,7 +450,10 @@ function clearRunDir(keepLogs: boolean): void {
   if (runDir === "") return;
   const root = runDir;
   runDir = "";
-  const keep = keepLogs && stacks.some((stack) => stack.logDir !== undefined);
+  const keep =
+    keepLogs &&
+    (process.env.DISPATCH_E2E_KEEP_LOGS === "1" ||
+      stacks.some((stack) => stack.logDir !== undefined));
   // Every data directory under the run's own, named from that directory rather than from the
   // stacks that started: a stack that failed to start left a copy of the template there and no
   // entry among them, and those copies are the bulk this branch is here to lose.

@@ -71,10 +71,10 @@ var seededTables = []seededTable{
 // Each route is one the first-rollout build, the previous release and this tree all serve, as does
 // legion-envoy-v30.11.0, the oldest build build-dispatch-build.sh builds. No write mentions a
 // session or replies to one, so the rows leave no delivery owed. The earlier build publishes every
-// event the writes append before this returns, on the NATS server of the lane's boots (laneBoots),
-// so no process of a row publishes one onto that row's stream. The seed reads the row count of
-// every logical table of the public schema before and after, logs how many rows each table gained, and
-// fails when a table of seededTables gained none.
+// event the writes append before this returns, on the NATS server of its own boot
+// (migrateLaneDatabase), so no process of a row publishes one onto that row's stream. The seed
+// reads the row count of every logical table of the public schema before and after, logs how many
+// rows each table gained, and fails when a table of seededTables gained none.
 func seedThroughTheEarlierBuild(t *testing.T, p *dispatchProcess, url string) {
 	t.Helper()
 	ctx := context.Background()
