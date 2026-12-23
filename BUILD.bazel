@@ -216,10 +216,19 @@ filegroup(
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
+filegroup(
+    name = "testing_rule_guides",
+    srcs = glob(["docs/testing/*.md"]),
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 # docs/testing.md and its per-rule guides under docs/testing, for the targets that read them all.
 filegroup(
     name = "testing_guides",
-    srcs = ["docs/testing.md"] + glob(["docs/testing/*.md"]),
+    srcs = [
+        "docs/testing.md",
+        ":testing_rule_guides",
+    ],
     visibility = ["//visibility:public"],
 )
 

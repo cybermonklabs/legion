@@ -200,6 +200,7 @@ func TestGoExtractTransform(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("moves the declarations and their methods and leaves forwarders", func(t *testing.T) {
+		t.Parallel()
 		r, dir, tree := repo(t, modelFiles())
 		got, err := transform.Apply(ctx, r, tree, anchorsMap(true))
 		if err != nil {
@@ -252,6 +253,7 @@ func TestGoExtractTransform(t *testing.T) {
 	})
 
 	t.Run("moves an entire const block without changing iota values", func(t *testing.T) {
+		t.Parallel()
 		files := modelFiles()
 		files[modelDir+"/model.go"] = strings.Replace(modelGo, "KindQuote Kind = iota\n\tKindMark", "_ Kind = iota\n\tKindQuote\n\tKindMark", 1)
 		files["api/kinds.go"] = `package api
@@ -272,6 +274,7 @@ var _ [2 - model.KindMark]struct{}
 	})
 
 	t.Run("without aliases every reference moves to the destination", func(t *testing.T) {
+		t.Parallel()
 		// The analysis types package wait as a package with no members, so a value received
 		// through wait.Receive and the type wait.Queue are invalid there: go/types records no use
 		// of the type such a value is asserted to, nor of wait.Queue's type argument.
@@ -416,6 +419,7 @@ func TestReceived(t *testing.T) {
 	})
 
 	t.Run("a moved external test calls a test method through an imported function", func(t *testing.T) {
+		t.Parallel()
 		const external = "external_test.go"
 		for _, row := range []struct {
 			name, file, receiver string

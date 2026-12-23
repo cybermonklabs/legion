@@ -34,6 +34,7 @@ import {
   AGENT_STREAM_WATCH_INTERVAL_MS,
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamFrame,
+  type AgentStreamHistoryPage,
   type AgentStreamInterruptAnswer,
   type AgentStreamReplay,
   type AgentStreamTurnFrame,
@@ -91,6 +92,7 @@ import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { UNRESPONSIVE_RULE, WITHOUT_CREDENTIAL_NOTICE } from "@legion/envoy-client/transport";
 import {
   HANDLED_ATTEMPT_ENTRY,
+  handledMessages,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn";
@@ -127,11 +129,17 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
 };
 import { version as packageVersion } from "../package.json" with { type: "json" };
 import { COMMAND_RECEIPT_ENTRY, readLateCommandReceipt } from "../src/dispatch-command-receipts";
-import { newestReplayState, REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
+import {
+  newestReplayState,
+  REPLAY_DELIVERED_ENTRY,
+  writtenCardIdentity,
+} from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
-import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
+import { STOP_WITHDRAWN_ENTRY, withdrawnMessages } from "../src/stop-withdrawn";
 import { RUNTIME_CONTEXT_ENTRY, transcriptEntryId } from "../src/transcript-messages";
 import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
+import { sessionTakes } from "../src/untaken-messages";
+import { IDENTITY_FIELDS, type Reads, readsSince, storedSession } from "../test/cold-session";
 import { contextTimeout } from "../test/context-timer";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -2271,7 +2279,9 @@ describe("the live view's stop", () => {
       await emit("agent_start");
       const next = running();
       await interrupt(next, "expires");
-      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_ANSWER_MS - 1);
+      jest.advanceTimersByTime(
+        AGENT_STREAM_INTERRUPT_ANSWER_MS + AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS - 1
+      );
       await interrupt(next, "not-yet-expired");
       jest.advanceTimersByTime(1);
       expect(warn).toHaveBeenCalledWith("envoy: an agent stream stop reply expired", {
@@ -2284,6 +2294,26 @@ describe("the live view's stop", () => {
     } finally {
       jest.useRealTimers();
       warn.mockRestore();
+    }
+  });
+
+  test("a Stop that withdrew nothing is still answered when the turn ends after the initial deadline", async () => {
+    const abort = mock(() => undefined);
+    const { emit } = await bootStop("late-plain-stop", { abort, idle: () => false });
+    await watch();
+    await emit("agent_start");
+    const turn = running();
+    jest.useFakeTimers();
+    try {
+      await interrupt(turn, "late-plain");
+      expect(abort).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_ANSWER_MS);
+      expect(answers("late-plain")).toEqual([]);
+      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS - 1);
+      await emit("agent_end");
+      expect(answers("late-plain")).toEqual([stopped]);
+    } finally {
+      jest.useRealTimers();
     }
   });
 
@@ -21848,20 +21878,39 @@ describe("envoy OMP extension", () => {
       for (let index = 0; index < 10; index += 1) await Promise.resolve();
     };
 
-    /** The frames the session answers a replay with, as the Dispatch relay asks for it: the
-     *  history, and the settings, context and command frames of its tail. */
-    const replayedFrames = async (inbox: string): Promise<readonly AgentStreamFrame[]> => {
+    /** The session's answer to a request on its control subject, as the Dispatch relay asks on
+     *  `inbox`: a replay or a history page. */
+    const controlAnswer = async (
+      request: unknown,
+      inbox: string
+    ): Promise<AgentStreamReplay | AgentStreamHistoryPage> => {
       const control = natsState.controls.get("agentstream.ses_delivery.control");
       if (control === undefined) throw new Error("the agent stream's control was not subscribed");
       const answered = Promise.withResolvers<void>();
       natsState.onPublish = (subject) => {
         if (subject === inbox) answered.resolve();
       };
-      control.push(JSON.stringify({ type: "replay", v: 1 }), inbox);
+      control.push(JSON.stringify(request), inbox);
       await answered.promise;
       const published = natsState.published.findLast((each) => each.subject === inbox);
-      const replay: AgentStreamReplay = JSON.parse(new TextDecoder().decode(published?.data));
-      return replay.frames;
+      return JSON.parse(new TextDecoder().decode(published?.data));
+    };
+
+    /** The frames the session answers a replay with, as the Dispatch relay asks for it: the
+     *  history, and the settings, context and command frames of its tail. */
+    const replayedFrames = async (inbox: string): Promise<readonly AgentStreamFrame[]> =>
+      (await controlAnswer({ type: "replay", v: 1 }, inbox)).frames;
+
+    /** A viewer watches, and the replay the session answers once the watch has armed its ring. */
+    let armedAsks = 0;
+    const armedReplay = async () => {
+      await attachViewer();
+      let replay = await controlAnswer({ type: "replay", v: 1 }, `inbox-armed-${armedAsks++}`);
+      await until("the watch arms the ring", async () => {
+        replay = await controlAnswer({ type: "replay", v: 1 }, `inbox-armed-${armedAsks++}`);
+        return replay.frames.length > 0;
+      });
+      return replay;
     };
 
     test("replays background and plug-in events once before their answer, including after resume", async () => {
@@ -22727,6 +22776,362 @@ describe("envoy OMP extension", () => {
         replay.filter((frame) => frame.kind === "conversation-cleared" || frame.kind === "message")
       ).toEqual(selected);
       expect(replay.filter((frame) => headerKinds.includes(frame.kind))).toEqual(before);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("a branch move while the first watch reads a long transcript in slices tells the viewer of the moved branch once", async () => {
+      const at = (ms: number) => new Date(ms).toISOString();
+      // Each older reply's read holds the loop, as a cold read of a stored message does, so the
+      // first watch's read of the whole branch runs over several slices.
+      const spin = () => {
+        const end = performance.now() + 0.01;
+        while (performance.now() < end);
+      };
+      const older = Array.from({ length: 20_000 }, (_, index) => {
+        const reply = {
+          content: [{ text: `Older reply ${index}.`, type: "text" }],
+          role: "assistant",
+          timestamp: 100 + index,
+        };
+        return Object.defineProperty(
+          {
+            id: `older-${index}`,
+            parentId: index === 0 ? null : `older-${index - 1}`,
+            timestamp: at(100 + index),
+            type: "message",
+          },
+          "message",
+          {
+            enumerable: true,
+            get() {
+              spin();
+              return reply;
+            },
+          }
+        );
+      });
+      const compaction = {
+        firstKeptEntryId: "older-19999",
+        id: "compaction",
+        parentId: "older-19999",
+        summary: "Earlier work.",
+        timestamp: at(30_000),
+        tokensBefore: 1_000,
+        type: "compaction",
+      };
+      const after = {
+        id: "after",
+        message: {
+          content: [{ text: "After the cut.", type: "text" }],
+          role: "assistant",
+          timestamp: 30_001,
+        },
+        parentId: "compaction",
+        timestamp: at(30_001),
+        type: "message",
+      };
+      const moved = {
+        id: "moved",
+        message: {
+          content: [{ text: "Another branch.", type: "text" }],
+          role: "assistant",
+          timestamp: 50,
+        },
+        parentId: null,
+        timestamp: at(50),
+        type: "message",
+      };
+      const branch: unknown[] = [...older, compaction, after];
+      const { context, fixture } = await bootDirectSession("branch-move-during-walk", {
+        branch,
+        entries: [...branch, moved],
+      });
+      const liveFrames = () =>
+        natsState.published
+          .filter((item) => item.subject === framesSubject)
+          .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
+      await attachViewer();
+      // The watch was handled, and the read of the whole branch is under way: the ring stays
+      // unarmed, so a replay carries nothing and nothing went out.
+      expect(await replayedFrames("inbox-during-walk")).toEqual([]);
+      expect(liveFrames()).toEqual([]);
+
+      branch.splice(0, branch.length, moved);
+      await fixture.handlers.get("session_tree")?.({ newLeafId: moved.id }, context);
+      const cleared = liveFrames().filter((frame) => frame.kind === "conversation-cleared");
+      expect(cleared).toHaveLength(1);
+      expect(
+        liveFrames().flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : []))
+      ).toEqual(["a50"]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    // pi-envoy's readers and pi-shared's agent stream walk a long session's whole branch on paths
+    // that run per model request, per watch, per history page and per branch move. Each reads
+    // what names an entry (a typed turn's tag, a card's details, an event's data) once per
+    // process, and a body only for a row that goes on the wire. The stored session is the only
+    // stand-in: its cold fields count their reads, as the pinned Oh My Pi parses an older entry's
+    // record on each access.
+    test("each path that walks a long session reads an entry's name at most once per process, and bodies only for the rows it sends", async () => {
+      const session = "ses_delivery";
+      const reads: Reads = new Map();
+      const branch = storedSession(400, reads, "e", session);
+      const named = (key: string) => IDENTITY_FIELDS.has(key.split(" ")[1] ?? "");
+
+      // Two model requests: the takes, the Stop's withdrawals and each card's identity.
+      for (let request = 0; request < 2; request++) {
+        expect(sessionTakes(branch, session).taken.has("msg-6")).toBe(true);
+        expect([...withdrawnMessages(branch)]).toEqual(["typed-e400", "msg-x"]);
+        for (const entry of branch) writtenCardIdentity(entry);
+      }
+
+      // The session is taken up: the extension restores its live context after the last cut.
+      const { context, fixture } = await bootDirectSession("reads-through-extension", {
+        branch,
+        entries: [...branch],
+      });
+      let pages = 0;
+      // Up to two pages, while the history holds older rows.
+      const twoPages = async (earlier: string | null | undefined) => {
+        let cursor = earlier;
+        for (let page = 0; page < 2 && typeof cursor === "string"; page++) {
+          const before = new Map(reads);
+          const read = await controlAnswer(
+            { type: "history", v: 1, before: cursor },
+            `inbox-page-${pages++}`
+          );
+          expect(read.frames.length).toBeGreaterThan(0);
+          const added = readsSince(before, reads);
+          expect([...added.keys()].filter(named)).toEqual([]);
+          expect(added.size).toBeLessThanOrEqual(read.frames.length);
+          cursor = read.earlier;
+        }
+      };
+
+      // The first watch reads the whole branch: the names the requests did not read, once, and
+      // no body, since it sends the ring the restore kept.
+      const beforeArm = new Map(reads);
+      const replay = await armedReplay();
+      const armed = [...readsSince(beforeArm, reads).keys()];
+      expect(armed.filter((key) => !named(key) || beforeArm.has(key))).toEqual([]);
+      await twoPages(replay.earlier);
+      // A model request of the taken-up session, through the extension's own context hook: its
+      // answers records, failed replies and Stop withdrawals, and the age of a card it carries.
+      const request = async () => {
+        const card = {
+          role: "custom",
+          customType: "envoy-message",
+          content: "envoy:\n  event_id: aged-card",
+          details: { event_id: "aged-card" },
+          display: true,
+          timestamp: 1,
+        };
+        const ask = { role: "user", content: [{ type: "text", text: "Go on." }], timestamp: 2 };
+        await fixture.handlers.get("context")?.({ messages: [card, ask] }, context);
+      };
+      await request();
+
+      // A branch move (`/tree`): the older entries are the same objects, the newest few are new.
+      const moved = [...branch.slice(0, -6), ...storedSession(2, reads, "n", session).slice(-4)];
+      branch.splice(0, branch.length, ...moved);
+      await fixture.handlers.get("session_tree")?.(
+        { newLeafId: (moved.at(-1) as { id: string }).id },
+        context
+      );
+      await twoPages((await armedReplay()).earlier);
+      await request();
+
+      expect([...reads].filter(([key, count]) => named(key) && count > 1)).toEqual([]);
+      // A background job's card names nothing a reader keys: its details, which read back its
+      // whole record, are never read.
+      const jobCards = new Set(
+        branch.flatMap((entry) =>
+          entry.customType === "async-result" ? [`${String(entry.id)} details`] : []
+        )
+      );
+      expect(jobCards.size).toBeGreaterThan(0);
+      expect([...reads.keys()].filter((key) => jobCards.has(key))).toEqual([]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("a history page after the first walks only what the session gained, not its whole branch and entries", async () => {
+      const session = "ses_delivery";
+      // Every walk of an entry reads its type, which Oh My Pi keeps in memory: count those reads.
+      let typeReads = 0;
+      const readsOf = new Map<object, number>();
+      const counted = (entry: Record<string, unknown>) =>
+        new Proxy(entry, {
+          get(target, key, receiver) {
+            if (key === "type") {
+              typeReads += 1;
+              readsOf.set(receiver, (readsOf.get(receiver) ?? 0) + 1);
+            }
+            return Reflect.get(target, key, receiver);
+          },
+        });
+      const branch = storedSession(400, new Map(), "w", session).map(counted);
+      const entries = [...branch];
+      const { context, fixture } = await bootDirectSession("page-walks", { branch, entries });
+      const replay = await armedReplay();
+      const first = await controlAnswer(
+        { type: "history", v: 1, before: replay.earlier },
+        "inbox-walks-1"
+      );
+      expect(first.earlier).toBeDefined();
+
+      // The session gains a handled delivery and two turns between the pages.
+      let parentId = String(branch.at(-1)?.id);
+      const append = (entry: Record<string, unknown>) => {
+        const id = `gained-${branch.length}`;
+        const kept = counted({ ...entry, id, parentId, timestamp: new Date().toISOString() });
+        parentId = id;
+        branch.push(kept);
+        entries.push(kept);
+      };
+      // A user message's slot is its timestamp, so each turn takes a millisecond of its own.
+      let turnAt = Date.now();
+      const turn = (text: string) => {
+        turnAt += 1;
+        append({
+          type: "message",
+          message: { role: "user", content: [{ type: "text", text }], timestamp: turnAt },
+        });
+      };
+      turn("One more thing.");
+      append({
+        type: "custom",
+        customType: HANDLED_ATTEMPT_ENTRY,
+        data: { message_id: "msg-gained", attempt: 1 },
+      });
+      turn("And another.");
+      const gained = 3;
+
+      const before = typeReads;
+      const second = await controlAnswer(
+        { type: "history", v: 1, before: first.earlier },
+        "inbox-walks-2"
+      );
+      const pageReads = typeReads - before;
+      expect(pageReads).toBeGreaterThanOrEqual(gained);
+      expect(pageReads).toBeLessThan(branch.length / 20);
+      // The page goes on to the rows older than the first page's.
+      const messages = (frames: readonly AgentStreamFrame[]) =>
+        frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []));
+      const times = (frames: readonly AgentStreamFrame[]) => messages(frames).map(({ at }) => at);
+      expect(messages(second.frames).length).toBeGreaterThan(0);
+      expect(Math.max(...times(second.frames))).toBeLessThan(Math.min(...times(first.frames)));
+      // The page's walk took in the delivery the session gained: no walk is left to do.
+      const settled = typeReads;
+      expect(handledMessages(entries).has("msg-gained")).toBe(true);
+      expect(typeReads).toBe(settled);
+
+      // A `/clear` starts a new conversation, longer than a replay holds.
+      append({ type: "reset_boundary" });
+      const cut = branch.length;
+      for (let index = 0; index < AGENT_STREAM_LIMITS.historyMessages + 50; index += 1) {
+        turn(`After the clear ${index}.`);
+      }
+      const said = (frames: readonly AgentStreamFrame[]) =>
+        messages(frames).map(({ parts }) =>
+          parts.map((part) => (part.type === "text" ? part.text : "")).join("")
+        );
+      const afterCut = (frames: readonly AgentStreamFrame[]) =>
+        said(frames).length > 0 && said(frames).every((text) => text.startsWith("After the clear"));
+      let cleared = await controlAnswer({ type: "replay", v: 1 }, "inbox-walks-cleared");
+      await until("the replay answers the conversation after the `/clear`", async () => {
+        cleared = await controlAnswer({ type: "replay", v: 1 }, "inbox-walks-cleared");
+        return afterCut(cleared.frames) && typeof cleared.earlier === "string";
+      });
+
+      // A cursor from before the cut gets no answer. History requests run beside each other, and a
+      // refused cursor ends before the request's first wait, while a page waits on its reads: once
+      // the later page is answered, the earlier request has had its outcome.
+      natsState.controls
+        .get("agentstream.ses_delivery.control")
+        ?.push(
+          JSON.stringify({ type: "history", v: 1, before: second.earlier }),
+          "inbox-walks-stale"
+        );
+      // A cursor from after the cut pages back through the new conversation alone, and reads no
+      // entry from before the `/clear`.
+      const readsBefore = () =>
+        branch.slice(0, cut - 1).reduce((sum, entry) => sum + (readsOf.get(entry) ?? 0), 0);
+      const earlierReads = readsBefore();
+      const third = await controlAnswer(
+        { type: "history", v: 1, before: cleared.earlier },
+        "inbox-walks-3"
+      );
+      expect(natsState.published.filter((each) => each.subject === "inbox-walks-stale")).toEqual(
+        []
+      );
+      expect(afterCut(third.frames)).toBe(true);
+      expect(Math.max(...times(third.frames))).toBeLessThan(Math.min(...times(cleared.frames)));
+      expect(readsBefore()).toBe(earlierReads);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("a page read from the transcript once the ring evicts hands the next page the array it indexed", async () => {
+      const session = "ses_delivery";
+      // The page index walks the messages the source hands: note each message a read reaches.
+      let reached = new Set<string>();
+      const counted = (message: Record<string, unknown>, text: string) =>
+        new Proxy(message, {
+          get(target, key, receiver) {
+            if (key === "role") reached.add(text);
+            return Reflect.get(target, key, receiver);
+          },
+        });
+      const branch = storedSession(3, new Map(), "e", session);
+      const entries = [...branch];
+      const { context, fixture } = await bootDirectSession("page-evicted", { branch, entries });
+      await armedReplay();
+
+      // The session outgrows the ring while a viewer watches, so pages read the transcript, which
+      // holds more than two pages beyond it.
+      let parentId = String(branch.at(-1)?.id);
+      let at = Date.now();
+      for (let index = 0; index < AGENT_STREAM_LIMITS.historyMessages * 3 + 50; index += 1) {
+        at += 1;
+        const text = `Turn ${index}.`;
+        const message = counted(
+          { role: "user", content: [{ type: "text", text }], timestamp: at },
+          text
+        );
+        const id = `evicted-${index}`;
+        const entry = {
+          type: "message",
+          id,
+          parentId,
+          timestamp: new Date(at).toISOString(),
+          message,
+        };
+        parentId = id;
+        branch.push(entry);
+        entries.push(entry);
+        await fixture.handlers.get("message_end")?.({ message }, context);
+      }
+      const replay = await controlAnswer({ type: "replay", v: 1 }, "inbox-evicted-replay");
+      expect(typeof replay.earlier).toBe("string");
+      const first = await controlAnswer(
+        { type: "history", v: 1, before: replay.earlier },
+        "inbox-evicted-1"
+      );
+      expect(typeof first.earlier).toBe("string");
+
+      reached = new Set();
+      const second = await controlAnswer(
+        { type: "history", v: 1, before: first.earlier },
+        "inbox-evicted-2"
+      );
+      const answered = new Set(
+        second.frames.flatMap((frame) =>
+          frame.kind === "message"
+            ? frame.message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
+            : []
+        )
+      );
+      expect(answered.size).toBeGreaterThan(0);
+      expect([...reached].filter((text) => !answered.has(text))).toEqual([]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
@@ -28852,6 +29257,32 @@ describe("an envelope that carries the role field", () => {
         summary: "Review the plan",
       },
     ]);
+  });
+
+  // A listener of this release writes `holder_epoch` on each role message it stores for a role's
+  // holder on the holder's own agent subject; no reader here names the field either.
+  test("the relay's frame reader: a role frame with the holder epoch is shown the card and the inbox entry a frame without it is shown", async () => {
+    const { holder_epoch: _epoch, ...withoutEpoch } = withRole;
+    const withEpoch = { ...withoutEpoch, holder_epoch: 1794992400000000 };
+    const shown = async (query: string, envelope: object) => {
+      const session = await boot(query);
+      try {
+        session.agent.push(JSON.stringify(envelope));
+        await until("the frame's card", () => session.cards().length === 1);
+        const inbox = await session.tool("envoy_inbox").execute("", {});
+        const cards = session.cards().map(({ details, ...card }) => ({
+          ...card,
+          details: { ...(details as object), envoyCard: "minted" },
+        }));
+        return { cards, inbox: inbox.content[0]?.text };
+      } finally {
+        await session.stop();
+      }
+    };
+    const before = await shown("holder-epoch-card-without", withoutEpoch);
+
+    expect(await shown("holder-epoch-card-with", withEpoch)).toEqual(before);
+    expect(before.cards).toHaveLength(1);
   });
 
   test("the relay's repeat check (consumer-delivery.ts parseIdentity, envoy.ts ClaimIdentitySchema): a copy of a shown frame that carries the role field is the same delivery, shown once", async () => {

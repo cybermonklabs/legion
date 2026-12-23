@@ -105,8 +105,8 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // drift is of a kind that breaks it; the round first asks every role in it to do the steps of its
 // update message (supervise.UpdateTask) and answer, and then ends the pod (ReplacePod): replacing
 // it at a launch would end every role's turn in it and delete the issue's disk with everything
-// unpushed on it (INFRA-484). A launch into a drifted pod is therefore an ordinary launch, the
-// install of a stale-plugin pair (spec.Plugins, LEGION-164) included, which brings this launch's
+// unpushed on it. A launch into a drifted pod is therefore an ordinary launch, the
+// install of a stale-plugin pair (spec.Plugins) included, which brings this launch's
 // agent onto the current plugin without a fresh pod. Its role is started as the kept pod was
 // built and not as the configuration now reads: two of those drift facets, the broker's
 // enrollment and the role's overlays, are named in the role's own start command, and a process
@@ -123,26 +123,26 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // It names the pod without starting a role there, so a resumed pause can allow a replacement
 // when only these launches still need the pod.
 //
-// A live pod built before this role, a role the deployment defined since, is kept too, and this
-// role is not started in it: the launch writes nothing and waits for that pod's update round or
-// its release (runtime.AwaitsPodUpdate). Such drift drains (runtime.DriftRoles): every role the pod
-// was built with keeps working in it. A start waits on it all the same. A start with a row waits
-// on its row (internal/daemon's roleWaitsForItsPod) and never reaches this launch; a launch with
-// no row — a resume, a retry, the boot's launch of an unfinished claim — is refused here with a
-// wait that names the pod (runtime.AwaitingPodRound), which the supervisor keeps on the claim and
-// charges nothing for. Either way the wait ends with the daemon's update round over the pod,
-// which replaces it. That round opens at once, unless a keep of the pod whose read came after the
-// wait began still stands, and then the controller is told what the wait waits on
+// A live pod built without this launch's slot, an agent the issue's plan named since, is kept too,
+// and this role is not started in it: the launch writes nothing and waits for that pod's update
+// round or its release (runtime.AwaitsPodUpdate). Such drift drains (runtime.DriftRoles): every
+// role the pod was built with keeps working in it. A start waits on it all the same. A start with
+// a row waits on its row (internal/daemon's roleWaitsForItsPod) and never reaches this launch; a
+// launch with no row — a resume, a retry, the boot's launch of an unfinished claim — is refused
+// here with a wait that names the pod (runtime.AwaitingPodRound), which the supervisor keeps on
+// the claim and charges nothing for. Either way the wait ends with the daemon's update round over
+// the pod, which replaces it. That round opens at once, unless a keep of the pod whose read came
+// after the wait began still stands, and then the controller is told what the wait waits on
 // (internal/daemon's podKeepStands). The round asks each role to push first, and its read of the
 // workspace keeps a pod that holds work that origin lacks until that work is pushed.
 //
 // Such a pod is kept unless the update round over it is over by the daemon's rule for a round with
-// no process in its pod (Options.RoundPodEnds, dispatch://INFRA-4109 R7): no role process runs in
-// it, and nothing holds it — no suspension that holds (the operator's or the controller's), no
-// project pause, and, before the round's bound, no role that holds the round's ask it has not
+// no process in its pod (Options.RoundPodEnds): no role process runs in it, and nothing holds it —
+// no suspension that holds (the operator's or the controller's), no project pause, and, before the
+// round's bound, no role that holds the round's ask it has not
 // answered. The round would replace such a pod a moment later, so a role started
-// in it would have its first turn ended and be launched a second time, as INFRA-4455's tester was
-// on 2026-11-19. The daemon is asked under the pod's launch
+// in it would have its first turn ended and be launched a second time. The daemon is asked under
+// the pod's launch
 // turn, so the round's bound is read when the launch runs rather than when the role was resumed,
 // and a yes has this launch make the round's own replacement: the Suspended patch names the pod
 // under the round's mark (displacing, suspendAnnotating, roundReplacement), and the role starts
@@ -277,7 +277,7 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // A launch that replaces a pod a round covers on its own account — a pod that is not live with a
 // pod of its own in a Sandbox not suspended, a moved facet (movedInPod), another disk shape
 // (supersededDisk), unbound launchers (launcherBound), or a stored template it cannot read
-// (keptBy) — takes a disk that may hold work no role pushed (R7 of #5285). Before
+// (keptBy) — takes a disk that may hold work no role pushed. Before
 // the suspension it has a launcher of the pod read the issue's workspace where the pod is live and
 // a connected launcher of it can read, and has the daemon record what the act takes
 // (launchTaken, Options.LaunchTakes). Once the pod is gone, and the Sandbox too where the act
@@ -468,7 +468,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				len(r.leakCheckDrift(recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, string(pod.UID)))) > 0)) ||
 			(installing && podImageDrift(s, r.podShapes[l.shapeKey()]))))
 	// took is why this launch replaces a pod a round covers on its own account, rather than as the
-	// round's own replacement (R7 of #5285): forced, read before the pod's bindings and stored
+	// round's own replacement: forced, read before the pod's bindings and stored
 	// template (below), or what those find. The daemon is told what such a replacement took
 	// (Options.LaunchTook, launchTaken), which reads no workspace of a pod that is not live. The
 	// daemon is told nothing of the replacement of a pod no round covers (took "").
@@ -531,7 +531,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// A live pod a round covers that this launch would keep may be the pod of an update round
 	// that is over: no role process runs in it, and nothing holds it, so the round is about to
 	// replace it. A role started in it now would have its first turn ended by that replacement
-	// and be launched a second time (dispatch://INFRA-4109 R7, INFRA-4455's tester). So the
+	// and be launched a second time. So the
 	// daemon reads the round when the launch runs (Options.RoundPodEnds), and a round that is
 	// over has its pod replaced here, as the round's own replacement and not a launch's: the
 	// Sandbox is suspended under the round's mark, and the role starts in a new pod. A kept volume
@@ -567,14 +567,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		// reads the pod's drift through it and opens over it. A launch whose slot and role the pod was
 		// built with goes on as before.
 		if lacks.Any() {
-			// A role that neither Legion, the issue's plan nor the deployment defines names no
-			// App (namesApp). No future pod can build its slot, so refuse rather than wait.
+			// A role that neither Legion nor the issue's plan defines names no App (namesApp).
+			// No future pod can build its slot, so refuse rather than wait.
 			namesApp, err := r.namesApp(bounded, spec.Issue, spec.Role)
 			if err != nil {
 				return runtime.Locator{}, fmt.Errorf("launch %s: read the App of its role: %w", spec.Claim, err)
 			}
 			if !namesApp {
-				return runtime.Locator{}, fmt.Errorf("launch %s: the pod %s of %s was built without %s, the role of its step, which the deployment no longer defines",
+				return runtime.Locator{}, fmt.Errorf("launch %s: the pod %s of %s was built without %s, the role of its step, which neither Legion nor the issue's plan defines",
 					spec.Claim, pod.UID, spec.Issue, spec.Role)
 			}
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim,
@@ -602,7 +602,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 		}
 	}
-	// A review role the deployment or the issue's plan defines starts only in a kept pod whose
+	// A review role the issue's plan defines starts only in a kept pod whose
 	// role-init prepares the recorded review commits for it (reviewRoleAwaitsCommits). Such a
 	// launch is refused, before anything of the pod is touched, until the pod's update round
 	// replaces it.
@@ -1296,7 +1296,7 @@ func (r launchRead) attrs(pod string, mergedHeads []string) []any {
 // works without what the pod lacks — until a release of the pod where its drift only drains, or
 // its update round where a kind of it breaks, whose update message (supervise.UpdateTask) it can
 // do and answer — where a start naming what its pod cannot carry would refuse to run at all
-// (keptPod, INFRA-484).
+// (keptPod).
 // The same enrollment decision writes the generation's address record (recordAddresses), so the
 // record says what the start said.
 //
@@ -1379,9 +1379,9 @@ const (
 // configuration dropped that the role is still told.
 //
 // A role the plan of the launch's issue defines (runtime.SpawnSpec.PlanRole) takes none of the
-// settings the deployment keys by its name: it has no own entries, neither the configuration's
-// (runtime.SpawnSpec.OwnConfigFiles) nor those the record holds for a deployment role of that name,
-// and the record is read for the slot it runs in, the key the pod's build wrote for it
+// settings the deployment keys by a role's name: it has no own entries, neither the
+// configuration's (runtime.SpawnSpec.OwnConfigFiles) nor those the record holds for the slot it
+// runs in, and the record is read for that slot, the key the pod's build wrote for it
 // (settingsOverlaysRecord over its slots).
 func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []corev1.VolumeMount, l launch) {
 	role, recordFor := l.spec.Role, l.spec.Role
@@ -1526,7 +1526,7 @@ func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 	return r.listenerBroker && !trades
 }
 
-// reviewRoleAwaitsCommits refuses l, the launch of a review role the deployment or the issue's plan
+// reviewRoleAwaitsCommits refuses l, the launch of a review role the issue's plan
 // defines that keeps pod, the live pod of s, where s's template records a maker below the
 // ReviewRoles capability (Contracts.ReviewRolesGap): that pod's role-init prepares the recorded
 // review commits, and tells LEGION_REVIEW_GIT, only for the built-in reviewer, so the role would
@@ -1686,13 +1686,11 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 // creates carries no record. And only a try whose Sandbox ensureSandbox found standing sends it,
 // for the same reason, so that try never spends the 4 calls of the wait for a Sandbox being
 // deleted. It thus spends 31 calls at the most, the cache's ensure apart, under the 36.
-// Per launcher role of the pod (relaunchRoleCalls, times roles, the runtime's configured issue
-// roles: Legion's six and each role the deployment defines): launcherBound's Secret Get (1);
+// The per-role budget counts Legion's six built-in issue roles: launcherBound's Secret Get (1);
 // writeLauncherSecrets' credential mint and its upsert's Get, Delete and Create (4);
-// bindLauncherSecrets' Get and Update, and both again on a conflict (4). The count is of the
-// configured roles alone. A pod built with a role the deployment has since dropped spends two
-// calls more for each such role, beyond this bound: launcherBound's Get of its Secret, and, where
-// the try replaces the pod, deleteRoleSecrets' Delete of it.
+// bindLauncherSecrets' Get and Update, and both again on a conflict (4). Each additional slot
+// from the issue's plan can add two calls: launcherBound's Get of its Secret and, if the pod is
+// replaced, deleteRoleSecrets' Delete.
 func relaunchCalls(roles int) int { return relaunchPodCalls + relaunchRoleCalls*roles }
 
 const (

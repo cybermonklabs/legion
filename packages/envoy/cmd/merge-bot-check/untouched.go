@@ -165,12 +165,12 @@ func checkUntouched(r *untouchedRecord, _ options) result {
 			names[name] = true
 		}
 		return names, nil
-	}, func(name string) ([]byte, error) {
+	}, func(name string) (mergebot.FailedTargetEvidence, error) {
 		b, ok := r.FailedTargets[strings.TrimPrefix(name, mergebot.FailedTargetsArtifactPrefix)]
 		if !ok {
-			return nil, fmt.Errorf("the run lists the artifact %s, and its failed-target file was not read", name)
+			return mergebot.FailedTargetEvidence{}, fmt.Errorf("the run lists the artifact %s, and its failed-target file was not read", name)
 		}
-		return b, nil
+		return mergebot.DecodeFailedTargets(b), nil
 	})
 	if err != nil {
 		out.unread("%v", err)
@@ -181,7 +181,7 @@ func checkUntouched(r *untouchedRecord, _ options) result {
 	verdict, _ := cause.Verdict()
 	for _, job := range failures.Jobs {
 		explained := "explained by its failed-target file"
-		if job.TargetsFile == nil {
+		if !job.Evidence.Present() {
 			explained = "not explained: it failed outside its verdict step, or uploaded no failed-target file"
 		}
 		out.summary = append(out.summary, fmt.Sprintf("failed job %s: %s", job.Name, explained))

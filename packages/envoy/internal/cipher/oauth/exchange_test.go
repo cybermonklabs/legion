@@ -128,6 +128,10 @@ type identities struct {
 	// personPods is the broker's decision of whom a person's pod acts for, as cipherd hands it to
 	// the kubernetes provider (identity.Shared.PersonPods), none but where a test gives one.
 	personPods identity.PersonPods
+	// waitArm is the kubernetes provider's arm of its issuer set (kubernetes.Config.WaitArm):
+	// testwait.BoundArm in newExchangeFixture, so a slow local cluster issuer is not read as an
+	// outage; nil keeps the set's production bounds.
+	waitArm oidc.WaitArm
 }
 
 // registry builds each provider of id and the registry of them, in the order the broker builds
@@ -143,7 +147,7 @@ func (id identities) registry(t *testing.T) *identity.Registry {
 
 // build is registry answering the refusal rather than failing the test.
 func (id identities) build() (*identity.Registry, error) {
-	config := kubernetes.Config{ExchangeAudience: id.cluster.Audience, Accounts: id.accounts, Reads: id.reads, PersonPods: id.personPods}
+	config := kubernetes.Config{ExchangeAudience: id.cluster.Audience, Accounts: id.accounts, Reads: id.reads, PersonPods: id.personPods, WaitArm: id.waitArm}
 	switch {
 	case id.clusters != nil:
 		config.Issuers, config.ExchangeIssuers, config.Audiences = id.clusters, id.clusters, []string{podAudience + "/pods"}
@@ -210,7 +214,8 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 	t.Helper()
 	cluster, ghIssuer := oidctest.New(t), oidctest.New(t)
 	clusterKey, githubKey := cluster.PublishKey(t, "cluster-key"), ghIssuer.PublishKey(t, "github-key")
-	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL())
+	arm := testwait.BoundArm(t)
+	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL(), oidc.WithWaitArm(arm))
 	if err != nil {
 		t.Fatalf("GitHub keys: %v", err)
 	}
@@ -228,11 +233,12 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 			{Repository: repository, Workflow: deployWorkflow, Ref: ref, Project: project, Person: person, Session: deploySession},
 		},
 		results: []github.ResultEntry{{Repository: repository, Workflow: resultsWorkflow, WorkflowRef: resultsWorkflowRef, RefPattern: "refs/heads/*", Project: project, Person: person}},
+		waitArm: arm,
 	}
 	for _, change := range changes {
 		change(&id)
 	}
-	config := oauth.ExchangeConfig{Registry: id.registry(t)}
+	config := oauth.ExchangeConfig{Registry: id.registry(t), KeysWaitArm: arm}
 	inner := newFixtureWith(t, func(c *oauth.Config) {
 		c.Exchange = config
 		adjust(c)
@@ -1092,9 +1098,16 @@ func TestEveryPodOfAFixedSessionAccountWritesUnderItsName(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
-	for _, uid := range []string{"pod-uid-old", "pod-uid-new", "pod-uid-old", "pod-uid-new"} {
-		token := f.exchanged(t, exchangeForm(f.podTokenOf(t, daemonAccount, uid), oauthwire.SubjectTokenTypeKubernetes, ""), key)
+	uids := [...]string{"pod-uid-old", "pod-uid-new", "pod-uid-old", "pod-uid-new"}
+	var issued [len(uids)]string
+	for i, uid := range uids {
+		issued[i] = f.exchanged(t, exchangeForm(f.podTokenOf(t, daemonAccount, uid), oauthwire.SubjectTokenTypeKubernetes, ""), key)
+	}
+	for _, token := range issued {
 		f.introspectsAs(t, token, daemonSession, person, project)
+	}
+	if rows := f.count(t, "oauth_pod_sessions"); rows != 0 {
+		t.Fatalf("fixed-session pod exchanges stored %d registrations, want none", rows)
 	}
 }
 
@@ -1109,35 +1122,16 @@ func TestEveryRunOfAFixedSessionWorkflowWritesUnderItsName(t *testing.T) {
 		claims["workflow_ref"] = repository + "/" + deployWorkflow + "@" + ref
 		claims["job_workflow_ref"] = claims["workflow_ref"]
 	}
-	for _, run := range []string{"4242", "4243", "4244"} {
-		token := f.exchanged(t, exchangeForm(f.workflowToken(t, run, deploy), oauthwire.SubjectTokenTypeGitHub, deploySession), key)
-		f.introspectsAs(t, token, deploySession, person, project)
+	runs := [...]string{"4242", "4243", "4244"}
+	var issued [len(runs)]string
+	for i, run := range runs {
+		issued[i] = f.exchanged(t, exchangeForm(f.workflowToken(t, run, deploy), oauthwire.SubjectTokenTypeGitHub, deploySession), key)
 	}
-}
-
-// TestAFixedSessionEntryNeedsNoRegistration: an entry that fixes a session writes under the name
-// its configuration names, so nothing about such a caller is registered and nothing of it is
-// gated. The replacement pod of a fixed-session account and the next run of a fixed-session
-// workflow are each answered with the registration table empty, which is also what a deployment
-// whose daemon registers nothing for them looks like.
-func TestAFixedSessionEntryNeedsNoRegistration(t *testing.T) {
-	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
-	key := newKey(t)
-	for _, uid := range []string{"pod-uid-old", "pod-uid-replacement"} {
-		token := f.exchanged(t, exchangeForm(f.podTokenOf(t, daemonAccount, uid), oauthwire.SubjectTokenTypeKubernetes, ""), key)
-		f.introspectsAs(t, token, daemonSession, person, project)
-	}
-	deploy := func(claims map[string]any) {
-		claims["workflow_ref"] = repository + "/" + deployWorkflow + "@" + ref
-		claims["job_workflow_ref"] = claims["workflow_ref"]
-	}
-	for _, run := range []string{"4242", "4243"} {
-		token := f.exchanged(t, exchangeForm(f.workflowToken(t, run, deploy), oauthwire.SubjectTokenTypeGitHub, deploySession), key)
+	for _, token := range issued {
 		f.introspectsAs(t, token, deploySession, person, project)
 	}
 	if rows := f.count(t, "oauth_pod_sessions"); rows != 0 {
-		t.Fatalf("oauth_pod_sessions holds %d rows, want none: a caller whose entry fixes its session name is registered for nothing", rows)
+		t.Fatalf("fixed-session workflow exchanges stored %d registrations, want none", rows)
 	}
 }
 

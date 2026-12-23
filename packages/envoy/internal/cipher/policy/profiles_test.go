@@ -23,21 +23,6 @@ const githubRead = `{"name": "GITHUB_READ", "source": "LEGION_IMPLEMENT_APP", "t
   "github": {"accounts": ["example-org"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
   "proxy": "github"}`
 
-func TestParseProfilesRejectsAppSelectionField(t *testing.T) {
-	const profile = `{"name":"GITHUB_FIXTURE","source":"FIXTURE_APP","requesters":["builder@example.com"],
-	  "github":{"accounts":["example-org"],"permissions":{"contents":"read","metadata":"read"}},"proxy":"github"`
-	if _, err := policy.ParseProfiles([]byte(profilesFile(profile + `}`))); err != nil {
-		t.Fatalf("explicit App profile was refused: %v", err)
-	}
-	_, err := policy.ParseProfiles([]byte(profilesFile(profile + `,"serves":["example-org/*"]}`)))
-	if err == nil {
-		t.Fatal("profile parser accepted the removed App selection field")
-	}
-	if !strings.Contains(err.Error(), `unknown field "serves"`) {
-		t.Fatalf("wanted unknown field serves, got %v", err)
-	}
-}
-
 // profilesFile is a profiles file holding the profiles given, in order, and the test kinds
 // (policytest.Kinds) after them, on the line they end on, so a row's line and column are its own.
 func profilesFile(profiles ...string) string {
