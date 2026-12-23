@@ -47,6 +47,10 @@
 #   LEGION_TEST_PG_DSN=... bash scripts/callout-check.sh       # starts and stops its own stack
 #   DATABASE_URL='postgres://...' bash scripts/callout-check.sh  # the same, from another server
 #   (with a callout stack's banner exported) bash scripts/callout-check.sh
+#
+# Where POSTGRES names bin/postgres of a PostgreSQL tree in the runfiles (the Bazel target's
+# declared tree, as bazel/postgres/server-auth.test.sh reads it), its bin/ goes first on PATH, so
+# the psql dev-stack.sh runs is that tree's and none of the machine's is read.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,6 +59,21 @@ source "$SCRIPT_DIR/lib/rig-banner.sh"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/callout-check.XXXXXX")"
 STACK_PID=""
 FOREIGN_PID=""
+
+if [ -n "${POSTGRES:-}" ]; then
+  psql_dir=
+  for candidate in "${RUNFILES_DIR:-}/$POSTGRES" "${TEST_SRCDIR:-}/$POSTGRES"; do
+    if [ -x "$(dirname -- "$candidate")/psql" ]; then
+      psql_dir=$(dirname -- "$candidate")
+      break
+    fi
+  done
+  [ -n "$psql_dir" ] || {
+    echo "callout-check: POSTGRES is $POSTGRES, beside which the runfiles hold no psql" >&2
+    exit 2
+  }
+  export PATH="$psql_dir:$PATH"
+fi
 
 stop() {
   local rc="$1"
