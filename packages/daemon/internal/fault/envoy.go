@@ -133,8 +133,7 @@ func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDeliver
 // 403, 404, 409 or 413, whatever its body says. A proxy in front of the listener can write the same
 // status and the same JSON error, so the daemon cannot tell its answer from the listener's; it
 // forwarded nothing, so a new key costs nothing there. Every other answer keeps the key: a 5xx or a
-// 504 may follow a message the listener stored, and a 401, a 421 or a 422 is no answer of the role
-// service.
+// 504 may follow a message the listener stored, and a 401 or a 421 is no answer of the role service.
 func envoyRefusalStatus(status int) bool {
 	switch status {
 	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge:

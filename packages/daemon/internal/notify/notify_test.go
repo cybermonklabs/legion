@@ -238,8 +238,8 @@ func TestHTTPPublisherTellsANoHolderRefusalFromAnyOther(t *testing.T) {
 // reason: one the daemon does not know, such as the role service's session_stopped and lost, and a
 // body that is no error object of the listener's, as a proxy writes, among them. The error it marks
 // is the one the daemon decides on, a plain refusal for each of these. The control is a 401, a 421,
-// a 422 marked_limit, which takes no count, a 500, a 503, and a 404 and a 503 whose body is cut off,
-// an answer the daemon did not read: none is marked.
+// a 500, a 503, and a 404 and a 503 whose body is cut off, an answer the daemon did not read: none
+// is marked.
 func TestAPublishTheListenerRefusesIsMarkedByItsStatusAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -258,7 +258,6 @@ func TestAPublishTheListenerRefusesIsMarkedByItsStatusAlone(t *testing.T) {
 		{"control: 404 whose body is cut off", http.StatusNotFound, `{"error":"no holder`, true, false},
 		{"control: 401", http.StatusUnauthorized, `{"error":"unauthorized"}`, false, false},
 		{"control: 421", http.StatusMisdirectedRequest, `{"error":"request Host is not a host this listener serves"}`, false, false},
-		{"control: 422 marked_limit", http.StatusUnprocessableEntity, `{"error":"the role's marked sends are at their limit","reason":"marked_limit"}`, false, false},
 		{"control: 500", http.StatusInternalServerError, `{"error":"nats: no response from stream"}`, false, false},
 		{"control: 503", http.StatusServiceUnavailable, `{"error":"envoy: the message bus did not answer"}`, false, false},
 		{"control: 503 whose body is cut off", http.StatusServiceUnavailable, `{"error":"envoy: the message`, true, false},
