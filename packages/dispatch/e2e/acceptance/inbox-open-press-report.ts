@@ -48,6 +48,16 @@
  *   of that record, between the frame's sample and the record, at `render_ms`. A credit the
  *   record refutes fails, and one it cannot check, as in a record made before the recorder kept
  *   it, leaves the press of unknown time, never a pass.
+ * - `whole`: a native mark showed its data whole, by the rule of the completion rows'
+ *   `expectWholeHolders` (`inbox-open-completion-page.ts`) over what the page kept at the mark
+ *   (`ResultSnapshot.holders` and `.posts`) and the texts the seed wrote (`RecordedSeed.texts`), as
+ *   `wholeOf` holds it: every element of the open in view held, when it last went into the page,
+ *   the words it holds at the mark; each element in view of a post's body, or of the pressed ask's
+ *   question or options, that holds words holds the whole of one block of that post's or that
+ *   ask's text; and no post in view holds its byline alone where the seed wrote it words. A record
+ *   that kept none of this, as one made before the recorder kept it, a seed that kept no texts, or
+ *   a post or an ask whose text the seed did not keep, leaves the press of unknown time, never a
+ *   pass.
  * - `membership`: a comment read that holds any comment of the selected thread holds no other,
  *   whether the page made it from the press's input or before it.
  * - `bound`: a run over the bound (a mark at the bound, or, with no copy the receiver took, the
@@ -129,6 +139,7 @@ import {
   pressLines,
   serverLog,
 } from "../../scripts/inbox-open-access-log";
+import { ASK_FORM_WORDS } from "../../web/src/features/ask-body/ask-body-words";
 import { INBOX_OPEN_HOLDER_KINDS, INBOX_OPEN_MISSING } from "../../web/src/lib/inbox-open-end";
 import {
   type InboxOpenIncomplete,
@@ -140,11 +151,13 @@ import {
 import {
   AGENT_READ_WINDOW,
   ANCHOR_REACH,
+  askOfRow,
   BOUND_MS,
   COMMENT_KINDS,
   COMMENT_READ,
   expectedThread,
   GATE_P90_MS,
+  type HolderAtMark,
   insertionProbeEnd,
   LAYOUT_NAMES,
   type Layout,
@@ -188,6 +201,7 @@ import type { Placement } from "./timing-record-check";
 type GateName =
   | "marks"
   | "native"
+  | "whole"
   | "bound"
   | "membership"
   | "driver"
@@ -287,6 +301,9 @@ interface PressJudgement {
   /** How the native mark's credited end stands against the press's read-only record
    *  (`creditOf`); null where the mark credits nothing. */
   readonly credit: CreditJudgement | null;
+  /** How the native mark's data stands against what the page kept at the mark and the seed's text
+   *  (`wholeOf`); null where the mark is not native. */
+  readonly whole: WholeJudgement | null;
 }
 
 /** A credited end, against its press's read-only record: `borne out`; `not borne out`, which
@@ -295,6 +312,14 @@ interface PressJudgement {
 interface CreditJudgement {
   readonly verdict: "borne out" | "not borne out" | "unchecked";
   readonly why: string | null;
+}
+
+/** A native mark's data, against what its page kept at the mark: `whole`; `short`, which fails
+ *  `whole`, with each part of the view short of its data; or `unchecked`, where the record cannot
+ *  tell, with why, which leaves the press of unknown time. */
+interface WholeJudgement {
+  readonly verdict: "whole" | "short" | "unchecked";
+  readonly why: readonly string[];
 }
 
 /** An open of another row whose mark the page made in a press's interval, placed by its receiver
@@ -359,6 +384,9 @@ interface SequenceJudgement {
   readonly gates: Readonly<Record<GateName, Decision>>;
   readonly counts: {
     readonly noElementPaint: number;
+    /** Native marks whose record cannot tell whether they showed their data whole
+     *  (`WholeJudgement`), each of unknown time. */
+    readonly wholeUnchecked: number;
     readonly lateContent: number;
     readonly missingPaint: number;
     readonly unknownBound: number;
@@ -416,10 +444,11 @@ export interface Judgement {
 }
 
 /** A seed recorded before the seed kept its thread and document figures, its anchors and the agent
- *  read's shape has none of them, which fails a production seed's coverage. */
+ *  read's shape has none of them, which fails a production seed's coverage; one recorded before it
+ *  kept its texts leaves every native mark's `whole` unchecked. */
 type JudgedSeed = Pick<PressSeed, "size" | "members" | "lists"> &
   Partial<Pick<PressSeed, "threads" | "documents" | "anchors" | "agentWindow">> &
-  Partial<Pick<RecordedSeed, "askThreads">>;
+  Partial<Pick<RecordedSeed, "askThreads" | "texts">>;
 
 export interface RunInput {
   /** A run named without a mode is a gate run, and one named without a probe setting ran none. */
@@ -765,6 +794,71 @@ function readinessOf(
   if (endedOn === null) return "no kept ending entry";
   if (endedOn.holder !== null) return "ready";
   return endedOn.header ? "mark ended on a header" : "mark ended on an untimed element";
+}
+
+/** How many characters of a holder's words a reason quotes. */
+const QUOTED_WORDS = 60;
+
+/**
+ * Whether a native mark showed its data whole, by the rule of `expectWholeHolders`
+ * (`inbox-open-completion-page.ts`) over what the page kept at the mark and the texts the seed
+ * wrote (`RecordedSeed.texts`): every element of the open in view held, when it last went into the
+ * page, the words it holds at the mark; each element in view of a post's body (`markdown`), or of
+ * the pressed ask's question (`markdown`) or options (`option`) but the form's own Other row, that
+ * holds words holds the whole of one block of that post's or that ask's text; and every post in
+ * view whose text holds words holds more than its byline. A record that kept none of this, a seed
+ * that kept no texts, or a post or an ask whose text the seed did not keep, cannot tell.
+ */
+function wholeOf({ atMark, kind, row }: PressRecord, texts: JudgedSeed["texts"]): WholeJudgement {
+  if (atMark?.holders === undefined || atMark.posts === undefined) {
+    return { verdict: "unchecked", why: ["the record kept no holders at the mark"] };
+  }
+  if (texts === undefined) return { verdict: "unchecked", why: ["the seed kept no texts"] };
+  const ask = askOfRow(kind, row.row);
+  const unknown = new Set<string>();
+  const textOf = (id: string): readonly string[] | undefined => {
+    const held = texts[id];
+    if (held === undefined) unknown.add(id);
+    return held;
+  };
+  const keyOf = ({ part, post, question }: HolderAtMark): string | null =>
+    post !== null
+      ? part === "markdown"
+        ? post
+        : null
+      : ask !== null && (part === "option" || (part === "markdown" && question))
+        ? ask
+        : null;
+  const quoted = ({ tag, words }: HolderAtMark) =>
+    `${tag} ${JSON.stringify(words.slice(0, QUOTED_WORDS))}`;
+  const short = [
+    ...atMark.holders.flatMap((holder) => {
+      const changed =
+        holder.whole === false ? [`${quoted(holder)} changed after it went into the page`] : [];
+      // The Other row is the form's own word, which no seed writes (`AskBody`'s `OTHER_OPTION`).
+      const formsOwn = holder.part === "option" && holder.words === ASK_FORM_WORDS.other;
+      const key = formsOwn ? null : keyOf(holder);
+      if (key === null || holder.words === "") return changed;
+      const held = textOf(key);
+      return held === undefined || held.includes(holder.words)
+        ? changed
+        : [
+            ...changed,
+            `${quoted(holder)} of ${key} is not the whole of a block the seed wrote there`,
+          ];
+    }),
+    ...atMark.posts.flatMap(({ body, id }) => {
+      const held = textOf(id);
+      return held === undefined || body > 0 || held.every((text) => text === "")
+        ? []
+        : [`${id} in view held its byline alone`];
+    }),
+  ];
+  if (short.length > 0) return { verdict: "short", why: short };
+  if (unknown.size > 0) {
+    return { verdict: "unchecked", why: [`the seed kept no text of ${[...unknown].join(", ")}`] };
+  }
+  return { verdict: "whole", why: [] };
 }
 
 /** A thread is complete at the mark by the seed-order path only where its view at the mark was
@@ -1141,6 +1235,7 @@ function judgePress(
     markClass === "native" ? threadAtMark(press, seed) : { completeness: [], thread: null };
   const endedOn = markClass === "native" && press.atMark !== null ? endingOf(press.atMark) : null;
   const credit = markClass === "native" ? creditOf(press, mark) : null;
+  const whole = markClass === "native" ? wholeOf(press, seed.texts) : null;
   const probe = probed ? probeJudgementOf(press, mark, cannotComplete) : null;
   const noFigure =
     cannotComplete !== undefined
@@ -1180,7 +1275,9 @@ function judgePress(
             ? boundRun
               ? null
               : probe.ms
-            : markClass === "native" && (credit === null || credit.verdict === "borne out")
+            : markClass === "native" &&
+                (credit === null || credit.verdict === "borne out") &&
+                whole?.verdict !== "unchecked"
               ? (mark?.elapsed ?? null)
               : null,
     native: readinessOf(press, markClass, seed.members[press.row.row], completeness, endedOn),
@@ -1205,6 +1302,7 @@ function judgePress(
     readerScroll: missed?.reader_scroll === undefined ? null : readerAct(missed.reader_scroll),
     sequence: press.sequence,
     thread,
+    whole,
   };
 }
 
@@ -1270,6 +1368,9 @@ function judgeSequence(
         ...refuted,
       ];
     }),
+    whole: counted.flatMap((press): [PressJudgement, string][] =>
+      press.whole?.verdict === "short" ? [[press, press.whole.why.join("; ")]] : []
+    ),
     ambiguous: counted.flatMap((press) =>
       press.ambiguousScroll === null
         ? []
@@ -1371,6 +1472,7 @@ function judgeSequence(
     marks: offending.marks.length > 0 ? "fail" : "pass",
     membership: offending.membership.length > 0 ? "fail" : "pass",
     native: offending.native.length > 0 ? "fail" : "pass",
+    whole: offending.whole.length > 0 ? "fail" : "pass",
     p90: p90.decision,
     resize: offending.resize.length > 0 ? "fail" : "pass",
     ambiguous: offending.ambiguous.length > 0 ? "fail" : "pass",
@@ -1415,6 +1517,7 @@ function judgeSequence(
         lateContent: count((press) => press.boundClass === "late content"),
         missingPaint: count((press) => press.boundClass === "missing paint observation"),
         noElementPaint: count((press) => press.native === "no element paint"),
+        wholeUnchecked: counted.filter((press) => press.whole?.verdict === "unchecked").length,
         noFigure,
         noMark: count((press) => press.mark === "none"),
         readerResize: offending.resize.length,
@@ -2425,15 +2528,15 @@ export function sizingLines(seed: JudgedSeed): string[] {
 
 function gateLines(judgement: Judgement): string[] {
   const lines = [
-    "| Layout | Kind | Sequence | n | p50 | p90 | p90, unknown as 0 / as over the bound | max | p90 gate | marks | native | bound | membership | driver | scroll | resize | ambiguous | no element paint | late content | missing paint | unknown bound | undelivered | no mark | failed | abandoned | driver errors | by lower bound | reader scroll | reader resize | ambiguous scroll | no figure |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| Layout | Kind | Sequence | n | p50 | p90 | p90, unknown as 0 / as over the bound | max | p90 gate | marks | native | whole | bound | membership | driver | scroll | resize | ambiguous | no element paint | whole unchecked | late content | missing paint | unknown bound | undelivered | no mark | failed | abandoned | driver errors | by lower bound | reader scroll | reader resize | ambiguous scroll | no figure |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   for (const entry of judgement.sequences) {
     const { counts, gates } = entry;
     const range =
       entry.p90Range === null ? "—" : `${shown(entry.p90Range[0])} / ${shown(entry.p90Range[1])}`;
     lines.push(
-      `| ${entry.layout} | ${entry.kind} | ${entry.sequence} | ${entry.n} | ${shown(entry.p50)} | ${shown(entry.p90)} | ${range} | ${shown(entry.max)} | ${gates.p90}${entry.p90Note === null ? "" : ` (${entry.p90Note})`} | ${gates.marks} | ${gates.native} | ${gates.bound} | ${gates.membership} | ${gates.driver} | ${gates.scroll} | ${gates.resize} | ${gates.ambiguous} | ${counts.noElementPaint} | ${counts.lateContent} | ${counts.missingPaint} | ${counts.unknownBound} | ${counts.undelivered} | ${counts.noMark} | ${counts.failed} | ${counts.abandoned} | ${counts.driverErrors} | ${counts.byLowerBound} | ${counts.readerScroll} | ${counts.readerResize} | ${counts.ambiguousScroll} | ${counts.noFigure} |`
+      `| ${entry.layout} | ${entry.kind} | ${entry.sequence} | ${entry.n} | ${shown(entry.p50)} | ${shown(entry.p90)} | ${range} | ${shown(entry.max)} | ${gates.p90}${entry.p90Note === null ? "" : ` (${entry.p90Note})`} | ${gates.marks} | ${gates.native} | ${gates.whole} | ${gates.bound} | ${gates.membership} | ${gates.driver} | ${gates.scroll} | ${gates.resize} | ${gates.ambiguous} | ${counts.noElementPaint} | ${counts.wholeUnchecked} | ${counts.lateContent} | ${counts.missingPaint} | ${counts.unknownBound} | ${counts.undelivered} | ${counts.noMark} | ${counts.failed} | ${counts.abandoned} | ${counts.driverErrors} | ${counts.byLowerBound} | ${counts.readerScroll} | ${counts.readerResize} | ${counts.ambiguousScroll} | ${counts.noFigure} |`
     );
   }
   return lines;
@@ -2506,6 +2609,15 @@ function attemptLines(
                 : press.credit.verdict === "unchecked"
                   ? `a credited end the press's record cannot check, so its time is unknown: ${press.credit.why}`
                   : `a credited end the press's record refutes: ${press.credit.why}`,
+            ]),
+        ...(press.whole === null
+          ? []
+          : [
+              press.whole.verdict === "whole"
+                ? "its data whole at the mark"
+                : press.whole.verdict === "unchecked"
+                  ? `data at the mark the press's record cannot check, so its time is unknown: ${press.whole.why.join("; ")}`
+                  : `data at the mark short of the seed's: ${press.whole.why.join("; ")}`,
             ]),
         ...(press.readerScroll === null
           ? []
