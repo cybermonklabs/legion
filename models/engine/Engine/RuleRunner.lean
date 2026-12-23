@@ -43,12 +43,25 @@ theorem originalPermitsFleetEvent {rules : Rules} (clean : rules.readsGitBeforeS
     (s : State) (e : TimedFleet.Event) : rules.permitsFleetEvent s e := by
   cases e <;> first | exact Or.inl clean | trivial
 
+inductive RequestRef where
+  | work (id : Nat) | grant (id : Nat) | terminal (id : Nat) | parent (id : ParentDutyKey)
+  deriving DecidableEq
+
+inductive SenderAction where
+  | offer (request : RequestRef)
+  | arrive (request : RequestRef)
+  | lose (request : RequestRef)
+  | silence (request : RequestRef)
+  | receive (request : RequestRef)
+  | retry (request : RequestRef)
+
 inductive Event where
   | fleet (event : TimedFleet.Event)
   | merge (event : OpaqueMerge.Event)
   | mode (event : OpaqueModeDrain.Event)
   | gap (event : GapControls.Event)
   | request (event : RequestTransport.Event)
+  | sender (action : SenderAction)
 
 def modeIsA2 (mode : OpaqueModeDrain.State) : Bool :=
   match mode.phase with

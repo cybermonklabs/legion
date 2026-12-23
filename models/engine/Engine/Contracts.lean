@@ -7,16 +7,13 @@ namespace Engine.V7.Contracts
 
 open Engine.V6
 open TimedFleet
+open RuleRunner (RequestRef SenderAction)
 abbrev Rules := RuleRunner.Rules
 abbrev Original : Rules := {}
 
 @[reducible] def timed (s : RuleRunner.State) := s.fleet
 @[reducible] def fleet (s : RuleRunner.State) := s.fleet.fleet
 @[reducible] def world (s : RuleRunner.State) := s.fleet.fleet.engine.world
-
-inductive RequestRef where
-  | work (id : Nat) | grant (id : Nat) | terminal (id : Nat) | parent (id : ParentDutyKey)
-  deriving DecidableEq
 
 inductive ReplyPayload where
   | work (reply : WorkReply) | grant (reply : Admission.Reply) | terminal (reply : TerminalReply)
@@ -39,14 +36,6 @@ def RequestRecorded (s : RuleRunner.State) : RequestRef → Prop
 def SenderOwner : RequestRef → Part
   | .terminal _ => .agent
   | _ => .daemon
-
-inductive SenderAction where
-  | offer (request : RequestRef)
-  | arrive (request : RequestRef)
-  | lose (request : RequestRef)
-  | silence (request : RequestRef)
-  | receive (request : RequestRef)
-  | retry (request : RequestRef)
 
 structure SenderState where
   reply : Table RequestRef ReplyPayload := fun _ => none
@@ -91,13 +80,19 @@ inductive SenderStep (s : RuleRunner.State) : SenderState → Part → SenderAct
         expired := put before.expired req none,
         retryCount := fun id => if id = req then before.retryCount id + 1 else before.retryCount id }
 
+/-- The sender is a separate owner lane. A sender action changes its transport
+state, never the fleet, timer, merge, replay or work-cursor state. -/
+def _root_.Engine.V7.RuleRunner.SenderMove (before : RuleRunner.State) (sender : SenderState)
+    (owner : Part) (action : SenderAction) (after : RuleRunner.State) (senderAfter : SenderState) : Prop :=
+  after = before ∧ SenderStep before sender owner action senderAfter
+
 def ComposedStep (rules : Rules) (before : RuleRunner.State) (sender : SenderState)
     (owner : Part) (event : RuleRunner.Event) (senderEvent : Option SenderAction)
     (after : RuleRunner.State) (senderAfter : SenderState) : Prop :=
   match senderEvent with
   | none => RuleRunner.Step rules before owner event after ∧ senderAfter = sender
-  | some action => event = .fleet (.base .clock) ∧ after = before ∧
-      SenderStep before sender owner action senderAfter
+  | some action => event = .sender action ∧
+      RuleRunner.SenderMove before sender owner action after senderAfter
 
 /-- Run the same composed step before and after the selected fault. -/
 structure Runner (rules : Rules) where
@@ -2177,5 +2172,13 @@ def r12_26_nativeDrain (mutant : Rules) : Prop :=
       (b.modeLedger m w.1).nativeDispositions (w.2.1.kind, w.2.1.id) ≠ none)
     (fun r b n w => r.event n = .mode (.finishSwitch (r.state n).mode.epoch w.2.2) ∧
       (b.modeLedger (n + 1) w.1).nativeDispositions (w.2.1.kind, w.2.1.id) = none)
+
+-- Sender traffic is not a fleet or timer event, even with a replay cursor.
+example {r : Runner Original} {n : Nat} {action : SenderAction}
+    (sender : r.senderEvent n = some action) : timedEvent (r.event n) = none := by
+  have step := r.valid n
+  rw [sender] at step
+  rw [step.1]
+  rfl
 
 end Engine.V7.Contracts

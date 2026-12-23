@@ -106,6 +106,6 @@ Every `r12_NN_…` proposition includes a universal original claim and two compo
 
 ## Statement boundaries that still need evidence
 
-- Decision 1: grant, terminal and parent publication, arrival, loss, silence, receive and retry have typed sender transitions in the composed contract. Production and the older native fleet still need to expose the corresponding effects. Work's native cursor has no pure-silence event.
+- Decision 1: grant, terminal and parent publication, arrival, loss, silence, receive and retry use their own composed sender event. These events change the sender state without ticking the fleet clock or mutating the fleet, merge state, replay cursor or work cursor. Work's cursor has no pure-silence event.
 - Decisions 5 and 7: the parent enqueue must use the runner's clock and configured threshold, not the older constructor's free timer arguments. The older fleet still lacks reasoned-retention and worker-meter events.
 - §11, §1.1, §1.3 and decision 4a: the projection does not manufacture native drain transfers, applied cancellations, work-duty receipts, a worker failure's source sequence, other non-report source commits, rejected finalization records or exact finalization publication. Those operations need native evidence before proving or running the corresponding controls.
