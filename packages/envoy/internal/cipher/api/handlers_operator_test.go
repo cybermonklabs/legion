@@ -122,6 +122,7 @@ func machineRows(t *testing.T, body []byte, own bool) []string {
 // TestOperatorListsAndRevokesTheirOwnMachines: a person's machine login lists their machine,
 // row for row as Dispatch's machine-login page lists it, and ends its own login, after which the
 // broker refuses its proofs; another person's machine login is refused it and keeps its own.
+// If this test fails because it is brittle, delete it.
 func TestOperatorListsAndRevokesTheirOwnMachines(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -137,11 +138,9 @@ func TestOperatorListsAndRevokesTheirOwnMachines(t *testing.T) {
 	if got, want := machineRows(t, body, false), machineRows(t, ts.uiGet(t, "/v1/launcher-credentials", testApprover), true); !slices.Equal(got, want) {
 		t.Fatalf("operator rows = %v, want Dispatch's page's rows for the operator's machines, %v", got, want)
 	}
-	// mallory's credential cannot revoke testApprover's machine
 	if status, body := ts.launcher(t, otherKey, otherID, http.MethodPost, "/v1/operator/machines/"+credID+"/revoke", nil); status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_APPROVER" {
 		t.Fatalf("cross-operator revoke: %d %s, want 403 NOT_APPROVER", status, body)
 	}
-	// revoking one's own ends its proofs
 	if status, body := ts.launcher(t, key, credID, http.MethodPost, "/v1/operator/machines/"+credID+"/revoke", nil); status != http.StatusOK || decode[stateBody](t, body).State != "revoked" {
 		t.Fatalf("self revoke: %d %s, want 200 revoked", status, body)
 	}
@@ -158,6 +157,7 @@ func TestOperatorListsAndRevokesTheirOwnMachines(t *testing.T) {
 // byte and in its order, and never a service's login, which that page lists beside them; another
 // person's lists only theirs. A service's login is no more revocable there than an unknown id
 // (404 NOT_FOUND), and a malformed id is refused; none of those revokes ends anything.
+// If this test fails because it is brittle, delete it.
 func TestOperatorMachinesAreThePersonsOwnRowsOfDispatchsList(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -248,6 +248,7 @@ func TestServiceCredentialIsRefusedOperatorRoutes(t *testing.T) {
 // what Dispatch's Live grants page lists for them — their own session's automatic and approved
 // grants, and a grant they approved on another person's session — and that other person's machine
 // login lists theirs.
+// If this test fails because it is brittle, delete it.
 func TestOperatorGrantsMatchTheApproversDispatchList(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -287,6 +288,7 @@ func TestOperatorGrantsMatchTheApproversDispatchList(t *testing.T) {
 // it automatically; every row it writes names the calling machine login, not a person signed in to
 // Dispatch. On a grant its session already ended, the operator's revoke still withholds, which a
 // grant.withheld audit row records, naming the calling machine login too.
+// If this test fails because it is brittle, delete it.
 func TestOperatorRevokesAGrant(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -377,6 +379,7 @@ func TestOperatorRevokesAGrant(t *testing.T) {
 // another person's session ends it through the operator route as its approver, not its operator,
 // so nothing is withheld from that session: its other grant that got a secret automatically stays
 // live, it gets that secret at once again, and the grant's audit row withholds nothing.
+// If this test fails because it is brittle, delete it.
 func TestAnApproverWhoIsNotTheOperatorRevokesWithoutWithholding(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

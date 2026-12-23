@@ -62,8 +62,6 @@ func (s *server) introspect(w http.ResponseWriter, r *http.Request, reader ident
 		writeError(w, http.StatusBadRequest, "TOKEN_REQUIRED", "token is required")
 		return
 	}
-	// answer is declared with this package's own name for the provider's answer so the generated
-	// HTTP reference can read the route's body type off it.
 	var answer introspectionResponse
 	answer, err := s.deps.OAuth.IntrospectAs(r.Context(), r.PostForm.Get("token"), reader)
 	var uncheckable *oauth.HoldUncheckableError

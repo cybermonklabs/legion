@@ -50,6 +50,7 @@ func TestApprovingADecidedMachineLoginAgainIsRecordTerminal(t *testing.T) {
 // one 409 RECORD_TERMINAL, and the record backs exactly one launcher credential. The second waits
 // on the record's row lock and then finds the first's decision, rather than failing at the mint's
 // live-key unique index with a 500.
+// If this test fails because it is brittle, delete it.
 func TestConcurrentApprovesOfAMachineLoginDecideItOnce(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

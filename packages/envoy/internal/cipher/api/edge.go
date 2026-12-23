@@ -107,10 +107,6 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 		edgeDeps.DeviceLogin = edge.DeviceLogin(login.LoginDevice)
 	}
 	edgeDeps.TokenHooks = edgeTokenHooks(deps.TokenHooks, edge.WorkspaceDomains)
-	// The edge's GET /healthz is public, so it answers from the database ping through a
-	// one-second cache (cachedPing): a caller on the internet costs the database at most one
-	// ping a second per pod however often it asks, and a failing database writes one line a ping,
-	// which is why the edge's server sets pingLogsItself.
 	now := time.Now
 	if edge.Now != nil {
 		now = edge.Now
@@ -130,8 +126,6 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 	if deps.TokenLimit != nil {
 		token = *deps.TokenLimit
 	}
-	// The gates have refused every request edgeClientAddress reads no address from before a
-	// bucket is reached, so the answer dropped here is never false.
 	address := func(r *http.Request) string { address, _ := edgeClientAddress(r); return address }
 	launchers := newLauncherLimiter(limits, address)
 	device := DefaultEdgeDeviceLimit
@@ -166,10 +160,6 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 				next(w, r)
 				return
 			}
-			// A gate refuses before any bucket is spent, so at whatever rate a caller on the
-			// internet chooses: its refusal is counted with port="edge" and writes no refusal
-			// line (the edge's access log, outside this mux, still writes its request's line, and
-			// edgeTokenGate a refused delegation's own line).
 			answer.FromContext(r.Context()).NoteQuiet()
 		})
 	}

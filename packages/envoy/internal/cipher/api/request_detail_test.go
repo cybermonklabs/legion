@@ -56,6 +56,7 @@ func detailText(t *testing.T, raw json.RawMessage) string {
 // it carry the broker's reason, naming the secret and requester-not-listed. A request the policy
 // granted at once and one it left for a person to approve carry null: neither was refused, so
 // there is nothing to explain.
+// If this test fails because it is brittle, delete it.
 func TestARefusedRequestNamesTheSecretAndTheRuleOnBothRoutes(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

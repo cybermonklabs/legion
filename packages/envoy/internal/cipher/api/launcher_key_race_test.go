@@ -16,6 +16,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // podLogin is daemonAccount logging its service in with a projected token bound to pod podUID
@@ -48,8 +50,6 @@ func (ts *testServer) podLogin(t *testing.T, key *ecdsa.PrivateKey, podUID strin
 // the enrollment stays live and renews.
 func TestALauncherProofEndsNothingUnderAKeyTheRowNoLongerHolds(t *testing.T) {
 	t.Parallel()
-	// armed is false for every proof of the setup below and true for the one request this test
-	// turns on, so the other launcher logs in once and at that one moment.
 	var armed atomic.Bool
 	otherLoggedIn := make(chan error, 1)
 	var otherLogin func() error
@@ -67,8 +67,6 @@ func TestALauncherProofEndsNothingUnderAKeyTheRowNoLongerHolds(t *testing.T) {
 	sessionKey, otherKey, callerKey := newSigningKey(t), newSigningKey(t), newSigningKey(t)
 	workerUID := "pod-uid-worker-" + uuid.NewString()
 
-	// The other launcher logs in and enrols a worker pod, the enrollment the caller's request
-	// must not end.
 	credentialID := ts.podLogin(t, otherKey, "")
 	status, body := ts.launcher(t, otherKey, credentialID, http.MethodPost, "/v1/enrollments", map[string]any{
 		"kind": "pod", "runtime_id": workerUID, "thumbprint": thumbprintOf(t, sessionKey),
@@ -79,15 +77,10 @@ func TestALauncherProofEndsNothingUnderAKeyTheRowNoLongerHolds(t *testing.T) {
 	}
 	enrollmentID := decode[wireEnrolled](t, body).EnrollmentID
 
-	// The caller logs the same account in from a token bound to no pod. Its login moves the
-	// account's one such row onto its key, which is why its own proof verifies at all.
 	if again := ts.podLogin(t, callerKey, ""); again != credentialID {
 		t.Fatalf("the two pod-less logins of %s hold credentials %s and %s; this test turns on the one row they share", daemonAccount, credentialID, again)
 	}
 
-	// The other launcher logs in again while the caller's proof is being verified: the row goes
-	// back to the other's key between the two reads. It is built here, outside the handler's
-	// goroutine, so the hook only sends the request.
 	login, err := json.Marshal(map[string]any{
 		"token":   ts.accountToken(t, daemonAccount, "", time.Hour),
 		"request": ts.daemonRequest(t, otherKey),
@@ -95,8 +88,14 @@ func TestALauncherProofEndsNothingUnderAKeyTheRowNoLongerHolds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal the other launcher's login: %v", err)
 	}
+	ctx := testwait.Context(t)
 	otherLogin = func() error {
-		resp, err := http.Post(ts.URL+"/v1/launcher-credentials/token", "application/json", bytes.NewReader(login))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/v1/launcher-credentials/token", bytes.NewReader(login))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			return err
 		}
@@ -110,16 +109,20 @@ func TestALauncherProofEndsNothingUnderAKeyTheRowNoLongerHolds(t *testing.T) {
 		return nil
 	}
 
+	path := "/v1/enrollments/" + enrollmentID
+	signed, err := proof.SignLauncher(callerKey, credentialID, http.MethodDelete, ts.URL+path, time.Now())
+	if err != nil {
+		t.Fatalf("sign the caller's launcher proof: %v", err)
+	}
+	req := request(t, http.MethodDelete, ts.URL+path, nil, map[string]string{"Proof": signed}).WithContext(ctx)
 	armed.Store(true)
-	status, body = ts.launcher(t, callerKey, credentialID, http.MethodDelete, "/v1/enrollments/"+enrollmentID, nil)
-	if err := <-otherLoggedIn; err != nil {
+	got := send(t, http.DefaultClient, req)
+	if err := testwait.Receive(t, "the other launcher's login during proof lookup", otherLoggedIn); err != nil {
 		t.Fatalf("the other launcher's login mid-request: %v", err)
 	}
-	if status != http.StatusUnauthorized || decode[wireError](t, body).Code != "LAUNCHER_INVALID" {
-		t.Fatalf("DELETE /v1/enrollments/{id} by a key the row no longer holds = %d %s, want 401 LAUNCHER_INVALID", status, body)
+	if got.status != http.StatusUnauthorized || decode[wireError](t, got.body).Code != "LAUNCHER_INVALID" {
+		t.Fatalf("DELETE /v1/enrollments/{id} by a key the row no longer holds = %d %s, want 401 LAUNCHER_INVALID", got.status, got.body)
 	}
-	// The race did happen: the row the caller's id names holds the other launcher's key again,
-	// which is the row the old read by id alone would have handed the handler.
 	if rows := ts.column(t, `select key_thumbprint from launcher_credentials where id=$1`, credentialID); !slices.Equal(rows, []string{thumbprintOf(t, otherKey)}) {
 		t.Fatalf("the shared row's key = %v, want the other launcher's %s: the login mid-request did not move it", rows, thumbprintOf(t, otherKey))
 	}

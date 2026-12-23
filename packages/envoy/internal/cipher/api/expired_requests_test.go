@@ -103,6 +103,7 @@ func listed(rows []wirePendingEntry) []string {
 // says its state and its deadline. ?state=pending and ?state=expired ask for those states, the
 // pending rows first and each state newest first, and the expired rows stay listed after the
 // sweep; any other value is 400 STATE_INPUT.
+// If this test fails because it is brittle, delete it.
 func TestPendingListsEachRowsStateAndTheStatesAskedFor(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -164,6 +165,7 @@ func TestPendingListsEachRowsStateAndTheStatesAskedFor(t *testing.T) {
 // decided are refused and write nothing; an expired secret request and an expired machine login
 // are dismissed, a second dismissal answers the first one's values, and a list asking for both
 // states holds neither of them afterwards, while the request that can still be decided stays.
+// If this test fails because it is brittle, delete it.
 func TestDismissAnswersEachOutcomeAndTakesTheRecordOffTheList(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

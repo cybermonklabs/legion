@@ -84,7 +84,6 @@ func (s *server) revokePersonSubject(w http.ResponseWriter, r *http.Request, cal
 		writeInternal(w, "revoke person subject", err)
 		return
 	}
-	// The accounts are the caller's word, of any length, so each line cuts them (answer.ClipFields).
 	if revoked.SupersededBy != nil {
 		slog.Warn("person subject revocation superseded: a later replacement at the address has been applied, so this one changed nothing",
 			answer.ClipFields([]any{"caller", callerName, "person", person, "issuer", issuer, "subject", body.Subject,

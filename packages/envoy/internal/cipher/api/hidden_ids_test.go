@@ -255,8 +255,6 @@ func TestARevokeAnswersAPersonAPrivateGrantIsHiddenFromAsForAGrantIDNoGrantHas(t
 	ts, access := hiddenServer(t, sharedKeyJudged(t))
 	credID, machineKey := ts.mintLauncherCredential(t, testApprover, "example-host-devbox")
 	malloryID, malloryKey := ts.mintLauncherCredential(t, hiddenOutsider, "example-host-devbox-m")
-	// The judge's grant asks Dispatch afresh whether a reader naming no person sees PRIV, which
-	// only a public PRIV allows (requests.Machine.ApplyJudgeDecision).
 	access.Serve(projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		"PRIV": {Visibility: "public", Owner: testApprover},
 	}, nil))

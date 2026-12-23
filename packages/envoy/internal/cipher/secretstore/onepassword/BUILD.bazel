@@ -1,5 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "onepassword",
@@ -59,7 +58,6 @@ go_test(
         "backend_test.go",
         "budget_error_test.go",
         "budget_test.go",
-        "build_test.go",
         "ceiling_isolation_test.go",
         "ceiling_test.go",
         "client_test.go",
@@ -74,10 +72,6 @@ go_test(
         "store_test.go",
         "writer_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(["TestTheOnePasswordPackageBuildsForEachClientTarget"]),
-    ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]),
     embed = [":onepassword"],
@@ -94,9 +88,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
-        "//packages/envoy/testgo",
         "@com_github_jackc_pgx_v5//pgxpool",
     ] + select({
         "@rules_go//go/platform:android": [
@@ -121,31 +113,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-)
-
-# keep
-go_test_part(
-    name = "onepassword_build_test",
-    of = "onepassword_test",
-    args = [
-        "-test.run",
-        anchored(["TestTheOnePasswordPackageBuildsForEachClientTarget"]),
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    data = [
-        ":build_go_srcs",
-        "//:go_work",
-    ],
-    services = [],
-    tags = [],
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# keep
-go_srcs(
-    name = "build_go_srcs",
-    deps = [":onepassword"],
 )

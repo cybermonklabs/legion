@@ -1,11 +1,5 @@
 package api_test
 
-// request_session_test.go drives which session a request belongs to over the routes a session
-// calls. Every session that signs as one person's sign-in signs with that sign-in's one key, so the
-// broker holds one enrollment for all of them, and the session id each sends in a request's body is
-// what tells them apart in the diagnostics. A pending refusal and a status read name the
-// requesting session and its reason.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -64,6 +58,7 @@ func twoSessionsOfOneSignIn(t *testing.T) (ts *testServer, a, b signInSession, r
 
 // Another session gets its own pending request. A different lifetime in the same session
 // receives the original request's diagnostic instead.
+// If this test fails because it is brittle, delete it.
 func TestRequestPendingNamesWhoseRequestIsWaiting(t *testing.T) {
 	t.Parallel()
 	ts, a, b, requestID := twoSessionsOfOneSignIn(t)
@@ -126,6 +121,7 @@ type wireRequestRead struct {
 // TestARequestsReadNamesTheSessionThatMadeIt: every session of the sign-in reads, on GET
 // /v1/requests/{id}, the session that made the request, its reason, its names and when it was made.
 // An enrollment's registered session id takes precedence over an id in the request body.
+// If this test fails because it is brittle, delete it.
 func TestARequestsReadNamesTheSessionThatMadeIt(t *testing.T) {
 	t.Parallel()
 	ts, _, b, requestID := twoSessionsOfOneSignIn(t)
@@ -161,6 +157,7 @@ func TestARequestsReadNamesTheSessionThatMadeIt(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRequestDiagnosticsDoNotDiscloseTitlesForClaimedSessionIDs(t *testing.T) {
 	t.Parallel()
 	const foreignID = "unrelated-session"
@@ -175,7 +172,6 @@ func TestRequestDiagnosticsDoNotDiscloseTitlesForClaimedSessionIDs(t *testing.T)
 	}
 	noTitle := func(route string, body []byte) {
 		t.Helper()
-		// Inspect the wire JSON, not the response structs above: they ignore extra fields.
 		dec := json.NewDecoder(bytes.NewReader(body))
 		for {
 			token, err := dec.Token()

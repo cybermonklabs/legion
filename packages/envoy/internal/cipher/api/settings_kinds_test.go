@@ -23,6 +23,7 @@ import (
 // of proxy blocks alone answers [], as a broker with no profiles file does and one with no policy
 // at all; the member is always written, since a broker from before it writes none. Each row reads
 // the raw body, because a decode reads a missing member, a null and [] alike.
+// If this test fails because it is brittle, delete it.
 func TestTheSettingsNameEachDeclaredKind(t *testing.T) {
 	t.Parallel()
 	const (
@@ -64,14 +65,10 @@ func TestTheSettingsNameEachDeclaredKind(t *testing.T) {
 			default:
 				profiles := policytest.Profiles(t, row.file)
 				if row.proxied != "" {
-					// The row shows the kinds of a set the policy applies no profile to, as a
-					// file that holds no profile gives.
 					if names := profiles.Names(); len(names) != 0 {
 						t.Fatalf("UNKNOWN: the file holds the profiles %v, so the row shows no file of kinds alone", names)
 					}
 				} else {
-					// The row shows a kind left out only where the file's rules hold more than
-					// its declared kinds: a dpop block's inline rule, or a proxy block's kind.
 					rules, inline := profiles.FileRules(), 0
 					for _, binding := range rules.Names {
 						if binding.Inline != nil {

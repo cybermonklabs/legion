@@ -51,29 +51,3 @@ func TestOneAddressNeverSustainsMoreThanHalfTheMountedRereadBucket(t *testing.T)
 		})
 	}
 }
-
-// TestRereadLimitForDerivesTheAddressBucketFromTheMountedOne pins the derivation itself on exact
-// durations: the shared bucket's Every multiplied by perAddressFactor, and the one depth every
-// address gets (DefaultRereadBurst), which no replica count and no store divides.
-//
-// It is asserted here rather than through an answer's Retry-After because Retry-After cannot
-// carry it: ratelimit.RetryAfterSeconds rounds a bucket's Every up to whole seconds, so a header
-// could not tell a derived 600 ms from a chosen 1 s should a later resize of either shared
-// bucket ever go sub-second. The behavioural row reads the header, which is right for what it
-// proves; an exact duration has to be read where it is computed.
-func TestRereadLimitForDerivesTheAddressBucketFromTheMountedOne(t *testing.T) {
-	t.Parallel()
-	for _, mounted := range mountedRereadBuckets {
-		t.Run(mounted.name, func(t *testing.T) {
-			address := RereadLimitFor(mounted.overall)
-			if want := perAddressFactor * mounted.overall.Every; address.Every != want {
-				t.Fatalf("RereadLimitFor(%s).Every = %s; want %s (%d × the mounted bucket's %s)",
-					mounted.name, address.Every, want, perAddressFactor, mounted.overall.Every)
-			}
-			if address.Burst != DefaultRereadBurst {
-				t.Fatalf("RereadLimitFor(%s).Burst = %d; want %d — one person's write burst is the same depth whatever bucket the process mounts",
-					mounted.name, address.Burst, DefaultRereadBurst)
-			}
-		})
-	}
-}

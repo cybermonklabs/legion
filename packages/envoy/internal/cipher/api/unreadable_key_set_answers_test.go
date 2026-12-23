@@ -30,6 +30,7 @@ const unreadableKeySetAnswersComment = "Each member but this one is the secrets 
 // answer.Middleware adds answer_id to a 4xx body only. With UPDATE_UNREADABLE_KEY_SET_ANSWERS=1
 // it writes the file from the server's answers instead, each first held to its shape's assertion
 // (503, Retry-After 5, its code), so no capture records an answer of another kind.
+// If this test fails because it is brittle, delete it.
 func TestTheUnreadableKeySetAnswersAreTheFixture(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

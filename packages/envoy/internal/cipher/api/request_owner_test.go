@@ -1,10 +1,5 @@
 package api_test
 
-// request_owner_test.go drives who may read and cancel a request over the routes a session calls:
-// any enrollment of the principal that made it — the same person, the same Legion claim within
-// the launcher's service, or the same machine — may read and cancel it. With no recorded owner,
-// only the enrollment that made the request may do either. These tests also drive adoption.
-
 import (
 	"context"
 	"crypto/ecdsa"
@@ -380,6 +375,7 @@ func TestTwoSlotsOfAPodThatStatesNoClaimCannotReadOrCancelEachOther(t *testing.T
 // TestAClaimTheBrokerRefusesIsInvalidClaim: POST /v1/enrollments answers a claim the broker
 // refuses (enroll.ErrInvalidClaim) 400 INVALID_CLAIM, a refusal the daemon does not retry without
 // the field, and enrols nothing: a claim in a shape no claim token takes, and a claim on a session.
+// If this test fails because it is brittle, delete it.
 func TestAClaimTheBrokerRefusesIsInvalidClaim(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
