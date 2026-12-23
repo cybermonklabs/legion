@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "issue_key": {
+      "type": "string"
+    },
+    "plan_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/EnginePlanTask"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "issue_key",
+    "plan_revision",
+    "tasks"
+  ],
+  "type": "object"
+}

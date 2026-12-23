@@ -82,6 +82,7 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_work_report: true,
   dispatch_work_close: true,
   dispatch_engine_events: true,
+  dispatch_engine_snapshot: true,
   dispatch_priorities: true,
   dispatch_open_asks: true,
   dispatch_answers: true,

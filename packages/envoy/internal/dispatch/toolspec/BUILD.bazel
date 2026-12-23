@@ -40,6 +40,7 @@ go_library(
         "dispatch_tool_dispatch_edit_comment_generated.go",
         "dispatch_tool_dispatch_edit_message_generated.go",
         "dispatch_tool_dispatch_engine_events_generated.go",
+        "dispatch_tool_dispatch_engine_snapshot_generated.go",
         "dispatch_tool_dispatch_finding_generated.go",
         "dispatch_tool_dispatch_follow_generated.go",
         "dispatch_tool_dispatch_followers_generated.go",

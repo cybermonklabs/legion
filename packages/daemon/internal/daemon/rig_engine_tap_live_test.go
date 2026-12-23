@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
@@ -66,7 +67,7 @@ func startEngineContract(t *testing.T) *engineContractRig {
 	if len(grants.EngineMonitor.Subscribe.Allow) == 0 || len(grants.EngineMonitor.Publish.Deny) == 0 {
 		t.Fatal("the grants file has no read-only engine monitor; render it with this checkout's live-rig-grants.go")
 	}
-	nats := startRigNATS(t, os.Getenv(rigNATSBinEnv), grants, evidence)
+	nats := startRigNATSWithDaemonGrant(t, os.Getenv(rigNATSBinEnv), grants, evidence, natsgrant.EngineDaemon("LEGION"))
 	nats.provisionCopiedBuckets()
 	listener := testenvoy.Start(t, testenvoy.PinnedBinary(t), nats.url, testenvoy.Options{
 		MachineID: grants.Machine, NATSSeedFile: nats.listenerSeedFile, SessionAge: rigSessionAge,
@@ -79,6 +80,10 @@ func startEngineContract(t *testing.T) *engineContractRig {
 }
 
 func (r *engineContractRig) startDispatch(settings ...string) *scratchDispatch {
+	return r.startDispatchWithGitHub("", settings...)
+}
+
+func (r *engineContractRig) startDispatchWithGitHub(github string, settings ...string) *scratchDispatch {
 	r.t.Helper()
 	log, err := os.OpenFile(filepath.Join(r.evidence, "dispatch.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -86,7 +91,7 @@ func (r *engineContractRig) startDispatch(settings ...string) *scratchDispatch {
 	}
 	r.t.Cleanup(func() { _ = log.Close() })
 	r.dispatch = startScratchDispatchOn(r.t, scratchDispatchOptions{
-		root: r.root, natsURL: r.nats.dispatchURL, log: log,
+		root: r.root, natsURL: r.nats.dispatchURL, log: log, github: github,
 		env: append([]string{"ENVOY_URL=" + r.listener.BaseURL()}, settings...),
 	})
 	r.dispatchBaseEnv = slices.DeleteFunc(slices.Clone(r.dispatch.env), func(entry string) bool {

@@ -1,0 +1,72 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "merges": {
+      "type": "boolean"
+    },
+    "needs": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "issue_key": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "task_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue_key",
+          "task_id"
+        ],
+        "type": "object"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/components/schemas/EnginePlanStep"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "sub_owner": {
+      "additionalProperties": false,
+      "properties": {
+        "child_issue": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "child_issue",
+        "request_id"
+      ],
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "task_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id",
+    "needs",
+    "merges",
+    "sub_owner",
+    "steps"
+  ],
+  "type": "object"
+}
