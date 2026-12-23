@@ -99,7 +99,7 @@ The Job deadline (see [Build Jobs](#build-jobs)) counts otherwise: `job` runs `e
 ## Commands
 
 Run these commands from the repository root.
-The command searches up from its working directory until it finds `tools/go.mod` and `.github/ci-tools.yaml` in the same directory.
+The command searches up from its working directory until it finds `tools/go.mod` and `go.work` in the same directory.
 Commands work in an exported checkout without `.git`, except `run --changed-since`, `select --changed-since` and `job` without `--commit`.
 `validate`, `list`, `select`, `run` and `job` need `git` on `PATH` to check the fault patches.
 
