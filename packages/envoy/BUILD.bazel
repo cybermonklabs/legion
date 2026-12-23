@@ -1,6 +1,4 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
-load("//bazel/images:defs.bzl", "built_image_loader")  # keep
-load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel:tree_names.bzl", "tree_names")  # keep
@@ -8,6 +6,8 @@ load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages")  # keep
+load("//bazel/images:defs.bzl", "built_image_loader")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":image_targets.bzl", "envoy_images")  # keep
@@ -118,17 +118,23 @@ _INTAKE_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
 [
     go_test(
         name = "intake_receiver_image_" + arch,
+        size = "medium",
         srcs = ["intake_image_test.go"],
         deadline = 120,
         env = {
             "INTAKE_IMAGE": built_image_tag(_INTAKE_LOADER),
             "INTAKE_NATS_IMAGE": IMAGE_TAGS[_INTAKE_NATS],
         },
-        images = [_INTAKE_LOADER, _INTAKE_NATS],
-        size = "medium",
+        images = [
+            _INTAKE_LOADER,
+            _INTAKE_NATS,
+        ],
         tagged = "intake_image",
         tags = ["requires-docker"] + (["x86_64"] if arch == "amd64" else []),
-        target_compatible_with = [cpu, "@platforms//os:linux"],
+        target_compatible_with = [
+            cpu,
+            "@platforms//os:linux",
+        ],
         deps = [
             "//packages/envoy/internal/intake/intaketest",
             "//packages/envoy/listenerwire",

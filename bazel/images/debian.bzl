@@ -10,7 +10,6 @@ _ARCHES = {
     "arm64": "@platforms//cpu:aarch64",
 }
 
-
 def _debian_image_debs_impl(ctx):
     locked = json.decode(ctx.read(ctx.attr.lock))[ctx.attr.arch]
     data = []
@@ -39,7 +38,6 @@ def _debian_image_debs_impl(ctx):
         'filegroup(name = "ca", srcs = %s)' % repr([ca]),
     ]) + "\n")
 
-
 debian_image_debs = repository_rule(
     implementation = _debian_image_debs_impl,
     attrs = {
@@ -47,7 +45,6 @@ debian_image_debs = repository_rule(
         "lock": attr.label(allow_single_file = True, mandatory = True),
     },
 )
-
 
 def debian_layers(name, base, repos):
     """Make the package payload, trust bundle and combined dpkg status layers."""

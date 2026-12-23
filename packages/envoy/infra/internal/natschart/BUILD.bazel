@@ -1,7 +1,10 @@
 load("//bazel/go:defs.bzl", "go_library")
 
 # keep
-exports_files(["LICENSE"], visibility = ["//packages/envoy:__pkg__"])
+exports_files(
+    ["LICENSE"],
+    visibility = ["//packages/envoy:__pkg__"],
+)
 
 go_library(
     name = "natschart",

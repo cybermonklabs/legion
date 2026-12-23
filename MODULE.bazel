@@ -44,6 +44,7 @@ single_version_override(
 bazel_dep(name = "rules_oci", version = "2.3.5")
 bazel_dep(name = "rules_pkg", version = "1.4.0")
 bazel_dep(name = "rules_distroless", version = "0.9.4")
+
 # The bsdtar toolchain used to build the Envoy image layers.
 bazel_dep(name = "tar.bzl", version = "0.7.0")
 bazel_dep(name = "aspect_bazel_lib", version = "2.21.1")
@@ -52,7 +53,6 @@ image_tar = use_extension("@tar.bzl//tar:extensions.bzl", "toolchains")
 use_repo(image_tar, "bsd_tar_toolchains")
 
 include("//bazel/images:images.MODULE.bazel")
-
 include("//bazel/tools:tools.MODULE.bazel")
 
 # Go: the SDK of go.work's go line, and one version of each Go module for the five modules of the
@@ -63,6 +63,7 @@ go_sdk.from_file(go_work = "//:go.work")
 use_repo(go_sdk, "go_host_compatible_sdk_label")
 
 go_sdk_license = use_repo_rule("//bazel/images:sdk_license.bzl", "go_sdk_license")
+
 go_sdk_license(name = "image_go_sdk_license")
 
 go_sdk.nogo(

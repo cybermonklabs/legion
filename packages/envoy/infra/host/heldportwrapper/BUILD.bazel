@@ -93,8 +93,15 @@ static_binaries(
 # keep
 pkg_files(
     name = "heldport_programs",
-    srcs = [":heldport_real_program", ":heldport_wrapper_program"],
-    attributes = pkg_attributes(mode = "0755", uid = 0, gid = 0),
+    srcs = [
+        ":heldport_real_program",
+        ":heldport_wrapper_program",
+    ],
+    attributes = pkg_attributes(
+        gid = 0,
+        mode = "0755",
+        uid = 0,
+    ),
     renames = {
         ":heldport_real_program": "usr/local/libexec",
         ":heldport_wrapper_program": "usr/local/bin",

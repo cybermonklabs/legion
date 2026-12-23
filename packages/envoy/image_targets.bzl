@@ -26,10 +26,8 @@ _STE = "//packages/envoy/internal/dispatch/specform/ste:LICENSE"
 _CHART = "//packages/envoy/infra/internal/natschart:LICENSE"
 _PLAIN_WORDS = "//packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE"
 
-
 def _deb_repos(name):
     return {arch: "envoy_%s_debs_%s" % (name, arch) for arch in ["amd64", "arm64"]}
-
 
 def _program_layer(name, binaries, notice, uid = 0, web = None, assets = {}):
     static_binaries(name = name + "_bin", binaries = binaries)
@@ -56,7 +54,6 @@ def _program_layer(name, binaries, notice, uid = 0, web = None, assets = {}):
         parts.append(":" + name + "_web")
     pkg_tar(name = name, srcs = parts, create_parents = False)
 
-
 def _notices(name, binaries, description):
     go_notices(
         name = name + "_go_notices",
@@ -78,7 +75,6 @@ def _notices(name, binaries, description):
         ),
     )
     return ":" + name + "_notices"
-
 
 def _listener_image():
     binaries = {
@@ -169,7 +165,6 @@ def _listener_image():
     )
     oci_file(name = "shipped_combined_notice", image = ":smoke_image", path = "/usr/share/doc/legion/THIRD_PARTY_NOTICES")
     oci_file(name = "shipped_web_notice", image = ":smoke_image", path = "/srv/dispatch-web/" + _WEB_NOTICE)
-
 
 def envoy_images():
     """Declare the native-platform OCI artifacts in the Envoy package."""

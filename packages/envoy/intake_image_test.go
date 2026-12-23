@@ -103,7 +103,7 @@ func TestIntakeImageStartsAndServesReadiness(t *testing.T) {
 		testcontainers.WithEnv(map[string]string{
 			"ENVOY_GITHUB_WEBHOOK_SECRET": intaketest.GitHubSecret,
 			"ENVOY_SLACK_SIGNING_SECRET":  intaketest.SlackSecret,
-			"NATS_URLS":                  "nats://nats:4222",
+			"NATS_URLS":                   "nats://nats:4222",
 		}),
 		testcontainers.WithExposedPorts(port),
 		testcontainers.WithWaitStrategy(wait.ForHTTP("/readyz").WithPort(port).WithStartupTimeout(time.Minute).

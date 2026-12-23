@@ -308,6 +308,7 @@ bun_build(
     script = "build:web",
     visibility = ["//packages/envoy:__subpackages__"],
 )
+
 dispatch_web_build(
     name = "legacy_web_dist",
     testonly = True,

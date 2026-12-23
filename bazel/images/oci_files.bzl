@@ -6,7 +6,6 @@ load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 _TAR = "@tar.bzl//tar/toolchain:type"
 _JQ = "@aspect_bazel_lib//lib:jq_toolchain_type"
 
-
 def _oci_file_impl(ctx):
     tar = ctx.toolchains[_TAR]
     jq = ctx.toolchains[_JQ].jqinfo.bin
@@ -26,7 +25,6 @@ def _oci_file_impl(ctx):
     )
     return [DefaultInfo(files = depset([out]))]
 
-
 oci_file = rule(
     implementation = _oci_file_impl,
     attrs = {
@@ -36,7 +34,6 @@ oci_file = rule(
     },
     toolchains = [_TAR, _JQ],
 )
-
 
 def _overlay_dpkg_status_impl(ctx):
     tar = ctx.toolchains[_TAR]
@@ -62,7 +59,6 @@ awk 'BEGIN {RS=""; ORS="\\n\\n"}
     )
     return [DefaultInfo(files = depset([out]))]
 
-
 overlay_dpkg_status = rule(
     implementation = _overlay_dpkg_status_impl,
     attrs = {
@@ -71,7 +67,6 @@ overlay_dpkg_status = rule(
     },
     toolchains = [_TAR],
 )
-
 
 def image_account(name, base, user, uid, home, owned_dirs, dir_mode = "0755"):
     """Add a non-login account and its owned directories without changing the base accounts."""

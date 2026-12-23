@@ -4,11 +4,14 @@ load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")
 # gazelle:build_tags smoke
 
 _NATS_IMAGE = "//bazel/images:ci_nats_2_15_4_alpine"
+
 _SMOKE_IMAGE = "//packages/envoy:smoke_image_built_load"
+
 _SYSTEMROOTS = "//packages/envoy/internal/smoke/systemroots"
 
 go_test(
     name = "smoke_test",
+    size = "medium",  # keep
     srcs = [
         "envoyinfra_test.go",
         "listener_test.go",
@@ -30,7 +33,6 @@ go_test(
         _NATS_IMAGE,
         _SMOKE_IMAGE,
     ],
-    size = "medium",  # keep
     # Every test file of the package is //go:build smoke, so the target is the smoke build of
     # them (go_test's tagged): without the tag it holds no test.
     tagged = "smoke",  # keep

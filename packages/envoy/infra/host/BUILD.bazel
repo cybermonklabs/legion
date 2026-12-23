@@ -60,6 +60,7 @@ go_test(
 )
 
 _HELD_PORT_IMAGE = "//packages/envoy/infra/host/heldportwrapper:heldport_image_built_load"
+
 _DOCKER_PROVIDER = "@pulumi_docker_linux_amd64//:plugin"
 
 # The pulumilive part runs the real Envoy provider against the held-port image in the test's
@@ -69,9 +70,9 @@ _DOCKER_PROVIDER = "@pulumi_docker_linux_amd64//:plugin"
 # keep
 go_test_part(
     name = "host_pulumilive_test",
-    of = "host_test",
     size = "large",
     timeout = "long",
+    of = "host_test",
     args = ["-test.v"],
     data = [
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live",

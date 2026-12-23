@@ -2,7 +2,6 @@
 
 load("//bazel/go:inner_archive.bzl", "go_archive")
 
-
 def _go_notices_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     module = ctx.attr.module
@@ -45,7 +44,6 @@ def _go_notices_impl(ctx):
         progress_message = "Writing Go notices for %{label}",
     )
     return [DefaultInfo(files = depset([out]))]
-
 
 go_notices = rule(
     implementation = _go_notices_impl,
