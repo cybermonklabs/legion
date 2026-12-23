@@ -11,9 +11,12 @@ TESTS=$(cd "$(dirname "$0")" && pwd)
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/v1same-tests.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 AGENT='Bearer agent-token' PERSON='person@example.invalid'
-BUDGETED='b1 b2 b3 b4'
+# A read cut off at the references closure's bound, as Dispatch answers it.
+T='{"status":503,"body":"{\"code\":\"REFERENCES_TIMEOUT\",\"error\":\"the issue reference closure ran past its 2s bound\"}","elapsed_ms":2076,"db_ms":2070}'
+export LC_ALL=C
 
 want() { grep -qF -- "$2" <<< "$1" || { echo "MISSING: $2"; return 1; }; }
+tsv() { local IFS=$'\t'; printf '%s\n' "$*"; }
 
 # capture_env NAME: what run.sh holds when it calls v1same_capture, under $WORK/NAME, with the plan
 # (plan/requests.tsv: ordinary reads o1-o9, budgeted reads b1-b4, b1 and b2 one path read with and
@@ -44,7 +47,7 @@ capture_env() {
   eval "$(awk 'index($0, "say() {") == 1 { print; exit }' "$JOB/lib.sh")"
   eval "$(awk '!on && index($0, "fail() {") == 1 { print; on = 1; next } on { print; if ($0 == "}") exit }' "$JOB/lib.sh")"
   local f
-  for f in v1same_read v1same_budgeted v1same_logs v1same_warm v1same_capture; do
+  for f in v1same_read v1same_budgeted v1same_bound_hit v1same_logs v1same_warm v1same_capture; do
     eval "$(sed -n "/^$f() {/,/^}/p" "$JOB/run.sh")"
   done
   buffercache_read() { echo "$1" >> "$ROOT/buffercache.points"; }
@@ -94,20 +97,20 @@ answers() {
     reduce $ks[] as $k ({}; . + {($k.value): $ARGS.named["v" + ($k.key | ltrimstr("k"))]})'
 }
 
-# Every budgeted read is sent twice, the warm read first, each with its row's path, trees header and
-# credential: the warm read starts with no other read in flight, and nothing starts or ends between
-# its start and the recorded read's end. Every ordinary read is sent once. The recorded read's answer
-# is in the capture, the warm read's in the sibling capture-warm and only there.
-case_order() {
-  local out key
-  capture_env order
-  serve base "$(answers b1 '[{"body":"warm b1"},{"body":"recorded b1"}]' b2 '[{"body":"warm b2"},{"body":"recorded b2"}]' \
-    b3 '[{"body":"warm b3"},{"body":"recorded b3"}]' b4 '[{"body":"warm b4"},{"body":"recorded b4"}]')" || return 1
-  out=$(v1same_capture "$PHASE_DIR/capture" "$ROOT/plan/requests.tsv" "$ROOT/base.log" 2>&1) || { echo "$out"; return 1; }
-  python3 - "$ROOT/plan/requests.tsv" "$ROOT/base.events" "$AGENT" "$PERSON" "$BUDGETED" << 'ORDER' || { echo "$out"; cat "$ROOT/base.events"; return 1; }
+# capture NAME: v1same_capture into $PHASE_DIR/capture against the server NAME; its output in CAPTURED.
+capture() {
+  CAPTURED=$(v1same_capture "$PHASE_DIR/capture" "$ROOT/plan/requests.tsv" "$ROOT/$1.log" 2>&1) || { echo "$CAPTURED"; return 1; }
+}
+
+# sent NAME COUNTS: the server NAME got each ordinary read once and each budgeted read KEY of COUNTS
+# ("KEY=K ...") K+1 times, each with its row's path, trees header and credential: K warm reads, then
+# the recorded read, each starting after the one before it ended, the first with no other read in
+# flight, and nothing starting or ending among them.
+sent() {
+  python3 - "$ROOT/plan/requests.tsv" "$ROOT/$1.events" "$AGENT" "$PERSON" "$2" << 'SENT' || { cat "$ROOT/$1.events"; return 1; }
 import sys
-plan, events, agent, person, budgeted = sys.argv[1:]
-budgeted = budgeted.split()
+plan, events, agent, person, counts = sys.argv[1:]
+counts = {key: int(k) for key, k in (pair.split("=") for pair in counts.split())}
 creds = {"agent": agent, "person": person}
 rows = [line.rstrip("\n").split("\t") for line in open(plan)]
 requests = {r[0]: f"{r[4]} trees={r[6]} cred={creds[r[5]]}" for r in rows}
@@ -115,83 +118,143 @@ seq = [tuple(line.rstrip("\n").split(" ", 2)) for line in open(events)]
 problems = []
 for key, request in requests.items():
     starts = [i for i, (kind, _, r) in enumerate(seq) if kind == "start" and r == request]
-    if len(starts) != (2 if key in budgeted else 1):
-        problems.append(f"{key}: sent {len(starts)} times")
+    reads = counts.get(key, 0) + 1
+    if len(starts) != reads:
+        problems.append(f"{key}: sent {len(starts)} times, want {reads}")
         continue
-    if key not in budgeted:
+    if key not in counts:
         continue
     i = starts[0]
-    window = seq[i:i + 4]
-    if [(kind, r) for kind, _, r in window] != [("start", request), ("end", request)] * 2 or \
-            window[0][1] != window[1][1] or window[2][1] != window[3][1]:
-        problems.append(f"{key}: not warm then recorded with nothing between: {window}")
+    window = seq[i:i + 2 * reads]
+    if [(kind, r) for kind, _, r in window] != [("start", request), ("end", request)] * reads or \
+            any(window[j][1] != window[j + 1][1] for j in range(0, 2 * reads, 2)):
+        problems.append(f"{key}: not {reads - 1} warm reads and then the recorded read with nothing among them: {window}")
     in_flight = sum(1 if kind == "start" else -1 for kind, _, _ in seq[:i])
     if in_flight:
-        problems.append(f"{key}: its warm read started beside {in_flight} reads")
+        problems.append(f"{key}: its first warm read started beside {in_flight} reads")
 print("\n".join(problems))
 sys.exit(bool(problems))
-ORDER
-  for key in $BUDGETED; do
-    [ "$(cat "$PHASE_DIR/capture/$key.body")" = "recorded $key" ] && [ "$(cat "$PHASE_DIR/capture-warm/$key.body")" = "warm $key" ] ||
-      { echo "$key: the capture holds '$(cat "$PHASE_DIR/capture/$key.body")', the warm directory '$(cat "$PHASE_DIR/capture-warm/$key.body" 2> /dev/null)'"; return 1; }
+SENT
+}
+
+# A REFERENCES_TIMEOUT 503 and then a 200: two warm reads, the recorded read after them.
+case_two_warm_reads() {
+  capture_env two
+  serve base "$(answers b1 "[$T,{\"body\":\"warm b1 2\"},{\"body\":\"recorded b1\"}]")" || return 1
+  capture base && sent base 'b1=2 b2=1 b3=1 b4=1' || return 1
+  [ "$(head -n 1 "$PHASE_DIR/capture-warm/b1.1.status")" = 503 ] && [ "$(cat "$PHASE_DIR/capture-warm/b1.2.body")" = 'warm b1 2' ] &&
+    [ "$(cat "$PHASE_DIR/capture/b1.body")" = 'recorded b1' ] || { ls "$PHASE_DIR/capture-warm"; echo "the capture holds '$(cat "$PHASE_DIR/capture/b1.body")'"; return 1; }
+}
+
+# Three REFERENCES_TIMEOUT 503s: no fourth warm read, and the recorded read is sent and kept anyway.
+case_three_warm_reads() {
+  capture_env three
+  serve base "$(answers b1 "[$T]")" || return 1
+  capture base && sent base 'b1=3 b2=1 b3=1 b4=1' || return 1
+  [ -e "$PHASE_DIR/capture-warm/b1.3.status" ] && [ ! -e "$PHASE_DIR/capture-warm/b1.4.status" ] &&
+    [ "$(head -n 1 "$PHASE_DIR/capture/b1.status")" = 503 ] || { ls "$PHASE_DIR/capture-warm"; return 1; }
+}
+
+# A 503 with another code ends the warming after its one warm read.
+case_other_503_stops() {
+  capture_env other
+  serve base "$(answers b1 '[{"status":503,"body":"{\"code\":\"STORE_UNAVAILABLE\"}"},{"body":"recorded b1"}]')" || return 1
+  capture base && sent base 'b1=1 b2=1 b3=1 b4=1' || return 1
+  [ "$(cat "$PHASE_DIR/capture/b1.body")" = 'recorded b1' ] || { echo "the capture holds '$(cat "$PHASE_DIR/capture/b1.body")'"; return 1; }
+}
+
+# A 200 first: one warm read for every budgeted read.
+case_first_200() {
+  capture_env first
+  serve base '{}' || return 1
+  capture base && sent base 'b1=1 b2=1 b3=1 b4=1'
+}
+
+# Each rule beside the others in one capture: no read among a budgeted read's warm reads and its
+# recorded read, which is sent once. The recorded answer is in the capture; each warm read's is in
+# the sibling capture-warm under its attempt's number, and only there.
+case_order() {
+  local key
+  capture_env order
+  serve base "$(answers b1 "[$T,{\"body\":\"warm b1 2\"},{\"body\":\"recorded b1\"}]" b2 "[$T]" \
+    b3 '[{"status":503,"body":"{\"code\":\"STORE_UNAVAILABLE\"}"},{"body":"recorded b3"}]' \
+    b4 '[{"body":"warm b4 1"},{"body":"recorded b4"}]')" || return 1
+  capture base && sent base 'b1=2 b2=3 b3=1 b4=1' || return 1
+  for key in b1 b3 b4; do
+    [ "$(cat "$PHASE_DIR/capture/$key.body")" = "recorded $key" ] || { echo "$key: the capture holds '$(cat "$PHASE_DIR/capture/$key.body")'"; return 1; }
   done
-  [ "$(cd "$PHASE_DIR/capture-warm" && ls | tr '\n' ' ')" = 'b1.body b1.status b2.body b2.status b3.body b3.status b4.body b4.status offsets.tsv ' ] ||
+  [ "$(cat "$PHASE_DIR/capture-warm/b4.1.body")" = 'warm b4 1' ] && [ "$(head -n 1 "$PHASE_DIR/capture/b2.status")" = 503 ] || return 1
+  [ "$(cd "$PHASE_DIR/capture-warm" && ls | tr '\n' ' ')" = 'b1.1.body b1.1.status b1.2.body b1.2.status b2.1.body b2.1.status b2.2.body b2.2.status b2.3.body b2.3.status b3.1.body b3.1.status b4.1.body b4.1.status offsets.tsv ' ] ||
     { ls "$PHASE_DIR/capture-warm"; echo "the warm directory holds other files"; return 1; }
   [ "$(cd "$PHASE_DIR/capture" && ls | grep -cE '^[ob][0-9]\.(status|body)$')" = 26 ] && [ "$(wc -l < "$PHASE_DIR/capture/index.jsonl")" = 13 ] &&
     [ "$(cd "$PHASE_DIR/capture" && ls | grep -vE '^[ob][0-9]\.(status|body)$' | tr '\n' ' ')" = 'build.json index.jsonl warm.tsv ' ] ||
     { ls "$PHASE_DIR/capture"; echo "the capture holds other files than each read's, build.json, index.jsonl and warm.tsv"; return 1; }
   [ "$(tr '\n' ' ' < "$ROOT/buffercache.points")" = 'capture-start capture-end ' ] || { cat "$ROOT/buffercache.points"; return 1; }
-  want "$out" "IR-V1SAME warm reads: 4 budgeted, warm statuses 200×4, recorded statuses 200×4"
+  want "$CAPTURED" "IR-V1SAME warm reads: 4 budgeted, warm reads per target 1×2 2×1 3×1, warm statuses 200×2 503×5, recorded statuses 200×3 503×1" ||
+    { echo "$CAPTURED"; return 1; }
 }
 
-# warm.tsv: each budgeted read's warm and recorded statuses, beside the elapsed_ms and db_ms of the
-# server's own line of each; where the lines between the read's offsets are not exactly its two, the
-# row keeps the statuses, leaves the server's figures out and says why.
+# warm.tsv: a row for each warm read and one for the recorded read of each budgeted read, each with
+# its status and the elapsed_ms and db_ms of the server's own line, and the read's count of warm
+# reads. Where the lines between the read's offsets are not exactly its own, here a warm read's
+# extra line, the rows keep their statuses, leave the server's figures out and say why.
 case_warm_tsv() {
-  local out tsv
+  local e1='GET /api/v1/issues/{key}/references' v0='trees=0;as_of=none;form=plain' v1='trees=1;as_of=none;form=plain' want_tsv refusal
   capture_env warm-tsv
   serve base "$(answers \
-    b1 '[{"status":503,"body":"{\"code\":\"REFERENCES_TIMEOUT\"}","elapsed_ms":2136,"db_ms":2129},{"status":200,"body":"{\"links\":[]}","elapsed_ms":734,"db_ms":676}]' \
-    b2 '[{"elapsed_ms":40,"db_ms":30},{"elapsed_ms":12,"db_ms":9,"lines":2}]' \
-    b3 '[{"elapsed_ms":5,"db_ms":4,"lines":0},{"elapsed_ms":6,"db_ms":5}]' \
-    b4 '[{"status":503,"elapsed_ms":2001,"db_ms":1990},{"status":503,"elapsed_ms":2003,"db_ms":1995}]')" || return 1
-  out=$(v1same_capture "$PHASE_DIR/capture" "$ROOT/plan/requests.tsv" "$ROOT/base.log" 2>&1) || { echo "$out"; return 1; }
-  tsv=$(cat "$PHASE_DIR/capture/warm.tsv")
-  [ "$(head -n 1 <<< "$tsv")" = $'key\tentry\tvariant\ttarget\twarm_status\twarm_elapsed_ms\twarm_db_ms\trecorded_status\trecorded_elapsed_ms\trecorded_db_ms\tmatch' ] &&
-    [ "$(wc -l <<< "$tsv")" = 5 ] &&
-    want "$tsv" $'b1\tGET /api/v1/issues/{key}/references\ttrees=0;as_of=none;form=plain\tPRJA-1\t503\t2136\t2129\t200\t734\t676\tmatched' &&
-    want "$tsv" $'b2\tGET /api/v1/issues/{key}/references\ttrees=1;as_of=none;form=plain\tPRJA-1\t200\t-\t-\t200\t-\t-\trefused: 3 request lines' &&
-    want "$tsv" $'b3\tGET /api/v1/artifacts/{id}/text\ttrees=0;as_of=cut;form=plain\tdoc-1\t200\t-\t-\t200\t-\t-\trefused: 1 request lines' &&
-    want "$tsv" $'b4\tGET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}\ttrees=0;as_of=none;form=plain\ts-1/file-1\t503\t2001\t1990\t503\t2003\t1995\tmatched' &&
-    want "$out" "IR-V1SAME warm reads: 4 budgeted, warm statuses 200×2 503×2, recorded statuses 200×3 503×1; the server's lines matched 2, refused 2" ||
-    { echo "$out"; echo "$tsv"; return 1; }
+    b1 "[$T,{\"elapsed_ms\":1901,\"db_ms\":1890},{\"elapsed_ms\":389,\"db_ms\":380}]" \
+    b2 "[${T/2076/2001},${T/2076/2002},${T/2076/2003},${T/2076/2023}]" \
+    b3 '[{"elapsed_ms":5,"db_ms":4,"lines":2},{"elapsed_ms":6,"db_ms":5}]' \
+    b4 '[{"elapsed_ms":7,"db_ms":6},{"elapsed_ms":8,"db_ms":7}]')" || return 1
+  capture base || return 1
+  refusal='refused: 3 request lines between the offsets, want 2 (1 warm read, then the recorded read)'
+  want_tsv=$(
+    tsv key entry variant target read status elapsed_ms db_ms warm_reads match
+    tsv b1 "$e1" "$v0" PRJA-1 warm1 503 2076 2070 2 matched
+    tsv b1 "$e1" "$v0" PRJA-1 warm2 200 1901 1890 2 matched
+    tsv b1 "$e1" "$v0" PRJA-1 recorded 200 389 380 2 matched
+    tsv b2 "$e1" "$v1" PRJA-1 warm1 503 2001 2070 3 matched
+    tsv b2 "$e1" "$v1" PRJA-1 warm2 503 2002 2070 3 matched
+    tsv b2 "$e1" "$v1" PRJA-1 warm3 503 2003 2070 3 matched
+    tsv b2 "$e1" "$v1" PRJA-1 recorded 503 2023 2070 3 matched
+    tsv b3 'GET /api/v1/artifacts/{id}/text' 'trees=0;as_of=cut;form=plain' doc-1 warm1 200 - - 1 "$refusal"
+    tsv b3 'GET /api/v1/artifacts/{id}/text' 'trees=0;as_of=cut;form=plain' doc-1 recorded 200 - - 1 "$refusal"
+    tsv b4 'GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}' "$v0" s-1/file-1 warm1 200 7 6 1 matched
+    tsv b4 'GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}' "$v0" s-1/file-1 recorded 200 8 7 1 matched
+  )
+  [ "$(cat "$PHASE_DIR/capture/warm.tsv")" = "$want_tsv" ] ||
+    { diff <(echo "$want_tsv") "$PHASE_DIR/capture/warm.tsv"; return 1; }
+  want "$CAPTURED" "IR-V1SAME warm reads: 4 budgeted, warm reads per target 1×2 2×1 3×1, warm statuses 200×3 503×4, recorded statuses 200×3 503×1; the server's lines matched 3, refused 1" ||
+    { echo "$CAPTURED"; return 1; }
 }
 
-# A warm 503 then a recorded 503 at the base, beside a warm 503 then a recorded 200 at the head, is
-# a difference; a warm read that differs beside recorded reads that agree is none: v1same_pair.py
-# compares the recorded reads alone.
+# Three warm 503s and a recorded 503 at the base, beside a warm 503, a warm 200 and a recorded 200 at
+# the head, is a difference; warm reads that differ beside recorded reads that agree are none:
+# v1same_pair.py compares the recorded reads alone.
 case_warm_503_differs() {
-  local out timeout='{"status":503,"body":"{\"code\":\"REFERENCES_TIMEOUT\"}","elapsed_ms":2136,"db_ms":2129}' links='{"body":"{\"links\":[]}"}'
+  local e1='GET /api/v1/issues/{key}/references' v0='trees=0;as_of=none;form=plain' v1='trees=1;as_of=none;form=plain'
+  local links='{"body":"{\"links\":[]}"}' out
   capture_env differs
-  serve base "$(answers b1 "[$timeout,$timeout]" b2 "[$links]")" || return 1
+  serve base "$(answers b1 "[$T]" b2 "[$links]")" || return 1
   PHASE_DIR=$ROOT/base
-  out=$(v1same_capture "$ROOT/base/capture" "$ROOT/plan/requests.tsv" "$ROOT/base.log" 2>&1) || { echo "$out"; return 1; }
-  serve head "$(answers b1 "[$timeout,$links]" b2 "[$timeout,$links]")" || return 1
+  capture base || return 1
+  serve head "$(answers b1 "[$T,$links]" b2 "[$T,$links]")" || return 1
   PHASE=v1same-head PHASE_DIR=$ROOT/head
-  out+=$'\n'$(v1same_capture "$ROOT/head/capture" "$ROOT/plan/requests.tsv" "$ROOT/head.log" 2>&1) || { echo "$out"; return 1; }
-  want "$(cat "$ROOT/base/capture/warm.tsv")" $'b1\tGET /api/v1/issues/{key}/references\ttrees=0;as_of=none;form=plain\tPRJA-1\t503\t2136\t2129\t503\t2136\t2129\tmatched' &&
-    want "$(cat "$ROOT/head/capture/warm.tsv")" $'b1\tGET /api/v1/issues/{key}/references\ttrees=0;as_of=none;form=plain\tPRJA-1\t503\t2136\t2129\t200\t1\t1\tmatched' &&
-    want "$(cat "$ROOT/head/capture/warm.tsv")" $'b2\tGET /api/v1/issues/{key}/references\ttrees=1;as_of=none;form=plain\tPRJA-1\t503\t2136\t2129\t200\t1\t1\tmatched' ||
-    { echo "$out"; cat "$ROOT/base/capture/warm.tsv" "$ROOT/head/capture/warm.tsv"; return 1; }
+  capture head || return 1
+  want "$(cat "$ROOT/base/capture/warm.tsv")" "$(tsv b1 "$e1" "$v0" PRJA-1 recorded 503 2076 2070 3 matched)" &&
+    want "$(cat "$ROOT/head/capture/warm.tsv")" "$(tsv b1 "$e1" "$v0" PRJA-1 recorded 200 1 1 2 matched)" &&
+    want "$(cat "$ROOT/head/capture/warm.tsv")" "$(tsv b2 "$e1" "$v1" PRJA-1 warm1 503 2076 2070 2 matched)" &&
+    want "$(cat "$ROOT/head/capture/warm.tsv")" "$(tsv b2 "$e1" "$v1" PRJA-1 recorded 200 1 1 2 matched)" ||
+    { cat "$ROOT/base/capture/warm.tsv" "$ROOT/head/capture/warm.tsv"; return 1; }
   printf 'GET /api/v1/issues/{key}\tissue\ttrees=0;as_of=none;form=plain\n' > "$ROOT/plan/required.tsv"
   out=$(python3 "$JOB/v1same_pair.py" "$ROOT/plan" "$ROOT/base/capture" "$ROOT/head/capture" "$ROOT/pair")
   [ $? = 1 ] && want "$out" "of 13 reads, 1 differences, 0 required cells with no equal read" &&
-    want "$(cat "$ROOT/pair/differences.txt")" "b1 GET /api/v1/issues/{key}/references trees=0;as_of=none;form=plain PRJA-1: the base answered 503, the head 200" &&
+    want "$(cat "$ROOT/pair/differences.txt")" "b1 $e1 trees=0;as_of=none;form=plain PRJA-1: the base answered 503, the head 200" &&
     ! grep -q '^b2 ' "$ROOT/pair/differences.txt" ||
     { echo "$out"; cat "$ROOT/pair/differences.txt"; return 1; }
 }
 
-CASES=(order warm_tsv warm_503_differs)
+CASES=(two_warm_reads three_warm_reads other_503_stops first_200 order warm_tsv warm_503_differs)
 [ "$#" = 0 ] || CASES=("$@")
 failed=0
 for c in "${CASES[@]}"; do
