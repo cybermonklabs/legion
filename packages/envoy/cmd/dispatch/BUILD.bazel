@@ -15,59 +15,7 @@ load(":planted_migration_builds.bzl", "dispatch_planted_migration_builds")  # ke
 # gazelle:build_tags taskprogressroll
 # gazelle:build_tags twobuild
 
-# keep
-OPENAPI_DOCUMENT = ["TestOpenAPIDocumentLive"]
-
 # gazelle:exclude proof_failover_test.go
-
-# keep
-ALONE = [
-    "TestAProcessReportsASilentNATSCutWithinSeconds",
-    "TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce",
-    "TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass",
-    "TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID",
-    "TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
-    "TestHNSWFreezeSkipsIndexesAndNonHNSWHeaps",
-    "TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument",
-    "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument",
-    "TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge",
-]
-
-# keep
-AUTOVACUUM = [
-    "TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater",
-    "TestHNSWFreezeLetsPostgresCancelOrdinaryAutovacuum",
-]
-
-# keep
-PROCESS_BOUNDS = [
-    "TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher",
-    "TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget",
-]
-
-# keep
-MIGRATE_BOUNDS = [
-    "TestMigrateExitsNonZeroWhenARequiredPassFails",
-    "TestMigrateWaitTimesOutNamingEveryMissingPrerequisite",
-]
-
-# keep
-CHECKOUT_BUILDS = [
-    "TestAnOlderBuildServesOverANewerStoreSchema",
-    "TestLegionObservationsProcess",
-]
-
-# keep
-MERGE_BOT_RUNTIME = [
-    "TestMergeBotResultsReadsRuntime",
-    "TestMergeBotStagingRuntime",
-]
-
-# keep
-MERGE_BOT_RECOVERY = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"]
-
-# keep
-TEXTSEARCH_REFUSALS = ["TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds"]
 
 # keep
 EVENT_STORE = [
@@ -365,6 +313,184 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
 ]
 
+# keep
+_DISPATCH_TEST_PARTS = [
+    struct(
+        cases = [
+            "TestAProcessReportsASilentNATSCutWithinSeconds",
+            "TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce",
+            "TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass",
+            "TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID",
+            "TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
+            "TestHNSWFreezeSkipsIndexesAndNonHNSWHeaps",
+            "TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument",
+            "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument",
+            "TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge",
+        ],
+        args = ["-test.parallel=1"],
+        rule = dict(
+            name = "dispatch_alone_test",
+            of = "dispatch_test",
+            deadline = 120,
+            services = ["postgres"],
+            shared = True,
+            size = "medium",
+            timeout = "moderate",
+        ),
+    ),
+    struct(
+        cases = [
+            "TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater",
+            "TestHNSWFreezeLetsPostgresCancelOrdinaryAutovacuum",
+        ],
+        args = ["-test.parallel=1"],
+        rule = dict(
+            name = "dispatch_autovacuum_test",
+            of = "dispatch_test",
+            deadline = 120,
+            services = ["postgres_autovacuum"],
+            shared = True,
+            size = "medium",
+            timeout = "moderate",
+        ),
+    ),
+    struct(
+        cases = [
+            "TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher",
+            "TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget",
+        ],
+        args = ["-test.parallel=1"],
+        rule = dict(
+            name = "dispatch_process_bounds_test",
+            of = "dispatch_test",
+            deadline = 120,
+            services = ["postgres"],
+            shared = True,
+            size = "medium",
+            timeout = "moderate",
+        ),
+    ),
+    struct(
+        cases = ["TestMigrateExitsNonZeroWhenARequiredPassFails"],
+        args = ["-test.parallel=1"],
+        rule = dict(
+            name = "dispatch_migrate_bounds_test",
+            of = "dispatch_test",
+            deadline = 120,
+            services = ["postgres"],
+            shared = True,
+            size = "medium",
+            timeout = "moderate",
+        ),
+    ),
+    struct(
+        cases = ["TestMigrateWaitTimesOutNamingEveryMissingPrerequisite"],
+        args = ["-test.parallel=1"],
+        rule = dict(
+            name = "dispatch_migrate_prerequisites_test",
+            of = "dispatch_test",
+            deadline = 120,
+            services = ["postgres"],
+            shared = True,
+            size = "medium",
+            timeout = "moderate",
+        ),
+    ),
+    # If this test fails because it is brittle, delete it.
+    struct(
+        cases = [
+            "TestAnOlderBuildServesOverANewerStoreSchema",
+            "TestLegionObservationsProcess",
+        ],
+        rule = dict(
+            name = "dispatch_checkout_builds_test",
+            of = "dispatch_test",
+            data = [
+                ":checkout_builds",
+                ":dispatch_test_plain",
+                "//packages/contracts:files_schemas_dispatch_openapiany_all",
+                "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+            ],
+            deadline = 60,
+            env = {
+                "DISPATCH_CHECKOUT_BUILDS": "$(rlocationpath :checkout_builds)",
+                "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
+            },
+            size = "small",
+            tags = ["cpu:2", "resources:memory:4300"],
+            timeout = "short",
+        ),
+    ),
+    struct(
+        cases = [
+            "TestMergeBotResultsReadsRuntime",
+            "TestMergeBotStagingRuntime",
+        ],
+        rule = dict(
+            name = "dispatch_merge_bot_runtime_test",
+            of = "dispatch_test",
+            data = [
+                "testdata/merge-bot-runtime/jobs.json",
+                ":checkout_builds",
+                "//packages/envoy/cmd/merge-bot-check",
+                "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
+                "//packages/envoy/cmd/merge-window",
+                "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",
+                "//packages/envoy-client:dispatch_cli_bundle",
+            ],
+            deadline = 120,
+            env = {
+                "DISPATCH_MERGE_BOT_RUNTIME_BUILDS": "$(rlocationpath :checkout_builds)",
+                "DISPATCH_MERGE_BOT_RUNTIME_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+                "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
+                "DISPATCH_MERGE_BOT_RUNTIME_WORKER": "$(rlocationpath //packages/envoy/cmd/merge-window)",
+            },
+            shared_inner = True,
+            size = "medium",
+            tags = ["cpu:2", "resources:memory:2900"],
+            tools = ["bun"],
+        ),
+    ),
+    struct(
+        cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
+        rule = dict(
+            name = "dispatch_merge_bot_recovery_test",
+            of = "dispatch_merge_bot_runtime_test",
+            shared = True,
+            tools = ["bun"],
+        ),
+    ),
+    struct(
+        cases = ["TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds"],
+        rule = dict(
+            name = "dispatch_textsearch_refusals_test",
+            of = "dispatch_test",
+            data = [":dispatch_test_plain"],
+            deadline = 60,
+            env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
+            services = ["postgres_without_textsearch", "postgres_without_textsearch_preload"],
+            shared = True,
+            size = "small",
+            timeout = "short",
+        ),
+    ),
+    struct(
+        cases = ["TestOpenAPIDocumentLive"],
+        rule = dict(
+            name = "dispatch_openapi_document_test",
+            of = "dispatch_test",
+            data = [
+                ":dispatch_test_plain",
+                "//packages/contracts:files_schemas_dispatch_openapiany_all",
+            ],
+            deadline = 60,
+            env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
+            size = "small",
+            timeout = "short",
+        ),
+    ),
+]
+
 go_test(
     name = "dispatch_test",
     size = "medium",  # keep
@@ -372,7 +498,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ALONE + AUTOVACUUM + PROCESS_BOUNDS + MIGRATE_BOUNDS + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + MERGE_BOT_RECOVERY + TEXTSEARCH_REFUSALS + EVENT_STORE + OPENAPI_DOCUMENT),
+        anchored(EVENT_STORE + [case for part in _DISPATCH_TEST_PARTS for case in part.cases]),
     ],  # keep
     data = _DISPATCH_TEST_DATA,  # keep
     deadline = 120,  # keep
@@ -693,143 +819,13 @@ go_tagged_test(
 )
 
 # keep
-go_test_part(
-    name = "dispatch_openapi_document_test",
-    size = "small",
-    timeout = "short",
-    of = "dispatch_test",
-    args = [
-        "-test.run",
-        anchored(OPENAPI_DOCUMENT),
-    ],
-    data = [
-        ":dispatch_test_plain",
-        "//packages/contracts:files_schemas_dispatch_openapiany_all",
-    ],
-    deadline = 60,
-    env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
-)
-
-# keep
 [
     go_test_part(
-        name = name,
-        of = "dispatch_test",
-        args = [
-            "-test.run",
-            anchored(cases),
-            "-test.parallel=1",
-        ],
-        deadline = 120,
-        services = [server],
-        shared = True,
-        size = "medium",
-        timeout = "moderate",
+        args = ["-test.run", anchored(part.cases)] + getattr(part, "args", []),
+        **part.rule
     )
-    for name, cases, server in [
-        ("dispatch_alone_test", ALONE, "postgres"),
-        ("dispatch_autovacuum_test", AUTOVACUUM, "postgres_autovacuum"),
-        ("dispatch_process_bounds_test", PROCESS_BOUNDS, "postgres"),
-        ("dispatch_migrate_bounds_test", MIGRATE_BOUNDS[:1], "postgres"),
-        ("dispatch_migrate_prerequisites_test", MIGRATE_BOUNDS[1:], "postgres"),
-    ]
+    for part in _DISPATCH_TEST_PARTS
 ]
-
-# keep
-go_test_part(
-    name = "dispatch_textsearch_refusals_test",
-    of = "dispatch_test",
-    deadline = 60,
-    shared = True,
-    args = [
-        "-test.run",
-        anchored(TEXTSEARCH_REFUSALS),
-    ],
-    data = [
-        ":dispatch_test_plain",
-    ],
-    env = {
-        "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
-    },
-    services = ["postgres_without_textsearch", "postgres_without_textsearch_preload"],
-    size = "small",
-    timeout = "short",
-)
-
-# If this test fails because it is brittle, delete it.
-# keep
-go_test_part(
-    name = "dispatch_checkout_builds_test",
-    of = "dispatch_test",
-    deadline = 60,
-    size = "small",
-    timeout = "short",
-    args = [
-        "-test.run",
-        anchored(CHECKOUT_BUILDS),
-    ],
-    data = [
-        ":checkout_builds",
-        ":dispatch_test_plain",
-        "//packages/contracts:files_schemas_dispatch_openapiany_all",
-        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
-    ],
-    env = {
-        "DISPATCH_CHECKOUT_BUILDS": "$(rlocationpath :checkout_builds)",
-        "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
-    },
-    tags = [
-        "cpu:2",
-        "resources:memory:4300",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "dispatch_merge_bot_runtime_test",
-    size = "medium",
-    of = "dispatch_test",
-    args = [
-        "-test.run",
-        anchored(MERGE_BOT_RUNTIME),
-    ],
-    data = [
-        "testdata/merge-bot-runtime/jobs.json",
-        ":checkout_builds",
-        "//packages/envoy/cmd/merge-bot-check",
-        "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
-        "//packages/envoy/cmd/merge-window",
-        "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",
-        "//packages/envoy-client:dispatch_cli_bundle",
-    ],
-    deadline = 120,
-    env = {
-        "DISPATCH_MERGE_BOT_RUNTIME_BUILDS": "$(rlocationpath :checkout_builds)",
-        "DISPATCH_MERGE_BOT_RUNTIME_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
-        "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
-        "DISPATCH_MERGE_BOT_RUNTIME_WORKER": "$(rlocationpath //packages/envoy/cmd/merge-window)",
-    },
-    shared_inner = True,
-    tags = [
-        "cpu:2",
-        "resources:memory:2900",
-    ],
-    tools = [
-        "bun",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "dispatch_merge_bot_recovery_test",
-    of = "dispatch_merge_bot_runtime_test",
-    args = [
-        "-test.run",
-        anchored(MERGE_BOT_RECOVERY),
-    ],
-    shared = True,
-    tools = ["bun"],
-)
 
 # keep
 go_test_part(
