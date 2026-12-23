@@ -496,8 +496,8 @@ const issueVolume = "issue"
 // pass instead). A cache the sweep cannot judge keeps it, and the next boot's census refuses that
 // cache by name, so once that first pass has run no cache a daemon boots beside carries it. The
 // literal goes in dispatch://INFRA-3532's pull request, once A4's first pass has run on every
-// daemon, with sweepOldMarkedCache, the one `if` of sweepCache that calls it, and its key in
-// markUnused's patch: that pass, which reads it, is why A8 keeps it until then.
+// daemon, with sweepOldMarkedCache, the one `if` of sweepStoredCacheInTurn that calls it, and its
+// key in markUnused's patch: that pass, which reads it, is why A8 keeps it until then.
 const (
 	labelCache                 = "legion.dev/cache"
 	cacheMarker                = "true"

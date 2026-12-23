@@ -1116,8 +1116,8 @@ func (r *Runtime) sweepStoredCacheInTurn(ctx context.Context, u *unstructured.Un
 		"repo", repo.String(), "kept", kept.Truncate(time.Second).String())
 }
 
-// sweepOldMarkedCache is sweepCache's judgement of s, a cache an earlier release marked under
-// annotationCacheOldUnusedAt with the value old, held telling whether the cache set holds its
+// sweepOldMarkedCache is sweepStoredCacheInTurn's judgement of s, a cache an earlier release
+// marked under annotationCacheOldUnusedAt with the value old, held telling whether the cache set holds its
 // repository, repo. It is the pass that takes that annotation off, which INFRA-4401's A4 requires
 // of the first sweep that judges the cache: each of its writes is markUnused's patch, which
 // removes the annotation, or the cache's deletion. In the set, the cache loses both marks. Outside
@@ -1129,7 +1129,7 @@ func (r *Runtime) sweepStoredCacheInTurn(ctx context.Context, u *unstructured.Un
 // retention and not retired at once. Each outcome has one INFO line naming the cache, its
 // repository, the old annotation's value and what the pass did: cleared it in the set, marked the
 // cache at its first mark, retired it, or marked it with now. dispatch://INFRA-3532's pull request
-// deletes it, with the one `if` of sweepCache that calls it.
+// deletes it, with the one `if` of sweepStoredCacheInTurn that calls it.
 func (r *Runtime) sweepOldMarkedCache(ctx context.Context, s *sandbox, repo ghrepo.Repository, held bool, old string) error {
 	if held {
 		if _, err := r.markUnused(ctx, s, nil); err != nil {
