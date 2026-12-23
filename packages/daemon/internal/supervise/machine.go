@@ -1592,6 +1592,14 @@ type Timeouts struct {
 // A machine holds at most one pending task, so one source serves it, whatever id the task carries.
 const PendingTaskHold = "the claim's pending task"
 
+type ClaimEndKind uint8
+
+const (
+	ClaimEndFailed ClaimEndKind = iota + 1
+	ClaimEndExited
+	ClaimEndStopped
+)
+
 // Deps is what a machine is built from.
 type Deps struct {
 	Runtime  runtime.Runtime
@@ -1606,6 +1614,9 @@ type Deps struct {
 	PrepareEngineLaunch func(context.Context, Claim) (runtime.SessionStart, error)
 	EngineSpecs         EngineSpecs
 	RecordEngineEnd     func(context.Context, Claim, string, string) error
+	RecordEngineReceipt func(context.Context, Claim) error
+	EngineOwnsIssue     func(context.Context, string) (bool, error)
+	RecordClaimEnd      func(context.Context, Claim, ClaimEndKind) error
 
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
@@ -7307,12 +7318,15 @@ func (m *Machine) failWithEngineCause(ctx context.Context, cause FailureCause, w
 		"deaths", m.claim.Budgets.Deaths, "promptFailures", m.claim.Budgets.PromptFailures,
 		"promptRetires", m.claim.Budgets.PromptRetires)
 	m.awaitRecord(after)
-	if engineCause != "" && m.deps.RecordEngineEnd != nil {
-		if err := m.deps.RecordEngineEnd(ctx, m.current(), "failed", engineCause); err != nil {
-			return errors.Join(err, m.durableWrite(ctx, StateFailed, m.persist))
+	var eventErr error
+	if engineCause != "" {
+		if m.deps.RecordEngineEnd != nil {
+			eventErr = m.deps.RecordEngineEnd(ctx, m.current(), "failed", engineCause)
 		}
+	} else if m.deps.RecordClaimEnd != nil {
+		eventErr = m.deps.RecordClaimEnd(ctx, m.current(), ClaimEndFailed)
 	}
-	return m.durableWrite(ctx, StateFailed, m.persist)
+	return errors.Join(eventErr, m.durableWrite(ctx, StateFailed, m.persist))
 }
 
 // farSideErrorInFull is the message of the lines that carry a far side's whole error, in parts,
@@ -7444,9 +7458,17 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	if err := m.writeLeavingRound(ctx, drops); err != nil {
 		return err
 	}
+	var eventErr error
+	if m.deps.RecordClaimEnd != nil {
+		kind := ClaimEndExited
+		if released {
+			kind = ClaimEndStopped
+		}
+		eventErr = m.deps.RecordClaimEnd(ctx, m.current(), kind)
+	}
 	// Every drop of a delivery answers the question a restart armed for it; a retired claim is
 	// answered nothing there (answerAskFirstAfterDrop).
-	return m.answerAskFirstAfterDrop(ctx)
+	return errors.Join(eventErr, m.answerAskFirstAfterDrop(ctx))
 }
 
 // writeLeavingRound takes the claim out of its update round and writes it, with the round's ask

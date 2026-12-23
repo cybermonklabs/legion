@@ -100,7 +100,7 @@ func buildLegion(t *testing.T) string {
 var legionCommands = [][]string{
 	{"version"},
 	{"config"}, {"config", "check"}, {"config", "reference"},
-	{"engine"}, {"engine", "events"},
+	{"engine"}, {"engine", "events"}, {"engine", "view"},
 	{"start"}, {"stop"}, {"state"}, {"rank-readers"}, {"legions"}, {"status"},
 	{"issue"}, {"issue", "status"}, {"issue", "confirm-pod-release"}, {"issue", "pod-release-records"},
 	{"restart"},

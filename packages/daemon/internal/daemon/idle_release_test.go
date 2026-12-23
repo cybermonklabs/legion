@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -941,5 +943,23 @@ func TestTheIdleTickDoesNothingWhenReleaseIsOff(t *testing.T) {
 				t.Fatal("tickIdle kept running with release off")
 			}
 		})
+	}
+}
+
+func TestIdleA2IssueQueuesNoLegacyRelease(t *testing.T) {
+	t.Parallel()
+	rig := newIdleRig(t)
+	ctx := t.Context()
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{
+			IssueKey: rig.issue.Key, Project: rig.issue.Project, Status: rig.issue.Status,
+			Mode: "a2", ModeEpoch: 1, RunEpoch: 1, Revision: 4, AppliedEventSeq: 4,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rows := rig.queuedBy(t, func() { rig.w.releaseIdlePods(ctx) }); len(rows) != 0 || rig.marked(t) {
+		t.Fatalf("legacy idle pass queued %v and marked release %v for an A2 issue", rows, rig.marked(t))
 	}
 }

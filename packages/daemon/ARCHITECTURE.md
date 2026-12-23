@@ -21,8 +21,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 ## Invariants
 
-- Every fact applies through `intake.ApplyFact`, which commits the event's processed mark with the workflow's changes before the message is acknowledged: delivery is at-least-once and unordered across topics.
+- Legacy intake facts apply through `intake.ApplyFact`, which commits the event's processed mark with the workflow's changes before the message is acknowledged: delivery is at-least-once and unordered across topics.
   A first-seen fact that is unspent, or a refused production-check report, leaves no mark, so a later delivery is judged again.
+  For the Dispatch engine feed, a JetStream delivery signals an ordered read of the project's Dispatch journal. The daemon saves its project cursor only after applying the page; a redelivery can repeat that work, but cannot skip an earlier fact with the same issue revision.
 
 - Facts still apply one at a time: admission can write records of a different tree.
   The runner takes the pool's fact gate before it borrows a connection, then takes the exclusive project barrier before any other database lock in that transaction.

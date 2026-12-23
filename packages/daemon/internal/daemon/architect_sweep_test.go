@@ -196,6 +196,34 @@ func TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject(t *testing.
 	}
 }
 
+func TestA2ArchitectStallDoesNotWakeTheLegacyController(t *testing.T) {
+	t.Parallel()
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+	pool := isolatedOutboxPool(t)
+	registerProjectController(t, pool, quietStallProject)
+	root := seedQuietArchitectStall(t, pool)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{
+			IssueKey: root.Key, Project: quietStallProject, Status: root.Status,
+			Mode: "a2", ModeEpoch: 1, RunEpoch: 1, Revision: 4, AppliedEventSeq: 4,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	log := quietLogger()
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: quietStallProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	admission := admit.New(records, engine, 1, quietStallProject, log)
+	w := &workflowRuntime{pool: pool, records: tickRecords(), admission: admission,
+		handlers: []intake.Handler{engine, admission}, dispatchProject: quietStallProject, bootID: "test-boot", log: log}
+	w.applyEntrySweep(ctx, w.clockNow())
+	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 0 {
+		t.Fatalf("an A2 architect's stall was sent to the legacy controller: %q", wakes)
+	}
+}
+
 // quietStallProject is the Dispatch project key of the quiet project whose one root's architect
 // took nothing (seedQuietArchitectStall).
 const quietStallProject = "ARCHSTALL"

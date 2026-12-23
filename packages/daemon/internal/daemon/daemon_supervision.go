@@ -396,11 +396,13 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// The launch's one resolution of a claim's role (resolveClaimRole), the stall backstop and a
 	// role's harness (roleBackends) read the plan through planRole alike.
 	backends := roleBackends(cfg.BackendFor, planRole)
+	builder := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
 		Conns:                   listener,
 		Store:                   pruning(gateLaunch(tokens.Recording(st), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                   launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		Specs:                   builder,
+		EngineSpecs:             builder,
 		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
 		ReviewHead:              p.reviewHead,
 		FirstMessageKeepEnds:    p.firstMessageKeepEnds,

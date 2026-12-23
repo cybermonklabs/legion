@@ -693,6 +693,31 @@ func loneTree(t *testing.T, standing phase.Phase, pr record.PullRequestState, be
 	return pool, admission
 }
 
+func TestQuietTreeNoticeUsesOnlyTheA1Workflow(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"a1", "a2"} {
+		t.Run(mode, func(t *testing.T) {
+			pool, a := loneTree(t, phase.Implementing, record.PullRequestOpen, "")
+			inTx(t, pool, func(tx pgx.Tx) {
+				if _, err := record.PutEngineIssue(t.Context(), tx, record.EngineIssue{
+					IssueKey: loneRoot, Project: testProject, Status: "in_progress",
+					Mode: mode, ModeEpoch: 1, RunEpoch: 1, Revision: 4, AppliedEventSeq: 4,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			tick(t, pool, a, "quiet-mode-"+mode)
+			want := []string(nil)
+			if mode == "a1" {
+				want = []string{loneRoot}
+			}
+			if roots := stalledRoots(t, pool); !slices.Equal(roots, want) {
+				t.Fatalf("quiet %s tree notified for %q, want %q", mode, roots, want)
+			}
+		})
+	}
+}
+
 // lineMoves is the stall measure's liveness clause (lineCanMove) for the project, read as the
 // pass reads it: over the live records, the slots, the line one judgement builds
 // (blockers.JudgeLine) and the trees R6 counts at work (workingTrees), under no P0 bound.

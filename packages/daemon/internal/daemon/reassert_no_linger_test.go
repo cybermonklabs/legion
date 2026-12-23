@@ -89,6 +89,50 @@ func TestAReassertLeavesItsRecordedIssueInTheWorkflow(t *testing.T) {
 	}
 }
 
+func TestQueuedLegacyReassertCannotReopenAnA2Issue(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"a1", "a2"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			const key = "LEGION-774"
+			putOutboxIssue(t, pool, records, record.Issue{
+				Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: key, Title: key, Phase: phase.Implementing,
+				Generation: 1, Status: "in_progress",
+			})
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				// Dispatch has committed the close, but the typed status event has not arrived.
+				_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{
+					IssueKey: key, Project: "LEGION", Status: "in_progress", Mode: mode,
+					RunEpoch: 1, ModeEpoch: 1, Revision: 3, AppliedEventSeq: 3,
+				})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			shown := dispatch.Issue{Key: key, Status: "done", Title: key, Rank: "A",
+				Labels: []string{dispatch.LegionLabel}, HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 4}
+			client := &outboxDispatch{issue: shown}
+			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key,
+				record.ReassertStatusWrite("in_progress", "done", shown.LastSeq), time.Now()))
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "a2" {
+				if len(client.statuses) != 0 {
+					t.Fatalf("queued legacy row wrote %v over the A2 close", client.statuses)
+				}
+			} else if len(client.statuses) != 1 || client.statuses[0] != "in_progress" {
+				t.Fatalf("A1 reassert wrote %v, want one in_progress", client.statuses)
+			}
+		})
+	}
+}
+
 // A6 end to end, in one run rather than two tests: the write the close refused leaves the record
 // where the workflow left it (above), and the close's own event — carrying its actor, which the
 // row's read does not — then takes the issue out of the workflow. Nothing the refused write left

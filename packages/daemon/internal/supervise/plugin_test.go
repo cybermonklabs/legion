@@ -475,3 +475,30 @@ func TestANoSourceDaemonRecordsAndAcceptsAStaleRegistrationWithoutRelaunching(t 
 	h.wantCalls("Resume", 0)
 	h.wantCalls("Spawn", 1)
 }
+
+func TestA1PluginTakesTheFirstTaskWithoutAnEngineReceipt(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.m.deps.PluginContract = 24
+	h.m.deps.RecordEngineReceipt = func(_ context.Context, c Claim) error {
+		if c.Session != session {
+			t.Errorf("ready reported session %q, want the registered session %q", c.Session, session)
+		}
+		return nil
+	}
+	h.launch()
+	h.must(RequestDeliver{Claim: h.token, Task: "take the legacy task"})
+	h.connect()
+	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
+		SessionFile: sessionFile, CapabilityHash: []byte("legacy"), PluginContract: 1})
+	h.ready()
+	h.wantState(StateReady)
+	if prompt := h.wantPrompts(1)[0]; prompt.Message != "take the legacy task" {
+		t.Fatalf("legacy plugin received %q, want the queued task", prompt.Message)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+	if h.pending().ConfirmedAt.IsZero() {
+		t.Fatal("the original first-turn connection did not confirm the queued task")
+	}
+}

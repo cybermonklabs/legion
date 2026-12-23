@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -19,19 +20,21 @@ import (
 
 // WaitRequest declares a wait for the authenticated session's current stored run.
 type WaitRequest struct {
-	ClaimToken claim.Token `json:"claimToken"`
-	SessionID  string      `json:"sessionId"`
-	Secret     string      `json:"secret"`
-	WaitingOn  string      `json:"waitingOn"`
-	WakeAt     string      `json:"wakeAt"`
+	ClaimToken claim.Token            `json:"claimToken"`
+	SessionID  string                 `json:"sessionId"`
+	Secret     string                 `json:"secret"`
+	WaitingOn  string                 `json:"waitingOn"`
+	WakeAt     string                 `json:"wakeAt"`
+	WaitID     string                 `json:"waitId,omitempty"`
+	EndsOn     []record.WaitPredicate `json:"endsOn,omitempty"`
 }
 
-// WaitView identifies the stored run as well as its declaration and work stamps.
+// WaitView identifies the declaration and, for a phase wait, the stored run and its work stamps.
 type WaitView struct {
 	ID            string      `json:"id"`
 	Issue         string      `json:"issue"`
 	Generation    uint64      `json:"generation"`
-	Task          string      `json:"task"`
+	Task          string      `json:"task,omitempty"`
 	Kind          string      `json:"kind"`
 	Position      int         `json:"position"`
 	Attempt       int64       `json:"attempt"`
@@ -75,15 +78,27 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var run record.Run
-	var found bool
+	var found, engineOwned bool
 	err = store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
+		engineOwned, err = record.EngineOwnsIssue(ctx, tx, held.Issue)
+		if err != nil || engineOwned {
+			return err
+		}
 		run, found, err = s.records.RunOfClaim(ctx, tx, held.Issue, held.ServingRun(), held.Token)
 		return err
 	})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "WAIT_READ_FAILED")
 		s.writeFailure(w, r, http.StatusInternalServerError, "WAIT_READ_FAILED", "could not read the claim's stored run")
+		return
+	}
+	if engineOwned {
+		s.waitForEngineEvents(w, r, held, req, wakeAt)
+		return
+	}
+	if req.WaitID != "" || req.EndsOn != nil {
+		s.refuseBadBody(w, r, errors.New("waitId and endsOn are only valid for A2 waits"))
 		return
 	}
 	if !found {

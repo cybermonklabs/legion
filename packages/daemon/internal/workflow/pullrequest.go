@@ -1013,6 +1013,9 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		return intake.Result{}, e.readUnrecordedLink(ctx, tx, fact.Repo, fact.Number, "merged")
 	}
+	if owns, err := record.EngineOwnsIssue(ctx, tx, pr.Issue); err != nil || owns {
+		return intake.Result{}, err
+	}
 	if pr.State == record.PullRequestMerged {
 		return intake.Result{}, nil
 	}
@@ -2320,6 +2323,9 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 			return intake.Result{}, err
 		}
 		return intake.Result{}, e.readUnrecordedLink(ctx, tx, fact.Repo, fact.Number, "closed")
+	}
+	if owns, err := record.EngineOwnsIssue(ctx, tx, pr.Issue); err != nil || owns {
+		return intake.Result{}, err
 	}
 	if pr.State == record.PullRequestMerged || classify.LateLifecycle(fact.UpdatedAt, pr.HeadUpdatedAt) {
 		return intake.Result{}, nil
