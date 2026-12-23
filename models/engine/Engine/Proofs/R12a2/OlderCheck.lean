@@ -94,7 +94,9 @@ private theorem submitClose (merge : OpaqueMerge.State) :
     change (if decide (7 = id ∧ s.fleet.fleet.finalRequests id = none) &&
         ((submitted merge).fleet.fleet.finalRequests id).any (fun req => decide (req.key.issue = i))
       then ((world s).dispatch.issues i).map
-        (fun x => ⟨id, .terminalRequest, NativeDrain.issueMode x, x.modeEpoch⟩)
+        (fun x => ⟨id, .terminalRequest, NativeDrain.issueMode x,
+          (((submitted merge).fleet.fleet.finalRequests id).map fun
+            | .close _ _ epoch _ | .stop _ _ epoch _ => epoch).getD x.modeEpoch⟩)
       else none) = some effect at captured
     have sameId : id = 7 := by
       by_cases same : id = 7
@@ -141,6 +143,7 @@ private theorem forkClose (merge : OpaqueMerge.State) :
   have holds : credited.holds checked.row.basis.revision := by
     refine ⟨rfl, verification, rfl, ?_, rfl, rfl, rfl⟩
     intro c member
+    change c ∈ [currentCheck] at member
     rw [List.mem_singleton] at member
     subst c
     rfl
