@@ -263,7 +263,7 @@ func TestTheBuildsExpectedDefinitionsAreCurrent(t *testing.T) {
 }
 
 // backlinkProcess is a process of the count kept in the background over a database, as a check
-// drives it: its identity, whose timer the check runs (Refresh), and the lines it writes.
+// drives it: its identity, whose refreshes the check runs (Refresh), and the lines it writes.
 type backlinkProcess struct {
 	identity *BacklinkIdentity
 	logs     *logtest.Buffer
@@ -275,12 +275,12 @@ func newBacklinkProcess(t *testing.T, database *store.Store, name string, build 
 	t.Helper()
 	logs := &logtest.Buffer{}
 	process := &backlinkProcess{identity: newBacklinkIdentity(database.Pool, name, slog.New(slog.NewTextHandler(logs, nil)), build), logs: logs}
-	process.tick(t)
+	process.refresh(t)
 	return process
 }
 
-// tick runs one tick of the process's identity timer.
-func (p *backlinkProcess) tick(t *testing.T) {
+// refresh runs one refresh of the process's identity, as its identity loop runs one at each wake.
+func (p *backlinkProcess) refresh(t *testing.T) {
 	t.Helper()
 	if err := p.identity.Refresh(context.Background()); err != nil {
 		t.Fatalf("keep the process's definition current: %v", err)
@@ -438,26 +438,26 @@ func requireTheLiveStatementIsQ(t *testing.T, database *store.Store, issue, when
 }
 
 // TestAProcessAcrossACatalogChange holds a running process's definition across a migration that
-// commits while the process is alive with its identity timer held, as one process of a roll sees
+// commits while the process is alive with its identity loop held, as one process of a roll sees
 // the other's migration: in a database of its own with the correctness seed, the process has
 // registered and filled its definition, and ACME-2's count is stored.
 //
 //   - counted-function-newer-migration and counted-function-lower-numbered-after-higher: a
 //     migration, numbered above the newest applied or below it and applied after it, replaces
 //     block_ref_listed's body. At once the stored read misses and the live statement counts
-//     Q(NULL); the process's next count is not stored; once the timer runs it logs `definition
-//     unverifiable` naming block_ref_listed, once, holds no definition and so counts and fills
-//     nothing; and a second process, whose build carries the new body's md5, registers, fills and
-//     answers the stored count.
+//     Q(NULL); the process's next count is not stored; once its identity refreshes it logs
+//     `definition unverifiable` naming block_ref_listed, once, holds no definition and so counts
+//     and fills nothing; and a second process, whose build carries the new body's md5, registers,
+//     fills and answers the stored count.
 //   - helper-only-after-body-change: a first migration makes block_ref_listed call a new helper
 //     and a second changes only that helper; the process answers no stored count after either.
 //   - counted-column-type: a migration changes the type of a column the statement reads; the
-//     process misses at once, and once the timer runs registers the definition over the new
-//     catalog, fills it and answers.
+//     process misses at once, and once its identity refreshes registers the definition over the
+//     new catalog, fills it and answers.
 //   - unread-column-type-kept, unrelated-table and unread-column: a migration changes the type of a
 //     column of a counted relation the statement does not read, makes an unrelated table, or adds
-//     to issues a column the statement does not read; the stored count is still answered, and the
-//     timer keeps the definition and writes no `definition unverifiable` line.
+//     to issues a column the statement does not read; the stored count is still answered, and a
+//     refresh keeps the definition and writes no `definition unverifiable` line.
 func TestAProcessAcrossACatalogChange(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -474,18 +474,18 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 		return database, seed, process, definition, worker
 	}
 	// requireKept holds a migration that changes nothing the statement reads to the process's
-	// definition: the stored count is still answered, and the timer keeps the definition and
+	// definition: the stored count is still answered, and a refresh keeps the definition and
 	// writes no line of an object it cannot verify.
 	requireKept := func(t *testing.T, statements string) {
 		t.Helper()
 		database, _, process, definition, _ := running(t)
 		applyBacklinkTestMigration(t, database, newestMigration(t, database)+1, statements)
 		requireStoredRead(t, database, "ACME-2", definition.ID, true, "after the migration,")
-		process.tick(t)
+		process.refresh(t)
 		if after := process.current(t); after.ID != definition.ID {
-			t.Errorf("the timer moved the process's definition from %s to %s", definition.ID, after.ID)
+			t.Errorf("the refresh moved the process's definition from %s to %s", definition.ID, after.ID)
 		}
-		requireStoredRead(t, database, "ACME-2", definition.ID, true, "after the timer ran,")
+		requireStoredRead(t, database, "ACME-2", definition.ID, true, "after the refresh,")
 		if lines := process.logs.Lines("definition unverifiable"); lines != "" {
 			t.Errorf("the process logged an object it cannot verify:\n%s", lines)
 		}
@@ -504,22 +504,22 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 		if after := storedBacklinkParts(t, database.Pool, "ACME-2", definition.ID); !maps.Equal(after, before) {
 			t.Errorf("the process's next count stored ACME-2's parts %v over %v", after, before)
 		}
-		process.tick(t)
-		process.tick(t)
+		process.refresh(t)
+		process.refresh(t)
 		if lines := process.logs.Lines("definition unverifiable"); strings.Count(lines, "\n") != 1 || !strings.Contains(lines, "block_ref_listed") ||
 			!strings.Contains(lines, "process=backlink-first") {
-			t.Errorf("after two ticks of the timer the process logged\n%s\nwant one `definition unverifiable` line naming the process and block_ref_listed", lines)
+			t.Errorf("after two refreshes the process logged\n%s\nwant one `definition unverifiable` line naming the process and block_ref_listed", lines)
 		}
 		if held, ok := process.identity.Current(); ok {
 			t.Errorf("the process holds the definition %s over a body it cannot verify", held.ID)
 		}
-		requireStoredRead(t, database, "ACME-2", definition.ID, false, "once the timer ran,")
+		requireStoredRead(t, database, "ACME-2", definition.ID, false, "once the identity refreshed,")
 		var registered int
 		if err := database.Pool.QueryRow(ctx, `select count(*) from issue_backlink_count_definitions`).Scan(&registered); err != nil {
 			t.Fatal(err)
 		}
 		if registered != 1 {
-			t.Errorf("%d definitions are registered once the timer ran, want the process's first alone", registered)
+			t.Errorf("%d definitions are registered once the identity refreshed, want the process's first alone", registered)
 		}
 
 		matching := cloneBacklinkBuild(thisBacklinkBuild())
@@ -554,7 +554,7 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 			  select public.backlink_listed_helper($1, $2)
 			$$`)
 		requireStoredRead(t, database, "ACME-2", definition.ID, false, "after the first migration,")
-		process.tick(t)
+		process.refresh(t)
 		if held, ok := process.identity.Current(); ok {
 			t.Errorf("after the first migration the process holds the definition %s", held.ID)
 		}
@@ -563,7 +563,7 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 			  select to_types is null or not exists (select 1 from document_blocks t where t.node_id = to_id and not (t.type = any(to_types)))
 			$$`)
 		requireStoredRead(t, database, "ACME-2", definition.ID, false, "after the second migration,")
-		process.tick(t)
+		process.refresh(t)
 		if held, ok := process.identity.Current(); ok {
 			t.Errorf("after the second migration the process holds the definition %s", held.ID)
 			requireStoredRead(t, database, "ACME-2", held.ID, false, "after the second migration,")
@@ -582,10 +582,10 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 		if _, err := worker.Pass(ctx); !errors.Is(err, ErrBacklinkCatalogMoved) {
 			t.Errorf("the process's next pass answers %v, want its count refused (ErrBacklinkCatalogMoved)", err)
 		}
-		process.tick(t)
+		process.refresh(t)
 		next := process.current(t)
 		if next.ID == definition.ID || next.Catalog == definition.Catalog {
-			t.Errorf("after the timer ran the process holds %+v, want the definition over the new catalog", next)
+			t.Errorf("after the refresh the process holds %+v, want the definition over the new catalog", next)
 		}
 		if lines := process.logs.Lines("definition unverifiable"); lines != "" {
 			t.Errorf("the process logged an object it cannot verify:\n%s", lines)
@@ -605,7 +605,7 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 }
 
 // registeredCatalogRows reads the persisted G2 stamp and the definition row's version. The
-// version lets an unchanged tick prove that it writes no row.
+// version lets an unchanged refresh prove that it writes no row.
 func registeredCatalogRows(t *testing.T, q store.Queryer, definition string) (stamp, version string) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
@@ -618,8 +618,8 @@ func registeredCatalogRows(t *testing.T, q store.Queryer, definition string) (st
 
 // TestACatalogRowChangeKeepsTheDefinitionAndCounts recreates a counted function with its exact
 // text in a separate committed transaction. Only its catalog row version changes: reads answer
-// the original stored count through the fingerprint before the tick and through G2 before the
-// recreation and after the tick, without a worker pass, a refill or a wake. The owed write keeps
+// the original stored count through the fingerprint before the refresh and through G2 before the
+// recreation and after the refresh, without a worker pass, a refill or a wake. The owed write keeps
 // that stored value distinct from live.
 func TestACatalogRowChangeKeepsTheDefinitionAndCounts(t *testing.T) {
 	t.Parallel()
@@ -677,23 +677,23 @@ func TestACatalogRowChangeKeepsTheDefinitionAndCounts(t *testing.T) {
 	if after := backlinkDefinitionIn(t, database.Pool, thisBacklinkBuild()); after.ID != definition.ID || after.Catalog != definition.Catalog {
 		t.Fatalf("identical function text changed the full fingerprint or identity: before %+v, after %+v", definition, after)
 	}
-	requireRead(1, "after the identical-text recreation and before the tick,")
-	requireTheLiveStatementIsQ(t, database, "ACME-2", "before the tick,")
+	requireRead(1, "after the identical-text recreation and before the refresh,")
+	requireTheLiveStatementIsQ(t, database, "ACME-2", "before the refresh,")
 
-	process.tick(t)
+	process.refresh(t)
 	if after := process.current(t); after.ID != definition.ID || after.Catalog != definition.Catalog {
-		t.Errorf("the tick moved the definition from %+v to %+v", definition, after)
+		t.Errorf("the refresh moved the definition from %+v to %+v", definition, after)
 	}
 	moved, rowVersion := registeredCatalogRows(t, database.Pool, definition.ID)
 	if moved == stamp {
-		t.Error("the tick did not refresh the moved G2 stamp")
+		t.Error("the refresh did not store the moved G2 stamp")
 	}
-	requireRead(0, "after one tick,")
+	requireRead(0, "after one refresh,")
 	if after := storedBacklinkRows(t, database.Pool, "ACME-2", definition.ID); !maps.EqualFunc(before, after, backlinkStoredRow.equal) {
-		t.Errorf("the tick changed stored parts or generations: before %v, after %v", before, after)
+		t.Errorf("the refresh changed stored parts or generations: before %v, after %v", before, after)
 	}
 	if start, end := fillTimes(t, database, definition.ID); !start.Equal(started) || !end.Equal(ended) {
-		t.Errorf("the tick moved fill progress from (%s, %s) to (%s, %s)", started, ended, start, end)
+		t.Errorf("the refresh moved fill progress from (%s, %s) to (%s, %s)", started, ended, start, end)
 	}
 	if len(process.identity.marksRegistered)+len(process.identity.fillRegistered)+len(process.identity.released) != 0 {
 		t.Error("refreshing only the stamp woke a worker loop")
@@ -709,11 +709,11 @@ func TestACatalogRowChangeKeepsTheDefinitionAndCounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if definitions != 1 {
-		t.Errorf("the tick left %d definitions, want the original alone", definitions)
+		t.Errorf("the refresh left %d definitions, want the original alone", definitions)
 	}
-	process.tick(t)
+	process.refresh(t)
 	if _, unchanged := registeredCatalogRows(t, database.Pool, definition.ID); unchanged != rowVersion {
-		t.Error("an unchanged-catalog tick rewrote the definition row")
+		t.Error("an unchanged-catalog refresh rewrote the definition row")
 	}
 }
 
@@ -884,9 +884,9 @@ func TestTwoBuildsKeepTheirOwnDependencyLists(t *testing.T) {
 	requireStoredRead(t, database, "ACME-2", a.Definition, false, "once the migration committed,")
 	requireTheLiveStatementIsQ(t, database, "ACME-2", "once the migration committed,")
 	readB("once the migration committed,")
-	second.tick(t)
+	second.refresh(t)
 	if held := second.current(t); held.ID != bWorker.Definition {
-		t.Errorf("after the timer ran B's process holds %s, want its definition %s", held.ID, bWorker.Definition)
+		t.Errorf("after its identity refreshed B's process holds %s, want its definition %s", held.ID, bWorker.Definition)
 	}
-	readB("once B's timer ran,")
+	readB("once B's identity refreshed,")
 }

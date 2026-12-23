@@ -40,7 +40,11 @@ import (
 // or by a raw mark it has not taken that names the issue, in the shared inbox or in its own queue
 // and never another definition's (issue_backlink_owes_issue, a function of migration 20261222200000
 // that sets enable_seqscan = off for its call alone, reads the definition's own), which the mark
-// loop counts again whatever differs; and one the test hold holds (HoldBacklinkIssues).
+// loop counts again whatever differs; and one the test hold holds (HoldBacklinkIssues). A
+// comparison that marks its issue commits, and the mark notifies the mark loops; any other rolls
+// back, and then notifies its claim's release where an issue mark of the issue waits
+// (backlinkReleaseNoticeSQL), so a mark loop whose pass skipped the issue while the sweep held it
+// passes again at once, and a day's sweep of every issue sends no notice where none waits.
 //
 // The sweep starts only once the definition's fill has ended: until then the fill's own rank and
 // counts run beside the reads, a sweep beside them would rank every issue a second time, and it
@@ -174,11 +178,11 @@ func SweepBacklinksOnce(ctx context.Context, identity *BacklinkIdentity, leases 
 // period stays unserved and the next attempt sweeps again from the first issue, the ones before
 // the failure and the ones after it.
 //
-// A process that holds no definition registers one first (Refresh), as its identity's timer
-// would, so a process that boots before that timer's first tick, or while the catalog could not
-// be verified, answers false rather than serving the period with no sweep. A sweep that stopped
-// at a catalog that moved (ErrBacklinkCatalogMoved) registers the definition over the new catalog
-// before it answers, so the next attempt sweeps that one.
+// A process that holds no definition registers one first (Refresh), as its identity loop would,
+// so a process whose registration at boot failed and has not been tried again yet, or that runs
+// while the catalog could not be verified, answers false rather than serving the period with no
+// sweep. A sweep that stopped at a catalog that moved (ErrBacklinkCatalogMoved) registers the
+// definition over the new catalog before it answers, so the next attempt sweeps that one.
 func (i *BacklinkIdentity) sweep(ctx context.Context) (ended, unfilled bool) {
 	definition, ok := i.Current()
 	if !ok {
@@ -340,9 +344,12 @@ func backlinkPartText(count *int) any {
 }
 
 // sweepIssue compares issue's stored parts with its count in one transaction under its claim, and
-// marks it where a part differs, which it commits. It answers whether it compared the issue, how
-// many parts it compared, each stored or counted, and each part that differs, by part; an issue it
-// leaves (the file's comment says which) is not compared.
+// marks it where a part differs, which it commits, the mark notifying the mark loops at the
+// commit. Otherwise it rolls back, and then notifies its claim's release where an issue mark of the
+// issue waits (notifyRelease), for a mark loop that skipped the issue while the sweep held it. It
+// answers whether it compared the issue, how many parts it compared, each stored or counted, and
+// each part that differs, by part; an issue it leaves (the file's comment says which) is not
+// compared.
 func (w *BacklinkWorker) sweepIssue(ctx context.Context, issue string) (bool, int, []backlinkPartDifference, error) {
 	if backlinkIssueHeld(issue) {
 		return false, 0, nil, nil
@@ -358,7 +365,7 @@ func (w *BacklinkWorker) sweepIssue(ctx context.Context, issue string) (bool, in
 	if _, err := tx.Exec(ctx, backlinkSerialSQL); err != nil {
 		return false, 0, nil, fmt.Errorf("keep the sweep of the backlink count of %s serial: %w", issue, err)
 	}
-	differences, parts, compared, err := w.sweepIn(ctx, tx, issue)
+	differences, parts, compared, claimed, err := w.sweepIn(ctx, tx, issue)
 	if err == nil && len(differences) > 0 {
 		err = tx.Commit(ctx)
 	}
@@ -368,19 +375,29 @@ func (w *BacklinkWorker) sweepIssue(ctx context.Context, issue string) (bool, in
 	case err != nil:
 		return false, 0, nil, err
 	}
+	if claimed && len(differences) == 0 {
+		if err := tx.Rollback(ctx); err != nil {
+			return false, 0, nil, fmt.Errorf("let go of the sweep's claim of %s: %w", issue, err)
+		}
+		if err := w.notifyRelease(ctx, issue); err != nil {
+			return false, 0, nil, err
+		}
+	}
 	return compared, parts, differences, nil
 }
 
-// sweepIn is sweepIssue's transaction, tx, from its claim to its mark of an issue that differs.
-func (w *BacklinkWorker) sweepIn(ctx context.Context, tx pgx.Tx, issue string) ([]backlinkPartDifference, int, bool, error) {
+// sweepIn is sweepIssue's transaction, tx, from its claim to its mark of an issue that differs. It
+// answers each part that differs, how many parts it compared, whether it compared the issue and
+// whether it claimed it.
+func (w *BacklinkWorker) sweepIn(ctx context.Context, tx pgx.Tx, issue string) ([]backlinkPartDifference, int, bool, bool, error) {
 	if claimed, err := claimBacklinkIssue(ctx, tx, issue); err != nil || !claimed {
-		return nil, 0, false, err
+		return nil, 0, false, false, err
 	}
 	if err := w.reach(ctx, backlinkSweepAfterClaim, tx, issue); err != nil {
-		return nil, 0, false, err
+		return nil, 0, false, true, err
 	}
 	if err := w.requireCatalog(ctx, tx, issue); err != nil {
-		return nil, 0, false, err
+		return nil, 0, false, true, err
 	}
 	var owed, exists bool
 	if err := tx.QueryRow(ctx, `
@@ -388,16 +405,16 @@ func (w *BacklinkWorker) sweepIn(ctx context.Context, tx pgx.Tx, issue string) (
 			or exists (select 1 from public.issue_backlink_marks m where $1 = any(m.issues)),
 			exists (select 1 from public.issues where key = $1)
 	`, issue, w.Definition).Scan(&owed, &exists); err != nil {
-		return nil, 0, false, fmt.Errorf("read what the sweep of %s finds owed: %w", issue, err)
+		return nil, 0, false, true, fmt.Errorf("read what the sweep of %s finds owed: %w", issue, err)
 	}
 	if owed {
-		return nil, 0, false, nil
+		return nil, 0, false, true, nil
 	}
 	rows, err := tx.Query(ctx, `
 		select part, count from public.issue_backlink_counts where issue_key = $1 and definition_id = $2
 	`, issue, w.Definition)
 	if err != nil {
-		return nil, 0, false, fmt.Errorf("read the stored backlink counts of %s: %w", issue, err)
+		return nil, 0, false, true, fmt.Errorf("read the stored backlink counts of %s: %w", issue, err)
 	}
 	stored := map[string]int{}
 	var part string
@@ -406,13 +423,13 @@ func (w *BacklinkWorker) sweepIn(ctx context.Context, tx pgx.Tx, issue string) (
 		stored[part] = count
 		return nil
 	}); err != nil {
-		return nil, 0, false, fmt.Errorf("read the stored backlink counts of %s: %w", issue, err)
+		return nil, 0, false, true, fmt.Errorf("read the stored backlink counts of %s: %w", issue, err)
 	}
 	counted := map[string]int{}
 	if exists {
 		parts, counts, err := w.parts(ctx, tx, issue)
 		if err != nil {
-			return nil, 0, false, err
+			return nil, 0, false, true, err
 		}
 		for index, part := range parts {
 			counted[part] = counts[index]
@@ -443,10 +460,13 @@ func (w *BacklinkWorker) sweepIn(ctx context.Context, tx pgx.Tx, issue string) (
 	}
 	if len(differences) > 0 {
 		if _, err := tx.Exec(ctx, `select public.issue_backlink_mark_issues(array[$1]::text[], $2)`, issue, backlinkSweepReason); err != nil {
-			return nil, 0, false, fmt.Errorf("mark %s, whose backlink count differs: %w", issue, err)
+			return nil, 0, false, true, fmt.Errorf("mark %s, whose backlink count differs: %w", issue, err)
+		}
+		if err := w.reach(ctx, backlinkSweepBeforeCommit, tx, issue); err != nil {
+			return nil, 0, false, true, err
 		}
 	}
-	return differences, len(parts), true, nil
+	return differences, len(parts), true, true, nil
 }
 
 // backlinkCountOwedSQL answers whether definition $1 owes issue $2 a count by an issue mark or a

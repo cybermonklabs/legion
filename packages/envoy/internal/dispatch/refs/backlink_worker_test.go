@@ -1107,13 +1107,14 @@ func TestABurstOfMarksMakesFewerCounts(t *testing.T) {
 }
 
 // The loops' wakes. A process runs its mark loop and its fill over its identity (RunBacklinkMarks,
-// RunBacklinkFill), and each passes, besides at its BacklinkFallbackTick, when a signal says its
-// work may have changed. The two checks below each hold one such signal, by how soon what it
-// starts is done (backlinkWokenWithin): a loop that waited for its tick instead is too late.
+// RunBacklinkFill), and each passes when a signal says its work may have changed, and at no tick
+// of a timer: the mark loop's probe (BacklinkProbeTick) passes only for an overdue mark. The checks
+// below each hold one such signal, by how soon what it starts is done (backlinkWokenWithin).
 
 // backlinkWokenWithin is how soon the checks of the loops' wakes require what a wake starts to be
-// done: well inside BacklinkFallbackTick, so a loop that waited for its tick misses it, and far
-// past what the passes over the fill's seed of six issues take.
+// done: well inside BacklinkProbeTick, the 5 s tick the mark loop and the fill each passed at before
+// their wakes, so a loop that still waited for a tick misses it, and far past what the passes over
+// the fill's seed of six issues take.
 const backlinkWokenWithin = 2 * time.Second
 
 // requireWokenWithin fails t where what, which a signal of the loops started at start, took longer
@@ -1122,8 +1123,7 @@ func requireWokenWithin(t *testing.T, what string, start time.Time) {
 	t.Helper()
 	took := time.Since(start)
 	if took > backlinkWokenWithin {
-		t.Fatalf("%s took %s, more than %s: the loops waited for their BacklinkFallbackTick (%s) rather than being woken",
-			what, took.Round(time.Millisecond), backlinkWokenWithin, BacklinkFallbackTick)
+		t.Fatalf("%s took %s, more than %s: the loops were not woken by the signal", what, took.Round(time.Millisecond), backlinkWokenWithin)
 	}
 	t.Logf("%s took %s, within %s", what, took.Round(time.Millisecond), backlinkWokenWithin)
 }
@@ -1178,17 +1178,17 @@ func backlinkIssuesOwing(t *testing.T, q store.Queryer, definition string) []str
 // loop and fill run while it holds no definition, each standing in its wait, with marks owed (the
 // fill's seed's, and a write's that cites ACME-4), comes to hold one (Refresh), and within
 // backlinkWokenWithin of it the definition owes no mark and its fill has started. A loop that
-// started under the definition only at its BacklinkFallbackTick would not have begun by then. The
-// fill's end is not held to the bound: a round that finds its last issues held by the mark loop's
-// claims counts nothing and waits for the tick (RunBacklinkFill). Once it has ended, every stored
-// count is Q.
+// started under the definition only at a tick of a timer would not have begun by then. The fill's
+// end is not held to the bound: a round that finds its last issues held by the mark loop's claims
+// counts nothing and waits for the pass that counted them (RunBacklinkFill). Once it has ended,
+// every stored count is Q.
 //
 //nolint:paralleltest // it holds the loops to backlinkWokenWithin, a wall-clock bound the parallel tests' load could make them miss.
 func TestANewDefinitionWakesTheMarkLoopAndTheFill(t *testing.T) {
 	ctx := context.Background()
 	database := newFillSeed(t)
 	identity := newBacklinkIdentity(database.Pool, "backlink-test", slog.New(slog.DiscardHandler), thisBacklinkBuild())
-	marks := startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkMarks(ctx, identity, nil) })
+	marks := startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkMarks(ctx, identity, nil, nil, nil) })
 	fill := startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkFill(ctx, identity, 1) })
 	untilBacklinkLoopWaits(t, marks, "the mark loop, its process holding no definition, to wait")
 	untilBacklinkLoopWaits(t, fill, "the fill, its process holding no definition, to wait")
@@ -1227,7 +1227,7 @@ func TestANewDefinitionWakesTheMarkLoopAndTheFill(t *testing.T) {
 // write's mark, and its pass skips ACME-3 and counts every other issue it owes. Let go, the fill
 // commits the count its snapshot held, without the write, and ends its round, and within
 // backlinkWokenWithin of the release the mark loop has counted ACME-3 again, with the write, and
-// owes nothing. A loop that passed again only at its BacklinkFallbackTick would not have by then.
+// owes nothing. A loop that passed again only at a tick of a timer would not have by then.
 //
 //nolint:paralleltest // it holds a count through HoldBacklinkCount, a package variable every worker of the test process reads, and the mark loop to backlinkWokenWithin, a wall-clock bound the parallel tests' load could make it miss.
 func TestAWriteTheFillHoldsIsCountedOnceItsRoundEnds(t *testing.T) {
@@ -1258,7 +1258,7 @@ func TestAWriteTheFillHoldsIsCountedOnceItsRoundEnds(t *testing.T) {
 	}
 	requireBacklinkQChanged(t, database, "ACME-3", nil, before)
 
-	startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkMarks(ctx, identity, nil) })
+	startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkMarks(ctx, identity, nil, nil, nil) })
 	// The pass counts the issues it owes by their oldest mark: ACME-3's insert marked it before
 	// ACME-4, ACME-5 and ACME-6 were inserted, so a pass that has counted those met ACME-3 first.
 	testwait.Until(t, "the mark loop's pass to skip ACME-3 and count every other issue it owes", func() (string, bool) {
@@ -1297,8 +1297,8 @@ const backlinkRipeAllowance = backlinkMarkDelay / 2
 //
 //   - one-write: a write that cites ACME-4 is counted, its count stored, no sooner than
 //     backlinkMarkDelay after its mark, both read on the database's clock, and no later than
-//     backlinkWokenWithin after that: the loop passes again once the mark has waited, not at its
-//     BacklinkFallbackTick;
+//     backlinkWokenWithin after that: the loop passes again once the mark has waited, not at a tick
+//     of a timer;
 //   - two-marks: two marks of ACME-4 inside backlinkMarkDelay, the loop woken after each and the
 //     first taken into the definition's issue marks before the second is written, are counted by
 //     one count of ACME-4, whose oldest mark is the first;
@@ -1329,7 +1329,7 @@ func TestTheMarkLoopCountsAFreshMarkOnceItHasWaited(t *testing.T) {
 		default:
 		}
 	}
-	startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkMarks(ctx, identity, wake) })
+	startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkMarks(ctx, identity, wake, nil, nil) })
 	settled := func(what string) {
 		t.Helper()
 		testwait.Until(t, what, func() (string, bool) {
@@ -1366,8 +1366,8 @@ func TestTheMarkLoopCountsAFreshMarkOnceItHasWaited(t *testing.T) {
 	case waited < backlinkMarkDelay:
 		t.Errorf("the loop stored ACME-4's count %s after the write's mark, want no sooner than backlinkMarkDelay (%s)", waited, backlinkMarkDelay)
 	case waited > backlinkMarkDelay+backlinkWokenWithin:
-		t.Errorf("the loop stored ACME-4's count %s after the write's mark, more than backlinkMarkDelay and backlinkWokenWithin (%s): it waited for its BacklinkFallbackTick (%s)",
-			waited, backlinkMarkDelay+backlinkWokenWithin, BacklinkFallbackTick)
+		t.Errorf("the loop stored ACME-4's count %s after the write's mark, more than backlinkMarkDelay and backlinkWokenWithin (%s): it was not woken once the mark had waited",
+			waited, backlinkMarkDelay+backlinkWokenWithin)
 	default:
 		t.Logf("the loop stored ACME-4's count %s after the write's mark", waited)
 	}

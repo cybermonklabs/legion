@@ -197,7 +197,7 @@ type Deps struct {
 	Attributor *delivery.Attributor
 	// BacklinkCounts is this process's definition of the issue's backlink count kept in the
 	// background (refs.BacklinkIdentity), which cmd/dispatch registers before the process serves
-	// and its identity timer keeps current: an issue read that reads a count (GET
+	// and its identity loop keeps current: an issue read that reads a count (GET
 	// /api/v1/issues/{key} in any form but none, GET /api/v2/issues/{key} with
 	// include=referenced_by_count) answers the stored counts of the definition it holds at that
 	// read. Nil holds none, as every test server that is given none, and such a read then answers

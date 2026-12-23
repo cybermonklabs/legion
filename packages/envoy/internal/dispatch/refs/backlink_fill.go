@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // The fill counts every issue a definition holds no stored count of: after the first deploy of the
@@ -139,32 +141,55 @@ const backlinkFillEverySlotSQL = `
 
 // backlinkFillBackOff is how long a fill pass that found no free slot waits before it looks again,
 // unless the fill's wake (BacklinkIdentity.CountCommitted) comes first: it bounds what a slot freed
-// with no notice costs, by a rollback, by a count that found the part set stored, or in a process
-// that heard no notice, at one short transaction of each waiting pass each time.
+// with no notice costs, by a rollback, by a count that found the part set stored with no mark of
+// its issue waiting, or in a process that heard no notice, at one short transaction of each
+// waiting pass each time.
 const backlinkFillBackOff = 250 * time.Millisecond
+
+// backlinkFillEndedSQL is a round's first read, by the definition's primary key: whether its fill
+// has ended, no row where the definition is no longer registered.
+const backlinkFillEndedSQL = `select fill_ended_at is not null from public.issue_backlink_count_definitions where id = $1`
 
 // RunBacklinkFill runs the fill of identity's definition until ctx ends, each round with passes
 // passes at once: for each definition the process holds whose fill has not ended, a round of the
-// fill at once, again at once after a round that counted an issue and did not end the fill, at
-// once at the registration of a definition the process did not hold (BacklinkIdentity.Refresh),
-// which is how soon it starts the fill of a definition the process comes to hold, and every
-// BacklinkFallbackTick otherwise. The end of each round that counted an issue, each of whose
-// counts committed and let its issue's claim go, wakes a mark loop whose last pass skipped an
-// issue a claim held (RunBacklinkMarks), as a count's notice does (BacklinkIdentity.CountCommitted),
-// which a count that found the part set stored does not send. Each round that finds the fill
-// ended, by its own end or by an end before it, wakes a sweep loop whose last attempt the unended
-// fill held (RunBacklinkSweep), so the day's sweep starts at the fill's end. A round that counted
-// nothing waits for the tick: each round reads every issue's links again (backlinkFillRankSQL),
-// and the issues it skipped are held by count passes that store their counts. While the process
-// holds no definition it fills nothing. A failed round is logged and tried again at the next
-// registration or tick.
+// fill at once, again at once after a round that counted an issue and did not end the fill, and at
+// each of these:
+//
+//   - the registration of a definition the process did not hold (BacklinkIdentity.Refresh), which
+//     is how soon it starts the fill of a definition the process comes to hold, and the one signal
+//     it waits for once the fill has ended;
+//   - after a round that counted nothing and did not end the fill, and only then, the release of a
+//     claim (a notice on BacklinkCountsChannel or BacklinkClaimsChannel,
+//     BacklinkIdentity.CountCommitted, a pass of this process's mark loop that counted an issue, or
+//     a change of the registry's members, which the mark loop passes on, RunBacklinkMarks) or of
+//     the issue hold (ReleaseBacklinkIssues): the issues the round skipped are held by count
+//     passes, which let their claims go as they commit or as their process ends, or by the hold,
+//     and each round reads every issue's links again (backlinkFillRankSQL), so it runs one only
+//     once something it skipped may be free;
+//   - after a round that failed, which it logs, or whose end a later commit refused (endFill), and
+//     only then, a wait that starts at backlinkRetryFirst and doubles with each such round in a row
+//     up to backlinkRetryMax.
+//
+// The end of each round that counted an issue, each of whose counts committed and let its issue's
+// claim go, wakes a mark loop whose last pass skipped an issue a claim held (RunBacklinkMarks), as
+// a count's release notice does, whether or not the hub's connection is up. Each round that finds
+// the fill ended, by its own end or by an end before it, wakes a sweep loop whose last attempt the
+// unended fill held (RunBacklinkSweep), so the day's sweep starts at the fill's end. A round
+// refused because the definition is no longer registered (ErrBacklinkCatalogMoved) wakes the
+// identity loop (RunBacklinkIdentity). While the process holds no definition it fills nothing.
 func RunBacklinkFill(ctx context.Context, identity *BacklinkIdentity, passes int) {
-	ticker := time.NewTicker(BacklinkFallbackTick)
-	defer ticker.Stop()
+	retry := duty.Backoff{First: backlinkRetryFirst, Max: backlinkRetryMax}
 	var worker *BacklinkWorker
 	for {
-		// A registration before this point is one the read below sees.
+		// A registration, a release or a release of the issue hold before this point is one the
+		// round below reads.
 		identity.fillRegistered.clear()
+		identity.fillCommitted.clear()
+		freed := backlinkHoldFreed.wait()
+		// The releases the loop waits for, and the retry of a round that failed: none, unless its
+		// round counted nothing and did not end the fill, or failed.
+		var committed, unheld <-chan struct{}
+		var again <-chan time.Time
 		if definition, ok := identity.Current(); ok {
 			if worker == nil || worker.Definition != definition.ID {
 				worker = identity.worker(definition)
@@ -182,24 +207,37 @@ func RunBacklinkFill(ctx context.Context, identity *BacklinkIdentity, passes int
 			switch {
 			case err != nil:
 				worker.logger().Error("dispatch: backlink count fill", "definition", worker.Definition, "error", err)
-			case !round.ended && round.counted > 0:
+				identity.catalogMovedBy(err)
+				again = time.After(retry.Next())
+			case round.ended:
+				retry.Reset()
+			case round.counted > 0:
+				retry.Reset()
 				continue
+			case round.refused:
+				again = time.After(retry.Next())
+			default:
+				retry.Reset()
+				committed, unheld = identity.fillCommitted, freed
 			}
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-identity.fillRegistered:
-		case <-ticker.C:
+		case <-committed:
+		case <-unheld:
+		case <-again:
 		}
 	}
 }
 
-// backlinkFillRound is what one round of the fill did: how many issues it counted, and whether
-// the fill has ended, by this round or before it.
+// backlinkFillRound is what one round of the fill did: how many issues it counted, whether the
+// fill has ended, by this round or before it, and whether a commit after its snapshot refused the
+// end it tried (endFill).
 type backlinkFillRound struct {
-	counted int
-	ended   bool
+	counted        int
+	ended, refused bool
 }
 
 // fill is one round of the definition's fill, with passes passes at once, each holding one of the
@@ -213,9 +251,7 @@ type backlinkFillRound struct {
 // round. The first pass to fail ends every pass, and the round answers its error.
 func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRound, error) {
 	var round backlinkFillRound
-	switch err := w.Pool.QueryRow(ctx, `
-		select fill_ended_at is not null from public.issue_backlink_count_definitions where id = $1
-	`, w.Definition).Scan(&round.ended); {
+	switch err := w.Pool.QueryRow(ctx, backlinkFillEndedSQL, w.Definition).Scan(&round.ended); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return round, fmt.Errorf("fill backlink count definition %s: %w", w.Definition, ErrBacklinkCatalogMoved)
 	case err != nil:
@@ -257,7 +293,7 @@ func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRoun
 	if failure != nil {
 		return round, failure
 	}
-	if round.ended, err = w.endFill(ctx); err != nil {
+	if round.ended, round.refused, err = w.endFill(ctx); err != nil {
 		return round, err
 	}
 	if round.ended {
@@ -576,12 +612,12 @@ func (w *BacklinkWorker) fillStored(ctx context.Context, tx pgx.Tx, issue string
 // endFill records the end of the definition's fill, in one REPEATABLE READ transaction whose
 // snapshot finds no issue without a stored count of the definition, and only where no round
 // recorded it before: so the end takes in every issue made before that snapshot, and an issue made
-// after it cannot move it. It answers whether the fill has ended; false where an issue still holds
-// no stored count, or where a commit after its snapshot refused it, for a later round to end.
-func (w *BacklinkWorker) endFill(ctx context.Context) (bool, error) {
+// after it cannot move it. It answers whether the fill has ended, false where an issue still holds
+// no stored count, and whether a commit after its snapshot refused it, for a later round to end.
+func (w *BacklinkWorker) endFill(ctx context.Context) (ended, refused bool, err error) {
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
-		return false, fmt.Errorf("end the fill of backlink count definition %s: %w", w.Definition, err)
+		return false, false, fmt.Errorf("end the fill of backlink count definition %s: %w", w.Definition, err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	tag, err := tx.Exec(ctx, `
@@ -595,9 +631,9 @@ func (w *BacklinkWorker) endFill(ctx context.Context) (bool, error) {
 	}
 	switch {
 	case err != nil && backlinkRetry(err):
-		return false, nil
+		return false, true, nil
 	case err != nil:
-		return false, fmt.Errorf("end the fill of backlink count definition %s: %w", w.Definition, err)
+		return false, false, fmt.Errorf("end the fill of backlink count definition %s: %w", w.Definition, err)
 	}
-	return tag.RowsAffected() > 0, nil
+	return tag.RowsAffected() > 0, false, nil
 }

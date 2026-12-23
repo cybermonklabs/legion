@@ -13,10 +13,15 @@ body: |-
   hidden, and the page reads at most once when it is shown again.
   A stored read checks a database-local catalog-row stamp first and the full catalog fingerprint
   only on a stamp mismatch; the definition identity and each count pass use the full fingerprint.
-  Registration and the identity timer read both values together. When only the stamp changes,
-  stored counts stay available until the timer refreshes the stamp under the same definition,
-  without recounting, refilling or waking a worker. Before serving, startup refreshes a stale
-  persisted stamp while keeping the stored counts and fill progress.
+  Registration and each refresh of a process's definition read both values together. A process
+  refreshes it at its start, when a process joins or leaves the registry (a release's processes
+  join once its migrations have committed), when one of its counts is refused because the catalog
+  moved, and once an hour if the stamp alone moved, with no timer that reads the whole catalog.
+  When only the stamp changes, stored counts stay available until a refresh stores the stamp under
+  the same definition, without recounting, refilling or waking a worker. Before serving, startup
+  refreshes a stale persisted stamp while keeping the stored counts and fill progress. The worker
+  passes on each mark, on each count or claim release another worker's commit announces, and on a
+  read every 5 seconds of one index entry that finds a mark more than a second old, not on a timer.
   `GET /api/v1/issues/{key}` with no `referenced_by_count`, its `referenced_by_count=stored_or_live`
   and `GET /api/v2/issues/{key}?include=referenced_by_count` answer the stored count, or the live
   one where none is stored; `referenced_by_count=stored` answers the stored count, or null with no

@@ -735,8 +735,10 @@ const backlinkFillChildEnv = "DISPATCH_TEST_BACKLINK_FILL_CHILD"
 // the fill (BacklinkWorker.fill) of the definition named Definition (backlinkTestBuild) over the
 // database at Database, with Passes passes, at the barrier whose first key is Barrier and the hold
 // past a commit whose first key is After (atBacklinkFillBarrier); with Marks, the process's mark
-// loop (RunBacklinkMarks) beside it until the round ends; and Held held from being counted in the
-// process (HoldBacklinkIssues).
+// loop (RunBacklinkMarks) beside it until the round ends, woken on each mark's notice
+// (listenBacklinkMarks) and probed every BacklinkProbeTick, as cmd/dispatch runs it: a mark one
+// process's hold skips is counted by another's loop at its probe, since nothing announces it;
+// and Held held from being counted in the process (HoldBacklinkIssues).
 type backlinkFillChild struct {
 	Database   string   `json:"database"`
 	Definition string   `json:"definition"`
@@ -786,9 +788,12 @@ func TestTheBacklinkFillChild(t *testing.T) {
 	}
 	marks := make(chan struct{})
 	if child.Marks {
+		wake := listenBacklinkMarks(ctx, t, database)
+		probe := time.NewTicker(BacklinkProbeTick)
 		go func() {
 			defer close(marks)
-			RunBacklinkMarks(ctx, identity, nil)
+			defer probe.Stop()
+			RunBacklinkMarks(ctx, identity, wake, nil, probe.C)
 		}()
 	} else {
 		close(marks)
@@ -806,6 +811,34 @@ func TestTheBacklinkFillChild(t *testing.T) {
 	cancel()
 	<-marks
 	t.Logf("round: counted=%d ended=%t error=%v", round.counted, round.ended, err)
+}
+
+// listenBacklinkMarks is a mark loop's wake on BacklinkMarksChannel, as a process's hub gives it
+// (cmd/dispatch's configureWakes): a connection of its own over database listens until ctx ends
+// and signals the wake at each notice, a signal sent while one waits folding into it.
+func listenBacklinkMarks(ctx context.Context, t *testing.T, database *store.Store) <-chan struct{} {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the mark loop's listener: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `listen `+BacklinkMarksChannel); err != nil {
+		t.Fatalf("listen on %s: %v", BacklinkMarksChannel, err)
+	}
+	wake := make(chan struct{}, 1)
+	go func() {
+		defer func() { _ = conn.Close(context.Background()) }()
+		for {
+			if _, err := conn.WaitForNotification(ctx); err != nil {
+				return
+			}
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+	}()
+	return wake
 }
 
 // backlinkFillProcess is a child of this test binary that runs one backlinkFillChild

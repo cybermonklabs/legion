@@ -17,11 +17,11 @@ import (
 const backlinkCountLastVersion = 20261222200014
 
 // backlinkCountMigrationFiles are the fifteen migrations of the backlink count, in the order a
-// runner applies them: the tables, the index and the functions, which lock no existing table
-// above ACCESS SHARE, then each counted relation's four triggers, in the store's lock order, each
-// migration taking SHARE ROW EXCLUSIVE on its relation alone, which `create trigger` takes.
+// runner applies them: the tables, their two indexes and the functions, which lock no existing
+// table above ACCESS SHARE, then each counted relation's four triggers, in the store's lock order,
+// each migration taking SHARE ROW EXCLUSIVE on its relation alone, which `create trigger` takes.
 var backlinkCountMigrationFiles = []migrationLockSpec{
-	{"20261222200000_issue_backlink_counts.up.sql", map[string][]string{}, []string{"issue_backlink_count_definitions", "issue_backlink_mark_queue"}},
+	{"20261222200000_issue_backlink_counts.up.sql", map[string][]string{}, []string{"issue_backlink_count_definitions", "issue_backlink_issue_marks", "issue_backlink_mark_queue"}},
 	{"20261222200001_issue_backlink_mark_graph_nodes_triggers.up.sql", map[string][]string{"graph_nodes": {"ShareRowExclusiveLock"}}, []string{"graph_nodes"}},
 	{"20261222200002_issue_backlink_mark_issues_triggers.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}, []string{"issues"}},
 	{"20261222200003_issue_backlink_mark_issue_links_triggers.up.sql", map[string][]string{"issue_links": {"ShareRowExclusiveLock"}}, []string{"issue_links"}},
@@ -97,7 +97,7 @@ func requireTheBacklinkCountMarksOneRelationAMigration(t *testing.T) {
 // page's read of an issue's count does: by reading pg_locks while such a reader holds the fourteen
 // (requireMigrationsTakeNoAccessExclusiveLock says how). It holds the modes above ACCESS SHARE on
 // each existing table to the migration's exact set: none for 20261222200000, which creates its
-// tables, their index and the functions, its foreign keys referencing a table it creates, and
+// tables, their indexes and the functions, its foreign keys referencing a table it creates, and
 // SHARE ROW EXCLUSIVE on its one relation for each of 20261222200001 to 20261222200014, which
 // `create trigger` takes. First it holds every shipped migration that creates a mark trigger of the
 // count to one relation (requireTheBacklinkCountMarksOneRelationAMigration).

@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -51,10 +53,12 @@ import (
 // row stamp together and stores the stamp outside the identity. The stored read compares G2 first
 // and the full fingerprint where G2 differs, deparsing nothing on the fast path
 // (backlink_store.go). A change that moves both the G2 stamp and the full fingerprint makes reads
-// miss at once. A fingerprint-only change is detected at the next identity timer tick
-// (RunBacklinkIdentity). A G2-only change is answered through the fingerprint until the timer
-// refreshes the stamp under the same definition, without a refill. A changed definition is
-// registered and counted again by the fill (backlink_fill.go).
+// miss at once. A fingerprint-only change is followed at the identity loop's next refresh
+// (RunBacklinkIdentity): at the registry's notice of a process that joined or left, which a
+// release's processes send once its migrations have committed, or at the first count it refuses
+// (ErrBacklinkCatalogMoved). A G2-only change is answered through the fingerprint until such a
+// refresh, or the loop's hourly read of G2, refreshes the stamp under the same definition, without
+// a refill. A changed definition is registered and counted again by the fill (backlink_fill.go).
 //
 // What the fingerprint cannot see is a listed function's or view's body coming to read a
 // function, table or view the lists do not name. So the build also carries the md5 of each listed
@@ -232,6 +236,10 @@ var backlinkCatalogSQL = `
 			from pg_catalog.unnest($3::text[]) with ordinality f (name, place) order by f.place),
 		(select d.catalog_rows from public.issue_backlink_count_definitions d where d.id = $4)`
 
+// backlinkCatalogRowsReadSQL reads G2 alone over the build's lists ($1 to $3, as backlinkCatalogSQL
+// takes them): the identity loop's fallback (RunBacklinkIdentity), which deparses nothing.
+var backlinkCatalogRowsReadSQL = `select (` + backlinkCatalogRowsSQL("$1", "$2", "$3") + `)`
+
 // readBacklinkCatalog reads what the catalog says of build through q, and definition's stored
 // stamp if it is registered. It writes nothing.
 func readBacklinkCatalog(ctx context.Context, q store.Queryer, build *backlinkBuild, definition string) (backlinkCatalog, error) {
@@ -307,9 +315,10 @@ func registerBacklinkDefinition(ctx context.Context, pool BacklinkPool, build *b
 	return definition, nil, nil
 }
 
-// BacklinkIdentityTick is how often a process reads again the catalog its definition stands on
-// (RunBacklinkIdentity).
-const BacklinkIdentityTick = time.Second
+// BacklinkIdentityFallbackTick is how often the identity loop reads G2 with no wake
+// (RunBacklinkIdentity), for DDL run outside any migration: no trigger fires for it, an event
+// trigger needs a superuser, and no process joins the registry after it.
+const BacklinkIdentityFallbackTick = time.Hour
 
 // backlinkWake is the wake of one of a process's backlink loops: a buffer of one, which signal
 // fills without blocking, so a signal sent while the loop is busy waits for its next wait and a
@@ -371,12 +380,14 @@ func (b *backlinkBroadcast) signal() {
 // serves (Refresh) and again whenever the catalog its build reads moves (RunBacklinkIdentity).
 // It holds none while the catalog holds a listed view's or function's definition this build's
 // migrations did not make, and none before its first registration. It also carries the wakes of
-// the process's mark loop, fill and sweep: each registration of a definition the process did not
-// hold wakes the mark loop and the fill (Refresh), each count's commit wakes a mark loop whose
-// last pass skipped an issue another worker's claim held (CountCommitted, and the end of a round
-// of the fill that counted an issue) and every pass of the fill that found no free slot
-// (CountCommitted), and each round of the fill that finds the fill ended wakes a sweep loop whose
-// last attempt the unended fill held (RunBacklinkFill).
+// the process's backlink loops: each registration of a definition the process did not hold wakes
+// the mark loop and the fill (Refresh); each release of a claim wakes a mark loop whose last pass
+// skipped an issue another worker's claim held (CountCommitted, and the end of a round of the fill
+// that counted an issue), a fill whose last round counted nothing (CountCommitted, and a pass of
+// the mark loop that counted an issue) and every pass of the fill that found no free slot
+// (CountCommitted); each round of the fill that finds the fill ended wakes a sweep loop whose last
+// attempt the unended fill held (RunBacklinkFill); and each count the mark loop or the fill finds
+// refused because the catalog moved wakes the identity loop (catalogMovedBy).
 type BacklinkIdentity struct {
 	pool    BacklinkPool
 	process string
@@ -384,19 +395,24 @@ type BacklinkIdentity struct {
 	build   *backlinkBuild
 	current atomic.Pointer[BacklinkDefinition]
 
-	// refresh is held by each Refresh, and guards logged: each object the process has logged it
-	// cannot verify, with the installed md5 it logged it for, so a change is logged once.
+	// refresh is held by each Refresh, and guards logged, each object the process has logged it
+	// cannot verify, with the installed md5 it logged it for, so a change is logged once, and rows,
+	// the G2 stamp the last Refresh read, which the identity loop's fallback compares G2 with.
 	refresh sync.Mutex
 	logged  map[string]string
+	rows    string
 
 	// marksRegistered and fillRegistered are the mark loop's (RunBacklinkMarks) and the fill's
-	// (RunBacklinkFill) wakes at each registration of a definition the process did not hold, and
-	// released the mark loop's at each commit that let go of a claim its last pass may have
-	// skipped. filled is the sweep loop's (RunBacklinkSweep) at each round of the fill that finds
-	// the fill ended. fillReleased is the fill's passes' at each count's commit, which may have
-	// freed a slot: up to N of them wait on it at once.
-	marksRegistered, fillRegistered, released, filled backlinkWake
-	fillReleased                                      *backlinkBroadcast
+	// (RunBacklinkFill) wakes at each registration of a definition the process did not hold;
+	// released and fillCommitted the mark loop's and the fill's at each commit that let go of a
+	// claim their last pass or round may have found held, and fillCommitted also at each change of
+	// the registry's members that wakes the mark loop. filled is the sweep loop's
+	// (RunBacklinkSweep) at each round of the fill that finds the fill ended, and catalogMoved the
+	// identity loop's at each count refused because the catalog moved. fillReleased is the fill's
+	// passes' at each count's commit, which may have freed a slot: up to N of them wait on it at
+	// once.
+	marksRegistered, fillRegistered, released, fillCommitted, filled, catalogMoved backlinkWake
+	fillReleased                                                                   *backlinkBroadcast
 }
 
 // NewBacklinkIdentity is this build's identity in the process named process (docs.Service.ProcessID)
@@ -409,7 +425,8 @@ func NewBacklinkIdentity(pool BacklinkPool, process string, logger *slog.Logger)
 func newBacklinkIdentity(pool BacklinkPool, process string, logger *slog.Logger, build *backlinkBuild) *BacklinkIdentity {
 	return &BacklinkIdentity{pool: pool, process: process, log: logger, build: build, logged: map[string]string{},
 		marksRegistered: newBacklinkWake(), fillRegistered: newBacklinkWake(), released: newBacklinkWake(),
-		filled: newBacklinkWake(), fillReleased: newBacklinkBroadcast()}
+		fillCommitted: newBacklinkWake(), filled: newBacklinkWake(), catalogMoved: newBacklinkWake(),
+		fillReleased: newBacklinkBroadcast()}
 }
 
 func (i *BacklinkIdentity) logger() *slog.Logger {
@@ -435,10 +452,11 @@ func (i *BacklinkIdentity) Current() (BacklinkDefinition, bool) {
 // registers the build's definition over that catalog where the process holds none, holds one over
 // another fingerprint, or holds one whose row is gone (retired by a distribution, or deleted by a
 // test's reset), logs `dispatch: backlink count definition registered`, and wakes the mark loop
-// and the fill at once, without waiting for either, so both start under the definition then
-// rather than at their next BacklinkFallbackTick. An unchanged fingerprint refreshes a moved G2
-// stamp on the same registered row without waking either loop or refilling; an unchanged stamp
-// writes nothing. The fingerprint and stamp used for a refresh come from the same observation.
+// and the fill at once, without waiting for either, so both start under the definition then. An
+// unchanged fingerprint refreshes a moved G2 stamp on the same registered row without waking
+// either loop or refilling; an unchanged stamp writes nothing. The fingerprint and stamp used for
+// a refresh come from the same observation, whose stamp the identity loop's fallback compares G2
+// with (RunBacklinkIdentity).
 func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
 	i.refresh.Lock()
 	defer i.refresh.Unlock()
@@ -451,6 +469,7 @@ func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	i.rows = catalog.rows
 	if differ := i.build.unverifiable(catalog); len(differ) > 0 {
 		i.unverifiable(differ, catalog)
 		return nil
@@ -479,6 +498,7 @@ func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		i.rows = catalog.rows
 		i.unverifiable(differ, catalog)
 		return nil
 	}
@@ -505,14 +525,39 @@ func (i *BacklinkIdentity) unverifiable(differ []string, catalog backlinkCatalog
 }
 
 // CountCommitted wakes the process's mark loop where its last pass skipped an issue another
-// worker's claim held (RunBacklinkMarks): a count has committed and let its issue's claim go, so
-// the loop passes again at once rather than at its next BacklinkFallbackTick. It also wakes every
-// pass of the process's fill that found no free slot, since the count may have held one
-// (RunBacklinkFill). The process calls it for each notice on BacklinkCountsChannel, which a count
-// that stored a changed part set, in any process, sends at its commit. It never blocks.
+// worker's claim held (RunBacklinkMarks), and its fill where its last round counted nothing
+// (RunBacklinkFill): a claim has been let go, so each passes again at once. It also wakes every
+// pass of the process's fill that found no free slot, since the count may have held one. The
+// process calls it for each notice on BacklinkCountsChannel, which a count that stored a changed
+// part set sends at its commit, and on BacklinkClaimsChannel, which a release that notified no
+// count sends where an issue mark of the issue waits (backlinkReleaseNoticeSQL), in any process,
+// and after each LISTEN of its hub, since Postgres replays no notice sent while nothing listened.
+// It never blocks.
 func (i *BacklinkIdentity) CountCommitted() {
 	i.released.signal()
+	i.fillCommitted.signal()
 	i.fillReleased.signal()
+}
+
+// catalogMovedBy wakes the identity loop (RunBacklinkIdentity) where err is a count or a round
+// refused because the catalog moved (ErrBacklinkCatalogMoved), so the process registers the
+// definition the catalog now calls for. It never blocks.
+func (i *BacklinkIdentity) catalogMovedBy(err error) {
+	if errors.Is(err, ErrBacklinkCatalogMoved) {
+		i.catalogMoved.signal()
+	}
+}
+
+// catalogRowsMoved reads G2 alone (backlinkCatalogRowsReadSQL) and says whether it is not the stamp
+// the last Refresh read.
+func (i *BacklinkIdentity) catalogRowsMoved(ctx context.Context) (bool, error) {
+	i.refresh.Lock()
+	defer i.refresh.Unlock()
+	var rows string
+	if err := i.pool.QueryRow(ctx, backlinkCatalogRowsReadSQL, i.build.relations, i.build.views, i.build.functions).Scan(&rows); err != nil {
+		return false, fmt.Errorf("read the catalog row stamp the backlink count reads: %w", err)
+	}
+	return rows != i.rows, nil
 }
 
 // worker is a worker of definition in this process, whose fill passes wait on the process's
@@ -522,20 +567,31 @@ func (i *BacklinkIdentity) worker(definition BacklinkDefinition) *BacklinkWorker
 		fillWake: i.fillReleased}
 }
 
-// RunBacklinkIdentity keeps identity current until ctx ends: at each signal of tick (a
-// BacklinkIdentityTick ticker in a process) it reads the catalog again (BacklinkIdentity.Refresh),
-// so a migration that moves what the build's statement reads, whatever its number, is followed by
-// the build's definition over the new catalog within a tick, and a migration that changes a listed
-// view's or function's definition puts the process out of counting within a tick. A failed read
-// is logged when it follows one that did not fail, and tried again at the next tick.
-func RunBacklinkIdentity(ctx context.Context, identity *BacklinkIdentity, tick <-chan time.Time) {
+// RunBacklinkIdentity keeps identity current until ctx ends: it reads the catalog again
+// (BacklinkIdentity.Refresh) at its start and at each of these:
+//
+//   - a signal of membership (a pglisten.Hub Wake on processes.MembershipChannel, which the hub
+//     also signals after each LISTEN): a process joined or left the registry, and a release's
+//     processes join it once the release's migrations have committed, so a migration that moves
+//     what the build's statement reads, whatever its number, is followed by the build's definition
+//     over the new catalog, and one that changes a listed view's or function's definition puts the
+//     process out of counting;
+//   - a count or a round of the process's mark loop or fill refused because the catalog moved
+//     (ErrBacklinkCatalogMoved, BacklinkIdentity.catalogMovedBy);
+//   - after a read that failed, which it logs when it follows one that did not fail, and only
+//     then, a wait that starts at backlinkRetryFirst and doubles with each failure in a row up to
+//     backlinkRetryMax;
+//   - a signal of fallback (a BacklinkIdentityFallbackTick ticker in a process) at which G2 is not
+//     the stamp the last read found (backlinkCatalogRowsReadSQL), or at which that read fails: DDL
+//     run outside any migration moves G2 and wakes the loop no other way. A fallback that finds G2
+//     where it was leaves the loop waiting, and a change that moves the fingerprint and not G2 is
+//     followed at the first count it refuses.
+func RunBacklinkIdentity(ctx context.Context, identity *BacklinkIdentity, membership <-chan struct{}, fallback <-chan time.Time) {
+	retry := duty.Backoff{First: backlinkRetryFirst, Max: backlinkRetryMax}
 	failing := false
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick:
-		}
+		// A move signalled before this point is one the read below sees.
+		identity.catalogMoved.clear()
 		err := identity.Refresh(ctx)
 		if ctx.Err() != nil {
 			return
@@ -544,5 +600,31 @@ func RunBacklinkIdentity(ctx context.Context, identity *BacklinkIdentity, tick <
 			identity.logger().Error("dispatch: keep the backlink count definition current", "process", identity.process, "error", err)
 		}
 		failing = err != nil
+		// The retry of a read that failed: none, unless it failed.
+		var again <-chan time.Time
+		if failing {
+			again = time.After(retry.Next())
+		} else {
+			retry.Reset()
+		}
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-membership:
+			case <-identity.catalogMoved:
+			case <-again:
+			case <-fallback:
+				moved, err := identity.catalogRowsMoved(ctx)
+				if ctx.Err() != nil {
+					return
+				}
+				if err == nil && !moved {
+					continue
+				}
+			}
+			break wait
+		}
 	}
 }

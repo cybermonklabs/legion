@@ -195,6 +195,7 @@ type startupWakes struct {
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects                                   <-chan struct{}
-	backlinkMarks                                     <-chan struct{}
+	backlinkIdentity                                  <-chan struct{}
+	backlinkMarks, backlinkMarksMembers               <-chan struct{}
 	keptCounts                                        <-chan struct{}
 }

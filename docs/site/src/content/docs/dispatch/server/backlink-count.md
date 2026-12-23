@@ -16,38 +16,43 @@ two servers never count one issue at once, since each count takes that issue's o
   The build hashes the counted node kinds, relations and columns, views and SQL functions, the visibility predicate, the credentials its author rule binds, and the whole source files of that rule (`graphstore/author.go`, `model/canonical_login.go`, and `internal/fold/fold.go`).
   An edit to one of those files, a comment included, makes a new definition and refill.
   Registration takes the advisory lock distribution takes, refreshes `seen_at` and `catalog_rows` for an existing definition, and logs `dispatch: backlink count definition registered`.
-  A failed registration is logged and tried again on the next identity tick.
+  A failed registration is logged and tried again by the definition loop, after a second, then twice as long each time up to a minute.
 
-- **The definition timer.**
-  Every second each server reads the objects its count reads, in one statement, and registers its definition again when a migration changed them, whichever server ran that migration.
+- **The definition loop.**
+  Each server reads the objects its count reads, in one statement, when it starts, whenever a server joins or leaves the registry (a release's servers join once its migrations have committed, whichever server ran them), and whenever a count of its mark loop or fill is refused because those objects changed; it registers its definition again when a migration changed them.
+  Once an hour it also reads the catalog-row stamp (G2) alone, which deparses nothing, and reads the objects again only if the stamp moved: a change made outside any migration fires no trigger and adds no server.
   If a function the count calls is no longer the one the server's own migrations made, the server cannot tell what that function reads now:
   it counts nothing and reads no stored count, and logs `dispatch: backlink count definition unverifiable` once, naming the function, until the server that made the change replaces it in the roll.
-  The timer reads the full fingerprint, a catalog-row stamp (G2), and the md5 of each listed function's and view's installed definition together.
+  Each read takes the full fingerprint, G2, and the md5 of each listed function's and view's installed definition together.
   G2 hashes database-local oids and `xmin` values for the counted columns, view rewrite rules, listed functions, the public `issue_backlink_mark_*` triggers and their functions, and the fingerprint function;
   it omits `pg_class.xmin`, which also changes for unrelated work, but reads `pg_class.relnamespace` to scope the triggers.
   Registration reads G2 and the fingerprint in one statement, so a catalog change cannot pair a new stamp with an old fingerprint.
-  If only G2 moves, the timer refreshes the stamp without refilling, waking a worker, or changing stored parts or generations; an unchanged stamp writes nothing.
+  If only G2 moves, the next read refreshes the stamp without refilling, waking a worker, or changing stored parts or generations; an unchanged stamp writes nothing.
   The refresh before serving also repairs a stale persisted stamp after a restore without recounting.
   A stored read first checks G2 and checks the full fingerprint only when G2 differs, without writing or reading worker state.
-  A change to both makes stored reads miss immediately, before the next tick:
+  A change to both makes stored reads miss immediately, before the next read:
   the `stored_or_live` form, which the issue page (`IssuePage`) sends, answers the live count, and the `stored` form, which the outline page (`IssueOutlinePage`) sends, answers null.
-  Recreating a counted function with the same text moves only G2, so the fingerprint still admits its stored counts until the timer refreshes the stamp.
+  Recreating a counted function with the same text moves only G2, so the fingerprint still admits its stored counts until a read refreshes the stamp.
   An unrelated table or unread column changes neither value and leaves counts available.
-  A name outside the stamped rows is checked by the full fingerprint on the next tick, not by G2 before it.
+  A name outside the stamped rows is checked by the full fingerprint on the next read, and by each count's own check, not by G2 before it.
   An unverifiable function or view logs its `process` and `object` once for each change observed until every md5 matches again;
   during a roll, the build whose migrations made that definition fills, and the older build counts nothing until replaced.
 
 - **The mark loop.**
-  It counts the issues the marks name, woken by each write's commit and every 5 seconds besides.
+  It counts the issues the marks name, woken by each write's commit, by a server leaving the registry (a claim its connection held is let go), and after a failed pass by a retry a second later, then twice as long each time up to a minute.
   Marks notify `dispatch_issue_backlink_marks` at commit.
   Registration of a definition the process did not hold wakes the mark loop and fill immediately.
-  After a pass skips an issue whose claim another worker holds, it also wakes at the next count notice on `dispatch_issue_backlink_counts` or the end of a round of its own fill that counted an issue;
-  if still claimed, it waits for another such commit or the fallback tick.
+  After a pass skips an issue whose claim another worker holds, it also wakes at the next count notice on `dispatch_issue_backlink_counts`, the next release notice on `dispatch_issue_backlink_claims`, or the end of a round of its own fill that counted an issue;
+  if still claimed, it waits for another such commit.
+  A count that stored nothing new, and a sweep's comparison that marked nothing, send the release notice once their transaction has ended, and only where a mark of that issue waits, so a day's sweep of every issue wakes no loop for nothing.
+  Every 5 seconds the loop reads the oldest mark its definition owes that is more than a second old, one entry of an index, and passes only when it finds one:
+  that catches a claim a rolled-back transaction let go, which no notice follows.
+  While a long count holds an issue's claim past that second with a mark of the issue waiting, each such read finds it, and the loop passes once every 5 seconds until the count commits.
   It counts an issue only once the oldest mark it owes the issue is 250 ms old, so the writer's page reads the issue again before the count runs and a burst of writes to one issue is counted once;
   after a pass leaves such issues, it wakes when the first of them reaches that age, so each is counted at its own 250 ms.
   The count takes the issue's `issue_backlink_count_claims` row with `for update skip locked`, checks the full fingerprint in its own transaction, and acknowledges the marks it read at the count's commit.
   Changed parts, including a first stored count, take the next generation, notify `dispatch_issue_backlink_counts`, and log `dispatch: backlink count stored` with `process`, `definition`, `issue`, `generation`, `oldest_mark_at`, `claimed_at`, and `committed_at`.
-  Unchanged parts keep their generation and `counted_at`, send no notice, and log `dispatch: backlink count unchanged` with the same fields.
+  Unchanged parts keep their generation and `counted_at`, send no count notice, and log `dispatch: backlink count unchanged` with the same fields.
 
 - **The fill.**
   After a deploy whose definition has no stored counts, the first deploy of this count among them, each server counts every issue that has none, the issues with the most links first, beside the mark loop.
@@ -62,7 +67,7 @@ two servers never count one issue at once, since each count takes that issue's o
   while it waits no new count takes a slot, so it starts as soon as the counts running when it reserved have ended, and it then holds all N slots.
   That stretch is computed over every issue, stored or not, so a server that starts mid-fill finds the same one.
   The mark loop and the sweep take no slot.
-  After the fill ends, the process checks every five seconds whether it holds a definition that still needs filling, and at once when registration wakes it.
+  A round that counts nothing, its issues held by other counts or by the test hold, waits for the next count or release notice, a server leaving the registry (a claim its connection held is let go with no notice), or the hold's release; after the fill ends, the process runs no round until the registration of a definition it did not hold wakes it.
 
 - **The report.**
   Once a minute each server reports how long the oldest mark of its definition has waited for its count, whether or not a mark waits:

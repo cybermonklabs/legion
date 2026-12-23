@@ -18,8 +18,8 @@
 --     fingerprint of that, issue_backlink_count_fingerprint_of below), with when it was registered,
 --     last seen, filled and swept. catalog_rows is G2's database-local oid/xmin stamp, stored
 --     outside that identity: the read compares it first, without deparsing definitions, and falls
---     back to the full fingerprint where it differs. Registration and the identity timer refresh
---     it from the same observation as the full fingerprint.
+--     back to the full fingerprint where it differs. Registration and the identity loop's refresh
+--     store it from the same observation as the full fingerprint.
 --   - issue_backlink_marks, the raw marks, an inbox: one row per write statement that changed what
 --     the count reads, with the relation, the operation, the issues the changed rows name (issues,
 --     sorted and distinct) and the other nodes they name (nodes, a jsonb array of [kind, id]
@@ -33,7 +33,9 @@
 --     marks of them. Its primary key serves that worker's read of its own rows, and its index on
 --     (definition_id, at) the report's oldest mark of one definition.
 --   - issue_backlink_issue_marks, one definition's debt for one issue, one row per (issue, raw
---     mark), made when it takes the raw mark from its queue; at is the raw mark's.
+--     mark), made when it takes the raw mark from its queue; at is the raw mark's. Its index on
+--     (definition_id, at) serves the mark loop's liveness probe, the definition's oldest issue mark
+--     past its due time, one index entry whatever the definition owes.
 --   - issue_backlink_count_claims, one row per issue, shared by every definition: the row a worker
 --     locks while it counts the issue, so two workers, of one definition or of two, never count
 --     one issue at once.
@@ -114,7 +116,7 @@
 -- rows by a sequential scan of every definition's, so a definition retained with no worker would
 -- cost each pass of a live one every row it retains. Each such read is therefore a function below
 -- that sets enable_seqscan = off for its call alone, so the planner reads the definition's rows
--- through the table's primary key, whose first column is definition_id, or the queue's index on
+-- through the table's primary key, whose first column is definition_id, or its index on
 -- (definition_id, at), whatever the statistics and the plan:
 --
 --   - issue_backlink_queue_take(definition, batch), the take, with its limit, its key order and its
@@ -126,7 +128,10 @@
 --   - issue_backlink_queue_oldest(definition) and issue_backlink_issue_marks_oldest(definition),
 --     the report's own oldest mark and count of each table;
 --   - issue_backlink_oldest_owed_at(definition), the oldest mark of both for the report's fixed
---     query, which shares no SQL with the report's own two.
+--     query, which shares no SQL with the report's own two;
+--   - issue_backlink_issue_mark_overdue(definition, before), the mark loop's liveness probe;
+--   - issue_backlink_issue_marked(definition, issue), whether a release of the issue's claim has a
+--     mark waiting to notify.
 --
 -- A function's SET clause holds only for its call, and Postgres inlines no function that has one,
 -- so the calling connection's setting is the same after the call, and every other statement, the
@@ -144,9 +149,9 @@
 -- Every name is written with its schema and every function the bodies call with pg_catalog, as
 -- 20261124011834 writes its own: these functions run under the caller's search_path.
 --
--- What it locks. This migration creates tables, an index on one of them and functions, and locks
--- no existing table above ACCESS SHARE: its foreign keys reference a table it creates, and a
--- function's creation takes no lock above ACCESS SHARE, so no reader or writer of the server
+-- What it locks. This migration creates tables, an index on each of two of them and functions,
+-- and locks no existing table above ACCESS SHARE: its foreign keys reference a table it creates,
+-- and a function's creation takes no lock above ACCESS SHARE, so no reader or writer of the server
 -- waits for it. The seven new tables no other session can reach before the commit. It sets the
 -- lock_timeout every migration of the count sets, so a lock wait it meets anyway ends its attempt
 -- as theirs does.
@@ -243,6 +248,8 @@ create table public.issue_backlink_issue_marks (
   at timestamptz not null,
   primary key (definition_id, issue_key, mark_id)
 );
+
+create index issue_backlink_issue_marks_definition_at on public.issue_backlink_issue_marks (definition_id, at);
 
 create table public.issue_backlink_count_claims (
   issue_key text primary key
@@ -1219,4 +1226,24 @@ create function public.issue_backlink_oldest_owed_at(definition text) returns ti
 language sql stable set enable_seqscan = off as $$
   select least((select pg_catalog.min(q.at) from public.issue_backlink_mark_queue q where q.definition_id = definition),
     (select pg_catalog.min(i.at) from public.issue_backlink_issue_marks i where i.definition_id = definition))
+$$;
+
+-- The mark loop's liveness probe (refs.RunBacklinkMarks, refs.backlinkOverdueSQL): the at of the
+-- definition's oldest issue mark older than before, null where there is none, one entry of
+-- issue_backlink_issue_marks_definition_at whatever the definition owes. Its body names its
+-- arguments by position, so refs' TestTheMarkProbeIsAnIndexProbeAtEveryQueueSize prepares the body
+-- as written and reads its plan.
+create function public.issue_backlink_issue_mark_overdue(definition text, before timestamptz) returns timestamptz
+language sql stable set enable_seqscan = off as $$
+  select i.at from public.issue_backlink_issue_marks i
+  where i.definition_id = $1 and i.at < $2
+  order by i.at limit 1
+$$;
+
+-- Whether the definition owes issue an issue mark, through the primary key: a transaction that let
+-- the issue's claim go, and notified no count, notifies the release where it does
+-- (refs.backlinkReleaseNoticeSQL).
+create function public.issue_backlink_issue_marked(definition text, issue text) returns boolean
+language sql stable set enable_seqscan = off as $$
+  select exists (select 1 from public.issue_backlink_issue_marks i where i.definition_id = definition and i.issue_key = issue)
 $$;

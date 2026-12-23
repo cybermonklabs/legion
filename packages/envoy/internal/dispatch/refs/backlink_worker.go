@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -54,28 +55,67 @@ import (
 //     it, that links into it; where the parts differ from the ones stored, stores them and
 //     notifies; and deletes exactly the issue marks it read, all at one commit. A pass whose parts
 //     are the ones stored, each with its count, writes no part row and sends no notice (countIn
-//     says why). Another connection sees none of it before that commit and all of it after, and a
-//     stop before it leaves every issue mark it read.
+//     says why), and after its commit notifies its claim's release where an issue mark of the
+//     issue waits (backlinkReleaseNoticeSQL). Another connection sees none of it before that
+//     commit and all of it after, and a stop before it leaves every issue mark it read.
 //
 // A count never replaces a count of a later snapshot: the claim is made by an update of the
 // claim row, so a pass whose snapshot is older than another pass's commit is refused at the
 // claim (40001), rolls back, acknowledges nothing and leaves its marks for a later pass.
 
 // BacklinkMarksChannel is the channel each mark notifies at its write's commit, which wakes the
-// mark loop (RunBacklinkMarks), and BacklinkCountsChannel the one each count that stored a changed
-// part set notifies at its commit, with {"i": issue, "d": definition, "g": generation}, which also
-// wakes a mark loop whose last pass skipped an issue a claim held (BacklinkIdentity.CountCommitted);
-// a count that found the part set stored notifies nothing.
+// mark loop (RunBacklinkMarks); BacklinkCountsChannel the one each count that stored a changed part
+// set notifies at its commit, with {"i": issue, "d": definition, "g": generation}, which the
+// socket relay reads (api/backlink_count_relay.go) and which, as a commit that let a claim go, also
+// wakes a mark loop whose last pass skipped an issue a claim held, a fill whose last round counted
+// nothing and a fill pass that found no free slot (BacklinkIdentity.CountCommitted); and
+// BacklinkClaimsChannel the one, with no payload, that a release sends where it notifies no count
+// and an issue mark of the issue waits (backlinkReleaseNoticeSQL), which wakes them the same way.
+// The release notice is on a channel of its own so the relay is not woken by a count that moved
+// nothing.
 const (
 	BacklinkMarksChannel  = "dispatch_issue_backlink_marks"
 	BacklinkCountsChannel = "dispatch_issue_backlink_counts"
+	BacklinkClaimsChannel = "dispatch_issue_backlink_claims"
 )
 
-// BacklinkFallbackTick is how often the mark loop passes with no wake: a notification sent while
-// the hub had no connection is caught up at its next LISTEN, and the tick bounds what any other
-// lost wake costs, among them a skipped claim's retry where the holder's commit sent this process
-// no signal (a count in another process that found its part set stored, or the sweep's compare).
-const BacklinkFallbackTick = 5 * time.Second
+// backlinkReleaseNoticeSQL notifies BacklinkClaimsChannel where definition $1 owes issue $2 an
+// issue mark (issue_backlink_issue_marked, migration 20261222200000, one read through the primary
+// key), in a statement of its own once a transaction that held the issue's claim and notified no
+// count has committed or rolled back. A worker whose pass skipped the issue took its mark before
+// it tried the claim, so before the release, and the read, after it, sees the mark; the releasing
+// transaction's own snapshot, older than that mark, could not. Where no mark waits, no loop waits
+// on the claim, and it sends nothing. A release that rolled back by a fault, or whose process
+// stopped before the statement, sends nothing either (BacklinkProbeTick).
+const backlinkReleaseNoticeSQL = `select pg_catalog.pg_notify('` + BacklinkClaimsChannel + `', '') where public.issue_backlink_issue_marked($1, $2)`
+
+// BacklinkProbeTick is how often the mark loop checks that no issue mark waits on a wake that never
+// came (RunBacklinkMarks): a release whose notice was lost, a claim a transaction that rolled back
+// let go, which no notice can follow, or any path whose notice is missing. Each check is one read
+// of one entry of an index (backlinkOverdueSQL), whatever the definition owes, and the loop passes
+// only when it finds an overdue mark.
+const BacklinkProbeTick = 5 * time.Second
+
+// backlinkOverdue is how old an issue mark is when the probe takes it for one no wake reached: the
+// second a stored count may trail a write by, four times the delay (backlinkMarkDelay) after which
+// the loop counts an issue's oldest mark. A count that holds a claim longer than that has its
+// issue's marks taken for overdue too, which costs one pass per probe that finds the issue still
+// claimed.
+const backlinkOverdue = `interval '1 second'`
+
+// backlinkOverdueSQL is the probe: whether definition $1 owes an issue mark older than
+// backlinkOverdue, by the database's clock, which stamped the marks. issue_backlink_issue_mark_overdue
+// (migration 20261222200000) reads the oldest such mark through the index of the issue marks by
+// definition and at, with a limit of one and enable_seqscan off for its call alone.
+const backlinkOverdueSQL = `select public.issue_backlink_issue_mark_overdue($1, pg_catalog.clock_timestamp() - ` + backlinkOverdue + `) is not null`
+
+// backlinkRetryFirst and backlinkRetryMax bound how long a backlink loop waits before it tries a
+// failed pass, refresh or round again (duty.Backoff): a second at first, each further try in a row
+// twice the wait before it, up to a minute, so a fault that does not clear costs one try a minute.
+const (
+	backlinkRetryFirst = time.Second
+	backlinkRetryMax   = time.Minute
+)
 
 // backlinkTakeBatch is how many raw marks one distribution moves and one take pass takes at most,
 // and backlinkCountBatch how many owed issues one pass lists to count, the oldest debts first.
@@ -179,6 +219,10 @@ const (
 	backlinkCountAfterCount          backlinkPoint = "count-after-count"
 	backlinkCountAfterStoreAndDelete backlinkPoint = "count-after-store-and-delete"
 	backlinkCountAfterCommit         backlinkPoint = "count-after-commit"
+	// backlinkCountBeforeNotice is a count pass's, once it has stored a changed part set and
+	// deleted the marks it read, just before the notice of a changed part set (countIn's step h),
+	// as backlinkCountAfterStoreAndDelete is just after it.
+	backlinkCountBeforeNotice backlinkPoint = "count-before-notice"
 	// backlinkDistributeBeforeCommit is a distribution's, after it retired the definitions no
 	// process was seen of and moved the raw marks into every registered definition's queue,
 	// before its commit, with the lock registration takes held.
@@ -194,6 +238,9 @@ const (
 	// backlinkSweepAfterClaim is a sweep's comparison of an issue, once its claim of the issue holds
 	// and before it reads what the definition owes the issue.
 	backlinkSweepAfterClaim backlinkPoint = "sweep-after-claim"
+	// backlinkSweepBeforeCommit is a sweep's comparison of an issue a part of which differs, once it
+	// has marked the issue and before its commit.
+	backlinkSweepBeforeCommit backlinkPoint = "sweep-before-commit"
 )
 
 // reach tells the test's hook, if one is set, that the pass stands at point.
@@ -232,36 +279,52 @@ type BacklinkPass struct {
 //
 //   - a signal of wake (a pglisten.Hub Wake on BacklinkMarksChannel, which the hub also signals
 //     after each LISTEN);
+//   - a signal of membership (a pglisten.Hub Wake on processes.MembershipChannel): a process left
+//     the registry, and a claim its backend held is let go with no notice, so the loop also wakes
+//     the process's fill (RunBacklinkFill), whose last round may have skipped that claim;
 //   - the registration of a definition the process did not hold (BacklinkIdentity.Refresh), so it
 //     counts under a definition the process comes to hold from then on;
-//   - after a pass that skipped an issue another worker's claim held, and only then, the commit of
-//     a count, which let a claim go: a count's notice on BacklinkCountsChannel
-//     (BacklinkIdentity.CountCommitted) or the end of a round of this process's fill that counted
-//     an issue (RunBacklinkFill). A pass that finds the issue still claimed waits for the next such
-//     commit, so the loop passes once for each and never spins;
+//   - after a pass that skipped an issue another worker's claim or the issue hold held, and only
+//     then, the release of a claim (a notice on BacklinkCountsChannel or BacklinkClaimsChannel,
+//     BacklinkIdentity.CountCommitted, or the end of a round of this process's fill that counted
+//     an issue, RunBacklinkFill) or of the issue hold (ReleaseBacklinkIssues). A pass that finds
+//     the issue still claimed waits for the next such release, so the loop passes once for each
+//     and never spins;
 //   - after a pass that left an issue whose oldest pending mark was younger than
 //     backlinkMarkDelay, and only then, the moment the first such issue may be counted, so each
 //     issue it left is counted as its own mark reaches backlinkMarkDelay, not when a younger
 //     issue's does;
-//   - every BacklinkFallbackTick.
+//   - after a pass that failed, which it logs, and only then, a wait that starts at
+//     backlinkRetryFirst and doubles with each failure in a row up to backlinkRetryMax;
+//   - a signal of probe (a BacklinkProbeTick ticker in a process) at which the definition owes an
+//     issue mark older than backlinkOverdue (backlinkOverdueSQL), or at which that read fails; a
+//     probe that finds none leaves the loop waiting, and none runs while a failed pass waits for
+//     its retry.
 //
 // Its passes leave each issue whose oldest pending mark is younger than backlinkMarkDelay, so an
-// issue is counted once its first mark has waited that long, with every write to it since.
+// issue is counted once its first mark has waited that long, with every write to it since. A pass
+// that counted an issue wakes a fill whose last round counted nothing (RunBacklinkFill), as a
+// count's release notice does, whether or not the hub's connection is up. A pass refused because
+// the catalog moved (ErrBacklinkCatalogMoved) wakes the identity loop (RunBacklinkIdentity).
 //
-// While the process holds no definition (BacklinkIdentity.Current) it moves, takes and counts
-// nothing. A failed pass is logged and tried again at the next wake, registration or tick.
-func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-chan struct{}) {
-	ticker := time.NewTicker(BacklinkFallbackTick)
-	defer ticker.Stop()
+// While the process holds no definition (BacklinkIdentity.Current) it moves, takes, counts and
+// probes nothing.
+func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake, membership <-chan struct{}, probe <-chan time.Time) {
+	retry := duty.Backoff{First: backlinkRetryFirst, Max: backlinkRetryMax}
 	var worker *BacklinkWorker
 	for {
-		// A registration or a commit before this point is one the reads below see.
+		// A registration, a release or a release of the issue hold before this point is one the
+		// reads below see.
 		identity.marksRegistered.clear()
 		identity.released.clear()
-		// The commits the loop waits for: none, unless its pass skipped a claimed issue.
-		var released <-chan struct{}
-		// The moment the youngest mark its pass left is old enough: none, unless it left one.
-		var ripe <-chan time.Time
+		freed := backlinkHoldFreed.wait()
+		// The releases the loop waits for: none, unless its pass skipped a claimed or held issue.
+		var released, unheld <-chan struct{}
+		// The moment the youngest mark its pass left is old enough, and the retry of a pass that
+		// failed: none, unless its pass left one or failed.
+		var ripe, again <-chan time.Time
+		// The probe's tick: none while the process holds no definition or a retry waits.
+		var probing <-chan time.Time
 		if definition, ok := identity.Current(); ok {
 			if worker == nil || worker.Definition != definition.ID {
 				worker = identity.worker(definition)
@@ -271,30 +334,63 @@ func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-ch
 			if ctx.Err() != nil {
 				return
 			}
+			if pass.Counted > 0 {
+				identity.fillCommitted.signal()
+			}
+			probing = probe
 			switch {
 			case err != nil:
 				worker.logger().Error("dispatch: backlink count pass", "definition", worker.Definition, "error", err)
+				identity.catalogMovedBy(err)
+				again, probing = time.After(retry.Next()), nil
 			case pass.More:
+				retry.Reset()
 				continue
 			default:
+				retry.Reset()
 				if pass.Skipped > 0 {
-					released = identity.released
+					released, unheld = identity.released, freed
 				}
 				if pass.Young > 0 {
 					ripe = time.After(pass.Ripe)
 				}
 			}
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-wake:
-		case <-identity.marksRegistered:
-		case <-released:
-		case <-ripe:
-		case <-ticker.C:
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+			case <-membership:
+				identity.fillCommitted.signal()
+			case <-identity.marksRegistered:
+			case <-released:
+			case <-unheld:
+			case <-ripe:
+			case <-again:
+			case <-probing:
+				overdue, err := worker.overdue(ctx)
+				if ctx.Err() != nil {
+					return
+				}
+				if err == nil && !overdue {
+					continue
+				}
+			}
+			break wait
 		}
 	}
+}
+
+// overdue is the mark loop's probe (backlinkOverdueSQL): whether the worker's definition owes an
+// issue mark older than backlinkOverdue.
+func (w *BacklinkWorker) overdue(ctx context.Context) (bool, error) {
+	var overdue bool
+	if err := w.Pool.QueryRow(ctx, backlinkOverdueSQL, w.Definition).Scan(&overdue); err != nil {
+		return false, fmt.Errorf("probe the issue marks backlink count definition %s owes: %w", w.Definition, err)
+	}
+	return overdue, nil
 }
 
 // Pass moves every committed raw mark out of the inbox into the queue of every registered
@@ -527,9 +623,11 @@ func (w *BacklinkWorker) count(ctx context.Context, issue string) (bool, error) 
 }
 
 // countAndLog runs the count pass's transaction tx, a mark loop's or a fill pass's, from its claim
-// to its commit (countIn), and answers as count does. It logs `dispatch:
-// backlink count stored` for a count that stored a changed part set, and `dispatch: backlink count
-// unchanged`, with the same fields and the generation still stored, for one that did not.
+// to its commit (countIn), and answers as count does. A count that stored no changed part set, and
+// so notified no count, then notifies its claim's release where an issue mark of the issue waits
+// (notifyRelease). It logs `dispatch: backlink count stored` for a count that stored a changed part
+// set, and `dispatch: backlink count unchanged`, with the same fields and the generation still
+// stored, for one that did not.
 func (w *BacklinkWorker) countAndLog(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	counted, err := w.countIn(ctx, tx, issue)
 	switch {
@@ -539,6 +637,11 @@ func (w *BacklinkWorker) countAndLog(ctx context.Context, tx pgx.Tx, issue strin
 		return false, err
 	}
 	committedAt := time.Now()
+	if !counted.changed {
+		if err := w.notifyRelease(ctx, issue); err != nil {
+			return true, err
+		}
+	}
 	var oldest any = "none"
 	if !counted.oldest.IsZero() {
 		oldest = counted.oldest
@@ -553,6 +656,15 @@ func (w *BacklinkWorker) countAndLog(ctx context.Context, tx pgx.Tx, issue strin
 		return true, err
 	}
 	return true, nil
+}
+
+// notifyRelease runs backlinkReleaseNoticeSQL for issue, once a transaction of the worker that held
+// the issue's claim, and notified no count, has let it go.
+func (w *BacklinkWorker) notifyRelease(ctx context.Context, issue string) error {
+	if _, err := w.Pool.Exec(ctx, backlinkReleaseNoticeSQL, w.Definition, issue); err != nil {
+		return fmt.Errorf("notify the release of the backlink count claim of %s: %w", issue, err)
+	}
+	return nil
 }
 
 // makeClaim makes issue's claim row where none exists, in a statement of its own, so the
@@ -730,8 +842,11 @@ func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (
 			return counted, fmt.Errorf("acknowledge the backlink marks of %s: %w", issue, err)
 		}
 	}
+	if err := w.reach(ctx, backlinkCountBeforeNotice, tx, issue); err != nil {
+		return counted, err
+	}
 	// (h) The notice of a changed part set, which Postgres delivers at the commit and not before.
-	// An unchanged one sends none.
+	// An unchanged one sends none: its release is notified after its commit (countAndLog).
 	if counted.changed {
 		if _, err := tx.Exec(ctx, `
 			select pg_catalog.pg_notify($4, pg_catalog.json_build_object('i', $1::text, 'd', $2::text, 'g', $3::bigint)::text)
@@ -1005,10 +1120,10 @@ type BacklinkCountHold struct {
 
 // HoldBacklinkCount arms the hold of this process's next count of issue: the count stops before
 // its commit, until ReleaseBacklinkCount, once it has deleted its marks and either stored a
-// changed part set and notified, or, where the parts it counted are the ones stored, sent no
-// notice and locked the issue's part rows (for update), a lock only a pass a hold is armed for
-// takes. Either way it holds the issue's claim row and its part rows, so a second connection's
-// `for update nowait` of either fails. Only a test hook calls it.
+// changed part set and notified its count, or, where the parts it counted are the ones stored,
+// sent no notice of its count and locked the issue's part rows (for update), a lock only a pass a
+// hold is armed for takes. Either way it holds the issue's claim row and its part rows, so a
+// second connection's `for update nowait` of either fails. Only a test hook calls it.
 func HoldBacklinkCount(issue string) (*BacklinkCountHold, error) {
 	hold := &BacklinkCountHold{issue: issue, standing: make(chan struct{}), freed: make(chan struct{})}
 	if !backlinkCountHold.CompareAndSwap(nil, hold) {
@@ -1062,8 +1177,14 @@ func waitBacklinkCountHold(ctx context.Context, hold *BacklinkCountHold) error {
 // issue's goes on. The process's start fills it (DISPATCH_TEST_BACKLINK_HOLD_ISSUES), POST
 // /api/v1/_test/backlink-hold adds keys to it while the process runs, a key that names no issue
 // yet among them, and DELETE of that path frees the keys it names, or every key. A held issue is
-// skipped and never waited on. A process with no hold set reads one atomic pointer per count.
+// skipped and never waited on, and a mark loop and a fill that skipped one pass again at the
+// release of a key (backlinkHoldFreed). A process with no hold set reads one atomic pointer per
+// count.
 var backlinkHeldIssues atomic.Pointer[map[string]bool]
+
+// backlinkHoldFreed is the issue hold's wake: each release of a key the hold held signals every
+// mark loop and fill of the process that waits on it.
+var backlinkHoldFreed = newBacklinkBroadcast()
 
 // backlinkHoldChange orders the changes of the issue hold: each stores a copy of the set it read,
 // so two calls at once must not each copy the set the other is replacing. A count reads the set
@@ -1086,8 +1207,8 @@ func HoldBacklinkIssues(keys []string) {
 }
 
 // ReleaseBacklinkIssues frees keys from this process's issue hold, or every key where it names
-// none; the fill and the mark loop count the issues freed at their next pass. It reports whether
-// the hold held any key it freed.
+// none, and wakes the process's mark loop and fill (backlinkHoldFreed), which count the issues
+// freed at once. It reports whether the hold held any key it freed.
 func ReleaseBacklinkIssues(keys ...string) bool {
 	backlinkHoldChange.Lock()
 	defer backlinkHoldChange.Unlock()
@@ -1097,6 +1218,7 @@ func ReleaseBacklinkIssues(keys ...string) bool {
 	}
 	if len(keys) == 0 {
 		backlinkHeldIssues.Store(nil)
+		backlinkHoldFreed.signal()
 		return true
 	}
 	held := maps.Clone(*before)
@@ -1106,6 +1228,9 @@ func ReleaseBacklinkIssues(keys ...string) bool {
 		delete(held, key)
 	}
 	storeBacklinkHold(held)
+	if freed {
+		backlinkHoldFreed.signal()
+	}
 	return freed
 }
 

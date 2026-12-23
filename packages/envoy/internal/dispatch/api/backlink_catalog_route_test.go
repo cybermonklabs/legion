@@ -15,9 +15,9 @@ import (
 // issue read that sends them, GET /api/v1/issues/{key} in each form, with its answer and its
 // access-log line's count_source. Each case is a process of this build that holds its definition
 // with every issue counted but for one comment naming cited (newBacklinkFormRig, citeUncounted),
-// so cited's stored count, one below its Q(NULL), is told from its live count; no identity timer
+// so cited's stored count, one below its Q(NULL), is told from its live count; no identity loop
 // runs, so the process keeps the definition it registered across the migration, as a process does
-// for the second before its timer ticks.
+// until its identity loop refreshes.
 
 // requireRouteMisses holds cited's reads after a migration that turns the definition's stored
 // counts into misses: the new page's form answers null, sends no count statement and logs
@@ -205,8 +205,8 @@ func routeCatalogStamp(t *testing.T, rig *backlinkFormRig) (stamp, fingerprint s
 
 // TestACatalogRowChangeKeepsTheDefinitionAndCounts holds the real route across an identical-text
 // recreation of a counted function. Both forms answer the original stored value and log stored
-// before and after one controlled identity tick, under exactly the same definition and with no
-// count or refill. The fingerprint fallback keeps reads stored until the tick refreshes G2.
+// before and after one controlled identity refresh, under exactly the same definition and with no
+// count or refill. The fingerprint fallback keeps reads stored until the refresh stores G2.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestACatalogRowChangeKeepsTheDefinitionAndCounts(t *testing.T) {
@@ -237,20 +237,20 @@ func TestACatalogRowChangeKeepsTheDefinitionAndCounts(t *testing.T) {
 	if unchanged, current := routeCatalogStamp(t, rig); unchanged != stamp || current != fingerprint {
 		t.Fatalf("the recreation changed the stored stamp or full fingerprint: (%q, %q) became (%q, %q)", stamp, fingerprint, unchanged, current)
 	}
-	requireRouteKeeps(t, rig, logged, "after the identical-text recreation and before the tick")
+	requireRouteKeeps(t, rig, logged, "after the identical-text recreation and before the refresh")
 
 	if err := rig.identity.Refresh(ctx); err != nil {
-		t.Fatalf("run one controlled identity tick: %v", err)
+		t.Fatalf("run one controlled identity refresh: %v", err)
 	}
 	if held, ok := rig.identity.Current(); !ok || held.ID != rig.definition || held.Catalog != fingerprint {
-		t.Errorf("the tick holds %+v (%v), want the original definition %s over %s", held, ok, rig.definition, fingerprint)
+		t.Errorf("the refresh holds %+v (%v), want the original definition %s over %s", held, ok, rig.definition, fingerprint)
 	}
 	if moved, current := routeCatalogStamp(t, rig); moved == stamp || current != fingerprint {
-		t.Errorf("the tick left stamp %q and fingerprint %q, want a moved stamp under %q", moved, current, fingerprint)
+		t.Errorf("the refresh left stamp %q and fingerprint %q, want a moved stamp under %q", moved, current, fingerprint)
 	}
-	requireRouteKeeps(t, rig, logged, "after one identity tick without a worker pass")
+	requireRouteKeeps(t, rig, logged, "after one identity refresh without a worker pass")
 	if after := catalogRouteProgress(t, rig); after != before {
-		t.Errorf("the tick or reads changed stored parts, generations or fill progress:\nbefore %s\nafter  %s", before, after)
+		t.Errorf("the refresh or reads changed stored parts, generations or fill progress:\nbefore %s\nafter  %s", before, after)
 	}
 }
 

@@ -388,7 +388,7 @@ func sweepingBacklinkProcess(t *testing.T, begin func() error) (*store.Store, ma
 	logs := &logtest.Buffer{}
 	pool := &backlinkSweepPool{BacklinkPool: database.Pool, begin: begin}
 	process := &backlinkProcess{identity: newBacklinkIdentity(pool, "backlink-sweeper", slog.New(slog.NewJSONHandler(logs, nil)), thisBacklinkBuild()), logs: logs}
-	process.tick(t)
+	process.refresh(t)
 	return database, seed, process, process.fill(t, database)
 }
 
@@ -471,7 +471,7 @@ func TestTheSweepWaitsForTheFillsEnd(t *testing.T) {
 		return nil
 	}}
 	process := &backlinkProcess{identity: newBacklinkIdentity(pool, "backlink-sweeper", slog.New(slog.NewJSONHandler(logs, nil)), thisBacklinkBuild()), logs: logs}
-	process.tick(t)
+	process.refresh(t)
 	definition := process.current(t)
 	var issues int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from issues`).Scan(&issues); err != nil {

@@ -207,12 +207,13 @@ func backlinkTablesRead(t *testing.T, database *store.Store, single *store.Pool,
 // live settled, it measures on single the rows of the mark tables and of the issue marks that one
 // idle take pass, one idle pass (its distribution, its take and its list of the issues it owes),
 // one count of issue, one report (its own statements of the queue and of the issue marks, and the
-// fixed query, backlink_queue_age.sql) and one sweep probe of issue read: first as the database
-// stands, then at a step with 100 and at one with 2,000 of each retained for departed. Each step
-// writes two batches of that many raw marks naming issue, each moved into every definition's
-// queue. departed takes the first into issue marks it never counts, as a process of it that
-// stopped after its take leaves them, and with it the raw marks of the step before; it keeps the
-// second in its queue. live then takes both batches into its issue marks and counts them: each
+// fixed query, backlink_queue_age.sql), one sweep probe of issue and one probe of the mark loop
+// (backlinkOverdueSQL) read: first as the database stands, then at a step with 100 and at one with
+// 2,000 of each retained for departed. Each step writes two batches of that many raw marks naming
+// issue, each moved into every definition's queue. departed takes the first into issue marks it
+// never counts, as a process of it that stopped after its take leaves them, and with it the raw
+// marks of the step before; it keeps the second in its queue. live then takes both batches into
+// its issue marks and counts them: each
 // table's statistics are taken while live holds its share of it, the queue's before live's take
 // and the issue marks' before its count, and with autovacuum off on both tables until the
 // measurements end no later analyze replaces them. Each measurement is made twice, with single's
@@ -282,6 +283,9 @@ func requireBacklinkReadsBounded(t *testing.T, database *store.Store, single *st
 		if _, _, _, err := measured.sweepIssue(ctx, issue); err != nil {
 			t.Fatalf("under plan_cache_mode %s, the sweep of %s under definition %s: %v", mode, issue, live.Definition, err)
 		}
+		if overdue, err := measured.overdue(ctx); err != nil || overdue {
+			t.Fatalf("under plan_cache_mode %s, the mark loop's probe of definition %s, settled, answered overdue %t: %v", mode, live.Definition, overdue, err)
+		}
 		work := backlinkOwedTablesRead(t, database, single) - before
 		if after := seqScans(); after != seqScansBefore {
 			t.Errorf("under plan_cache_mode %s, the measured connection's enable_seqscan was %s before the reads of definition %s and is %s after them, want it as it was: each function that turns it off does so for its call alone",
@@ -335,7 +339,7 @@ func requireBacklinkReadsBounded(t *testing.T, database *store.Store, single *st
 		}
 		for _, mode := range modes {
 			if work := read(mode); work > none[mode]+backlinkBoundMargin {
-				t.Errorf("under plan_cache_mode %s, with %d raw marks and %d issue marks retained for definition %s, definition %s's idle take pass, its idle pass, its count of %s, its report and its sweep probe of %s read %d rows of the mark tables and the issue marks, and %d with none retained: want at most %d more, whatever is retained",
+				t.Errorf("under plan_cache_mode %s, with %d raw marks and %d issue marks retained for definition %s, definition %s's idle take pass, its idle pass, its count of %s, its report, its sweep probe of %s and its mark loop's probe read %d rows of the mark tables and the issue marks, and %d with none retained: want at most %d more, whatever is retained",
 					mode, untaken, issueMarks, departed, live.Definition, issue, issue, work, none[mode], backlinkBoundMargin)
 			}
 		}

@@ -6,7 +6,7 @@ package refs
 // issue_backlink_mark_* triggers and their functions, and the fingerprint function itself, without
 // deparsing definitions. It omits pg_class.xmin, which moves on changes the count does not read,
 // but reads relnamespace to scope triggers. The callers render their statements once, not on each
-// read or identity tick.
+// read or identity refresh.
 func backlinkCatalogRowsSQL(relations, views, functions string) string {
 	return `select pg_catalog.md5(pg_catalog.concat_ws(E'\n',
   (select pg_catalog.string_agg(r.rel_name || ' ' || coalesce(r.rel_oid::text || coalesce((

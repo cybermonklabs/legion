@@ -33,8 +33,8 @@ type StoredBacklinkCount struct {
 // that finds no stored count, such as each read before the fill reaches the issue, computes neither
 // G2 nor the fingerprint: G2 is an uncorrelated subquery, which Postgres runs only when the case
 // reaches it. The fast path deparses nothing and depends on no worker state. The fallback keeps
-// reads answering the stored count between a change that moves only G2 and the identity tick that
-// refreshes the stamp.
+// reads answering the stored count between a change that moves only G2 and the identity loop's
+// refresh that stores the moved stamp (RunBacklinkIdentity).
 var backlinkStoredSQL = `
 	select (select c.count from public.issue_backlink_counts c
 			where c.issue_key = $1 and c.definition_id = d.id and c.part = '')

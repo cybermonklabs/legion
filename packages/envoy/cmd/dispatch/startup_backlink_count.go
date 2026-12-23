@@ -14,11 +14,11 @@ import (
 // backlink_worker.go) and answers the wait for its loops. The test hold
 // (DISPATCH_TEST_BACKLINK_HOLD_ISSUES) applies before any loop starts. The process registers its
 // count definition before it serves, so its reads answer stored counts from its first request; a
-// registration that fails is logged, and the identity timer registers it at its next tick. The
-// daily sweep's lease connection is reserved whether or not DISPATCH_TEST_BACKLINK_WORKER=0 runs
-// the sweep (startup_leases.go), and the mark loop's wake is registered with every other wake
-// (configureWakes). Every way out of the boot after this waits for the loops before the pool
-// closes.
+// registration that fails is logged, and the identity loop tries it again at its start and then
+// after each failure, with a backoff. The daily sweep's lease connection is reserved whether or not
+// DISPATCH_TEST_BACKLINK_WORKER=0 runs the sweep (startup_leases.go), and the loops' wakes are
+// registered with every other wake (configureWakes). Every way out of the boot after this waits
+// for the loops before the pool closes.
 func (state *startupState) startBacklinkCount() (waitBacklinks func()) {
 	ctx, boot, database, backlinks := state.ctx, state.boot, state.database, state.backlinks
 	if len(boot.BacklinkHoldIssues) > 0 {
@@ -30,11 +30,13 @@ func (state *startupState) startBacklinkCount() (waitBacklinks func()) {
 		slog.Error("dispatch: register the backlink count definition", "process", state.documentService.ProcessID(), "error", err)
 	}
 	var loops sync.WaitGroup
-	// Per-process worker: it keeps this process's own definition.
+	// Woken loop: it keeps this process's own definition, with an hourly read of the catalog-row
+	// stamp for DDL run outside any migration.
+	identityMembership := state.wakes.backlinkIdentity
 	loops.Go(func() {
-		ticker := time.NewTicker(refs.BacklinkIdentityTick)
-		defer ticker.Stop()
-		refs.RunBacklinkIdentity(ctx, backlinks, ticker.C)
+		fallback := time.NewTicker(refs.BacklinkIdentityFallbackTick)
+		defer fallback.Stop()
+		refs.RunBacklinkIdentity(ctx, backlinks, identityMembership, fallback.C)
 	})
 	// Per-process worker. The report runs whether or not the worker does, since a definition whose
 	// process is alive must not be retired. The queue-age alert reads its line through a
@@ -51,9 +53,13 @@ func (state *startupState) startBacklinkCount() (waitBacklinks func()) {
 		return loops.Wait
 	}
 	passes := backlinkFillPasses(boot.BacklinkCountPasses, database.Pool.Sizes().Shared, slog.Default())
-	marks, sweepLeases := state.wakes.backlinkMarks, state.leases.backlinkSweep
-	// Woken loop.
-	loops.Go(func() { refs.RunBacklinkMarks(ctx, backlinks, marks) })
+	marks, marksMembers, sweepLeases := state.wakes.backlinkMarks, state.wakes.backlinkMarksMembers, state.leases.backlinkSweep
+	// Woken loop, with a liveness probe at constant cost.
+	loops.Go(func() {
+		probe := time.NewTicker(refs.BacklinkProbeTick)
+		defer probe.Stop()
+		refs.RunBacklinkMarks(ctx, backlinks, marks, marksMembers, probe.C)
+	})
 	// Boot fill, started again by each registration of a definition this process did not hold.
 	loops.Go(func() { refs.RunBacklinkFill(ctx, backlinks, passes) })
 	// Timer that stays.

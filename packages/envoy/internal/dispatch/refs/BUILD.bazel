@@ -126,6 +126,7 @@ go_test(
         "backlink_repair_test.go",
         "backlink_report_test.go",
         "backlink_sweep_test.go",
+        "backlink_wakes_test.go",
         "backlink_worker_test.go",
         "base_attribute_event_test.go",
         "block_changed_version_test.go",

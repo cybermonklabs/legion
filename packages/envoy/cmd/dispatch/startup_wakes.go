@@ -112,18 +112,29 @@ func (state *startupState) configureWakes() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
-	// The backlink count's mark loop's wakes (refs.RunBacklinkMarks): each write the count reads
-	// notifies refs.BacklinkMarksChannel at its commit, and the hub signals that wake after each
-	// LISTEN too; and each count that stored a changed part set, in any process, notifies
-	// refs.BacklinkCountsChannel at its commit, which let its issue's claim go, so its handler
-	// wakes a mark loop whose last pass skipped an issue a claim held
-	// (refs.BacklinkIdentity.CountCommitted, which only signals and so never blocks the hub). A
-	// process the test hooks run with no mark loop (DISPATCH_TEST_BACKLINK_WORKER=0) registers
-	// neither channel on this shared hub; its socket relay listens separately.
-	var backlinkMarksWake <-chan struct{}
+	// The backlink count's wakes. The identity loop (refs.RunBacklinkIdentity) reads the catalog
+	// again at each change of the registry's members, since a release's processes join it once the
+	// release's migrations have committed; it runs in every process, the mark loop off or not, and
+	// registers a membership wake of its own, since a wake has one reader. The mark loop
+	// (refs.RunBacklinkMarks) wakes on each write the count reads, which notifies
+	// refs.BacklinkMarksChannel at its commit, and on a change of the registry's members, when a
+	// claim a departed process's backend held is let go. A count that stored a changed part set
+	// notifies refs.BacklinkCountsChannel at its commit, and a release that notified no count
+	// notifies refs.BacklinkClaimsChannel where a mark of its issue waits, in any process; both
+	// handlers wake a mark loop whose last pass skipped an issue a claim held, a fill whose last
+	// round counted nothing and a fill pass that found no free slot
+	// (refs.BacklinkIdentity.CountCommitted, which only signals and so never blocks the hub), and the
+	// hub runs it after each LISTEN too, since Postgres replays no notice sent while nothing
+	// listened. A process the test hooks run with no mark loop (DISPATCH_TEST_BACKLINK_WORKER=0)
+	// registers none of the mark loop's on this shared hub; its socket relay listens separately.
+	backlinkIdentityMembershipWake := listenerHub.Wake(processes.MembershipChannel)
+	var backlinkMarksWake, backlinkMarksMembershipWake <-chan struct{}
 	if !boot.BacklinkWorkerOff {
 		backlinkMarksWake = listenerHub.Wake(refs.BacklinkMarksChannel)
+		backlinkMarksMembershipWake = listenerHub.Wake(processes.MembershipChannel)
 		listenerHub.Handle(refs.BacklinkCountsChannel, func(string) { backlinks.CountCommitted() })
+		listenerHub.Handle(refs.BacklinkClaimsChannel, func(string) { backlinks.CountCommitted() })
+		listenerHub.OnConnected(backlinks.CountCommitted)
 	}
 	// The search items worker drains its queue on each commit that notifies api.EventsChannel, which
 	// a statement that queued a row does (api.RunSearchItemsWorker); it takes a wake of its own on
@@ -170,7 +181,9 @@ func (state *startupState) configureWakes() {
 		announcerMembership:    announcerMembershipWake,
 		announcerAnnounced:     announcerAnnouncedWake,
 		privateProjects:        privateProjectsWake,
+		backlinkIdentity:       backlinkIdentityMembershipWake,
 		backlinkMarks:          backlinkMarksWake,
+		backlinkMarksMembers:   backlinkMarksMembershipWake,
 		keptCounts:             keptCountsWake,
 	}
 }

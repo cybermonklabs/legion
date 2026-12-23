@@ -15,3 +15,5 @@ So two builds of a release each answer their own counts, and a build with none s
 `go test ./internal/dispatch/refs -run TestTheCredentialRuleIsTheCodeItReaches -update` rewrites the credential rule's text, and a rewrite gives the count a new definition, so the fill counts every issue again on deploy.
 
 The daily sweep is within the rule that a timer only checks liveness: it rescans for what no change source can name, a mark lost after its write committed, as R11 requires.
+Its other two timers check liveness at constant cost: the mark loop's probe reads one index entry, the oldest mark more than a second old, and the identity loop's hourly read is the catalog-row stamp alone, for DDL run outside any migration.
+Each wakes its loop only when it finds work no notice announced; every other wake is a change source (`TestTheMarkLoopProbeWakesItForAnOverdueMarkAlone`, `TestTheIdentityLoopRefreshesOnItsWakes`).
