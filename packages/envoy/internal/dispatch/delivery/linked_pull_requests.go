@@ -87,8 +87,8 @@ const pullRequestURLPattern = refs.PullRequestURLPattern
 // names, h: the same number in the same repository, compared without case, since a row written
 // from a `pull_request` envelope carries GitHub's own spelling of the repository and a link is
 // read lowercased. Every read of the linked heads joins them so. In a read of the results path,
-// pull_request_heads is the relation its WITH list names (headsStatement), so the linked rows a
-// read-only caller reads carry its request's answers as the attributed rows do.
+// pull_request_heads is the relation its WITH list names, so the linked rows a read-only caller
+// reads carry its request's answers as the attributed rows do.
 const linkedHeadJoin = `join pull_request_heads h on lower(h.repo) = lower(l.repo) and h.number = l.number`
 
 // LinkedPullRequest is one pull request an issue's external links name in a repository the
@@ -156,11 +156,6 @@ func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, iss
 		return false, fmt.Errorf("read the pull request heads of %s at %s: %w", issueKey, sha, err)
 	}
 	return found, nil
-}
-
-// mergeInRead lists linked merged pull requests over the same stored or request-local heads.
-func mergeInRead() headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(), mergeInQuery, 2, "")
 }
 
 var mergeInQuery = `

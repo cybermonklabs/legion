@@ -559,11 +559,8 @@ const attributionSubjects = `subjects as (
 // in over the candidate keys the way refs.IssueRepository splices it over one key, so one walk
 // resolves them all together. `left join issues`, not `join`: a candidate whose issue row has
 // gone stays in the answer, unheld, so a caller can name the candidates it passed over.
-// NewAttributor builds the text once, rather than each read: the concatenation is work a read
-// would repeat for a statement that never differs within a process, and pgx caches a prepared
-// plan per statement text.
-func attributionCandidatesQuery() string {
-	return `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, ` + attributionKeysHeld(attributionOneColumns) + `, candidates as (
+// The text is assembled once and named at the query call so the keyed-write analyzer can read it.
+var attributionCandidatesQuery = `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, ` + attributionKeysHeld(attributionOneColumns) + `, candidates as (
 	` + attributionCandidates(attributionOneColumns) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
 select c.key, c.source, c.rank, c.n, ` + attributionHeld(attributionOneRepo) + ` as held
@@ -571,7 +568,6 @@ from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
 order by c.n, c.key collate "C"`
-}
 
 // attributionRowColumns are a stored row's own columns, aliased src, which the two statements over
 // stored rows read the candidates from (attributionBatchQuery, resolvedCandidatesQuery).
@@ -748,26 +744,22 @@ type Attributor struct {
 	mergeBotClaims     []string
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
-	candidatesQuery    string
 	batchQuery         string
 	resolvedQuery      string
 	headQuery          string
 	windowQuery        string
 	windowClaimsQuery  string
-	mergeInRead        headsStatement
 	waits              pageClock
 }
 
 // NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
 func NewAttributor() *Attributor {
 	return &Attributor{
-		candidatesQuery:   attributionCandidatesQuery(),
 		batchQuery:        attributionBatchQuery(),
 		resolvedQuery:     resolvedCandidatesQuery(),
 		headQuery:         headAttributedQuery(),
 		windowQuery:       windowPullRequestsQuery("case when h.issue_key is null then merge_bot_linked_issue(h.url) end", false),
 		windowClaimsQuery: windowPullRequestsQuery("null::text", true),
-		mergeInRead:       mergeInRead(),
 		waits:             clock.Real(),
 	}
 }
@@ -838,7 +830,7 @@ type attributionCandidate struct {
 // whole ranked list of that source, so a caller that must skip a candidate can take the next
 // rather than make a second read.
 func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
-	rows, err := db.Query(ctx, a.candidatesQuery,
+	rows, err := db.Query(ctx, attributionCandidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
 		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys)
 	if err != nil {

@@ -582,11 +582,8 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	}
 	if overtaken && applied {
-		if unread, owed := head.attributionCheck.attributor.oweWindowReads(ctx, tx, head.Repo, head.Number, true); unread != nil || owed != nil {
-			if unread != nil {
-				return headWritten{}, markHeadNotStored(unread)
-			}
-			return headWritten{}, markHeadNotStored(owed)
+		if err := head.attributionCheck.attributor.oweWindowReads(ctx, tx, head.Repo, head.Number); err != nil {
+			return headWritten{}, markHeadNotStored(err)
 		}
 	}
 	if err := writeHeadLifetime(ctx, tx, head); err != nil {
@@ -1367,45 +1364,14 @@ func (head AttributedHead) MergeTime() MergeTime {
 // The two that read the issue's linked pull requests read them through linkedPullRequestTerms in
 // both forms, so a read-only caller's read names a linked repository as a writer's read names it.
 
-// headsStatement is one of those reads whole, in its two forms: writer, over the stored rows, and
-// answered, over the stored rows with one request's answers laid on.
-type headsStatement struct {
-	writer, answered string
-}
-
-// newHeadsStatement makes both forms of the read whose text after the WITH list is statement:
-// `with recursive`, then terms, which is linkedPullRequestTerms for a statement that reads
-// linked_pulls and "" for one that does not, then the relation pull_request_heads
-// (storedHeadsRelation, or answeredHeadsRelation), then statement. args is how
-// many parameters statement takes, and the answers' parameters are numbered after them. keeps is
-// answeredHeadsRelation's: "" for a read that lays every answer of its request.
-func newHeadsStatement(terms, statement string, args int, keeps string) headsStatement {
-	with := "with recursive "
-	if terms != "" {
-		with += terms + ",\n\t"
-	}
-	return headsStatement{
-		writer:   with + storedHeadsRelation + "\n" + statement,
-		answered: with + answeredHeadsRelation(args+1, keeps) + "\n" + statement,
-	}
-}
-
-// query is the form of the read to run with answers, and its arguments, args first: the writer's
-// form where answers holds none, which is every writer's read, and else the answered form, with
-// the answers' arrays after args.
-func (s headsStatement) query(answers HeadAnswers, args ...any) (string, []any) {
-	if answers.empty() {
-		return s.writer, args
-	}
-	return s.answered, append(args, answers.args()...)
-}
-
 // storedHeadsRelation is the relation a writer's read of the results path reads its heads from:
 // the table alone, named with its schema since the relation takes its name. `not materialized`
 // inlines it at each reference, so the statement's own predicates reach the table's indexes as
 // they would were the table read by name.
 const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `) as not materialized (
 		select repo, number, ` + headLaidColumns + ` from public.pull_request_heads)`
+
+const storedHeadsWith = "with recursive " + storedHeadsRelation + "\n"
 
 // answeredHeadsRelation is the relation a read-only caller's read of the results path reads its
 // heads from: the stored rows with each answer of its request laid on (HeadAnswers), the arrays of
@@ -1908,12 +1874,8 @@ const HeadWinsItsSpellings = `not exists (
 				select 1 from pull_request_heads other
 				where lower(other.repo) = lower(h.repo) and other.number = h.number and other.repo < h.repo)`
 
-// headsAttributedWriterRead and headsAttributedAnsweredRead are headsAttributedQuery whole, in the
-// two forms newHeadsStatement makes of a read (headsStatement's writer and answered), its linked
-// pull requests read by linkedPullRequestTerms. They are variables, not a headsStatement, so the
-// keyed-write guard (api's keyed_write_guard_test.go) reads their text where HeadsAttributedTo
-// sends them; TestTheHeadsAttributedReadsAreTheFormsOfTheirHeadsStatement holds them to
-// newHeadsStatement's.
+// These are the two forms of the same read: stored heads and heads with request-local answers.
+// Naming their SQL at the query call lets the keyed-write analyzer inspect both.
 var (
 	headsAttributedWriterRead   = "with recursive " + linkedPullRequestTerms() + ",\n\t" + storedHeadsRelation + "\n" + headsAttributedQuery
 	headsAttributedAnsweredRead = "with recursive " + linkedPullRequestTerms() + ",\n\t" + answeredHeadsRelation(2, "") + "\n" + headsAttributedQuery
@@ -2008,9 +1970,14 @@ type NewestHead struct {
 // The read uses pull_request_heads_issue_head's leading column, as HeadsAttributedTo's does, and
 // takes the caller's request's answers as HeadsAttributedTo takes them.
 func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers) (NewestHead, bool, error) {
-	query, args := newestPullRequestHeadRead.query(answers, issueKey)
+	var row pgx.Row
+	if answers.empty() {
+		row = q.QueryRow(ctx, newestPullRequestHeadWriterRead, issueKey)
+	} else {
+		row = q.QueryRow(ctx, newestPullRequestHeadAnsweredRead, append([]any{issueKey}, answers.args()...)...)
+	}
 	var head NewestHead
-	err := q.QueryRow(ctx, query, args...).Scan(&head.Repo, &head.Number, &head.HeadSHA)
+	err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return NewestHead{}, false, nil
 	}
@@ -2021,14 +1988,15 @@ func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string
 }
 
 // newestPullRequestHeadQuery is NewestPullRequestHead's statement after its WITH list.
-var newestPullRequestHeadQuery = `
+const newestPullRequestHeadQuery = `
 	select coalesce(read_via, repo), number, head_sha from pull_request_heads
 	where issue_key = $1 and state in ('open', 'merged')
 	order by state = 'open' desc, ` + NewestMergeFirst + `
 	limit 1`
 
-// newestPullRequestHeadRead is newestPullRequestHeadQuery whole, for both callers.
-var newestPullRequestHeadRead = newHeadsStatement("", newestPullRequestHeadQuery, 1, "")
+const newestPullRequestHeadWriterRead = storedHeadsWith + newestPullRequestHeadQuery
+
+var newestPullRequestHeadAnsweredRead = "with recursive " + answeredHeadsRelation(2, "") + "\n" + newestPullRequestHeadQuery
 
 // HeadStoredAt reports whether sha is the head of an open or merged pull request stored for
 // repoFull, whatever issue it is attributed to (stored): whether Dispatch holds a pull request at
@@ -2075,22 +2043,28 @@ var newestPullRequestHeadRead = newHeadsStatement("", newestPullRequestHeadQuery
 // (answered_heads and answer_places in answeredHeadsRelation), so one learn of N commits costs N
 // times the request's answers.
 func HeadStoredAt(ctx context.Context, q store.Queryer, repoFull, sha, issueKey string, answers HeadAnswers) (stored, unattributed bool, err error) {
-	query, args := headStoredAtRead.query(answers, repoFull, sha, issueKey)
-	if err = q.QueryRow(ctx, query, args...).Scan(&stored, &unattributed); err != nil {
+	var row pgx.Row
+	if answers.empty() {
+		row = q.QueryRow(ctx, headStoredAtWriterRead, repoFull, sha, issueKey)
+	} else {
+		row = q.QueryRow(ctx, headStoredAtAnsweredRead, append([]any{repoFull, sha, issueKey}, answers.args()...)...)
+	}
+	if err = row.Scan(&stored, &unattributed); err != nil {
 		return false, false, fmt.Errorf("read the stored pull request heads of %s at %s: %w", repoFull, sha, err)
 	}
 	return stored, unattributed, nil
 }
 
 // headStoredAtQuery is HeadStoredAt's statement after its WITH list, $3 the asking issue.
-var headStoredAtQuery = `
+const headStoredAtQuery = `
 	select count(*) > 0,
 		coalesce(bool_or(not attribution_complete and issue_key is distinct from $3::text), false)
 	from pull_request_heads
 	where lower(repo) = lower($1) and head_sha = $2 and state in ('open', 'merged')`
 
-// headStoredAtRead is headStoredAtQuery whole, for both callers.
-var headStoredAtRead = newHeadsStatement("", headStoredAtQuery, 3, headStoredAtAnswers)
+const headStoredAtWriterRead = storedHeadsWith + headStoredAtQuery
+
+var headStoredAtAnsweredRead = "with recursive " + answeredHeadsRelation(4, headStoredAtAnswers) + "\n" + headStoredAtQuery
 
 // headStoredAtAnswers is the answers HeadStoredAt lays (answeredHeadsRelation's keeps), over one
 // answer named `answer`, $1 the repository and $2 the commit: those of each pull request of the
@@ -2295,7 +2269,7 @@ const stampPullRequestHeadChecked = `
 // reads no attribution, so it leaves the row's issue and its attribution_complete as the last
 // write left them (UpsertPullRequestHead).
 func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull string, number int, now time.Time) error {
-	_, err := pool.Exec(ctx, stampPullRequestHeadChecked, repoFull, number, now, AttributionRuleVersion)
+	err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked, repoFull, number, now, AttributionRuleVersion)
 	if err != nil {
 		return fmt.Errorf("stamp the head of %s#%d: %w", repoFull, number, err)
 	}
@@ -2305,7 +2279,7 @@ func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull 
 // stampRefusedWindowHead preserves the delivery batch's stamp without changing
 // an unread issue into a known lack of attribution in the merge window.
 func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull string, number int, now time.Time) error {
-	_, err := pool.Exec(ctx, `
+	err := execDiscoveryWrite(ctx, pool, `
 		with stamped as (`+stampPullRequestHeadChecked+`
 			returning number, state, issue_key
 		), owed as (
@@ -2355,15 +2329,10 @@ func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Poo
 	if len(repos) == 0 {
 		return nil
 	}
-	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
-	if err != nil {
-		return fmt.Errorf("begin leaving the heads of %d linked pull requests unread: %w", len(repos), err)
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	if err := leaveHeadsUnread(ctx, tx, repos, numbers); err != nil {
+	if err := execDiscoveryWrite(ctx, pool, leaveHeadsUnread, repos, numbers); err != nil {
 		return fmt.Errorf("leave the heads of %d linked pull requests unread: %w", len(repos), err)
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 // linkedPulls is the pull request each of urls is the own URL of: its repository's name and its
@@ -2387,15 +2356,12 @@ func linkedPulls(urls []string) (repos []string, numbers []int64) {
 
 // leaveHeadsUnread leaves unread the open or merged head row of each pull request repos[i] and
 // numbers[i] name, a repository matched without case.
-func leaveHeadsUnread(ctx context.Context, db refs.Execer, repos []string, numbers []int64) error {
-	_, err := db.Exec(ctx, `
+const leaveHeadsUnread = `
 		update pull_request_heads h set checked_at = null
 		from unnest($1::text[], $2::bigint[]) as linked(repo, number)
 		where lower(h.repo) = lower(linked.repo) and h.number = linked.number
 			and h.state in ('open', 'merged') and h.checked_at is not null
-	`, repos, numbers)
-	return err
-}
+	`
 
 // QueueLinkedReads queues on b, the batch of an issue write's transaction (api's writeIssue), the
 // merge window's reads that the change of the links urls owes (linkedReadsOwed).
@@ -2456,16 +2422,17 @@ const incompleteWindowAttribution = `
 	)
 	select pg_notify($4, '') from owed`
 
-// oweWindowReads leaves a head unread and owes the window its link read when enabled.
-// A transactional caller stops on the first error; the post-commit caller tries both writes.
-func (a *Attributor) oweWindowReads(ctx context.Context, db refs.Execer, repo string, number int, stopOnError bool) (unread, owed error) {
+// oweWindowReads leaves a head unread and owes the window its link read in the head's transaction.
+func (a *Attributor) oweWindowReads(ctx context.Context, tx pgx.Tx, repo string, number int) error {
 	repos, numbers := []string{repo}, []int64{int64(number)}
-	unread = leaveHeadsUnread(ctx, db, repos, numbers)
-	if (stopOnError && unread != nil) || len(a.mergeWindow) == 0 {
-		return unread, nil
+	if _, err := tx.Exec(ctx, leaveHeadsUnread, repos, numbers); err != nil {
+		return err
 	}
-	_, owed = db.Exec(ctx, linkedReadsOwed, repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
-	return unread, owed
+	if len(a.mergeWindow) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, linkedReadsOwed, repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+	return err
 }
 
 // leaveUnreadIfOvertaken judges a refresh's pull request again once its write is in, from the
@@ -2506,7 +2473,13 @@ func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Poo
 	if held {
 		return nil
 	}
-	unread, owed := a.oweWindowReads(ctx, pool, read.head.Repo, read.head.Number, false)
+	// The head is already committed. Try both repairs independently, even if the first fails.
+	repos, numbers := []string{read.head.Repo}, []int64{int64(read.head.Number)}
+	unread := execDiscoveryWrite(ctx, pool, leaveHeadsUnread, repos, numbers)
+	var owed error
+	if len(a.mergeWindow) != 0 {
+		owed = execDiscoveryWrite(ctx, pool, linkedReadsOwed, repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+	}
 	return errors.Join(errors.Join(err, unread), owed)
 }
 
@@ -3109,7 +3082,8 @@ func (a *Attributor) freshPullRequestHead(
 	head := &read.head
 	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
-	if err := UpsertPullRequestHead(ctx, pool, broker, *head); err != nil {
+	// A refresh stores what GitHub said, not the write the calling request is trying to make.
+	if err := UpsertPullRequestHead(store.WithoutBeforeCommit(ctx), pool, broker, *head); err != nil {
 		return headRefresh{}, err
 	}
 	if err := a.leaveUnreadIfOvertaken(ctx, pool, &read); err != nil {
@@ -3447,6 +3421,8 @@ func (a *Attributor) ReadCommitPulls(
 // branch answer with it (UpsertPullRequestHead). It answers how many rows it wrote, and stops at
 // the first write that fails.
 func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
+	// Each row is a discovery write, not part of the caller's keyed mutation.
+	ctx = store.WithoutBeforeCommit(ctx)
 	written := 0
 	for _, head := range pulls.Heads {
 		if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {

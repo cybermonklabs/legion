@@ -361,15 +361,15 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 // record replaces it, and every process shares the short record, as for any renamed repository.
 // The later moment is kept only between records made under one name.
 //
-// A separate statement then drops every row whose moment had passed at now, which refuses
-// nothing, so the table holds no more than the pairs read within the last CommitPullHeldMost. The
-// answer commits before that sweep takes any other row's lock, and the sweep passes over a row
-// another transaction holds: a head write deleting the rows of its commit (endCommitPullReads)
-// holds them, and a sweep that waited for one head write while holding another pair's row could
-// cross a second head write deleting that pair's rows under two spellings of its repository. A row
-// passed over is swept by a later record.
+// A separate transaction then drops every row whose moment had passed at now, which refuses
+// nothing, so the table holds no more than the pairs read within the last CommitPullHeldMost.
+// Neither transaction marks the request's idempotency key. The answer commits before the sweep
+// takes any other row's lock. The sweep passes over a row another transaction holds: a head
+// write deleting the rows of its commit (endCommitPullReads) holds them, and a sweep that waited
+// for one head write while holding another pair's row could cross a second head write deleting
+// that pair's rows under two spellings of its repository. A later record sweeps a skipped row.
 func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, renamed bool) error {
-	if _, err := pool.Exec(ctx, `
+	if err := execDiscoveryWrite(ctx, pool, `
 		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
 		on conflict (repo, sha) do update
 			set not_before = case
@@ -379,7 +379,7 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 	`, repoFull, sha, notBefore, renamed, now.Add(CommitPullSettledFor)); err != nil {
 		return fmt.Errorf("record the answered read of %s at %s: %w", repoFull, sha, err)
 	}
-	if _, err := pool.Exec(ctx, `
+	if err := execDiscoveryWrite(ctx, pool, `
 		delete from commit_pull_reads where (repo, sha) in (
 			select repo, sha from commit_pull_reads where not_before <= $1 for update skip locked
 		)
@@ -387,6 +387,19 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 		return fmt.Errorf("sweep the expired answered reads: %w", err)
 	}
 	return nil
+}
+
+// execDiscoveryWrite commits one discovery statement without marking the request's key.
+func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
+	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if _, err := tx.Exec(ctx, sql, args...); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // endCommitPullReads deletes, in the head write's transaction tx, every commit_pull_reads row of

@@ -422,7 +422,7 @@ func (c *Branches) ObserveCommitOnBranch(
 	var observation StoredBranchObservation
 	read := c.readCommitOnBranch(ctx, pool, client, answers, carry, repoFull, branch, sha, now, fetched, &observation)
 	if carry == nil && read.asked {
-		if err := writeBranchCommit(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
+		if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
 			slog.Warn("dispatch: record a commit's branch answer", "repo", repoFull, "branch", read.branch, "commit", sha, "error", err)
 		} else {
 			observation = StoredBranchObservation{branch: read.branch, answer: read.answer}
@@ -851,13 +851,27 @@ func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sh
 	return answer, true, nil
 }
 
+// recordBranchComparison stores GitHub's answer independently of the request that read it.
+// This transaction must not mark the request's idempotency key committed.
+func recordBranchComparison(ctx context.Context, pool *store.Pool, repoFull, branch, sha string, onBranch bool, now time.Time) error {
+	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if err := writeBranchCommit(ctx, tx, repoFull, branch, sha, onBranch, now); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // writeBranchCommit records GitHub's answer about one commit of one branch, under the
 // lowercased repository readBranchCommit reads by: the one key this table has, and the reason
 // it has one, are that comment's.
 //
-// It takes a refs.Execer rather than the pool, so the same statement runs on the pool for a
-// compare read's answer (ApplyCommitOnBranch) and inside a transaction for a merge's permanent yes,
-// which commits with the head row it was learned from or not at all (UpsertPullRequestHead).
+// The comparison read records its answer independently (recordBranchComparison).
+// A merge's permanent yes commits with the head row it was learned from or not at all
+// (UpsertPullRequestHead).
 func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sha string, onBranch bool, now time.Time) error {
 	_, err := db.Exec(ctx, `
 		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
