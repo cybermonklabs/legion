@@ -451,12 +451,15 @@ func (e *Engine) PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, 
 	return e.putPullRequest(ctx, tx, *pr)
 }
 
-// DropDismissedDecisions clears the decisions of task's review round whose review GitHub dismissed
-// (dropDismissedDecisions), when the core moves the task's step out of its attestation wait.
-func (e *Engine) DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+// DropDismissedDecisions clears dismissed reviews before a saved review start or when leaving an
+// attestation wait. A saved start at a step with no review round has no decision to clear.
+func (e *Engine) DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, recoveredJoin bool) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
+	}
+	if recoveredJoin && !s.reviewRoundStands() {
+		return nil
 	}
 	return e.dropDismissedDecisions(ctx, tx, s)
 }

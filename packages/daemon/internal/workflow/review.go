@@ -1414,10 +1414,9 @@ func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 	return err
 }
 
-// dropDismissedDecisions clears each decision of the round whose review GitHub dismissed while the
-// step waited for its attestation (dismissReview keeps a request for changes for that wait), once
-// the step leaves that wait: at its join's end (taskJoined), at a stop (stopTask), and at any move
-// of the core's out of it (workflowcore's Save, through DropDismissedDecisions).
+// dropDismissedDecisions clears dismissed reviews the task kept while it waited. The core uses it
+// before a saved review start and when leaving an attestation wait. Stopping a task in that wait
+// also clears its dismissed reviews.
 func (e *Engine) dropDismissedDecisions(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 	own, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil || own == nil {

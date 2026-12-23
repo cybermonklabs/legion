@@ -93,8 +93,14 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		}
 	}
 	for _, old := range was.Tasks {
-		if now, ok := taskIn(next.Tasks, old.ID); ok && old.Wait == workflow.WaitAttestation && now.Wait != workflow.WaitAttestation {
-			if err := c.flow.DropDismissedDecisions(ctx, tx, *issue, old.ID); err != nil {
+		now, ok := taskIn(next.Tasks, old.ID)
+		if !ok {
+			continue
+		}
+		recoveredJoin := old.Wait == workflow.WaitJoin && now.Wait == "" &&
+			now.State == workflow.TaskRunning && now.At > 0 && now.At == old.At
+		if recoveredJoin || (old.Wait == workflow.WaitAttestation && now.Wait != workflow.WaitAttestation) {
+			if err := c.flow.DropDismissedDecisions(ctx, tx, *issue, old.ID, recoveredJoin); err != nil {
 				return err
 			}
 		}
