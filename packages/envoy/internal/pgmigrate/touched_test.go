@@ -45,6 +45,7 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"create trigger x after truncate on public.t for each statement execute function f();":                                      {"t"},
 		"create trigger y after truncate or insert on t for each statement execute function f();":                                   {"t"},
 		"truncate orders, o, on_hold;":                                                                                              {"o", "on_hold", "orders"},
+		"alter table public . asks add column x integer;":                                                                           {"asks"},
 	} {
 		if got := TouchedTables(sql); !slices.Equal(got, want) {
 			t.Errorf("TouchedTables(%q) = %v, want %v", sql, got, want)

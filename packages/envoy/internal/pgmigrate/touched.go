@@ -126,17 +126,15 @@ var touchedIndexPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?is)\balter\s+index\s+(?:if\s+exists\s+)?([\w."]+)`),
 }
 
-// TouchedTables names, sorted and once each, the tables a migration's statements lock above
-// ACCESS SHARE: the targets of alter table, create index … on, drop table, truncate, create
-// trigger … on, drop trigger … on, update (with or without an alias), delete from, insert into
-// and lock table, and the table a foreign key references. A table a statement only reads (insert
-// … select from, create view … as) is left out: its ACCESS SHARE waits only behind an ACCESS
-// EXCLUSIVE holder. It reads the statements the migration runs (readMigration): not its
-// comments, its string literals or the body of a function it defines, and a DO block's body as
-// statements. Simple names are normalized without a public. qualifier or unnecessary quotes;
-// quoted names keep the case and punctuation PostgreSQL needs to resolve them. It reads the
-// forms the repository's migrations use. It is not the runner's first lock, which FirstLockTables
-// answers from the same touches (firstLockNames).
+// TouchedTables names, sorted and once each, the tables a migration's statements lock above ACCESS
+// SHARE: the targets of alter table, create index … on, drop table, truncate, create trigger … on,
+// drop trigger … on, update (with or without an alias), delete from, insert into and lock table,
+// and the table a foreign key references. A table a statement only reads (insert … select from,
+// create view … as) is left out: its ACCESS SHARE waits only behind an ACCESS EXCLUSIVE holder. It
+// reads the statements the migration runs, as readMigration gives them. Simple names are normalized
+// without a public. qualifier or unnecessary quotes; quoted names keep the case and punctuation
+// PostgreSQL needs to resolve them. It reads the forms the repository's migrations use. It is not
+// the runner's first lock, which FirstLockTables answers from the same touches (firstLockNames).
 func TouchedTables(sql string) []string {
 	return tableNames(sql, func(touch) bool { return true }, nil)
 }
