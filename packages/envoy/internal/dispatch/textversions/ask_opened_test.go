@@ -89,7 +89,8 @@ func TestTheAskOpenedVersionFollowsItsRewrittenQuestion(t *testing.T) {
 		t.Parallel()
 		database := openAsk(t)
 		// An uncommitted row under the opening's key holds the fill's first batch at its insert, after
-		// it created its cursor row and read the cut question.
+		// it created its cursor row and read the cut question. The batch's lock_timeout (5 s) bounds
+		// that hold, so the test rolls the row back as soon as the change waits behind the batch.
 		held, err := database.Pool.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -103,7 +104,13 @@ func TestTheAskOpenedVersionFollowsItsRewrittenQuestion(t *testing.T) {
 		}
 		filled := make(chan error, 1)
 		go func() { filled <- fill(t, database) }()
-		storetest.WaitForLockWaiters(t, held, 1)
+		testwait.UntilBeforeAnswer(t, "the fill's first batch waits behind the held row", "the fill", filled, func() (int, bool) {
+			waiting, err := storetest.LockWaiters(t.Context(), held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return waiting, waiting == 1
+		})
 
 		tx := changeQuestion(t, database)
 		rewritten := make(chan error, 1)

@@ -173,6 +173,7 @@ go_test(
         "visibility_census_test.go",
         "visibility_comparison_test.go",
         "windows_owed_backfill_test.go",
+        "writes_mention_test.go",
     ],
     # Every test but MEASUREMENTS, which refs_measurements_test runs by hand.
     args = [

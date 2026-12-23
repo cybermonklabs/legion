@@ -1009,13 +1009,27 @@ func HoldsQuestionCandidate(body string, origins text.Origins) bool {
 	return probe.asked
 }
 
-// questionProbe is the mentions.Resolver HoldsQuestionCandidate reads a body with: it resolves no
-// key, no `#id` and no short id, and records that the grammar asked for the question map.
-type questionProbe struct {
-	asked bool
+// WritesMention reports whether body writes anything the whole grammar reads as a mention once
+// resolved, whatever it would resolve to: a reference, an issue key written bare or a `#id`.
+// mentions.Mentions asks its resolver about a bare key or a `#id` only when the body writes one, and
+// a short id only inside a reference it already located.
+func WritesMention(body string, origins text.Origins) bool {
+	probe := &questionProbe{}
+	located, _ := mentions.Mentions(body, origins, probe)
+	return len(located) > 0 || probe.asked || probe.askedKeys
 }
 
-func (p *questionProbe) Issues(keys []string) (map[string]bool, error) { return nil, nil }
+// questionProbe is the mentions.Resolver HoldsQuestionCandidate and WritesMention read a body with:
+// it resolves no key, no `#id` and no short id, and records whether the grammar asked for the
+// question map and whether it asked about a key.
+type questionProbe struct {
+	asked, askedKeys bool
+}
+
+func (p *questionProbe) Issues(keys []string) (map[string]bool, error) {
+	p.askedKeys = true
+	return nil, nil
+}
 
 func (p *questionProbe) Questions() (map[string]text.Ref, error) {
 	p.asked = true

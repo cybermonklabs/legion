@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
@@ -30,7 +30,7 @@ type storedQuestion struct {
 // serves such questions. Each ask is one transaction under the ask's owner lock, as every writer of
 // an ask takes it, and it answers how many it stored.
 //
-// It refuses a question whose cut or whole text writes a mention (writesMention): revision 1 is
+// It refuses a question whose cut or whole text writes a mention (refs.WritesMention): revision 1 is
 // written as a first index, which deletes no block mention the cut text left and gives a new one no
 // source event, so only a question that writes none keeps the ask's edges what they would be.
 func StoreQuestions(ctx context.Context, databaseURL string, r io.Reader) (int, error) {
@@ -54,7 +54,7 @@ func StoreQuestions(ctx context.Context, databaseURL string, r io.Reader) (int, 
 }
 
 func storeQuestion(ctx context.Context, database *store.Store, line storedQuestion) error {
-	tx, err := database.Pool.Begin(ctx)
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
@@ -68,7 +68,7 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 	if err := tx.QueryRow(ctx, `select question from asks where id = $1::uuid`, line.ID).Scan(&cut); err != nil {
 		return err
 	}
-	if writesMention(cut) || writesMention(line.Question) {
+	if refs.WritesMention(cut, seedOrigins) || refs.WritesMention(line.Question, seedOrigins) {
 		return errors.New("its cut or whole text writes a reference, a bare issue key or a #id")
 	}
 	ask := model.Ask{ID: line.ID, Question: line.Question}
@@ -93,14 +93,14 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("%d ask.opened events took it, want 1", tag.RowsAffected())
 	}
-	if err := textversions.RewriteAskOpenedVersion(ctx, tx, ask.ID); err != nil {
-		return err
-	}
 	index, err := refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID)
 	if err != nil {
 		return err
 	}
-	held, _ := index.HeldRefs()
+	held, read := index.HeldRefs()
+	if !read {
+		return errors.New("its index did not read the question's references, so their reconciliation has nothing to plan against")
+	}
 	windowed, err := writeAskParts(ctx, tx, ask, refs.NeverIndexed(), held, ask.CreatedAt)
 	if err != nil {
 		return err
@@ -108,32 +108,9 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 	if !windowed {
 		return errors.New("its parts do not split into the blocks its index holds, so no window was written")
 	}
+	// Last, so the fill's cursor table is held in exclusive mode only until the commit.
+	if err := textversions.RewriteAskOpenedVersion(ctx, tx, ask.ID); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
-}
-
-// writesMention says whether question writes anything the reference grammar reads as a mention
-// once resolved: a reference, an issue key written bare or a `#id`, whatever it would resolve to.
-func writesMention(question string) bool {
-	var asked candidateRecorder
-	located, err := mentions.Mentions(question, seedOrigins, &asked)
-	return err != nil || len(located) > 0 || asked.any
-}
-
-// candidateRecorder is a mentions.Resolver that resolves nothing and records whether the grammar
-// asked it anything, which it does only for a candidate the text writes (mentions.Mentions).
-type candidateRecorder struct{ any bool }
-
-func (c *candidateRecorder) Issues([]string) (map[string]bool, error) {
-	c.any = true
-	return nil, nil
-}
-
-func (c *candidateRecorder) Questions() (map[string]text.Ref, error) {
-	c.any = true
-	return nil, nil
-}
-
-func (c *candidateRecorder) Items([]mentions.Prefix) (map[int]string, error) {
-	c.any = true
-	return nil, nil
 }

@@ -400,10 +400,10 @@ func priorVersions(ctx context.Context, tx pgx.Tx, keys []priorKey) (map[int64]*
 
 // redoQuery writes the rows a re-read redid ($1 kinds, $2 ids, $3 event_seqs): each one's body
 // ($4), its body_from ($5) and its vector, made from the body as the fill's insert makes a post's
-// (insertVersionsQuery). It is the one update of a row the fill wrote that this table takes.
+// (itemVectorSQL).
 const redoQuery = `
 	update public.search_text_versions t
-	   set body = r.body, body_from = r.body_from, search = search_vector('', search_text(r.body))
+	   set body = r.body, body_from = r.body_from, search = ` + itemVectorSQL + `
 	  from unnest($1::text[], $2::text[], $3::integer[], $4::text[], $5::text[]) as r (kind, id, event_seq, body, body_from)
 	 where t.kind = r.kind and t.id = r.id and t.event_seq = r.event_seq`
 
