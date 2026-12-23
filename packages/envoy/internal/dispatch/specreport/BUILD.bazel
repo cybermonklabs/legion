@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "specreport_test",
+    size = "small",  # keep
     srcs = ["report_test.go"],
     data = glob(["testdata/**"]),
     embed = [":specreport"],

@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "plainwords_test",
+    size = "small",  # keep
     srcs = ["plainwords_test.go"],
     embed = [":plainwords"],
 )

@@ -12,6 +12,7 @@ go_library(
 
 go_test(
     name = "routing_test",
+    size = "small",  # keep
     srcs = ["mount_test.go"],
     embed = [":routing"],
 )

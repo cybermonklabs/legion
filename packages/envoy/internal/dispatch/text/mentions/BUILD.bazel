@@ -21,6 +21,7 @@ go_library(
 
 go_test(
     name = "mentions_test",
+    size = "small",  # keep
     srcs = [
         "code_test.go",
         "heads_kept_test.go",
