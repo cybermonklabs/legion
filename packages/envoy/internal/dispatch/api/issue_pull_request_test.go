@@ -94,6 +94,55 @@ func wantNoPullRequest(t *testing.T, handler http.Handler, key string) {
 	}
 }
 
+func TestIssuePullRequestsV2PagesCreditedPullRequests(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createReferenceAPIProject(t, handler, "PULL")
+	issue := createOutcomeIssue(t, handler, "PULL", "Work with multiple credited pull requests")
+	other := createOutcomeIssue(t, handler, "PULL", "Work with other credited pull requests")
+	writePullRequestHeads(t, database,
+		pullRequestHead{repo: "acme/one", number: 42, state: "open", issue: other},
+		pullRequestHead{repo: "acme/widgets", number: 13, state: "closed", issue: issue},
+		pullRequestHead{repo: "acme/widgets", number: 7, state: "open", issue: issue},
+		pullRequestHead{repo: "acme/widgets", number: 12, state: "open"},
+	)
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into issue_external_links (issue_key, url, kind)
+		values ($1, 'https://github.com/acme/widgets/pull/12', 'url')
+	`, issue); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		offset int
+		want   []int
+	}{
+		{0, []int{7}},
+		{1, []int{13}},
+		{2, []int{}},
+	} {
+		target := fmt.Sprintf("/api/v2/issues/%s/pull-requests?limit=1&offset=%d", issue, tc.offset)
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read offset %d: %d %s", tc.offset, response.Code, response.Body.String())
+		}
+		page := decodeBody[struct {
+			Items []struct {
+				Repo   string `json:"repo"`
+				Number int    `json:"number"`
+			} `json:"items"`
+			Total, Limit, Offset int
+		}](t, response)
+		if page.Items == nil || page.Total != 2 || page.Limit != 1 || page.Offset != tc.offset || len(page.Items) != len(tc.want) {
+			t.Fatalf("offset %d: want total 2, limit 1 and pulls %v, got %+v", tc.offset, tc.want, page)
+		}
+		for i, item := range page.Items {
+			if item.Repo != "acme/widgets" || item.Number != tc.want[i] {
+				t.Errorf("offset %d: got %v, want acme/widgets#%d", tc.offset, item, tc.want[i])
+			}
+		}
+	}
+}
+
 // An issue's read names its pull request (R22 of dispatch://INFRA-6229): of the rows
 // pull_request_heads attributes to the issue, the open one with the highest number first, else
 // the one that merged last (missing merge times last), else the closed one with the highest number.

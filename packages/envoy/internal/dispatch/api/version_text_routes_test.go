@@ -318,6 +318,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/issues/{key}/handoffs", class: noVersion, handler: "(*server).listIssueHandoffsV2"},
 	{route: "GET /api/v2/issues/{key}/map", class: noVersion, handler: "(*server).getIssueMap"},
 	{route: "GET /api/v2/issues/{key}/messages", class: noVersion, handler: "(*server).listIssueMessagesV2"},
+	{route: "GET /api/v2/issues/{key}/pull-requests", class: noVersion, handler: "(*server).listIssuePullRequestsV2"},
 	// Calls referenceRowsV2 -> loadReferenceRowsV2 -> referenceRowsV2Statement (versions.SizeOf) and returns items[].artifact.latest_version_size.
 	{route: "GET /api/v2/issues/{key}/references", class: returnsVersionText, handler: "(*server).listIssueReferencesV2"},
 	// getRoleHolders -> readIssueRoleHolderSet reads issues and issue_role_session_holders only.
