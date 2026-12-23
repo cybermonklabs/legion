@@ -2179,7 +2179,8 @@ async function deliveryProof(
         .join(", ");
       await sql(`update delivery_pull_requests set issue_key = ${sqlText(oldOwner)},
         ${assignments}, partial = ${path === "partial completion"}, attribution_inputs_stale = false,
-        attribution_checked_at = null
+        attribution_checked_at = null,
+        updated_at = greatest(clock_timestamp(), updated_at + interval '1 microsecond')
         where repo = ${sqlText(repo)} and number = ${number}`);
       await awaitSQL(
         `select not partial and attribution_title_keys is not null and attribution_checked_at is not null

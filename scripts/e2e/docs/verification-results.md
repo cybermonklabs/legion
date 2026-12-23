@@ -413,6 +413,7 @@ Each explicit/quoted shape exercises:
 
 The six stored arrays must equal the fixture lists read by the complete path.
 For each SQL-only path the driver first gives the delivery row the old owner, waits for completion and compares event counts before and after.
+That write moves the row's `updated_at`, as every writer of a row's issue or inputs does, so a pass of the walk that judged the row before it writes nothing to it: the walk writes a row, its `attribution_checked_at` included, only at the `updated_at` it read.
 The head row already credits the trailer's owner, or nobody for quoted evidence, so the delivery row's owner must change back to it without an attribution event: the completion stores the head row's issue, and the walk copies the head row's issue to a delivery row that holds another, with no event.
 The walk appends events only where the owner row's stored inputs credit another issue than the head row, which it then moves too, or, for a pull request with no head row, another issue than the owner row holds; these paths give it neither.
 

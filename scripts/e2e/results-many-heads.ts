@@ -101,6 +101,7 @@ import {
   textOf,
   unreadAttributionProblems,
   withoutAppRoutes,
+  withoutLinksTheOracleLacks,
 } from "./results-many-heads-answers";
 import {
   envelopeOf,
@@ -2406,7 +2407,12 @@ function answerDiff(
   limit = 20,
   origins = githubOrigins()
 ): string[] {
-  return jsonDiff(normalizeAnswer(got, origins).value, normalizeAnswer(want, origins).value, limit);
+  const compared = withoutLinksTheOracleLacks(got, want);
+  return jsonDiff(
+    normalizeAnswer(compared, origins).value,
+    normalizeAnswer(want, origins).value,
+    limit
+  );
 }
 
 function equalityProblems(
@@ -3780,6 +3786,22 @@ function negativeControls(
         headGithub,
       ]),
     (problem) => problem.startsWith("$.detail")
+  );
+  const runLink = (run: number) => `https://github.com/acme/many-heads-own/runs/${run}`;
+  plant(
+    "a CI job link that names another run where both answers carry one",
+    [],
+    { checks: [{ ci: { conclusion: "success", url: runLink(7402) } }] },
+    (value) =>
+      answerDiff(value, { checks: [{ ci: { conclusion: "success", url: runLink(7401) } }] }),
+    (problem) => problem.startsWith("$.checks[0].ci.url:")
+  );
+  plant(
+    "a CI field other than its job link that the oracle's answer lacks",
+    [],
+    { checks: [{ ci: { conclusion: "success", job: "unit tests", url: runLink(7401) } }] },
+    (value) => answerDiff(value, { checks: [{ ci: { conclusion: "success" } }] }),
+    (problem) => problem.startsWith("$.checks[0].ci.job:")
   );
   const kept = loadCell("c7-base")?.credentials ?? [];
   const base: readonly CredentialRow[] = kept.some(

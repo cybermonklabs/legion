@@ -105,6 +105,29 @@ export function normalizeText(text: string, origins: readonly string[] = []): No
   return { ids: Object.fromEntries(ids), times: count.times, value };
 }
 
+// A derived result's CI job link (ci.url) is served only by builds that know the field: the frozen
+// baseline, prior and before builds serve none. An answer held to such a build's answer is compared
+// without the links that answer lacks, and two answers that both carry a link compare it.
+export function withoutLinksTheOracleLacks(got: JsonValue, want: JsonValue | undefined): JsonValue {
+  if (Array.isArray(got)) {
+    const oracle = Array.isArray(want) ? want : [];
+    return got.map((value, index) => withoutLinksTheOracleLacks(value, oracle[index]));
+  }
+  if (!isObject(got)) return got;
+  const oracle = objectOf(want);
+  const out: JsonObject = {};
+  for (const [key, value] of Object.entries(got)) {
+    const theirs = oracle[key];
+    if (key === "ci" && isObject(value) && isObject(theirs) && !("url" in theirs)) {
+      const { url: _url, ...rest } = value;
+      out[key] = withoutLinksTheOracleLacks(rest, theirs);
+    } else {
+      out[key] = withoutLinksTheOracleLacks(value, theirs);
+    }
+  }
+  return out;
+}
+
 export function jsonDiff(got: JsonValue, want: JsonValue, limit = 20): string[] {
   const out: string[] = [];
   const short = (value: JsonValue | undefined) =>
