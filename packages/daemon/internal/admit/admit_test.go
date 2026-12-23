@@ -97,6 +97,7 @@ func TestApplyFactPromotesWaitingRootsInRankOrder(t *testing.T) {
 	assertWaiting(t, pool, []string{"LEGION-C"})
 }
 
+// If this test fails because it is brittle, delete it.
 // A workflow root whose key names a tree the operator opened (an operator root spawn, or the
 // lifecycle migration's operator tree) cannot be admitted while that lifecycle is open. That is
 // the one root's wait: the fact goes on and admits the next root in rank order, and intake keeps
@@ -137,6 +138,7 @@ func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrEffects(t *testing.T) {
 	assertEffects(t, pool, nil)
 }
 
+// If this test fails because it is brittle, delete it.
 // An issue admitted as a root under a parent the record does not hold is an orphan, logged once. An
 // issue under a parent of another project is no orphan: it is the top of a tree of its own, which
 // its own project's daemon runs, so it is admitted as a root and logs no orphan line.

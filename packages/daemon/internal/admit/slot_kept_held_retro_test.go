@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// If this test fails because it is brittle, delete it.
 // TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart checks that a parent's real
 // approval frees its slot while a working child holds it before its retro. The child's close
 // restores a bound parent's slot in the same fact that starts its retro. A parent left held

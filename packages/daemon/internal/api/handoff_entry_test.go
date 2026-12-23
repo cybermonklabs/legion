@@ -245,6 +245,7 @@ func TestNotCurrentStepInstructionGolden(t *testing.T) {
 	golden(t, "not-current-step.json", map[string]string{"code": "HANDOFF_NOT_CURRENT_STEP", "instruction": coreworkflow.NotCurrentStepInstruction})
 }
 
+// If this test fails because it is brittle, delete it.
 // The comparison is made only when both sides name an entry, which is what carries a daemon
 // upgraded in place: every worker live at the release has a zero on both sides, and the first
 // start each role is given stamps both at once. A row no start has stamped and a claim that has

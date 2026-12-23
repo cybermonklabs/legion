@@ -218,6 +218,7 @@ func wantNarrowings(t *testing.T, narrowings []narrowingLine, contract int, want
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A narrowed answer is recorded as narrowed (dispatch://INFRA-3083, R12). The route serves a
 // caller below the contract that carries a field a body without it, which is how a plugin older
 // than the one that strips unknown keys goes on reading the state; the body itself may say

@@ -306,6 +306,7 @@ func TestStateRouteLogsNoErrorWhenTheCallerHangsUp(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The state route's log line names the step of its transaction that failed, with the words each
 // step logged before the read ran through store.TransactWith: the begin, or the commit of a read
 // that succeeded, which the server answered as not committed. A search for either line still

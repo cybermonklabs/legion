@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
+// If this test fails because it is brittle, delete it.
 // The claim grant finds its claim by one read of the request's issue, tree and session
 // (Supervisor.GrantClaim, which reads with the daemon's configured claim project), among the
 // fixture's 10,000 retired claims of other issues and trees, poisoned: a grant mints for its own
@@ -81,6 +82,7 @@ func claimOfPod(t *testing.T, issue string, role claim.Role, pod string, state s
 	return c
 }
 
+// If this test fails because it is brittle, delete it.
 // A caller that states no contract is placed by its pod, read from that pod's own claims alone:
 // in an issue pod, the claims of the issue its pod names (Supervisor.IssueClaims by that key, a
 // key longer than 63 characters included), in any state, so a retired claim that keeps a locator

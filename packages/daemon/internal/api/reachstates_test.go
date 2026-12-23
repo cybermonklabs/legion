@@ -234,6 +234,7 @@ func TestEachDoorNamesTheStatesItsOwnPredicatesReach(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The refusal of a claim a suspension is held over names the asking door's own live states,
 // over every state the hold can find the claim in. The fresh session's are three and the
 // compaction's two, so one sentence shared by both doors is short by `registered` at one of

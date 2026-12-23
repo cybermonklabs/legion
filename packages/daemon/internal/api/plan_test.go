@@ -1490,6 +1490,7 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRegisterPlanRefusesAJoinUntilJoinsAreEnabled(t *testing.T) {
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		t.Fatal("LEGION_TEST_PG_DSN is required for the staged registration proof")

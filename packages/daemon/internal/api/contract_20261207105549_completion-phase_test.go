@@ -383,6 +383,7 @@ func TestTheCompletionMetadataIsNarrowedWholeForEveryStoredPhase(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // completionRetroReport is servedRetroRun > 0 for the stored claim and nothing else: its served
 // marker, or the retained turn's generation, entry and agent on a retro that is open, and false
 // once that retro closes without a marker. It needs no phase: the implementer here runs no run

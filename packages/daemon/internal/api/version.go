@@ -666,7 +666,7 @@ const DaemonAPIFirstFloor = 293
 // while the pane environment that daemon builds may still carry an operator's own
 // LEGION_ISSUE_TRAILER. The pane environment is one of this contract's surfaces, as it was at 34,
 // 42 and 44, so the boot gate and `legion probe-image` refuse the mixed pair. The key is left out
-// of the `settings` block on GET /legion/v1/state (api's settingsExcluded): that route
+// of the `settings` block on GET /legion/v1/state: that route
 // authenticates nobody, and the value names a deployment's own repositories. This change adds no
 // store migration.
 // (This branch took 50 while main held 49, and main has since reached 51, so this change takes

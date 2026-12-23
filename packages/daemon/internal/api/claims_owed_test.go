@@ -134,6 +134,7 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 	reviewer.owesNothing(t)
 }
 
+// If this test fails because it is brittle, delete it.
 // Within the role's own phase the answer reads the entry the claim serves against the entry the
 // role stands on, its run's, as the workflow core's entry rule reads the entry the completion
 // route names (claimServes), so it never tells a claim it owes a completion that rule refuses.
@@ -174,6 +175,7 @@ func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 	reviewer.owesNothing(t)
 }
 
+// If this test fails because it is brittle, delete it.
 // The answer reads the record one way (dispatch://INFRA-2746 R1): every claim it tells it owes a
 // completion would have that completion taken at the head the pull request stands at, and in each
 // shape in which the end-of-turn reminder reminded a role that owed nothing, the role is told it

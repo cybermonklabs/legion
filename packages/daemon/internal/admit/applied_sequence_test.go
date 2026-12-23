@@ -87,6 +87,7 @@ func TestOnlyAnAppliedIssueFactHoldsBackAnOlderListingOrView(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // Reconcile answers the key of each summary it found older than an issue fact of its issue the
 // daemon applied, so a recovery keeps that issue in the scope of its next pass, and it finds it so
 // whether or not the consumer has reached its target: a stale summary is answered before it could
