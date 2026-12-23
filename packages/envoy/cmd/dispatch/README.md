@@ -1,7 +1,7 @@
 # Dispatch HTTP server
 
 The `envoy-dispatch` Go binary serves the Dispatch dashboard and API.
-People sign in through a configured Cognito pool, directly with Google, or through Identity-Aware Proxy.
+People sign in through a configured Cognito pool or directly with Google.
 Dispatch identifies people by lowercase email and makes the dashboard's GitHub reads as the GitHub App.
 Dispatch keeps application state in Postgres.
 The [`subcommands` table](subcommands.go) defines the subcommands and lists them when Dispatch refuses an unknown argument.
@@ -15,6 +15,14 @@ The site generates the [configuration reference](https://cybermonklabs.github.io
 
 See [Credentials and scopes](../../../../docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md) for how Dispatch authenticates and authorizes callers.
 For Google Cloud deployments, see [`envoy-infra:gcp:Dispatch`](../../infra/README.md#gcpdispatch).
+
+When Google refuses a refresh under domain sign-in, Dispatch ends the person's browser sessions and records a hold without revoking their personal tokens or secrets broker credentials.
+Dispatch refuses held personal tokens, and a broker configured to check holds refuses the person's broker credentials when Dispatch reports a hold.
+If the broker cannot get a fresh hold answer, it can use the last one it saved.
+[Running Dispatch](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#when-google-refuses-a-persons-refresh) explains the refusals and how signing in again restores access.
+See [the broker operator guide](../../../../docs/site/src/content/docs/broker/operate.md#how-the-broker-reads-whether-dispatch-holds-a-persons-credentials) for the configuration and outage behavior.
+Dispatch refuses to start in Identity-Aware Proxy mode because it would keep no Google refresh token.
+[Checking the domain at deploy time](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#checking-the-domain-at-deploy-time) explains the boot refusal for a mismatched domain, the people census and the command to run when the domain changes on purpose.
 
 ## Server guides
 
@@ -74,6 +82,9 @@ Each heading from here to "Build and run" is a section this README held, at the 
 ### [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once)
 
 ## [Background loops](../../../../docs/site/src/content/docs/dispatch/server/background-loops.md)
+
+Under Google domain sign-in, the maintenance sweep runs the membership pass last: it checks signed-out people who still have a refresh token, then refreshes the sign-ins that are due.
+The pass logs its counts when it claims a row; see [`MembershipPass.Run`](../../internal/dispatch/identity/membership_pass.go).
 
 ### [The Legion state intake](../../internal/dispatch/legion/intake.go)
 
@@ -187,6 +198,9 @@ go vet ./...
 ```
 
 Run `internal/dispatch/api` separately with a 20-minute deadline, as the [Go testing guide](../../../../docs/testing/gos-package-deadline.md) recommends.
+
+Domain sign-in tests can use a fake issuer in place of Google through the test hooks.
+See the [test setting and its boot refusal](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#checking-the-domain-at-deploy-time).
 
 `./scripts/dev-postgres.sh` prints the database URL to set ([Local Postgres](../../../../docs/site/src/content/docs/dispatch/server/local-postgres.md)).
 To run one API test, use `go test -run '^TestName$' ./internal/dispatch/api` with the test's name.
