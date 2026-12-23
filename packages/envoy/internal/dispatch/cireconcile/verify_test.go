@@ -888,9 +888,6 @@ func TestAMovedPullRequestRetiresItsRunningSuiteVerifyEpisode(t *testing.T) {
 	checkObsoleteRunningSuite(t, "open", head(8).sha)
 }
 
-// Each obsolete episode stops before its first timeout, then its successor asks at the listener's
-// real backoff. Past 31 minutes, the old ten-minute give-up and ERROR point, only three episodes
-// have asked or read GitHub, at the first take-up and after the five- and ten-minute stops.
 func checkObsoleteRunningSuite(t *testing.T, pullState, pullSHA string) {
 	t.Helper()
 	h, settlements, writes := runningSuiteHarness(t)
@@ -899,62 +896,42 @@ func checkObsoleteRunningSuite(t *testing.T, pullState, pullSHA string) {
 	if request.ClaimID == "" {
 		t.Fatal("the real listener wrote no claim ID")
 	}
-	started := h.ciClock.Now()
-	var stopped cistore.State
-	for episode, backoff := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute} {
-		if episode > 0 {
-			previous := request
-			h.advanceSummaryTo(time.UnixMilli(stopped.VerifyRetryAt))
-			request = h.waitForRequest(previous.Revision)
-			if request.Episode == previous.Episode || request.ClaimID == previous.ClaimID {
-				t.Fatalf("a successor reused its retired episode or claim: previous %+v, successor %+v", previous, request)
-			}
-		}
-		before, _, _ := h.record()
-		readAt := h.ciClock.Now()
+	before, _, _ := h.record()
+	readAt := h.ciClock.Now()
+	h.verifyPass()
 
-		h.verifyPass()
-
-		stopped, _, _ = h.record()
-		if stopped.Claim != nil || stopped.Generation <= request.Episode || stopped.SettledEmitted ||
-			stopped.VerifiedRev != 0 || stopped.VerifyStopped != before.Claim.Hash ||
-			stopped.VerifyStops != episode+1 || stopped.Hash() != before.Hash() {
-			t.Fatalf("the obsolete episode was not stopped without an answer or snapshot change: before %+v, after %+v", before, stopped)
-		}
-		if want := readAt.Add(backoff).UnixMilli(); stopped.VerifyRetryAt != want {
-			t.Fatalf("stop %d retries at %d, want %d", episode+1, stopped.VerifyRetryAt, want)
-		}
-		testwait.Until(t, "the retired request removed from the verify watch", func() (listed, bool) {
-			got := h.listing()
-			return got, got.Err == nil && !got.holdsHead(request.Head)
-		})
-		h.noSettlement(settlements, "after retiring an obsolete running-suite episode")
-		lines := h.lines(verifyRetired)
-		if len(lines) != episode+1 {
-			t.Fatalf("retirements logged = %d, want %d", len(lines), episode+1)
-		}
-		line := lines[episode]
-		if line["level"] != "INFO" || line["repository"] != gitHubRepository || line["pr"] != pullNumber ||
-			line["sha"] != headSHA || number(t, line, "request") != int(request.Revision) ||
-			number(t, line, "episode") != int(request.Episode) || number(t, line, "stop_revision") == 0 ||
-			line["pull_state"] != pullState || line["pull_head_sha"] != pullSHA ||
-			line["pull_read_at"] != readAt.UTC().Format(time.RFC3339Nano) {
-			t.Fatalf("retirement logged incomplete or wrong evidence: %v", line)
-		}
+	stopped := h.requireProofStop(request)
+	if stopped.VerifyStopped != before.Claim.Hash || stopped.VerifyStops != 1 ||
+		stopped.VerifyRetryAt != 0 || stopped.Hash() != before.Hash() {
+		t.Fatalf("the obsolete episode did not stop without a retry or snapshot change: before %+v, after %+v", before, stopped)
 	}
-	h.advanceSummaryTo(started.Add(31 * time.Minute))
+	h.requireProofRequestGone(request)
+	h.noSettlement(settlements, "after retiring an obsolete running-suite episode")
+	lines := h.lines(verifyRetired)
+	if len(lines) != 1 {
+		t.Fatalf("retirements logged = %d, want one", len(lines))
+	}
+	line := lines[0]
+	if line["level"] != "INFO" || line["repository"] != gitHubRepository || line["pr"] != pullNumber ||
+		line["sha"] != headSHA || number(t, line, "request") != int(request.Revision) ||
+		number(t, line, "episode") != int(request.Episode) || number(t, line, "stop_revision") == 0 ||
+		line["pull_state"] != pullState || line["pull_head_sha"] != pullSHA ||
+		line["pull_read_at"] != readAt.UTC().Format(time.RFC3339Nano) {
+		t.Fatalf("retirement logged incomplete or wrong evidence: %v", line)
+	}
+	h.advanceSummaryTo(readAt.Add(31 * time.Minute))
 	h.verifyPass()
 	h.noSettlement(settlements, "past the old give-up point with obsolete running suites")
-	if got := h.verifyRequestWrites(writes); got != 3 {
-		t.Fatalf("the listener wrote %d verify requests, want three episodes with one request each", got)
+	if got := h.verifyRequestWrites(writes); got != 1 {
+		t.Fatalf("the listener wrote %d verify requests, want the retired episode alone", got)
 	}
 	if errors := strings.Count(h.loopLogs.String(), "ERROR"); errors != 0 {
 		t.Fatalf("retired episodes logged %d listener errors:\n%s", errors, h.loopLogs.String())
 	}
-	if got := len(h.lines(verifyRetired)); got != 3 {
-		t.Fatalf("retirements logged = %d, want three", got)
+	if got := len(h.lines(verifyRetired)); got != 1 {
+		t.Fatalf("retirements logged = %d, want one", got)
 	}
-	h.assertRunningSuiteReads(3, 3)
+	h.assertRunningSuiteReads(1, 1)
 }
 
 // A verify request of a former head, which the listener's real claim waits on, ends its episode
@@ -967,7 +944,7 @@ func checkObsoleteRunningSuite(t *testing.T, pullState, pullSHA string) {
 // listener logs its give-up ERROR.
 func TestAVerifyRequestOfAFormerHeadEndsItsEpisodeWithNoGiveUp(t *testing.T) {
 	t.Parallel()
-	h, settlements, _ := runningSuiteHarness(t)
+	h, settlements, writes := runningSuiteHarness(t)
 	h.issueInRepository(gitHubRepository, 7)
 	request := h.waitForRequest(0)
 	if request.ClaimID == "" {
@@ -987,8 +964,12 @@ func TestAVerifyRequestOfAFormerHeadEndsItsEpisodeWithNoGiveUp(t *testing.T) {
 	if lines := h.lines(verifyFormerEnded); len(lines) != 1 || number(t, lines[0], "stop_revision") == 0 {
 		t.Fatalf("the end of the former head's episode logged %v, want one line naming its stop's revision", lines)
 	}
-	h.advanceSummaryTo(h.ciClock.Now().Add(2 * time.Minute))
-	h.noSettlement(settlements, "after the former head's episode ended")
+	h.advanceSummaryTo(h.ciClock.Now().Add(31 * time.Minute))
+	h.verifyPass()
+	h.noSettlement(settlements, "past the maximum backoff after the former head's episode ended")
+	if got := h.verifyRequestWrites(writes); got != 1 {
+		t.Fatalf("the listener wrote %d requests for the former head; want the retired episode alone", got)
+	}
 	if strings.Contains(h.loopLogs.String(), listenerVerifyGaveUp) || strings.Contains(h.loopLogs.String(), "ERROR") {
 		t.Fatalf("the listener gave the former head's episode up with an ERROR:\n%s", h.loopLogs.String())
 	}

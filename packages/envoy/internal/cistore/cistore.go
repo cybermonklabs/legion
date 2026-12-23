@@ -368,15 +368,10 @@ type State struct {
 	VerifyHeldAt     int64  `json:"verify_held_at,omitempty"`
 	// VerifyStopped is the snapshot (Hash) of the last settlement episode given up: by the summary
 	// loop (giveUp), its request deleted by Dispatch unanswered or its head's last observation the
-	// bucket's TTL old, or by Dispatch (Writer.RetireVerify), which writes the same transition
-	// (stopEpisode) with the snapshot its claim carries. VerifyStops is how many episodes of that
-	// snapshot were given up in a row, and
-	// VerifyRetryAt the millisecond from which a listener claims the head again: the give-up's
-	// backoff, verifyBackoff doubled at each give-up of the snapshot after its first, up to
-	// verifyBackoffMax (verifyBackoffAfter). VerifyRetryAt is zero for a give-up made once the
-	// head's last observation was the bucket's TTL old: that head is given up for good, and its
-	// record expires. While the record still hashes to VerifyStopped and VerifyRetryAt has not
-	// come, no listener claims the head (verifyStopped); a new observation that moves the snapshot,
+	// bucket's TTL old, or by Dispatch (Writer.RetireVerify). VerifyStops counts consecutive stops
+	// of that snapshot. VerifyRetryAt is the listener give-up's retry time (verifyBackoffAfter).
+	// It is zero after retirement or a TTL-old give-up: the listener schedules no retry.
+	// A new observation that moves the snapshot,
 	// which is any but a run of the merge window's or the merge bot's own (Check.MergeWindow,
 	// Check.MergeBot), ends the stop at once, and so does Dispatch's clear of it
 	// (Writer.ClearVerifyStop), which empties all three.

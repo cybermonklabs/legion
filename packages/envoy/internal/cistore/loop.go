@@ -293,16 +293,14 @@ func (r scheduleReason) String() string {
 // A record is attempted exactly when it is due and carries no fresh claim, held exactly when
 // unsettled, ready and legacyBacklog holds it, and stuck when unsettled, not ready and quiet
 // for heldAfter (heldLineAt); an
-// unsettled record that is not ready waits until then, and so does one given up (verifyStopped)
-// until its backoff runs out.
+// unsettled record that is not ready waits until then. A stopped record with a retry time
+// waits until that time.
 func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReason, int64) {
 	if st.SettledEmitted {
 		return reasonIdle, 0
 	}
 	if verifyStopped(st, now) {
-		// The settlement episode was given up unanswered (giveUp, Writer.RetireVerify): the next
-		// starts once its backoff runs out, and after a give-up for good only a change of the
-		// record, a clear of the stop among them (Writer.ClearVerifyStop), starts one.
+		// Without a retry time only a snapshot change or guarded clear ends the stop.
 		if st.VerifyRetryAt == 0 {
 			return reasonIdle, 0
 		}
