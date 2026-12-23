@@ -114,9 +114,14 @@ func TestWakeTrustKeepsTheSharedPathAndAppliesEachTrustedWakeOnce(t *testing.T) 
 			}
 			// If the genuine shared copy runs first, the event mark can hide a broken boundary.
 			awaitFloor(project, boundary)
-			if line := logLine(logs.String(), "refused a project wake outside the committed boundary",
-				"subject="+row.subject, fmt.Sprintf("stream_seq=%d", malformed.Sequence)); line == "" {
-				t.Errorf("project wake refusal does not name %s at sequence %d:\n%s", row.subject, malformed.Sequence, logs)
+			family := "notifications.legion.*.wake"
+			if row.private {
+				family = "private.*.notifications.legion.*.wake"
+			}
+			line := logLine(logs.String(), "refused a project wake outside the committed boundary",
+				"subject_family="+family, fmt.Sprintf("stream_seq=%d", malformed.Sequence))
+			if line == "" || strings.Contains(line, row.subject) {
+				t.Errorf("project wake refusal must name only family %s at sequence %d:\n%s", family, malformed.Sequence, logs)
 			}
 			put(legionWakeSubject, "shared-and-project", good)
 			sharedSeq := put(legionWakeSubject, "shared-only", good)
@@ -319,40 +324,134 @@ func wakeTestRecord(seq uint64) WakeTrustRecord {
 	return WakeTrustRecord{Project: "CAPTURE", Stream: notificationStream, StreamID: wakeTestStreamID, Sequence: seq, Private: true}
 }
 
-func TestWakeTrustRejectsAConflictingMountOnBoot(t *testing.T) {
+func TestWakeTrustRejectsInvalidMountsWithoutRevokingAValidBoundary(t *testing.T) {
 	t.Parallel()
-	js := testnats.InProcessJetStream(t)
+	for _, row := range []struct {
+		name, refusal string
+	}{
+		{"later-valid-record", "differs from the committed record"},
+		{"beyond-the-tail", "boundary is beyond the current stream"},
+		{"wrong-stream", "does not name the current stream identity"},
+		{"malformed", "unexpected EOF"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			js := testnats.InProcessJetStream(t)
+			stream := testnats.CreateStream(t, js, wakeTestConfig())
+			pool := migratedPool(t)
+			logs := &lockedBuffer{}
+			spec := consumerSpec(logs)
+			spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+			original := publishWakeTestFact(t, js, wakeTestPrivate, "first-boundary")
+			writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(original.Sequence))
+			openIntake(t, js, pool, spec).Close()
+			if err := stream.DeleteConsumer(ctx, wakeTestProject); err != nil {
+				t.Fatal(err)
+			}
+			retained := publishWakeTestFact(t, js, wakeTestPrivate, "after-original")
+			replacement := wakeTestRecord(retained.Sequence)
+			switch row.name {
+			case "beyond-the-tail":
+				replacement.Sequence++
+			case "wrong-stream":
+				replacement.StreamID = "another-incarnation"
+			}
+			if row.name == "malformed" {
+				if err := os.WriteFile(spec.WakeTrustFile, []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeWakeTrustRecord(t, spec.WakeTrustFile, replacement)
+			}
+			applied := make(chan string, 2)
+			defer startConsume(t, js, spec, pool, wakeTestHandler(applied))()
+			held := heldInfo(t, stream, wakeTestProject)
+			if held == nil || held.Config.OptStartSeq != original.Sequence+1 {
+				t.Fatalf("rejected mount disabled recovery at the committed boundary %d: %v", original.Sequence, held)
+			}
+			if line := logLine(logs.String(), "mounted project wake trust record refused", row.refusal); line == "" {
+				t.Fatalf("boot did not report the rejected wake trust record:\n%s", logs)
+			}
+			assertAcknowledgedThrough(t, stream, wakeTestProject, retained)
+			requireWakeTestFact(t, applied, "after-original")
+			var boundary uint64
+			if err := pool.QueryRow(ctx, `select boundary from wake_trust where project = $1 and stream_id = $2`,
+				spec.Project, wakeTestStreamID).Scan(&boundary); err != nil || boundary != original.Sequence {
+				t.Fatalf("committed boundary = %d, %v; want original %d", boundary, err, original.Sequence)
+			}
+		})
+	}
+}
+
+func TestWakeTrustAnInvalidMountDoesNotAuthorizeIntake(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		seed bool
+	}{
+		{"no-committed-row", false},
+		{"committed-boundary-ahead-of-stream", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			js := testnats.InProcessJetStream(t)
+			stream := testnats.CreateStream(t, js, wakeTestConfig())
+			pool := migratedPool(t)
+			logs := &lockedBuffer{}
+			spec := consumerSpec(logs)
+			spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+			if err := os.WriteFile(spec.WakeTrustFile, []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if row.seed {
+				if _, err := pool.Exec(testwait.Context(t), `insert into wake_trust (project, stream_id, boundary, private)
+					values ($1, $2, 100, true)`, spec.Project, wakeTestStreamID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			openIntake(t, js, pool, spec).Close()
+			requireProjectWakeAbsent(t, stream)
+			want := "unexpected EOF"
+			if row.seed {
+				want = "boundary is beyond the current stream"
+			}
+			if line := logLine(logs.String(), "project wake intake refused", want); line == "" {
+				t.Fatalf("boot did not report the invalid activation:\n%s", logs)
+			}
+		})
+	}
+}
+
+type wakeTrustStreamReads struct {
+	jetstream.JetStream
+	reads int
+}
+
+func (j *wakeTrustStreamReads) Stream(ctx context.Context, stream string) (jetstream.Stream, error) {
+	j.reads++
+	return j.JetStream.Stream(ctx, stream)
+}
+
+func TestWakeTrustDoesNotReadTheBrokerAgainWhileWaitingForTheFirstMount(t *testing.T) {
+	t.Parallel()
+	js := &wakeTrustStreamReads{JetStream: testnats.InProcessJetStream(t)}
 	stream := testnats.CreateStream(t, js, wakeTestConfig())
 	pool := migratedPool(t)
-	logs := &lockedBuffer{}
-	spec := consumerSpec(logs)
-	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
-	original := publishWakeTestFact(t, js, wakeTestPrivate, "first-boundary")
-	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(original.Sequence))
-	openIntake(t, js, pool, spec).Close()
-
-	ctx := testwait.Context(t)
-	if err := stream.DeleteConsumer(ctx, wakeTestProject); err != nil {
-		t.Fatal(err)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "absent.json")
+	readers := openIntake(t, js, pool, spec)
+	bootReads := js.reads
+	if bootReads == 0 {
+		t.Fatal("the instrument did not see the boot read")
 	}
-	retained := publishWakeTestFact(t, js, wakeTestPrivate, "after-original")
-	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(retained.Sequence))
-	applied := make(chan string, 2)
-	defer startConsume(t, js, spec, pool, wakeTestHandler(applied))()
-	if line := logLine(logs.String(), "differs from the committed record"); line == "" {
-		t.Fatalf("boot did not report the conflicting wake trust record:\n%s", logs)
+	if p, err := readers.retryProjectWake(testwait.Context(t)); p != nil || err != nil {
+		t.Fatalf("retry with no mount = %v, %v; want neither a durable nor an error", p, err)
 	}
-	held := heldInfo(t, stream, wakeTestProject)
-	if held == nil || held.Config.OptStartSeq != original.Sequence+1 {
-		t.Fatalf("conflicting mount did not reopen at the original boundary %d: %v", original.Sequence, held)
+	if js.reads != bootReads {
+		t.Fatalf("retry with no mount or record sent %d stream reads, want none", js.reads-bootReads)
 	}
-	assertAcknowledgedThrough(t, stream, wakeTestProject, retained)
-	requireWakeTestFact(t, applied, "after-original")
-	var boundary uint64
-	if err := pool.QueryRow(ctx, `select boundary from wake_trust where project = $1 and stream_id = $2`,
-		spec.Project, wakeTestStreamID).Scan(&boundary); err != nil || boundary != original.Sequence {
-		t.Fatalf("committed boundary = %d, %v; want original %d", boundary, err, original.Sequence)
-	}
+	requireProjectWakeAbsent(t, stream)
 }
 
 func TestWakeTrustActivatesAfterBoot(t *testing.T) {
@@ -443,7 +542,8 @@ func TestWakeTrustGivesBackAWakeUntilItsStreamCanBeVerified(t *testing.T) {
 	config := wakeTestConfig()
 	stream := testnats.CreateStream(t, js, config)
 	pool := migratedPool(t)
-	spec := consumerSpec(&lockedBuffer{})
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
 	spec.AckWait = 30 * time.Second
 	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
 	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(0))
@@ -459,6 +559,11 @@ func TestWakeTrustGivesBackAWakeUntilItsStreamCanBeVerified(t *testing.T) {
 		return info != nil && info.AckFloor.Stream < wake.Sequence && info.Delivered.Consumer >= 2
 	}) {
 		t.Fatal("the unverified project wake was not redelivered before AckWait")
+	}
+	line := logLine(logs.String(), "project wake stream could not be verified",
+		"subject_family=private.*.notifications.legion.*.wake", fmt.Sprintf("stream_seq=%d", wake.Sequence))
+	if line == "" || strings.Contains(line, wakeTestPrivate) {
+		t.Errorf("stream verification refusal must name the family and sequence without the private subject:\n%s", logs)
 	}
 	select {
 	case got := <-applied:

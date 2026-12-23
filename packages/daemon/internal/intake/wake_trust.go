@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"strings"
@@ -88,21 +89,22 @@ func (r WakeTrustRecord) validate(project string, info *jetstream.StreamInfo) er
 	return err
 }
 
-var errWakeTrustConflict = errors.New("wake trust record differs from the committed record")
+type wakeTrustLookup struct {
+	record        WakeTrustRecord
+	rejectedMount error
+}
 
-func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, info *jetstream.StreamInfo) (WakeTrustRecord, error) {
-	input, err := readWakeTrustFile(file)
-	if err != nil {
-		return WakeTrustRecord{}, err
+func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, info *jetstream.StreamInfo) (wakeTrustLookup, error) {
+	input, mountErr := readWakeTrustFile(file)
+	if mountErr == nil && input != nil {
+		mountErr = input.validate(project, info)
+	}
+	if mountErr != nil {
+		input = nil
 	}
 	id := consumernames.StreamIdentity(info)
-	if input != nil {
-		if err := input.validate(project, info); err != nil {
-			return WakeTrustRecord{}, err
-		}
-	}
 	var record WakeTrustRecord
-	err = store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if input != nil {
 			if _, err := tx.Exec(ctx, `insert into wake_trust (project, stream_id, boundary, private)
 				values ($1, $2, $3, $4) on conflict (project, stream_id) do nothing`,
@@ -118,10 +120,16 @@ func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, 
 		record.Project, record.Stream, record.StreamID, record.Sequence = project, notificationStream, id, uint64(seq)
 		return record.validate(project, info)
 	})
-	if err == nil && input != nil && record != *input {
-		return record, errWakeTrustConflict
+	if errors.Is(err, pgx.ErrNoRows) && mountErr != nil {
+		return wakeTrustLookup{}, mountErr
 	}
-	return record, err
+	if err != nil {
+		return wakeTrustLookup{}, err
+	}
+	if input != nil && record != *input {
+		mountErr = errors.New("wake trust record differs from the committed record")
+	}
+	return wakeTrustLookup{record: record, rejectedMount: mountErr}, nil
 }
 
 func projectWakeConsumerName(project string) string { return WakeConsumerName(project) + "-project" }
@@ -130,16 +138,18 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 	if c.spec.WakeTrustFile == "" {
 		return nil, nil
 	}
-	trust, err := wakeTrustFor(ctx, c.pool, c.spec.Project, c.spec.WakeTrustFile, info)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	lookup, err := wakeTrustFor(ctx, c.pool, c.spec.Project, c.spec.WakeTrustFile, info)
+	c.waitingForWakeTrustMount = errors.Is(err, pgx.ErrNoRows)
+	if c.waitingForWakeTrustMount {
 		return nil, nil
-	case errors.Is(err, errWakeTrustConflict):
-		// The mount cannot advance the boundary or stop a reader already authorized by it.
-		c.spec.Logger.Error("intake: mounted project wake trust record refused; using the committed record", "error", err)
-	case err != nil:
+	}
+	if err != nil {
 		return nil, fmt.Errorf("validate and commit the project wake trust record: %w", err)
 	}
+	if lookup.rejectedMount != nil {
+		c.spec.Logger.Error("intake: mounted project wake trust record refused; using the committed record", "error", lookup.rejectedMount)
+	}
+	trust := lookup.record
 	subject, err := listenerwire.ProjectWakeSubject(trust.Project, trust.Private)
 	if err != nil {
 		return nil, err
@@ -172,13 +182,7 @@ func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) erro
 			return nil
 		case <-ticker.C:
 		}
-		work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), c.spec.AckWait)
-		stream, err := c.js.Stream(work, notificationStream)
-		var project *projectWake
-		if err == nil {
-			project, err = c.openProjectWake(work, stream.CachedInfo())
-		}
-		cancel()
+		project, err := c.retryProjectWake(ctx)
 		if err != nil {
 			c.spec.Logger.Error("intake: project wake intake refused", "error", err)
 			continue
@@ -187,6 +191,40 @@ func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) erro
 			return c.consumeConsumer(ctx, project.consumer, project.progress, handlers)
 		}
 	}
+}
+
+func (c *Consumers) retryProjectWake(ctx context.Context) (*projectWake, error) {
+	if c.waitingForWakeTrustMount {
+		if _, err := os.Stat(c.spec.WakeTrustFile); errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		c.waitingForWakeTrustMount = false
+	}
+	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), c.spec.AckWait)
+	defer cancel()
+	stream, err := c.js.Stream(work, notificationStream)
+	if err != nil {
+		return nil, err
+	}
+	return c.openProjectWake(work, stream.CachedInfo())
+}
+
+func logProjectWake(ctx context.Context, logger *slog.Logger, level slog.Level, text, consumer, subject string, metadata *jetstream.MsgMetadata, err error) {
+	family := "notifications.legion.*.wake"
+	if strings.HasPrefix(subject, "private.") {
+		family = "private.*.notifications.legion.*.wake"
+	}
+	var fields [6]slog.Attr
+	fields[0], fields[1] = slog.String("consumer", consumer), slog.String("subject_family", family)
+	attrs := fields[:2]
+	if metadata != nil {
+		attrs = append(attrs, slog.Uint64("stream_seq", metadata.Sequence.Stream),
+			slog.Uint64("delivery_seq", metadata.Sequence.Consumer), slog.Uint64("deliveries", metadata.NumDelivered))
+	}
+	if err != nil {
+		attrs = append(attrs, slog.Any("error", err))
+	}
+	logger.LogAttrs(ctx, level, text, attrs...)
 }
 
 func ownProjectWake(subject, project string) bool {
