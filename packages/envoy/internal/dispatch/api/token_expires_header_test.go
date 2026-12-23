@@ -25,18 +25,6 @@ func answeredBy(response *httptest.ResponseRecorder) tokenAnswered {
 	return tokenAnswered{status: response.Code, header: response.Header(), body: response.Body.String()}
 }
 
-// Each answer to a request a personal token makes carries Dispatch-Token-Expires, the token's
-// expires_at exactly as the token list answers it, and no
-// other answer does. The rows run on a server whose person signs in with a session cookie, the
-// credential a person mints and lists tokens with, beside the shared bearer (newCookieServerOn):
-// a token that writes, on a read of each version, on a write and on a write a later gate refuses
-// 403 (the route's scopes, which a token holding person alone lacks for a mint); a read-only
-// token, on a read and on the write its own gate refuses 403 READ_ONLY_TOKEN; and the GET /ws/live
-// upgrade with a token. No header goes on the answer to the cookie, to the shared token, to a
-// revoked token (401 TOKEN_REVOKED) or to an expired one (401 TOKEN_EXPIRED).
-//
-// Each token is minted naming an expiry 6 days ahead to the microsecond, so the header's text is
-// held to every fractional digit the list answers.
 func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

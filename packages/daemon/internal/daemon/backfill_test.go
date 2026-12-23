@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// listingDispatch lists summaries for the project.
 type listingDispatch struct {
 	outboxDispatch
 	summaries []dispatch.IssueSummary

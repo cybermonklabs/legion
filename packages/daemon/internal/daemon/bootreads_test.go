@@ -28,10 +28,6 @@ func TestTheDaemonRefusesAPathWithoutItsLauncherDirectoryFirst(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	launcher := workerbin.LauncherDir(stateDir)
-	// Two directories an operator's PATH could lead with: one holding a gh and a git, one holding
-	// nothing of the three. Both are refused, and only the first is named in the reason. The
-	// first also holds a tmux, which the row that passes needs: boot resolves the daemon's tmux
-	// from this same PATH (resolveTmux), and the refusal names gh, git and jj alone.
 	withGH, empty := t.TempDir(), t.TempDir()
 	for _, tool := range []string{"gh", "git", "tmux"} {
 		if err := execfile.Write(filepath.Join(withGH, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
@@ -92,11 +88,6 @@ func TestTheDaemonRefusesAPathWithoutItsLauncherDirectoryFirst(t *testing.T) {
 	}
 }
 
-// anotherUnixUser is an account of this host that a deployment could name as its pane user: not
-// root, not the daemon's own, and whose own group this process is not a member of, which is
-// what the last row below is about. It is the first system account (uid 1 to 999) that
-// qualifies, `daemon` or `bin` on a Linux host: os/user looks a name or an id up and lists
-// nothing, so the rows read the ids themselves.
 func anotherUnixUser(t *testing.T) paneuser.Account {
 	t.Helper()
 	groups, err := os.Getgroups()
@@ -131,9 +122,6 @@ func anotherUnixUser(t *testing.T) paneuser.Account {
 func TestABootNotInThePaneUsersGroupIsRefused(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	// A PATH led by the launcher directory, as every boot of this runtime is held to, and with
-	// nothing else on it: the sudo of the last row is the one LEGION_SUDO_PATH names, so the row
-	// reads the same refusal on a host that has a sudo of its own and on one that has none.
 	path := "PATH=" + workerbin.LauncherDir(stateDir) + string(filepath.ListSeparator) + t.TempDir()
 	sudo := filepath.Join(t.TempDir(), "sudo")
 	if err := execfile.Write(sudo, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
@@ -144,15 +132,11 @@ func TestABootNotInThePaneUsersGroupIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read this process's own user: %v", err)
 	}
-	// A test process that is root is the root of the second row as well, and reads that row's
-	// refusal for its own user: a daemon that is root may give its panes no user at all.
 	ownUser := "is the daemon's own user"
 	if os.Getuid() == 0 {
 		ownUser = "is root"
 	}
 
-	// A lower-case hex token fits the loader's grammar of a user name, so it reaches the lookup,
-	// whose refusal must not print it.
 	const token = "a3f9c2d17b8e4f6a0c5d9e2b7f1a4c8d"
 	for _, tc := range []struct {
 		name, paneUser string

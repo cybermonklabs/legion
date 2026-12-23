@@ -73,10 +73,6 @@ func pullRequestsRead(t *testing.T, handler http.Handler, issue string) map[stri
 	return reads
 }
 
-// A run's record takes its pull request once, at either path of the step route: the start names
-// acme/widgets#12 and the end, which names none, keeps it; a later write naming #13 or another
-// repository answers the first. A second run of the same step names #13 and keeps its own, and a
-// third, written without one, serves both members as null. Both reads list each run with its own.
 func TestTheStepRouteWritesItsPullRequestOnce(t *testing.T) {
 	t.Parallel()
 	daemon := daemonSessionOf("LEG")
@@ -118,10 +114,6 @@ func TestTheStepRouteWritesItsPullRequestOnce(t *testing.T) {
 	}
 }
 
-// The writes a daemon of the release before sends, which carry neither member, are taken at either
-// path as they were: the start and the end land and the record serves repo and pull_request as
-// null. A body that sends repo "" and pull_request null states neither, as a text left out or sent
-// "" or null states nothing.
 func TestAStepWriteWithoutAPullRequestIsTakenAsBefore(t *testing.T) {
 	t.Parallel()
 	daemon := daemonSessionOf("LEG")
@@ -150,9 +142,6 @@ func TestAStepWriteWithoutAPullRequestIsTakenAsBefore(t *testing.T) {
 	}
 }
 
-// At /api/v2 a body every member of which the record holds as sent writes nothing (putIssueStepV2),
-// so a body that adds the pull request to a record that holds every other member it sends is a
-// change, and lands. The same body sent again answers the record as it stands.
 func TestAV2StepWriteThatAddsAPullRequestIsAChange(t *testing.T) {
 	t.Parallel()
 	daemon := daemonSessionOf("LEG")
@@ -171,10 +160,6 @@ func TestAV2StepWriteThatAddsAPullRequestIsAChange(t *testing.T) {
 	}
 }
 
-// A pull request is stated whole, at either path: a repo without its pull_request, a pull_request
-// without its repo, a pull_request below 1 and a repo that is no owner/name are each 400 STEP_INPUT
-// naming the member, and write nothing. The same write with both in their forms lands, which is
-// the control.
 func TestAStepWriteRefusesAPullRequestOutsideItsForm(t *testing.T) {
 	t.Parallel()
 	daemon := daemonSessionOf("LEG")

@@ -1,10 +1,3 @@
-// results_other_repository_test.go holds POST /api/v1/issues/{key}/results to R17 of the spec of
-// several open pull requests: Dispatch takes a result at a commit that the issue's own repository
-// holds, or that the repository of an open or merged pull request of the issue holds, and refuses a
-// commit only when each of those repositories answers that it holds no such commit. It holds GET
-// to R8 and R18 for such a pull request too: its head is read in its own repository, and its basis
-// names that repository. The test reads each answer as JSON into the types of this file, so it
-// builds at a commit before the rule and fails there on its own assertion.
 package api
 
 import (
@@ -156,7 +149,6 @@ type otherRepositoryBasis struct {
 	Repo        string `json:"repo"`
 }
 
-// String names the basis as a failure message reads it.
 func (b otherRepositoryBasis) String() string {
 	number := "no pull request"
 	if b.PullRequest != nil {
@@ -204,11 +196,6 @@ func otherRepositoryRecord(t *testing.T, handler http.Handler, issue, commit str
 	return response.Code, response.Body.String()
 }
 
-// TestAResultAtTheHeadOfAPullRequestInAnotherRepository: R17, with R8 and R18 at that head.
-// ACME-1's repository is acme/app, and its open pull request #9 is in acme/infra, at J. A result at
-// J is taken, and so is one at a commit that acme/infra holds and no head names; a commit neither
-// repository holds is refused, naming both; and a 503 of acme/infra stores the result, since it is
-// no proof. A check CI proves reads #9's run in acme/infra alone, and #9's basis names acme/infra.
 // If this test fails because it is brittle, delete it.
 func TestAResultAtTheHeadOfAPullRequestInAnotherRepository(t *testing.T) {
 	t.Parallel()
@@ -293,16 +280,6 @@ func TestAResultAtTheHeadOfAPullRequestInAnotherRepository(t *testing.T) {
 	})
 }
 
-// TestAFailedReadOfThePullRequestHeadsRefusesTheRecord: R17, where Dispatch cannot read its own
-// rows of the issue's pull requests. The issue's repository is acme/app, and its open pull request
-// #9 is in acme/infra, at J, which acme/app does not hold. The table of the heads is renamed out of
-// the read's reach, so the record can tell neither that J is #9's head nor that acme/infra is a
-// repository to ask; the issue's links stay readable, and name nothing. A result at J, which GitHub
-// proves acme/app does not hold, is refused 500 INTERNAL and stores nothing, as a failed read of
-// the links is: a 400 RESULT_COMMIT_UNKNOWN there would name acme/app alone, though acme/infra
-// holds J, and a stored result would be taken to be acme/app's. A result at H, which GitHub says
-// acme/app holds, is stored, since no other repository is asked about a commit the issue's own
-// repository holds.
 func TestAFailedReadOfThePullRequestHeadsRefusesTheRecord(t *testing.T) {
 	t.Parallel()
 	github := &otherRepositoryGitHub{
@@ -389,13 +366,6 @@ func otherRepositoryStandingOf(t *testing.T, handler http.Handler, issue string)
 	return standing
 }
 
-// TestAResultStandsOnlyAtAHeadOfItsOwnRepository: a `before_merge` result stands only at a head of
-// the repository its commit is taken to be of. ACME-1's repository is acme/app, and acme/app and
-// acme/infra both hold S. A pass of k1 recorded at S while no head names S is taken to be
-// acme/app's, since acme/app holds it. Then acme/infra#9 opens at S. That pass is no pass at #9's
-// head, a head of another repository: it reads other_commit, and #9 reads no. Compared by its
-// commit alone it stood at #9's head and read #9 yes. The control in the same test: a pass recorded
-// at S once #9's head is S is taken to be acme/infra's, stands at #9's head, and #9 reads yes.
 func TestAResultStandsOnlyAtAHeadOfItsOwnRepository(t *testing.T) {
 	t.Parallel()
 	github := &otherRepositoryGitHub{

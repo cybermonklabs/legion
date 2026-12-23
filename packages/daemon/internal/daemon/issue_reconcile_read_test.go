@@ -21,28 +21,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// These are the reads the issue reconcile makes of a record the reading has run past: what the
-// record takes from the row it read, and what it then fences. Each case keeps the events the read
-// passed and hands them to the daemon afterwards, by a delivery or by the operator's replay of
-// their give-up, and holds the record to the state Dispatch shows. Each has a control that runs
-// the same event with no read before it, which moves the record, so a passing case is not a case
-// that could not fail. The rig is the issue reconcile's own (issueReconcileRig).
-
-// reconcileMerged is a third issue of the stand-in Dispatch, used by the merge-read case alone: a
-// root at done, out of the workflow, whose request for new work waits for its merge read.
 const reconcileMerged = "CAPTURE-962"
 
-// mergedLink is the pull request a person links on reconcileMerged to end that wait.
 const mergedLink = "https://github.com/acme/widgets/pull/7"
 
-// levelServerErrorLine is the Warn line of the issue reconcile's listing that leaves a level issue
-// out of admission because Dispatch answered the read of its event log with a 5xx
-// (listedWriteLeftOut).
 const levelServerErrorLine = "workflow: the issue reconcile leaves out of admission a level issue whose Dispatch event log read Dispatch answered with a server error"
 
-// giveUp records the give-up of event, a Dispatch event of the stand-in's log, at stream sequence
-// seq on the Dispatch durable, as the intake records a message it gave up at its bound
-// (record.Store.NoteFailure, then GiveUpIntakeMessage): the envelope Dispatch published, whole.
 func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq uint64) record.IntakeFailure {
 	t.Helper()
 	id := 1000 + event.Seq
@@ -75,12 +59,6 @@ func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq
 	return given
 }
 
-// replayOf replays the give-up given as `legion intake replay --give-up` does (intake.GiveUps.Replay,
-// built as the daemon builds it in daemon_api.go, admission's HoldsIssue among it): the event read
-// back from the stand-in Dispatch, prepared as the daemon prepares a delivered one, and applied with
-// the rig's handler chain. held false leaves the hold out, as the Go before this change did. A
-// replay reports a message it could not apply inside its answer and not as an error
-// (intake.ReplayFailed and ReplayNoFact), so the answer is the caller's to hold.
 func (r *issueReconcileRig) replayOf(t *testing.T, given record.IntakeFailure, held bool) intake.ReplayAnswer {
 	t.Helper()
 	spec := intake.ConsumerSpec{Project: "CAPTURE", Logger: r.w.log, ReadDispatchEvent: r.client.IssueEvent,
@@ -105,8 +83,6 @@ func (r *issueReconcileRig) replayOf(t *testing.T, given record.IntakeFailure, h
 	return answer
 }
 
-// replay is replayOf with the hold the daemon wires in, held to the one record applied and none
-// left: without that, a case after it would read a record the replay never touched.
 func (r *issueReconcileRig) replay(t *testing.T, given record.IntakeFailure) intake.ReplayAnswer {
 	t.Helper()
 	answer := r.replayOf(t, given, true)
@@ -116,8 +92,6 @@ func (r *issueReconcileRig) replay(t *testing.T, given record.IntakeFailure) int
 	return answer
 }
 
-// readRunning is the view of the running root, failing the test when nothing was read: an
-// empty view (no record, or a rig that read no database) says nothing of the reconcile.
 func readRunning(t *testing.T, what string, got reconcileView) reconcileView {
 	t.Helper()
 	if got.Phase == "" {
@@ -126,7 +100,6 @@ func readRunning(t *testing.T, what string, got reconcileView) reconcileView {
 	return got
 }
 
-// working holds the running root at work in implementing, with its in_progress and its slot.
 func working(t *testing.T, what string, got reconcileView) {
 	t.Helper()
 	if got := readRunning(t, what, got); got.Phase != phase.Implementing || got.Status != "in_progress" || !got.Slot {
@@ -134,9 +107,6 @@ func working(t *testing.T, what string, got reconcileView) {
 	}
 }
 
-// atWork holds the running root at work in implementing, with its in_progress, Dispatch's
-// in_progress recorded at sequence 3 and its slot: where a person's backlog and their move back,
-// at sequences 2 and 3, leave it.
 func atWork(t *testing.T, what string, got reconcileView) {
 	t.Helper()
 	working(t, what, got)
@@ -145,9 +115,6 @@ func atWork(t *testing.T, what string, got reconcileView) {
 	}
 }
 
-// stoppedRoot holds the running root stopped: out of implementing, at Dispatch's backlog. A root
-// the backlog closed lingers, and a lingering root keeps its slot until its linger ends, so the
-// slot says nothing here.
 func stoppedRoot(t *testing.T, what string, got reconcileView) {
 	t.Helper()
 	if got := readRunning(t, what, got); got.Phase == phase.Implementing || got.DispatchStatus != "backlog" {
@@ -155,9 +122,6 @@ func stoppedRoot(t *testing.T, what string, got reconcileView) {
 	}
 }
 
-// leaveUnread puts one event of another issue on the Dispatch consumer's subjects that no consumer
-// reads, so the consumer stands behind the stream's target and admission holds every summary it
-// may hold (admit's applySummary with hold set).
 func (r *issueReconcileRig) leaveUnread(t *testing.T) {
 	t.Helper()
 	if _, err := r.stream.Publish(t.Context(), "notifications.dispatch.issue.CAPTURE-999.issue.updated",
@@ -214,9 +178,6 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 	}
 }
 
-// release lets admission apply what it holds, as the Dispatch consumer's catching up does: the
-// position fact the consume loop applies once the consumer has reached the stream's target, then
-// the passes it owes.
 func (r *issueReconcileRig) release(t *testing.T) {
 	t.Helper()
 	if _, err := intake.ApplyFact(t.Context(), r.w.pool, "dispatch", "reconcile-release",
@@ -226,11 +187,6 @@ func (r *issueReconcileRig) release(t *testing.T) {
 	settleOwedPasses(t, r.w.pool, r.w.handlers...)
 }
 
-// heldDone is the board of the held-row replay: a person closes the running root (done, sequence
-// 2) and moves it back to todo (sequence 3), the intake gives up both events, and the give-up's
-// read finds the row todo at 3 while the Dispatch consumer is behind its stream, so admission holds
-// that row, which moves the record (TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept
-// says what it does at the release). It answers the done's give-up.
 func heldDone(t *testing.T, rig *issueReconcileRig) record.IntakeFailure {
 	t.Helper()
 	done := rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = record.DoneStatus }), 11)
@@ -383,9 +339,6 @@ func TestARecordMadeStaleDuringTheListingIsRepairedWithItsLine(t *testing.T) {
 	rig.assertRepaired(t, reconcileRunning, "status", "backlog", "in_progress")
 }
 
-// waitingRoot adds reconcileMerged to the rig: a root at done, out of the workflow, whose request
-// for new work waits for its merge read (record.Store.QueueMergeRead, which the record reads as
-// Issue.MergeReadWaits). A person ends such a wait by linking the merged pull request.
 func waitingRoot(t *testing.T, rig *issueReconcileRig) {
 	t.Helper()
 	putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: reconcileMerged, Tree: reconcileMerged, Project: "CAPTURE", Title: reconcileMerged,
@@ -407,8 +360,6 @@ func waitingRoot(t *testing.T, rig *issueReconcileRig) {
 		Status: "done", Rank: "C", HandedOver: true, LastSeq: 1})
 }
 
-// linkPullRequest is a person's link of url on key in the stand-in Dispatch: the issue's row shows
-// the link from now on, and its log gains the edit's event, as moveBy's edits do.
 func (d *droppingDispatch) linkPullRequest(t *testing.T, key, url string) intake.DispatchIssue {
 	t.Helper()
 	d.mu.Lock()
@@ -420,8 +371,6 @@ func (d *droppingDispatch) linkPullRequest(t *testing.T, key, url string) intake
 	return d.move(t, key, "external_links", func(*dispatch.IssueSummary) {})
 }
 
-// linksOf is each pull request the record holds as key's link, by repository and number
-// (record.Store.PullRequestLinksOf, the links table, whatever pull requests the daemon has read).
 func linksOf(t *testing.T, rig *issueReconcileRig, key string) []workflow.PullRequestKey {
 	t.Helper()
 	var links []workflow.PullRequestKey
@@ -440,7 +389,6 @@ func linksOf(t *testing.T, rig *issueReconcileRig, key string) []workflow.PullRe
 	return links
 }
 
-// linked holds key's links to want alone, the one pull request a person linked.
 func linked(t *testing.T, rig *issueReconcileRig, key, what string, want workflow.PullRequestKey) {
 	t.Helper()
 	if got := linksOf(t, rig, key); len(got) != 1 || got[0] != want {
@@ -448,8 +396,6 @@ func linked(t *testing.T, rig *issueReconcileRig, key, what string, want workflo
 	}
 }
 
-// refreshesOf is how many reads of its links the standing merge read of key has been asked for
-// (record.Store.RefreshMergeRead's count), and whether one stands at all.
 func refreshesOf(t *testing.T, rig *issueReconcileRig, key string) (int, bool) {
 	t.Helper()
 	var refreshes int
@@ -688,12 +634,8 @@ func TestARecordBehindItsReadTakesNoLinks(t *testing.T) {
 	}
 }
 
-// reconcileUnrecorded is an issue the workflow does not record: a root handed to Legion that
-// Dispatch shows in backlog.
 const reconcileUnrecorded = "CAPTURE-963"
 
-// unrecordedRoot adds reconcileUnrecorded to the stand-in Dispatch's listing and records nothing
-// of it: a root handed to Legion, in backlog at sequence 1.
 func unrecordedRoot(t *testing.T, rig *issueReconcileRig) {
 	t.Helper()
 	rig.client.mu.Lock()

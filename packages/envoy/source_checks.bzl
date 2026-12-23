@@ -7,6 +7,8 @@ _GOFMT_TAG = "envoy-gofmt"
 def envoy_source_checks():
     """Register formatting for this package and a suite for its descendants."""
     package = native.package_name()
+    if (package != "packages/envoy" and not package.startswith("packages/envoy/")) or native.existing_rule("envoy_gofmt_subtree"):
+        return
     go_files = native.glob(["**/*.go"], allow_empty = True)
     checks = []
     if go_files:

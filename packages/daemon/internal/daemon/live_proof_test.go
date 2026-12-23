@@ -45,34 +45,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// liveNATSURLEnv names the running nats-server the script hands the driver. Unset, a driver skips
-// rather than starting a broker of its own, so `go vet -tags e2e ./...` and a plain `go test -tags
-// e2e ./internal/daemon` still compile and run it.
 const liveNATSURLEnv = "LEGION_E2E_NATS_URL"
 
-// liveDaemonLogEnv names the file the booted daemon's own log is written to, at debug, for the
-// run's evidence. Unset, the daemon's log is dropped, as every other test in this package drops
-// it.
 const liveDaemonLogEnv = "LEGION_E2E_DAEMON_LOG"
 
-// liveSettle is how long a step that must see nothing happen watches for it: what it must not see
-// — the boot's sweep of merged pull requests, which runs behind the API, or a notice the outbox
-// publishes after the fact that enqueued it commits — lands after the read that would otherwise
-// end the step, so the step watches this long for it.
 const liveSettle = 3 * time.Second
 
-// composedRole is a role as prompts.Composer.Compose tells one composition from another: the
-// role, and whether its issue is its tree's root, which only an architect's composition reads. It
-// is false for every role but an architect.
 type composedRole struct {
 	role claim.Role
 	root bool
 }
 
-// liveProof is what a run of a live proof holds whatever it proves: the booted daemon, the
-// configuration it was booted with, a JetStream client of the script's broker, the Dispatch and
-// Envoy listener stand-ins the steps read the daemon's own writes back from, and the daemon's own
-// store, which seeds the fixture.
 type liveProof struct {
 	t       *testing.T
 	cfg     config.Config
@@ -85,9 +68,6 @@ type liveProof struct {
 	project string
 }
 
-// newLiveProof is newLiveProofOn over the broker liveNATSURLEnv names, which boot refuses to run
-// without. With no broker named, the test skips, naming script, the driver's own script that
-// starts one: a proof whose script owns a nats-server of its own is driven by that script alone.
 func newLiveProof(t *testing.T, script string) liveProof {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
@@ -97,21 +77,11 @@ func newLiveProof(t *testing.T, script string) liveProof {
 	return newLiveProofOn(t, natsURL)
 }
 
-// newLiveProofOn readies workflowConfig over natsURL for a driver to seed and boot: Dispatch and
-// Envoy's listener answered by the run's own stand-ins, the stream the daemon's intake consumes,
-// and the store opened and migrated. A driver whose proof needs more of the configuration sets it
-// on cfg before it boots: nothing here reads more of it than the project and the store.
 func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 	t.Helper()
 	return newLiveProofWith(t, natsURL, true, true)
 }
 
-// newLiveProofWith is newLiveProofOn that creates the stream the daemon's intake consumes only
-// where createStream is set, and migrates the store only where migrate is set: a run that starts a
-// scratch Dispatch on natsURL gets the stream from startScratchDispatchOn, which provisions it
-// through testnatsstream.Provision, and a create here with another configuration after that start
-// is refused; a run that upgrades a store an earlier release migrated builds that store itself,
-// which the daemon's boot then migrates.
 func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) liveProof {
 	t.Helper()
 	cfg := workflowConfig(t, natsURL)
@@ -121,8 +91,6 @@ func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) 
 	return newLiveProofWithConfig(t, cfg, createStream, migrate)
 }
 
-// newLiveProofWithConfig is newLiveProofWith over cfg, a configuration its caller built, such as
-// one with a store of its own: any stream it creates is on cfg's first broker.
 func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migrate bool) liveProof {
 	t.Helper()
 	p := liveProof{t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), notices: newNoticeListener(), records: record.NewStore()}
@@ -153,8 +121,6 @@ func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migra
 	return p
 }
 
-// log is where the booted daemon writes its own log: the file liveDaemonLogEnv names, appended to
-// across a restart, and nowhere when it names none.
 func (p *liveProof) log() *slog.Logger {
 	p.t.Helper()
 	path := os.Getenv(liveDaemonLogEnv)
@@ -164,17 +130,11 @@ func (p *liveProof) log() *slog.Logger {
 	return slog.New(slog.NewTextHandler(evidenceFile(p.t, path), &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
-// turnStartRecorded is whether the store holds a start of token's turn at or after since, the
-// moment a fake agent took just before it wrote that turn's agent_start. The store keeps
-// LastTurnStart to the microsecond, so since is read at that precision too: a start stamped in
-// the same microsecond is not taken for an earlier one. A read that fails answers false.
 func (p *liveProof) turnStartRecorded(token claim.Token, since time.Time) bool {
 	held, found, err := p.st.ReadClaim(context.Background(), token)
 	return err == nil && found && !held.LastTurnStart.Before(since.Truncate(time.Microsecond))
 }
 
-// evidenceFile opens path, a file of the run's evidence, to append to, and closes it when the test
-// ends: the daemon's own log, and the log of the Dispatch a driver starts beside it.
 func evidenceFile(t *testing.T, path string) *os.File {
 	t.Helper()
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -185,8 +145,6 @@ func evidenceFile(t *testing.T, path string) *os.File {
 	return file
 }
 
-// step runs one of the proof's steps between its `== name` and `ok name (<s>s)` lines, as the
-// repository's live proofs print them.
 func (p *liveProof) step(name string, body func()) {
 	p.t.Helper()
 	started := time.Now()
@@ -195,12 +153,10 @@ func (p *liveProof) step(name string, body func()) {
 	fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
 }
 
-// note prints what a step drove or read, under its heading.
 func (p *liveProof) note(format string, args ...any) {
 	fmt.Printf("   "+format+"\n", args...)
 }
 
-// issue is key as GET /legion/v1/state shows it now.
 func (p *liveProof) issue(key string) api.Issue {
 	p.t.Helper()
 	issue, ok := p.d.state().Issues[key]
@@ -210,16 +166,10 @@ func (p *liveProof) issue(key string) api.Issue {
 	return issue
 }
 
-// githubSubjectPrefix is the subject prefix the daemon's GitHub consumer hears liveRepo's
-// envelopes under (intake.GitHubRepositoryPrefix).
 func (p *liveProof) githubSubjectPrefix() string {
 	return intake.GitHubRepositoryPrefix(ghrepo.MustParse(liveRepo))
 }
 
-// publish puts one Envoy envelope from source on the stream the daemon consumes, and returns its
-// event id. The event id carries the run's own project, since a processed event is deduplicated by
-// its id across the shared database, and a proof's runs share one. A Dispatch event goes through
-// publishDispatch, which numbers it as Dispatch does.
 func (p *liveProof) publish(subject, source, eventID, payload string) string {
 	p.t.Helper()
 	eventID, err := p.tryPublish(subject, source, eventID, payload)
@@ -229,9 +179,6 @@ func (p *liveProof) publish(subject, source, eventID, payload string) string {
 	return eventID
 }
 
-// tryPublish is publish answering what kept its envelope off the stream rather than ending the
-// test: a fake's HTTP handler, which runs off the test's goroutine, where a test may not end,
-// publishes the event its service sends through it (tasksRig.openPull).
 func (p *liveProof) tryPublish(subject, source, eventID, payload string) (string, error) {
 	eventID = p.cfg.Project + "-" + eventID
 	if err := p.putEnvelope(subject, source, eventID, payload); err != nil {
@@ -240,10 +187,6 @@ func (p *liveProof) tryPublish(subject, source, eventID, payload string) (string
 	return eventID, nil
 }
 
-// publishDispatch puts Dispatch's event on the stream the daemon consumes as Dispatch's publisher
-// does, once the run's board stores it (liveDispatch.storeNext): under the board's next event id,
-// which the event takes as its id, and the event id dispatch-<id>, which the daemon reads it back
-// by. It returns that event id.
 func (p *liveProof) publishDispatch(subject string, event map[string]any) string {
 	p.t.Helper()
 	stored, eventID := p.board.storeNext(event)
@@ -251,8 +194,6 @@ func (p *liveProof) publishDispatch(subject string, event map[string]any) string
 	return eventID
 }
 
-// publishEnvelope puts the Envoy envelope of payload from source on the stream the daemon
-// consumes, under eventID as it is.
 func (p *liveProof) publishEnvelope(subject, source, eventID, payload string) {
 	p.t.Helper()
 	if err := p.putEnvelope(subject, source, eventID, payload); err != nil {
@@ -260,7 +201,6 @@ func (p *liveProof) publishEnvelope(subject, source, eventID, payload string) {
 	}
 }
 
-// publishEnvelopeOn publishes through js and reports any failure to the test.
 func publishEnvelopeOn(t testing.TB, js jetstream.JetStream, subject, source, eventID, payload string) {
 	t.Helper()
 	if err := putEnvelopeOn(js, subject, source, eventID, payload); err != nil {
@@ -268,7 +208,6 @@ func publishEnvelopeOn(t testing.TB, js jetstream.JetStream, subject, source, ev
 	}
 }
 
-// putEnvelope answers failures instead of ending the test, including in HTTP handlers.
 func (p *liveProof) putEnvelope(subject, source, eventID, payload string) error {
 	return putEnvelopeOn(p.js, subject, source, eventID, payload)
 }
@@ -289,9 +228,6 @@ func putEnvelopeOn(js jetstream.JetStream, subject, source, eventID, payload str
 	return nil
 }
 
-// publishMergeOf publishes GitHub's merge of the pull request numbered number, issue's, at head
-// onto base, as Envoy relays a GitHub pull-request event closed with merged true (intake's
-// decodePullRequest reads it), and returns its event id. The merge commit is named for the head.
 func (p *liveProof) publishMergeOf(number int, issue, head, base string) string {
 	p.t.Helper()
 	payload, err := json.Marshal(map[string]string{
@@ -306,14 +242,6 @@ func (p *liveProof) publishMergeOf(number int, issue, head, base string) string 
 	return p.publish(subject, "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
 }
 
-// livePullRequestEvent is one GitHub event of a pull request as a live proof publishes it: its
-// action, the pull request numbered number from issue's branch into base, titled title, at head,
-// GitHub's clock of it (updated), for a "closed" event that merged it, the merge commit (merge, ""
-// for any other event) and GitHub's merged_at of that merge, which the daemon's merge snapshot
-// keeps as the time a close waits since (mergedAt, zero for an event that carries none), and, for
-// a synchronize made by a named account, that account (sender) and the head the move left
-// (before), both "" for an event that names no sender, as Envoy's relay named none before it
-// relayed one.
 type livePullRequestEvent struct {
 	action                   string
 	number                   int
@@ -324,9 +252,6 @@ type livePullRequestEvent struct {
 	before, sender           string
 }
 
-// publishPullRequest publishes event under eventID, as Envoy relays a GitHub pull-request event
-// (intake's decodePullRequest reads it), and answers the published message for a caller that
-// waits for the daemon to apply it (waitProcessed).
 func (p *liveProof) publishPullRequest(event livePullRequestEvent, eventID string) string {
 	p.t.Helper()
 	fields := map[string]string{
@@ -353,9 +278,6 @@ func (p *liveProof) publishPullRequest(event livePullRequestEvent, eventID strin
 	return p.publish(subject, "github", eventID, string(payload))
 }
 
-// admit seeds issues, in order, into the next free admission slots in tx. Slot indexes are unique
-// across the shared database, which a pod re-runs every live proof against, so each tree takes the
-// next index after the highest any earlier run left taken.
 func (p *liveProof) admit(ctx context.Context, tx pgx.Tx, issues ...string) error {
 	taken, err := p.records.Slots(ctx, tx)
 	if err != nil {
@@ -374,10 +296,6 @@ func (p *liveProof) admit(ctx context.Context, tx pgx.Tx, issues ...string) erro
 	return nil
 }
 
-// admitReleased records token's claim of role on issue, of issue's own tree, as the release of an
-// idle pod leaves it (supervise.SuspendedByReleased) at launch 1, with session kept, as the
-// registration of its agent records it: the boot's resume by rule resumes no such claim, and a
-// delivery the role is owed wakes it.
 func (p *liveProof) admitReleased(token claim.Token, issue string, role claim.Role, session string) {
 	p.t.Helper()
 	if _, err := p.st.AdmitClaim(context.Background(), supervise.Claim{
@@ -390,9 +308,6 @@ func (p *liveProof) admitReleased(token claim.Token, issue string, role claim.Ro
 	}
 }
 
-// waitProcessed waits for the daemon's processed_events row for the GitHub envelope eventID, which
-// the intake writes in the transaction that applies the event, so what a step reads next follows
-// that event. No route shows the row.
 func (p *liveProof) waitProcessed(eventID string) {
 	p.t.Helper()
 	testwait.Eventually(p.t, "the daemon's processed_events row for github event "+eventID, func() bool {
@@ -405,10 +320,6 @@ func (p *liveProof) waitProcessed(eventID string) {
 	})
 }
 
-// architectNotices is every notice of kind the daemon has published to the role topic of key's
-// architect, each payload replaced by the notice's reason. Every notice a live proof reads is one
-// an architect is told, so the topic is derived here, from the run's own project, and a step names
-// only the issue it drove.
 func (p *liveProof) architectNotices(key, kind string) []listenerPublish {
 	p.t.Helper()
 	architect, err := claim.NewToken(p.project, key, claim.RoleArchitect)
@@ -425,7 +336,6 @@ func (p *liveProof) architectNotices(key, kind string) []listenerPublish {
 	return got
 }
 
-// decodeNotice is the kind and the reason of payload, a notice as the outbox publishes it.
 func decodeNotice(t testing.TB, payload string) (kind, reason string) {
 	t.Helper()
 	var notice struct {
@@ -438,9 +348,6 @@ func decodeNotice(t testing.TB, payload string) (kind, reason string) {
 	return notice.Kind, notice.Reason
 }
 
-// waitArchitectNotices polls until the daemon has told key's architect count notices of kind, and
-// returns them as architectNotices does. The wait's failure names the count, the kind and the
-// issue, which is all a step would say of it.
 func (p *liveProof) waitArchitectNotices(key, kind string, count int) []listenerPublish {
 	p.t.Helper()
 	var got []listenerPublish

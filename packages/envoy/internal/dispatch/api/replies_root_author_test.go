@@ -16,12 +16,6 @@ func sessionMessage(t *testing.T, handler http.Handler, issueKey string, input m
 	return decodeBody[model.Message](t, response)
 }
 
-// Each Reply row names the actor who wrote its thread's root, as the root's author is stored: the
-// asker of an ask, the author of a comment thread's root comment and of a message thread's root
-// message, and the Legion daemon's session for a message thread the daemon started. Bob wrote
-// every root but the daemon's, Alice wrote in each thread after it, and a session wrote last, so
-// the root's writer is neither the reader nor the newest reply's author. An Agent row, whose root
-// is always the caller's own message, carries none.
 func TestMyRepliesCarriesTheRootAuthor(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _, _ := directConversationFrom(t, "alice")

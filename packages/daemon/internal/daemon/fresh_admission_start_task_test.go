@@ -68,10 +68,6 @@ func TestAFreshAdmissionGivesItsArchitectItsStartTask(t *testing.T) {
 	if len(prompts) != 1 || prompts[0].Message != pending.Task {
 		t.Fatalf("the architect was prompted %#v, want the one start task %q in its first turn", prompts, pending.Task)
 	}
-	// The arms are read on every pass of the project, so one runs here with the architect up and
-	// holding the task it was sent. A controller is registered for that pass, since the daemon
-	// queues no wake while none is (admit's wakeStalledArchitects): a wake could be queued there,
-	// and the outbox is read as well as the reading itself.
 	registerProjectController(t, r.pool, mainPathProject)
 	r.admitPass()
 	if reasons := architectStalledWakes(t, r.pool, mainPathRoot); len(reasons) != 0 {

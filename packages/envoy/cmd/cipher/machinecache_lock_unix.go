@@ -1,10 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/machinecache_lock_unix.go
-//
-// The flocks of the machine cache (machinecache.go): the one that pairs its key.pem and
-// enrollment, and the one that orders writers of its Google exchange audience. A flock is
-// released by the process ending too, so a command killed while it holds one leaves no stale lock.
 package main
 
 import (

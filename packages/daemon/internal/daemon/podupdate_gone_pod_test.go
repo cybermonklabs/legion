@@ -1,27 +1,5 @@
 package daemon
 
-// A round over a pod its claims no longer record, as dispatch://INFRA-1583's implementer claim held
-// one from 2026-11-12 (dispatch://INFRA-3276, R5). Round `pod:0a389176…` was ended by its own
-// replacement, which posted the end to every member's machine. Four machines took it; the
-// implementer's was in a relaunch, the daemon stopped before it took the post, and the post went
-// with the daemon, since it lives in memory alone. The boot restored the round from the store,
-// every claim came to record the pod that replaced the round's own, and that pod still drifted, so
-// the sweep read the round as one to carry on. No answer could end it, it held the implementer's
-// next task, and it held the one open-round slot `pod_update_max_open_rounds` gave the project,
-// for 13 hours, until a person cleared it by hand.
-//
-// The other fault of this file is the same end made again at every sweep (dispatch://INFRA-4109
-// R6). On OSS Verify's daemon on 2026-11-18, OSSV-522's round replaced its pod at 07:13:36Z. The
-// implementer's machine was in a relaunch, and it takes the events posted to it only once that
-// relaunch is done, so its claim kept the round. Every sweep from 07:14:31Z to 07:24:31Z decided
-// the round again and posted the end again, 11 times, and the implementer took the 11 ends at
-// once at 07:25:09Z.
-//
-// The first test uses nothing INFRA-3276's change adds: laid over the commit before that change,
-// it fails there, because the round stays open after the sweep and the issue waiting for the slot
-// stays held. The tests of R6 fail over the commit before R6's change: there each sweep decides
-// the ended round again, posts its end again, writes on the issue again, and counts a slot for it.
-
 import (
 	"context"
 	"slices"
@@ -54,24 +32,17 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 		held       = "outbox:7"
 	)
 	rig := newPodUpdateRig(t,
-		// The member the end never reached: it answered the round before the round's own
-		// replacement, and its relaunch came up in the pod that replaced the round's own, which
-		// it records, leaving the round as that pod left it (supervise's leftPodRoundAt).
 		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion(),
 			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, signalled: true, left: podUpdateRound},
-		// The members the end did reach: in no round, and in that same pod.
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion(),
 			pod: podUpdateReplacementPod},
 		podUpdateRole{role: claim.RoleReviewer, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion(),
 			pod: podUpdateReplacementPod},
 	)
-	// The pod in the place of the round's own was built before the change the round was opened
-	// for, so it has drifted as that pod had.
 	rig.drifts(podUpdateDrift)
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 	waitingToken := rig.driftingIssue(waiting, waitingPod)
 
-	// The implementer's next phase task, which the round it answered holds back from it.
 	implementer := rig.tokens[claim.RoleImplementer]
 	rig.handle(claim.RoleImplementer, supervise.RequestDeliver{Claim: implementer, ID: held,
 		Task: "Carry the implementation on.", Phase: phase.Implementing, Generation: 1})
@@ -83,8 +54,6 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 
 	rig.tick()
 
-	// The one sweep ends the round: the end reaches the machine through its own queue, and the
-	// machine writes the claim before it decides anything else.
 	rig.awaitClaim(claim.RoleImplementer, "its round over the pod that went to end at the sweep that read the claims recording another pod",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	stored, err := rig.sup.EveryClaimOfProject(rig.ctx)
@@ -151,8 +120,6 @@ func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	}
 	rig.settleAll()
 
-	// The replacement ends every process of the pod: the pod is gone once ReplacePod returns, and
-	// the tester's machine is relaunching its process when the sweep posts the end.
 	var release func()
 	rig.s.runtime = &podReplacedThen{Runtime: rig.rt, then: func() {
 		rig.podGone()
@@ -278,8 +245,6 @@ func TestARoundOverAGonePodIsEndedAgainAfterARestart(t *testing.T) {
 		t.Fatalf("the first daemon logged the end of the round %d times, want once", n)
 	}
 
-	// The daemon stops with the tester's end still queued behind its relaunch, and the end goes
-	// with the daemon. Each role then runs in the pod in the gone pod's place.
 	rig.sup.halt()
 	release()
 	rig.displacedInto(claim.RoleImplementer, podUpdateReplacementPod)
@@ -314,11 +279,6 @@ func TestARoundOverAGonePodIsEndedAgainAfterARestart(t *testing.T) {
 	}
 }
 
-// driftingIssue seeds an issue beside the rig's own: a tree of its own, with one ready
-// implementer in pod, a pod the runtime answers drifted, supervised by the rig's daemon as a boot
-// restores a claim. It is the issue the project's open-round limit holds back while another holds
-// the one slot, and it answers its implementer's claim. The rig's own drifts scripts the rig's
-// issue alone, so this issue stays drifted whatever a test scripts of that one.
 func (r *podUpdateRig) driftingIssue(key, pod string) claim.Token {
 	r.t.Helper()
 	token := mustClaimToken(r.t, key, claim.RoleImplementer)
@@ -348,8 +308,6 @@ func (r *podUpdateRig) driftingIssue(key, pod string) claim.Token {
 	return token
 }
 
-// machineClaim is the claim of token as its machine holds it: claimOf by token, which also reads a
-// claim of an issue the rig's roles do not name (driftingIssue, secondIssue).
 func (r *podUpdateRig) machineClaim(token claim.Token) supervise.Claim {
 	r.t.Helper()
 	m, ok := r.sup.Machine(token)
@@ -359,10 +317,6 @@ func (r *podUpdateRig) machineClaim(token claim.Token) supervise.Claim {
 	return m.Claim()
 }
 
-// podUpdateEnds counts, by claim, the round ends each machine's feed handed it to decide
-// (supervise.PodUpdateEnded, podUpdateRigOptions.beforeDecision). It counts each end the machine
-// took, the ones that found the claim in no round included, and no end that went with a stopped
-// daemon.
 type podUpdateEnds struct {
 	mu    sync.Mutex
 	taken map[claim.Token]int
@@ -377,24 +331,18 @@ func (e *podUpdateEnds) count(token claim.Token, ev supervise.Event) {
 	e.taken[token]++
 }
 
-// of is how many ends token's machines took, over every daemon of the rig (restart).
 func (e *podUpdateEnds) of(token claim.Token) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.taken[token]
 }
 
-// newPodUpdateRigCountingEnds is newPodUpdateRig with the ends each machine takes counted.
 func newPodUpdateRigCountingEnds(t *testing.T, roles ...podUpdateRole) (*podUpdateRig, *podUpdateEnds) {
 	t.Helper()
 	ends := &podUpdateEnds{taken: map[claim.Token]int{}}
 	return newPodUpdateRigWith(t, podUpdateRigOptions{beforeDecision: ends.count}, roles...), ends
 }
 
-// podUpdateEndLines is the line the sweep logs as it ends a round, for each way a round ends: its
-// own replacement, its pod gone with another pod recorded in its place, its pod read gone with
-// every member answered, its pod gone with a member that had not answered and ran a worker in it,
-// and its pod gone where each member that had not answered ran no worker in it.
 var podUpdateEndLines = []string{
 	podUpdateReplacedLine,
 	podWentOverLine,
@@ -403,8 +351,6 @@ var podUpdateEndLines = []string{
 	podWentNoWorkerLine,
 }
 
-// endsLogged is how many times the sweep logged the end of round on the rig's issue, by any of
-// the ways a round ends (podUpdateEndLines).
 func (r *podUpdateRig) endsLogged(round string) int {
 	r.t.Helper()
 	ended := 0
@@ -418,7 +364,6 @@ func (r *podUpdateRig) endsLogged(round string) int {
 	return ended
 }
 
-// storedRound is the round role's claim records in the store, which is what a sweep reads.
 func (r *podUpdateRig) storedRound(role claim.Role) string {
 	r.t.Helper()
 	for _, c := range r.snapshot() {
@@ -430,16 +375,6 @@ func (r *podUpdateRig) storedRound(role claim.Role) string {
 	return ""
 }
 
-// holdRelaunch ends role's process and holds the relaunch that follows inside Resume, as a
-// relaunch into a pod being built holds a machine for minutes (holdNextResume). The observation
-// goes on the claim's own queue, as the runtime's observations do, so every event posted to the
-// claim after it waits behind the relaunch, the round's end among them. displaced says the daemon
-// replaced the pod the process ran in (runtime.Observation.Displaced), and pod is the pod the
-// relaunch comes up in.
-//
-// It returns once the machine is inside Resume. release lets the Resume go on and registers the
-// role in pod, as its new process does. A test that stops before it releases is released at its
-// cleanup, ahead of the supervisor's stop, which waits for the held decision.
 func (r *podUpdateRig) holdRelaunch(role claim.Role, displaced bool, pod string) (release func()) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -463,16 +398,11 @@ func (r *podUpdateRig) holdRelaunch(role claim.Role, displaced bool, pod string)
 	}
 }
 
-// awaitPosted waits until role's machine has decided every event posted to it so far, the round's
-// ends among them (awaitPostedOf).
 func (r *podUpdateRig) awaitPosted(role claim.Role) {
 	r.t.Helper()
 	r.awaitPostedOf(r.tokens[role], "the "+string(role)+"'s machine")
 }
 
-// awaitPostedOf waits until the machine of token's claim has decided every event posted to it so
-// far: a mark goes on the claim's queue behind them (supervisor.drained). who names the machine in
-// a failure.
 func (r *podUpdateRig) awaitPostedOf(token claim.Token, who string) {
 	r.t.Helper()
 	done := make(chan struct{})
@@ -484,10 +414,6 @@ func (r *podUpdateRig) awaitPostedOf(token claim.Token, who string) {
 	}
 }
 
-// podReplacedThen is the rig's runtime with what follows a pod's replacement run inside the
-// replacement: ReplacePod returns once the pod is gone (the Sandbox runtime's awaitPodGone), and
-// by then every role process of the pod has ended and each machine relaunches its own. then runs
-// once, after the fake has made the replacement and before the sweep posts the round's end.
 type podReplacedThen struct {
 	*fake.Runtime
 	then func()

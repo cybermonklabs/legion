@@ -44,27 +44,6 @@ var (
 	notKnownPass   = model.PassStandsUnknown + " (" + model.PassStandsReasonReadFailed + ")"
 )
 
-// TestAFailedDiscoveryLeavesTheCheckNotKnown reads, for each way the discovery of a result's
-// commit can fail, an issue whose pull request 41 is open at headCommit, where k1 holds a pass and
-// k3 a fail, and whose k1 holds passes at commits no head names. Each row runs on a Dispatch of its
-// own, for a writer and for a read-only caller, and asserts what the HTTP answer and the stand-in's
-// requests show: the result at a commit whose discovery failed, and every other result of its check
-// at a commit no basis names, reads unknown for read_failed, never other_commit; each result at a
-// head stands there; and each `before_merge` check whose heads the discovery could add to reads
-// unknown for read_failed, from yes and from no alike, each subject keeping its own state. The rows
-// of an `after_merge` or `default_branch` check (d1, m1) hold the branch rule: with no known merge
-// a failed discovery in any repository leaves every result and the pass unknown for read_failed
-// and keeps every basis, and with a known merge only the results of the repository whose discovery
-// failed read unknown, the pass following the newest result that counts. The rows named controls
-// hold the answers no failed discovery changes. Where every read answers, one read asks GitHub
-// once for a linked repository that two results' rows spell in two cases and once for the pull
-// requests of their commit in it, each result standing where a read of one spelling places it and
-// naming the repository as its row does, and once in each repository for the pull requests of a
-// commit the issue's own repository and a linked one share. Two results of a branch check (k5, k4)
-// at one commit of a linked repository their rows spell in two cases ask GitHub once for the
-// repository and once for the comparison of its branch with the commit, whether GitHub answers
-// that comparison or answers it 404, each result answering as a read of its own spelling alone
-// answers it and naming the repository as its row does.
 // If this test fails because it is brittle, delete it.
 func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 	t.Parallel()
@@ -1082,15 +1061,6 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 	})
 }
 
-// TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo holds TestAFailedDiscoveryLeavesTheCheckNotKnown's
-// rule for the checks whose Verification document names a ci_repo: a check CI proves whose heads
-// the failed discovery could add to reads unknown for read_failed, its subject keeping its runs'
-// answer, while one whose ci_repo names another repository keeps its answer; a branch check
-// scoped by ci_repo with no known merge reads unknown for read_failed when the discovery of a
-// repository that could hold its merge fails; a default_branch check scoped to the issue's own
-// repository keeps its answer when only a linked discovery fails; and a default_branch check scoped
-// to a linked repository keeps the check's spelling of that repository when the result's row spells
-// it in another case.
 // If this test fails because it is brittle, delete it.
 func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 	t.Parallel()
@@ -1214,14 +1184,6 @@ const (
 	linkedTrunkPass = "d1's pass at a commit of the linked repository"
 )
 
-// TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails reads, through the real route, a result's
-// commit GitHub names an open pull request of the issue for, headed at that commit, while the
-// test's own database refuses the write of that pull request's row: once with no row of the answer
-// written before it, and once after an earlier row of the same answer is written. The read whose
-// store failed answers from what GitHub answered it, as the read whose store succeeds answers, and
-// lets the commit go with no claim, failed mark or settle, so the next read, a writer's or a
-// read-only caller's, asks GitHub at once and answers the same; the row written before the failure
-// stays stored. Each failure's control is a Dispatch of its own whose store succeeds.
 // If this test fails because it is brittle, delete it.
 func TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails(t *testing.T) {
 	t.Parallel()
@@ -1281,14 +1243,6 @@ func TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails(t *testing.T) {
 	}
 }
 
-// TestCancelledClaimedDiscoveryReleasesTheClaimImmediately cancels a writer's results read while
-// the read holds a commit's claim and waits on GitHub for that commit's pull requests, on the path
-// where the read claims the commit after its speculative reads: a claim another read holds makes
-// those reads pass the commit over, and the results clock moves past that claim's span while the
-// read waits between the two (server.resultsPrefetched), so the read's own claim is granted and it
-// asks GitHub itself. Once the cancelled read has returned, no claim, failed mark or settle holds
-// the commit, and the next read asks GitHub at once and stands its result at the head GitHub names.
-// TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers holds the speculative reads' own path.
 func TestCancelledClaimedDiscoveryReleasesTheClaimImmediately(t *testing.T) {
 	t.Parallel()
 	rig := newDiscoveryRig(t, fixtureAppPEM(t), "FDX")

@@ -14,7 +14,8 @@ the go_test of the package compiled with the tag, which go_tagged_inner (//bazel
 writes, tagged ci-inner and manual, so only a public test runs it. With services, the runner runs
 under a rules_itest service_test that starts the servers first (bazel/go/services.bzl), in the
 sandbox under block-network, composed as every shell service owner's is (service_runner_test,
-//bazel/sh:defs.bzl). The deadline bounds service startup and the test run.
+//bazel/sh:defs.bzl). with-tools.sh readies any declared runtime tools before the runner.
+The deadline bounds service startup and the test run.
 
 No test depends on another having run, and no two write one directory.
 
@@ -65,6 +66,7 @@ build the same app twice on every change to it.
 """
 
 load("//bazel/sh:defs.bzl", "service_runner_test")
+load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
 
 _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
 
@@ -73,8 +75,6 @@ _CHECK = "//packages/envoy/scripts:require_one_go_test_pass"
 _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 
 _WRAPPER = "//bazel/go:wrapper.sh"
-
-_BUN = "@bun//:bun"
 
 def _is_label(value):
     return value.startswith("//") or value.startswith(":") or value.startswith("@")
@@ -92,6 +92,7 @@ def dispatch_build_test(
         args = [],
         services = [],
         tags = [],
+        tools = [],
         **kwargs):
     """A two-build scenario.
 
@@ -115,6 +116,7 @@ def dispatch_build_test(
       args: the inner's arguments after the filter.
       services: the servers the target starts before the tests (bazel/go/services.bzl).
       tags: the target's tags.
+      tools: runtime tools that with-tools.sh readies before the runner.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
     if (tag == None) == (test == None):
@@ -143,8 +145,8 @@ def dispatch_build_test(
         files.append(label)
     if base:
         runner_args += ["--base-build", "$(rlocationpath %s)" % base]
-    runner_args += ["--tool", "$(rlocationpath %s)" % _BUN, "--wrapper", "$(rootpath %s)" % _WRAPPER]
-    runner_tools = [_WRAPPER, _BUN]
+    runner_args += ["--wrapper", "$(rootpath %s)" % _WRAPPER]
+    runner_tools = [_WRAPPER]
     inner_args = []
     if tag:
         runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
@@ -159,9 +161,19 @@ def dispatch_build_test(
         if label not in files:
             files.append(label)
     env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
+    runner = _RUNNER
+    if tools:
+        declared = tool_attributes(tools)
+        env.update(declared.env)
+        env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % _RUNNER
+        files = merge_data(files, declared.data)
+        if "env_inherit" in kwargs:
+            kwargs["env_inherit"] = [variable for variable in kwargs["env_inherit"] or [] if variable not in declared.env]
+        runner = "//bazel/tools:with-tools.sh"
+
     service_runner_test(
         name = name,
-        runner = _RUNNER,
+        runner = runner,
         args = runner_args,
         data = files,
         env = env,

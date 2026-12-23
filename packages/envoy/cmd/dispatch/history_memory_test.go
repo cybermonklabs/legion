@@ -103,6 +103,7 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			t.Parallel()
 			run := memorySnapshotRunKey(t)
 			writes := memorySnapshotFromSeed(t, "writes "+history.name+" "+run, func(t *testing.T, memory *memoryHarness) createdIssue {
+				t.Logf("building the log of the history %q", history.name)
 				writer := memory.startWriter(t, "GOGC=200")
 				issue := history.write(t, writer)
 				artifactID := issue.PrimaryArtifactID

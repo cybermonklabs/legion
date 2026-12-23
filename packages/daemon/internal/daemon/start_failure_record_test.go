@@ -27,8 +27,6 @@ func TestTheDaemonRecordsAFailedStartAgainstTheStepsLiveObligation(t *testing.T)
 	held, let := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(let) })
 	t.Cleanup(release)
-	// The fake records each Spawn before it runs this hook, so the newest call is the one asking. The
-	// planner's launch and every other claim's pass through.
 	var tries atomic.Int32
 	hold := func(ctx context.Context) error {
 		if calls := r.rt.CallsOf("Spawn"); calls[len(calls)-1].Spec.Claim != implementer {
@@ -51,8 +49,6 @@ func TestTheDaemonRecordsAFailedStartAgainstTheStepsLiveObligation(t *testing.T)
 	r.plan()
 	testwait.Receive(t, "the implementer's second spawn, after the refused first", held)
 
-	// The machine records the failure before it tries the launch again, so the row stands by the
-	// second spawn; the bound only allows for a first write the store did not take.
 	var recorded string
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the refused spawn recorded against the implementer step's live obligation", func() bool {
 		err := r.st.Pool().QueryRow(context.Background(), `select s.last_error from core_start_errors s

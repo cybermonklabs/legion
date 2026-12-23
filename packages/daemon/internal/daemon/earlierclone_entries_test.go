@@ -72,7 +72,6 @@ func TestTheEarlierCloneReadPassesEachEntryAPaneLeftOfItsOwn(t *testing.T) {
 				cfg, panes := standInPaneUser(testConfig(t), account, &paneUserSwitch{})
 				o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 				o.paneUser = panes
-				// The first boot under the pane user makes the rows the pane writes in.
 				if _, err := prepare(cfg, quietLogger(), o); err != nil {
 					t.Fatalf("the first boot under the pane user: %v", err)
 				}

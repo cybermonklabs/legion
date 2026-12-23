@@ -135,7 +135,6 @@ type listCorpus struct {
 	census     listCorpusCensus
 }
 
-// String is the corpus's own report, which each test prints as its first line.
 func (c listCorpus) String() string {
 	return fmt.Sprintf("corpus: %d issues over %d projects, %d done and %d with a parent; %d live priorities and 1 gone; "+
 		"%d issues advancing a live priority, %d of them stating one of their own over %d trees at most %d levels deep; "+

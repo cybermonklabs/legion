@@ -1,20 +1,5 @@
 package daemon
 
-// The pull request a correction leaves behind: Dispatch moved the issue to another
-// repository and the daemon's record followed it (record.Store.CorrectIssueRepository), while the
-// pull request the issue opened before the correction is still open on the repository the issue
-// has left. The correction moves the issue's row alone, so the pull request's row keeps the
-// repository it was opened on, and the daemon matches every GitHub fact to an issue by the
-// repository the record names now (workflow's ownPullRequest and issueForBranch): no event of
-// that pull request reaches the issue any longer.
-//
-// That is a state a role reads rather than a loss nobody sees. These tests read the two halves of
-// it: the launch read of the record (workflowRuntime.issueLaunchRepository, over a real
-// PostgreSQL) and the sentences the next task of every claim of the issue carries
-// (addressingFragment, through the daemon's own specs). The record's own half, what `read_record`
-// shows, is covered where the correction's other keys are (api's
-// TestTheStateShowsARepositoryCorrectionAndAChangeStillToBeApplied).
-
 import (
 	"context"
 	"strings"
@@ -33,34 +18,22 @@ import (
 )
 
 const (
-	// leftPullRequestKey is the recorded issue these tests correct, and leftPullRequestProject
-	// the Dispatch project it belongs to.
 	leftPullRequestKey     = "LEGION-500"
 	leftPullRequestProject = "legion"
-	// leftRepo is the repository the issue was recorded on and opened its pull request on, and
-	// workedRepo the one Dispatch moved it to.
-	leftRepo   = "acme/widgets"
-	workedRepo = "zeta/tools"
-	// leftPullRequestNumber is the pull request the issue opened on leftRepo.
-	leftPullRequestNumber = 1251
+	leftRepo               = "acme/widgets"
+	workedRepo             = "zeta/tools"
+	leftPullRequestNumber  = 1251
 )
 
-// leftPullRequestMoment is the moment the correction was applied, which the task names.
 var leftPullRequestMoment = time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC)
 
-// correctionSentences is what every launch of a corrected issue is told about the correction
-// itself, which the pull request's sentences follow.
 const correctionSentences = "The daemon changed your issue's repository from acme/widgets at 2026-11-12T09:30:00Z. " +
 	"Your issue's branch and your issue's pull request are on acme/widgets. " +
 	"Your work on this issue is on zeta/tools now."
 
-// leftPullRequestSentences name the pull request the correction left open on the repository the
-// issue has left, and what the daemon does with its events from then on.
 const leftPullRequestSentences = "The pull request acme/widgets#1251 is open on acme/widgets. " +
 	"The daemon does not apply GitHub events of that pull request to this issue."
 
-// leftPullRequestRig is one test's daemon: the workflow's own record reads over a database of its
-// own, and the specs that build a launch from them, which is the pair a task is rendered by.
 type leftPullRequestRig struct {
 	t       *testing.T
 	pool    *store.Pool
@@ -84,8 +57,6 @@ func newLeftPullRequestRig(t *testing.T, at ...phase.Phase) *leftPullRequestRig 
 		t.Fatal(err)
 	}
 	r := &leftPullRequestRig{t: t, pool: isolatedOutboxPool(t), records: record.NewStore(), token: token}
-	// The launch read is the workflow's own, over this test's database: nothing of it is faked,
-	// so what the task names is what the record holds.
 	w := launchReadRuntime(r.pool, r.records, quietLogger(), leftRepo, workedRepo)
 	r.specs = specs{
 		stateDir: r.t.TempDir(), project: leftPullRequestProject, prompts: composer,
@@ -98,8 +69,6 @@ func newLeftPullRequestRig(t *testing.T, at ...phase.Phase) *leftPullRequestRig 
 	return r
 }
 
-// opens records a pull request of the issue on repo, in state, as a GitHub fact of that
-// repository does (workflow's pullRequestOpened).
 func (r *leftPullRequestRig) opens(repo string, number int, state record.PullRequestState) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -111,14 +80,11 @@ func (r *leftPullRequestRig) opens(repo string, number int, state record.PullReq
 	}
 }
 
-// corrects moves the record onto repo at branch, keeping the repository it left and the moment,
-// as the workflow's own pass does (workflow.(*Engine).ApplyRepositoryChange).
 func (r *leftPullRequestRig) corrects(repo, branch string) {
 	r.t.Helper()
 	correctRecord(r.t, r.pool, r.records, leftPullRequestKey, repo, branch, leftPullRequestMoment)
 }
 
-// task is the addressing sentence the next launch of the issue's implementer is told.
 func (r *leftPullRequestRig) task() string {
 	r.t.Helper()
 	spec, err := r.specs.SpawnSpec(context.Background(), supervise.Claim{Token: r.token, Issue: leftPullRequestKey,
@@ -195,13 +161,9 @@ func TestRepositoryCorrectionNamesThePullRequestLeftOnTheRepositoryTheIssueLeft(
 		t.Fatalf("the task of a corrected issue whose pull request is open on the repository it left = %q, want it to end with %q",
 			task, correctionSentences+" "+leftPullRequestSentences)
 	}
-	// Both repositories are named with it: the one the issue works now, before the correction's
-	// sentences, and the one it left, in them and in the pull request's own.
 	if !strings.Contains(task, "Your issue's repository is zeta/tools (default branch release/v7.1);") {
 		t.Fatalf("the task = %q, want the repository the issue works now named before the correction", task)
 	}
-	// The second launch of the same claim is told it again: the pull request stays on acme/widgets
-	// for the life of the issue, so nothing stops saying so.
 	if again := r.task(); again != task {
 		t.Fatalf("the second launch's task = %q, want the first's %q", again, task)
 	}

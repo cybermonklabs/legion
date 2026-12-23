@@ -44,14 +44,6 @@ func askPodUpdate(h *harness, grant, issue string) *httptest.ResponseRecorder {
 	return h.request(http.MethodPost, "/legion/v1/issues/pod-update", PodUpdateRequest{GrantID: grant, Issue: issue}, nil)
 }
 
-// The route takes the controller's grant alone, a Dispatch issue key, and an issue of the
-// daemon's own project, and each refusal is made before the daemon is asked anything: a phase
-// worker's grant is 403 CONTROLLER_REQUIRED, a key that is no issue key 400 INVALID_ISSUE, and an
-// issue of another project 404 NO_CLAIM, the code the agent actions give the one form another
-// project's claim takes there, a claim this daemon does not supervise.
-//
-// The negative control is any of the three checks undone: the stand-in daemon is then asked, and
-// answers the round with 200.
 func TestThePodUpdateNeedsAControllerGrantAnIssueKeyAndAnIssueOfTheDaemonsProject(t *testing.T) {
 	t.Parallel()
 	h, asked, _ := podUpdateHarness(t, func(string) (PodUpdateResponse, error) { return podUpdateAnswer, nil })
@@ -82,14 +74,6 @@ func TestThePodUpdateNeedsAControllerGrantAnIssueKeyAndAnIssueOfTheDaemonsProjec
 	}
 }
 
-// What the daemon answers is the route's answer: the round with 200, and one log line naming the
-// caller, the issue and the round; each refusal with its own status and code and the daemon's
-// sentence unchanged, since that sentence names the issue, the pod or the limit, and a Retry-After
-// in whole seconds where the refusal names a wait and none where it names none; and a failure of
-// the daemon's own read with 500 POD_UPDATE_FAILED.
-//
-// The negative control is the refusals answered as one failure (every one 500): each row of the
-// table below names the code it reads.
 func TestThePodUpdateAnswersTheDaemonsRoundOrItsRefusal(t *testing.T) {
 	t.Parallel()
 	refusals := map[string]struct {

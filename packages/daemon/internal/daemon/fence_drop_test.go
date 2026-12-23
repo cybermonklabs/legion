@@ -135,7 +135,6 @@ func TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne(t *testing.T) {
 	racing := &factPutsTheFenceAgain{t: t, Store: records, pool: pool}
 	runner := &outbox{pool: pool, records: racing, log: quietLogger(), handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
-	// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired).
 	lingered := time.Now().Add(-time.Hour)
 	parent := "LEGION-208"
 	ended := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -150,8 +149,6 @@ func TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the member's fence: %v", err)
 	}
-	// The re-admission: the root todo again at generation 2 with no linger, and the generation-1
-	// fence cancelled in the same transaction (admit's readmit and endTreeGeneration).
 	readmitted := ended
 	readmitted.Generation, readmitted.LingerUntil, readmitted.Phase, readmitted.Status = 2, nil, phase.Admitted, "todo"
 	readmitted.DispatchStatus, readmitted.HandedOver, readmitted.LastDispatchSeq = "todo", true, 2
@@ -190,11 +187,6 @@ func TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne(t *testing.T) {
 	}
 }
 
-// factPutsTheFenceAgain is the store, but for its first read of a hand-over fence: right after
-// that read it starts a fact, on a connection of its own under the lock every fact applies under,
-// that puts the fence it read again, not cancelled, and goes on once that fact has committed or
-// waits for the lock. put answers the fact's result. The read runs on t's goroutine
-// (outbox.handOverHolds), which waits for the fact's connection within testwait's span.
 type factPutsTheFenceAgain struct {
 	record.Store
 	t    *testing.T
@@ -247,8 +239,6 @@ func (s *factPutsTheFenceAgain) Handover(ctx context.Context, tx pgx.Tx, issue s
 	return read, nil
 }
 
-// mergeEndsOf is the result of each queued step record of issue's merge that ends it, in the
-// order they were queued.
 func mergeEndsOf(t *testing.T, pool interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, issue string) []string {

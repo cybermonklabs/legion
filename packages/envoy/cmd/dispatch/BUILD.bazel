@@ -2,12 +2,15 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
 load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 load(":planted_migration_builds.bzl", "dispatch_planted_migration_builds")  # keep
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
+
+workspace_sources(name = "tree")
 
 # gazelle:build_tags basebuild
 # gazelle:build_tags bazel
@@ -461,7 +464,10 @@ _DISPATCH_TEST_PARTS = [
                 "cpu:2",
                 "resources:memory:2900",
             ],
-            tools = ["bun"],
+            tools = [
+                "bun",
+                "git",
+            ],
         ),
     ),
     dict(
@@ -470,7 +476,10 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_merge_bot_recovery_test",
             of = "dispatch_merge_bot_runtime_test",
             shared = True,
-            tools = ["bun"],
+            tools = [
+                "bun",
+                "git",
+            ],
         ),
     ),
     dict(
@@ -526,8 +535,7 @@ go_test(
     embed = [":dispatch_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
     services = ["postgres"],  # keep
-    shard_count = 12,  # keep
-    shared_inner = True,  # keep
+    shards = 24,  # keep
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/agentloop",
@@ -704,7 +712,7 @@ go_tagged_inner(
         name = "issue_create_" + kind + "_bundle",
         srcs = [
             "issue-create.sh",
-            "//packages/cipher-client:srcs",
+            "//packages/cipher-client:tree",
             "//scripts:e2e/issue-create-" + kind + ".ts",
         ] + (["//packages/dispatch:package.json"] if kind == "clients" else []),
         command = [
@@ -1084,6 +1092,7 @@ dispatch_build_test(
         "release-comparison",
         "x86_64",
     ],
+    tools = ["bun"],
 )
 
 _BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"
@@ -1128,6 +1137,7 @@ dispatch_build_test(
         "x86_64",
     ],
     test = "TestNoReadReachesTheDecisionsDocument",
+    tools = ["jq"],
 )
 
 # keep
@@ -1152,6 +1162,7 @@ dispatch_build_test(
         "resources:memory:3700",
         "x86_64",
     ],
+    tools = ["bun"],
 )
 
 # keep

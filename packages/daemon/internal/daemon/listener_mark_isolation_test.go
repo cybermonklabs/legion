@@ -85,7 +85,6 @@ func TestAListenerReportsMarkThatWaitsOnAWriteOfItsClaimAppliesWhateverTheDataba
 		}, engine)
 		applied <- err
 	}()
-	// The report's own backend is the one whose mark of the claim waits on the held write.
 	testwait.Eventually(t, "the report's mark to wait on the held write of its claim", func() bool {
 		var waiting bool
 		err := r.pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity

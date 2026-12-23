@@ -55,8 +55,6 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 		t.Fatalf("the implementer's completion = %d %s, want 200", status, body)
 	}
 	r.waitPhase(phase.Testing)
-	// The daemon launches the tester with its start task queued, and no agent of that launch has
-	// registered yet, so nothing can take the task.
 	tester := r.tokenOf(r.key, claim.RoleTester)
 	r.awaitLaunch(tester)
 	var queued *api.DeliveryView
@@ -80,7 +78,6 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 		t.Fatalf("after version 2 the tester holds %+v, want delivery %s still queued and unsent", pending, queued.ID)
 	}
 
-	// The tester's agent comes up while the implementer's turn is still open.
 	agent := r.worker(claim.RoleTester)
 	var prompt shimwire.Prompt
 	select {
@@ -97,8 +94,6 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	}
 }
 
-// lineAfterFence is what task holds after the closing fence of text. The task text in this test
-// has no backticks, so the fence has three.
 func lineAfterFence(t *testing.T, who, task, text string) string {
 	t.Helper()
 	_, after, found := strings.Cut(task, "\n"+text+"\n```\n")
@@ -108,8 +103,6 @@ func lineAfterFence(t *testing.T, who, task, text string) string {
 	return after
 }
 
-// addDoneChildForParentTesting creates and closes a child as a person in scratch Dispatch. It
-// waits for the daemon's mirror to see the child as done before the parent's first step starts.
 func addDoneChildForParentTesting(r *ownerStepsRig) {
 	t := r.t
 	t.Helper()

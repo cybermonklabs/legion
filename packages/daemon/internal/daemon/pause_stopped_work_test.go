@@ -24,37 +24,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// After a pause, an update round removes a pod in which a project's pause stopped a role only over
-// the launcher's read of every head of its disk that finds nothing origin lacks, whatever drift
-// opened the round, a drift that breaks the pod included (roundClock.needsAllHeads, roundKeeps),
-// and each replacement checks that again under the pod's launch turn (allHeadsRefusal). Each act's
-// line names the pod's uid, the read's scope and what it found (workspaceRead.attrs), a finish
-// after a daemon restart too (heldRead.AllHeads).
-//
-// Unless a case says otherwise, an ended pause of LEGION stopped the implementer in the round's pod
-// P (podUpdatePod), as the stop transaction records it, naming P (stoppedInPod); the tester is
-// ready in P; and the round over P is over a contract below the floor, a drift that breaks the pod
-// (floorDrift). Each case counts the reads of the pod's workspace by scope (readScopes) and the
-// deletions of the pod (podDeletions).
-
-// stoppedPodCommit is a commit on a pod's disk that no working copy and no bookmark reaches, as a
-// role a pause stopped can leave one: only the launcher's read of every head counts it (podDisk).
 const stoppedPodCommit = "6d1e4b2a9c8f7e0d5a3b1c9e8f7d6a5b4c3e2f10"
 
-// launchReplacedLine is the line of a launch's replacement of the round's pod as the round's own
-// (roundPodEndsAtLaunch), which names the read before it.
 const launchReplacedLine = "supervise: no role process runs in the pod of this update round, and nothing holds the pod; the launch replaces the pod and starts its role in a new pod"
 
-// errNotAffirmed is what the Sandbox runtime answers for a read of every head whose launcher's reply
-// does not affirm that scope, as a launcher older than that read answers (sandbox's
-// launcherWorkspaceWork): a read that could not be made.
 var errNotAffirmed = errors.New("read " + podUpdateIssue + "'s workspace through launcher legion-legion-484-launcher: the launcher did not make the all-head read a disk a pause holds needs: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)")
 
-// podDisk is what the disks of the issue's pods hold that the fake runtime's scripted read does not
-// answer (podFacts.disk): by pod, the commits no working copy and no bookmark reaches, which only the
-// launcher's read of every head counts, and when the API server made each pod. No rule of the daemon
-// reads a pod's creation time: a stop covers the pod its uid names, whatever the order of the
-// daemon's clock and the API server's.
 type podDisk struct {
 	mu           sync.Mutex
 	unbookmarked map[string][]string
@@ -65,30 +40,24 @@ func newPodDisk() *podDisk {
 	return &podDisk{unbookmarked: map[string][]string{}, created: map[string]time.Time{}}
 }
 
-// holdUnbookmarked puts commit on pod's disk where no working copy and no bookmark reaches it.
 func (d *podDisk) holdUnbookmarked(pod, commit string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.unbookmarked[pod] = append(d.unbookmarked[pod], commit)
 }
 
-// push takes every unbookmarked commit off pod's disk: its work is on origin now.
 func (d *podDisk) push(pod string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.unbookmarked, pod)
 }
 
-// madeAt records at as the moment the API server made pod.
 func (d *podDisk) madeAt(pod string, at time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.created[pod] = at
 }
 
-// counted is work, a read of every head through the issue pod's launcher, with every commit the
-// disk holds unbookmarked on the pod the read names counted, but each that is among mergedHeads,
-// the merged heads the read was sent, which the launcher's read leaves out (workspace.ReadAllWork).
 func (d *podDisk) counted(work runtime.WorkspaceWork, mergedHeads []string) runtime.WorkspaceWork {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -123,8 +92,6 @@ func (r podRolesRuntime) PodCreatedAt(pod string) (time.Time, bool) {
 	return at, made
 }
 
-// floorDrift is a contract below the floor this release ships, as the Sandbox runtime reads it of a
-// pod an older daemon made (sandbox.Contracts.Below): a drift that breaks the pod.
 func floorDrift(t *testing.T) runtime.DriftReason {
 	t.Helper()
 	contracts := sandboxContracts()
@@ -137,16 +104,11 @@ func floorDrift(t *testing.T) runtime.DriftReason {
 	return floor
 }
 
-// overFloor is member with its seeded round recorded over floor, as the sweep records a round it
-// opened over that drift: a round that breaks the pod.
 func overFloor(member podUpdateRole, floor runtime.DriftReason) podUpdateRole {
 	member.reasons = runtime.DriftReasons([]runtime.DriftReason{floor}).String()
 	return member
 }
 
-// newStoppedPodRig is a pod update rig over roles whose runtime holds the issue's pod as P, with
-// P's disk read through a podDisk it answers, and every claim's process drifted below the contract
-// floor.
 func newStoppedPodRig(t *testing.T, opts podUpdateRigOptions, floor runtime.DriftReason, roles ...podUpdateRole) (*podUpdateRig, *podDisk) {
 	t.Helper()
 	disk := newPodDisk()
@@ -157,10 +119,6 @@ func newStoppedPodRig(t *testing.T, opts podUpdateRigOptions, floor runtime.Drif
 	return rig, disk
 }
 
-// stoppedInPod records a project pause of LEGION, ended a minute before podUpdateStart, that
-// stopped role in pod twenty minutes before podUpdateStart: the stop's row as the stop transaction
-// writes it (store.RecordPauseStoppedTx), ended `stopped` and naming pod, or naming no pod for pod
-// "", as a row written before the store kept a stop's pod names none. It answers the stop's moment.
 func (r *podUpdateRig) stoppedInPod(role claim.Role, pod string) time.Time {
 	r.t.Helper()
 	stoppedAt := podUpdateStart.Add(-20 * time.Minute)
@@ -170,10 +128,6 @@ func (r *podUpdateRig) stoppedInPod(role claim.Role, pod string) time.Time {
 	return stoppedAt
 }
 
-// recordPauseStopped has pause, a pause of LEGION, stop role's claim token of issue in pod at at,
-// as the stop transaction records the stop of a claim the pause holds no row of yet, in a
-// transaction of its own (store.RecordPauseStoppedTx): a row ended `stopped` at at, naming pod, or
-// naming no pod for pod "", and owing no launch.
 func recordPauseStopped(t *testing.T, pool *store.Pool, pause int64, token claim.Token, issue string, role claim.Role, pod string, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -186,8 +140,6 @@ func recordPauseStopped(t *testing.T, pool *store.Pool, pause int64, token claim
 	}
 }
 
-// stopRowPods is the pod each stop row of the issue names, oldest first, NULL for a row that names
-// none.
 func (r *podUpdateRig) stopRowPods() []string {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select coalesce(pod_uid, 'NULL') from project_pause_stops where issue = $1 order by id`, podUpdateIssue)
@@ -201,9 +153,6 @@ func (r *podUpdateRig) stopRowPods() []string {
 	return pods
 }
 
-// turnOf is a turn of role's own in its pod a minute after the rig's clock stood, an Envoy notice's
-// or a person's: the turn starts and ends, and role is idle again. It ends a decline whose last
-// read came before it (pods.IdleDecline.Stands).
 func (r *podUpdateRig) turnOf(role claim.Role) {
 	r.t.Helper()
 	r.clock.advance(time.Minute)
@@ -214,8 +163,6 @@ func (r *podUpdateRig) turnOf(role claim.Role) {
 	}
 }
 
-// answeredRoundEnds has the sweep open the round over round's pod, asked's ask reach it and asked
-// answer, and sweeps until the round has ended, by a keep or by a replacement.
 func (r *podUpdateRig) answeredRoundEnds(asked claim.Role, round string) {
 	r.t.Helper()
 	r.tick()
@@ -224,8 +171,6 @@ func (r *podUpdateRig) answeredRoundEnds(asked claim.Role, round string) {
 	r.awaitSwept(asked, "the update round "+round+" to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 }
 
-// wantRead holds line, a logged line of an act on a pod, to naming the read before it: of pod, of
-// scope ("allHeads" or "ordinary"), and what it found (workspaceRead.attrs).
 func wantRead(t *testing.T, what string, line map[string]any, pod, scope, found string) {
 	t.Helper()
 	if line["workspaceReadPod"] != pod || line["workspaceReadScope"] != scope || line["workspaceRead"] != found {
@@ -233,11 +178,6 @@ func wantRead(t *testing.T, what string, line map[string]any, pod, scope, found 
 	}
 }
 
-// wantStoppedPodKept holds the rig to its round's keep of P for the work a read of every head of
-// its disk found, or for a read that could not be made (found, as workspaceRead.attrs words it): no
-// deletion of the pod, the reads of its workspace in reads, one line of the keep, which names P,
-// the read of every head and what it found, with a cause of its own, and no notice and no role
-// message that would wake a role for it.
 func (r *podUpdateRig) wantStoppedPodKept(found string, reads ...string) map[string]any {
 	r.t.Helper()
 	if made := r.podDeletions(); len(made) != 0 {
@@ -260,10 +200,6 @@ func (r *podUpdateRig) wantStoppedPodKept(found string, reads ...string) map[str
 	return kept[0]
 }
 
-// stoppedPodRoute is one of the three replacements a round makes of its pod, as a case over a pod
-// a pause stopped the implementer in drives it: the round's members, the drive from the rig's
-// start to the act that keeps or replaces P, the runtime's method that deletes P, and the line of
-// that deletion.
 type stoppedPodRoute struct {
 	name     string
 	members  func(floor runtime.DriftReason) []podUpdateRole
@@ -272,10 +208,6 @@ type stoppedPodRoute struct {
 	line     string
 }
 
-// stoppedPodRoutes are the replacement through a process, the default case (the tester's process
-// in P, ready since the stop); the replacement by issue (the tester answered and the daemon then
-// suspended it, so no process runs in P); and the replacement a launch makes (the tester's launch
-// into P under the round, with no process in P).
 var stoppedPodRoutes = []stoppedPodRoute{
 	{
 		name: "through a process",
@@ -570,8 +502,6 @@ func TestALaunchsSilentKeepOfTheWorkTheControllerWasToldOfTellsTheControllerNoth
 	t.Parallel()
 	const architect = claim.RoleArchitect
 	rig := roundOpenAgainOverTheToldWork(t)
-	// The work the round's read of every head found: the fake's unscripted read, with the commit
-	// no bookmark names counted (podDisk.counted).
 	rig.silentKeepAtTheTestersNextTry(runtime.WorkspaceWork{Commits: []string{stoppedPodCommit}, Count: 1}, nil)
 
 	rig.awaitAsked(architect, podUpdateRound)
@@ -613,7 +543,6 @@ func TestALaunchsSilentKeepOverTheControllersRowOfAFailedReadTakesTheRowBack(t *
 
 	rig.rt.FailWorkspaceWork(podUpdateIssue, nil)
 	rig.turnOpensRound("the round over P to open a third time while the architect's turn runs")
-	// The work the first round's read of every head found, which the failed read's row keeps.
 	rig.silentKeepAtTheTestersNextTry(runtime.WorkspaceWork{Commits: []string{stoppedPodCommit}, Count: 1}, nil)
 	if decline := rig.issueDecline("after the tester's silent keep"); decline.Reason != pods.DeclineUnpushedWork || decline.ControllerTold {
 		t.Errorf("the issue's decline after the tester's silent keep is %+v, want the keep's own row of the work, which told the controller nothing", decline)
@@ -639,12 +568,6 @@ func TestALaunchsSilentKeepOverTheControllersRowOfAFailedReadTakesTheRowBack(t *
 	}
 }
 
-// roundOpenAgainOverTheToldWork builds a rig in which the tester's launch waits for P's update
-// round. The round's read of every head of P's disk finds the commit no bookmark names, so the
-// round's keep writes the controller's decline of P and tells the controller of that work
-// (recordPodKept), one notice. A turn of the architect, which runs in P, then ends that decline, so
-// the sweep opens the round over P again while the turn runs, and the turn ends (turnOpensRound).
-// It answers the rig with the round over P open and its ask not yet answered.
 func roundOpenAgainOverTheToldWork(t *testing.T) *podUpdateRig {
 	t.Helper()
 	const tester, architect = claim.RoleTester, claim.RoleArchitect
@@ -666,8 +589,6 @@ func roundOpenAgainOverTheToldWork(t *testing.T) *podUpdateRig {
 	return rig
 }
 
-// turnOpensRound is a turn of the architect, which runs in P and ends the decline whose last read
-// came before it: the sweep opens the round over P while the turn runs, and the turn ends.
 func (r *podUpdateRig) turnOpensRound(what string) {
 	r.t.Helper()
 	const architect = claim.RoleArchitect
@@ -677,11 +598,6 @@ func (r *podUpdateRig) turnOpensRound(what string) {
 	r.handle(architect, supervise.StreamTurnEnd{Claim: r.tokens[architect]})
 }
 
-// silentFailedReadOverTheControllersRow follows roundOpenAgainOverTheToldWork, which tells the
-// controller of the work in P, with a read of every head of P's disk at the tester's next try that
-// could not be made: the launch's silent keep (recordPauseStopKept) moves the row's reason to the
-// failed read, tells nobody and leaves the row the controller's, told of the work. It answers the
-// rig with the round over P open and its ask not yet answered.
 func silentFailedReadOverTheControllersRow(t *testing.T) *podUpdateRig {
 	t.Helper()
 	rig := roundOpenAgainOverTheToldWork(t)
@@ -693,10 +609,6 @@ func silentFailedReadOverTheControllersRow(t *testing.T) *podUpdateRig {
 	return rig
 }
 
-// silentKeepAtTheTestersNextTry is the tester's next try at its launch into P, a minute later, once
-// a turn has ended the issue's decline of P: the daemon answers a read of every head of P's disk
-// (pauseStopCovers), and the launch records its silent keep of the work that read found, or of the
-// error it failed with (recordPauseStopKept), at the rig's clock.
 func (r *podUpdateRig) silentKeepAtTheTestersNextTry(work runtime.WorkspaceWork, failed error) {
 	r.t.Helper()
 	const tester = claim.RoleTester
@@ -712,8 +624,6 @@ func (r *podUpdateRig) silentKeepAtTheTestersNextTry(work runtime.WorkspaceWork,
 		At: r.clock.Now(), Work: work, Err: failed})
 }
 
-// issueDecline is the issue's decline as the store holds it (store.Store.IdleDeclineOf), read at
-// what.
 func (r *podUpdateRig) issueDecline(what string) pods.IdleDecline {
 	r.t.Helper()
 	decline, err := r.st.IdleDeclineOf(r.ctx, podUpdateProject, podUpdateIssue)
@@ -723,8 +633,6 @@ func (r *podUpdateRig) issueDecline(what string) pods.IdleDecline {
 	return decline
 }
 
-// wantPKeptByBothRounds holds the rig to the keep of P by both its rounds: the runtime deleted no
-// pod, and the keep of P was logged once for each round.
 func (r *podUpdateRig) wantPKeptByBothRounds() {
 	r.t.Helper()
 	if made := r.podDeletions(); len(made) != 0 {
@@ -787,7 +695,6 @@ func TestALaunchsSilentKeepOfTheToldWorkAfterItsSilentFailedReadLeavesTheControl
 	t.Parallel()
 	rig := silentFailedReadOverTheControllersRow(t)
 	rig.turnOf(claim.RoleArchitect)
-	// The work the first round's read of every head found, which the failed read's row keeps.
 	rig.silentKeepAtTheTestersNextTry(runtime.WorkspaceWork{Commits: []string{stoppedPodCommit}, Count: 1}, nil)
 	if decline := rig.issueDecline("after the tester's silent keep of the work"); decline.Reason != pods.DeclineUnpushedWork || !decline.ControllerTold {
 		t.Errorf("the issue's decline after the tester's silent keep of the work is %+v, want the controller's row of the work, still told", decline)
@@ -1206,8 +1113,6 @@ func TestAPauseStopCoversThePodItNamesWhateverThePodsCreationTime(t *testing.T) 
 	rig.answeredRoundEnds(tester, podUpdateRound)
 	rig.wantStoppedPodKept("found work", "launcher, every head")
 
-	// A turn of the tester pushes the commit, which ends the keep's decline, so the next sweep
-	// opens the round over P again (podDeclineStands).
 	rig.turnOf(tester)
 	disk.push(podUpdatePod)
 	rig.answeredRoundEnds(tester, podUpdateRound)
@@ -1378,8 +1283,6 @@ func TestAPauseStopThatNamesNoPodCoversThePodTheIssueRunsWhenTheDaemonReadsIt(t 
 	}
 }
 
-// recordedScope is the read's scope each record of a replacement the store holds carries, oldest
-// first: "allHeads", or "" for a record that carries none (heldRead.AllHeads).
 func (r *podUpdateRig) recordedScope() []string {
 	r.t.Helper()
 	standing, err := r.st.PodReplacements(r.ctx, podUpdateProject)
@@ -1401,9 +1304,6 @@ func (r *podUpdateRig) recordedScope() []string {
 	return scopes
 }
 
-// finishedAfterARestart restarts the daemon over the standing record of the round's replacement
-// of P, whose suspension landed, and answers the line of the round's end the restarted daemon
-// writes as that replacement (finishReplacements, roundReplaced).
 func (r *podUpdateRig) finishedAfterARestart(member claim.Role) map[string]any {
 	r.t.Helper()
 	next := r.restart()

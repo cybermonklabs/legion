@@ -1,21 +1,3 @@
-// packages/envoy/cmd/cipher/identity.go
-//
-// Where this process's session identity lives, and `agent-secrets identity`, the one local test
-// of whether it has one. An agent box or pod keeps its key under AGENT_SECRETS_KEY_DIR (file
-// mode); a machine session asks agent-secrets-helper over AGENT_SECRETS_HELPER_SOCK (helper mode).
-// A process can be inside its session with neither variable set — omp's eval kernel starts every
-// run with a filtered environment that drops AGENT_SECRETS_* — so each falls back to the path its
-// launcher uses: a box's key dir is $XDG_RUNTIME_DIR/agent-secrets (scripts/agentbox mounts it
-// there), and the helper's socket is helper.DefaultSocket, in that same directory on the host,
-// where the helper keeps no key.pem. A variable that is set is used as given; a default is used
-// only when its file is there.
-//
-// A box's key and enrollment arrive after the box starts: its launcher runs keygen inside it and
-// enrolls it once omp's session id appears, while omp is already starting MCP servers whose first
-// call needs them. The launcher marks that window explicitly, writing enrollment.pending into the
-// key dir before the box starts and removing it once enrollment is written, or once it has
-// written enrollment.error. A call waits only while that marker is there and fresh; every other
-// state fails as fast as it always did.
 package main
 
 import (

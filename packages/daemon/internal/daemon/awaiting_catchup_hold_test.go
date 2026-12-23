@@ -14,17 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// openTreeIssue is one issue of project CAPTURE: key in tree at phase, carrying the repository
-// every record holds and the last Dispatch observation a catch-up test seeds.
 func openTreeIssue(key, tree string, at phase.Phase, rank string) record.Issue {
 	return record.Issue{Key: key, Tree: tree, Project: "CAPTURE", Title: key, Phase: at, Generation: 1,
 		Status: "in_progress", Rank: rank, HandedOver: key == tree, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", LastDispatchSeq: catchUpHandout}
 }
 
-// openSpecGate is the spec gate of root as a person's approval of its current version leaves it:
-// the row the boot's own step list reads as open, and which PutGate therefore marks as having
-// opened.
 func openSpecGate(root string, version int) record.DesignGate {
 	return record.DesignGate{Issue: root, Step: record.DesignStepSpec, ArtifactID: "artifact-" + root,
 		LatestVersion: version, ApprovedVersion: &version}
@@ -48,11 +43,7 @@ func TestTheBootsCatchUpHoldsEveryRootItsOwnStepListOpens(t *testing.T) {
 	pool, w := catchUpRig(t, &awaitingDispatch{}, 2)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		for _, issue := range []record.Issue{
-			// The root a shorter list releases: admitted, holding the slot its own work took
-			// while the step that has since gone held it.
 			openTreeIssue("CAPTURE-200", "CAPTURE-200", phase.Admitted, "A"),
-			// The root that never ran, waiting in line for its first slot: nothing of its design
-			// is registered, so no list opens its gate.
 			openTreeIssue("CAPTURE-400", "CAPTURE-400", phase.Admitted, "C"),
 		} {
 			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {

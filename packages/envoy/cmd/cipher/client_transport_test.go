@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipher/client_transport_test.go
-//
-// What a failed call whose path holds an id a person typed prints of that id, whatever wraps the
-// failure.
 package main
 
 import (

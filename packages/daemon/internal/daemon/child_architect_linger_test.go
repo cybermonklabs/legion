@@ -35,8 +35,6 @@ func TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens(t *te
 		t.Fatalf("the child's first phase start queued %d architect starts, want one", starts)
 	}
 
-	// The root leaves the workflow before the outbox runs the child's rows: its tree lingers, and
-	// the outbox holds the child's architect start with no claim created.
 	rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
 		Title: "root", Rank: "U"})
 	rig.drain()
@@ -44,8 +42,6 @@ func TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens(t *te
 		t.Fatal("the lingering tree's child got an architect claim; want its first start held with no claim created while the tree lingers")
 	}
 
-	// The person sets the root back to todo inside its linger: the tree is reopened with its
-	// children, and each mid-phase member's roles that ran come back (startMidPhaseMembers).
 	rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", HandedOver: true,
 		Title: "root", Rank: "U"})
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning || got.Tree != doorRoot {

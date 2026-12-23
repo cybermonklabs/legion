@@ -18,22 +18,6 @@ func issueLabels(t *testing.T, database *store.Store, key string) []string {
 	return labels
 }
 
-// TestLegionAndALookAlikeLabelAreTwoLabels: Dispatch keeps two labels as one only where
-// strings.EqualFold matches them (labelKey). The Legion daemon (CarriesLegionLabel) reads the
-// legion label by that rule.
-//
-// strings.ToLower maps LEGİON (with U+0130) to legion, but strings.EqualFold does not match the
-// two labels: U+0130 is alone in its unicode.SimpleFold orbit. A de-duplication by
-// strings.ToLower reads legion as a copy of LEGİON. Then labels_add of legion on an issue that
-// carries LEGİON adds nothing, and neither Dispatch nor the daemon reads a Legion issue, so the
-// daemon hands the issue over and Legion never runs it. The test:
-//
-//   - A person makes an issue labelled LEGİON and moves it to in_progress. The daemon's broker
-//     token adds legion, as the daemon does when it hands an issue over. The issue then carries
-//     both labels, and Dispatch's walk reads it as a Legion issue (legionManagedStatus).
-//   - A person makes an issue with the labels Ä and ä. strings.EqualFold matches the two, so the
-//     issue carries Ä alone.
-//   - A person's PATCH writes the labels legion and LEGİON. The issue keeps both, in that order.
 func TestLegionAndALookAlikeLabelAreTwoLabels(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)

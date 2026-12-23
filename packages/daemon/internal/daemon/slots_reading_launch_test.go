@@ -56,8 +56,6 @@ func TestAHolderWhoseLaunchIsInTheRuntimeIsWorkingSinceItsStartWasQueued(t *test
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = admissionIssuesGitHub(t)
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
-	// Registered after the daemon's own cleanup, so it runs first and the held launch returns
-	// before the daemon stops.
 	t.Cleanup(func() { close(release) })
 
 	key := r.handOver(1, "", p0StartOwnP2)
@@ -117,9 +115,6 @@ func TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsStartWaitsToRetry(t
 	t.Cleanup(pool.Close)
 
 	key := r.handOver(1, "", p0StartOwnP2)
-	// waiting reads whether the root's architect stands failed with the start row its last start
-	// ran against still in the outbox and held by no lane, and that row's id, attempts and
-	// creation time.
 	type window struct {
 		row, attempts int64
 		queued        time.Time

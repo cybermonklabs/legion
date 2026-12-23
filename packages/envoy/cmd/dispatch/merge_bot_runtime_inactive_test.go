@@ -1,12 +1,6 @@
 package main
 
-import (
-	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-)
-
-var runtimeFastStagingInterval = mergebot.FastIntervals().Staging
+import "strings"
 
 func inactiveStepsAfter(output, group string) int {
 	lines := strings.Split(output, "\n")

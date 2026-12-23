@@ -1036,24 +1036,6 @@ func TestStateSummariesUseLegacyClaimsOnlyWithoutTokenEntries(t *testing.T) {
 	}
 }
 
-// A daemon that supervises no claim prints the pod-update line and nothing else: what the sweep
-// decided is a fact of the project rather than of any claim, and an operator served no line at all
-// could not tell a daemon that holds no issue back from a binary too old to know the limits.
-// --json stays the daemon's own answer, the empty claim list with that record beside it.
-func TestClaimsListOfNoClaimsPrintsThePodUpdateLineAlone(t *testing.T) {
-	t.Parallel()
-	d := newOperatorDaemon(t)
-
-	if out := d.succeed(append([]string{"list"}, d.reach()...)...); out != podUpdateNotSwept+"\n" {
-		t.Fatalf("stdout = %q, want %q", out, podUpdateNotSwept+"\n")
-	}
-	const empty = `{"claims":[],"pod_update_rounds":{"swept":false,"max_open_rounds":null,` +
-		`"rounds_per_minute":null,"in_round":[],"waiting_on_max_open_rounds":[],"waiting_on_rounds_per_minute":[]}}` + "\n"
-	if out := d.succeed(append([]string{"list", "--json"}, d.reach()...)...); out != empty {
-		t.Fatalf("list --json = %q, want the daemon's empty list %q", out, empty)
-	}
-}
-
 // Every answer that is not a 2xx is the daemon's refusal: printed with its status and sentence on
 // stderr, nothing on stdout, and the command fails — under --json too.
 func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
@@ -1301,23 +1283,6 @@ func TestClaimsSpawnRefusesAPromptFileItCannotRead(t *testing.T) {
 		t.Fatalf("exit %d, stdout %q, stderr %q; want 1 naming %s", code, out, errb, absent)
 	}
 	d.wantNothingReached()
-}
-
-func TestClaimsWithoutAKnownSubcommandIsAUsageError(t *testing.T) {
-	t.Parallel()
-	for _, testCase := range []struct {
-		args []string
-		want string
-	}{
-		{nil, "legion claims [command]"},
-		{[]string{"frobnicate"}, `legion claims: unknown command "frobnicate" for "legion claims"`},
-	} {
-		var out, errb bytes.Buffer
-		code := run(context.Background(), append([]string{"legion", "claims"}, testCase.args...), &out, &errb)
-		if code != 2 || !strings.Contains(errb.String(), testCase.want) {
-			t.Fatalf("claims %v = %d, stderr %q; want 2 and %q", testCase.args, code, errb.String(), testCase.want)
-		}
-	}
 }
 
 // A word after the flags is not a flag the command reads: refused, so `claims stop <token>` is

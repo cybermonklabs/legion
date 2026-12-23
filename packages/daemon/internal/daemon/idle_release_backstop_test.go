@@ -81,31 +81,17 @@ import (
 func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliveredTaskOfItsEntry(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name string
-		// at is the phase LEGION-208 stands in, and role the released worker of it.
-		at   phase.Phase
-		role claim.Role
-		// served is the entry the worker last served, and rowEntry and completed its phases row:
-		// the entry the row stands on and whether it records the completion. task is the entry
-		// of the task the worker was handed and holds unconfirmed, its send failed before any
-		// turn (undeliveredTask), and 0 for none.
+		name                   string
+		at                     phase.Phase
+		role                   claim.Role
 		served, rowEntry, task int64
 		completed              bool
-		// noEntryTask is whether the worker holds, unconfirmed in the same way, a task of no
-		// entry (entry 0) of the issue's run and phase in place of a task of an entry: a ready
-		// worker's resume task (workflow.Engine.ResumeTask), which gives the claim no entry.
-		noEntryTask bool
-		// news is the task of news alone (supervise.Delivery.NewsOnly, newsTask) the worker
-		// holds in place of any other, nil for none.
-		news *supervise.Delivery
-		// pullRequest is the state of LEGION-208's pull request, "" for none, and ask the
-		// daemon's ask to merge the base forward onto the head that pull request stands at, not
-		// landed, nil for none (mergeForwardAskOf).
-		pullRequest record.PullRequestState
-		ask         *record.MergeForward
-		// backstop is whether the release arms the worker's backstop, and why says why.
-		backstop bool
-		why      string
+		noEntryTask            bool
+		news                   *supervise.Delivery
+		pullRequest            record.PullRequestState
+		ask                    *record.MergeForward
+		backstop               bool
+		why                    string
 	}{
 		{name: "the control: it serves its row's entry and owes its phase", at: phase.Implementing, role: claim.RoleImplementer,
 			served: 1, rowEntry: 1, backstop: true, why: "it owes its phase"},
@@ -181,7 +167,6 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliver
 
 			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
 				now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			// The issue as the release's teardown reads it, in c.at at run 1 with its running step.
 			issue, err := runner.issue(r.ctx, pauseIssue)
 			if err != nil {
 				t.Fatalf("read %s as the teardown does: %v", pauseIssue, err)
@@ -202,15 +187,11 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliver
 	}
 }
 
-// mergeForwardAskOf is the daemon's ask of role to merge the base forward onto head c0de, made in
-// the phase in and not landed, as the record keeps it (record.MergeForward).
 func mergeForwardAskOf(role claim.Role, in phase.Phase) *record.MergeForward {
 	return &record.MergeForward{Head: "c0de", Base: "main", Role: role, Phase: in, Why: record.ConflictRulesUnread,
 		AskedAt: time.Now().UTC()}
 }
 
-// putPullRequest records LEGION-208's pull request in state at head c0de, with ask as the merge
-// forward the record holds, nil for none.
 func (r *pauseRig) putPullRequest(state record.PullRequestState, ask *record.MergeForward) {
 	r.t.Helper()
 	pr := record.PullRequest{State: state, Issue: pauseIssue, Repo: "acme/widgets", Number: 42, Branch: "legion/" + pauseIssue,

@@ -40,8 +40,6 @@ func TestAHeldMergeForwardMessageWakesARoleReleasedBeforeThePauseWithThatPause(t
 	}); err != nil {
 		t.Fatalf("record the pull request of %s with its merge forward: %v", issue, err)
 	}
-	// The idle release that took the implementer's pod before the pause, which a wake no pause held
-	// would pair with.
 	if _, err := r.pool.Exec(r.ctx, `insert into pod_releases (project, issue, generation, roles, at)
 		values ($1, $2, 1, 'implementer', $3)`, r.project, issue, r.clock.Now().UTC().Add(-2*time.Hour)); err != nil {
 		t.Fatalf("record a release of %s's pod: %v", issue, err)

@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A status write the daemon lost leaves Dispatch showing todo while Legion implements the issue.
-// The controller tick's repair queues that write again, with no restart in between, and moves the
-// record's own status with it. The status Dispatch last showed stays where it is: only a Dispatch
-// event or admission's own observation writes that, once the queued write echoes back.
 func TestTheStatusRepairQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -37,12 +33,6 @@ func TestTheStatusRepairQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 	}
 }
 
-// The row carries the status of the phase the issue stands in, not the status its record holds. A
-// person moved this issue from needs_review to in_progress, and the daemon recorded that move in
-// both the record's own status and the status Dispatch showed; the issue still stands in
-// reviewing, so the repair writes needs_review. Engine.status would have queued nothing here,
-// since the record's own status already reads in_progress, which is why the repair enqueues its
-// row directly.
 func TestTheStatusRepairWritesThePhasesStatusAndNotTheRecords(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -54,8 +44,6 @@ func TestTheStatusRepairWritesThePhasesStatusAndNotTheRecords(t *testing.T) {
 	assertQueuedStatusWrites(t, pool, statusRow{"LEGION-208", "needs_review", "in_progress"})
 }
 
-// One case per rule the repair skips an issue by. Each of these issues differs from the status of
-// its phase, and each is left alone.
 func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 	t.Parallel()
 	lingerUntil := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
@@ -119,9 +107,6 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 	}
 }
 
-// A recorded Dispatch status out of the workflow is left alone whatever the phase says. The row it
-// would queue could never be written: the outbox writes a status only where Dispatch shows the
-// row's observed or target status, and a park the record holds is the park Dispatch shows.
 func TestTheStatusRepairSkipsARecordedStatusOutOfTheWorkflow(t *testing.T) {
 	t.Parallel()
 	for _, shown := range []string{"backlog", "icebox", "triage", "done"} {
@@ -137,7 +122,6 @@ func TestTheStatusRepairSkipsARecordedStatusOutOfTheWorkflow(t *testing.T) {
 	}
 }
 
-// The boot runs the repair too, so a write lost before a restart is queued again by the restart.
 func TestTheBootQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -150,11 +134,6 @@ func TestTheBootQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A sign_off holds its issue's lock as an acceptance from its read of Dispatch until its fact
-// commits, and between its retro write and that commit the record holds the issue in accepting
-// with Dispatch at retro: a status the repair would correct to needs_review, over the write the
-// fact is about to record. The repair leaves the issue alone while that acceptance is under way,
-// names it in the run line's accepting list, and repairs it once the acceptance is over.
 func TestTheStatusRepairLeavesAnIssueWhoseAcceptanceIsUnderWay(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

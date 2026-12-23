@@ -1,18 +1,3 @@
-// Package testcheckout names the source directory of the package whose test is running, for a
-// test that runs the go command (go build, go list, go run, go test -c) there or reads the
-// package's sources with go/build or go/packages.
-//
-// Under go test that is the test's working directory: go test starts a test binary in its
-// package's directory. Under Bazel a test runs in its package's directory of its runfiles tree,
-// which holds links to the files its target declares, where a go command finds no module and
-// go:embed refuses a link. Dir is then the package's directory of LEGION_TEST_CHECKOUT, the tree of
-// real files with-tools.sh copies the target's declared files into when the target names the
-// source_tree tool (bazel/tools/defs.bzl), joined with the package of the test target Bazel runs
-// ($TEST_TARGET). Such a target runs in the sandbox, and a file it does not declare is absent from
-// the tree. A target that names no source_tree resolves this library's source file in the
-// runfiles to find the live checkout. Targets that read that checkout run outside the sandbox.
-// A copy of the test binary the test starts
-// inherits the variables, wherever it runs.
 package testcheckout
 
 import (
@@ -23,7 +8,6 @@ import (
 	"testing"
 )
 
-// Dir is the checkout's directory of the running test's package (the package doc says which).
 func Dir(t testing.TB) string {
 	t.Helper()
 	dir, err := Find()
@@ -33,9 +17,6 @@ func Dir(t testing.TB) string {
 	return dir
 }
 
-// In is dir as a go command run from the checkout reads it: dir itself when it is absolute, else
-// dir from Dir, so a directory a test names relative to its own package ("..", "../listener") is
-// the checkout's.
 func In(t testing.TB, dir string) string {
 	t.Helper()
 	if filepath.IsAbs(dir) {
@@ -44,9 +25,6 @@ func In(t testing.TB, dir string) string {
 	return filepath.Join(Dir(t), dir)
 }
 
-// Path is dir, a directory relative to the test's own package, as a reader of the package's
-// sources (go/build, go/packages, the source importer) must name it: dir unchanged under go test,
-// and the checkout's copy of it under Bazel, where the runfiles hold only the target's files.
 func Path(dir string) (string, error) {
 	if filepath.IsAbs(dir) || os.Getenv("TEST_SRCDIR") == "" || os.Getenv("TEST_WORKSPACE") == "" {
 		return dir, nil
@@ -58,7 +36,6 @@ func Path(dir string) (string, error) {
 	return filepath.Join(base, dir), nil
 }
 
-// Find is Dir for a caller that has no testing.TB: the directory, or why it cannot be read.
 func Find() (string, error) {
 	srcdir, workspace := os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE")
 	target := os.Getenv("TEST_TARGET")
@@ -81,10 +58,6 @@ func Find() (string, error) {
 	return filepath.Join(filepath.Dir(anchor), "../../..", strings.TrimPrefix(pkg, "//")), nil
 }
 
-// Runfile is path as a file in a test's runfiles tree: path unchanged when it is absolute (under
-// go test, where runtime.Caller names the source on disk) or when Bazel's runfiles environment is
-// absent, else path under $TEST_SRCDIR/$TEST_WORKSPACE (under Bazel, where runtime.Caller names
-// the file from the workspace root).
 func Runfile(path string) string {
 	if filepath.IsAbs(path) {
 		return path
