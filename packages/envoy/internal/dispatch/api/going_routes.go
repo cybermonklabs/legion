@@ -50,13 +50,6 @@ type createGoingRequestInput struct {
 	Context *goingContextInput `json:"context,omitempty"`
 }
 
-type goingContextInput struct {
-	Path    string `json:"path,omitempty"`
-	Project string `json:"project,omitempty"`
-	Issue   string `json:"issue,omitempty"`
-	Block   string `json:"block,omitempty"`
-}
-
 type goingCapability struct {
 	ModelConfigured bool                  `json:"model_configured"`
 	Answer          goingAnswerCapability `json:"answer"`
