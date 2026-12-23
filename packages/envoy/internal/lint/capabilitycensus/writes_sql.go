@@ -660,9 +660,9 @@ var readOnlyBuiltins = map[string]string{
 }
 
 // viewCalls are the views the migrations create (Census.Views), each with each call of its query,
-// and of each view it reads, that provenCall cannot prove, as the latest migration to define it
-// leaves it (TestViewCallsAreTheMigrations).
-var viewCalls = map[string][]string{}
+// and of each view it reads, that provenCall cannot prove, none where it makes none, as the latest
+// migration to define it leaves it (TestViewCallsAreTheMigrations).
+var viewCalls = map[string][]string{"graph_edges": {}}
 
 // readOnlyFunctions are the functions the migrations create that the census proves change
 // nothing outside the statement that calls them (Census.ReadFunctions), sorted: each definition
@@ -675,38 +675,6 @@ var readOnlyFunctions = []string{
 	"issue_embedding_spec", "issue_embedding_text", "meaning_vectors_owner", "meaning_vectors_partition_name", "merge_bot_claimed_issue",
 	"merge_bot_linked_issue", "owner_lock_fleet_read", "pull_request_head_in_repo", "search_coverage_issue_inputs", "search_items_bm25_config",
 	"user_threads_login",
-}
-
-// migrationExtensions are the extensions the migrations create, each read in its install script at
-// version, the one the test Postgres installs (TestEachExtensionIsReadAtItsPinnedVersion), with why
-// nothing of it that a statement of the capability route can reach changes anything outside the
-// statement: no function or aggregate of it has a name of readOnlyBuiltins, nor of
-// readOnlyFunctions (testdata/postgres_functions.txt lists its functions), so no call the census
-// proves resolves to it, and a statement reaches one of its casts or operators only where its text
-// names a type of the extension's or an operator name no built-in operator has
-// (TestViewCallsAreTheMigrations refuses an extension this does not name).
-var migrationExtensions = map[string]extensionRead{
-	"btree_gin": {version: "1.3", reason: "GIN operator classes over built-in types, whose support functions, each named gin_..., " +
-		"run only in a GIN index's build and scans and compute from their arguments (btree_gin--1.0.sql to btree_gin--1.2--1.3.sql, " +
-		"PostgreSQL 16's, 17's and 18's contrib). It creates no cast and no operator"},
-	"pg_textsearch": {version: "1.5.1", reason: "the access method bm25; the types bm25vector and bm25query with their input and output " +
-		"functions; to_bm25query; = on bm25vector and on bm25query; <@>, scoring text or text[] against a bm25query or a text from its " +
-		"arguments and the index it reads; and maintenance and test functions named bm25_..., which write the index and which a " +
-		"statement runs only by a call that names them, which provenCall refuses (pg_textsearch--1.5.1.sql). It creates no cast; " +
-		"its = takes only its own types, and no built-in operator is named <@>"},
-	"vector": {version: "0.8.7", reason: "pgvector: the types vector, halfvec and sparsevec with their input and output functions; " +
-		"casts between them and from integer, real, double precision and numeric arrays to them, and from vector and halfvec to " +
-		"real[]; their distance, arithmetic and comparison operators; <~> and <%> on bit, names no built-in operator has; the " +
-		"aggregates avg and sum over them; and the access methods hnsw and ivfflat (vector--0.8.7.sql, to which " +
-		"20261220063613_vector_0_8_7 moves an older install). Each cast and each other operator takes or gives one of its types, " +
-		"and each computes from its arguments"},
-}
-
-// extensionRead is an extension the census read: the version of its install script it read, and
-// why nothing of it a statement of the capability route can reach changes anything outside the
-// statement.
-type extensionRead struct {
-	version, reason string
 }
 
 // runtimeTable reports whether text, a statement fn's code sends, writes a table that code builds
