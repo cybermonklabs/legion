@@ -261,8 +261,6 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		arguments = append(arguments, *positions.before)
 		statement += ` and e.id < $3`
 	}
-	visible, arguments := globalEventVisibility(r.Context(), arguments)
-	statement += visible
 	arguments = append(arguments, query.Limit, query.Offset)
 	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
 	events, err := s.readEventRows(r.Context(), s.requestReader(r), statement, arguments...)

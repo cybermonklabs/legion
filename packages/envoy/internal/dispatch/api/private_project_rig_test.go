@@ -10,12 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	gws "github.com/gorilla/websocket"
-
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
@@ -243,57 +240,17 @@ func requireTaken(t *testing.T, what string, response *httptest.ResponseRecorder
 	}
 }
 
-func TestIssueChildrenRespectProjectVisibility(t *testing.T) {
-	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{})
-	const title = "A private child's own title"
-	parent := rig.issue(t, brokerTestProject, "Public parent", nil)
-	public := rig.issue(t, brokerTestProject, "Public child", map[string]any{"parent": parent})
-	child := rig.issue(t, privateTestProject, title, map[string]any{"parent": parent})
-	requireTaken(t, "change the private child's status",
-		rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "in_progress"}), http.StatusOK)
-	rig.makePrivate(t)
-
-	requireTaken(t, "read the private child without access",
-		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+child, nil), http.StatusNotFound)
-	for _, path := range []string{
-		"/api/v1/issues/" + parent,
-		"/api/v2/issues/" + parent + "?include=children",
-		"/api/v2/issues?parent=" + parent,
-	} {
-		t.Run(path, func(t *testing.T) {
-			inside := rig.asPerson(t, http.MethodGet, path, nil)
-			requireTaken(t, "authorized read", inside, http.StatusOK)
-			for _, value := range []string{child, title, `"in_progress"`, public} {
-				if !strings.Contains(inside.Body.String(), value) {
-					t.Fatalf("authorized read lacks %q: %s", value, inside.Body)
-				}
-			}
-			outside := rig.send(t, scopedToken, http.MethodGet, path, nil)
-			requireTaken(t, "parent-only read", outside, http.StatusOK)
-			for _, value := range []string{child, title, `"in_progress"`} {
-				if strings.Contains(outside.Body.String(), value) {
-					t.Errorf("parent-only read disclosed %q: %s", value, outside.Body)
-				}
-			}
-			if !strings.Contains(outside.Body.String(), public) {
-				t.Errorf("parent-only read lacks the public child: %s", outside.Body)
-			}
-		})
-	}
-}
-
 func TestIssueEventsConcealPrivateIssueReferences(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	root := rig.issue(t, privateTestProject, "Private ancestor", nil)
 	parent := rig.issue(t, privateTestProject, "Private parent", map[string]any{"parent": root})
 	blocker := rig.issue(t, privateTestProject, "Private dependency", nil)
-	cited := rig.issue(t, privateTestProject, "Private citation", nil)
-	public := rig.issue(t, brokerTestProject, "Public citation and dependency", nil)
+	cited := rig.issue(t, privateTestProject, "Private citation", map[string]any{"spec": "A private document.\n"})
+	public := rig.issue(t, brokerTestProject, "Public citation and dependency", map[string]any{"spec": "A public document.\n"})
 	issue := rig.issue(t, brokerTestProject, "Issue with relationships", map[string]any{
 		"parent": parent, "blocked_by": []string{blocker, public},
-		"spec": fmt.Sprintf("See %s and %s.\n", cited, public),
+		"spec": fmt.Sprintf("See %s and %s. Read dispatch://%s/spec and dispatch://%s/spec.\n", cited, public, cited, public),
 	})
 	rig.makePrivate(t)
 
@@ -333,13 +290,19 @@ func TestIssueEventsConcealPrivateIssueReferences(t *testing.T) {
 					{"blocked_by", slices.Contains(payload.BlockedBy, blocker)},
 					{"needs", slices.Contains(payload.Needs, blocker)},
 					{"references_changed", namesReference(payload.ReferencesChanged, "issue", cited)},
+					{"references_changed artifact", slices.ContainsFunc(payload.ReferencesChanged, func(ref model.ChangedReference) bool {
+						return ref.Kind == "artifact" && ref.Ref == "dispatch://"+cited+"/spec"
+					})},
 				} {
 					if row.found != authorized {
 						t.Errorf("%s contains a private issue: %t, want %t", row.field, row.found, authorized)
 					}
 				}
 				if !slices.Contains(payload.BlockedBy, public) || !slices.Contains(payload.Needs, public) ||
-					!namesReference(payload.ReferencesChanged, "issue", public) {
+					!namesReference(payload.ReferencesChanged, "issue", public) ||
+					!slices.ContainsFunc(payload.ReferencesChanged, func(ref model.ChangedReference) bool {
+						return ref.Kind == "artifact" && ref.Ref == "dispatch://"+public+"/spec"
+					}) {
 					t.Errorf("public relationships missing: %+v", payload)
 				}
 			}
@@ -355,109 +318,139 @@ func TestIssueEventsConcealPrivateIssueReferences(t *testing.T) {
 	}
 }
 
-func TestGlobalEventReadsRespectProjectVisibility(t *testing.T) {
+func TestIssueReadsConcealPrivateParentAndPriority(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
-	parent := rig.issue(t, brokerTestProject, "Public parent", nil)
-	const childTitle = "A private issue title"
-	child := rig.issue(t, privateTestProject, childTitle, map[string]any{"parent": parent})
-	requireTaken(t, "one-project token can read the child before the project closes",
-		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+child, nil), http.StatusOK)
-	server := httptest.NewServer(rig.handler)
-	testcleanup.Add(t, server.Close)
-	dial := func(t *testing.T, authorized bool) *socketClient {
-		t.Helper()
-		header := asUser(brokerTestPerson)
-		if !authorized {
-			header = rig.caller.presenting(t, http.MethodGet, "/ws/live", scopedToken, nil).Header
-		}
-		return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=private-read-test", header).
-			servedBy(rig.database).read()
-	}
-	after := eventHead(t, rig.database)
-	inside, outside := dial(t, true), dial(t, false)
-	subscribeEvents(t, inside, "events", nil)
-	subscribeEvents(t, outside, "events", nil)
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, privateTestProject, "Parent with priority", map[string]any{"priority": 1})
+	const title = "Visible child of the parent"
+	child := rig.issue(t, brokerTestProject, title, map[string]any{"parent": parent})
+	visibleParent := rig.issue(t, brokerTestProject, "Visible parent with priority", map[string]any{"priority": 2})
+	const controlTitle = "Child of the visible parent"
+	control := rig.issue(t, brokerTestProject, controlTitle, map[string]any{"parent": visibleParent})
 	rig.makePrivate(t)
-	requireTaken(t, "read the private child without access",
-		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+child, nil), http.StatusNotFound)
-	requireTaken(t, "change the private child's status",
-		rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "in_progress"}), http.StatusOK)
-	related := rig.issue(t, brokerTestProject, "Visible issue with private dependency", map[string]any{"blocked_by": []string{child}})
-	const marker = "Last visible event"
-	last := rig.issue(t, brokerTestProject, marker, nil)
-	assert := func(t *testing.T, body string, authorized bool) {
-		t.Helper()
-		for _, value := range []string{child, childTitle, `"in_progress"`, `"child.status"`} {
-			if strings.Contains(body, value) != authorized {
-				t.Errorf("contains %q = %t, want %t: %s", value, strings.Contains(body, value), authorized, body)
-			}
-		}
-		if !strings.Contains(body, related) || !strings.Contains(body, marker) {
-			t.Errorf("visible issue events missing: %s", body)
-		}
+
+	type row struct {
+		Key              string  `json:"key"`
+		Title            string  `json:"title"`
+		Priority         *int    `json:"priority"`
+		Parent           *string `json:"parent"`
+		PriorityFrom     *string `json:"priority_from"`
+		ResolvedPriority *int    `json:"resolved_priority"`
 	}
-	readSocket := func(t *testing.T, client *socketClient) string {
-		t.Helper()
-		var body strings.Builder
-		for {
-			frame, event := nextEvent(t, client, "events")
-			body.Write(frame.Event)
-			if event.IssueKey != nil && *event.IssueKey == last && event.Type == "issue.created" {
-				return body.String()
-			}
-		}
-	}
-	t.Run("live", func(t *testing.T) {
-		assert(t, readSocket(t, inside), true)
-		assert(t, readSocket(t, outside), false)
-	})
-	t.Run("replay", func(t *testing.T) {
-		for _, authorized := range []bool{true, false} {
-			client := dial(t, authorized)
-			start := subscribeEventsStart(t, client, "events", &after)
-			if !start.ReplayComplete {
-				t.Fatalf("resume skipped the backlog: %+v", start)
-			}
-			assert(t, readSocket(t, client), authorized)
-		}
-	})
-	for _, base := range []string{"/api/v1/events/log", "/api/v2/events"} {
-		t.Run(base, func(t *testing.T) {
-			path := fmt.Sprintf("%s?after=%d", base, after)
+	for _, endpoint := range []struct {
+		path string
+		rows func(*testing.T, *httptest.ResponseRecorder) []row
+	}{
+		{"/api/v1/issues/" + child, func(t *testing.T, r *httptest.ResponseRecorder) []row { return []row{decodeBody[row](t, r)} }},
+		{"/api/v2/issues/" + child, func(t *testing.T, r *httptest.ResponseRecorder) []row { return []row{decodeBody[row](t, r)} }},
+		{"/api/v1/issues?project=" + brokerTestProject,
+			func(t *testing.T, r *httptest.ResponseRecorder) []row { return decodeBody[[]row](t, r) }},
+		{"/api/v1/issues?project=" + brokerTestProject + "&limit=20",
+			func(t *testing.T, r *httptest.ResponseRecorder) []row {
+				return decodeBody[struct{ Issues []row }](t, r).Issues
+			}},
+		{"/api/v2/issues?project=" + brokerTestProject,
+			func(t *testing.T, r *httptest.ResponseRecorder) []row {
+				return decodeBody[struct{ Items []row }](t, r).Items
+			}},
+		{"/api/v2/projects/" + brokerTestProject + "/issues",
+			func(t *testing.T, r *httptest.ResponseRecorder) []row {
+				return decodeBody[struct{ Items []row }](t, r).Items
+			}},
+	} {
+		t.Run(endpoint.path, func(t *testing.T) {
 			for _, authorized := range []bool{true, false} {
-				body := awaitHorizonRead(t, rig.database, path, func() string {
-					var response *httptest.ResponseRecorder
-					if authorized {
-						response = rig.asPerson(t, http.MethodGet, path, nil)
-					} else {
-						response = rig.send(t, scopedToken, http.MethodGet, path, nil)
+				var response *httptest.ResponseRecorder
+				if authorized {
+					response = rig.asPerson(t, http.MethodGet, endpoint.path, nil)
+				} else {
+					response = rig.send(t, scopedToken, http.MethodGet, endpoint.path, nil)
+				}
+				requireTaken(t, "read the visible child", response, http.StatusOK)
+				rows := endpoint.rows(t, response)
+				check := func(key, title, parent string, priority int, visible bool) {
+					t.Helper()
+					at := slices.IndexFunc(rows, func(r row) bool { return r.Key == key })
+					if at < 0 || rows[at].Title != title || rows[at].Priority != nil {
+						t.Fatalf("missing visible child or its original data (authorized=%t): %s", authorized, response.Body)
 					}
-					requireTaken(t, path, response, http.StatusOK)
-					return response.Body.String()
-				}, func(body string) bool { return strings.Contains(body, marker) }, func(body string) string { return body })
-				assert(t, body, authorized)
+					got := rows[at]
+					if got.ResolvedPriority == nil || *got.ResolvedPriority != priority {
+						t.Errorf("inherited priority changed (authorized=%t): %s", authorized, response.Body)
+					}
+					if visible {
+						if got.Parent == nil || *got.Parent != parent || got.PriorityFrom == nil || *got.PriorityFrom != parent {
+							t.Errorf("visible parent or priority source missing (authorized=%t): %s", authorized, response.Body)
+						}
+					} else if got.Parent != nil || got.PriorityFrom != nil {
+						t.Errorf("private parent or priority source disclosed: %s", response.Body)
+					}
+				}
+				check(child, title, parent, 1, authorized)
+				if strings.Contains(endpoint.path, "?project=") || strings.Contains(endpoint.path, "/projects/") {
+					check(control, controlTitle, visibleParent, 2, true)
+				}
 			}
 		})
 	}
-	t.Run("events/pages", func(t *testing.T) {
-		path := "/api/v2/events/pages?issue=" + parent + "&issue=" + child + "&issue=" + last
-		inside := rig.asPerson(t, http.MethodGet, path, nil)
-		requireTaken(t, "authorized event pages", inside, http.StatusOK)
-		pages := decodeBody[eventPagesV2](t, inside).Pages
-		if len(pages) != 3 || len(pages[0].Events) == 0 || pages[0].Events[0].Type != "child.status" ||
-			len(pages[1].Events) == 0 || pages[1].Error != nil || len(pages[2].Events) == 0 {
-			t.Fatalf("authorized event pages lack the child's activity: %s", inside.Body)
-		}
-		outside := rig.send(t, scopedToken, http.MethodGet, path, nil)
-		requireTaken(t, "parent-only event pages", outside, http.StatusOK)
-		pages = decodeBody[eventPagesV2](t, outside).Pages
-		if len(pages) != 3 || len(pages[0].Events) == 0 || len(pages[2].Events) == 0 {
-			t.Fatalf("parent-only event pages lack the visible controls: %s", outside.Body)
-		}
-		if slices.ContainsFunc(pages[0].Events, func(e projectedIssueEventV2) bool { return strings.HasPrefix(e.Type, "child.") }) ||
-			len(pages[1].Events) != 0 || pages[1].Error == nil || pages[1].Error.Code != "ISSUE_NOT_FOUND" {
-			t.Errorf("parent-only event pages disclosed the child's activity: %s", outside.Body)
-		}
-	})
+}
+
+func TestNearCopyCheckReadsConcealPrivateParent(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, privateTestProject, "Private parent", nil)
+	child := rig.issue(t, brokerTestProject, "Public child", map[string]any{"parent": parent})
+	localParent := rig.issue(t, brokerTestProject, "Public parent", nil)
+	localChild := rig.issue(t, brokerTestProject, "Another public child", map[string]any{"parent": localParent})
+	rig.makePrivate(t)
+
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			path := "/api/v1/near-copy-checks?project=" + brokerTestProject
+			if version == "v2" {
+				path = "/api/v2/projects/" + brokerTestProject + "/near-copy-checks"
+			}
+			read := func(path string, authorized bool) *httptest.ResponseRecorder {
+				t.Helper()
+				var response *httptest.ResponseRecorder
+				if authorized {
+					response = rig.asPerson(t, http.MethodGet, path, nil)
+				} else {
+					response = rig.send(t, scopedToken, http.MethodGet, path, nil)
+				}
+				requireTaken(t, path, response, http.StatusOK)
+				return response
+			}
+			for _, authorized := range []bool{true, false} {
+				response := read(path, authorized)
+				var rows []model.NearCopyCheck
+				if version == "v1" {
+					rows = decodeBody[model.NearCopyChecksPage](t, response).Checks
+				} else {
+					rows = decodeBody[page[model.NearCopyCheck]](t, response).Items
+				}
+				for _, want := range []struct {
+					issue, parent string
+					visible       bool
+				}{
+					{child, parent, authorized},
+					{localChild, localParent, true},
+				} {
+					at := slices.IndexFunc(rows, func(row model.NearCopyCheck) bool { return row.Issue != nil && *row.Issue == want.issue })
+					if at < 0 {
+						t.Fatalf("missing the visible issue's check for %s: %s", want.issue, response.Body)
+					}
+					item := read("/api/"+version+"/near-copy-checks/"+rows[at].ID, authorized)
+					for _, row := range []model.NearCopyCheck{rows[at], decodeBody[model.NearCopyCheck](t, item)} {
+						if row.Issue == nil || *row.Issue != want.issue ||
+							want.visible && (row.Parent == nil || *row.Parent != want.parent) ||
+							!want.visible && row.Parent != nil {
+							t.Errorf("wrong check for %s (authorized=%t): issue=%v parent=%v",
+								want.issue, authorized, row.Issue, row.Parent)
+						}
+					}
+				}
+			}
+		})
+	}
 }

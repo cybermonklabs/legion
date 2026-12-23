@@ -107,11 +107,17 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 		if slices.Contains(scope.projects, project) {
 			return true
 		}
+		if readable && !slices.Contains(private, project) {
+			return true
+		}
 		if !readable || !scope.known {
 			pending = true
-			return false
 		}
-		return !slices.Contains(private, project)
+		return false
+	}, func() bool {
+		return readable && scope.known && !slices.ContainsFunc(private, func(project string) bool {
+			return !slices.Contains(scope.projects, project)
+		})
 	})
 	if pending && verdict.action == framePass {
 		return frameGivesBack()
@@ -203,7 +209,7 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		if child != "" {
 			named = append(named, child)
 		}
-		return named, "", dispatchFrameForProjection(event, delivery)
+		return named, "", dispatchProjectableFrame{event: event, delivery: delivery}
 	case placed || delivery == nil:
 		return nil, withheldDispatchProjectUnread, issue
 	}

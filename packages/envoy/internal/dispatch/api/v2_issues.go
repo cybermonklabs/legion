@@ -701,20 +701,6 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) {
-		if len(projects) == 0 {
-			projects = viewer.Sees
-		} else {
-			projects = slices.DeleteFunc(projects, func(project string) bool {
-				return !slices.Contains(viewer.Sees, project)
-			})
-		}
-		if len(projects) == 0 {
-			WriteJSON(w, http.StatusOK, newPage([]displaymodel.IssueSummary{}, 0, filters.pageQuery))
-			return
-		}
-	}
-
 	// A route matters only while there is work to reach, so route_status reads open issues
 	// alone, as GET /api/v1/issues reads them.
 	routeStatus := filters.RouteStatus

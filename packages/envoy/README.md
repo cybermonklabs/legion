@@ -363,7 +363,10 @@ A token sees no private project unless it names it, whatever its project scope.
   For `child.added`, `child.removed`, and `child.status` events, the listener also checks the project named by `child_key`.
   The edge requires the token to list that project. The shared listener applies its private-project rule to it.
   Both listeners remove issue relationships the session cannot read from delivered `issue.*` events.
+  They keep a result event on a visible check but omit the recording issue if the session cannot read it.
   They apply the same check to older generated status comments, without changing a person's text or the stored event.
+  New comment reply events name the projects required to read the embedded quote.
+  A listener that cannot verify access to an older reply's source still delivers the reply body, but omits the embedded preview and quote.
   A frame of a listener lane is judged by the subject it is stored on: a failed-delivery report is the project's of the subject it reports on.
   A Dispatch payload that is no event is a frame of no project only as Dispatch's announcement of its fleet's build: on `notifications.dispatch.server.started`, its topic that subject too, and its payload exactly `{commit, started_at}`, two strings; any other such payload is one no read can place.
   A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.

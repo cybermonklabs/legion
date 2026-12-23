@@ -69,9 +69,9 @@ func firstLineOfPiece(piece string, origins text.Origins) string {
 	return mentions.HeadRefsOfPiece(contracts.FirstNonEmptyLine(piece), firstLineRunes, "…", origins)
 }
 
-// itemExcerpt is the head of an item's text shown beside an edge (Edges): its first excerptRunes
+// ItemExcerpt is the head of an item's text shown beside an edge (Edges): its first excerptRunes
 // runes, cut where no reference crosses the cut.
-func itemExcerpt(body string, origins text.Origins) string {
+func ItemExcerpt(body string, origins text.Origins) string {
 	return mentions.HeadRefs(body, excerptRunes, "", origins)
 }
 

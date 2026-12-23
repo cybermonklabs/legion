@@ -8,13 +8,11 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The events view is the Dispatch event feed on a page's live socket. It sends the committed
-// events the caller can see, in id order.
+// The Dispatch event feed on a page's live socket sends committed events in id order.
 //
 // Its live source is the process's event stream relay (event_stream_relay.go), which publishes
 // every committed event it reads back out of Postgres - this process's and the other
@@ -176,7 +174,9 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
 		return
 	}
-	if !s.sendVisibleEvents(ctx, stream, sub, replay.start, replay.events) {
+	viewer, held := viewerFrom(ctx)
+	access := liveEventAccess{viewer: viewer, held: held}
+	if !s.sendVisibleEvents(ctx, stream, sub, replay.start, replay.events, &access) {
 		return
 	}
 
@@ -211,7 +211,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				if event.Event.ID <= after {
 					continue
 				}
-				if !s.sendVisibleEvents(ctx, stream, sub, after, []relayedEvent{event}) {
+				if !s.sendVisibleEvents(ctx, stream, sub, after, []relayedEvent{event}, &access) {
 					return
 				}
 				after = event.Event.ID
@@ -238,7 +238,8 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 			}
 			subscription.cancel()
 			subscription = next
-			if !s.sendVisibleEvents(ctx, stream, sub, after, caughtUp.events) {
+			access.until = time.Time{}
+			if !s.sendVisibleEvents(ctx, stream, sub, after, caughtUp.events, &access) {
 				slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
 				return
 			}
@@ -248,31 +249,54 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	}
 }
 
-// The relay and the replay buffer hold the originals. A socket can stay open while the caller
-// loses access to a project, so use the credential again at delivery, not the upgrade's viewer.
-func (s *server) sendVisibleEvents(ctx context.Context, stream liveStreamer, sub string, after int64, events []relayedEvent) bool {
+type liveEventAccess struct {
+	viewer           model.Viewer
+	held             bool
+	until            time.Time
+	seesUnknownReply func() bool
+}
+
+// Access changes enter the same ordered feed as issue events. Refresh before sending the change
+// or any event after it. The regular credential interval also bounds access changes made elsewhere.
+func liveEventChangesAccess(kind string) bool {
+	switch kind {
+	case "project.access_changed", "project.created", "project.updated", "access_group.changed":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *server) sendVisibleEvents(ctx context.Context, stream liveStreamer, sub string, after int64, events []relayedEvent, access *liveEventAccess) bool {
 	if len(events) == 0 {
 		return true
 	}
-	viewer, held := viewerFrom(ctx)
-	if held && !viewer.All && slices.ContainsFunc(events, func(event relayedEvent) bool {
-		return event.Event.Project != "" || event.Event.IssueKey != nil || contracts.IsDispatchIssueEvent(event.Event.Type)
-	}) {
-		if request, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && request.caller.Credential != nil {
-			var err error
-			viewer, err = s.viewerOf(ctx, request.caller)
-			if err != nil {
-				endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "could not read the event viewer", err: err})
-				return false
+	if access.held && !access.viewer.All {
+		changed := slices.ContainsFunc(events, func(event relayedEvent) bool {
+			return liveEventChangesAccess(event.Event.Type)
+		})
+		now := s.clock().Now()
+		if changed || !now.Before(access.until) {
+			if request, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && request.caller.Credential != nil {
+				viewer, err := s.viewerOf(ctx, request.caller)
+				if err != nil {
+					endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "could not read the event viewer", err: err})
+					return false
+				}
+				access.viewer = viewer
 			}
+			interval := s.deps.CredentialCheck
+			if interval <= 0 {
+				interval = defaultCredentialCheck
+			}
+			access.until = now.Add(interval)
+			access.seesUnknownReply = s.eventSeesUnknownReplySource(ctx, access.viewer)
 		}
 	}
+	viewer := access.viewer
 	for _, event := range events {
-		if held && !viewerSeesEveryRow(viewer) {
-			if !liveEventSeen(event.Event, viewer) {
-				continue
-			}
-			changed, err := projectEventRelationships(&event.Event, viewer)
+		if access.held && !viewerSeesEveryRow(viewer) {
+			changed, err := projectEventRelationships(&event.Event, viewer, access.seesUnknownReply)
 			if err == nil && changed {
 				event.Encoded, err = encodeLiveEvent(event.Event)
 			}
@@ -287,34 +311,6 @@ func (s *server) sendVisibleEvents(ctx context.Context, stream liveStreamer, sub
 		after = event.Event.ID
 	}
 	return true
-}
-
-func liveEventSeen(event model.Event, viewer model.Viewer) bool {
-	project := event.Project
-	if project == "" && event.IssueKey != nil {
-		var ok bool
-		project, ok = contracts.IssueProject(*event.IssueKey)
-		if !ok {
-			return false
-		}
-	}
-	if project != "" && !slices.Contains(viewer.Sees, project) {
-		return false
-	}
-	if !contracts.IsDispatchChildEvent(event.Type) {
-		return true
-	}
-	raw, ok := event.Payload.(json.RawMessage)
-	if !ok {
-		return false
-	}
-	var payload map[string]json.RawMessage
-	var key string
-	if json.Unmarshal(raw, &payload) != nil || json.Unmarshal(payload[contracts.DispatchChildKeyField], &key) != nil {
-		return false
-	}
-	child, ok := contracts.IssueProject(key)
-	return ok && slices.Contains(viewer.Sees, child)
 }
 
 // eventReplay is what one events subscription is replayed before its live events, or after an
@@ -611,8 +607,6 @@ func liveEventsStart(sub string, since int64, replayComplete bool) LiveEventsSta
 	return LiveEventsStart{Type: "events_start", Sub: sub, Since: strconv.FormatInt(since, 10), ReplayComplete: replayComplete}
 }
 
-// liveEventFrame puts the event's encoding on the subscription. An unchanged event can use the
-// relay's shared encoding; an event with a relationship left out uses the reader's own encoding.
 func liveEventFrame(sub string, event relayedEvent) LiveEventFrame {
 	return LiveEventFrame{
 		Type: "event", Sub: sub, ID: strconv.FormatInt(event.Event.ID, 10), Event: event.Encoded,

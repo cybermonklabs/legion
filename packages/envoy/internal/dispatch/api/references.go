@@ -244,11 +244,7 @@ func (s *server) readReferences(
 		for i := range edges {
 			edge := &edges[i]
 			if projectStatusReference(&edge.Node, sees) && edge.Excerpt != nil {
-				excerpt := *edge.Excerpt
-				if projected, changed := contracts.RedactDispatchStatusComment(excerpt.Text, sees); changed {
-					excerpt.Text = projected
-					edge.ReplaceExcerpt(&excerpt, refs.ExcerptSource{})
-				}
+				s.projectStatusReferenceExcerpt(r.Context(), edge, sees)
 			}
 		}
 	}
@@ -278,6 +274,34 @@ func (s *server) readReferences(
 	answer.Node.shape(reader, footnotes, prefixes)
 	reader.resolve()
 	return answer, true
+}
+
+func (s *server) projectStatusReferenceExcerpt(ctx context.Context, edge *refs.Edge, sees func(string) bool) {
+	source := edge.Source().Head
+	kind, id, block, isBlock := refs.ParseItemBlockNode(edge.Node.ID)
+	if source == "" && isBlock && kind == refs.ItemComment && edge.Node.ChangedVersion > 0 {
+		// Fetch the full text of the revision that owns the stored excerpt, not a newer edit.
+		var body *string
+		if err := s.deps.Store.Pool.QueryRow(ctx, `
+			select text from comment_block_texts where comment_id = $1 and block_id = $2 and revision <= $3
+			order by revision desc limit 1
+		`, id, block, edge.Node.ChangedVersion).Scan(&body); err == nil && body != nil {
+			source = *body
+		}
+	}
+	if source == "" {
+		edge.ReplaceExcerpt(nil, refs.ExcerptSource{})
+		return
+	}
+	if projected, changed := contracts.RedactDispatchStatusComment(source, sees); changed {
+		excerpt := *edge.Excerpt
+		if isBlock {
+			excerpt.Text = refs.BlockExcerpt(projected, s.deps.Origins)
+		} else {
+			excerpt.Text = refs.ItemExcerpt(projected, s.deps.Origins)
+		}
+		edge.ReplaceExcerpt(&excerpt, refs.ExcerptSource{Head: projected})
+	}
 }
 
 func projectStatusReference(node *model.GraphNode, sees func(string) bool) bool {

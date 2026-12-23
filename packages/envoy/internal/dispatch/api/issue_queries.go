@@ -656,12 +656,8 @@ func issueCandidates(candidates string) string {
 // keeps the shadow's own parent_key = parent beside the key, and that test decides the answer.
 // issueChildrenStatementAtCut says why each read by a candidate is a fenced lateral.
 func issueCandidateChildren(parent, columns, alias string) string {
-	return issueCandidateChildrenWhere(parent, columns, alias, "")
-}
-
-func issueCandidateChildrenWhere(parent, columns, alias, restriction string) string {
 	return issueCandidates(asof.IssuesNamingParent(parent)) + `
-		cross join lateral (select ` + columns + ` from issues c where c.key = candidate.candidate_key and c.parent_key = ` + parent + restriction + ` offset 0) ` + alias
+		cross join lateral (select ` + columns + ` from issues c where c.key = candidate.candidate_key and c.parent_key = ` + parent + ` offset 0) ` + alias
 }
 
 // issueAdvancesColumns are the three values every issue read answers for its `advances`
@@ -1632,6 +1628,10 @@ func (s *server) finishIssueListing(
 			return issue.RouteStatus == nil || *issue.RouteStatus != routeStatus
 		})
 	}
+	if err := projectIssueSummaries(r.Context(), s.deps.Store.Pool, issues); err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
 	return issues, true
 }
 
@@ -2461,7 +2461,8 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	missing := false
 
 	first := &pgx.Batch{}
-	first.Queue(issueRowStatementAt(ctx, parts.progress), key).QueryRow(func(row pgx.Row) error {
+	query, arguments := issueRowReadQuery(ctx, key, parts.progress)
+	first.Queue(query, arguments...).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := scanIssueRow(row)
 		if errors.Is(err, pgx.ErrNoRows) {
 			missing = true
@@ -2495,8 +2496,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.children {
-		query, arguments := issueChildrenQuery(ctx, key)
-		first.Queue(query, arguments...).Query(func(rows pgx.Rows) error {
+		first.Queue(issueChildrenStatementAt(ctx), key).Query(func(rows pgx.Rows) error {
 			scanned, err := scanIssueChildren(rows)
 			read.children = scanned
 			return err
@@ -2708,6 +2708,31 @@ var (
 	issueRowWithProgressStatementAtCut = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true)
 )
 
+var (
+	issueRowVisible                  = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false, "$2")
+	issueRowWithProgressVisible      = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false, "$2")
+	issueRowVisibleAtCut             = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true, "$2")
+	issueRowWithProgressVisibleAtCut = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true, "$2")
+)
+
+func issueRowReadQuery(ctx context.Context, key string, progress bool) (string, []any) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return issueRowStatementAt(ctx, progress), []any{key}
+	}
+	_, atCut := asof.CutFrom(ctx)
+	query := issueRowVisible
+	switch {
+	case atCut && progress:
+		query = issueRowWithProgressVisibleAtCut
+	case atCut:
+		query = issueRowVisibleAtCut
+	case progress:
+		query = issueRowWithProgressVisible
+	}
+	return query, []any{key, access.VisibilityArgument(viewer)}
+}
+
 // issueRowStatementAt is the issue row's statement for a read under ctx, with the issue's progress
 // where progress is true: its form at a cut when ctx carries a cut.
 func issueRowStatementAt(ctx context.Context, progress bool) string {
@@ -2759,6 +2784,15 @@ const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', 
 // progress columns as the constants of no progress (issueProgressColumnsUnread), which scan the
 // same and count nothing, and atCut selects the historical decisions document predicate.
 func issueRowSelect(subjects, links, where, advances, components, progress string, atCut bool) string {
+	return issueRowSelectForViewer(subjects, links, where, advances, components, progress, atCut, "")
+}
+
+func issueRowSelectForViewer(subjects, links, where, advances, components, progress string, atCut bool, viewerParam string) string {
+	parent, priorityColumns := "i.parent_key", refs.IssuePriorityColumns
+	if viewerParam != "" {
+		parent = visibleIssueKeyColumn(parent, viewerParam)
+		priorityColumns = refs.IssuePriorityResolved + ", " + visibleIssueKeyColumn(refs.IssuePrioritySource, viewerParam)
+	}
 	progressColumns := issueProgressColumnsUnread
 	if progress != "" {
 		progressColumns = issueProgressColumns
@@ -2769,10 +2803,10 @@ func issueRowSelect(subjects, links, where, advances, components, progress strin
 		` + components + `,
 		` + refs.IssueRepoTerms + `,
 		` + refs.IssuePriorityTerms + `
-		select i.key, i.project_key, i.number, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
+		select i.key, i.project_key, i.number, i.title, i.status, i.priority, i.rank, i.labels, ` + parent + `,
 		       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
 		       ` + issueAdvancesColumns + `,
-		       ` + refs.IssuePriorityColumns + `,
+		       ` + priorityColumns + `,
 		       i.assignee, i.route, i.created_by, i.created_at, i.updated_at, i.closed_at,
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + inboxsql.AliasedVerificationRole + `), ''),
@@ -2989,18 +3023,13 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 // already names, the planner dropped the child keys from the condition and read issue_links by
 // kind alone. The claim is two columns of the child's own row, which this statement already
 // reads, so it costs no join at all.
-var issueChildrenStatement = issueChildrenCurrent(false)
-
-func issueChildrenCurrent(filtered bool) string {
-	visible := childProjectRestriction("project_key", filtered)
-	return issueChildrenSelect(`issues where parent_key = $1`+visible, `subtree s
+var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`, `subtree s
 			join lateral (
 				select key, status, updated_at
-				from issues where parent_key = s.key`+visible+`
+				from issues where parent_key = s.key
 				offset 0
 			) i on true`,
-		`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `, filtered)
-}
+	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `)
 
 // issueChildrenStatementAtCut is issueChildrenStatement for a read at a cut (asof). At a cut
 // parent_key is a value the issues shadow takes from a payload, and the shadow cannot take a
@@ -3023,42 +3052,21 @@ func issueChildrenCurrent(filtered bool) string {
 // issues: 187,700 shared blocks, against 171 before those issues. A test of the candidates in the
 // join's condition, correlated with both of its sides, fares no better: PostgreSQL cannot turn it
 // into a semi-join, so it builds every issue's state before it joins them.
-var issueChildrenStatementAtCut = issueChildrenAtCut(false)
+var issueChildrenStatementAtCut = issueChildrenSelect(
+	issueCandidateChildren(`$1`, `c.key, c.status, c.updated_at`, `c`),
+	`subtree s
+			cross join lateral `+issueCandidateChildren(`s.key`, `c.key, c.status, c.updated_at`, `i`),
+	`rollup r
+		cross join lateral (select c.key, c.title, c.status, c.claimed_by, c.claimed_at from issues c where c.key = r.root and c.parent_key = $1 offset 0) i`,
+	``)
 
-func issueChildrenAtCut(filtered bool) string {
-	visible := childProjectRestriction("c.project_key", filtered)
-	return issueChildrenSelect(
-		issueCandidateChildrenWhere(`$1`, `c.key, c.status, c.updated_at`, `c`, visible),
-		`subtree s
-			cross join lateral `+issueCandidateChildrenWhere(`s.key`, `c.key, c.status, c.updated_at`, `i`, visible),
-		`rollup r
-			cross join lateral (select c.key, c.title, c.status, c.claimed_by, c.claimed_at from issues c where c.key = r.root and c.parent_key = $1`+visible+` offset 0) i`,
-		``, filtered)
-}
-
-var issueChildrenVisible = issueChildrenCurrent(true)
-var issueChildrenVisibleAtCut = issueChildrenAtCut(true)
-
-func childProjectRestriction(project string, filtered bool) string {
-	if !filtered {
-		return ""
+// issueChildrenStatementAt is the children's statement for a read under ctx:
+// issueChildrenStatementAtCut when ctx carries a cut, else issueChildrenStatement.
+func issueChildrenStatementAt(ctx context.Context) string {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return issueChildrenStatementAtCut
 	}
-	return " and " + access.ProjectClause(project, "$2")
-}
-
-func issueChildrenQuery(ctx context.Context, key string) (string, []any) {
-	_, atCut := asof.CutFrom(ctx)
-	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
-		query := issueChildrenVisible
-		if atCut {
-			query = issueChildrenVisibleAtCut
-		}
-		return query, []any{key, access.VisibilityArgument(viewer)}
-	}
-	if atCut {
-		return issueChildrenStatementAtCut, []any{key}
-	}
-	return issueChildrenStatement, []any{key}
+	return issueChildrenStatement
 }
 
 // issueChildrenSelect is the text of issueChildrenStatement and of its form at a cut,
@@ -3069,11 +3077,7 @@ func issueChildrenQuery(ctx context.Context, key string) (string, []any) {
 // children the statement answers, aliased i, each joined to its rollup, aliased r; answered is
 // the statement's where clause with a space after it ("" for none). The blocker lookup reads
 // issues, which is shadowed at a cut. The lateral fences each lookup.
-func issueChildrenSelect(children, step, answers, answered string, filtered bool) string {
-	blockerKeys := "array_agg(l.target_key order by l.target_key)"
-	if filtered {
-		blockerKeys += " filter (where b.key is not null)"
-	}
+func issueChildrenSelect(children, step, answers, answered string) string {
 	return `
 		with recursive subtree as (
 			select key as root, key, 1 as depth, status, updated_at from ` + children + `
@@ -3095,13 +3099,13 @@ func issueChildrenSelect(children, step, answers, answered string, filtered bool
 		       ` + issueClaimColumns + `
 		from ` + answers + `
 		left join lateral (
-			select ` + blockerKeys + ` as keys,
+			select array_agg(l.target_key order by l.target_key) as keys,
 			       coalesce(json_agg(json_build_object('key', b.key, 'title', b.title, 'status', b.status)
 			                         order by b.key) filter (where b.key is not null), '[]') as details
 			from issue_links l
 			left join lateral (
 				select b.key, b.title, b.status from issues b
-				where b.key = l.target_key` + childProjectRestriction("b.project_key", filtered) + ` offset 0
+				where b.key = l.target_key offset 0
 			) b on true
 			where l.issue_key = i.key and l.kind = 'blocked_by'
 		) blockers on true

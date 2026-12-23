@@ -46,7 +46,7 @@ var refsSources = KindsOf("artifact", string(ItemAsk), string(ItemComment), stri
 // still cites changes although its edge stays: those targets are named too. An edit that keeps
 // the head moves none.
 func EditedTargets(previous, body string, origins text.Origins, found []text.Ref) []Target {
-	if itemExcerpt(previous, origins) == itemExcerpt(body, origins) {
+	if ItemExcerpt(previous, origins) == ItemExcerpt(body, origins) {
 		return nil
 	}
 	kinds, ids := refTargets(found)

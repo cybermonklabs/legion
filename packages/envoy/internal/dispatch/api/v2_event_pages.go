@@ -116,11 +116,10 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 // cursor count the same events. It does not hydrate any event payload.
 func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
 	visible, arguments := childEventVisibility(ctx, []any{query.Issue, before, query.EventsLimit})
-	owner, arguments := eventOwnerVisibility(ctx, "i.project_key", "", arguments)
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select requested.ordinality::int, i.key is not null, page.seq, page.type, page.created_at, page.actor
 		from unnest($1::text[], $2::bigint[]) with ordinality as requested(issue_key, before_seq, ordinality)
-		left join issues i on i.key = requested.issue_key`+owner+`
+		left join issues i on i.key = requested.issue_key
 		left join lateral (
 			select e.seq, e.type, e.created_at, e.actor
 			from events e

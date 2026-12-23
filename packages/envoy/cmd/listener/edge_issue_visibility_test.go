@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
 func TestTheEdgeProjectsIssueRelationshipsForItsReader(t *testing.T) {
@@ -50,7 +52,7 @@ func TestTheEdgeProjectsIssueRelationshipsForItsReader(t *testing.T) {
 	}
 	p := event.Payload
 	if p.Key != "ALPHA-1" || p.Title != "The reader's issue" || p.Status != "todo" || p.Parent != nil ||
-		p.PriorityFrom != nil || p.ResolvedPriority != nil || p.Cause != nil || p.Forced == nil ||
+		p.PriorityFrom != nil || p.ResolvedPriority == nil || *p.ResolvedPriority != priority || p.Cause != nil || p.Forced == nil ||
 		!slices.Equal(p.Forced.Past, []string{visible}) || !slices.Equal(p.Ancestors, []string{visible}) ||
 		!slices.Equal(p.BlockedBy, []string{visible}) || !slices.Equal(p.Needs, []string{visible}) ||
 		len(p.ReferencesChanged) != 1 || p.ReferencesChanged[0].ID != visible {
@@ -92,5 +94,65 @@ func TestTheEdgeProjectsStoredGeneratedStatusComments(t *testing.T) {
 				t.Fatalf("the generated comment must keep the visible move only: %s", data)
 			}
 		})
+	}
+}
+
+func TestEdgeProjectsReplyBlockFromItsSourceProjects(t *testing.T) {
+	t.Parallel()
+	const privateText = "PRIV-2 moved from triage to done"
+	const replyBody = "This reply stays visible."
+	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "comment.created")
+	event := issueEvent("ALPHA", "comment.created", map[string]any{
+		"id": commentID, "author": payloadPerson, "body": replyBody,
+		"reply_block_projects": []string{"PRIV"},
+		"reply_block": model.ReplyBlock{Node: "comment/00000000-0000-4000-8000-000000000001#b2", BlockID: "b2",
+			Text: privateText, Quote: new("triage")},
+	})
+	data := routed(t, event, subject, "")
+	authorized := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA", "PRIV"}, subject, data)
+	if authorized.action != framePass || !bytes.Equal(authorized.data(data), data) {
+		t.Fatalf("the authorized reader must receive the unchanged copy: %+v", authorized)
+	}
+	limited := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA"}, subject, data)
+	if limited.action != framePass || !bytes.Contains(limited.data(data), []byte(replyBody)) ||
+		bytes.Contains(limited.data(data), []byte("triage")) || bytes.Contains(limited.data(data), []byte("PRIV")) {
+		t.Errorf("the limited reader must receive the reply, not its private quotation or source projects: %s", limited.data(data))
+	}
+}
+
+func TestEdgeProjectsStatusSummaryFromOutbox(t *testing.T) {
+	t.Parallel()
+	const hidden = "PRIV-2"
+	body := "Dispatch reopened this issue because " + hidden + " is open."
+	author := model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
+	event := issueEvent("ALPHA", "comment.created", map[string]any{
+		"id": commentID, "author": author, "body": body,
+	})
+	event.Actor = author
+	item, _, err := outbox.Envelope(event, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", event.Type)
+	item.Topic = subject
+	raw := marshalListenerEnvelope(t, item)
+	if !strings.Contains(item.PayloadSummary, hidden) {
+		t.Fatalf("outbox did not include the issue in the old summary: %q", item.PayloadSummary)
+	}
+	allowed := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA", "PRIV"}, subject, raw)
+	if allowed.action != framePass || !bytes.Equal(allowed.data(raw), raw) {
+		t.Fatal("authorized reader's summary changed")
+	}
+	limited := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA"}, subject, raw)
+	if limited.action != framePass {
+		t.Fatalf("limited reader must keep the event: %+v", limited)
+	}
+	var shown contracts.Envelope
+	if err := json.Unmarshal(limited.data(raw), &shown); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(shown.PayloadSummary, hidden) || strings.Contains(shown.Payload, hidden) ||
+		!strings.Contains(shown.PayloadSummary, "an issue is open") {
+		t.Errorf("limited reader's projected event and summary: %+v", shown)
 	}
 }

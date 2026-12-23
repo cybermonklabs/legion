@@ -308,11 +308,11 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 // viewer that does not see HIDDEN. The walk fails on a leak the list does not name and on a
 // listed field that no longer leaks.
 var sightKnownLeaks = map[string][]string{
-	"GET /api/v1/issues/{key}":          {"blocked_by[]", "needs[]"},
-	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
+	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
 	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
-	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
 	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
+	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
+	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
 }
 
 // sightBlindExempt names each read row the walk does not hold to reading HIDDEN for its control
@@ -438,9 +438,9 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 // its test hooks, through the server whole:
 //
 //   - sightRestricted is sent every read, and every write the row's class refuses it, at HIDDEN's
-//     values, and every read at SEEN's, SEEN's issue blocked by HIDDEN's among them: no field of an
-//     answer holds anything of HIDDEN (hiddenMarkers) beyond the values the request sent, but the
-//     fields sightKnownLeaks names; where a sightPath row refuses it, its answer is its answer at
+//     values, and every read at SEEN's, including its issue blocked by HIDDEN and its child of
+//     HIDDEN's issue: no field of an answer holds anything of HIDDEN (hiddenMarkers) beyond the
+//     values the request sent and the fields sightKnownLeaks names. Where a sightPath row refuses it, its answer is its answer at
 //     the values of rows nobody holds (sightMissing), byte for byte once each value is a
 //     placeholder (sightNormalized), and where another class refuses it the answer is 403
 //     RESTRICTED_MEMBER;
@@ -467,7 +467,12 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
-	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenReads(t, tour, f) })
+	var seenChild string
+	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) {
+		seedHiddenReads(t, tour, f)
+		seenChild = createdIssue(t, "file SEEN's child of HIDDEN's issue", f.rig.asPerson(t, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": sightSeen, "title": "Cross-project child", "parent": f.hidden.issue, "force": true})).Key
+	})
 	f.empty = seedEmptyProject(t, f.rig)
 	// The control's own search for HIDDEN's work, which the search records read back to it with its
 	// results named and to another full member with their ranks alone. Its words hold no marker:
@@ -497,6 +502,8 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	}
 	waiting := f.seen
 	waiting.issue = f.seenWaiting
+	child := f.seen
+	child.issue = seenChild
 	for _, route := range f.rig.served.routes() {
 		name := route.Method + " " + route.Pattern
 		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
@@ -600,7 +607,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			t.Errorf("%s (%s) is blind: no answer to %s at HIDDEN's values holds anything of HIDDEN or differs from its answer at EMPTY's",
 				name, route.Sight, sightControl)
 		}
-		for _, of := range []projectFixture{f.seen, waiting} {
+		for _, of := range []projectFixture{f.seen, waiting, child} {
 			for _, call := range f.calls(route, of) {
 				for _, login := range []string{sightRestricted, sightOutsider} {
 					if route.Sight == sightUntilPrivate && login == sightOutsider {

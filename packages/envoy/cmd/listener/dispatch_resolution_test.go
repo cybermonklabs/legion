@@ -1352,3 +1352,41 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedListenerProjectsAnUnprovenLegacyReply(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, "PRIV")
+	limited := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	allowed := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "comment.created")
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "ALPHA"), privIntruder, subject), http.StatusOK, "one-project subscription")
+	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "ALPHA", "PRIV"), privOwner, subject), http.StatusOK, "subscription with both projects")
+	const commentBody = "This reply stays visible."
+	const oldQuote = "triage"
+	event := issueEvent("ALPHA", "comment.created", model.CommentEventPayload{Comment: model.Comment{
+		ID: commentID, Author: payloadPerson, Body: commentBody,
+		ReplyBlock: &model.ReplyBlock{
+			Node: "comment/00000000-0000-4000-8000-000000000001#b2", BlockID: "b2",
+			Text: "- PRIV-2 moved from `triage` to `done` (`include_children`)", Quote: new(oldQuote),
+		},
+	}})
+	if _, err := rig.harness.client.JS().Publish(subject, routed(t, event, subject, "")); err != nil {
+		t.Fatal(err)
+	}
+	check := func(frame relayedFrame, authorized bool) {
+		t.Helper()
+		var read struct{ Payload model.CommentEventPayload }
+		if err := json.Unmarshal([]byte(frame.item.Payload), &read); err != nil {
+			t.Fatal(err)
+		}
+		got := read.Payload
+		if got.Body != commentBody || got.ReplyBlock == nil ||
+			strings.Contains(got.ReplyBlock.Text, "PRIV-2") != authorized ||
+			(got.ReplyBlock.Quote != nil && *got.ReplyBlock.Quote == oldQuote) != authorized {
+			t.Errorf("both-projects reader %t: %s", authorized, frame.item.Payload)
+		}
+	}
+	check(testwait.Receive(t, "legacy quote for the authorized session", allowed.frames), true)
+	check(testwait.Receive(t, "legacy frame for the one-project session", limited.frames), false)
+}

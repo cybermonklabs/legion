@@ -186,12 +186,14 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 	if withheld {
 		return dispatch
 	}
-	withProjection := func(verdict frameVerdict) frameVerdict {
-		if verdict.action == framePass {
-			verdict.projected = dispatch.projected
-		}
-		return verdict
+	verdict := edgeSubjectVerdict(repositories, sessionID, projects, subject, topic, named, data)
+	if verdict.action == framePass {
+		verdict.projected = dispatch.projected
 	}
+	return verdict
+}
+
+func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject, topic string, named bool, data []byte) frameVerdict {
 	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
 		if named && !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			return frameDrops(withheldProjectNotHeld)
@@ -202,7 +204,7 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 		if repositories == nil {
 			return frameAnswerUnknownVerdict()
 		}
-		return withProjection(repositories.relayVerdict(projects, subject, data))
+		return repositories.relayVerdict(projects, subject, data)
 	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		if !ownFrameAgentSubject(sessionID, projects, subject) {
@@ -234,14 +236,14 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 		}
 		if frame, err := readRoleFrame(data); err == nil && frame.role != "" {
 			if verdict, judged := roleFrameVerdict(frame, projects); judged {
-				return withProjection(verdict)
+				return verdict
 			}
 		}
 		if !named || !frameIsJSON(data) {
 			return frameDrops(withheldProjectNotHeld)
 		}
 		if ownFrameAgentSubject(sessionID, projects, topic) {
-			return withProjection(framePasses())
+			return framePasses()
 		}
 		if strings.HasPrefix(topic, contracts.GithubTopicPrefix) || strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 			return frameDrops(withheldProjectNotHeld)
@@ -257,7 +259,7 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 			return frameDrops(withheldProjectNotHeld)
 		}
 	}
-	return withProjection(framePasses())
+	return framePasses()
 }
 
 // exactFrameTopic is the topic of the envelope that data holds, read by its exact top-level key
@@ -404,8 +406,8 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	}
 	switch {
 	case project != "" && slices.Contains(projects, project) && (child == "" || slices.Contains(projects, child)):
-		frame := dispatchFrameForProjection(event, delivery)
-		projected := frame.project(data, func(project string) bool { return slices.Contains(projects, project) })
+		frame := dispatchProjectableFrame{event: event, delivery: delivery}
+		projected := frame.project(data, func(project string) bool { return slices.Contains(projects, project) }, nil)
 		return projected, projected.action != framePass
 	case project != "":
 		return frameDrops(withheldProjectNotHeld), true
@@ -423,28 +425,16 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 }
 
 type dispatchProjectableFrame struct {
-	event         map[string]json.RawMessage
-	delivery      json.RawMessage
-	kind          string
-	statusComment bool
+	event    map[string]json.RawMessage
+	delivery json.RawMessage
 }
 
-func dispatchFrameForProjection(event map[string]json.RawMessage, delivery json.RawMessage) dispatchProjectableFrame {
-	kind := jsonText(event["type"])
-	if contracts.IsDispatchIssueEvent(kind) {
-		return dispatchProjectableFrame{event: event, delivery: delivery, kind: kind}
-	}
-	if strings.HasPrefix(kind, "comment.") {
-		var actor struct{ Kind, ID string }
-		if json.Unmarshal(event["actor"], &actor) == nil && contracts.IsDispatchStatusCommentActor(actor.Kind, actor.ID) {
-			return dispatchProjectableFrame{event: event, delivery: delivery, kind: kind, statusComment: true}
-		}
-	}
-	return dispatchProjectableFrame{}
-}
-
-func (frame dispatchProjectableFrame) project(data []byte, sees func(string) bool) frameVerdict {
+func (frame dispatchProjectableFrame) project(data []byte, sees func(string) bool, seesUnknownReplySource func() bool) frameVerdict {
 	if frame.event == nil {
+		return framePasses()
+	}
+	projection := contracts.ProjectableDispatchEvent(jsonText(frame.event["type"]))
+	if !projection.Needed() {
 		return framePasses()
 	}
 	payload, err := exactJSONObject(frame.event["payload"])
@@ -454,12 +444,8 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 	if payload == nil {
 		return framePasses()
 	}
-	var projected json.RawMessage
-	if frame.statusComment {
-		projected, err = contracts.RedactDispatchStatusCommentPayload(payload, sees)
-	} else {
-		projected, err = contracts.RedactDispatchIssueEvent(frame.kind, payload, sees)
-	}
+	originalBody := payload["body"]
+	projected, err := projection.Apply(payload, sees, seesUnknownReplySource)
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}
@@ -482,6 +468,14 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 		return frameDrops(withheldDispatchProjectUnread)
 	}
 	envelope["payload"], _ = json.Marshal(string(event))
+	if body := payload["body"]; !bytes.Equal(body, originalBody) {
+		owner := jsonText(frame.event["issue_key"])
+		if slug := jsonText(payload["artifact_slug"]); slug != "" {
+			owner = jsonText(frame.event["project"]) + "/" + slug
+		}
+		summary := contracts.DispatchPayloadSummary(owner, jsonText(frame.event["type"]), jsonText(body))
+		envelope["payload_summary"], _ = json.Marshal(summary)
+	}
 	encoded, err := json.Marshal(envelope)
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
@@ -527,10 +521,9 @@ func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery
 	return event, delivery, nil
 }
 
-// dispatchEventProjects reads the owner and, for a child event, the project of the child whose
-// details it carries. The outbox publishes those details under the parent's topic, which only
-// proves the project of the owner. An unplaceable event has an empty owner and named true.
-func dispatchEventProjects(event map[string]json.RawMessage) (owner, child string, named bool, err error) {
+// dispatchEventProjects places both the owner and the issue a parent-owned event describes.
+// The topic identifies only the owner. An unplaceable event has an empty owner and named true.
+func dispatchEventProjects(event map[string]json.RawMessage) (owner, embedded string, named bool, err error) {
 	owner, issueKey := jsonText(event["project"]), jsonText(event["issue_key"])
 	if issueKey != "" {
 		issueProject, ok := contracts.IssueProject(issueKey)
@@ -544,15 +537,15 @@ func dispatchEventProjects(event map[string]json.RawMessage) (owner, child strin
 		if err != nil {
 			return "", "", true, err
 		}
-		childProject, ok := contracts.IssueProject(jsonText(fields[contracts.DispatchChildKeyField]))
+		source, ok := contracts.IssueProject(jsonText(fields[contracts.DispatchChildKeyField]))
 		if !ok || issueKey == "" {
 			return "", "", true, nil
 		}
-		if childProject != owner {
-			child = childProject
+		if source != owner {
+			embedded = source
 		}
 	}
-	return owner, child, owner != "", nil
+	return owner, embedded, owner != "", nil
 }
 
 // directMessageEventKeys and directMessageKeys are the keys a direct message's delivery frame may

@@ -268,18 +268,26 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
    where i.key = named.key and ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)
 	document := searchDocumentKeywordLegIn(rank, projects, window)
-	comment := `
+	commentLeg := func(from, vector, match string) string {
+		return `
   select 'comment' as kind, 'keyword', c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, c.created_at),
-         false, ` + rank("c.search") + `
-    from comments c
+         false, ` + rank(vector) + `
+    from ` + from + `
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where c.search @@ q.tsq and ` + projects.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
-		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
+   where ` + match + ` and ` + projects.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
+			searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
+	}
+	projectStatus := searchStatusProjectFilterSQL(searchViewer) + " and " + searchStatusCommentAuthorSQL("c.author")
+	comment := commentLeg("comments c", "c.search", "c.search @@ q.tsq and not ("+projectStatus+")") +
+		"\n  union all" + commentLeg(`(select c.*, `+
+		searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("c.body", searchViewer))+` as visible_search
+                   from comments c where `+projectStatus+` offset 0) c`,
+		"c.visible_search", "c.visible_search @@ q.tsq")
 	ask := `
   select 'ask' as kind, 'keyword', k.issue_key, case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) else null::uuid end,
          coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `), k.id::text, ` + askBlockNodeSQL + `,
@@ -488,7 +496,7 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
     select case r.kind
       when 'issue' then r.issue_title
       when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
-      when 'comment' then (select c.body from comments c where c.id = r.id::uuid)
+      when 'comment' then (select ` + searchStatusCommentBodySQL("c.body", "c.author", searchViewer) + ` from comments c where c.id = r.id::uuid)
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
@@ -2114,6 +2122,14 @@ func searchOwnWindowLegName(own searchOwnWindowKind) string {
 // than by its owner key.
 func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
 	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
+	visibleText := ""
+	if own.kind == searchCommentKind {
+		// A stored embedding and its covered blocks belong to the original text.
+		visibleText = ` and not case when ` + searchStatusProjectFilterSQL(searchViewer) + ` then exists (
+       select from comments comment_source where comment_source.id = ` + store.CanonicalUUID("l.id") + `
+         and ` + searchStatusCommentAuthorSQL("comment_source.author") + `
+     ) else false end`
+	}
 	// seen is true of a window of alias the reader may see: every block it covers passes visible.
 	seen := func(alias string) string {
 		return `not exists (
@@ -2126,7 +2142,7 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
         select count(*) as windows
           from (select from embeddings c
                  where c.kind = '` + windowKind + `' and split_part(c.id, '#', 1) = ` + ownerKey + `
-                   and ` + seen("c") + `
+                   and ` + seen("c") + visibleText + `
                  limit ` + limit + `) c
       ) n`
 	}
@@ -2162,7 +2178,7 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
         from embeddings e
        where e.kind = '` + windowKind + `' and split_part(e.id, '#', 1) = ` + ownerKey + `
          and e.model = $11
-         and ` + seen("e") + `
+         and ` + seen("e") + visibleText + `
        order by r desc nulls last, window_id
        limit 1
     ) w

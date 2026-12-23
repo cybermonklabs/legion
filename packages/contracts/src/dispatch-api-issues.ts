@@ -421,11 +421,11 @@ export const ChildEventPayloadSchema = z.strictObject({ child_key: z.string() })
 export type ChildEventPayload = z.output<typeof ChildEventPayloadSchema>;
 
 /** `result.recorded`: one result recorded against a check, appended on the **check's** issue and
- *  naming in `issue` the issue it was recorded on. */
+ *  naming in `issue` the recording issue when the reader can see it. */
 export const CheckResultEventPayloadSchema = z
   .strictObject({
     result_id: z.string(),
-    issue: z.string(),
+    issue: z.string().optional(),
     check_issue: z.string(),
     check_artifact_id: z.string(),
     check_block_id: z.string(),
@@ -440,12 +440,12 @@ export const CheckResultEventPayloadSchema = z
 export type CheckResultEventPayload = z.output<typeof CheckResultEventPayloadSchema>;
 
 /** `result.retracted`: one recorded result marked wrong, appended on the **check's** issue as
- *  `result.recorded` is, and naming in `issue` the issue the result was recorded on. The result
- *  itself is neither updated nor deleted, and `reason` is why it is wrong. */
+ *  `result.recorded` is. It names the recording issue in `issue` when the reader can see it.
+ *  The result itself is neither updated nor deleted, and `reason` is why it is wrong. */
 export const CheckResultRetractedEventPayloadSchema = z
   .strictObject({
     result_id: z.string(),
-    issue: z.string(),
+    issue: z.string().optional(),
     check_issue: z.string(),
     check_block_id: z.string(),
     commit_sha: z.string(),

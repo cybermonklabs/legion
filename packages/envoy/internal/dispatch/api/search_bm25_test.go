@@ -1168,6 +1168,14 @@ func throughSearchItemsSearch(tree searchPlanTree, at int) bool {
 	return false
 }
 
+// The generated-status leg starts from the system author's comments. Its only search_items read
+// is a lookup of the indexed row by both primary-key columns.
+func isStatusCommentItemRead(read searchItemsRead) bool {
+	return read.Alias == "status_item" && read.Index == "search_items_pkey" &&
+		(read.Type == "Index Scan" || read.Type == "Index Only Scan") &&
+		strings.Contains(read.IndexCond, "kind =") && strings.Contains(read.IndexCond, "id =")
+}
+
 // requireBM25ReadThroughItsIndexes holds the plan of a bm25 read of a query with words on path
 // (bm25ReadPlan) to the reads of search_items that rank by BM25, one for each kind and list the
 // read takes (searchBM25ReadSQL): for each kind of kinds, the candidate kinds the search reads, an
@@ -1183,7 +1191,8 @@ func throughSearchItemsSearch(tree searchPlanTree, at int) bool {
 // query that writes a condition reads the rows that hold the condition's words through the words
 // function (searchConditionWordsFunction), which no node of the read's own plan reads search_items
 // for, and each kind its own of them by ctid, at most one Tid Scan in that kind's CTE
-// (searchBM25ConditionFirst); a query that writes none plans those CTEs as reading nothing. There is
+// (searchBM25ConditionFirst); a query that writes none plans those CTEs as reading nothing.
+// The generated-status leg reads only a comment's own search_items row by its key. There is
 // no other read of the table: on the narrow path the index over every kind's text lends its
 // statistics to the read's order and is scanned by none, and the newest items a query of conditions
 // alone reads are no read of a query with words.
@@ -1216,6 +1225,7 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree searchPlan
 		kind, inCondition := strings.CutPrefix(read.cte, "CTE condition_")
 		_, asked := conditionFirst[kind]
 		switch {
+		case isStatusCommentItemRead(read):
 		case inCondition && asked && read.Type == "Tid Scan":
 			conditionFirst[kind]++
 		case read.Type == "Index Scan" && strings.Contains(read.OrderBy, "<@>"):
@@ -1331,19 +1341,23 @@ func requirePresentSearchReads(t testing.TB, ctx context.Context, database *stor
 	}
 }
 
-// requireCountReadsTheGINIndex holds tree, the plan of a search's count statement (countPlan), to
-// reading search_items, and through search_items_search alone.
+// The ordinary count still needs the GIN index even when the generated-status leg has its own
+// keyed reads.
 func requireCountReadsTheGINIndex(t testing.TB, name string, tree searchPlanTree) {
 	t.Helper()
-	reads := searchItemsReads(tree)
-	if len(reads) == 0 {
-		t.Errorf("%s's count reads search_items nowhere, so it counts no match:\n%s", name, explaintest.Outline(t, tree.plan))
-	}
-	for _, read := range reads {
-		if read.Index != searchItemsSearchIndex {
+	gin := false
+	for _, read := range searchItemsReads(tree) {
+		switch {
+		case read.Index == searchItemsSearchIndex:
+			gin = true
+		case isStatusCommentItemRead(read):
+		default:
 			t.Errorf("%s's count reads search_items by a %s of %q under %q, want it read through %s:\n%s",
 				name, read.Type, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, tree.plan))
 		}
+	}
+	if !gin {
+		t.Errorf("%s's count never reads %s, so it does not exercise the ordinary count's index:\n%s", name, searchItemsSearchIndex, explaintest.Outline(t, tree.plan))
 	}
 }
 
