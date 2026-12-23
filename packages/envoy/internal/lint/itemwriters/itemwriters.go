@@ -105,11 +105,11 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Thirty entries take no owner lock - ten exceptions, since cmd/dispatch-seed's five loaders,
-// with the four refs writers that only its comment loader calls, share one, going/eval's three
-// writers share another, the migration runners' five writers of
-// their version tables share a third, the broker's hold store's five writers share a fourth,
-// the baseline cut's two writers share a fifth, and the relay's two claims share a sixth.
+// Thirty entries take no owner lock - eleven exceptions, since cmd/dispatch-seed's five loaders
+// share one, going/eval's three writers share another, refs' four writers of new items' indexes
+// share a third, the migration runners' five writers of their version tables share a fourth, the
+// broker's hold store's five writers share a fifth, the baseline cut's two writers share a sixth,
+// and the relay's two claims share a seventh.
 // Everything else on the list holds the item's owner, which is what makes the advisory lock at
 // refs.LockItemOwner enough: those that take it in a transaction they open are rows of the lock
 // table, which proves it by holding it (item_row_owner_lock_test.go). Those that write inside
@@ -260,14 +260,10 @@ var ItemRowWriters = map[string]map[string]string{
 		"queueBlocks": "the item's owner lock, which the caller holds (LockItemOwner, " +
 			"readSourceUnderOwner, or the writing route's own); its tables are the item's block " +
 			"and block-text tables, no item row",
-		"QueueNewItems": "none: its one caller, cmd/dispatch-seed's writeComments, queues it in the " +
-			"transaction that inserted the comments, under the seed loaders' exception " +
-			"(seedLoaderException); a serving caller would take the new items' owner locks first",
-		"queueNewItemBlockRefs": "QueueNewItems' locks, since only QueueNewItems queues it; its " +
-			"table is the items' block-ref table, no item row",
-		"queueNewItemBlocks": "QueueNewItems' locks, since only QueueNewItems queues it; its tables " +
-			"are the items' block and block-text tables, no item row",
-		"queueNewItemsIndexed": "QueueNewItems' locks, since only QueueNewItems queues it",
+		"QueueNewItems":         newItemIndexException,
+		"queueNewItemBlockRefs": newItemIndexException,
+		"queueNewItemBlocks":    newItemIndexException,
+		"queueNewItemsIndexed":  newItemIndexException,
 		"queueRecordIndexed": "the item's owner lock, which the caller holds (LockItemOwner, " +
 			"readSourceUnderOwner, or the writing route's own)",
 		"queueStateLock": "the item's owner lock, which the caller holds (LockItemOwner, " +
@@ -316,6 +312,10 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"shell, filling an empty database before any server is started on it, so while it writes " +
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
+
+const newItemIndexException = "none, and none to take: QueueNewItems, which alone queues these " +
+	"statements, indexes items its caller inserted in the same transaction, so no other writer " +
+	"can see them yet (cmd/dispatch-seed's writeComments)"
 
 const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
 	"(priority_members_fill, priority_members_fields_fill, priority_members_order_fill or " +

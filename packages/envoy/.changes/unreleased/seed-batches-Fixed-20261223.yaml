@@ -3,8 +3,7 @@ body: |-
   dispatch-seed writes comment rows, new comment block indexes and item windows in batches.
   Edited comments retain both indexed revisions. Small seeds keep at least three sessions for
   the answers read; the Sessions floor changes the seed tool's output only below the scale where
-  Sessions reaches 3. The small-scale seed test uses scale 0.001 and runs beside its shard's other
-  tests, retaining every check and keeping its decisions-step tick third.
+  Sessions reaches 3.
 time: 2026-12-23T17:00:00Z
 custom:
-  Issue: ACME-8087
+  Issue: INFRA-8087

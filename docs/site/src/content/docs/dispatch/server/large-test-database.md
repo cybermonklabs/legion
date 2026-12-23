@@ -27,7 +27,6 @@ go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scal
 A scale outside that range is refused with exit status 2 before any row is written.
 Each count rounds separately and small runs keep the minimum rows needed by their fixture.
 Both profiles keep at least three sessions, so the answers read can select distinct old, most-delivered and fewest-delivered sessions.
-The Sessions floor changes the seed tool's output only below the scale where Sessions reaches 3.
 In the default profile, `--scale 0.01` seeds about 200 issues.
 The command migrates the database itself with `(*store.Store).Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
 `--no-migrate` skips that step, and with it the search index build and the drop of the indexes this release retires that follow it, for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.

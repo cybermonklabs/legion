@@ -347,27 +347,30 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 			select distinct on (artifact_id) artifact_id, `+r.form.SearchOf("")+` as search
 			from artifact_versions order by artifact_id, number desc
 		)
-		select w.word, (select count(*) from latest where latest.search @@ plainto_tsquery('english', w.word))
+		select w.word, (select count(*) from latest where latest.search @@ plainto_tsquery('english', w.word)), (select count(*) from latest)
 		from unnest($1::text[]) as w (word)
 	`, words)
 	if err != nil {
 		return fmt.Errorf("count the candidate words: %w", err)
 	}
 	type hit struct {
-		word string
-		docs int
+		word       string
+		docs, read int
 	}
 	hits, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (hit, error) {
 		var found hit
-		return found, row.Scan(&found.word, &found.docs)
+		return found, row.Scan(&found.word, &found.docs, &found.read)
 	})
 	if err != nil {
 		return fmt.Errorf("count the candidate words: %w", err)
 	}
 	sort.Slice(hits, func(a, b int) bool { return hits[a].docs < hits[b].docs })
+	// In a corpus smaller than search's per-arm limit, a word under that limit can be in every
+	// document, which leaves the rare word's check no document that lacks it.
+	limit := min(contracts.SearchKindDepth, hits[0].read)
 	rarest := 0
 	for index, found := range hits {
-		if found.docs > 0 && found.docs < contracts.SearchKindDepth {
+		if found.docs > 0 && found.docs < limit {
 			rarest = index
 		}
 	}
@@ -375,7 +378,7 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 	r.subject.RareWord, r.subject.RareHits = rare.word, rare.docs
 	fmt.Fprintln(r.out, "\nwords (documents whose latest version matches plainto_tsquery('english', word))")
 	fmt.Fprintf(r.out, "  vocabulary %d words, Zipf exponent %g\n", vocabularySize, zipfExponent)
-	fmt.Fprintf(r.out, "  rare    %-12s %d documents (search lists at most %d of a kind)\n", rare.word, rare.docs, contracts.SearchKindDepth)
+	fmt.Fprintf(r.out, "  rare    %-12s %d documents of %d (search lists at most %d of a kind)\n", rare.word, rare.docs, rare.read, contracts.SearchKindDepth)
 	fmt.Fprintf(r.out, "  medium  %-12s %d documents\n", medium.word, medium.docs)
 	fmt.Fprintf(r.out, "  common  %-12s %d documents\n", common.word, common.docs)
 	return nil

@@ -87,7 +87,6 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	}
 	t.Logf("reader history: %d dismissed comment threads, %d answered asks, %d comments mentioning the reader",
 		dismissed, answered, mentions)
-	t.Logf("seed report:\n%s", stdout.String())
 	if !bytes.Contains(stdout.Bytes(), []byte("inbox reader "+reader+": 150 open asks waiting, 600 Inbox threads (80 unread), 1300 dismissed threads, 40 conversations")) {
 		t.Errorf("the report names no inbox reader line:\n%s", stdout.String())
 	}

@@ -579,9 +579,11 @@ func (p NewItemPlan) For(itemID string, at time.Time) ItemIndexing {
 	return indexing
 }
 
-// QueueNewItems requires distinct, previously unindexed items of one kind. It preserves the
-// blocks, revision texts, references and state that each ItemIndexing.Queue would write.
-// Plans that reconcile an existing index or settle a repair queue require Queue instead.
+// QueueNewItems requires distinct, previously unindexed items of one kind, which the caller
+// inserted in the transaction that runs the batch: no other writer can see them yet, so it takes
+// no owner lock. It preserves the blocks, revision texts, references and state that each
+// ItemIndexing.Queue would write. Plans that reconcile an existing index or settle a repair queue
+// require Queue instead.
 func QueueNewItems(b *store.WriteBatch, indexings []ItemIndexing) error {
 	if len(indexings) == 0 {
 		return nil
@@ -1052,13 +1054,14 @@ func replyListsRaiseStatement(values []any) (string, string, []any) {
 // stands until that tick rewrites the owner's set.
 //
 // The two markers part here. owed_at is this write's to settle: the blocks it names are the
-// blocks this transaction wrote. windows_owed_at is not, since the windows of those blocks are
-// the window arm's, and only the statement that writes them clears it (clearItemWindowsOwed,
-// ItemsOwedWindows). It is left at the time it already carries - the trigger of the write that
-// owes these blocks set it in that write's own transaction - and set to now() for an index no
-// such write marked, a rebuild or an item an older build left behind, so that an index and the
-// marker for the windows it did not write are one statement of one transaction: a crash after it
-// leaves the item owed its windows rather than silently windowless.
+// blocks this transaction wrote. windows_owed_at is not, since this index does not write the
+// windows of those blocks, and only a statement that writes them clears it, for one item
+// (clearItemWindowsOwed) or for a batch of items (itemsWindowsStatement); ItemsOwedWindows reads
+// it. It is left at the time it already carries - the trigger of the write that owes these
+// blocks set it in that write's own transaction - and set to now() for an index no such write
+// marked, a rebuild or an item an older build left behind, so that an index and the marker for
+// the windows it did not write are one statement of one transaction: a crash after it leaves the
+// item owed its windows rather than silently windowless.
 //
 // An item indexed to no block is marked like any other, and the arm lists it: a comment whose
 // body is empty holds none (api's writeComment takes such a comment when it carries a
@@ -1137,11 +1140,12 @@ func ItemWindows(context string, blocks []itemblocks.Block, ids []string) []item
 // read (20261107194001.up.sql, "Rolling deploy").
 const itemBlockState = `coalesce(s.body_sha256, '')`
 
-// clearItemWindowsOwed is the query the one write of an item's windows runs for its stamp: it
-// keeps the state the item's state row already holds, which is the state the blocks those
-// windows cover are indexed at, and clears windows_owed_at. It is an update rather than a read
-// so that clearing that marker and writing the windows it stands for are one statement, which
-// is the whole of the marker's rule (ItemsOwedWindows).
+// clearItemWindowsOwed is the query a write of one item's windows runs for its stamp
+// (WriteItemWindows, TombstoneItem), and itemsWindowsStatement runs the same update for each item
+// of a batch: it keeps the state the item's state row already holds, which is the state the
+// blocks those windows cover are indexed at, and clears windows_owed_at. It is an update rather
+// than a read so that clearing that marker and writing the windows it stands for are one
+// statement, which is the whole of the marker's rule (ItemsOwedWindows).
 func clearItemWindowsOwed(tables itemTables, itemID string) blockState {
 	return blockState{
 		query: `update ` + tables.state + ` s set windows_owed_at = null
@@ -1882,12 +1886,13 @@ func storedItemsBlocks(ctx context.Context, q store.Queryer, kind ItemKind, tabl
 // gone.
 //
 // A comment's and a message's two texts are one statement rather than two reads of the same row
-// by the same key: this path runs once per comment, message and ask write now that no write of
-// the text writes its own windows. Neither read takes a row lock, which would give the
-// transaction a transaction id to hold through everything it then reads and plans: the caller
-// holds the item's owner lock, which every writer of the item takes (WriteItemWindows,
-// LockItemOwner), and the reads come in the statements after it, so each sees what the lock's
-// previous holder committed.
+// by the same key: WriteItemWindows runs this path for every item it windows, which for the
+// window arm is once per comment, message and ask write now that no write of the text writes
+// its own windows, while WriteItemsWindows reads a batch's texts in one statement
+// (itemsWindowText). Neither read takes a row lock, which would give the transaction a
+// transaction id to hold through everything it then reads and plans: the caller holds the item's
+// owner lock, which every writer of the item takes (WriteItemWindows, LockItemOwner), and the
+// reads come in the statements after it, so each sees what the lock's previous holder committed.
 func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Block, string, bool, error) {
 	if kind == ItemAsk {
 		ask, _, found, err := askForParts(ctx, tx, itemID)
@@ -1910,7 +1915,6 @@ func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTa
 	return itemblocks.Split(body), title, true, nil
 }
 
-// currentItemBlockIDs is alignedItemBlockIDs of the item's stored block rows.
 func currentItemBlockIDs(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string, blocks []itemblocks.Block) ([]string, bool, error) {
 	stored, _, err := storedItemBlocks(ctx, tx, kind, tables, itemID)
 	if err != nil {

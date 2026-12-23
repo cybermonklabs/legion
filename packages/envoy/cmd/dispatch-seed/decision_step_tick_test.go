@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// kept for one release: decisions-step
 func assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()

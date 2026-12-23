@@ -48,17 +48,9 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	for index, database := range databases {
 		seeds.Go(func() {
 			started := time.Now()
-			var report bytes.Buffer
-			out := io.Writer(io.Discard)
-			if len(databases) == 2 && scale == pairScale {
-				out = &report
-			}
-			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), out)
+			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), io.Discard)
 			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
 				time.Since(started).Round(time.Millisecond))
-			if report.Len() != 0 {
-				t.Logf("seed %d report:\n%s", index+1, report.String())
-			}
 		})
 	}
 	seeds.Wait()
@@ -1105,7 +1097,7 @@ func assertSameChecksums(t *testing.T, first, second *store.Store) {
 			t.Errorf("%s: both runs left the table empty, so its checksum proves nothing", item.table)
 		}
 	}
-	t.Logf("both seeds retain matching, nonempty checksums for %d tables", len(checksums))
+	t.Logf("compared the checksums of %d tables", len(checksums))
 }
 
 func checksumsOf(database *store.Store) ([]string, error) {
@@ -1866,6 +1858,10 @@ func assertRareWordFindsItsDocuments(t *testing.T, database *store.Store, run *s
 		t.Fatalf("the rare word %q is in %d documents, which is not fewer than search's per-arm limit and more than none",
 			word, run.subject.RareHits)
 	}
+	if seeded := len(run.plan.documents); run.subject.RareHits >= seeded {
+		t.Fatalf("the rare word %q is in %d of the %d seeded documents, so no document lacks it",
+			word, run.subject.RareHits, seeded)
+	}
 	found := documentsMatching(t, database, `
 		select a.id::text from artifacts a
 		  join lateral (select v.search from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true
@@ -1885,7 +1881,7 @@ func assertRareWordFindsItsDocuments(t *testing.T, database *store.Store, run *s
 		t.Errorf("the command printed %d documents for %q and the database holds %d",
 			run.subject.RareHits, word, len(found))
 	}
-	t.Logf("rare word %q: %d matching documents", word, len(found))
+	t.Logf("rare word %q: %d of the %d seeded documents", word, len(found), len(run.plan.documents))
 }
 
 func documentsMatching(t *testing.T, database *store.Store, query, word string) []string {

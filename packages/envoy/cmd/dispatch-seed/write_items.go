@@ -303,6 +303,8 @@ func writeFollowerNodes(ctx context.Context, tx pgx.Tx, nodes []graphstore.Node,
 	return nil
 }
 
+// indexAskParts writes no windows, so a batch that calls it owes refs.WriteItemsWindows of its
+// asks once their parts are indexed (writeAsks, writeDeliveries).
 func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) error {
 	partIndex, err := refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID)
 	if err != nil {
