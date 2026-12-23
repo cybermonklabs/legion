@@ -101,6 +101,7 @@ func TestVirtualWorkspaceOf(t *testing.T) {
 		"--proc", "/proc", "--dev", "/dev", "--dir", "/vws", "--dir", "/legion", "--dir", "/tmp",
 		"--ro-bind", self, "/test", "--setenv", "LEGION_TEST_VIRTUAL_SWEEP", "1",
 		"--setenv", "TMPDIR", "/tmp", "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin", "--chdir", "/",
+		"--unsetenv", "TEST_TOTAL_SHARDS", "--unsetenv", "TEST_SHARD_INDEX", "--unsetenv", "TEST_SHARD_STATUS_FILE",
 		"/test", "-test.run=^TestVirtualWorkspaceOf$")
 	cmd.Dir = t.TempDir()
 	out, err := cmd.CombinedOutput()
