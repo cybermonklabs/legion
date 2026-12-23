@@ -291,6 +291,8 @@ export default function legionExtension(pi: PiApi): void {
   // Oh My Pi process holds one claim for its whole life, and this is the session that claim is on.
   let paneContext: SessionContext | undefined;
   const phaseWorkerSession = (context: SessionContext): boolean => {
+    const { LEGION_ISSUE_MODE: mode } = process.env;
+    if (mode === "a2") return false;
     const role = claimSession.capability(context.sessionManager.getSessionId())?.role;
     return role !== undefined && role !== "architect";
   };

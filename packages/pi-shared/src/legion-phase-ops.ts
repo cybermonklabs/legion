@@ -23,6 +23,7 @@ import {
   legionPlanReasonRules,
   legionReviewBodyMissing,
 } from "@legion/contracts/legion-api";
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { z } from "zod";
 import {
   type DaemonRestartRetry,
@@ -80,7 +81,8 @@ export function isPhaseOp(op: string): op is PhaseOp {
 }
 
 function namesCheck(args: Readonly<Record<string, unknown>>): boolean {
-  return args["check_opened_at"] !== undefined;
+  const { check_opened_at: opened } = args;
+  return opened !== undefined;
 }
 
 /** A string field `op` requires: present, and not blank. The value is passed on as it was sent. */
@@ -455,7 +457,7 @@ export function phaseOpParameters(zod: unknown): Record<PhaseOpField, z.ZodType>
  * own object is made optional by `phaseOpParameters`. */
 function hostField(api: SchemaApi<z.ZodType>, name: string, declared: z.core.$ZodType): z.ZodType {
   const field = declared instanceof z.ZodOptional ? declared.unwrap() : declared;
-  if (field instanceof z.ZodString) return api.string();
+  if (field instanceof z.ZodString || field instanceof z.ZodURL) return api.string();
   if (field instanceof z.ZodNumber) {
     // zod's own readings of the field's checks: whole or not, and its bounds, a side no check
     // bounds read as an infinity, which the host's number is given no bound for.
@@ -485,6 +487,123 @@ function hostField(api: SchemaApi<z.ZodType>, name: string, declared: z.core.$Zo
     return api.enum([first, ...rest]);
   }
   throw new Error(`phase op field ${name} has a kind phaseOpParameters does not map`);
+}
+
+const ReportArguments = z
+  .object({
+    op: z.literal("report"),
+    outcome: z.enum(["pass", "fail", "done"]),
+    summary: z.string().min(1),
+    evidence: z
+      .object({
+        start_commit: z.string().regex(COMMIT_ID_PATTERN).optional(),
+        end_commit: z.string().regex(COMMIT_ID_PATTERN).optional(),
+        link: z.url(),
+        pull_requests: z
+          .array(
+            z.object({
+              repo: z.string(),
+              number: z.number().int().positive(),
+              head: z.string().regex(COMMIT_ID_PATTERN),
+            })
+          )
+          .optional(),
+      })
+      .strict(),
+    rating: z
+      .object({ score: z.number().int().min(1).max(5), reason: z.string().min(1) })
+      .optional(),
+  })
+  .strict();
+
+export function reportWorkParameters(host: unknown) {
+  const api = zodSchemaApi(host);
+  const { outcome, summary, evidence, rating } = ReportArguments.shape;
+  return {
+    outcome: hostField(api, "outcome", outcome).optional(),
+    summary: hostField(api, "summary", summary).optional(),
+    evidence: hostField(api, "evidence", evidence).optional(),
+    rating: hostField(api, "rating", rating).optional(),
+  };
+}
+
+export const REPORT_WORK_DESCRIPTION =
+  "Call report once when your work ends. Give outcome (pass, fail or done), summary, and evidence: " +
+  "the revision you read, the pull requests you worked on, and a link. Your work is reported when " +
+  "Dispatch answers recorded. If the answer was lost, retry with the same arguments.";
+
+export function createWorkReporter() {
+  const reports = new Map<string, Promise<string>>();
+  return async function reportWork(
+    dispatch: DispatchClient,
+    issue: string,
+    env: NodeJS.ProcessEnv,
+    parameters: Record<string, unknown>
+  ) {
+    const { op: _op, ...report } = ReportArguments.parse(parameters);
+    const { LEGION_SESSION_REQUEST_ID: request, LEGION_SESSION_ATTEMPT: attempt } = env;
+    const runEpoch = Number(env.LEGION_RUN_EPOCH);
+    const modeEpoch = Number(env.LEGION_MODE_EPOCH);
+    if (
+      !request ||
+      !attempt ||
+      !Number.isSafeInteger(runEpoch) ||
+      !Number.isSafeInteger(modeEpoch)
+    ) {
+      throw new Error("report needs the session request and attempt provided at launch");
+    }
+    const key = JSON.stringify([issue, request, attempt, report]);
+    let body = reports.get(key);
+    if (body === undefined) {
+      body = dispatch.getIssue(issue).then((current) => {
+        const revision = "revision" in current ? current.revision : undefined;
+        if (typeof revision !== "number" || !Number.isSafeInteger(revision)) {
+          throw new Error("Dispatch did not return the issue's current revision");
+        }
+        return JSON.stringify({
+          request_id: crypto.randomUUID(),
+          authority_epoch: null,
+          run_epoch: runEpoch,
+          mode_epoch: modeEpoch,
+          expected_revision: revision,
+          session_request_id: request,
+          session_attempt: attempt,
+          outcome: report.outcome,
+          work_round: 1,
+          round_id: null,
+          summary: report.summary,
+          evidence: {
+            start_commit: report.evidence.start_commit ?? null,
+            end_commit: report.evidence.end_commit ?? null,
+            link: report.evidence.link,
+            pull_requests: report.evidence.pull_requests ?? [],
+          },
+          attests: [],
+          failed_tasks: [],
+          rating: report.rating ?? null,
+        });
+      });
+      reports.set(key, body);
+      void body.catch(() => reports.delete(key));
+    }
+    const response = await dispatch.sendRoute(
+      "POST",
+      `/api/v2/issues/${encodeURIComponent(issue)}/work-record/reports`,
+      await body
+    );
+    if (!("payload" in response)) throw new Error("Dispatch did not return a report receipt");
+    const receipt = z
+      .object({
+        answer: z.literal("committed"),
+        result: z.object({
+          report_id: z.string(),
+          late: z.boolean(),
+          obligation_id: z.string().nullable(),
+        }),
+      })
+      .parse(response.payload);
+    return { recorded: true, ...receipt.result };
+  };
 }
 
 /** The `legion` tool's sentences on `read_record`, `read_release_records`,
@@ -1094,9 +1213,8 @@ export async function executePhaseOp(
       return readBuild(runtime);
     case "submit_review": {
       const { comments, pull_request: pullRequest } = args;
-      // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
-      const head =
-        pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
+      const { LEGION_REVIEW_HEAD: launchHead } = runtime.env ?? process.env;
+      const head = pullRequest === undefined ? launchHead : args.head;
       if (pullRequest === undefined && (head === undefined || !/^[0-9a-f]{40}$/.test(head))) {
         throw new Error(
           "submit_review requires LEGION_REVIEW_HEAD, the full 40-character lower-case commit your review pane read. Use the review pane that supplies legion review-read."
