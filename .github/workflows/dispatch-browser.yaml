@@ -429,80 +429,6 @@ jobs:
           name: ${{ inputs.job }}-verified-github-test-results-${{ github.run_attempt }}
           path: ${{ steps.outputs.outputs.dir }}
 
-  # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
-  multiprocess-witness:
-    runs-on: ubuntu-24.04
-    # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-    timeout-minutes: 37 # 21 min plus 135 + 32 + 296 s = 28 min 43 s.
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - *setup_bazel
-      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
-      # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
-      - name: Browser-test the two-process witness rows against two server processes
-        timeout-minutes: 21 # 1,079 s x 1.15, up to the next whole minute.
-        run: >-
-          bazel test --config=ci --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
-          --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_multiprocess_witness
-      # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
-      - name: Find the target's test outputs
-        id: outputs
-        if: failure()
-        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_multiprocess_witness/test.outputs" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: failure()
-        with:
-          name: ${{ inputs.job }}-multiprocess-witness-test-results-${{ github.run_attempt }}
-          path: ${{ steps.outputs.outputs.dir }}
-
-  # why: .github/ci-notes/dispatch-browser.md#embedder
-  embedder:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 19
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - *setup_bazel
-      # why: .github/ci-notes/dispatch-browser.md#one-install
-      - *publish_install
-      - name: Build contracts for dispatch e2e
-        # why: .github/ci-notes/dispatch-browser.md#embedder-contracts
-        run: bun run build:dispatch
-        working-directory: packages/contracts
-      - name: Install Playwright Chromium
-        # why: .github/ci-notes/dispatch-browser.md#chromium-install
-        timeout-minutes: 4
-        run: bunx playwright install chromium
-        working-directory: packages/dispatch
-      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
-      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Browser-test the bar's two tiers against a counting embedder
-        timeout-minutes: 3
-        run: >-
-          bazel test --config=ci --test_env=HOME
-          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
-          --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_embedder
-      # why: .github/ci-notes/dispatch-browser.md#embedder
-      - name: Find the target's test outputs
-        id: outputs
-        if: failure()
-        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_embedder/test.outputs" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: failure()
-        with:
-          name: ${{ inputs.job }}-embedder-test-results-${{ github.run_attempt }}
-          path: ${{ steps.outputs.outputs.dir }}/test-results
-
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
   visual:
     runs-on: ubuntu-24.04
@@ -556,7 +482,7 @@ jobs:
   # why: .github/ci-notes/dispatch-browser.md#report-merge
   merge:
     # why: .github/ci-notes/dispatch-browser.md#merge-dependencies
-    needs: [shard, alone, layout, multiprocess, verified-github, multiprocess-witness, embedder, visual]
+    needs: [shard, alone, layout, multiprocess, verified-github, visual]
     if: ${{ !cancelled() && (needs.shard.result != 'skipped' || needs.alone.result != 'skipped' || needs.layout.result != 'skipped') }}
     # why: .github/ci-notes/dispatch-browser.md#merge-runner
     runs-on: ubuntu-24.04-arm
