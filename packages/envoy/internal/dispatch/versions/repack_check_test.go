@@ -43,14 +43,15 @@ func passDone(t *testing.T, scratch *store.Store) bool {
 }
 
 // TestTheRepackCheckNamesWhatAPassBreaks: RepackCheck copies the documents with the most versions
-// from a source, read in one read-only transaction, into a scratch database, records a manifest
-// of every version, runs the pass it is given, stopping after StopAfterCalls calls and starting
-// again, and compares the manifest after. With versions.Pass, cut to 3 rows a call so the stop
-// falls mid-way, every old-form row is changed and none is left, and the manifests agree. A pass
-// that writes nothing leaves old-form rows, which OldFormAfter counts,
-// and the stalled loop is an error; a pass that deletes a version is named in Differing by its
-// artifact and number. A selection of fewer versions than MinVersions is refused before any pass.
-// No report or error holds a version's text.
+// from a source, read on a connection of its own outside any transaction in batches of a few
+// versions, into a scratch database, records a manifest of every version, runs the pass it is
+// given, stopping after StopAfterCalls calls and starting again, and compares the manifest after.
+// With versions.Pass, cut to 3 rows a call so the stop falls mid-way, every old-form row is
+// changed and none is left, and the manifests agree; so they do when the source holds delta rows
+// whose bases a later batch reads. A pass that writes nothing leaves old-form rows, which
+// OldFormAfter counts, and the stalled loop is an error; a pass that deletes a version is named
+// in Differing by its artifact and number. A selection of fewer versions than MinVersions is
+// refused before any pass. No report or error holds a version's text.
 func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -72,7 +73,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 
 	// check runs RepackCheck from source into a scratch database of its own with pass, which it
 	// makes from the scratch database's store.
-	check := func(t *testing.T, options versions.RepackCheckOptions, pass func(scratch *store.Store) func(context.Context) (versions.PassReport, error)) (versions.RepackCheckReport, error) {
+	check := func(t *testing.T, source *store.Store, options versions.RepackCheckOptions, pass func(scratch *store.Store) func(context.Context) (versions.PassReport, error)) (versions.RepackCheckReport, error) {
 		t.Helper()
 		scratch := storetest.Open(t)
 		conn, err := pgx.Connect(ctx, scratch.Pool.Config().ConnString())
@@ -80,12 +81,10 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 			t.Fatalf("connect to the scratch database: %v", err)
 		}
 		t.Cleanup(func() { _ = conn.Close(context.Background()) })
-		tx, err := source.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
-		if err != nil {
-			t.Fatalf("begin the source's read-only transaction: %v", err)
+		connect := func(ctx context.Context) (*pgx.Conn, error) {
+			return pgx.Connect(ctx, source.Pool.Config().ConnString())
 		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		report, err := versions.RepackCheck(ctx, tx, conn, options, pass(scratch))
+		report, err := versions.RepackCheck(ctx, connect, conn, options, pass(scratch))
 		printed := fmt.Sprintf("%+v; error: %v", report, err)
 		if strings.Contains(printed, repackMarker) {
 			t.Errorf("the report or the error holds a version's text: %s", printed)
@@ -93,13 +92,14 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		t.Logf("RepackCheck: %s", printed)
 		return report, err
 	}
-	options := versions.RepackCheckOptions{Documents: 10, MinVersions: 36, MaxTextBytes: 1 << 30, StopAfterCalls: 2}
+	// BatchBytes holds two or three versions, so each document is read in several batches.
+	options := versions.RepackCheckOptions{Documents: 10, MinVersions: 36, MaxTextBytes: 1 << 30, BatchBytes: 8 << 10, StopAfterCalls: 2}
 
 	t.Run("versions.Pass changes every old-form row and keeps every version", func(t *testing.T) {
 		t.Parallel()
 		calls := 0
 		stoppedMidway := false
-		report, err := check(t, options, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
+		report, err := check(t, source, options, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
 			return func(ctx context.Context) (versions.PassReport, error) {
 				if calls == options.StopAfterCalls {
 					stoppedMidway = !passDone(t, scratch)
@@ -134,11 +134,60 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		if report.LongestRunReadP95 <= 0 || report.LongestRunReadMax < report.LongestRunReadP95 {
 			t.Errorf("the reads of the longest run's oldest version took %v at the 95th percentile and %v at most", report.LongestRunReadP95, report.LongestRunReadMax)
 		}
+		if report.SourceStatements == 0 || report.LongestSourceStatement <= 0 || report.ScratchWrites <= 0 {
+			t.Errorf("the copy reports %d source statements, the longest %v, and %v of scratch writes; want each above zero",
+				report.SourceStatements, report.LongestSourceStatement, report.ScratchWrites)
+		}
+	})
+
+	t.Run("a source that holds delta rows copies each with the base a later batch reads", func(t *testing.T) {
+		t.Parallel()
+		packed := storetest.Open(t)
+		document := seedDocument(t, packed, "PACKED", "PACKED-1", 1, "packed")
+		for n := 1; n <= 30; n++ {
+			insertWholeVersion(t, packed, document, n, repackText("packed", n), 1)
+		}
+		passToTheEnd(t, packed, versions.DefaultPassLimits)
+		before := storedForms(t, packed.Pool, document)
+		if before[1].form != "delta" || before[30].form != "whole" {
+			t.Fatalf("the source's pass left version 1 %+v and version 30 %+v, want a delta and the whole top", before[1], before[30])
+		}
+		packedOptions := options
+		packedOptions.MinVersions = 30
+		numbers := make([]int, 30)
+		for i := range numbers {
+			numbers[i] = i + 1
+		}
+		read := false
+		report, err := check(t, packed, packedOptions, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
+			return func(ctx context.Context) (versions.PassReport, error) {
+				if !read {
+					read = true
+					texts, err := versions.Texts(ctx, scratch.Pool, document, numbers)
+					if err != nil {
+						t.Errorf("read the copy's versions before any pass: %v", err)
+					}
+					for _, n := range numbers {
+						if texts[n].Text != repackText("packed", n) {
+							t.Errorf("the copy's version %d does not read as the source wrote it", n)
+						}
+					}
+				}
+				return versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
+			}
+		})
+		if err != nil {
+			t.Fatalf("RepackCheck: %v", err)
+		}
+		if report.Versions != 30 || len(report.Differing) != 0 || report.DigestBefore == "" || report.DigestAfter != report.DigestBefore {
+			t.Errorf("the check copied %d versions, want 30, and its manifests read %q before and %q after, differing %v",
+				report.Versions, report.DigestBefore, report.DigestAfter, report.Differing)
+		}
 	})
 
 	t.Run("a pass that writes nothing leaves old-form rows and is an error", func(t *testing.T) {
 		t.Parallel()
-		report, err := check(t, options, func(*store.Store) func(context.Context) (versions.PassReport, error) {
+		report, err := check(t, source, options, func(*store.Store) func(context.Context) (versions.PassReport, error) {
 			return func(context.Context) (versions.PassReport, error) { return versions.PassReport{}, nil }
 		})
 		if err == nil {
@@ -152,7 +201,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 	t.Run("a pass that deletes a version is named in Differing", func(t *testing.T) {
 		t.Parallel()
 		deleted := false
-		report, err := check(t, options, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
+		report, err := check(t, source, options, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
 			return func(ctx context.Context) (versions.PassReport, error) {
 				if !deleted {
 					if _, err := scratch.Pool.Exec(ctx, `
@@ -181,7 +230,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		called := false
 		short := options
 		short.MinVersions = 37
-		_, err := check(t, short, func(*store.Store) func(context.Context) (versions.PassReport, error) {
+		_, err := check(t, source, short, func(*store.Store) func(context.Context) (versions.PassReport, error) {
 			return func(context.Context) (versions.PassReport, error) {
 				called = true
 				return versions.PassReport{}, nil

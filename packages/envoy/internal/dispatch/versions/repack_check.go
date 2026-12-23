@@ -18,12 +18,13 @@ import (
 
 // RepackCheckOptions bound the copy a repack check (RepackCheck) makes: the Documents with the
 // most versions, as many of them as fit within MaxTextBytes of text, holding at least MinVersions
-// versions. StopAfterCalls is the call of the pass after which the check stops it and starts it
-// again.
+// versions, read in batches of version rows whose stored bytes stay within BatchBytes (one row
+// larger than that is a batch of its own). StopAfterCalls is the call of the pass after which the
+// check stops it and starts it again.
 type RepackCheckOptions struct {
-	Documents, MinVersions int
-	MaxTextBytes           int64
-	StopAfterCalls         int
+	Documents, MinVersions   int
+	MaxTextBytes, BatchBytes int64
+	StopAfterCalls           int
 }
 
 // RepackCheckReport is what a repack check found, with no version's text in it: the documents and
@@ -31,32 +32,24 @@ type RepackCheckOptions struct {
 // changed; the longest run of versions with equal text, and how long a read of that run's oldest
 // version took, at the 95th percentile and at most, over 20 reads; the bytes of version text
 // before and after the pass, the vectors excepted, and the live bytes of markdown and delta; the
-// digests of the manifest before and after; and each version whose manifest entry differs or is
-// missing, as "<artifact> <number>".
+// digests of the manifest before and after; each version whose manifest entry differs or is
+// missing, as "<artifact> <number>"; and the copy's statements on the source, the longest of
+// them, each timed from its send until its last row was read, and the time its writes to scratch
+// took.
 type RepackCheckReport struct {
 	Documents, Versions, OldFormBefore, OldFormAfter, Changed, LongestEqualRun int
 	TextBytesBefore, TextBytesAfter, LiveTextBytesBefore, LiveTextBytesAfter   int64
 	LongestRunReadP95, LongestRunReadMax                                       time.Duration
 	DigestBefore, DigestAfter                                                  string
 	Differing                                                                  []string
+	SourceStatements                                                           int
+	LongestSourceStatement, ScratchWrites                                      time.Duration
 }
 
-// sourceSettings pin a read of production to the system's own objects: every name a statement
-// reads is schema-qualified, a view or foreign table another login planted is refused, and a row
-// a policy would hide fails the read rather than leaving the copy short.
-var sourceSettings = []string{
-	`set local search_path = pg_catalog, pg_temp`,
-	`set local restrict_nonsystem_relation_kind = 'view, foreign-table'`,
-	`set local row_security = off`,
-}
-
-// repackTables are the tables RepackCheck copies, each with the clause that selects the rows of
-// document $1 of its alias t, in the order their rows go in: a version row names its artifact.
-var repackTables = []struct{ name, rowsOf string }{
-	{"artifacts", `where t.id = $1::uuid`},
-	{"artifact_versions", `where t.artifact_id = $1::uuid`},
-	{"artifact_version_forms", `join public.artifact_versions v on v.id = t.version_id where v.artifact_id = $1::uuid`},
-}
+// repackSourceTables are the source's tables the copy reads. Each must be a table, not a view or a
+// foreign table another login could plant, with row security off, so no policy can leave the
+// copy short; every name a statement reads is schema-qualified.
+var repackSourceTables = []string{"artifacts", "artifact_versions", "artifact_version_forms"}
 
 // longestRunReads is how many times RepackCheck reads the oldest version of the longest run.
 const longestRunReads = 20
@@ -64,15 +57,17 @@ const longestRunReads = 20
 // manifestChunk is how many versions one read of the manifest holds in memory at once.
 const manifestChunk = 64
 
-// RepackCheck runs the repack on a copy of source's documents in scratch, a database of the
+// RepackCheck runs the repack on a copy of the source's documents in scratch, a database of the
 // caller's that holds this build's schema and nothing else, and reports what it changed:
 //
-//  1. source, a read-only transaction of repeatable read or serializable isolation, under
-//     sourceSettings, gives the documents with the most versions while their text stays within
-//     MaxTextBytes; fewer than MinVersions versions, or a source without artifact_version_forms,
-//     is refused;
+//  1. connect opens the source's connection, which reads outside any transaction, so each
+//     statement is short and none leaves its session idle in a transaction; repackSourceTables
+//     must be tables with row security off, and the documents with the most versions are chosen
+//     while their text stays within MaxTextBytes; fewer than MinVersions versions, or a source
+//     without artifact_version_forms, is refused;
 //  2. scratch drops the foreign keys of artifacts, and takes every column of those documents'
-//     rows of artifacts, artifact_versions and artifact_version_forms with its user triggers off;
+//     rows of artifacts, artifact_versions and artifact_version_forms with its user triggers off
+//     (copyRepackDocuments); the source's connection closes once the copy ends;
 //  3. the manifest records each version as every route reads it (manifestOf);
 //  4. Left is the rows the pass owes, and the longest run of equal versions is found;
 //  5. pass runs StopAfterCalls times and then again until the sweep has finished and no mark is
@@ -83,19 +78,15 @@ const manifestChunk = 64
 //  8. each reading of the text's bytes follows a VACUUM FULL of the three tables.
 //
 // It answers the loop's error after the report of every step, and any other error at once.
-func RepackCheck(ctx context.Context, source Querier, scratch *pgx.Conn, options RepackCheckOptions, pass func(context.Context) (PassReport, error)) (RepackCheckReport, error) {
+func RepackCheck(ctx context.Context, connect func(context.Context) (*pgx.Conn, error), scratch *pgx.Conn, options RepackCheckOptions, pass func(context.Context) (PassReport, error)) (RepackCheckReport, error) {
 	var report RepackCheckReport
-	selected, err := selectRepackDocuments(ctx, source, options)
+	selected, err := copyFromSource(ctx, connect, scratch, options, &report)
 	if err != nil {
-		return report, err
-	}
-	if err := copyRepackDocuments(ctx, source, scratch, selected); err != nil {
 		return report, err
 	}
 	documents := make([]string, len(selected))
 	for i, document := range selected {
 		documents[i] = document.id
-		report.Versions += document.versions
 	}
 	slices.Sort(documents)
 	report.Documents = len(documents)
@@ -147,36 +138,96 @@ type repackDocument struct {
 	bytes    int64
 }
 
-// selectRepackDocuments reads, in source's transaction under sourceSettings, the documents
-// RepackCheck copies (RepackCheck's step 1).
-func selectRepackDocuments(ctx context.Context, source Querier, options RepackCheckOptions) ([]repackDocument, error) {
-	var readOnly, snapshot bool
-	if err := source.QueryRow(ctx, `
-		select pg_catalog.current_setting('transaction_read_only') = 'on',
-		       pg_catalog.current_setting('transaction_isolation') in ('repeatable read', 'serializable')`).Scan(&readOnly, &snapshot); err != nil {
-		return nil, fmt.Errorf("read the source's transaction: %w", err)
+// repackSource is the source's connection, beside the report that counts and times its
+// statements.
+type repackSource struct {
+	conn   *pgx.Conn
+	report *RepackCheckReport
+}
+
+// repackStoredBytes is what a version row of alias v, with its form row of alias f, holds in its
+// large columns: its markdown and file content as their lengths, its search vector and its delta
+// as stored. A batch of the copy is bounded by its sum.
+const repackStoredBytes = `coalesce(pg_catalog.octet_length(v.markdown)::bigint, 0) + coalesce(pg_catalog.octet_length(v.content)::bigint, 0)
+	+ coalesce(pg_catalog.pg_column_size(v.search)::bigint, 0) + coalesce(pg_catalog.pg_column_size(f.delta)::bigint, 0)`
+
+// sourceRows runs one statement on source and reads every row it answers through scan before it
+// returns, so no statement stays open while scratch is written; the statement is timed from its
+// send until its last row was read.
+func sourceRows[T any](ctx context.Context, source *repackSource, scan pgx.RowToFunc[T], sql string, args ...any) ([]T, error) {
+	began := time.Now()
+	rows, err := source.conn.Query(ctx, sql, args...)
+	var out []T
+	if err == nil {
+		out, err = pgx.CollectRows(rows, scan)
 	}
-	if !readOnly || !snapshot {
-		return nil, errors.New("the source is no read-only transaction of repeatable read or serializable isolation, so its rows could change under the copy")
+	took := time.Since(began)
+	source.report.SourceStatements++
+	source.report.LongestSourceStatement = max(source.report.LongestSourceStatement, took)
+	return out, err
+}
+
+// rowValues is a row as the values it holds, for a COPY into scratch.
+func rowValues(row pgx.CollectableRow) ([]any, error) {
+	return row.Values()
+}
+
+// copyFromSource opens the source's connection, chooses the documents and copies them into
+// scratch (RepackCheck's steps 1 and 2), and closes the connection.
+func copyFromSource(ctx context.Context, connect func(context.Context) (*pgx.Conn, error), scratch *pgx.Conn, options RepackCheckOptions, report *RepackCheckReport) ([]repackDocument, error) {
+	conn, err := connect(ctx)
+	if err != nil {
+		return nil, err
 	}
-	for _, setting := range sourceSettings {
-		rows, err := source.Query(ctx, setting)
-		if err != nil {
-			return nil, fmt.Errorf("pin the source's read (%s): %w", setting, err)
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	source := &repackSource{conn: conn, report: report}
+	selected, err := selectRepackDocuments(ctx, source, options)
+	if err != nil {
+		return nil, err
+	}
+	if err := copyRepackDocuments(ctx, source, scratch, selected, options.BatchBytes); err != nil {
+		return nil, err
+	}
+	return selected, nil
+}
+
+// selectRepackDocuments checks the source's tables and reads the documents RepackCheck copies
+// (RepackCheck's step 1).
+func selectRepackDocuments(ctx context.Context, source *repackSource, options RepackCheckOptions) ([]repackDocument, error) {
+	type table struct {
+		name        string
+		kind        *string
+		rowSecurity bool
+	}
+	tables, err := sourceRows(ctx, source, func(row pgx.CollectableRow) (table, error) {
+		var t table
+		err := row.Scan(&t.name, &t.kind, &t.rowSecurity)
+		return t, err
+	}, `
+		select t.name, c.relkind::text, coalesce(c.relrowsecurity, false)
+		  from pg_catalog.unnest($1::text[]) with ordinality as t(name, n)
+		  left join pg_catalog.pg_class c on c.oid = pg_catalog.to_regclass('public.' || t.name)
+		 order by t.n`, repackSourceTables)
+	if err != nil {
+		return nil, fmt.Errorf("read the source's tables: %w", err)
+	}
+	for _, t := range tables {
+		switch {
+		case t.kind == nil && t.name == "artifact_version_forms":
+			return nil, errors.New("the source has no table artifact_version_forms: run the check once the source has run migration 20261222010748_artifact_versions_text_form")
+		case t.kind == nil:
+			return nil, fmt.Errorf("the source has no table public.%s", t.name)
+		case *t.kind != "r" && *t.kind != "p":
+			return nil, fmt.Errorf("the source's public.%s is no table (relkind %s), so another login could have planted it", t.name, *t.kind)
+		case t.rowSecurity:
+			return nil, fmt.Errorf("row security is on for the source's public.%s, so a policy could leave the copy short", t.name)
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("pin the source's read (%s): %w", setting, err)
-		}
 	}
-	var forms bool
-	if err := source.QueryRow(ctx, `select pg_catalog.to_regclass('public.artifact_version_forms') is not null`).Scan(&forms); err != nil {
-		return nil, fmt.Errorf("read whether the source has artifact_version_forms: %w", err)
-	}
-	if !forms {
-		return nil, errors.New("the source has no table artifact_version_forms: run the check once the source has run migration 20261222010748_artifact_versions_text_form")
-	}
-	rows, err := source.Query(ctx, `
+	candidates, err := sourceRows(ctx, source, func(row pgx.CollectableRow) (repackDocument, error) {
+		var document repackDocument
+		err := row.Scan(&document.id, &document.versions, &document.bytes)
+		return document, err
+	}, `
 		with top as (
 			select v.artifact_id, pg_catalog.count(*) as versions
 			  from public.artifact_versions v
@@ -191,14 +242,6 @@ func selectRepackDocuments(ctx context.Context, source Querier, options RepackCh
 		          from public.artifact_versions v where v.artifact_id = top.artifact_id)
 		  from top
 		 order by top.versions desc, top.artifact_id`, options.Documents)
-	if err != nil {
-		return nil, fmt.Errorf("read the source's documents with the most versions: %w", err)
-	}
-	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (repackDocument, error) {
-		var document repackDocument
-		err := row.Scan(&document.id, &document.versions, &document.bytes)
-		return document, err
-	})
 	if err != nil {
 		return nil, fmt.Errorf("read the source's documents with the most versions: %w", err)
 	}
@@ -223,7 +266,13 @@ func selectRepackDocuments(ctx context.Context, source Querier, options RepackCh
 // copyRepackDocuments copies the rows of documents from source into scratch (RepackCheck's step
 // 2). A foreign key of artifacts names an issue or a project the copy does not take, and a user
 // trigger would write rows of other tables, or change ref_key, for rows the copy takes as stored.
-func copyRepackDocuments(ctx context.Context, source Querier, scratch *pgx.Conn, documents []repackDocument) error {
+//
+// Each document's artifacts row goes first, then its versions in ascending number, in batches of
+// at most batchBytes of repackStoredBytes, each version read with its form row in one statement.
+// The last batch reads every version above the one before it, so the copy holds each base a
+// delta it took names: no version is deleted, and a delta's base is a later version. Each batch is
+// read whole before scratch is written.
+func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx.Conn, documents []repackDocument, batchBytes int64) error {
 	rows, err := scratch.Query(ctx, `select conname::text from pg_constraint where conrelid = 'public.artifacts'::regclass and contype = 'f'`)
 	if err != nil {
 		return fmt.Errorf("read the foreign keys of the scratch database's artifacts: %w", err)
@@ -237,35 +286,108 @@ func copyRepackDocuments(ctx context.Context, source Querier, scratch *pgx.Conn,
 			return fmt.Errorf("drop the foreign key %s of the scratch database's artifacts: %w", key, err)
 		}
 	}
-	for _, table := range repackTables {
-		if _, err := scratch.Exec(ctx, `alter table public.`+table.name+` disable trigger user`); err != nil {
-			return fmt.Errorf("disable the triggers of the scratch database's %s: %w", table.name, err)
+	for _, table := range repackSourceTables {
+		if _, err := scratch.Exec(ctx, `alter table public.`+table+` disable trigger user`); err != nil {
+			return fmt.Errorf("disable the triggers of the scratch database's %s: %w", table, err)
 		}
 	}
-	for _, table := range repackTables {
-		columns, selectList, err := copiedColumns(ctx, source, scratch, table.name)
+	artifactColumns, artifactList, err := copiedColumns(ctx, source, scratch, "artifacts", "t")
+	if err != nil {
+		return err
+	}
+	versionColumns, versionList, err := copiedColumns(ctx, source, scratch, "artifact_versions", "t")
+	if err != nil {
+		return err
+	}
+	formColumns, formList, err := copiedColumns(ctx, source, scratch, "artifact_version_forms", "f")
+	if err != nil {
+		return err
+	}
+	artifactStatement := `select ` + artifactList + ` from public.artifacts t where t.id = $1::uuid`
+	sizesStatement := `select v.number, ` + repackStoredBytes + `
+		  from public.artifact_versions v left join public.artifact_version_forms f on f.version_id = v.id
+		 where v.artifact_id = $1::uuid order by v.number`
+	batchStatement := `select ` + versionList + `, f.version_id is not null, ` + formList + `
+		  from public.artifact_versions t left join public.artifact_version_forms f on f.version_id = t.id
+		 where t.artifact_id = $1::uuid and t.number >= $2 and ($3::integer is null or t.number <= $3)
+		 order by t.number`
+	for _, document := range documents {
+		artifact, err := sourceRows(ctx, source, rowValues, artifactStatement, document.id)
 		if err != nil {
-			return err
+			return fmt.Errorf("read the artifacts row of document %s: %w", document.id, err)
 		}
-		statement := `select ` + selectList + ` from public.` + table.name + ` t ` + table.rowsOf
-		for _, document := range documents {
-			if err := copyRows(ctx, source, scratch, table.name, columns, statement, document.id); err != nil {
-				return err
+		if err := writeScratch(ctx, scratch, source.report, "artifacts", artifactColumns, artifact); err != nil {
+			return fmt.Errorf("copy the artifacts row of document %s: %w", document.id, err)
+		}
+		type size struct {
+			number int
+			bytes  int64
+		}
+		sizes, err := sourceRows(ctx, source, func(row pgx.CollectableRow) (size, error) {
+			var s size
+			err := row.Scan(&s.number, &s.bytes)
+			return s, err
+		}, sizesStatement, document.id)
+		if err != nil {
+			return fmt.Errorf("read the sizes of the versions of document %s: %w", document.id, err)
+		}
+		var starts []int
+		var batch int64
+		for i, s := range sizes {
+			if i == 0 || batchBytes > 0 && batch+s.bytes > batchBytes {
+				starts = append(starts, s.number)
+				batch = 0
 			}
+			batch += s.bytes
+		}
+		for i, start := range starts {
+			var end *int
+			if i+1 < len(starts) {
+				last := starts[i+1] - 1
+				end = &last
+			}
+			read, err := sourceRows(ctx, source, rowValues, batchStatement, document.id, start, end)
+			if err != nil {
+				return fmt.Errorf("read the artifact_versions rows of document %s from version %d: %w", document.id, start, err)
+			}
+			versionRows := make([][]any, 0, len(read))
+			formRows := make([][]any, 0, len(read))
+			for _, values := range read {
+				versionRows = append(versionRows, values[:len(versionColumns)])
+				if hasForm, _ := values[len(versionColumns)].(bool); hasForm {
+					formRows = append(formRows, values[len(versionColumns)+1:])
+				}
+			}
+			if err := writeScratch(ctx, scratch, source.report, "artifact_versions", versionColumns, versionRows); err != nil {
+				return fmt.Errorf("copy the artifact_versions rows of document %s from version %d: %w", document.id, start, err)
+			}
+			if err := writeScratch(ctx, scratch, source.report, "artifact_version_forms", formColumns, formRows); err != nil {
+				return fmt.Errorf("copy the artifact_version_forms rows of document %s from version %d: %w", document.id, start, err)
+			}
+			source.report.Versions += len(versionRows)
 		}
 	}
-	for _, table := range repackTables {
-		if _, err := scratch.Exec(ctx, `alter table public.`+table.name+` enable trigger user`); err != nil {
-			return fmt.Errorf("enable the triggers of the scratch database's %s: %w", table.name, err)
+	for _, table := range repackSourceTables {
+		if _, err := scratch.Exec(ctx, `alter table public.`+table+` enable trigger user`); err != nil {
+			return fmt.Errorf("enable the triggers of the scratch database's %s: %w", table, err)
 		}
 	}
 	return nil
 }
 
-// copiedColumns answers every column of the source's table and the select list that reads them,
-// each json or jsonb column as its text, which a decoded value would not keep byte for byte. A
-// column the scratch database's table lacks is an error: the copy would not hold the row whole.
-func copiedColumns(ctx context.Context, source Querier, scratch *pgx.Conn, table string) ([]string, string, error) {
+// writeScratch copies rows into scratch's table, adding the time it took to report's.
+func writeScratch(ctx context.Context, scratch *pgx.Conn, report *RepackCheckReport, table string, columns []string, rows [][]any) error {
+	began := time.Now()
+	_, err := scratch.CopyFrom(ctx, pgx.Identifier{"public", table}, columns, pgx.CopyFromRows(rows))
+	report.ScratchWrites += time.Since(began)
+	return err
+}
+
+// copiedColumns answers every column of the source's table and the select list that reads them
+// from alias, each json or jsonb column as its text, which a decoded value would not keep byte for
+// byte. A column the scratch database's table lacks is an error: the copy would not hold the row
+// whole.
+func copiedColumns(ctx context.Context, source *repackSource, scratch *pgx.Conn, table, alias string) ([]string, string, error) {
 	const columnsOf = `
 		select attname::text, pg_catalog.format_type(atttypid, null) in ('json', 'jsonb')
 		  from pg_catalog.pg_attribute
@@ -275,28 +397,22 @@ func copiedColumns(ctx context.Context, source Querier, scratch *pgx.Conn, table
 		name string
 		json bool
 	}
-	read := func(q Querier, side string) ([]column, error) {
-		rows, err := q.Query(ctx, columnsOf, "public."+table)
-		if err != nil {
-			return nil, fmt.Errorf("read the columns of the %s's %s: %w", side, table, err)
-		}
-		columns, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (column, error) {
-			var c column
-			err := row.Scan(&c.name, &c.json)
-			return c, err
-		})
-		if err != nil {
-			return nil, fmt.Errorf("read the columns of the %s's %s: %w", side, table, err)
-		}
-		return columns, nil
+	scan := func(row pgx.CollectableRow) (column, error) {
+		var c column
+		err := row.Scan(&c.name, &c.json)
+		return c, err
 	}
-	sourceColumns, err := read(source, "source")
+	sourceColumns, err := sourceRows(ctx, source, scan, columnsOf, "public."+table)
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("read the columns of the source's %s: %w", table, err)
 	}
-	scratchColumns, err := read(scratch, "scratch database")
+	rows, err := scratch.Query(ctx, columnsOf, "public."+table)
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("read the columns of the scratch database's %s: %w", table, err)
+	}
+	scratchColumns, err := pgx.CollectRows(rows, scan)
+	if err != nil {
+		return nil, "", fmt.Errorf("read the columns of the scratch database's %s: %w", table, err)
 	}
 	names := make([]string, len(sourceColumns))
 	selectList := make([]string, len(sourceColumns))
@@ -305,25 +421,12 @@ func copiedColumns(ctx context.Context, source Querier, scratch *pgx.Conn, table
 			return nil, "", fmt.Errorf("the scratch database's %s has no column %s, which the source's has: this build is older than the source's schema", table, c.name)
 		}
 		names[i] = c.name
-		selectList[i] = "t." + pgx.Identifier{c.name}.Sanitize()
+		selectList[i] = alias + "." + pgx.Identifier{c.name}.Sanitize()
 		if c.json {
 			selectList[i] += "::pg_catalog.text"
 		}
 	}
 	return names, strings.Join(selectList, ", "), nil
-}
-
-// copyRows copies the rows statement reads of document from source into scratch's table.
-func copyRows(ctx context.Context, source Querier, scratch *pgx.Conn, table string, columns []string, statement, document string) error {
-	rows, err := source.Query(ctx, statement, document)
-	if err != nil {
-		return fmt.Errorf("read the %s rows of document %s: %w", table, document, err)
-	}
-	defer rows.Close()
-	if _, err := scratch.CopyFrom(ctx, pgx.Identifier{"public", table}, columns, rows); err != nil {
-		return fmt.Errorf("copy the %s rows of document %s: %w", table, document, err)
-	}
-	return nil
 }
 
 // versionKey names a version: its artifact and its number.

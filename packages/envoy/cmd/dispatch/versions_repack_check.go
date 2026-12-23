@@ -20,7 +20,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -28,7 +30,7 @@ import (
 )
 
 // versionsRepackCheckUsage is what `envoy-dispatch versions-repack-check -h` prints.
-const versionsRepackCheckUsage = `usage: envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 8GiB] [--stop-after 2]
+const versionsRepackCheckUsage = `usage: envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 8GiB] [--batch-bytes 16MiB] [--connect-for 30m] [--stop-after 2]
 
 Copies the versions of the source database's documents with the most versions into a PostgreSQL
 cluster of its own, runs the version pass over the copy, stopping it after --stop-after calls and
@@ -36,12 +38,22 @@ starting it again, and compares a manifest of every version before and after. It
 bytes, read times and digests, never a version's text, then ok or one differs line for each
 version that changed or went missing.
 
+It reads the source on one connection, in short SELECT statements outside any transaction, each
+read whole before the copy is written, and sets no setting of the source's session: the source
+login's own statement and idle timeouts hold. It prints how many statements it sent and the
+longest one. When the source refuses a connection for the login's connection limit, it waits 30 s
+and tries again, until --connect-for has passed.
+
   --source-url-file  a file holding the source database's URL, which no command line carries
   --pg-bin           the directory of PostgreSQL 18's initdb and postgres, whose library holds
                      pg_textsearch and pgvector
   --documents        the most documents to copy, those with the most versions first
   --min-versions     the fewest versions the copy may hold
   --max-text-bytes   the most bytes of text the copy may hold (KiB, MiB, GiB or TiB)
+  --batch-bytes      the most stored bytes of the version rows one source statement reads; a
+                     larger row is read alone
+  --connect-for      how long the command tries to connect while the login's connections are
+                     all in use
   --stop-after       the calls of the pass after which it is stopped and started again
 `
 
@@ -68,9 +80,9 @@ const repackDatabase = "repack_check"
 // versionsRepackCheck runs `envoy-dispatch versions-repack-check` (versionsRepackCheckUsage): the
 // repack check (versions.RepackCheck) of the source's documents, run on a cluster of its own
 // (startRepackCluster), so no version's text reaches a server another process uses. It reads the
-// source in one read-only transaction of repeatable read isolation. It stops the cluster and
-// deletes its directories when it returns, also on SIGINT or SIGTERM. Exit 0 on ok; 1 when a
-// version differs, a row is left in the old form, or the check failed; 2 on a usage error.
+// source as connectSource connects to it. It stops the cluster and deletes its directories when it
+// returns, also on SIGINT or SIGTERM. Exit 0 on ok; 1 when a version differs, a row is left in the
+// old form, or the check failed; 2 on a usage error.
 func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("versions-repack-check", flag.ContinueOnError)
 	flags.SetOutput(errOut)
@@ -80,6 +92,8 @@ func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, ou
 	documents := flags.Int("documents", 100, "the most documents to copy")
 	minVersions := flags.Int("min-versions", 10000, "the fewest versions the copy may hold")
 	maxTextBytes := flags.String("max-text-bytes", "8GiB", "the most bytes of text the copy may hold")
+	batchBytesFlag := flags.String("batch-bytes", "16MiB", "the most stored bytes one source statement reads")
+	connectFor := flags.Duration("connect-for", 30*time.Minute, "how long to try to connect while the login's connections are in use")
 	stopAfter := flags.Int("stop-after", 2, "the calls of the pass after which it is stopped and started again")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -88,7 +102,11 @@ func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, ou
 		repackSay(errOut, "versions-repack-check: unexpected argument %q\n%s", flags.Arg(0), versionsRepackCheckUsage)
 		return 2
 	}
-	textBytes, err := parseByteCount(*maxTextBytes)
+	textBytes, err := parseByteCount("--max-text-bytes", *maxTextBytes)
+	var batchBytes int64
+	if err == nil {
+		batchBytes, err = parseByteCount("--batch-bytes", *batchBytesFlag)
+	}
 	switch {
 	case *sourceURLFile == "":
 		err = errors.New("--source-url-file is required")
@@ -100,6 +118,8 @@ func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, ou
 		err = fmt.Errorf("--min-versions %d is below 0", *minVersions)
 	case *stopAfter < 0:
 		err = fmt.Errorf("--stop-after %d is below 0", *stopAfter)
+	case *connectFor < 0:
+		err = fmt.Errorf("--connect-for %s is below 0", *connectFor)
 	}
 	if err != nil {
 		repackSay(errOut, "versions-repack-check: %v\n", err)
@@ -122,12 +142,10 @@ func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, ou
 		repackSay(errOut, "versions-repack-check: %v\n", err)
 		return 1
 	}
-	report, err := runRepackCheck(ctx, cluster, sourceURL, dispatchversions.RepackCheckOptions{
-		Documents: *documents, MinVersions: *minVersions, MaxTextBytes: textBytes, StopAfterCalls: *stopAfter,
+	report, err := runRepackCheck(ctx, cluster, sourceURL, *connectFor, dispatchversions.RepackCheckOptions{
+		Documents: *documents, MinVersions: *minVersions, MaxTextBytes: textBytes, BatchBytes: batchBytes, StopAfterCalls: *stopAfter,
 	}, errOut)
-	if report.Documents > 0 {
-		writeRepackCheck(out, report)
-	}
+	writeRepackCheck(out, report)
 	for _, version := range report.Differing {
 		repackSay(out, "versions-repack-check: differs %s\n", version)
 	}
@@ -147,10 +165,10 @@ func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, ou
 }
 
 // runRepackCheck makes the scratch database in cluster, migrates it, and runs the repack check
-// from the source sourceURL names into it, with versions.Pass at its deployment's limits and a
-// gate that names no process, since no process but this one reads the copy. Each document the
-// pass fails is logged on errOut by its artifact id.
-func runRepackCheck(ctx context.Context, cluster *repackCluster, sourceURL string, options dispatchversions.RepackCheckOptions, errOut io.Writer) (dispatchversions.RepackCheckReport, error) {
+// from the source sourceURL names into it (connectSource, trying for connectFor), with
+// versions.Pass at its deployment's limits and a gate that names no process, since no process but
+// this one reads the copy. Each document the pass fails is logged on errOut by its artifact id.
+func runRepackCheck(ctx context.Context, cluster *repackCluster, sourceURL string, connectFor time.Duration, options dispatchversions.RepackCheckOptions, errOut io.Writer) (dispatchversions.RepackCheckReport, error) {
 	var none dispatchversions.RepackCheckReport
 	scratchURL, err := cluster.createDatabase(ctx)
 	if err != nil {
@@ -169,27 +187,70 @@ func runRepackCheck(ctx context.Context, cluster *repackCluster, sourceURL strin
 		return none, fmt.Errorf("connect to the scratch database: %w", err)
 	}
 	defer func() { _ = scratch.Close(context.WithoutCancel(ctx)) }()
-	source, err := store.Connect(ctx, sourceURL, "envoy-dispatch versions-repack-check")
-	if err != nil {
-		return none, pgdsn.ConnectError(sourceURLSetting, sourceURL, err)
+	connect := func(ctx context.Context) (*pgx.Conn, error) {
+		return connectSource(ctx, sourceURL, connectFor, repackConnectWait, errOut)
 	}
-	defer func() { _ = source.Close(context.WithoutCancel(ctx)) }()
-	tx, err := source.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		return none, fmt.Errorf("begin the source's read-only transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	logger := slog.New(slog.NewTextHandler(errOut, nil))
 	noGate := func(context.Context, dispatchversions.Querier) ([]string, error) { return nil, nil }
-	return dispatchversions.RepackCheck(ctx, tx, scratch, options, func(ctx context.Context) (dispatchversions.PassReport, error) {
+	return dispatchversions.RepackCheck(ctx, connect, scratch, options, func(ctx context.Context) (dispatchversions.PassReport, error) {
 		return dispatchversions.Pass(ctx, database.Pool, noGate, dispatchversions.DefaultPassLimits, logger)
 	})
 }
 
-// writeRepackCheck prints report's counts, bytes, read times and digests, which hold no text.
+// repackConnectWait is how long connectSource waits after the source refuses a connection for
+// its login's connection limit: the read login's rules ask for 30 s or more.
+const repackConnectWait = 30 * time.Second
+
+// connectSource connects to the source sourceURL names, named in pg_stat_activity and with no
+// setting of its own: a statement the source's login would cancel stays cancelled. It sends
+// statements unnamed, so no prepared statement stays on the session. While the source refuses the
+// connection for the login's connection limit (SQLSTATE 53300), it waits wait and tries again,
+// and gives up, saying how often it tried, once another wait would pass bound.
+func connectSource(ctx context.Context, sourceURL string, bound, wait time.Duration, errOut io.Writer) (*pgx.Conn, error) {
+	config, err := pgx.ParseConfig(sourceURL)
+	if err != nil {
+		return nil, pgdsn.ConnectError(sourceURLSetting, sourceURL, err)
+	}
+	config.RuntimeParams["application_name"] = "envoy-dispatch versions-repack-check"
+	config.DefaultQueryExecMode = pgx.QueryExecModeExec
+	began := time.Now()
+	for tries := 1; ; tries++ {
+		conn, err := pgx.ConnectConfig(ctx, config)
+		if err == nil {
+			return conn, nil
+		}
+		refused := pgdsn.ConnectError(sourceURLSetting, sourceURL, err)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.TooManyConnections {
+			return nil, refused
+		}
+		if time.Since(began)+wait > bound {
+			return nil, fmt.Errorf("gave up connecting to the source after %d tries over %s, as --connect-for %s bounds it: %w", tries, time.Since(began).Round(time.Second), bound, refused)
+		}
+		repackSay(errOut, "versions-repack-check: the source refused try %d for the login's connection limit; trying again in %s\n", tries, wait)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
+// writeRepackCheck prints report's counts, its statements on the source, bytes, read times and
+// digests, which hold no text: the counts and the rest once a copy was made, the statements once
+// one was sent.
 func writeRepackCheck(out io.Writer, report dispatchversions.RepackCheckReport) {
-	repackSay(out, "versions-repack-check: documents=%d versions=%d old_form_before=%d old_form_after=%d changed=%d longest_equal_run=%d\n",
-		report.Documents, report.Versions, report.OldFormBefore, report.OldFormAfter, report.Changed, report.LongestEqualRun)
+	if report.Documents > 0 {
+		repackSay(out, "versions-repack-check: documents=%d versions=%d old_form_before=%d old_form_after=%d changed=%d longest_equal_run=%d\n",
+			report.Documents, report.Versions, report.OldFormBefore, report.OldFormAfter, report.Changed, report.LongestEqualRun)
+	}
+	if report.SourceStatements > 0 {
+		repackSay(out, "versions-repack-check: source_statements=%d longest_source_statement=%s scratch_writes=%s\n",
+			report.SourceStatements, report.LongestSourceStatement, report.ScratchWrites)
+	}
+	if report.Documents == 0 {
+		return
+	}
 	repackSay(out, "versions-repack-check: text_bytes_before=%d text_bytes_after=%d live_text_bytes_before=%d live_text_bytes_after=%d\n",
 		report.TextBytesBefore, report.TextBytesAfter, report.LiveTextBytesBefore, report.LiveTextBytesAfter)
 	repackSay(out, "versions-repack-check: longest_run_read_p95=%s longest_run_read_max=%s\n",
@@ -203,9 +264,9 @@ func repackSay(w io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(w, format, args...)
 }
 
-// parseByteCount reads value as a positive whole number of bytes, with an optional suffix KiB,
-// MiB, GiB or TiB.
-func parseByteCount(value string) (int64, error) {
+// parseByteCount reads value, the value of flagName, as a positive whole number of bytes, with an
+// optional suffix KiB, MiB, GiB or TiB.
+func parseByteCount(flagName, value string) (int64, error) {
 	number, unit := value, int64(1)
 	for _, suffix := range []struct {
 		name string
@@ -218,7 +279,7 @@ func parseByteCount(value string) (int64, error) {
 	}
 	n, err := strconv.ParseInt(number, 10, 64)
 	if err != nil || n <= 0 || n > math.MaxInt64/unit {
-		return 0, fmt.Errorf("--max-text-bytes %q is no positive whole number of bytes, KiB, MiB, GiB or TiB, such as 8GiB", value)
+		return 0, fmt.Errorf("%s %q is no positive whole number of bytes, KiB, MiB, GiB or TiB, such as 8GiB", flagName, value)
 	}
 	return n * unit, nil
 }

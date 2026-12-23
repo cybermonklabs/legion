@@ -216,8 +216,11 @@ To read where it stands:
 
 `owed_left` counts documents and `left` counts rows: each version the pass would still make a delta, and each member of a run whose base it would still move to the run's highest version.
 
-`envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 8GiB] [--stop-after 2]` runs the pass over a copy of the documents of a database that hold the most versions, in a PostgreSQL cluster of its own that it makes from the binaries `--pg-bin` names and removes at its end, and compares what each version reads before and after.
+`envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 8GiB] [--batch-bytes 16MiB] [--connect-for 30m] [--stop-after 2]` runs the pass over a copy of the documents of a database that hold the most versions, in a PostgreSQL cluster of its own that it makes from the binaries `--pg-bin` names and removes at its end, and compares what each version reads before and after.
 It reads the source database's URL only from the file `--source-url-file` names, and prints counts, byte totals, the time to read the oldest version of the longest run of equal versions, and digests, never a version's text.
+It reads the source on one connection, in short `SELECT` statements outside any transaction, each read whole before the copy is written: the choice of documents, then each document's versions in batches of at most `--batch-bytes` of stored bytes.
+It sets nothing on the source's session, so the login's own statement and idle timeouts hold, and it prints how many statements it sent and the longest of them.
+When the source refuses the connection for the login's connection limit, it waits 30 seconds and tries again, until `--connect-for` has passed.
 It prints `versions-repack-check: ok` and exits 0 when every version reads the same and no row is left in the old form; otherwise it prints a `versions-repack-check: differs …` line for each version that reads differently, or the rows left in the old form, and exits 1, as it does when the pass stops with work left.
 
 The text the pass removes from `artifact_versions` frees space in the table's TOAST relation.

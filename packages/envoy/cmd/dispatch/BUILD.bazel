@@ -70,15 +70,16 @@ TEXTSEARCH_REFUSALS = ["TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNe
 # The measurements CI does not run, each run by hand: the fill-length check's start of the server at
 # scale, on the copy of the coverage corpus that packages/envoy/scripts/coverage-scale.sh makes and
 # DISPATCH_COVERAGE_FILL_URL names, which no CI configuration gives; the version size test, a
-# hundred uploads of a megabyte at the head and at the merge base; and the repack check's run of the
-# real binary, which needs PostgreSQL 18's own binaries with pgvector and pg_textsearch to start a
-# cluster of its own. dispatch_test skips them and dispatch_measurements_test, tagged manual and
+# hundred uploads of a megabyte at the head and at the merge base; and the repack check's runs of the
+# real binary, which need PostgreSQL 18's own binaries with pgvector and pg_textsearch to start a
+# cluster of their own. dispatch_test skips them and dispatch_measurements_test, tagged manual and
 # ci-excluded, runs them by hand, so no CI run reports a skip as a pass.
 # keep
 MEASUREMENTS = [
     "TestTheServerFillsTheCoverageCountsAtScale",
     "TestHundredSmallEditsAddATenthOfTheVersionTextBytes",
     "TestTheRepackCheckRepacksACopyAndPrintsNoText",
+    "TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts",
 ]
 
 # The version pass's two-build tests (twobuild_versions_test.go): dispatch_twobuild_previous_test and
