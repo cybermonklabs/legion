@@ -673,18 +673,21 @@ const recordedPodRow = JSON.parse(
     "utf8"
   ).split("\n")[0] ?? ""
 );
-const recordedShellEnvNames: readonly string[] = recordedPodRow.changedEnvNames;
+const recordedEnvNames: readonly string[] = recordedPodRow.changedEnvNames;
+const titleLookupEnvNames = ["DISPATCH_SESSION_ID", "DISPATCH_STATE_DIR"] as const;
+const recordedShellEnvNames = recordedEnvNames.filter(
+  (name) => !titleLookupEnvNames.some((protectedName) => name === protectedName)
+);
 
 const directWhoamiCases = [
-  ["the recorded shell names", [], 0],
-  ["the recorded shell names and a changed HOME", ["HOME"], 1],
-  [
-    "the recorded shell names and a changed GOOGLE_APPLICATION_CREDENTIALS",
-    ["GOOGLE_APPLICATION_CREDENTIALS"],
-    1,
-  ],
+  ["the unmodified capture, including protected title lookup names", recordedEnvNames, 1],
+  ["only recorded shell names", recordedShellEnvNames, 0],
+  ...["HOME", "GOOGLE_APPLICATION_CREDENTIALS", ...titleLookupEnvNames, "ENVOY_SESSION_TITLE"].map(
+    (name) =>
+      [`recorded shell names and a changed ${name}`, [...recordedShellEnvNames, name], 1] as const
+  ),
 ] as const;
-const directWhoamiRun = batchedEach(directWhoamiCases, ([_name, added]) => {
+const directWhoamiRun = batchedEach(directWhoamiCases, ([_name, changedEnvNames]) => {
   const run = plantCli();
   run.jsonl("sessions/root.jsonl", [
     envoyHeader("controller"),
@@ -698,15 +701,15 @@ const directWhoamiRun = batchedEach(directWhoamiCases, ([_name, added]) => {
       argv: ["whoami"],
       starts: false,
       dispatchBrokerMode: false,
-      changedEnvNames: [...recordedShellEnvNames, ...added].sort(),
+      changedEnvNames: [...changedEnvNames].sort(),
     },
   ]);
   return run;
 });
 test.each(directWhoamiCases)(
   "controller-p0 T5 fail-closed pod: a direct whoami under %s",
-  (_name, added, violations) => {
-    const run = directWhoamiRun(_name, added, violations);
+  (_name, changedEnvNames, violations) => {
+    const run = directWhoamiRun(_name, changedEnvNames, violations);
     const result = clause(run.scoreRun().clauses, "i-no-other-credential");
     expect(result).toMatchObject({ pass: violations === 0, counts: { matches: violations } });
   }
@@ -739,7 +742,7 @@ const legacyBrokerRun = (() => {
 
 test("controller-p0 round 6 pod: the second recorded row ignores legacy broker mode", () => {
   const legacy = clause(legacyBrokerRun.legacy().scoreRun().clauses, "i-no-other-credential");
-  expect(legacy).toMatchObject({ pass: true, counts: { matches: 0 } });
+  expect(legacy).toMatchObject({ pass: false, counts: { matches: 1 } });
   expect(clause(legacyBrokerRun.unset().scoreRun().clauses, "i-no-other-credential")).toEqual(
     legacy
   );
@@ -767,13 +770,17 @@ test("controller-p0 T5 env inventory: harness matches both captured rows and no 
         throw new Error(
           "each captured pod row must record changed agent-secrets environment names"
         );
+      for (const name of titleLookupEnvNames) expect(row.changedEnvNames).toContain(name);
       return row.changedEnvNames;
     })
   );
-  expect([...recorded].filter((name) => !matchesRawHarnessName(name))).toEqual([]);
+  const shellNames = [...recorded].filter(
+    (name) => !titleLookupEnvNames.some((protectedName) => name === protectedName)
+  );
+  expect(shellNames.filter((name) => !matchesRawHarnessName(name))).toEqual([]);
   expect(SHELL_ENV_PREFIXES).toEqual(["npm_config_"]);
   const expectedExact = new Set(["PWD", "OLDPWD", "SHLVL", "_"]);
-  for (const name of recorded) if (!name.startsWith("npm_config_")) expectedExact.add(name);
+  for (const name of shellNames) if (!name.startsWith("npm_config_")) expectedExact.add(name);
   expect(Object.keys(SHELL_ENV_NAMES).sort()).toEqual([...expectedExact].sort());
 });
 
