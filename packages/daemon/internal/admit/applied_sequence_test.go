@@ -91,7 +91,8 @@ func TestOnlyAnAppliedIssueFactHoldsBackAnOlderListingOrView(t *testing.T) {
 // daemon applied, so a recovery keeps that issue in the scope of its next pass, and it finds it so
 // whether or not the consumer has reached its target: a stale summary is answered before it could
 // be held, since release, which would apply a held one later, answers nothing. A summary no older
-// than any applied fact is not answered.
+// than any applied fact is not answered. Once the consumer reaches the target, nothing stays held
+// and the stale summary has recorded nothing.
 func TestReconcileAnswersEachSummaryOlderThanAnAppliedFact(t *testing.T) {
 	t.Parallel()
 	const stale, fresh = "LEGION-STALE", "LEGION-FRESH"
@@ -118,11 +119,12 @@ func TestReconcileAnswersEachSummaryOlderThanAnAppliedFact(t *testing.T) {
 			if got := maybeIssue(t, pool, stale); got != nil {
 				t.Fatalf("%s recorded from its stale summary = %#v, want none", stale, got)
 			}
-			admission.mu.Lock()
-			_, held := admission.pending[stale]
-			admission.mu.Unlock()
-			if held {
-				t.Fatalf("%s is held for release, want it answered instead: release would refuse it and answer nothing", stale)
+			applyWith(t, pool, "position-reached", intake.DispatchConsumerPosition{AckFloorStream: tc.target}, mirror, admission)
+			if admission.Held() {
+				t.Fatal("Held() = true once the consumer reached the target, want nothing held")
+			}
+			if got := maybeIssue(t, pool, stale); got != nil {
+				t.Fatalf("%s recorded once the consumer reached the target = %#v, want none: its summary at 5 is older than its event at 6", stale, got)
 			}
 		})
 	}

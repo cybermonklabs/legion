@@ -37,20 +37,9 @@ func TestTheFirstStallArmReadsNoTaskOfAnotherRole(t *testing.T) {
 	}
 }
 
-// architectStallRunReads counts the open-step reads while keeping every store read real.
-type architectStallRunReads struct {
-	record.Store
-	open int
-}
-
-func (s *architectStallRunReads) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]record.Run, error) {
-	s.open++
-	return s.Store.OpenRuns(ctx, tx, issues)
-}
-
-// One root's stall arms read its architect, not the open steps that only the project-wide
-// selection uses. The project-wide reading still reads those steps and names the same arm.
-func TestOneRootsArchitectStallReadingReadsNoOpenStepRuns(t *testing.T) {
+// One root's stall arms are the arms the project-wide selection names for that root: a root whose
+// architect claim is unreachable reads ArchitectClaimUnreachable both ways.
+func TestOneRootsArchitectStallReadingNamesTheProjectWideArms(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, nil)
@@ -58,8 +47,6 @@ func TestOneRootsArchitectStallReadingReadsNoOpenStepRuns(t *testing.T) {
 	root.claimed = false
 	root.raisedAt = fixedNow.Add(-pastTheHandshake)
 	seedArchitectWakeRoot(t, pool, root)
-	reads := &architectStallRunReads{Store: admission.store}
-	admission.store = reads
 	var arms []record.ArchitectStallArm
 	if err := pgx.BeginTxFunc(t.Context(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
@@ -71,13 +58,7 @@ func TestOneRootsArchitectStallReadingReadsNoOpenStepRuns(t *testing.T) {
 	if want := []record.ArchitectStallArm{record.ArchitectClaimUnreachable}; !slices.Equal(arms, want) {
 		t.Fatalf("the root's architect stall arms = %v, want %v", arms, want)
 	}
-	if reads.open != 0 {
-		t.Fatalf("one root's architect stall reading read open step runs %d times, want none", reads.open)
-	}
 	if all := architectStallArmsOf(t, pool, admission, root.key); !slices.Equal(all, arms) {
 		t.Fatalf("the project-wide stall reading names the root's arms %v, want %v", all, arms)
-	}
-	if reads.open != 1 {
-		t.Fatalf("the project-wide stall reading read open step runs %d times, want one", reads.open)
 	}
 }

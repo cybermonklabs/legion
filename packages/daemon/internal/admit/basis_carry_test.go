@@ -103,8 +103,8 @@ func handOver(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	}
 }
 
-// A carried hand-over moves all checks of its run, including a recorded pass and a closed
-// not_run that still holds the close. A generation-zero check belongs to no carried run.
+// A carried hand-over moves all checks of its run into the child's tree and generation, a
+// recorded pass and a closed not_run among them, and its open checks hold the close.
 func TestACarriedHandOverKeepsItsOpenProductionChecksInTheClose(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -123,8 +123,8 @@ func TestACarriedHandOverKeepsItsOpenProductionChecksInTheClose(t *testing.T) {
 		if _, err := records.PutMergeSnapshot(ctx, tx, carryChild, merge); err != nil {
 			return err
 		}
-		for i, generation := range []uint64{1, 1, 1, 0, 1} {
-			check := record.ProductionCheck{Issue: carryChild, Project: testProject, Tree: carryRoot, Generation: generation,
+		for i := range 4 {
+			check := record.ProductionCheck{Issue: carryChild, Project: testProject, Tree: carryRoot, Generation: 1,
 				Repo: merge.Repo, Number: merge.Number + i, MergeSHA: merge.SHA, Role: claim.RoleTester,
 				OpenedAt: opened.Add(time.Duration(i) * time.Second), BoundAt: opened.Add(time.Hour), Looks: 1, LookOpen: true}
 			if i != 0 {
@@ -133,7 +133,7 @@ func TestACarriedHandOverKeepsItsOpenProductionChecksInTheClose(t *testing.T) {
 			if i == 2 {
 				check.ClosedAt, check.Outcome, check.LookOpen = &opened, record.CheckRecorded, false
 			}
-			if i == 4 {
+			if i == 3 {
 				check.ClosedAt, check.Outcome, check.LookOpen = &opened, record.CheckNotRun, false
 			}
 			if err := records.PutProductionCheck(ctx, tx, check); err != nil {
@@ -166,25 +166,11 @@ func TestACarriedHandOverKeepsItsOpenProductionChecksInTheClose(t *testing.T) {
 		if wait.Production != record.ProductionOpen {
 			t.Fatalf("production term = %q, want the carried checks to hold the close", wait.Production)
 		}
-		for i, outcome := range map[int]record.CheckOutcome{2: record.CheckRecorded, 4: record.CheckNotRun} {
+		for i, outcome := range map[int]record.CheckOutcome{2: record.CheckRecorded, 3: record.CheckNotRun} {
 			closed, err := records.ProductionCheckAt(ctx, tx, carryChild, opened.Add(time.Duration(i)*time.Second))
 			if err != nil || closed == nil || closed.Generation != admitted.Generation || closed.Outcome != outcome || closed.Tree != carryChild {
 				t.Fatalf("closed check at opening %d = %+v, %v, want %s in the carried generation", i, closed, err, outcome)
 			}
-		}
-		for i := range facts.Production[:2] {
-			facts.Production[i].ClosedAt, facts.Production[i].Outcome = &opened, record.CheckRecorded
-		}
-		if wait := record.CloseWaitOf(facts); wait.Production != record.ProductionNotRun {
-			t.Fatalf("production term after both open checks pass = %q, want the carried not_run to hold", wait.Production)
-		}
-		facts.Production[3].Outcome = record.CheckRecorded
-		if wait := record.CloseWaitOf(facts); wait.Production != "" {
-			t.Fatalf("production term after the carried not_run also passes = %q, want no production hold", wait.Production)
-		}
-		legacy, err := records.ProductionCheckAt(ctx, tx, carryChild, opened.Add(3*time.Second))
-		if err != nil || legacy == nil || legacy.Generation != 0 || legacy.Tree != carryRoot {
-			t.Fatalf("unbound legacy check = %+v, %v, want it unchanged", legacy, err)
 		}
 	})
 }

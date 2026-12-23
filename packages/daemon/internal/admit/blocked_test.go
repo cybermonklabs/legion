@@ -841,47 +841,36 @@ func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 	assertBlocked("after the gate opened", append([]record.BlockedIssue{{Issue: slotted, BlockedBy: []string{blocker}}}, held...))
 }
 
-// countingStore counts the mirror reads of the calls under test; every other read and write is
-// the real store's.
-type countingStore struct {
-	record.Store
-	mirrorReads int
-}
-
-func (s *countingStore) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]record.DispatchIssueRow, error) {
-	s.mirrorReads++
-	return s.Store.DispatchIssuesOf(ctx, tx, keys)
-}
-
 // Promotion judges every candidate from one read of the project's mirror, however many candidates
-// the waiting line holds: the rows are read before the loop, not inside it. The tick the test
-// drives judges the line once and no more — promotion's own pass, whose judgement the tick's wake
-// reads at the pass's end (Admission.tickRead, finalJudgement) since the pass wrote nothing a
-// judgement reads after it — whether or not a controller is registered to be told, so it reads
-// the mirror once and never once for each candidate, which three blocked roots would show.
-func TestPromotionReadsTheMirrorOnceWhateverTheNumberOfBlockedRoots(t *testing.T) {
+// the waiting line holds: the rows are read before the loop, not inside it. So a controller tick
+// over three roots that each wait on a blocker Dispatch shows no more sends as many statements as
+// one over a single such root, where a read for each candidate would send two more.
+func TestPromotionSendsAsManyStatementsWhateverTheNumberOfBlockedRoots(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	store := &countingStore{Store: record.NewStore()}
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Clock: func() time.Time { return fixedNow }}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
-	admission := New(store, engine, 1, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	admission.now = func() time.Time { return fixedNow }
-	for _, key := range []string{"LEGION-ONE", "LEGION-TWO", "LEGION-THREE"} {
-		seedWaiting(t, pool, key, key)
-		seedMirror(t, pool, key, "todo", "LEGION-UNKNOWN")
+	statements := func(t *testing.T, roots int) int64 {
+		t.Helper()
+		pool := migratedPool(t)
+		counter := &statementCounter{}
+		counted := countedPool(t, pool, counter)
+		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+			Clock: func() time.Time { return fixedNow }}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+		admission := New(record.NewStore(), engine, 1, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		admission.now = func() time.Time { return fixedNow }
+		for i := range roots {
+			key := fmt.Sprintf("LEGION-%d", 100+i)
+			seedWaiting(t, pool, key, key)
+			seedMirror(t, pool, key, "todo", "LEGION-UNKNOWN")
+		}
+		// Settle the rank before measuring the tick's own judgement.
+		tick(t, pool, admission, "read-rank")
+		counter.sent.Store(0)
+		tick(t, counted, admission, "tick")
+		assertSlots(t, pool, nil)
+		return counter.sent.Load()
 	}
-	// Settle the rank before measuring the tick's own judgement.
-	tick(t, pool, admission, "read-rank")
-	store.mirrorReads = 0
-
-	if _, err := applyRankedFact(t, context.Background(), pool, "controller", "tick", intake.ControllerTick{}, admission); err != nil {
-		t.Fatalf("ApplyFact tick: %v", err)
+	one, three := statements(t, 1), statements(t, 3)
+	if three != one {
+		t.Fatalf("the tick sent %d statements over three blocked roots and %d over one, want as many: promotion reads nothing once for each candidate",
+			three, one)
 	}
-
-	const judgements = 1
-	if store.mirrorReads != judgements {
-		t.Fatalf("the mirror was read %d times for three blocked candidates, want %d: once for the one judgement the tick makes", store.mirrorReads, judgements)
-	}
-	assertSlots(t, pool, nil)
 }

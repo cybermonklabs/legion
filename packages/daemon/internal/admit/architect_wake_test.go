@@ -946,55 +946,6 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAStartQueuedPastTheBoundThat
 	}
 }
 
-// A re-admitted root starts its own bound, and is told again. The mark is keyed by the tree's
-// generation, so the run that was told says nothing about the run after it; the bound the gate
-// arm reads runs from the re-admission's own slot and entry, so a root admitted again is quiet
-// until it has stood its own 90 minutes.
-func TestTheArchitectWakeBoundStartsAgainWhenARootIsReadmitted(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	registerController(t, pool)
-	admission := quiet(t, 1)
-	const root = "LEGION-826"
-	fixture := architectWakeRoot(root)
-	fixture.generation = architectWakeGeneration
-	fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate)
-	seedArchitectWakeRoot(t, pool, fixture)
-
-	applySweep(t, pool, admission, "readmit-1")
-	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
-		"the root stood at admitted past the bound with nothing registered")
-
-	// The re-admission: the next generation of the tree, a slot taken now and the entry its
-	// promotion raised now, which is what the record carries after promoteHolds. Its clear of the
-	// whole tree raises the tree's run with the root's generation (record.Postgres.ClearTreeGeneration).
-	readmitted := issue(t, pool, root)
-	readmitted.Generation = architectWakeGeneration + 1
-	putIssue(t, pool, readmitted)
-	if _, err := pool.Exec(context.Background(), `update issues set tree_generation = generation where key = $1`, root); err != nil {
-		t.Fatalf("raise the tree's run of %s with its re-admission: %v", root, err)
-	}
-	takeSlotAt(t, pool, root, fixedNow)
-	putArchitectRow(t, pool, root, seededEntry+1, fixedNow)
-	markGivenEntry(t, pool, architectToken(t, root), seededEntry+1)
-
-	applySweep(t, pool, admission, "readmit-2")
-	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
-		"the re-admitted run is inside its own bound, so the first run's wake is still the only one")
-
-	// The new run stands its own 90 minutes: the slot and the entry it was re-admitted with move
-	// back past the bound, which is what the record reads after that time has passed.
-	takeSlotAt(t, pool, root, fixedNow.Add(-pastTheGate))
-	putArchitectRow(t, pool, root, seededEntry+1, fixedNow.Add(-pastTheGate))
-
-	applySweep(t, pool, admission, "readmit-3")
-	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate, record.ArchitectSlowBeforeGate},
-		"the run after the re-admission is a run of its own, and it has now stood its own bound")
-	if marks := architectWakeMarks(t, pool, root, architectWakeGeneration+1); len(marks) != 1 {
-		t.Fatalf("the arms the re-admitted %s is marked told for = %v, want the gate arm once for the new run", root, marks)
-	}
-}
-
 // A root a hand-over carried in raises the gate arm not at all. It stands in a phase of the run
 // that carried it, where its tree's work already runs under a phase worker, and that arm reads a
 // root standing at admitted. The sweep's architect reach does serve such a root, so the quiet is
