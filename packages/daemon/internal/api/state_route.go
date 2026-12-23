@@ -1,8 +1,5 @@
 package api
 
-// This file holds the handler of `GET /legion/v1/state` (stateRoute) and the snapshot both of its
-// views read, the whole state and the observed view (readSnapshot).
-
 import (
 	"context"
 	"net/http"
@@ -18,14 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// projectState is the project's own value, as every route that reads it reads it: one
-// repeatable-read read-only snapshot (readSnapshot), one read of the source, and the consumers'
-// lag read after that snapshot commits. It writes its own refusal and answers false where it wrote
-// one, so the two reading routes share the transaction, the read and the refusals and differ only
-// in what each answers from the value.
-//
-// The claims are the snapshot's own, which is what a caller's contract is read from
-// (writeAnswerFrom): a claim and the state it was projected into cannot come from two moments.
 func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, []supervise.Claim, bool) {
 	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
 	defer cancel()
@@ -38,35 +27,19 @@ func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, []
 	if !s.readSnapshot(w, r, reading, "api: state source failed", read) {
 		return State{}, nil, false
 	}
-	// The consumers' lag is read from NATS after the commit, so a slow or silent NATS server holds
-	// no snapshot open; what it does not answer is each consumer's `unavailable`, never a refusal.
 	if s.consumerLag != nil {
 		state.Consumers = ConsumerLagViewsOf(s.consumerLag(reading))
 	}
-	// The fleet's lowest plugin contract is read from the claims of the very snapshot the state
-	// was projected from, so the number the body reports and the shapes the body was served at
-	// are read from one moment (State.LowestPluginContract).
 	state.LowestPluginContract = lowestPluginContract(claims)
 	return state, claims, true
 }
 
-// observedState is the part of the project's state that the observed view reads
-// (StateSource.ObservedState), read as projectState reads the whole state: in one snapshot of its
-// own (readSnapshot), under the same bound, statement timeout and rollback. The claims are the
-// snapshot's own, which the caller's contract is read from, as they are for the whole state. It
-// reads no consumers' lag, which is no part of what Dispatch observes.
 func (s *server) observedState(w http.ResponseWriter, r *http.Request) (State, []supervise.Claim, bool) {
 	return s.boundedSnapshot(w, r, "api: observed state source failed", func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
 		return s.state.ObservedState(ctx, tx)
 	})
 }
 
-// recordState is key's record, and whether the state records key, out of the state one issue's
-// record is read from (StateSource.Record), read as projectState reads the whole state: in one
-// snapshot of its own (readSnapshot), under the same bound, statement timeout and rollback. The
-// claims are the ones that place caller, read in that snapshot. Where named is not empty and key
-// is recorded, that snapshot also reads the completion metadata of the claim named
-// (describeCompletion) into the record answered, a copy, so the source's state carries none.
 func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string, caller *runtime.CallerPod, named claim.Token) (Issue, bool, []supervise.Claim, bool) {
 	var issue Issue
 	var recorded bool
@@ -83,11 +56,6 @@ func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string,
 	return issue, recorded, claims, ok
 }
 
-// boundedSnapshot is what read answers in one snapshot of its own (readSnapshot), under the
-// daemon's state bound (stateBound), and the zero value and false where readSnapshot wrote its
-// refusal; failed is the line it logs when read fails. The observed view and the record read
-// through it; projectState reads the consumers' lag after its snapshot, under the same bound, so it
-// holds the bound itself.
 func (s *server) boundedSnapshot(w http.ResponseWriter, r *http.Request, failed string, read func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)) (State, []supervise.Claim, bool) {
 	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
 	defer cancel()
@@ -102,41 +70,12 @@ func (s *server) boundedSnapshot(w http.ResponseWriter, r *http.Request, failed 
 	return state, claims, true
 }
 
-// readSnapshot runs read in one repeatable-read read-only transaction (store.TransactWith) and
-// commits it, which is how both views of the state and one issue's record read the source
-// (projectState, observedState, recordState). It writes its own refusal and answers false where
-// it wrote one; failed is the line it logs when read fails. reading is the caller's context, under
-// the read's bound; read runs on the transaction's own context.
-//
-// The read runs under a bound of the daemon's own (stateReadBound, Options.StateReadBound).
-// Before INFRA-3169 the only thing that ended this read was the client giving up, so a read that
-// never finished held its connection as long as the client held its socket, and 32 of those are
-// the whole pool.
-//
-// The bound is laid twice over the same work, because the two ends it has to catch are different
-// ones. The context deadline ends the handler's own waiting — on the Go work between statements
-// and on anything that is not a statement — and statement_timeout ends a statement that runs
-// long inside the transaction, a lock wait included, which no context deadline reaches until the
-// driver's cancel lands. It is `set local`, so it holds for this transaction alone and never for
-// the pool: a migration legitimately runs long DDL in one statement (internal/store's apply),
-// and a statement bound on the pool would cut it. The pool carries the idle bound instead, which
-// is the one that is true of every transaction (internal/store's idleBound).
-//
-// http.TimeoutHandler is not the way to do this and must not be added: it buffers the whole
-// response into a buffer of its own before writing it, and the state's body is buffered once
-// already — writeAnswerFrom hands the body to json.Marshal, which materialises all of it before
-// a byte is written — so the handler would hold a second full copy of a body that measured
-// 4,055,424 bytes on the production deployment on 2026-11-12. One such copy per concurrent read
-// is a second resource failure inside the first one this bounds.
 func (s *server) readSnapshot(w http.ResponseWriter, r *http.Request, reading context.Context, failed string, read func(ctx context.Context, tx pgx.Tx) error) bool {
 	if s.stateTransactions == nil {
 		s.log.Error("api: state transaction source is unset")
 		s.refuse(w, r, http.StatusInternalServerError, "state unavailable")
 		return false
 	}
-	// The step that failed names the log line, as each did before the read ran through
-	// store.TransactWith: the begin, until the body runs; the statement bound; the read, which
-	// failed names; and the commit, for a failure after a body that succeeded.
 	failure := "api: begin state transaction failed"
 	err := store.TransactWith(reading, s.stateTransactions, pgx.TxOptions{
 		IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
@@ -160,17 +99,6 @@ func (s *server) readSnapshot(w http.ResponseWriter, r *http.Request, reading co
 	return true
 }
 
-// stateRoute answers the whole state, or with `?view=observed` the observed view, which is what
-// Dispatch reads (ObservedState). Each is read in its own snapshot (projectState, observedState)
-// and served through the one writer at the caller's contract (shaping.go's observedFor shapes the
-// observed view to it).
-//
-// A request whose `view` is other than exactly one observedView (stateViewOf says which) gets the
-// whole state, as a daemon without the view serves it. The route warns of such requests, because a
-// later version may refuse them, but the values are the
-// caller's, so it logs at most one warning in otherViewWarnEvery in all (otherViewWarnings.admit):
-// the warning names the values of the request it is logged for, the one view the route serves,
-// and how many such requests since the last warning were not logged.
 func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 	observed, others := stateViewOf(r)
 	if others != nil {
@@ -194,16 +122,8 @@ func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswerFrom(w, r, AnswerState, http.StatusOK, state, claims)
 }
 
-// observedView is the one value of the state route's `view` parameter: the observed view
-// (ObservedState).
 const observedView = "observed"
 
-// stateViewOf answers which view of the state r asks the state route for. It reads r alone and
-// logs nothing. A request with the one `view` value observedView asks for the observed view:
-// observed is true and others is nil. A request with no `view` parameter asks for the whole state:
-// observed is false and others is nil. A request with any other `view` (another value, an empty
-// value, or two values) gets the whole state too: observed is false and others is every `view`
-// value of the request, in its order, which the route names in its warning (stateRoute).
 func stateViewOf(r *http.Request) (observed bool, others []string) {
 	views, asked := r.URL.Query()["view"]
 	if !asked {
@@ -215,23 +135,14 @@ func stateViewOf(r *http.Request) (observed bool, others []string) {
 	return false, views
 }
 
-// otherViewWarnEvery is the least time between two warnings for requests to the state route whose
-// `view` is other than exactly one observedView (stateViewOf).
 const otherViewWarnEvery = time.Minute
 
-// otherViewWarnings spaces the warnings otherViewWarnEvery is for (stateRoute): at most one line in
-// each otherViewWarnEvery, whoever asks. The zero value is ready for use.
 type otherViewWarnings struct {
-	mu sync.Mutex
-	// last is when the latest warning was logged, and the zero time before the first.
-	last time.Time
-	// skipped counts the requests since that warning whose own warning was not logged.
+	mu      sync.Mutex
+	last    time.Time
 	skipped int
 }
 
-// admit is called for each such request at now. It reports whether the request's warning is logged,
-// and then how many requests since the last warning were not logged, which the line names. A
-// request that is not logged is counted for the next line.
 func (o *otherViewWarnings) admit(now time.Time) (skipped int, logged bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -243,11 +154,6 @@ func (o *otherViewWarnings) admit(now time.Time) (skipped int, logged bool) {
 	return skipped, true
 }
 
-// statementBound is bound as PostgreSQL's statement_timeout takes it: whole milliseconds, and
-// never the 0 a bound under a millisecond truncates to. In PostgreSQL 0 is no statement timeout
-// at all, which is the opposite of what a caller that set a bound asked for, so a non-zero bound
-// renders as the one millisecond that is still a bound. No caller sets a sub-millisecond bound
-// today (stateReadBound is 60 s); this is what keeps one that did from switching the bound off.
 func statementBound(bound time.Duration) int64 {
 	milliseconds := bound.Milliseconds()
 	if milliseconds == 0 && bound != 0 {

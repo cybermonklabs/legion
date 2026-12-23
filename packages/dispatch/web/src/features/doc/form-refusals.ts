@@ -3,6 +3,11 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { ApiError } from "../../api/client";
 import type { Artifact, ArtifactApproval, AskApproval, AskApprovalDocument } from "../../api/types";
+import {
+  focusOnHeldControlLanding,
+  pressOfWrite,
+  type WritePress,
+} from "../../components/focus-place";
 import { keyedListeners } from "../../lib/keyed-listeners";
 import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
 
@@ -77,6 +82,7 @@ export function approvalDocuments(
 export interface FormRefusalPress {
   readonly surface: number;
   readonly at: number;
+  readonly handOff?: WritePress;
   readonly byReader: boolean;
   readonly versions: string | undefined;
 }
@@ -118,13 +124,26 @@ export function pressOn(
   retryOf?: PressWatch["retryOf"]
 ): FormRefusalPress {
   endPressWatch();
-  const press: FormRefusalPress = { at: ++moments, byReader: true, surface, versions };
+  const press: FormRefusalPress = {
+    at: ++moments,
+    byReader: true,
+    handOff: pressOfWrite(),
+    surface,
+    versions,
+  };
   const watch: PressWatch = {
     press,
     retryOf,
-    end: watchFocusLeaving(inSurface, () => {
-      watch.moved = true;
-    }),
+    end: watchFocusLeaving(
+      (node, by) =>
+        inSurface(node) ||
+        (by === "focus" &&
+          node instanceof Element &&
+          focusOnHeldControlLanding(press.handOff ?? null, node)),
+      () => {
+        watch.moved = true;
+      }
+    ),
     inSurface,
     moved: false,
   };
@@ -172,16 +191,36 @@ export function useFormRefusal(key: string, versions: string | undefined): ApiEr
   return refusal === undefined || refusal.press.versions !== versions ? undefined : refusal.error;
 }
 
-export function takeFormRefusalFocus(key: string, surface: number, root: Element | null): boolean {
+export function takeFormRefusalFocus(
+  key: string,
+  surface: number,
+  root: Element | null,
+  caller: { kind: "chip" } | { kind: "answerForm"; restoreDisabled: boolean }
+): boolean {
   const refusal = refusals.get(key);
   if (refusal === undefined || !refusal.focusOwed) return false;
   const { press } = refusal;
   const free = focusIsFreeFor(root, press);
-  const standsIn = !drawn.has(press.surface) && surface > press.at && free;
-  if (surface !== press.surface && !standsIn) return false;
+  const stillByReader = watched?.press.at === press.at && !watched.moved;
+  const stillAtHandOff =
+    surface !== press.surface &&
+    stillByReader &&
+    caller.kind === "answerForm" &&
+    root !== null &&
+    focusOnHeldControlLanding(press.handOff ?? null, root);
+  if (surface !== press.surface) {
+    if (drawn.has(press.surface) || surface <= press.at || (!free && !stillAtHandOff)) return false;
+  }
   refusal.focusOwed = false;
   if (watched?.press.at === press.at) endPressWatch();
-  return free;
+  return (
+    free ||
+    stillAtHandOff ||
+    (stillByReader &&
+      surface === press.surface &&
+      caller.kind === "answerForm" &&
+      caller.restoreDisabled)
+  );
 }
 
 export function takeFormRefusalReason(key: string): boolean {

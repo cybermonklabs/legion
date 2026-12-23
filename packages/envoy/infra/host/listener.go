@@ -1,4 +1,3 @@
-// Package host holds the components that run Envoy on a Docker host.
 package host
 
 import (
@@ -24,7 +23,6 @@ const (
 	waitTimeout          = 90
 )
 
-// ListenerArgs are the inputs of an envoy-infra:host:Listener.
 type ListenerArgs struct {
 	MachineID               string                  `pulumi:"machineId"`
 	NatsUrls                pulumi.StringArrayInput `pulumi:"natsUrls"`
@@ -40,27 +38,20 @@ type ListenerArgs struct {
 	HostUser                *bool                   `pulumi:"hostUser,optional"`
 }
 
-// WatchdogArgs deploy the systemd watchdog that recreates a removed envoy-listener container.
 type WatchdogArgs struct {
 	Host string `pulumi:"host"`
 }
 
-// Annotate names the type host:Watchdog in the schema: generated SDKs append Args to an object
-// type's name for its input type, so the Go name would reach consumers as WatchdogArgsArgs.
 func (w *WatchdogArgs) Annotate(a infer.Annotator) { a.SetToken("host", "Watchdog") }
 
-// AdoptArgs name root-level resources this listener now owns; each child gets
-// pulumi.Alias{Name: <name>, NoParent: true}.
 type AdoptArgs struct {
 	Container *string `pulumi:"container,optional"`
 	Image     *string `pulumi:"image,optional"`
 	Watchdog  *string `pulumi:"watchdog,optional"`
 }
 
-// Annotate names the type host:Adopt in the schema, for the reason WatchdogArgs's Annotate gives.
 func (d *AdoptArgs) Annotate(a infer.Annotator) { a.SetToken("host", "Adopt") }
 
-// Listener is one envoy-listener container on a Docker host, on the host's network.
 type Listener struct {
 	pulumi.ResourceState
 	ContainerName pulumi.StringOutput `pulumi:"containerName"`
@@ -153,9 +144,6 @@ func stringInputs(args *ListenerArgs) []namedInput {
 	return inputs
 }
 
-// NewListener registers a listener: the image, the container, and, with watchdog, the systemd
-// watchdog that supervises it. It resolves its inputs, then requires a provider of each package it
-// creates resources with, and only then registers anything.
 func NewListener(ctx *pulumi.Context, name string, args *ListenerArgs, opts ...pulumi.ResourceOption) (*Listener, error) {
 	plan, err := resolveListener(name, args)
 	if err != nil {

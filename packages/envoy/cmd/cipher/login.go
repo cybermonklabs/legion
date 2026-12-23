@@ -1,20 +1,3 @@
-// packages/envoy/cmd/cipher/login.go
-//
-// `agent-secrets login`: the one command a person runs to sign in on a machine.
-//
-// It makes a box key, runs Google's device authorization grant (RFC 8628) for whoever is at the
-// keyboard — asking for `openid` and `email` and nothing else, so the grant they give reaches
-// nothing of theirs but who they are — and trades their identity token at the broker with this
-// machine's own as the actor token. The broker records the sign-in against the box key's
-// thumbprint and answers an access token that names the person and the machine, with a launcher
-// credential of its own, under which this person's session on this machine enrolls.
-//
-// With --approve, the first trade asks for Dispatch's approve scope. The CLI keeps the person
-// sign-in before it prints the approval code and polls for the person's decision.
-//
-// Nothing of the person's travels beyond the broker: the key is made here and only its public
-// half is ever sent, and the refresh token is kept beside it in that person's own record, mode
-// 0600 in a 0700 directory (cipherclient.SignIns).
 package main
 
 import (

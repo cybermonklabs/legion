@@ -19,31 +19,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// Admission by signals: a pass admits an entry below P0 that takes a slot of the cap
-// by the rule's own half (record.SlotRule.SignalsLet) from the snapshot its caller supplied
-// (Admission.UseSignals) and the kind of the fact it runs for. The rows below are the table of the
-// slot rule's readers (slotRuleReaders) for the choice Signals and the tests of what holds whatever
-// the snapshot says: no slot is taken back for a signal, a tick's releases and P0 starts stand, a
-// signal with no record or no limit holds nothing, and a pass with no snapshot admits under the cap.
-
-// killsSnapshot is the snapshot a pass reads where the kills read kills against a limit, and no
-// other signal has a reading.
 func killsSnapshot(kills, limit float64) signals.Snapshot {
 	return signals.Snapshot{Readings: map[string]signals.Reading{
 		signals.Kills: {Value: signals.Value{Recorded: true, Value: kills}, Limit: new(limit)},
 	}}
 }
 
-// signalsRule is record.MainRule admitting below P0 by signals with the cap as a ceiling
-// (signals.Ceiling), the start of a P0 issue outside the cap kept: the rule the rows below name
-// signals.
 func signalsRule() record.SlotRule {
 	return ruleWith("signals", func(rule *record.SlotRule) { rule.StartsNow, rule.Signals = true, signals.Ceiling })
 }
 
-// signalAdmission is an admission of cap over acmeProject judging by rule, which reads each issue's
-// priority as priorities names it (prioritized), and whose every pass reads snapshot, with
-// admission by signals on.
 func signalAdmission(t *testing.T, cap int, rule record.SlotRule, priorities map[string]record.Priority, snapshot signals.Snapshot) *Admission {
 	t.Helper()
 	admission := prioritizedAdmission(t, cap, rule, priorities)
@@ -51,16 +36,11 @@ func signalAdmission(t *testing.T, cap int, rule record.SlotRule, priorities map
 	return admission
 }
 
-// aPass is one kind of admission pass, applied through the daemon's own chain of handlers: the pass
-// of an event (the resume's fact, which promotes as every fact but the tick does), of a signal's
-// deadline (intake.SignalDeadline) and of the controller's tick.
 type aPass struct {
 	name  string
 	apply func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 }
 
-// passesOfEveryKind is the three kinds of pass (signals.PassKind), each under an event id of its
-// own, so each applies once to a pool.
 func passesOfEveryKind() []aPass {
 	return []aPass{
 		{"an event", func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
@@ -78,10 +58,6 @@ func passesOfEveryKind() []aPass {
 	}
 }
 
-// The handler chain applies an intake.SignalDeadline and runs the admission pass of it and nothing
-// else: the mirror writes no row of Dispatch's copy and the engine moves no issue, and the pass
-// promotes as at any event, so the waiting root takes the free slot, with no tick notice queued
-// although a controller is registered.
 func TestASignalDeadlineFactRunsOnlyThePass(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -114,9 +90,6 @@ func TestASignalDeadlineFactRunsOnlyThePass(t *testing.T) {
 	}
 }
 
-// A signal that goes over its limit takes no slot back from a holder at any kind of pass, whether the
-// signal is over its limit or every one is under it: three holders fill the ceiling of 3, and none
-// leaves, and the root waiting for a slot starts at none.
 func TestASignalOverItsLimitTakesNoSlotBack(t *testing.T) {
 	t.Parallel()
 	holders := []string{"ACME-275", "ACME-276", "ACME-277"}
@@ -147,10 +120,6 @@ func TestASignalOverItsLimitTakesNoSlotBack(t *testing.T) {
 	}
 }
 
-// A tick under a signal rule gives back a slot held by an issue waiting on a Dispatch link. The
-// decision read before that release still ranks the two queued roots, so the same tick starts the
-// P0 issue but not the P1 issue, as does a tick with a current decision. The signal deadline's
-// pass then starts the P1 issue.
 func TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -177,9 +146,6 @@ func TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) 
 	}
 }
 
-// A signal with no record in the span, a signal with a record and no limit, and a snapshot with no
-// reading hold no start, and a signal at its limit holds it: the pass of an event starts the waiting
-// root in the first three cases and not in the last.
 func TestAnUnrecordedSignalOrAnUnsetLimitHoldsNoStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -207,9 +173,6 @@ func TestAnUnrecordedSignalOrAnUnsetLimitHoldsNoStart(t *testing.T) {
 	}
 }
 
-// Admission by signals is opt-in: a pass whose admission was given no signals, or whose signals say
-// they are off, admits under the cap whatever rule it judges by, so a tick starts the waiting root
-// under signals as under the daemon's own rule.
 func TestAPassWithNoSignalsOrSignalsOffAdmitsUnderTheCap(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -237,9 +200,6 @@ func TestAPassWithNoSignalsOrSignalsOffAdmitsUnderTheCap(t *testing.T) {
 	}
 }
 
-// A reader of the signals that fails ends the pass with its error, wrapped with what the pass was
-// reading, and the fact's transaction rolls back: the resume is not marked applied, so it applies
-// again on its next delivery, and the root waiting for a free slot of the cap does not start.
 func TestASignalReaderErrorEndsThePassAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -267,9 +227,6 @@ func TestASignalReaderErrorEndsThePassAndChangesNothing(t *testing.T) {
 	}
 }
 
-// A reader of the signals reads through the pass's own transaction, so it sees what the fact whose
-// pass it is wrote before the pass: the row intake.ApplyFact writes to mark the fact applied, which
-// no other transaction sees until the fact commits.
 func TestTheSignalReaderReadsThroughThePassTransaction(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

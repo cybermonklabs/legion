@@ -21,57 +21,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// releasedPodUID is the uid of the pod the rig's release takes down: the pod of the issue whose
-// roles are suspended and whose disk goes with it.
 const releasedPodUID = "pod-being-released"
 
-// releaseRuntime is the fake runtime with the two things an idle release asks of a Kubernetes
-// one: the read of the issue workspace for work origin does not hold, made through a role's shim
-// (the embedded fake's WorkspaceWork, which ScriptWorkspaceWork and FailWorkspaceWork set and which
-// answers no work for an issue nothing set), and the issue-level teardown that takes the pod down
-// — the release's (ReleaseIssue), and the close's (SuspendIssue), which a test reaches through the
-// same lane. It also answers what the daemon reads of the pod outside the transaction (issuePods):
-// which image it runs, and whether the runtime still holds the issue's Sandbox. The rest of
-// issuePods, which pod the Sandbox holds and whether the runtime keeps the issue's volume, is the
-// embedded fake's.
 type releaseRuntime struct {
 	*fake.Runtime
-	mu        sync.Mutex
-	image     runtime.PodImage
-	suspended int
-	refused   int
-	// teardowns are the issue-level teardowns the daemon asked for, by method and in order,
-	// whatever the store answered under the pod lock: ReleaseIssue for a release, SuspendIssue
-	// for a close. A release that asked the close's teardown would delete a kept volume.
-	teardowns []string
-	// sandboxName is the name the runtime answers the issue's Sandbox under, as the rig derives
-	// it from the issue's claim token (sandbox.SandboxName), and sandboxGone makes it answer that
-	// it holds no Sandbox at all — the pod the runtime has already taken down, which a test sets
-	// before the pass it wants to read that answer, or before a teardown that should find no
-	// Sandbox to release (ReleaseIssue's false), as the retried teardowns of
-	// TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid do.
-	sandboxName string
-	sandboxGone bool
-	// beforeAuthorize runs inside each teardown, before it asks the store: the pod lock is held
-	// and the teardown's own read has already answered, which is where production's second
-	// answer can differ from its first. A test sets it before the drain.
-	beforeAuthorize func()
-	// failsAfterAuthorize is how many teardowns the store authorized still fail after they took
-	// the pod down, as production's runtime fails when a step after the suspend (the wait for the
-	// pod, the delete of the Secrets, the record on the Sandbox) does not go through.
+	mu                  sync.Mutex
+	image               runtime.PodImage
+	suspended           int
+	refused             int
+	teardowns           []string
+	sandboxName         string
+	sandboxGone         bool
+	beforeAuthorize     func()
 	failsAfterAuthorize int
-	// sandboxReached, when set, is sent each issue whose Sandbox a pass reads, and sandboxGate
-	// holds that read until the issue's channel closes: a test holds a pass open between two of
-	// its issues with them.
-	sandboxReached chan string
-	sandboxGate    map[string]chan struct{}
-	// afterPodRead, when set, runs once each read through the pod's launcher has answered and
-	// before its answer reaches the daemon: a test replaces the issue's pod there, as a launch can
-	// while a read is in flight.
-	afterPodRead func()
-	// lacks, when set, names each role the issue's live pod was built without, with that pod's uid
-	// (runtime.IssuePodRoles).
-	lacks map[claim.Role]string
+	sandboxReached      chan string
+	sandboxGate         map[string]chan struct{}
+	afterPodRead        func()
+	lacks               map[claim.Role]string
 }
 
 func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
@@ -139,12 +105,6 @@ func (r *releaseRuntime) ReleaseIssue(ctx context.Context, _, _ string, authoriz
 	return r.teardown(ctx, "ReleaseIssue", authorize, writing)
 }
 
-// teardown is both teardowns, method naming which: it records the call, runs beforeAuthorize,
-// asks the store and counts the pod it took down, or the store's refusal. It answers whether it
-// took a Sandbox down: an authorized teardown of a runtime that still holds one (sandboxGone
-// false), which calls writing first, as the Kubernetes runtime calls it before its first write.
-// A teardown that fails after it took the pod down (failsAfterAuthorize) has called writing too,
-// and answers its error.
 func (r *releaseRuntime) teardown(ctx context.Context, method string, authorize func(context.Context) (bool, error),
 	writing func(context.Context) error) (bool, error) {
 	r.mu.Lock()
@@ -182,16 +142,12 @@ func (r *releaseRuntime) teardown(ctx context.Context, method string, authorize 
 	return takes, nil
 }
 
-// teardownsAsked is every issue-level teardown the daemon asked for, by method and in order.
 func (r *releaseRuntime) teardownsAsked() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.teardowns)
 }
 
-// reads is the agents each workspace read of the issue was made through, in order, as each read's
-// claim token names its agent (a role's own token names its role), and how many pods the runtime's
-// teardown took down.
 func (r *releaseRuntime) reads() (read []claim.Role, suspended int) {
 	for _, call := range r.CallsOf("WorkspaceWork") {
 		agent, _ := call.Token.Slot()
@@ -202,16 +158,12 @@ func (r *releaseRuntime) reads() (read []claim.Role, suspended int) {
 	return read, r.suspended
 }
 
-// refusals is how many times the runtime asked the store under its pod lock and was refused.
 func (r *releaseRuntime) refusals() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.refused
 }
 
-// idleRig is an issue in the workflow whose pod has been quiet long enough to release: one live
-// implementer in its own session, idle with the phase's task still pending, on the daemon's
-// plugin contract and the configured image, with nothing queued for any role.
 type idleRig struct {
 	pool    *store.Pool
 	st      *store.Store
@@ -230,12 +182,6 @@ func newIdleRig(t *testing.T) *idleRig {
 	return newIdleRigIn(t, phase.Implementing)
 }
 
-// newIdleRigIn is newIdleRig with the issue standing in at: implementing, as every other test of
-// the rig has it, or awaiting_children, where the admission pass stopped the implementer's phase
-// because a Dispatch child of the issue is open. The pass retired the task the implementer held
-// for the phase it stopped (supervise.Machine.RetireStoppedTask), so its claim there holds none,
-// and the rest of the pod is the same pod: one live implementer in its own session, idle, on the
-// daemon's plugin contract and the configured image.
 func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 	t.Helper()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -250,10 +196,6 @@ func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 	return newIdleRigOf(t, issue)
 }
 
-// newIdleRigOf is the rig over issue, its implementer at the issue's generation and holding the
-// implementing phase's task unless the issue waits on its children, as newIdleRigIn's does, with
-// each of above recorded before it: where issue is a child, its tree's root. The rig admits
-// issue's tree as admission admits one (outboxTreeStore).
 func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idleRig {
 	t.Helper()
 	ctx := context.Background()
@@ -264,18 +206,11 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	}
 	putOutboxIssue(t, pool, records, issue)
 	st := outboxTreeStore(t, pool, issue.Tree)
-	// The store of a daemon with a workflow, which an idle release needs: its claim writes queue
-	// the role-holder publication (store.PublishRoleHolders), so the seeded idle implementer
-	// leaves one queued row of that kind before any release is decided, and a test reads what a
-	// pass queued with queuedBy.
 	st.PublishRoleHolders(nil)
 
-	// The workspace holds nothing that origin does not hold until a test scripts work into it
-	// (ScriptWorkspaceWork), so the release's check lets it go on.
 	rt := &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
-	// The teardown records the release through the supervisor's store, as the daemon's does.
 	sup.store = st
 
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
@@ -283,9 +218,6 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	if err != nil {
 		t.Fatalf("mint a locator: %v", err)
 	}
-	// The pod's Sandbox is named as the Kubernetes runtime names it, from a role claim of the
-	// issue (sandbox.SandboxName, which the runtime's own IssueSandbox answers): the roles of an
-	// issue share one Sandbox, so the implementer's token names the pod's.
 	rt.sandboxName = sandbox.SandboxName(token)
 	pending := supervise.Delivery{ID: "outbox:7", Task: "implement it", Phase: phase.Implementing,
 		Generation: issue.Generation, QueuedAt: time.Now().UTC().Add(-time.Hour)}
@@ -312,37 +244,20 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	if got := machine.Claim(); got.State != supervise.StateIdle || (got.Pending == nil) != waits {
 		t.Fatalf("the restored claim = %+v, want it idle, holding its phase's task where its phase runs", got)
 	}
-	// The pod last did something half an hour ago, and its session reported five minutes later
-	// that it runs no background work with no reminder armed.
 	backdateIdlePod(t, pool, issue.Key)
-	// The idle rule releases nothing unless the Envoy listener has reported itself ready inside
-	// the freshness window (R7, workflowRuntime.listenerLive). A rig stands for a deployment
-	// whose listener is reporting.
 	if _, err := pool.Exec(ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
 		on conflict (project) do update set ready_at = excluded.ready_at`, "legion", time.Now().UTC()); err != nil {
 		t.Fatalf("seed the listener's report: %v", err)
 	}
 
-	// The drain runs a minute after whatever the release queued, so every row of it is due. The
-	// Dispatch takes the role-holder publications the claims' writes queue, as a deployment's does,
-	// and none of the release's rows calls Dispatch.
 	runner := &outbox{
 		pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
 		now:           func() time.Time { return time.Now().Add(time.Minute) },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Minute) },
 	}
-	// The rig's issue records carry the Dispatch project key and its claims the claim token's
-	// spelling, as a deployment's do, and the two passes read the two: the candidate answer of
-	// the rule for a pod no claim owns reads issues.project (dispatchProject), everything else
-	// reads the claims' (projectID).
 	w := &workflowRuntime{pool: pool, records: records, projectID: "legion", dispatchProject: "LEGION", log: quietLogger(),
 		idleStore: st, idleRuntime: rt, idlePeriod: 10 * time.Minute}
-	// The repository hold reads what the daemon's own attach wires it to read
-	// (attachIdleRelease): the pod through the runtime the supervisor holds, and the record
-	// through the workflow's own read of it. The rig's pod names the repository its record holds,
-	// as a Sandbox pod names the one its fetch cloned (runtime.Runtime.PodRepository), so it is on
-	// that repository until a test says otherwise (idleRig.podBuiltFrom).
 	rt.ScriptPodRepository(token, issue.Repo)
 	s := &supervision{log: quietLogger(), supervisor: sup, plan: plan{recordedRepository: recordedRepositoryOf(w.recordedIssue)}}
 	w.idleRepositoryDrifted = s.podRepositoryDrifted
@@ -350,9 +265,6 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 		issue: issue, token: token, machine: machine}
 }
 
-// backdateIdlePod has every claim of issue's pod last do something half an hour ago, and its
-// session report five minutes later that it runs no background work with no reminder armed: a pod
-// quiet for longer than the idle rig's idle period.
 func backdateIdlePod(t *testing.T, pool *store.Pool, issue string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `update claims set updated_at = now() - interval '30 minutes',
@@ -362,7 +274,6 @@ func backdateIdlePod(t *testing.T, pool *store.Pool, issue string) {
 	}
 }
 
-// drain runs the issue's lifecycle lane until it has nothing left to do.
 func (r *idleRig) drain(t *testing.T) {
 	t.Helper()
 	for range 6 {
@@ -372,16 +283,12 @@ func (r *idleRig) drain(t *testing.T) {
 	}
 }
 
-// idleRigRow is one outbox row of the rig's issue: its id, the version of it the table holds
-// (xmin, which each insert and each update of the row gives it anew), and its kind with the
-// supervise op where it has one.
 type idleRigRow struct {
 	id      int64
 	version string
 	label   string
 }
 
-// outboxRows is every outbox row of the issue, in id order.
 func (r *idleRig) outboxRows(t *testing.T) []idleRigRow {
 	t.Helper()
 	found, err := r.pool.Query(context.Background(), `select id, xmin::text, kind, coalesce(payload->>'op', '')
@@ -408,8 +315,6 @@ func (r *idleRig) outboxRows(t *testing.T) []idleRigRow {
 	return rows
 }
 
-// rows is every outbox row of the issue, by kind and the supervise op where it has one: what is
-// left, as a drain reads it. What a pass queued is queuedBy's.
 func (r *idleRig) rows(t *testing.T) []string {
 	t.Helper()
 	var kinds []string
@@ -419,14 +324,6 @@ func (r *idleRig) rows(t *testing.T) []string {
 	return kinds
 }
 
-// queuedBy is what act queued: each outbox row of the issue that act inserted or wrote again, in id
-// order and named as rows names them. A test that asserts what a pass queued reads this and not
-// rows, because the seed queues a row before any pass: the rig's store publishes, so the seeded
-// idle implementer's write queues its issue's role-holder publication (store.putClaim). That row
-// is true of the state the rig builds, and it is no row of the pass. A row the act wrote again is
-// the act's: a second queue of that publication makes the standing row due again rather than add
-// one beside it (store.EnqueueRoleHolders), so it adds no id, and only the row's new version shows
-// the write.
 func (r *idleRig) queuedBy(t *testing.T, act func()) []string {
 	t.Helper()
 	seeded := map[int64]string{}
@@ -453,10 +350,6 @@ func (r *idleRig) boundary(t *testing.T) int64 {
 	return boundary
 }
 
-// outboxID is an id the outbox's own sequence hands out, as a row's insert takes it: no row holds
-// it and the sequence never hands it out again. One taken before the release is below every row of
-// the release, the id of a transaction already in flight when the mark was written, and one taken
-// after is above them.
 func (r *idleRig) outboxID(t *testing.T) int64 {
 	t.Helper()
 	var id int64
@@ -476,8 +369,6 @@ func (r *idleRig) marked(t *testing.T) bool {
 	return marked
 }
 
-// declined is whether the store records a declined release of the issue (idle_release_declines),
-// which only the release's workspace check writes: a release cancelled anywhere else records none.
 func (r *idleRig) declined(t *testing.T) bool {
 	t.Helper()
 	var declined bool
@@ -488,16 +379,11 @@ func (r *idleRig) declined(t *testing.T) bool {
 	return declined
 }
 
-// releasedArchitect leaves the pod an architect claim an earlier release suspended and no wake
-// has brought back (releasedRole).
 func (r *idleRig) releasedArchitect(t *testing.T) *supervise.Machine {
 	t.Helper()
 	return r.releasedRole(t, claim.RoleArchitect)
 }
 
-// releasedRole leaves the pod a claim of role an earlier release suspended and no wake has brought
-// back: suspended with the source `released`, as quiet as the rest of the pod, and restored into
-// the supervisor the way the daemon's boot restores it.
 func (r *idleRig) releasedRole(t *testing.T, role claim.Role) *supervise.Machine {
 	t.Helper()
 	ctx := context.Background()
@@ -549,8 +435,6 @@ func TestARecordedReleaseTellsAHeldWakeThatTheReleaseTookItsPod(t *testing.T) {
 	}
 	pause := openLegionPause(t, rig.pool, time.Now().UTC())
 
-	// The settlement's wake, as the workflow takes it while the project is paused (wakeReleased):
-	// a held wake of the pause, and its start in the pause's words.
 	if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, claim.RoleImplementer, pods.WakeChecks, time.Now().UTC(), 0); err != nil || !taken {
 		t.Fatalf("take the settlement's wake = %t, %v; want it taken", taken, err)
 	}
@@ -602,9 +486,6 @@ func TestABoundaryWhoseClaimRunsNothingStillAnswersADeliveryAroundTheMark(t *tes
 	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
-	// A start for another role of the pod whose transaction was already in flight when the mark
-	// was written: its id taken before the release's own rows, and not due, so it is still queued
-	// when the boundary reads it.
 	below := rig.outboxID(t)
 	rig.w.releaseIdlePod(ctx, rig.issue.Key)
 	if boundary := rig.boundary(t); below >= boundary {
@@ -615,8 +496,6 @@ func TestABoundaryWhoseClaimRunsNothingStillAnswersADeliveryAroundTheMark(t *tes
 		below, rig.issue.Key); err != nil {
 		t.Fatal(err)
 	}
-	// The role whose stop is the boundary is retired before that stop runs: it has no process
-	// left to stop, which is what used to take the row out before it read the mark.
 	if err := rig.machine.Handle(ctx, supervise.RequestStop{Claim: rig.token, By: supervise.SuspendedByOperator}); err != nil {
 		t.Fatalf("retire the claim the boundary stops: %v", err)
 	}
@@ -780,11 +659,6 @@ func TestADeliveryThePodIsGivenAroundTheMarkCancelsTheRelease(t *testing.T) {
 			rig.w.releaseIdlePods(ctx)
 			boundary := rig.boundary(t)
 
-			// Below the boundary means below the release's own first row, the check: the
-			// delivery's transaction took its id before the release's and committed after. Above
-			// it, an id taken after its last row. Both come from the outbox's own sequence, so no
-			// row of the pod holds them. It is not due yet, so the drain below runs the release's
-			// own rows and this row stays queued, which is what the boundary reads.
 			id := below
 			if !tc.before {
 				id = rig.outboxID(t)
@@ -813,13 +687,10 @@ func TestADeliveryThePodIsGivenAroundTheMarkCancelsTheRelease(t *testing.T) {
 			if rig.marked(t) {
 				t.Fatal("the release's mark outlived it")
 			}
-			// The pod it kept is recorded under the hold's own word, so a deployment reading
-			// the records sees a release that stopped short and why.
 			holds := rig.records(t).Holds
 			if len(holds) != 1 || holds[0].Reason != workflow.IdleHoldOvertaken.String() {
 				t.Fatalf("the holds are %+v, want one %s", holds, workflow.IdleHoldOvertaken)
 			}
-			// The delivery itself is untouched: it is still queued for its role.
 			var left int
 			if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1
 				and payload->>'op' = 'start' and payload->>'role' = 'tester'`, rig.issue.Key).Scan(&left); err != nil {
@@ -906,8 +777,6 @@ func TestAWorkspaceCheckThatCannotShowACleanWorkspaceDeclinesTheRelease(t *testi
 			if holds := rig.records(t).Holds; len(holds) != 1 || holds[0].Reason != tc.hold.String() {
 				t.Fatalf("holds = %+v, want the one %s", holds, tc.hold)
 			}
-			// The drain runs the message's row, so what it told the role is what the publisher
-			// carried to the role's topic.
 			publisher, ok := rig.runner.notices.(*outboxPublisher)
 			if !ok {
 				t.Fatalf("the rig's publisher is a %T, which records no message", rig.runner.notices)

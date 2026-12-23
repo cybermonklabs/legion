@@ -67,8 +67,6 @@ func TestTheBackwardRouteTakesADeploymentRoleAndReturnTo(t *testing.T) {
 		if answer.Code != http.StatusOK {
 			t.Fatalf("the owner's move = %d %s, want 200", answer.Code, answer.Body)
 		}
-		// The architect's move carries its request: its claim, the issue's generation and the open
-		// run of accepting its read found, which the workflow judges again under the lock.
 		want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleArchitect, To: phase.Step, Reason: "the check missed a case", ReturnTo: 2,
 			By: architect.token, Generation: 1, Entry: openStepOf(t.Context(), t, h, key)}}
 		if got := facts.recorded(); !reflect.DeepEqual(got, want) {

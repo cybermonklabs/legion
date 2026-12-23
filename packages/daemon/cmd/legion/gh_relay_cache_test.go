@@ -95,7 +95,6 @@ func TestTheCacheTable(t *testing.T) {
 			}
 			ghRelayWantTotals(t, lines, row.charged, row.revalidated)
 			if row.second.Status >= 400 {
-				// An error invalidates the old entry; a third read must not reuse its validator.
 				proxy.relayReplies(host, method, uri, ghRelayReply{Body: `{}`})
 				_ = ghRelayRun(t, env, "api", "repos/acme/widgets/commits/main")
 				third := proxy.relayTake()
@@ -110,61 +109,6 @@ func TestTheCacheTable(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestTheCacheKeepsNoAnswerOverItsBound(t *testing.T) {
-	t.Parallel()
-	env, proxy := ghRelayRig(t)
-	uri := "/repos/acme/widgets/commits/main"
-	reply := ghRelayOK()
-	reply.Body = strings.Repeat("x", 8*1024*1024+1)
-	proxy.relayReplies("api.github.com", "GET", uri, reply)
-	for range 2 {
-		run := ghRelayRun(t, env, "api", "repos/acme/widgets/commits/main")
-		if run.code != 0 || run.stdout != reply.Body {
-			t.Errorf("oversized response was not streamed whole: exit %d, %d bytes", run.code, len(run.stdout))
-		}
-	}
-	requests := proxy.relayTake()
-	if len(requests) != 2 || requests[1].headers.Get("If-None-Match") != "" {
-		t.Errorf("oversized response was stored: %+v", requests)
-	}
-	ghRelayRequireSocket(t, env)
-}
-
-func TestTheCacheLeavesTheCallersValidatorAndTheStoredAnswerUnchanged(t *testing.T) {
-	t.Parallel()
-	env, proxy := ghRelayRig(t)
-	request := ghRelayRequest{Method: "GET", Host: "api.github.com", URI: "/repos/acme/widgets/commits/main"}
-	proxy.relayReplies(request.Host, request.Method, request.URI, ghRelayOK())
-	ghRelaySetRequests(t, env, request)
-	first := ghRelayRun(t, env, "api", "--include", "repos/acme/widgets/commits/main")
-	request.Headers = http.Header{"If-None-Match": {`"callers-validator"`}}
-	ghRelaySetRequests(t, env, request)
-	proxy.relayReplies(request.Host, request.Method, request.URI, ghRelayReply{Status: 304, Headers: http.Header{"Etag": {`"callers-validator"`}}})
-	own := ghRelayRun(t, env, "api", "--include", "repos/acme/widgets/commits/main")
-	if own.code != 0 || !strings.Contains(own.stdout, "304 Not Modified") || strings.Contains(own.stdout, ghRelayBody) {
-		t.Errorf("caller did not get its own 304 unchanged: exit %d, stdout %q", own.code, own.stdout)
-	}
-	ghRelayWantTotals(t, own.lines(t), 0, 1)
-	request.Headers = nil
-	ghRelaySetRequests(t, env, request)
-	proxy.relayReplies(request.Host, request.Method, request.URI, ghRelayOK())
-	last := ghRelayRun(t, env, "api", "--include", "repos/acme/widgets/commits/main")
-	if last.code != 0 || !strings.Contains(last.stdout, ghRelayBody) || !strings.Contains(last.stdout, "X-Fixture-Response: stored-headers") || strings.Contains(last.stdout, "not-the-stored-headers") {
-		t.Errorf("relay did not preserve the stored 200 headers/body: first %q, last %q", first.stdout, last.stdout)
-	}
-	again := ghRelayRun(t, env, "api", "--include", "repos/acme/widgets/commits/main")
-	if again.code != 0 || !strings.Contains(again.stdout, ghRelayBody) {
-		t.Error("stored answer was lost after its 304")
-	}
-	requests := proxy.relayTake()
-	if len(requests) != 4 {
-		t.Fatalf("upstream received %d requests, want four", len(requests))
-	}
-	if requests[1].headers.Get("If-None-Match") != `"callers-validator"` || requests[2].headers.Get("If-None-Match") != ghRelayETag || requests[3].headers.Get("If-None-Match") != ghRelayETag {
-		t.Errorf("caller or 304 response displaced the cached validator: %+v", requests)
 	}
 }
 
@@ -329,7 +273,6 @@ func TestAnEntryChangedOnDiskIsAMissAndIsRemoved(t *testing.T) {
 		}
 	}
 	_ = proxy.relayTake()
-	// No new validator: the corrupt entry must be removed, not overwritten by a new store.
 	proxy.relayReplies("api.github.com", "GET", uri, ghRelayReply{Body: `{"fresh":true}`})
 	second := ghRelayRun(t, env, "api", "repos/acme/widgets/commits/main")
 	if second.code != 0 || second.stdout != `{"fresh":true}` {

@@ -110,10 +110,6 @@ func writeBesideFork(t *testing.T, path, script string, guarded bool, write func
 	}
 }
 
-// Write gives the file the mode it names whatever the umask, writes what the reader holds, and
-// opens with the caller's flag: os.O_EXCL refuses a file already there and leaves it as it was,
-// and os.O_TRUNC writes over one.
-//
 //nolint:paralleltest // it sets the process's umask.
 func TestWriteGivesTheModeItNamesAndOpensWithTheFlag(t *testing.T) {
 	dir := t.TempDir()

@@ -51,9 +51,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// stepRecordsRig is one walk: the booted daemon over the real Dispatch, the stand-ins it reads,
-// the issues of the run and their pull requests, and each role's agent as the test plays it. The
-// walk's steps act on one issue of issues at a time, its walkIssue, which on moves to another.
 type stepRecordsRig struct {
 	liveProof
 	walkIssue
@@ -64,76 +61,37 @@ type stepRecordsRig struct {
 	github           *stepRecordsGitHub
 	issues           []walkIssue
 	claims           map[claim.Token]*stepClaimant
-	// sessions counts the session names newSession gave, which numbers each.
-	sessions atomic.Uint64
-	// reviews counts the reviews published, which numbers each.
-	reviews int
-	// waits names the claim of each agent's request that began its wait for the claim's machine
-	// (overrides.streamWaitBegan), as heldRequest reads it; a wait sent while it is full is not
-	// kept.
-	waits chan claim.Token
-	// held is the answer heldRequest holds on its claim's feed (overrides.beforeDecision), nil
-	// while it holds none.
-	held atomic.Pointer[heldAnswer]
-	// waited is whether the request heldRequest sent last began its wait for its claim's machine
-	// (overrides.streamWaitBegan) before it answered: what a test reads to tell a request that
-	// waited for its agent's stream from one that applied at once.
-	waited bool
-	// logTo, where a test sets it, is where each later boot writes the daemon's own log, in the
-	// text form liveProof.log writes, in place of the file liveDaemonLogEnv names.
-	logTo io.Writer
-	// logs is the daemon's JSON log across every boot of the rig, which usedReads and emptyReads
-	// read.
-	logs *syncBuffer
-	// readClock bounds each read of an agent's calls at every boot (overrides.totalsClock). It
-	// starts on the wall clock, and use swaps it.
-	readClock *switchClock
-	// readHook is the hook onRead set, which each boot's overrides.totalsRead calls. It is nil
-	// while none is set.
-	readHook    atomic.Pointer[func(agents []claim.Token, reads workflow.FactReads)]
-	signOffHook atomic.Pointer[func(ctx context.Context, issue string)]
-	// spawnHold is the hold holdSpawns arms, which each boot's fake runtime runs at the start of
-	// every Spawn (fake.Runtime.OnSpawn). It is nil while none is armed.
-	spawnHold atomic.Pointer[func(ctx context.Context) error]
-	// heldOutbox holds selected outbox rows across every boot; its zero value holds none.
-	heldOutbox outboxHold
-	// apply uses the running daemon's configured handlers and is replaced at each boot.
-	apply func(context.Context, string, string, intake.Fact) (intake.Result, error)
-	// resumeHold is the hold holdResumes arms, which each boot's fake runtime runs at the start of
-	// every Resume (fake.Runtime.OnResume). It is nil while none is armed.
-	resumeHold atomic.Pointer[func(ctx context.Context) error]
-	// confirmations is each fact that a role's agent took its work, once a boot of the daemon has
-	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
-	confirmations taskConfirmations
-	// clock, where it is set, is the clock each later boot's daemon runs on (overrides.clock) in
-	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where what it
-	// reaches comes due only on the daemon's clock, as the obligations the entry sweep finds due do
-	// (newObligationSweepRig).
-	clock supervise.Clock
-	// environ is the environment each boot's daemon reads (overrides.environ), nil for the test
-	// process's own.
-	environ []string
-	// tune, when set, changes the overrides each boot hands the daemon, after the rig's own: the
-	// seams a run of a rig built on this one holds the daemon at (doneByChecksOptions.tune). nil
-	// boots the daemon with the rig's overrides alone.
-	tune func(*overrides)
+	sessions         atomic.Uint64
+	reviews          int
+	waits            chan claim.Token
+	held             atomic.Pointer[heldAnswer]
+	waited           bool
+	logTo            io.Writer
+	logs             *syncBuffer
+	readClock        *switchClock
+	readHook         atomic.Pointer[func(agents []claim.Token, reads workflow.FactReads)]
+	signOffHook      atomic.Pointer[func(ctx context.Context, issue string)]
+	spawnHold        atomic.Pointer[func(ctx context.Context) error]
+	heldOutbox       outboxHold
+	apply            func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	resumeHold       atomic.Pointer[func(ctx context.Context) error]
+	confirmations    taskConfirmations
+	clock            supervise.Clock
+	environ          []string
+	tune             func(*overrides)
 }
 
-// taskConfirmations counts, by claim and delivery, each fact that a role's agent took its work
-// that the daemon has applied, and keeps the error the last such fact of each met.
 type taskConfirmations struct {
 	mu      sync.Mutex
 	applied map[confirmedDelivery]int
 	failed  map[confirmedDelivery]error
 }
 
-// confirmedDelivery is one delivery of one claim, as the daemon's confirmation names it.
 type confirmedDelivery struct {
 	token    claim.Token
 	delivery string
 }
 
-// add records one confirmation of token's delivery that the daemon applied, and the error it met.
 func (c *taskConfirmations) add(token claim.Token, delivery string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -145,8 +103,6 @@ func (c *taskConfirmations) add(token claim.Token, delivery string, err error) {
 	c.failed[key] = err
 }
 
-// read is how many confirmations of token's delivery the daemon has applied, and the error the
-// last one met.
 func (c *taskConfirmations) read(token claim.Token, delivery string) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -154,8 +110,6 @@ func (c *taskConfirmations) read(token claim.Token, delivery string) (int, error
 	return c.applied[key], c.failed[key]
 }
 
-// heldAnswer is the answer heldRequest holds: the feed of token's claim stops before its machine
-// decides the answer naming model, says so by closing reached, and decides it once release closes.
 type heldAnswer struct {
 	token   claim.Token
 	model   string
@@ -163,11 +117,6 @@ type heldAnswer struct {
 	release chan struct{}
 }
 
-// walkIssue is one issue of the run, the title Dispatch was given for it, and the number of its
-// pull request. retroBefore says its run walks the line of the release before the retro beside the
-// merge: the pass of its task's last step, the owner's sign-off on the default steps, moves it into
-// its retro, whose completion moves it into merging. On every other run that pass moves it into
-// merging, and the implementer does the retro beside the merge as a task of no phase.
 type walkIssue struct {
 	key         string
 	title       string
@@ -175,28 +124,16 @@ type walkIssue struct {
 	retroBefore bool
 }
 
-// newStepRecordsRig is newStepRecordsRigWith for a run of issues issues over the package's broker
-// and a Dispatch of this checkout, which the package's own tests run. The live drivers call
-// newStepRecordsRigWith themselves, through newStepRecordsLive (step_records_live_test.go).
 func newStepRecordsRig(t *testing.T, issues int, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
 	t.Helper()
 	return newStepRecordsRigWith(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), issues, beforeBoot...)
 }
 
-// newStepRecordsRigWith sets up dispatch, a running Dispatch, with the run's project, its
-// default repository and issues issues, seeds the daemon's store of proof with each issue at
-// admitted, its gate approved, on an open pull request of its own GitHub reports clean, boots the
-// daemon at Dispatch and registers each tree's architect. beforeBoot seeds any stored-plan fixture
-// before admission starts the first step. The walk's steps act on the first issue until on moves them.
-// The project names no setting of its own, and the daemon reads the test process's environment
-// (newStepRecordsRigOn).
 func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
 	t.Helper()
 	return newStepRecordsRigOn(t, proof, dispatch, issues, nil, beforeBoot...)
 }
 
-// newStepRecordsRigOn is newStepRecordsRigWith with environ the environment every boot's daemon
-// reads (nil for the test process's own).
 func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
 	t.Helper()
 	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, environ, func(r *stepRecordsRig, created createdIssue, spec string) bool {
@@ -205,23 +142,14 @@ func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatc
 	}, beforeBoot...)
 }
 
-// newStepRecordsRigSeeded is newStepRecordsRigWith whose seed of each issue is seed, called with
-// the walk on that issue, the issue as Dispatch answered its last write and its approved spec id:
-// it records the issue in the store as the test needs it, and answers whether it recorded its
-// architect's claim a launch the boot relaunches (seedArchitect), whose architect the rig then
-// registers. beforeBoot runs after every issue's seed and before the daemon boots.
 func newStepRecordsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, seed func(*stepRecordsRig, createdIssue, string) bool, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
 	t.Helper()
 	return newStepRecordsRigOnSeeded(t, proof, dispatch, issues, nil, seed, beforeBoot...)
 }
 
-// newStepRecordsRigOnSeeded is newStepRecordsRigOn whose seed of each issue is seed, as
-// newStepRecordsRigSeeded calls it.
 func newStepRecordsRigOnSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, environ []string,
 	seed func(*stepRecordsRig, createdIssue, string) bool, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
 	t.Helper()
-	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
-	// project, so the run's project is a short one of its own.
 	proof.cfg.Project = "SR" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 4
@@ -254,8 +182,6 @@ func newStepRecordsRigOnSeeded(t *testing.T, proof liveProof, dispatch *scratchD
 		seed(r)
 	}
 	r.boot()
-	// The architect's pane is met at the boot's relaunch, so it is a live session before any
-	// restart: a restarted daemon re-observes a claim it finds live and does not launch it again.
 	for _, issue := range r.issues {
 		if !launched[issue.key] {
 			continue
@@ -267,12 +193,9 @@ func newStepRecordsRigOnSeeded(t *testing.T, proof liveProof, dispatch *scratchD
 	return r
 }
 
-// walkTitles is the title of each issue of a run, in order. Dispatch refuses a new issue whose
-// title is a near copy of an open one's (POSSIBLE_DUPLICATE), so no two share a word that counts.
 var walkTitles = []string{"One issue walks to done", "A second change rates its plan", "Third piece merges after its retro", "Fourth job refused unrated",
 	"Fifth ticket runs reordered", "Sixth request lints without models"}
 
-// on moves the walk's steps to issue key of the run.
 func (r *stepRecordsRig) on(key string) {
 	r.t.Helper()
 	for _, issue := range r.issues {
@@ -284,21 +207,12 @@ func (r *stepRecordsRig) on(key string) {
 	r.t.Fatalf("%s is no issue of the run %v", key, r.issues)
 }
 
-// createdIssue is an issue as Dispatch answers its creation: its key, its rank and the sequence
-// the daemon's store records as the last it saw of the issue.
 type createdIssue struct {
 	Key     string `json:"key"`
 	Rank    string `json:"rank"`
 	LastSeq int64  `json:"last_seq"`
 }
 
-// approvedIssue creates an issue of the run titled title with its spec, which the person then
-// approves at its version 1, and answers the issue as Dispatch created it and the spec's id. The
-// rigs seed each issue's gate open on that spec before the daemon boots, so the gate stands on a
-// real approved document: the read before each start the design gate holds reads it (the outbox's
-// designGateStandsInDispatch), as the owner's rig reads its specs (newOwnerStepsRig). The approval
-// comes before the caller's own write of the issue, whose answer carries the sequence the store
-// records, so the boot's catch-up replays none of it.
 func (r *stepRecordsRig) approvedIssue(title string) (createdIssue, string) {
 	r.t.Helper()
 	var created struct {
@@ -314,19 +228,11 @@ func (r *stepRecordsRig) approvedIssue(title string) (createdIssue, string) {
 	return created.createdIssue, created.PrimaryArtifactID
 }
 
-// stepRecordsPullRequest is pull request number of issue, open at stepRecordsHead on the branch
-// legion/<issue>, which GitHub reports clean, as the daemon's store records it.
 func stepRecordsPullRequest(issue string, number int) record.PullRequest {
 	return record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: liveRepo, Number: number,
 		Branch: "legion/" + issue, HeadSHA: stepRecordsHead, MergeState: record.MergeStateClean, Failing: []string{}}
 }
 
-// seed records the issue as the daemon holds it the moment its architect's spec is approved: a
-// root handed to Legion at admitted, its gate opened on spec, its primary document, which the
-// person approved at version 1, its lifecycle under the workflow and its architect's claim a
-// launch a previous daemon began and never recorded, which the boot relaunches.
-// Its pull request is recorded open at stepRecordsHead, which GitHub reports clean, so a review
-// that approves that head ends its round and the implementer's completions find it.
 func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 	t := r.t
 	t.Helper()
@@ -352,8 +258,6 @@ func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 	r.seedArchitect()
 }
 
-// seedArchitect records the issue's lifecycle under the workflow and its architect's claim a
-// launch a previous daemon began and never recorded, which the boot relaunches.
 func (r *stepRecordsRig) seedArchitect() {
 	t := r.t
 	t.Helper()
@@ -371,18 +275,12 @@ func (r *stepRecordsRig) seedArchitect() {
 	writePrompt(t, r.cfg, architect)
 }
 
-// boot starts the whole daemon on the store as it stands, over a fake runtime of its own. Every
-// boot writes to one log and bounds its reads of an agent's calls by one clock. The first boot
-// makes both, so the rigs built by a literal of their own (newOwnerStepsRig, inFlightRig) get
-// them too.
 func (r *stepRecordsRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
 		r.logs, r.readClock = &syncBuffer{}, newSwitchClock(supervise.RealClock{})
 	}
 	r.rt, r.built = fake.NewRuntime(), &built{}
-	// The runtime provisions each claim's workspace itself, so a launch reaches the fake without
-	// the daemon cloning acme/widgets from github.com.
 	r.rt.InPod = true
 	r.rt.OnSpawn = func(ctx context.Context) error {
 		if hold := r.spawnHold.Load(); hold != nil {
@@ -443,9 +341,6 @@ func (r *stepRecordsRig) boot() {
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
 
-// onRead sets f as the hook of each read of an agent's calls (overrides.totalsRead). A nil f
-// clears it. The daemon calls it on the fact's goroutine, after the reads and before the fact's
-// transaction.
 func (r *stepRecordsRig) onRead(f func(agents []claim.Token, reads workflow.FactReads)) {
 	if f == nil {
 		r.readHook.Store(nil)
@@ -454,10 +349,6 @@ func (r *stepRecordsRig) onRead(f func(agents []claim.Token, reads workflow.Fact
 	r.readHook.Store(&f)
 }
 
-// onSignOffStatusWrite sets f as the hook after a sign-off's Dispatch status write lands and before
-// its fact applies (overrides.afterSignOffStatusWrite). Each boot installs the delegate before the
-// daemon starts. A nil f clears it. The route's goroutine waits for f to return before applying
-// the fact, so f must report failures without Fatal or Goexit.
 func (r *stepRecordsRig) onSignOffStatusWrite(f func(ctx context.Context, issue string)) {
 	if f == nil {
 		r.signOffHook.Store(nil)
@@ -466,10 +357,6 @@ func (r *stepRecordsRig) onSignOffStatusWrite(f func(ctx context.Context, issue 
 	r.signOffHook.Store(&f)
 }
 
-// holdSpawns holds each Spawn of the fake runtime from now on, once the runtime has recorded the
-// call. The claim then stays launching, with no process recorded. It answers the function that
-// lets every held Spawn go on, which the test's end calls too. A Spawn whose context ends first
-// answers that context's error.
 func (r *stepRecordsRig) holdSpawns() (release func()) {
 	let := make(chan struct{})
 	release = sync.OnceFunc(func() {
@@ -489,9 +376,6 @@ func (r *stepRecordsRig) holdSpawns() (release func()) {
 	return release
 }
 
-// holdResumes is holdSpawns for each Resume of the fake runtime, the relaunch of a claim that
-// records its session, but for the first refused of them, which the runtime refuses at once with
-// an error of its own: a launch failure the claim is charged, whose next try is held.
 func (r *stepRecordsRig) holdResumes(refused int) (release func()) {
 	let := make(chan struct{})
 	release = sync.OnceFunc(func() {
@@ -515,23 +399,18 @@ func (r *stepRecordsRig) holdResumes(refused int) (release func()) {
 	return release
 }
 
-// switchClock is a supervise.Clock that answers as the clock it holds now, which use swaps. A
-// timer armed before a swap stays on the clock it was armed on.
 type switchClock struct {
 	held atomic.Pointer[supervise.Clock]
 }
 
-// newSwitchClock is a switchClock holding clock.
 func newSwitchClock(clock supervise.Clock) *switchClock {
 	c := &switchClock{}
 	c.use(clock)
 	return c
 }
 
-// use makes clock the one c answers as, from the next call on.
 func (c *switchClock) use(clock supervise.Clock) { c.held.Store(&clock) }
 
-// now is the clock c holds now.
 func (c *switchClock) now() supervise.Clock { return *c.held.Load() }
 
 // Now is the time of the clock held now.
@@ -548,14 +427,11 @@ func (c *switchClock) At(at time.Time, f func()) supervise.Cancel { return c.now
 // Sleep sleeps on the clock held now.
 func (c *switchClock) Sleep(ctx context.Context, d time.Duration) error { return c.now().Sleep(ctx, d) }
 
-// restart stops the daemon and boots it again (reboot).
 func (r *stepRecordsRig) restart() {
 	r.t.Helper()
 	r.restartWith(func() {})
 }
 
-// restartWith is restart with between run on the store while no daemon runs, which is where a
-// deploy leaves what the daemon of the release before wrote and the next one boots on.
 func (r *stepRecordsRig) restartWith(between func()) {
 	r.t.Helper()
 	r.d.stop()
@@ -563,12 +439,6 @@ func (r *stepRecordsRig) restartWith(between func()) {
 	r.reboot()
 }
 
-// reboot boots the stopped daemon again on the same store, the same Dispatch and the same ports.
-// Each pane outlives the daemon, as a tmux pane does: the new daemon re-observes each live claim
-// rather than launching it again, and each pane's shim connects to it with the boot token it has
-// held since its launch, its turn and its session as they were. A pane whose process exited
-// (exit) and that no later launch brought up (attach) has no shim, so it connects nothing: the
-// new daemon launches its claim again, and relaunched comes up in that launch.
 func (r *stepRecordsRig) reboot() {
 	r.t.Helper()
 	rebindHeldPorts(r.t, &r.cfg)
@@ -580,27 +450,20 @@ func (r *stepRecordsRig) reboot() {
 	}
 }
 
-// plan is the planner taking its task, answering, writing its plan to Dispatch and completing.
 func (r *stepRecordsRig) plan() {
 	r.t.Helper()
 	r.work(claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
 }
 
-// implement is one round of the implementer on the pull request's head.
 func (r *stepRecordsRig) implement() {
 	r.t.Helper()
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 }
 
-// testCompletion is the tester's passing completion at the implementation head it read.
 func testCompletion(head string) api.HandoffCompleteRequest {
 	return api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: head}
 }
 
-// test is one round of the tester, which passes. On a stored walk whose steps run the tester and
-// reviewer together (runsTogether), the pass moves nothing until the review is in, so the issue
-// stays in testing. On serial steps, including this release's default and a run with no plan rows,
-// the pass moves it to reviewing.
 func (r *stepRecordsRig) test() {
 	r.t.Helper()
 	next := phase.Reviewing
@@ -610,16 +473,11 @@ func (r *stepRecordsRig) test() {
 	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), next)
 }
 
-// runsTogether is runsTogetherOf the walk's issue.
 func (r *stepRecordsRig) runsTogether() bool {
 	r.t.Helper()
 	return r.runsTogetherOf(r.key)
 }
 
-// runsTogetherOf says whether the stored steps of issue, an issue of the run, join a step to the
-// one before it (plan_steps.together). This release's default steps are serial. A store rolled back
-// below the mark, or below the plan's tables, holds no join: each step's row is read as a whole, so
-// a store without the column answers false, and so does one without the table.
 func (r *stepRecordsRig) runsTogetherOf(issue string) bool {
 	r.t.Helper()
 	ctx := context.Background()
@@ -637,33 +495,21 @@ func (r *stepRecordsRig) runsTogetherOf(issue string) bool {
 	return joined
 }
 
-// retro is the implementer's retro rating the plan 4 (rate, stepRecordsRating).
 func (r *stepRecordsRig) retro() {
 	r.t.Helper()
 	rating := stepRecordsRating
 	r.rate(&rating)
 }
 
-// rate is the implementer's retro, whose completion (retroCompletion) gives the rating of the plan
-// with its reason, and leaves the issue in merging: on the line of the release before
-// (walkIssue.retroBefore) the retro's completion moves it there, and the retro beside the merge,
-// a task of no phase, moves it nowhere. A nil rating is a retro that gives none, which is taken.
 func (r *stepRecordsRig) rate(rating *record.PlanRating) {
 	r.t.Helper()
 	r.work(claim.RoleImplementer, "", r.retroCompletion(rating), phase.Merging)
 }
 
-// retroCompletion is the implementer's completion of the retro of the walk's issue, where the pass
-// of its task's last step moved it (lastStepInto), with rating and its reason (retroCompletionIn).
 func (r *stepRecordsRig) retroCompletion(rating *record.PlanRating) api.HandoffCompleteRequest {
 	return retroCompletionIn(r.lastStepInto(), rating)
 }
 
-// retroCompletionIn is the implementer's completion of its retro while its issue stands in at,
-// with rating and its reason, and with neither for a nil rating. The completion of the retro phase
-// carries no report and the head it leaves, as each completion of the implementer's does. In merging
-// it is the report of the retro beside the merge, which names no commit, as this release's plugin
-// reports a retro its claim serves.
 func retroCompletionIn(at phase.Phase, rating *record.PlanRating) api.HandoffCompleteRequest {
 	req := api.HandoffCompleteRequest{Summary: "retro written"}
 	if at == phase.Retro {
@@ -676,9 +522,6 @@ func retroCompletionIn(at phase.Phase, rating *record.PlanRating) api.HandoffCom
 	return req
 }
 
-// lastStepInto is the phase the pass of the last step of the walk's issue's task moves it into:
-// its retro on the line of the release before (walkIssue.retroBefore), and merging on every other
-// run, with the retro beside the merge.
 func (r *stepRecordsRig) lastStepInto() phase.Phase {
 	if r.retroBefore {
 		return phase.Retro
@@ -686,19 +529,12 @@ func (r *stepRecordsRig) lastStepInto() phase.Phase {
 	return phase.Merging
 }
 
-// walkTodaysLine makes the run of the walk's issue one of the release before the retro beside the
-// merge (keepTodaysLine), and the walk's steps take that line from then on (onTodaysLine).
 func (r *stepRecordsRig) walkTodaysLine() {
 	r.t.Helper()
 	keepTodaysLine(r.t, r.st, r.key)
 	r.onTodaysLine(true)
 }
 
-// keepTodaysLine makes the run of issue, at the generation st holds it at, one of the release
-// before the retro beside the merge, as the migration that keeps the line on the run's record makes
-// each run it finds: once the run's start has written its row of run_retros, the row says the run
-// walks that release's line (record.RunRetro.RetroBesideMerge false), whose last step moves the
-// issue into its retro.
 func keepTodaysLine(t *testing.T, st *store.Store, issue string) {
 	t.Helper()
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the row of run_retros the start of "+issue+"'s run writes", func() bool {
@@ -711,8 +547,6 @@ func keepTodaysLine(t *testing.T, st *store.Store, issue string) {
 	})
 }
 
-// onTodaysLine says whether the run of the walk's issue walks the line of the release before the
-// retro beside the merge (walkIssue.retroBefore), which the walk's steps read from then on.
 func (r *stepRecordsRig) onTodaysLine(before bool) {
 	r.retroBefore = before
 	for place := range r.issues {
@@ -722,8 +556,6 @@ func (r *stepRecordsRig) onTodaysLine(before bool) {
 	}
 }
 
-// work is one role's turn of the walk: it takes the task, its agent's model answering (c.model),
-// and finishes it.
 func (r *stepRecordsRig) work(role claim.Role, word string, req api.HandoffCompleteRequest, next phase.Phase) {
 	r.t.Helper()
 	c := r.worker(role)
@@ -731,15 +563,11 @@ func (r *stepRecordsRig) work(role claim.Role, word string, req api.HandoffCompl
 	r.finish(c, word, req, next)
 }
 
-// finish is finishOf the walk's issue.
 func (r *stepRecordsRig) finish(c *stepClaimant, word string, req api.HandoffCompleteRequest, next phase.Phase) {
 	r.t.Helper()
 	r.finishOf(r.key, c, word, req, next)
 }
 
-// finishOf is the end of c's turn on issue: it writes issue's handoff record of word to Dispatch
-// under c's own session (none for word ""), completes, ends its turn, and waits for issue to reach
-// next.
 func (r *stepRecordsRig) finishOf(issue string, c *stepClaimant, word string, req api.HandoffCompleteRequest, next phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -753,8 +581,6 @@ func (r *stepRecordsRig) finishOf(issue string, c *stepClaimant, word string, re
 	r.waitPhaseOf(issue, next)
 }
 
-// complete posts c's completion req with a grant minted for it now, and answers the daemon's
-// status and body.
 func (r *stepRecordsRig) complete(c *stepClaimant, req api.HandoffCompleteRequest) (int, string) {
 	r.t.Helper()
 	req.GrantID = c.grant()
@@ -762,10 +588,6 @@ func (r *stepRecordsRig) complete(c *stepClaimant, req api.HandoffCompleteReques
 	return status, string(body)
 }
 
-// review is the reviewer taking its task and answering, and then the round's decision of state on
-// the walk's pull request: a request for changes by a person (publishReview), an approval by the
-// reviewer itself (approve), since a person's approval ends the round only once the reviewer has
-// completed it (workflow's reviewRound). The issue then reaches next.
 func (r *stepRecordsRig) review(state string, next phase.Phase) {
 	r.t.Helper()
 	c := r.worker(claim.RoleReviewer)
@@ -779,17 +601,11 @@ func (r *stepRecordsRig) review(state string, next phase.Phase) {
 	r.waitPhase(next)
 }
 
-// approve is approveAt stepRecordsHead, the head every walk of the rig works at.
 func (r *stepRecordsRig) approve(reviewer *stepClaimant, number int) {
 	r.t.Helper()
 	r.approveAt(reviewer, number, stepRecordsHead)
 }
 
-// approveAt is reviewer, the walk's reviewer, approving pull request number at head with a review
-// of its own, submitted through the daemon as its submit_review does (daemon.submitReview): the
-// daemon posts it as the review App and records it under the reviewer's claim (workflow's
-// byReviewer). It ends the round with no completion, where a person's approval waits for one. The
-// daemon posts at the head its record holds for the pull request, which must be head.
 func (r *stepRecordsRig) approveAt(reviewer *stepClaimant, number int, head string) {
 	r.t.Helper()
 	repository := r.githubRepository
@@ -803,9 +619,6 @@ func (r *stepRecordsRig) approveAt(reviewer *stepClaimant, number int, head stri
 	}
 }
 
-// publishReview is a person with write access submitting state on pull request number at
-// stepRecordsHead, the head every walk of the rig works at, as Envoy relays GitHub's review, its
-// body naming the review's number.
 func (r *stepRecordsRig) publishReview(number int, state string) {
 	t := r.t
 	t.Helper()
@@ -826,8 +639,6 @@ func (r *stepRecordsRig) publishReview(number int, state string) {
 	r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
 }
 
-// accept is the tree architect answering and signing off the walk's issue (signOff), which moves it
-// into the phase after its task's last step (lastStepInto).
 func (r *stepRecordsRig) accept() {
 	r.t.Helper()
 	if into, want := r.signOff(r.key), r.lastStepInto(); into != want {
@@ -835,9 +646,6 @@ func (r *stepRecordsRig) accept() {
 	}
 }
 
-// signOff is the tree architect answering in a turn of its own and signing off issue, a member of
-// its tree, through its own route, and answers the phase issue then stands in once it has left
-// accepting.
 func (r *stepRecordsRig) signOff(issue string) phase.Phase {
 	t := r.t
 	t.Helper()
@@ -855,15 +663,6 @@ func (r *stepRecordsRig) signOff(issue string) phase.Phase {
 	return into
 }
 
-// merge waits for the merger's launch and publishes GitHub's merge of the pull request
-// (publishMergeOf), which ends the walk's last step: the walk's own pull request at
-// stepRecordsHead, or, where the walk serves liveRepo as a real repository (serveRepository), the
-// pull request that repository opened from the issue's branch, at the commit the branch stands at
-// there (mergedServed). The merge closes nothing by itself: the issue waits in verifying for the
-// checks of its goal, and the read of the checks the merge queues runs on its own. An issue whose
-// close waits for nothing closes at that read, often before a poll here sees verifying, so merge
-// waits for the issue to leave merging into either, and a caller that needs one of them waits for
-// it.
 func (r *stepRecordsRig) merge() {
 	r.t.Helper()
 	r.awaitLaunch(r.token(claim.RoleMerger))
@@ -877,13 +676,11 @@ func (r *stepRecordsRig) merge() {
 	r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
 }
 
-// waitPhase waits for the issue to stand in want.
 func (r *stepRecordsRig) waitPhase(want phase.Phase) {
 	r.t.Helper()
 	r.waitPhaseOf(r.key, want)
 }
 
-// waitPhaseOf waits for issue to stand in one of want.
 func (r *stepRecordsRig) waitPhaseOf(issue string, want ...phase.Phase) {
 	r.t.Helper()
 	var last string
@@ -896,13 +693,11 @@ func (r *stepRecordsRig) waitPhaseOf(issue string, want ...phase.Phase) {
 	}
 }
 
-// token is the claim token of role on the walk's issue, as the daemon spells it.
 func (r *stepRecordsRig) token(role claim.Role) claim.Token {
 	r.t.Helper()
 	return r.tokenOf(r.key, role)
 }
 
-// tokenOf is the claim token of role on issue, as the daemon spells it.
 func (r *stepRecordsRig) tokenOf(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -912,7 +707,6 @@ func (r *stepRecordsRig) tokenOf(issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// awaitLaunch waits for the running daemon to launch token's claim.
 func (r *stepRecordsRig) awaitLaunch(token claim.Token) {
 	r.t.Helper()
 	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "the daemon's launch of "+string(token), func() bool {
@@ -925,8 +719,6 @@ func (r *stepRecordsRig) awaitLaunch(token claim.Token) {
 	})
 }
 
-// person sends one request to Dispatch as the run's person, through the identity header the
-// scratch server trusts, requires want, and decodes the answer into into when it is not nil.
 func (r *stepRecordsRig) person(method, path string, body any, want int, into any) {
 	t := r.t
 	t.Helper()
@@ -941,15 +733,11 @@ func (r *stepRecordsRig) person(method, path string, body any, want int, into an
 	}
 }
 
-// agent sends one request to Dispatch with the agent bearer, as a role's session sends one, and
-// answers the status and the body.
 func (r *stepRecordsRig) agent(method, path string, body any) (int, []byte) {
 	r.t.Helper()
 	return r.dispatchRequest(method, path, body, "Authorization", "Bearer "+r.dispatch.token)
 }
 
-// dispatchRequest sends body to Dispatch as JSON, with header set to value as the caller's
-// identity, and answers the status and the body.
 func (r *stepRecordsRig) dispatchRequest(method, path string, body any, header, value string) (int, []byte) {
 	t := r.t
 	t.Helper()
@@ -966,8 +754,6 @@ func (r *stepRecordsRig) dispatchRequest(method, path string, body any, header, 
 	return r.send(request)
 }
 
-// personMoves is a person setting the walk's issue to status in Dispatch, and the relay of the
-// event that write stores, of type kind, which carries the issue's title (relayIssueEvent).
 func (r *stepRecordsRig) personMoves(status, kind string) {
 	r.t.Helper()
 	var moved createdIssue
@@ -975,10 +761,6 @@ func (r *stepRecordsRig) personMoves(status, kind string) {
 	r.relayIssueEvent(r.key, status, kind, moved)
 }
 
-// relayIssueEvent publishes the event of type kind that a person's write of status on key stored,
-// as Dispatch answered that write (moved). The scratch Dispatch runs with NATS off, so the rig
-// reads that event from the issue's feed and publishes it as Dispatch's publisher does, under its
-// own id (dispatch-<id>), by which the daemon's consumer reads it back.
 func (r *stepRecordsRig) relayIssueEvent(key, status, kind string, moved createdIssue) {
 	t := r.t
 	t.Helper()
@@ -1008,21 +790,14 @@ func (r *stepRecordsRig) relayIssueEvent(key, status, kind string, moved created
 	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", fmt.Sprintf("dispatch-%d", id), string(event))
 }
 
-// report is handoffReport of the walk's issue.
 func (r *stepRecordsRig) report(session, word string) string {
 	return handoffReport(r.key, session, word)
 }
 
-// handoffReport is the report of word a completion of issue by session carries, which the daemon
-// writes as the handoff record under session: one JSON object naming the record's schema, the
-// phase, the issue and session.
 func handoffReport(issue, session, word string) string {
 	return fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
 }
 
-// writeHandoffBodyOf writes issue's handoff record of word under session with body, as
-// `dispatch handoff-write` does with the agent's bearer (agent), and answers its id and version.
-// The live drivers that still write a record as the agent call it.
 func (r *stepRecordsRig) writeHandoffBodyOf(issue, session, word, body string) (string, int) {
 	t := r.t
 	t.Helper()
@@ -1042,10 +817,6 @@ func (r *stepRecordsRig) writeHandoffBodyOf(issue, session, word, body string) (
 	return written.ID, written.Version
 }
 
-// send sends request and answers the status and the body. How long a server the rig started takes
-// to answer is no subject of the tests that send to it, and Dispatch can hold a create's answer for
-// seconds by design, so the client's one bound is testwait's shared one (testwait.Remaining), with
-// no span of the rig's own.
 func (r *stepRecordsRig) send(request *http.Request) (int, []byte) {
 	r.t.Helper()
 	response, err := (&http.Client{Timeout: testwait.Remaining(r.t)}).Do(request)
@@ -1060,12 +831,8 @@ func (r *stepRecordsRig) send(request *http.Request) (int, []byte) {
 	return response.StatusCode, answer
 }
 
-// readSteps is GET /api/v1/issues/{key}/steps of the walk's issue as a person of the project reads
-// it, or the error that the read met.
 func (r *stepRecordsRig) readSteps() (stepRecordsRead, error) { return r.readStepsOf(r.key) }
 
-// readStepsOf is GET /api/v1/issues/{issue}/steps as a person of the project reads it, or the
-// error that the read met.
 func (r *stepRecordsRig) readStepsOf(issue string) (stepRecordsRead, error) {
 	var read stepRecordsRead
 	if err := r.personRead("/api/v1/issues/"+issue+"/steps", &read); err != nil {
@@ -1074,9 +841,6 @@ func (r *stepRecordsRig) readStepsOf(issue string) (stepRecordsRead, error) {
 	return read, nil
 }
 
-// personRead is GET path on Dispatch as a person of the project reads it, decoded into into, or
-// the error that the read met. Its client is bounded as send's is, by testwait.Remaining, which
-// fails t, so personRead runs on the test's goroutine.
 func (r *stepRecordsRig) personRead(path string, into any) error {
 	answer, err := personGet(&http.Client{Timeout: testwait.Remaining(r.t)}, r.dispatch.base, "step-records", path)
 	if err != nil {
@@ -1085,8 +849,6 @@ func (r *stepRecordsRig) personRead(path string, into any) error {
 	return json.Unmarshal(answer, into)
 }
 
-// personGet is GET path on the Dispatch at base through client as user reads it (X-Dispatch-User),
-// or the error the read met: a 200's body, and any other answer as its status and body.
 func personGet(client *http.Client, base, user, path string) ([]byte, error) {
 	request, err := http.NewRequest(http.MethodGet, base+path, nil)
 	if err != nil {
@@ -1108,20 +870,16 @@ func personGet(client *http.Client, base, user, path string) ([]byte, error) {
 	return answer, nil
 }
 
-// waitSteps waits for the walk's issue's read to satisfy hold, and fails with hold's last answer.
 func (r *stepRecordsRig) waitSteps(what string, hold func(stepRecordsRead) error) {
 	r.t.Helper()
 	r.waitStepsOf(r.key, what, hold)
 }
 
-// waitStepsOf waits for issue's read to satisfy hold, and fails with hold's last answer.
 func (r *stepRecordsRig) waitStepsOf(issue, what string, hold func(stepRecordsRead) error) {
 	r.t.Helper()
 	waitRead(r, what, "Dispatch", time.Second, func() (stepRecordsRead, error) { return r.readStepsOf(issue) }, hold)
 }
 
-// waitRead waits for read to answer something that satisfies hold, reading again every interval,
-// and fails naming where the read goes and hold's last answer.
 func waitRead[T any](r *stepRecordsRig, what, where string, interval time.Duration, read func() (T, error), hold func(T) error) {
 	r.t.Helper()
 	var last error
@@ -1138,8 +896,6 @@ func waitRead[T any](r *stepRecordsRig, what, where string, interval time.Durati
 	}
 }
 
-// deleteNode deletes node id, a step record or a plan, from Dispatch's own store, as the store
-// holds it: its node and every tuple that names it.
 func (r *stepRecordsRig) deleteNode(id string) {
 	t := r.t
 	t.Helper()
@@ -1158,7 +914,6 @@ func (r *stepRecordsRig) deleteNode(id string) {
 	}
 }
 
-// unfinishedRows is how many rows of kind of the issue the daemon's outbox holds unfinished.
 func (r *stepRecordsRig) unfinishedRows(kind record.OutboxKind) int {
 	r.t.Helper()
 	var count int
@@ -1169,18 +924,11 @@ func (r *stepRecordsRig) unfinishedRows(kind record.OutboxKind) int {
 	return count
 }
 
-// The messages of the daemon's two lines about its reads of an agent's calls. The test spells the
-// words itself, so a change to the daemon's words fails it.
 const (
-	// usedReadMessage is the line of each read a step's start or end used, logged at the fact's
-	// commit.
-	usedReadMessage = "workflow: a step used a read of its agent's calls"
-	// emptyReadMessage is the line of each read that gave no totals, logged at once.
+	usedReadMessage  = "workflow: a step used a read of its agent's calls"
 	emptyReadMessage = "workflow: a read of an agent's calls gave no totals"
 )
 
-// usedRead is one line the daemon logs at the commit of a fact, for each read a step's start or
-// end used. EndedBy is set on an end's line alone.
 type usedRead struct {
 	Step        string                `json:"step"`
 	Issue       string                `json:"issue"`
@@ -1201,8 +949,6 @@ type usedRead struct {
 	EndedBy     string                `json:"endedBy"`
 }
 
-// emptyRead is one line the daemon logs when a read of an agent's calls gave no totals. It names
-// the launch read, why, and how long the read waited.
 type emptyRead struct {
 	Claim      string        `json:"claim"`
 	Generation uint64        `json:"generation"`
@@ -1210,20 +956,16 @@ type emptyRead struct {
 	Waited     time.Duration `json:"waited"`
 }
 
-// usedReads is each line of the daemon's log for a read a step's start or end used, in log order.
 func (r *stepRecordsRig) usedReads() []usedRead {
 	r.t.Helper()
 	return logLines[usedRead](r, usedReadMessage)
 }
 
-// emptyReads is each line of the daemon's log for a read that gave no totals, in log order.
 func (r *stepRecordsRig) emptyReads() []emptyRead {
 	r.t.Helper()
 	return logLines[emptyRead](r, emptyReadMessage)
 }
 
-// logLines is each line of the rig's log whose message is msg, decoded into a T, in log order. A
-// line of msg that does not decode fails the test.
 func logLines[T any](r *stepRecordsRig, msg string) []T {
 	r.t.Helper()
 	var lines []T
@@ -1243,7 +985,6 @@ func logLines[T any](r *stepRecordsRig, msg string) []T {
 	return lines
 }
 
-// stepRecordsRead is the read of an issue's steps, as Dispatch answers it.
 type stepRecordsRead struct {
 	Issue string `json:"issue"`
 	Tasks []struct {
@@ -1252,49 +993,38 @@ type stepRecordsRead struct {
 	} `json:"tasks"`
 }
 
-// stepRecordRead is one record of the read.
 type stepRecordRead struct {
-	ID         string     `json:"id"`
-	Task       string     `json:"task"`
-	Step       int        `json:"step"`
-	Kind       string     `json:"kind"`
-	Role       string     `json:"role"`
-	Type       string     `json:"type"`
-	Agent      string     `json:"agent"`
-	Session    string     `json:"session"`
-	Model      string     `json:"model"`
-	Generation uint64     `json:"generation"`
-	Attempt    int        `json:"attempt"`
-	StartedAt  *time.Time `json:"started_at"`
-	EndedAt    *time.Time `json:"ended_at"`
-	Result     string     `json:"result"`
-	ReturnedTo *int       `json:"returned_to"`
-	// SetModel is the model the record's session was set to, "" for none.
-	SetModel string `json:"set_model"`
-	// Answers is each model that answered the record, with its calls. It is nil where the record
-	// does not know them, and empty for a step with no call.
-	Answers *[]stepAnswerRead `json:"answers"`
-	// Profile is the role profile the record names of its agent's launches, "" for none.
-	Profile string `json:"profile"`
-	// Rating and RatingReason are the rating a retro's record gives the plan and its reason, nil
-	// where the record holds none.
-	Rating       *int    `json:"rating"`
-	RatingReason *string `json:"rating_reason"`
-	// StartCommit and EndCommit are the commits the record's run started and ended at, nil where
-	// the record names none.
-	StartCommit *string `json:"start_commit"`
-	EndCommit   *string `json:"end_commit"`
-	Repo        *string `json:"repo"`
-	PullRequest *int    `json:"pull_request"`
+	ID           string            `json:"id"`
+	Task         string            `json:"task"`
+	Step         int               `json:"step"`
+	Kind         string            `json:"kind"`
+	Role         string            `json:"role"`
+	Type         string            `json:"type"`
+	Agent        string            `json:"agent"`
+	Session      string            `json:"session"`
+	Model        string            `json:"model"`
+	Generation   uint64            `json:"generation"`
+	Attempt      int               `json:"attempt"`
+	StartedAt    *time.Time        `json:"started_at"`
+	EndedAt      *time.Time        `json:"ended_at"`
+	Result       string            `json:"result"`
+	ReturnedTo   *int              `json:"returned_to"`
+	SetModel     string            `json:"set_model"`
+	Answers      *[]stepAnswerRead `json:"answers"`
+	Profile      string            `json:"profile"`
+	Rating       *int              `json:"rating"`
+	RatingReason *string           `json:"rating_reason"`
+	StartCommit  *string           `json:"start_commit"`
+	EndCommit    *string           `json:"end_commit"`
+	Repo         *string           `json:"repo"`
+	PullRequest  *int              `json:"pull_request"`
 }
 
-// stepAnswerRead is one model of a record's answers and the calls it answered.
 type stepAnswerRead struct {
 	Model string `json:"model"`
 	Calls int64  `json:"calls"`
 }
 
-// records is every record of the read, task by task.
 func (read stepRecordsRead) records() []stepRecordRead {
 	var all []stepRecordRead
 	for _, task := range read.Tasks {
@@ -1303,7 +1033,6 @@ func (read stepRecordsRead) records() []stepRecordRead {
 	return all
 }
 
-// find is the record of kind, step and attempt, the zero record when the read holds none.
 func (read stepRecordsRead) find(kind string, step, attempt int) stepRecordRead {
 	for _, record := range read.records() {
 		if record.Kind == kind && record.Step == step && record.Attempt == attempt {
@@ -1313,27 +1042,18 @@ func (read stepRecordsRead) find(kind string, step, attempt int) stepRecordRead 
 	return stepRecordRead{}
 }
 
-// stepWant is one record a read must hold.
 type stepWant struct {
 	kind              string
 	step, attempt     int
 	role, typ, result string
 	returnedTo        *int
-	// owner, when set, is whose the record is exactly: its agent, its session and its model, an
-	// empty session and model meaning none (the merger the merge launches never registers, and a run
-	// whose end the roll forward of a rollback wrote). Unset, the record is any agent's, and one of
-	// kind step names a session and stepRecordsModel.
-	owner *stepOwner
+	owner             *stepOwner
 }
 
-// stepOwner is whose a record is: the claim token of its agent, that claim's session and the
-// model that answered it.
 type stepOwner struct {
 	agent, session, model string
 }
 
-// withOwners is want with owners[i] the owner of want[i], want itself left as it is; it fails the
-// test, naming both counts, when owners is not one owner for each record of want.
 func withOwners(t *testing.T, want []stepWant, owners ...*stepOwner) []stepWant {
 	t.Helper()
 	if len(owners) != len(want) {
@@ -1346,15 +1066,10 @@ func withOwners(t *testing.T, want []stepWant, owners ...*stepOwner) []stepWant 
 	return owned
 }
 
-// stepsHold says whether read holds exactly the records of want, each of the task default, ended,
-// with its role, type, agent, start, end, result and return; each of an owner named for that owner
-// exactly (owner), and each other of kind step with its session and the model that answered it.
-// The error names the first record that is missing or wrong.
 func stepsHold(read stepRecordsRead, want []stepWant) error {
 	return taskStepsHold(read, "default", want)
 }
 
-// taskStepsHold is stepsHold for the records of task.
 func taskStepsHold(read stepRecordsRead, task string, want []stepWant) error {
 	for _, w := range want {
 		got := read.find(w.kind, w.step, w.attempt)
@@ -1380,103 +1095,46 @@ func taskStepsHold(read stepRecordsRead, task string, want []stepWant) error {
 	return nil
 }
 
-// stepClaimant is one role's claim as its pane reaches the daemon: the shim connected with the
-// launch's boot token, the session registered and ready, and a reader that answers what the daemon
-// asks of the shim and hands each prompt to the walk, starting its turn as Oh My Pi does — but the
-// architect's, whose pane works each of its tasks in a turn of its own (workAlone).
 type stepClaimant struct {
-	r     *stepRecordsRig
-	token claim.Token
-	issue string
-	// tree is the tree of issue: the walk's issue when the claimant started, of which issue is
-	// that issue itself or a child the walk seeded under it.
-	tree      string
-	role      claim.Role
-	session   string
-	secret    string
-	bootToken string
-	prompts   chan shimwire.Prompt
-	mu        sync.Mutex
-	// model is the model the agent's answers name, as Oh My Pi's message_end names it: the model
-	// its launch's spec named (runtime.SpawnSpec.Model: the model a role of the issue's plan
-	// names), and stepRecordsModel for a launch that named none,
-	// until its test gives the agent another.
-	model string
-	// sh is the shim's connection to the daemon now running, which a restart replaces.
-	sh *shim
-	// open is the id of each prompt whose turn has started and not ended.
-	open []string
-	// inTurn is whether the session is in a turn the walk began on it (send's agent_start, until
-	// its agent_end): a task the daemon sends meanwhile joins that turn (workAlone).
-	inTurn bool
-	// startMark is the length of the rig's log when send last began a turn of the walk's, once every
-	// turn alone queued before it had written its frames (send): the daemon's next start line of the
-	// claim after the mark is that turn's (ownTurnStarted). It is -1 where that agent_start found
-	// inTurn already set, which is a turn of the walk's that the agent_start joins, and also the
-	// turn beginAtArrival began on a prompt as it arrived, whose own agent_start comes later and
-	// which no reader of the mark waits for.
-	startMark int
-	// alone is the delivery of each task the pane took to work in a turn of its own (workAlone),
-	// oldest first.
-	alone      []string
-	aloneTurns aloneTurnQueue
-	// setModel is the launch's model, or stepRecordsModel where the spec named none.
-	// serve reads it under mu.
-	setModel string
-	// counts, outsideForm and overflowed are the launch's calls, counted by the shim's rule
-	// (count). read numbers the reads answered and the final totals. mu guards all four, and
-	// relaunched sets each back to zero.
-	counts      map[string]uint64
-	outsideForm uint64
-	overflowed  bool
-	read        uint64
-	// holdReads, while true, has serve answer no read of the totals. serve still reads every
-	// frame.
-	holdReads atomic.Bool
-	// harnessExits, once set, has serve answer reads of the totals as the shim does once its harness
-	// has exited (shim's totals.exit): it refuses each read (shimwire.ModelTotalsExited), and after
-	// the first refusal it sends the final totals once, the read number raised by 1. finalSent,
-	// under mu, says it has.
-	harnessExits atomic.Bool
-	finalSent    bool
-	// hold is armed by holdTheSocket and spent by the next get_state, whose answer starts the
-	// socket hold (holdSocket).
-	hold atomic.Bool
-	// held closes once the socket hold has read its 4096 bytes. holdTheSocket makes it anew under
-	// mu.
-	held chan struct{}
-	// cut is the last connection the test closed itself (closeConn). A write that fails on it
-	// fails no test.
-	cut atomic.Pointer[shim]
-	// walksSteps, while true, has an architect's pane hand the walk each task it is given that
-	// tells a step of a task of a plan (taskStepOf), as the retro of a task with no implementation
-	// step, the owner's (tasksRig), rather than work it in a turn of its own (workAlone).
-	walksSteps atomic.Bool
-	// turnsAtArrival, while true, has the pane begin the turn of each prompt it is given while it
-	// is in no turn as the prompt arrives (beginAtArrival), as Oh My Pi starts a turn on a prompt at
-	// once, for a walk that takes a prompt later than the daemon waits for its turn to start
-	// (supervise's Timeouts.RPC), past which the daemon takes the task back and sends it again under
-	// a new delivery, so a later start of the first one's turn is stale (tasksRig, whose walk holds
-	// one agent's prompt while it works another's step).
+	r              *stepRecordsRig
+	token          claim.Token
+	issue          string
+	tree           string
+	role           claim.Role
+	session        string
+	secret         string
+	bootToken      string
+	prompts        chan shimwire.Prompt
+	mu             sync.Mutex
+	model          string
+	sh             *shim
+	open           []string
+	inTurn         bool
+	startMark      int
+	alone          []string
+	aloneTurns     aloneTurnQueue
+	setModel       string
+	counts         map[string]uint64
+	outsideForm    uint64
+	overflowed     bool
+	read           uint64
+	holdReads      atomic.Bool
+	harnessExits   atomic.Bool
+	finalSent      bool
+	hold           atomic.Bool
+	held           chan struct{}
+	cut            atomic.Pointer[shim]
+	walksSteps     atomic.Bool
 	turnsAtArrival atomic.Bool
-	// begun is, by prompt id, each prompt whose turn the pane began as it arrived, with the count of
-	// facts that its agent took the prompt's delivery the daemon had applied before (awaitTurn).
-	// mu guards it.
-	begun map[string]int
-	// exited is whether the pane's process has exited (exit) with no launch's pane come up since
-	// (attach), which a restart reconnects nothing of (reboot).
-	exited atomic.Bool
+	begun          map[string]int
+	exited         atomic.Bool
 }
 
-// worker is role's claimant on the walk's issue (workerOf).
 func (r *stepRecordsRig) worker(role claim.Role) *stepClaimant {
 	r.t.Helper()
 	return r.workerOf(r.key, role)
 }
 
-// workerOf is role's claimant on issue, an issue of the tree of the walk's issue: the one already
-// registered, or the launch the daemon makes now, registered and ready under a session of its own.
-// Its shim counts the agent's calls (dialCountingShim).
 func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	t := r.t
 	t.Helper()
@@ -1503,10 +1161,6 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	return c
 }
 
-// reconnect is the pane's shim connecting to the daemon that runs now, as it does after the daemon
-// restarts. It uses the boot token it has held since its launch, and says again that it counts the
-// agent's calls. A daemon that acknowledges no hello of it fails the walk with what that daemon made
-// of the claim (refusedHello).
 func (c *stepClaimant) reconnect() {
 	c.r.built.mu.Lock()
 	address := c.r.built.address
@@ -1522,12 +1176,6 @@ func (c *stepClaimant) reconnect() {
 	sh.serve(func() { c.serve(sh, d) })
 }
 
-// attach is the pane coming up in launch, its claim's latest: a resume of c's own session, or a
-// spawn of a session of its own, which c holds from then on. The launch stopped the pane c played,
-// so that pane's connection closes (closeConn), and the claim's stream takes the new pane's hello
-// once the listener has read the close. The new pane's shim says hello with the launch's boot token
-// and counts the agent's calls from zero, its read number too (dialCountingShim); its agent
-// registers in its session and says ready, as the plugin does (register, ready).
 func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	t := c.r.t
 	t.Helper()
@@ -1550,13 +1198,6 @@ func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	c.ready(launch.Generation)
 }
 
-// refusedHello says why the daemon that runs now acknowledged no hello of c's pane, naming what it
-// compared: the plugin contract the claim records against its own (api.DaemonAPIVersion), the
-// claim as it holds it now, and the launch of the claim this boot made. A boot relaunches at once a
-// claim of another contract that its store holds out of a turn (supervise's refreshPlugin), and
-// that launch gives the claim a boot token the pane does not hold. The worker stream closes a hello
-// of a token it does not know with no frame, which the shim reads as an EOF, so last, the shim's own
-// refusal, says none of that.
 func (c *stepClaimant) refusedHello(last error) string {
 	c.r.t.Helper()
 	held := c.r.d.claim(c.token)
@@ -1574,16 +1215,6 @@ func (c *stepClaimant) refusedHello(last error) string {
 		api.DaemonAPIVersion(), c.token, held.PluginContract, held.State, held.Generation, launch, c.bootToken, last)
 }
 
-// serve reads every frame the daemon d sends sh until the connection closes or the test ends it
-// (shim.serve): it answers the protocol negotiation and the state probe, and acknowledges each
-// prompt and hands it to the walk, whose take starts its turn. An answer that fails to write
-// fails the test, unless the test had begun stopping d by then: the pane's connection outlives
-// the daemon, as a tmux pane does, so a restart's stop closes it under whatever answer is on
-// its way, which is no fault of the daemon's.
-//
-// It also answers each read of the totals, unless holdReads, and starts the socket hold
-// holdTheSocket armed. A write that fails on a connection the test closed itself fails nothing
-// (cut).
 func (c *stepClaimant) serve(sh *shim, d *daemon) {
 	reply := func(frame shimwire.Frame) {
 		if err := sh.writer.WriteFrame(frame); err != nil && !d.stopped.Load() && c.cut.Load() != sh {
@@ -1661,26 +1292,6 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 	}
 }
 
-// workAlone is the architect's pane taking prompt to work in a turn of its own that ends, as Oh My
-// Pi runs a task the daemon sends a session in no turn (turnAlone). It answers false and does
-// nothing for every other role, whose task the walk takes (take) and whose turn the walk ends
-// (finish), for a prompt that arrives while a turn the walk began on the architect's session
-// is open (inTurn), which joins that turn as the pane would run it, and, where the pane walks steps
-// (walksSteps), for a task that tells a step of a task of a plan (taskStepOf), which the walk takes
-// as it takes a role's.
-//
-// The walk takes no other task of the architect's: its steps are turns the walk begins itself (ownTurn).
-// These automatic architect turns run and settle their reports without the walk taking their
-// tasks, and, as every turn and send of a claim, hold no task of another claim of the issue.
-// The model answers nothing in these turns, so a record of the architect's step names the model of
-// the walk's own turn.
-//
-// The turn runs on a goroutine of its own, which sh's end waits for (shim.serving): its report
-// waits on the daemon (settle), which serve must go on answering meanwhile. Each such turn waits
-// for the one before it, as Oh My Pi runs a task sent while it streams once the turn
-// under way ends, and the walk's own turn waits for them all (send). The check of inTurn and the
-// claim of the turn are one hold of c.mu, which send takes around the walk's agent_start and
-// agent_end, so the walk's turn never begins or ends inside one of these.
 func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt) bool {
 	if c.role != claim.RoleArchitect {
 		return false
@@ -1700,14 +1311,6 @@ func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame)
 	return true
 }
 
-// turnAlone is the turn workAlone runs for prompt, which sh carried from d: its agent_start naming
-// the prompt's delivery, the turn's report once d has dated that start (settle), its agent_end and
-// the prompt's result, each through reply. d dates a turn's start before it logs the start
-// (supervise's startTurn), so the report waits for a start line of c's claim that the rig's log
-// gains from the agent_start on: a report read before the turn's start says nothing of the turn
-// (claim.ReadSessionWork). The wait gives up once the test cuts it short (cutShort), and the turn
-// then ends with writes that fail nothing. beforeEnd stops counting the turn as streaming
-// before agent_end, so a probe d sends after reading that frame does not count the ended turn.
 func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt, beforeEnd func()) {
 	mark := c.r.logs.Len()
 	reply(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
@@ -1720,10 +1323,6 @@ func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame)
 	reply(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 }
 
-// startLoggedSince says whether the rig's log holds, after mark, a start of a turn of c's claim
-// (supervise's startTurn, which dates the start before it logs it). It reads no delivery: a turn
-// that starts while a phase task's send is in flight is logged with that task's delivery, and one
-// the walk began with none.
 func (c *stepClaimant) startLoggedSince(mark int) bool {
 	for line := range strings.Lines(c.r.logs.String()[mark:]) {
 		var entry struct{ Msg, Claim string }
@@ -1735,14 +1334,6 @@ func (c *stepClaimant) startLoggedSince(mark int) bool {
 	return false
 }
 
-// reportActivity posts through the plugin's claim-activity route. Turn-end callers report
-// no running work before agent_end. A test that needs work to survive a turn can report it.
-//
-// The route reads the claim from its machine (api's authenticated, supervise.Machine.Claim), which
-// waits out the decision in flight, and such a decision can wait for an answer only serve writes,
-// which takes c.mu. The report runs on the walk's goroutine or on a turn's own (turnAlone), never on
-// serve's, and holds c.mu only to read the secret. It fails the test by Errorf, which either
-// goroutine may call, and a post the test cut short (cutShort) fails nothing.
 func (c *stepClaimant) reportActivity(d *daemon, sh *shim, background claim.BackgroundWork) {
 	c.mu.Lock()
 	secret := c.secret
@@ -1752,24 +1343,16 @@ func (c *stepClaimant) reportActivity(d *daemon, sh *shim, background claim.Back
 	}
 }
 
-// cutShort says whether the test has cut short what c's pane waits for on sh from d: it stopped d,
-// closed sh itself (closeConn) or ended it (shim.end).
 func (c *stepClaimant) cutShort(sh *shim, d *daemon) bool {
 	return sh.ending() || d.stopped.Load() || c.cut.Load() == sh
 }
 
-// workedAlone is how many tasks the pane has taken to work in turns of their own (workAlone).
 func (c *stepClaimant) workedAlone() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.alone)
 }
 
-// awaitAlone waits for the pane to have taken n tasks to work in turns of their own (workAlone),
-// and to be out of every such turn, its report and agent_end written. It also waits for the daemon
-// to have applied, for each of them, the fact that the agent took it. That fact reads the calls of
-// its issue's agents on a goroutine of its own (workflowRuntime.taskConfirmed). So a read a test
-// holds after awaitAlone is the read of a later fact, never of one of these.
 func (c *stepClaimant) awaitAlone(n int) {
 	c.r.t.Helper()
 	var worked []string
@@ -1798,10 +1381,6 @@ func (c *stepClaimant) awaitAlone(n int) {
 	}
 }
 
-// send writes one frame to the daemon that runs now. An agent_start first waits out every turn
-// the architect's pane works on its own (workAlone), then begins the walk's turn on the session
-// before it is written, and an agent_end ends it once it is (inTurn), so no turn of the
-// architect's pane lands between the two. An agent_start marks the rig's log there (startMark).
 func (c *stepClaimant) send(frame shimwire.Frame) {
 	_, starts := frame.(shimwire.AgentStart)
 	_, ends := frame.(shimwire.AgentEnd)
@@ -1811,8 +1390,6 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 		select {
 		case <-last:
 		case <-testwait.Context(c.r.t).Done():
-			// send runs on beginAtArrival's goroutine too, where no method of t may stop it; the
-			// test's own wait for the turn (awaitTurn, begunAt) fails by name.
 			return
 		}
 		c.mu.Lock()
@@ -1836,11 +1413,6 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 	}
 }
 
-// take waits for the daemon's next task of this claim and starts the turn that works it, its
-// model answering first (answer, startTurn): the claim's machine reads a connection's frames in
-// order, so once the turn's start shows the claim working, the answer before it has been read too.
-// It answers the prompt that carried the task, which a walk reads where it holds what the claim
-// was told.
 func (c *stepClaimant) take() shimwire.Prompt {
 	c.r.t.Helper()
 	prompt := c.receive()
@@ -1849,7 +1421,6 @@ func (c *stepClaimant) take() shimwire.Prompt {
 	return prompt
 }
 
-// takeQuietly is take with no answer of the model, so the turn starts and nothing is counted.
 func (c *stepClaimant) takeQuietly() shimwire.Prompt {
 	c.r.t.Helper()
 	prompt := c.receive()
@@ -1857,8 +1428,6 @@ func (c *stepClaimant) takeQuietly() shimwire.Prompt {
 	return prompt
 }
 
-// startTurn starts the turn that works prompt's delivery. It returns once the daemon holds the
-// claim working and has applied the fact that the agent took that delivery (awaitTurn).
 func (c *stepClaimant) startTurn(prompt shimwire.Prompt) {
 	c.r.t.Helper()
 	before, _ := c.r.confirmations.read(c.token, prompt.DeliveryID)
@@ -1866,11 +1435,6 @@ func (c *stepClaimant) startTurn(prompt shimwire.Prompt) {
 	c.awaitTurn(prompt, before)
 }
 
-// awaitTurn returns once the daemon holds the claim working and has applied more facts that the
-// agent took prompt's delivery than before, the count read before the turn's start. The claim
-// shows working before that fact applies, on a goroutine of its own
-// (workflowRuntime.taskConfirmed). The fact first reads the calls of its issue's agents. So a read
-// a test holds after take is the read of a later fact, never of this one.
 func (c *stepClaimant) awaitTurn(prompt shimwire.Prompt, before int) {
 	c.r.t.Helper()
 	c.waitState(supervise.StateWorking)
@@ -1887,17 +1451,11 @@ func (c *stepClaimant) awaitTurn(prompt shimwire.Prompt, before int) {
 	}
 }
 
-// beginAtArrival begins the turn of prompt, which arrived while the pane was in no turn
-// (turnsAtArrival, whose hold of inTurn serve took): the agent's model answers and the turn starts
-// on the prompt's delivery, as take does, on a goroutine of its own, since serve goes on reading
-// the daemon's frames meanwhile.
 func (c *stepClaimant) beginAtArrival(prompt shimwire.Prompt) {
 	c.answer()
 	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
 }
 
-// begunAt says whether the pane began prompt's turn as it arrived (beginAtArrival), with the count
-// of facts that its agent took the prompt's delivery the daemon had applied before (awaitTurn).
 func (c *stepClaimant) begunAt(prompt shimwire.Prompt) (int, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1905,8 +1463,6 @@ func (c *stepClaimant) begunAt(prompt shimwire.Prompt) (int, bool) {
 	return before, begun
 }
 
-// receive waits for the daemon's next task of this claim, the prompt the pane has acknowledged
-// and holds until a turn works it.
 func (c *stepClaimant) receive() shimwire.Prompt {
 	c.r.t.Helper()
 	select {
@@ -1918,10 +1474,6 @@ func (c *stepClaimant) receive() shimwire.Prompt {
 	}
 }
 
-// receiveWithin is receive bounded by bound, false where no task came, for a claim the daemon may
-// have launched again since c's pane came up: a latest launch whose boot token is not the one c's
-// pane holds is met in its new pane first (relaunched, the caller's rule for what that launch must
-// be), so the task that launch carries reaches the walk.
 func (c *stepClaimant) receiveWithin(bound time.Duration, relaunched func(*stepClaimant)) (shimwire.Prompt, bool) {
 	t := c.r.t
 	t.Helper()
@@ -1940,20 +1492,12 @@ func (c *stepClaimant) receiveWithin(bound time.Duration, relaunched func(*stepC
 	return prompt, told
 }
 
-// endTurnUnseen ends every turn a prompt started with no daemon of this release there to read it,
-// as the earlier release runs the agent after a rollback: the pane holds no open turn when its
-// shim next connects, so the daemon's state probe finds it idle.
 func (c *stepClaimant) endTurnUnseen() {
 	c.mu.Lock()
 	c.open, c.inTurn = nil, false
 	c.mu.Unlock()
 }
 
-// ownTurn is a turn of the agent's own in which its model answers: it returns once the claim is
-// out of it, so the answer, read before the turn's end, is the claim's last. The turn ends as Oh My
-// Pi ends one, its report (settle) before its agent_end, and the report waits for the daemon to
-// have dated this turn's start (ownTurnStarted), as a turn alone's does (turnAlone): a report read
-// before the turn's start says nothing of the turn (claim.ReadSessionWork).
 func (c *stepClaimant) ownTurn() {
 	c.r.t.Helper()
 	c.send(shimwire.AgentStart{})
@@ -1968,18 +1512,6 @@ func (c *stepClaimant) ownTurn() {
 	c.waitState(supervise.StateIdle)
 }
 
-// ownTurnStarted waits for the daemon to log the start of the turn ownTurn began: the first start
-// line of c's claim after startMark. send takes that mark once every turn alone queued before it
-// has written its frames, and a turn alone writes its agent_end only after the daemon has logged
-// its start (turnAlone), while no turn alone queues while the walk's turn holds the pane (inTurn),
-// so the next start line is this turn's, whichever delivery the daemon names on it. The claim's
-// state does not show it: a turn alone whose agent_end the daemon has not read yet holds the claim
-// working past the agent_start ownTurn wrote after it, and a report sent then is read as the
-// earlier turn's, which leaves this turn with no report of its own: a reader that weighs a claim's
-// report against the start of its last turn reads this turn as unreported (claim.ReadSessionWork).
-// A mark of -1 waits for nothing: the session was in a turn of the walk's when the agent_start
-// went out, and a pane still at its task across a restart, which is every ownTurn that follows
-// one, joins that turn, whose start the daemon logged before the mark.
 func (c *stepClaimant) ownTurnStarted() {
 	c.r.t.Helper()
 	c.mu.Lock()
@@ -1993,13 +1525,6 @@ func (c *stepClaimant) ownTurnStarted() {
 	}
 }
 
-// waitState waits for the daemon to hold the claim in state, both as its machine publishes the
-// claim and as its store holds it. A machine publishes a claim before the write that keeps it
-// (supervise's putClaim and putClaimAndPending), and a restart's stop ends a write still in flight,
-// so a walk that went on at the published state alone could stop the daemon while its store still
-// held the claim as it was: the next boot reads only the store, and relaunches at once a claim of
-// another plugin contract that it reads out of a turn (supervise's refreshPlugin), under a boot
-// token the pane does not hold (refusedHello).
 func (c *stepClaimant) waitState(state supervise.ClaimState) {
 	c.r.t.Helper()
 	var published string
@@ -2012,11 +1537,6 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 	}
 }
 
-// answer is the agent's model answering, as Oh My Pi's message_end names it: c.model, the model its
-// launch's spec named, as message.provider and message.model. A model that names no provider, as a
-// role's `model` setting may (checker-model) and a role of the issue's plan may (prober-model), is
-// message.model alone, which the daemon records as it is (superviseEvent).
-// It counts the call first, as the shim counts each frame before the daemon reads it.
 func (c *stepClaimant) answer() {
 	t := c.r.t
 	t.Helper()
@@ -2032,9 +1552,6 @@ func (c *stepClaimant) answer() {
 	c.send(shimwire.Raw{Type: "message_end", JSON: frame})
 }
 
-// endTurn ends every turn a prompt started, as Oh My Pi ends one: the turn's report (settle), sent
-// while the turn is still open, so a get_state meanwhile still reads it streaming, then the
-// agent_end and the result of each prompt.
 func (c *stepClaimant) endTurn() {
 	c.mu.Lock()
 	open, sh := len(c.open) > 0, c.sh
@@ -2053,8 +1570,6 @@ func (c *stepClaimant) endTurn() {
 	}
 }
 
-// grant is a capability grant minted for this session now, as its `legion` tool mints one per
-// operation.
 func (c *stepClaimant) grant() string {
 	t := c.r.t
 	t.Helper()
@@ -2070,8 +1585,6 @@ func (c *stepClaimant) grant() string {
 	return granted.GrantID
 }
 
-// register registers the claimant's session with the launch of bootToken, as its plugin does, its
-// file sessionFile's, and answers the secret the daemon gave it.
 func (c *stepClaimant) register(bootToken string) string {
 	t := c.r.t
 	t.Helper()
@@ -2089,18 +1602,12 @@ func (c *stepClaimant) register(bootToken string) string {
 	return registered.Secret
 }
 
-// sessionFile is the file the agent registers for its Oh My Pi session.
 func sessionFile(session string) string { return "/sessions/" + session + ".jsonl" }
 
-// newSession is a session name for an agent named name that no other agent of the rig is given. The
-// daemon refuses a register whose session another of its claims recorded
-// (claim.SessionHeldRefusal), so the rig's count, not a random draw, keeps two claims of one role
-// apart; the random part keeps the names of two rigs apart.
 func (r *stepRecordsRig) newSession(name string) string {
 	return fmt.Sprintf("ses_%s_%d_%s", name, r.sessions.Add(1), randomSuffix(r.t)[:6])
 }
 
-// ready is the claimant's agent saying it is ready at generation, its launch's.
 func (c *stepClaimant) ready(generation uint64) {
 	t := c.r.t
 	t.Helper()
@@ -2111,9 +1618,6 @@ func (c *stepClaimant) ready(generation uint64) {
 	}
 }
 
-// count counts one call that provider and model answered, by the shim's rule (internal/shim's
-// totals.call). A model outside the form raises outsideForm, and a new model past
-// shimwire.MaxTotalsModels sets overflowed.
 func (c *stepClaimant) count(provider, model string) {
 	if model == "" || model == shimwire.SyntheticModel {
 		return
@@ -2135,8 +1639,6 @@ func (c *stepClaimant) count(provider, model string) {
 	c.counts[name]++
 }
 
-// readTotals is the answer to the daemon's read id: the claimant's totals, the read number raised
-// by 1.
 func (c *stepClaimant) readTotals(id string) shimwire.ModelTotalsResult {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -2145,8 +1647,6 @@ func (c *stepClaimant) readTotals(id string) shimwire.ModelTotalsResult {
 	return shimwire.ModelTotalsResult{ID: id, OK: true, Totals: &totals}
 }
 
-// totalsLocked is the claimant's totals as the wire carries them. The counts are sorted by model,
-// and an empty list where no call came. The caller holds mu.
 func (c *stepClaimant) totalsLocked() shimwire.Totals {
 	counts := make([]shimwire.ModelCount, 0, len(c.counts))
 	for model, calls := range c.counts {
@@ -2156,12 +1656,6 @@ func (c *stepClaimant) totalsLocked() shimwire.Totals {
 	return shimwire.Totals{Read: c.read, SetModel: c.setModel, Counts: counts, OutsideForm: c.outsideForm, Overflowed: c.overflowed}
 }
 
-// exit ends the launch as its harness exiting does. With final, the shim first sends its final
-// totals unasked, the read number raised by 1. The fake then answers the next probe of this claim
-// gone (fake.Runtime.ScriptProbeOf), and the connection closes, so the claim's machine probes and
-// relaunches the claim. It returns once the daemon has launched the claim at a higher generation,
-// which relaunched connects. Until then the pane is exited, which a restart reconnects nothing
-// of (reboot).
 func (c *stepClaimant) exit(final bool) {
 	t := c.r.t
 	t.Helper()
@@ -2184,18 +1678,11 @@ func (c *stepClaimant) exit(final bool) {
 	})
 }
 
-// relaunched is the pane of the launch exit waited for, the claim's latest, coming up in it as
-// attach says: it counts from zero, its read number too, and its agent registers in the session
-// the launch resumes and says ready at the new generation. The daemon then sends the task the
-// claim held again, which take takes.
 func (c *stepClaimant) relaunched() {
 	c.r.t.Helper()
 	c.attach(lastLaunch(c.r.t, c.r.rt, c.token))
 }
 
-// disconnect closes the shim's connection while its process lives on. No probe is scripted, so
-// the fake answers alive. It returns once the daemon's connection directory holds no connection of
-// the claim.
 func (c *stepClaimant) disconnect() {
 	t := c.r.t
 	t.Helper()
@@ -2205,8 +1692,6 @@ func (c *stepClaimant) disconnect() {
 	})
 }
 
-// closeConn closes the shim's connection now running, as a pane's exit or a broken socket does.
-// Its serve then returns.
 func (c *stepClaimant) closeConn() {
 	c.mu.Lock()
 	sh := c.sh
@@ -2215,10 +1700,6 @@ func (c *stepClaimant) closeConn() {
 	_ = sh.conn.Close()
 }
 
-// holdTheSocket arms the socket hold. serve answers the next get_state, reads 4096 more bytes and
-// closes held (holdSocket). It then reads nothing more until the test ends, so the daemon's writes
-// back up once the socket's buffers fill. held is made anew here, so a test reads it after the
-// call.
 func (c *stepClaimant) holdTheSocket() {
 	c.mu.Lock()
 	c.held = make(chan struct{})
@@ -2226,9 +1707,6 @@ func (c *stepClaimant) holdTheSocket() {
 	c.hold.Store(true)
 }
 
-// holdSocket is the socket hold on sh. It reads 4096 more bytes from sh's buffered reader, so
-// bytes already buffered count. It then closes held and waits for the test's end of sh. A read
-// that fails ends it with held open.
 func (c *stepClaimant) holdSocket(sh *shim) {
 	c.mu.Lock()
 	held := c.held
@@ -2240,52 +1718,25 @@ func (c *stepClaimant) holdSocket(sh *shim) {
 	<-sh.stopping
 }
 
-// dialCountingShim dials the worker stream at address as a shim that counts its launch's calls
-// (Hello2.ModelTotals). It dials again after a refused hello until one is acked
-// (dialHelloUntilAcked).
 func dialCountingShim(t *testing.T, address, bootToken string) *shim {
 	t.Helper()
 	return dialHelloUntilAcked(t, address, countingHello(bootToken))
 }
 
-// countingHello is the hello of a pane's shim that counts its agent's calls, with bootToken.
 func countingHello(bootToken string) shimwire.Hello2 {
 	return shimwire.Hello2{BootToken: bootToken, ModelTotals: true}
 }
 
-// stepRecordsGitHub is GitHub's REST API as the walk's daemon reads it: every repository with
-// default branch main, the pull request of each issue's branch at its head (stepRecordsHead where
-// the walk names none), clean until it merges, whose list of state open leaves the merged ones
-// out, the reviews of each pull request the daemon lists and submits (githubReviews), the person
-// of the reviews with write access, and a GraphQL root that knows no pull request.
-// Every other route is a 404, so nothing reaches github.com. Where the walk serves liveRepo as a
-// real bare repository (serveRepository), that repository's githubtest.GitRepo.Handler answers
-// first each call it serves (the repository's read, the read and create of a branch's ref, a merge,
-// a compare, and the open and read of a pull request), so the daemon's branch rows write real refs;
-// a read of a pull request that repository opened answers it as the walk's own pull requests are
-// answered, merged once the walk merges it (servedPullRead, mergedServed); every other route
-// answers as above.
 type stepRecordsGitHub struct {
-	// t is the walk's test, which a merge of a pull request the walk never opened fails (merged).
-	t       *testing.T
-	url     string
-	reviews githubReviews
-	mu      sync.Mutex
-	// pulls is each pull request opened, in the order they were opened.
-	pulls []stepRecordsPull
-	// repository is liveRepo as a real bare repository, nil where the walk serves none
-	// (serveRepository). It is read under mu.
-	repository *githubtest.GitRepo
-	// servedMerges is the commit GitHub's merge left on main of each pull request repository opened
-	// that the walk merged (mergedServed), by number. It is read under mu.
+	t            *testing.T
+	url          string
+	reviews      githubReviews
+	mu           sync.Mutex
+	pulls        []stepRecordsPull
+	repository   *githubtest.GitRepo
 	servedMerges map[int]string
 }
 
-// stepRecordsPull is one pull request of the walk: its number, the branch it is open on, whether
-// GitHub has merged it, whether GitHub closed it without a merge, its repository, liveRepo where
-// empty, the base it merges into, main where empty, when GitHub last updated it,
-// stepRecordsPullUpdated where the walk names no time, its head, stepRecordsHead where empty, and
-// the commit GitHub's merge of it left on its base, merge-<head> where empty.
 type stepRecordsPull struct {
 	number   int
 	branch   string
@@ -2298,8 +1749,6 @@ type stepRecordsPull struct {
 	mergeSHA string
 }
 
-// stepRecordsPullUpdated is when GitHub last updated a pull request the walk opened with no time
-// of its own (open).
 var stepRecordsPullUpdated = time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
 
 func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
@@ -2319,7 +1768,6 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/"+linkedDeploy+"/pulls/"):
-			// A pull request of the second repository, which only a link of the walk's issue names.
 			n, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/repos/"+linkedDeploy+"/pulls/"))
 			linked, known := g.pullRequest(n)
 			if err != nil || !known || !g.inRepository(n, linkedDeploy) {
@@ -2356,8 +1804,6 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 		case r.Method == http.MethodGet && isRepository && known:
 			_, _ = io.WriteString(w, answer)
 		case r.Method == http.MethodGet && isRepository && rest == "/compare/"+stepRecordsHead+"..."+stepCommitsTested:
-			// The step-commits fixture reports stepCommitsTested after stepRecordsHead; every
-			// other compare pair still falls through to 404.
 			_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/collaborators/"+stepRecordsPerson+"/permission":
 			_, _ = io.WriteString(w, `{"permission":"write","user":{"login":"`+stepRecordsPerson+`"}}`)
@@ -2369,27 +1815,18 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	return g
 }
 
-// serveRepository makes repository, liveRepo as a real bare repository, answer first every call
-// its Handler serves (stepRecordsGitHub). The walk calls it before the daemon boots.
 func (g *stepRecordsGitHub) serveRepository(repository *githubtest.GitRepo) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.repository = repository
 }
 
-// servedRepository is the repository serveRepository set, nil where it set none.
 func (g *stepRecordsGitHub) servedRepository() *githubtest.GitRepo {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.repository
 }
 
-// servedPullRead answers a read of the pull requests repository opened as stepRecordsPull.answer
-// answers the walk's own: each at the commits its branches stand at in repository, mergeable,
-// clean while open and unknown once closed, last updated at stepRecordsPullUpdated, and, once the
-// walk merged it (mergedServed), closed and merged at the commit that merge left, which the list
-// of state open leaves out. It answers whether r was such a read; a read of a number repository
-// never gave is repository's own 404. Their reviews are githubReviews', which answer first.
 func (g *stepRecordsGitHub) servedPullRead(w http.ResponseWriter, r *http.Request, repository *githubtest.GitRepo) bool {
 	rest, ok := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo+"/pulls")
 	if !ok || r.Method != http.MethodGet || rest != "" && !strings.HasPrefix(rest, "/") {
@@ -2460,12 +1897,6 @@ func (g *stepRecordsGitHub) servedPullRead(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
-// mergedServed is GitHub's merge onto main of the open pull request the served repository opened
-// from branch, at the commit branch stands at there, its merge leaving merge-<head> on main as a
-// merge of the walk's own pull requests does (stepRecordsPull.answer): every read from now on
-// answers it closed and merged, and the list of open pull requests leaves it out
-// (servedPullRead). It answers the pull request's number and head. A branch from which the
-// repository holds no such pull request fails the walk's test.
 func (g *stepRecordsGitHub) mergedServed(branch string) (int, string) {
 	g.t.Helper()
 	g.mu.Lock()
@@ -2486,35 +1917,28 @@ func (g *stepRecordsGitHub) mergedServed(branch string) (int, string) {
 	return pulls[at].Number, head
 }
 
-// open is the pull request number of branch, open at stepRecordsHead.
 func (g *stepRecordsGitHub) open(branch string, number int) {
 	g.openAt(branch, number, stepRecordsPullUpdated)
 }
 
-// openAt is open with GitHub's last update of the pull request at updated.
 func (g *stepRecordsGitHub) openAt(branch string, number int, updated time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, updated: updated})
 }
 
-// openIn is open of a pull request of repo, a repository other than liveRepo.
 func (g *stepRecordsGitHub) openIn(repo, branch string, number int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, repo: repo, updated: stepRecordsPullUpdated})
 }
 
-// openOnto is open of a pull request of liveRepo onto base, a branch other than main.
 func (g *stepRecordsGitHub) openOnto(branch string, number int, base string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, base: base, updated: stepRecordsPullUpdated})
 }
 
-// mergedBefore is pull request number of liveRepo from branch, which GitHub merged onto base (main
-// where empty) at head before the walk began, its merge leaving mergeSHA on base: the list of open
-// pull requests leaves it out, and a read of it answers it merged at head.
 func (g *stepRecordsGitHub) mergedBefore(branch string, number int, base, head, mergeSHA string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -2522,9 +1946,6 @@ func (g *stepRecordsGitHub) mergedBefore(branch string, number int, base, head, 
 		head: head, mergeSHA: mergeSHA})
 }
 
-// closedUnmerged is GitHub's close of pull request number with no merge: every read from now on
-// answers it closed, and the list of open pull requests leaves it out (pullRequests). A number the
-// walk never opened fails the walk's test, as merged does.
 func (g *stepRecordsGitHub) closedUnmerged(number int) {
 	g.t.Helper()
 	g.mu.Lock()
@@ -2536,7 +1957,6 @@ func (g *stepRecordsGitHub) closedUnmerged(number int) {
 	pull.closed = true
 }
 
-// inRepository says whether pull request number is of repo.
 func (g *stepRecordsGitHub) inRepository(number int, repo string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -2544,16 +1964,12 @@ func (g *stepRecordsGitHub) inRepository(number int, repo string) bool {
 	return pull != nil && (pull.repo == repo || pull.repo == "" && repo == liveRepo)
 }
 
-// opened says whether the walk opened pull request number (find).
 func (g *stepRecordsGitHub) opened(number int) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.find(number) != nil
 }
 
-// merged is GitHub's merge of pull request number: every read from now on answers it merged. A
-// number the walk never opened fails the walk's test, naming the numbers it opened, and the
-// package's other tests still run.
 func (g *stepRecordsGitHub) merged(number int) {
 	g.t.Helper()
 	g.mu.Lock()
@@ -2569,7 +1985,6 @@ func (g *stepRecordsGitHub) merged(number int) {
 	pull.merged = true
 }
 
-// find is the pull request number, nil where none was opened. Its caller holds g.mu.
 func (g *stepRecordsGitHub) find(number int) *stepRecordsPull {
 	for place := range g.pulls {
 		if g.pulls[place].number == number {
@@ -2579,9 +1994,6 @@ func (g *stepRecordsGitHub) find(number int) *stepRecordsPull {
 	return nil
 }
 
-// pullRequests is each pull request of liveRepo as GitHub answers it now, in the order they were
-// opened: where openOnly, only the ones not merged, as GitHub's list of state open answers. One
-// GitHub closed without a merge (closedUnmerged) is left out of either.
 func (g *stepRecordsGitHub) pullRequests(openOnly bool) []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -2594,7 +2006,6 @@ func (g *stepRecordsGitHub) pullRequests(openOnly bool) []string {
 	return answers
 }
 
-// pullRequest is pull request number as GitHub answers it now, and whether it was opened.
 func (g *stepRecordsGitHub) pullRequest(number int) (string, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -2605,9 +2016,6 @@ func (g *stepRecordsGitHub) pullRequest(number int) (string, bool) {
 	return pull.answer(), true
 }
 
-// answer is the pull request as GitHub's REST API answers it: open at its head on stepRecordsBase
-// and clean until it merges, closed and merged from then on, and closed and not merged once GitHub
-// closed it without a merge.
 func (p stepRecordsPull) answer() string {
 	state, merged, mergeable := "open", false, "clean"
 	switch {
