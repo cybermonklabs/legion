@@ -101,7 +101,9 @@ private theorem stepKeepsAsks {s t : RuleRunner.State} {p e}
   case workerClock => cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact asksFrame rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact asksFrame rfl
   case drain =>
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact asksFrame rfl | exact timedKeepsAsks (by assumption)
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try (first | exact asksFrame rfl | exact timedKeepsAsks (by assumption))
+    case cancelWorkerReservation successor allowed =>
+      cases successor <;> exact asksFrame rfl
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;>
       first | exact asksFrame rfl | exact dutyKeepsAsks (by assumption)

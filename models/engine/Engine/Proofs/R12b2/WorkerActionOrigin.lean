@@ -271,10 +271,13 @@ private theorem originalWorkerFrame {s t : RuleRunner.State} {p e}
     cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
     exact frameWithoutReceipt rfl rfl (noPhaseChange rfl) rfl
   case replaceSilent => exact frameWithoutReceipt rfl rfl (writeConsumed (by intro h; cases h)) rfl
-  case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
-    | exact frameWithoutReceipt rfl rfl (noPhaseChange rfl) rfl
-    | exact timedWorkerFrame (by assumption)
-    | exact frameWithoutReceipt rfl rfl (writeConsumed (by intro h; cases h)) rfl
+  case drain =>
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try
+      (first | exact frameWithoutReceipt rfl rfl (noPhaseChange rfl) rfl
+             | exact timedWorkerFrame (by assumption)
+             | exact frameWithoutReceipt rfl rfl (writeConsumed (by intro h; cases h)) rfl)
+    case cancelWorkerReservation successor allowed =>
+      cases successor <;> exact frameWithoutReceipt rfl rfl (noPhaseChange rfl) rfl
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first
     | exact frameWithoutReceipt rfl rfl (noPhaseChange rfl) rfl
