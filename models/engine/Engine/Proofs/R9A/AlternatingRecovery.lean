@@ -1984,6 +1984,91 @@ theorem owedWorkerReleaseWithJointRecovery (merge : OpaqueMerge.State) :
 #print axioms alternatingCutFacts
 #print axioms alternatingSenderServices
 #print axioms alternatingDutyServices
+private def transferStartAddr : NativeDrain.Addr := (.start, 3)
+private def transferStartEffect : OpaqueModeDrain.Effect := ⟨3, .start, .a2, 0⟩
+private def transferStartRow : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+
+private noncomputable def protectedFenced (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := pendingReleased merge
+  let f := NativeDrain.reflect s.fleet 0 transferStartRow .a2 1
+  { s with fleet := f
+    native := { s.native with
+      drain := s.native.drain.setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
+      dutyDrain := Original.afterNativeDutyDrain s 0 f (.fence 0 .a1) }
+    gap := s.gap.map (fun cursor => published cursor .dispatch) }
+
+private noncomputable def protectedTransferred (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := protectedFenced merge
+  let f := NativeDrain.writeObligation s.fleet 4 ⟨root, s.fleet.now, 0⟩
+  let event := NativeDrain.Event.transfer 0 transferStartAddr 4
+  { s with fleet := f
+    native := { s.native with
+      drain := s.native.drain.setRows 0 { (s.native.drain.rows 0).dispose transferStartAddr (.transferred none) with
+        transfers := put (s.native.drain.rows 0).transfers transferStartAddr (some 4) }
+      dutyDrain := Original.afterNativeDutyDrain s 0 f event
+      choice := s.native.captureChoice s.fleet f }
+    gap := s.gap.map (fun cursor => published cursor .dispatch) }
+
+private theorem protectedFenceEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (pendingReleased merge) .dispatch (.drain (.fence 0 .a1)) (protectedFenced merge) :=
+  .drain _ rfl (.fence _ _ 0 transferStartRow .a2 .a1 rfl (by intro no; cases no) rfl rfl rfl (by decide))
+    (by intro _ no; cases no) (Or.inr (Or.inr (by intro no; cases no)))
+
+private theorem protectedTransferEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (protectedFenced merge) .dispatch
+      (.drain (.transfer 0 transferStartAddr 4)) (protectedTransferred merge) := by
+  have openRow : NativeDrain.Uncommitted (protectedFenced merge).native.drain 0 transferStartAddr transferStartEffect :=
+    ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩
+  exact .drain _ rfl
+    (.transfer _ _ 0 transferStartAddr transferStartEffect 4 { transferStartRow with modeEpoch := 1 } 0
+      ⟨by intro no; cases no, .a2, .a1, rfl⟩ openRow rfl (by decide) rfl rfl
+      (by intro _ no; cases no) (by intro _ no; cases no))
+    (by intro _ no; cases no) (Or.inr (Or.inl rfl))
+
+/-- A generic drain transfer can dispose the exact start effect without
+retiring the protected pending attempt or changing its run epoch. -/
+theorem protectedStartTransferLeavesPending (merge : OpaqueMerge.State) :
+    ∃ before fence after,
+      RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) before ∧
+      RuleRunner.Step Original before .dispatch (.drain (.fence 0 .a1)) fence ∧
+      RuleRunner.Step Original fence .dispatch (.drain (.transfer 0 (.start, 3) 4)) after ∧
+      PendingStart after 3 pendingTicket ∧ (timed after).current root ∧
+      after.native.releasePending 3 = some (1, pendingTicket) ∧
+      (after.native.drain.rows 0).dispositions (.start, 3) = some (.transferred none) ∧
+      (∀ t, ¬ RuleRunner.Step Original after .daemon (.queueExpired 3) t) ∧
+      (∀ t, ¬ RuleRunner.Step Original after .daemon (.gap (.fleet (.send 3))) t) ∧
+      (∀ t, ¬ RuleRunner.Step Original after .daemon (.gap (.fleet (.retire 3))) t) ∧
+      (∀ t, ¬ RuleRunner.Step Original after .daemon (.drain (.cancelStart 0 3)) t) := by
+  let row := { transferStartRow with modeEpoch := 1 }
+  refine ⟨_, _, protectedTransferred merge, pendingReleasePrefix merge, protectedFenceEdge merge,
+    protectedTransferEdge merge, ⟨rfl, rfl, rfl, rfl⟩, ⟨row, rfl, rfl, Or.inl rfl⟩, rfl, rfl, ?_, ?_, ?_, ?_⟩
+  · intro t expired
+    cases expired
+    have absent : (protectedTransferred merge).native.releasePending 3 = none := (by assumption :
+      (protectedTransferred merge).native.releasePending 3 = none ∧
+      ¬ (protectedTransferred merge).native.releaseDebt.issued 3).1
+    cases absent
+  · intro t
+    have config : (protectedTransferred merge).native.limits = some {} := rfl
+    have stamp : ((protectedTransferred merge).native.drain.rows 0).effects (.start, 3) =
+        some transferStartEffect := rfl
+    exact trackedSendRejectsDisposedStamp (ticket := pendingTicket) rfl config rfl stamp rfl
+  · intro t retire
+    cases retire
+    cases ‹GapControls.Step _ _ _ _ _›
+    cases ‹TimedFleet.Step _ _ (.retire 3) _›
+    expose_names
+    have exactTicket : ticket = pendingTicket := Option.some.inj pending.1.symm
+    subst ticket
+    exact obsolete ⟨row, rfl, rfl, Or.inl rfl⟩
+  · intro t cancelled
+    have actual := cancelled.drainEffect
+    obtain ⟨_, _, _, ⟨effect, openRow⟩, _⟩ := actual.cancelledStartExactly
+    have absent : ((protectedTransferred merge).native.drain.rows 0).dispositions (.start, 3) = none := openRow.1.2.2.1
+    cases absent
+
+#print axioms protectedStartTransferLeavesPending
+
 #print axioms alternatingRecoveryService
 #print axioms alternatingRecoveryRefutesJointAvailability
 #print axioms alternatingCausalInputs
