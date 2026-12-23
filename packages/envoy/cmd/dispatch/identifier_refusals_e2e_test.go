@@ -5438,13 +5438,6 @@ func (s *identifierRoleStack) sessionBucket(t *testing.T) natsgo.KeyValue {
 	return kv
 }
 
-// identifierKeptRoleSweepInterval is how often a listener's kept-role sweep runs the passes of every
-// takeover and handover record that is not finished (roleWakeInterval, cmd/listener/wake.go:164 at W
-// 6cece6d2, :188 at B ccd91893 and H; the sweep starts at listener/main.go:2316-2317 at W,
-// :2678-2679 at B and H, and lists the records at role_keep_sweep.go:648 takenRoles at W, :712 at B
-// and H), so a write a record owes waits at most this long for the sweep that makes it.
-const identifierKeptRoleSweepInterval = 5 * time.Minute
-
 // identifierTakeoverRecordRefresh is how old a record's last write may be before a pass that changed
 // nothing of it writes it again (takeoverRecordRefresh, cmd/listener/role_takeover.go:521 at W, :554
 // at B; the pass's settle at :625-631 at W, :658-664 at B).
