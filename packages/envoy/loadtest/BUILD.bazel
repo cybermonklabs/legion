@@ -201,6 +201,7 @@ go_test(
         "accesslog_issuelist_test.go",
         "accesslog_test.go",
         "cloudsqlcpu_test.go",
+        "events_test.go",
         "fixture_json_test.go",
         "guard_test.go",
         "heaponly_test.go",

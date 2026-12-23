@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { oklchToSrgb8 } from "./contrast";
-import { type ColorNotation, type ColorUse, findColors } from "./css-colors";
+import { type ColorNotation, type ColorUse, findColors, oklchToSrgb8 } from "@legion/design/checks";
+
 import * as P from "./palette";
 
 /**
