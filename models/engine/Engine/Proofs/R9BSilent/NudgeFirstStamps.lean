@@ -89,7 +89,8 @@ theorem firstInheritedNudgeInstallationIsExact (r : Runner Original) (boot : Boo
     (active : ∃ installed,
       ((r.state n).native.drain.ledger (timed (r.state n)) record.source.clock.key.issue).phase = .active installed) :
     let issue := record.source.clock.key.issue
-    ∃ install < n, ∃ old target abort,
+    ∃ seed install old target abort, seed < install ∧ install < n ∧
+      r.event seed = .drain (.cancelWorkerReservation issue attempt record.source (some owed)) ∧
       CutoverConclusion r install issue record.fence old target abort ∧
       (r.state (install+1)).native.dutyDrain.workerNudges (issue, owed) =
         some ⟨attempt, record.source, record.fence, some (if abort then record.fence+1 else record.fence)⟩ := by
@@ -141,7 +142,7 @@ theorem firstInheritedNudgeInstallationIsExact (r : Runner Original) (boot : Boo
       have past := R9.recordedNudgePersists r install owed time found n (Nat.le_of_lt before)
       rw [unwritten] at past
       cases past
-  refine ⟨install, before, old, target, abort, conclusion, ?_⟩
+  refine ⟨seed, install, old, target, abort, afterSeed, before, actualSeed, conclusion, ?_⟩
   exact actualFirstCASInstallsSeededNudge r boot install issue record.fence owed old target abort limits (config install)
     conclusion _ seeded rfl rfl rfl source openAtInstall noNudge absent noLegacy
 

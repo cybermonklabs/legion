@@ -11,13 +11,13 @@ private def EntryFrame (s t : RuleRunner.State) : Prop :=
 
 private theorem tableEntryFrame {s t : RuleRunner.State}
     (same : t.native.dutyDrain.workerNudges = s.native.dutyDrain.workerNudges) : EntryFrame s t :=
-  fun i id x found => Or.inl ⟨x, (congrFun same _).symm.trans found, rfl⟩
+  fun i id x found => Or.inl ⟨x, (congrFun same (i, id)).symm.trans found, rfl⟩
 
 private theorem installedEntryKeepsSource (before after : NativeDutyDrain.State) (f : TimedFleet.State)
     (issue fence generation query owed : Nat) (entry : NativeDutyDrain.InheritedWorkerNudge)
     (found : (before.installWorkerNudges after f issue fence generation).workerNudges (query, owed) = some entry) :
     ∃ prior, before.workerNudges (query, owed) = some prior ∧ prior.source = entry.source := by
-  unfold NativeDutyDrain.State.installWorkerNudges at found
+  simp only [NativeDutyDrain.State.installWorkerNudges] at found
   split at found
   · exact ⟨entry, found, rfl⟩
   · cases old : before.workerNudges (query, owed) with
@@ -67,21 +67,23 @@ private theorem nativeEntryFrame {s t : RuleRunner.State} {p event}
   case transfer =>
     cases move
     cases identified
-    unfold RuleRunner.Rules.afterNativeDutyDrain at found
-    split at found <;> exact Or.inl ⟨entry, found, rfl⟩
+    simp only [RuleRunner.Rules.afterNativeDutyDrain] at found
+    split at found
+    · exact Or.inl ⟨entry, found, rfl⟩
+    · exact Or.inl ⟨entry, found, rfl⟩
   case cancelWorkerReservation owner worker source successor =>
     cases identified
     cases successor with
     | none => exact Or.inl ⟨entry, found, rfl⟩
     | some id =>
-      unfold RuleRunner.Rules.afterNativeDutyDrain at found
+      simp only [RuleRunner.Rules.afterNativeDutyDrain] at found
       split at found
       · exact Or.inl ⟨entry, found, rfl⟩
-      · unfold NativeDutyDrain.State.seedWorkerNudge at found
-        cases stamp : source.nudge with
-        | none => simp only [stamp] at found; exact Or.inl ⟨entry, found, rfl⟩
+      · cases stamp : source.nudge with
+        | none =>
+          exact Or.inl ⟨entry, by simpa only [NativeDutyDrain.State.seedWorkerNudge, stamp, NativeDutyDrain.State.inherit] using found, rfl⟩
         | some stamp =>
-          simp only [stamp] at found
+          simp only [NativeDutyDrain.State.seedWorkerNudge, stamp, NativeDutyDrain.State.inherit] at found
           change put s.native.dutyDrain.workerNudges (issue, id) (some ⟨worker, source, _, none⟩) (query, owed) = some entry at found
           by_cases scope : (query, owed) = (issue, id)
           · have idEq := congrArg Prod.snd scope
