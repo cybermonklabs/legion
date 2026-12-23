@@ -203,6 +203,58 @@ func TestRetiredGitHubRoleStepEndsAfterDaemonRestart(t *testing.T) {
 	}
 }
 
+func TestFailedRetirementDoesNotPublishItsGitHubRoleEnd(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	broker := &githubStepEnroller{Enroller: h.withSecrets(), calls: make(chan observedGitHubStep, 8), prompts: h.prompts}
+	h.deps.Secrets = broker
+	h.start(h.store.load(h.token))
+	h.launch()
+	h.helloWithIdentity()
+	h.register()
+	h.ready()
+	h.must(RequestDeliver{Claim: testToken, Task: "deliver"})
+	h.wantPrompts(1)
+	h.must(StreamTurnStart{Claim: testToken})
+	h.store.fail("RetireDelivery", context.DeadlineExceeded)
+	if err := h.handle(StreamTurnEnd{Claim: testToken}); err == nil {
+		t.Fatal("fixture did not fail the retirement write")
+	}
+	h.must(StreamTurnStart{Claim: testToken})
+	if c := h.store.load(h.token); c.Pending == nil || len(c.GitHubRoleEnds) != 0 {
+		t.Fatalf("ordinary claim write published an uncommitted retirement: pending=%v ends=%+v", c.Pending, c.GitHubRoleEnds)
+	}
+}
+
+func TestFailedGitHubRoleAcknowledgementRetainsTheExactPair(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	broker := &githubStepEnroller{Enroller: h.withSecrets(), calls: make(chan observedGitHubStep, 8), prompts: h.prompts}
+	h.deps.Secrets = broker
+	end := GitHubRoleEnd{Enrollment: "enrollment", Step: "retired-step"}
+	c := h.store.load(h.token)
+	c.GitHubRoleEnds = []GitHubRoleEnd{end}
+	if err := h.store.PutDelivery(h.ctx, c.Token, Delivery{ID: end.Step}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.RetireDelivery(h.ctx, c, end.Step); err != nil {
+		t.Fatal(err)
+	}
+	h.store.fail("PutClaim", context.DeadlineExceeded)
+	h.store.fail("ClearGitHubRoleEnd", context.DeadlineExceeded)
+	h.start(h.store.load(h.token))
+	h.settle(h.m)
+	if got := h.claim().GitHubRoleEnds; !slices.Equal(got, []GitHubRoleEnd{end}) {
+		t.Fatalf("failed acknowledgement changed the owed pair: %+v", got)
+	}
+	h.store.fail("PutClaim", nil)
+	h.store.fail("ClearGitHubRoleEnd", nil)
+	h.advance(revokeRetryDelay)
+	if got := h.store.load(h.token).GitHubRoleEnds; len(got) != 0 {
+		t.Fatalf("acknowledgement did not retry: %+v", got)
+	}
+}
+
 func TestOldPodShimStillReceivesWorkWithoutGitHubRoleRPC(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -224,6 +276,22 @@ func TestOldPodShimStillReceivesWorkWithoutGitHubRoleRPC(t *testing.T) {
 	if steps := h.conn.GitHubSessionSteps(); len(steps) != 0 {
 		t.Fatalf("sent the new frame to an old shim: %+v", steps)
 	}
+}
+
+func TestCurrentPodShimReceivesNoWorkUntilEnrolled(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	enroller := h.withSecrets()
+	enroller.enrollErr = &cipher.APIError{Status: 503, Code: "UNAVAILABLE"}
+	broker := &githubStepEnroller{Enroller: enroller, calls: make(chan observedGitHubStep, 8), prompts: h.prompts}
+	h.deps.Secrets = broker
+	h.start(h.store.load(h.token))
+	h.launch()
+	h.helloWithIdentity()
+	h.register()
+	h.ready()
+	_ = h.handle(RequestDeliver{Claim: testToken, Task: "must wait for enrollment"})
+	h.wantPrompts(0)
 }
 
 type tmuxRoleEnroller struct{ githubStepEnroller }

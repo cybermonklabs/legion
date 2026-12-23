@@ -311,6 +311,9 @@ func (m *Machine) startGitHubRoleStep(ctx context.Context, conn runtime.Conn, de
 		if loc := m.claim.Locator; configured && launch.RequiresGitHubLaunch() && loc != nil && loc.Runtime == runtime.RuntimeTmux {
 			return errors.New("the tmux pane predates GitHub enrollment; retire and relaunch it")
 		}
+		if _, configured := m.deps.Secrets.(githubRoleEnroller); configured && conn.SupportsGitHubRoleStep() {
+			return errors.New("the worker has not accepted its GitHub enrollment")
+		}
 		return nil
 	}
 	broker, ok := m.deps.Secrets.(githubRoleEnroller)
@@ -386,15 +389,6 @@ type GitHubRoleEnd struct {
 	Step       string `json:"step"`
 }
 
-func (m *Machine) endRetiredGitHubRoleStep(step string) {
-	for _, end := range m.claim.GitHubRoleEnds {
-		if end.Step == step {
-			m.endGitHubRoleStep(end)
-			return
-		}
-	}
-}
-
 // End only after the retirement and the exact broker end have committed together.
 // The broker compares the step, so retrying cannot end a newer assignment.
 func (m *Machine) endGitHubRoleStep(end GitHubRoleEnd) {
@@ -433,26 +427,20 @@ func (m *Machine) clearGitHubRoleEnd(end GitHubRoleEnd) {
 	if m.ctx.Err() != nil || m.evicted.Load() {
 		return
 	}
-	i := slices.Index(m.claim.GitHubRoleEnds, end)
-	if i < 0 {
+	err := m.write(m.worker(), func(ctx context.Context) error {
+		return m.deps.Store.ClearGitHubRoleEnd(ctx, m.claim.Token, end)
+	})
+	if err != nil {
+		m.log.Warn("supervise: could not clear the settled GitHub role end; retrying", "step", end.Step, "error", err)
+		m.deps.Clock.AfterFunc(revokeRetryDelay, func() { m.clearGitHubRoleEnd(end) })
 		return
 	}
-	// Do not write a claim that another decision still owes, apart from its
-	// pending delivery. The end has landed at Cipher and can be acknowledged later.
-	if m.owedWrite == nil && !m.unsaved {
-		c := m.stored()
-		c.GitHubRoleEnds = slices.Delete(c.GitHubRoleEnds, i, i+1)
-		if len(c.GitHubRoleEnds) == 0 {
-			c.GitHubRoleEnds = nil
+	if i := slices.Index(m.claim.GitHubRoleEnds, end); i >= 0 {
+		m.claim.GitHubRoleEnds = slices.Delete(slices.Clone(m.claim.GitHubRoleEnds), i, i+1)
+		if len(m.claim.GitHubRoleEnds) == 0 {
+			m.claim.GitHubRoleEnds = nil
 		}
-		err := m.writeClaim(m.worker(), func(ctx context.Context) error { return m.deps.Store.PutClaim(ctx, c) })
-		if err == nil {
-			m.claim.GitHubRoleEnds = c.GitHubRoleEnds
-			return
-		}
-		m.log.Warn("supervise: could not clear the settled GitHub role end; retrying", "step", end.Step, "error", err)
 	}
-	m.deps.Clock.AfterFunc(revokeRetryDelay, func() { m.clearGitHubRoleEnd(end) })
 }
 
 // revokeUnheld revokes at the broker, while its process lives, the enrollment of a claim that does

@@ -1457,6 +1457,7 @@ type Store interface {
 	// on the delivery: ErrNoSuchDelivery where the row holds no delivery at all, and
 	// ErrOtherDelivery where it holds one under another id.
 	RetireDelivery(ctx context.Context, c Claim, deliveryID string) error
+	ClearGitHubRoleEnd(ctx context.Context, token claim.Token, end GitHubRoleEnd) error
 	// MarkDeliveryRan records on the claim's row that the result of the prompt whose turn the
 	// delivery's confirmation took said that turn ran with no provider error (Delivery.Ran), and
 	// writes nothing else of the row: it is the write of a prompt's clean result (promptResulted).

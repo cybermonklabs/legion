@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
 )
@@ -46,7 +47,8 @@ type owedClaimWrite struct {
 	// that lands makes the claim row whole but deletes nothing, so it settles the mark's reports
 	// and leaves this (settleOwedWrite); only a retirement that lands, or a row that holds no
 	// delivery at all, clears it, and a row that holds another one refuses it (repairRetirement).
-	retire string
+	retire        string
+	githubRoleEnd GitHubRoleEnd
 	// completion is the success evidence the retirement must write with that delivery's delete.
 	completion PhaseCompletion
 	// after is what the decisions whose writes this mark owes do outside the machine once those
@@ -335,6 +337,10 @@ func (m *Machine) repairWrite(ctx context.Context) bool {
 // rather than made again at every decision.
 func (m *Machine) repairRetirement(ctx context.Context) {
 	id, c := m.owedWrite.retire, m.stored()
+	end := m.owedWrite.githubRoleEnd
+	if end.Enrollment != "" {
+		c.GitHubRoleEnds = append(slices.Clone(c.GitHubRoleEnds), end)
+	}
 	if completion := m.owedWrite.completion; completion.Revision != 0 && completion.Revision == c.WorkRevision && completion.Session == c.Session {
 		c.CompletedPhase = completion
 		c.CompletionWrite = completion
@@ -342,7 +348,8 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.RetireDelivery(ctx, c, id) })
 	switch {
 	case err == nil:
-		m.endRetiredGitHubRoleStep(id)
+		m.claim.GitHubRoleEnds = c.GitHubRoleEnds
+		m.endGitHubRoleStep(end)
 		m.confirmWork(c.WorkAdvance)
 		if c.CompletionWrite.Revision != 0 {
 			m.claim.CompletedPhase = c.CompletionWrite
@@ -352,11 +359,8 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 		m.log.Warn("supervise: the owed retirement's delivery is no longer in the row; the claim write it carried is made alone",
 			"delivery", id, "error", err)
 		m.owedWrite.retire = ""
-		if m.repairWrite(ctx) {
-			m.endRetiredGitHubRoleStep(id)
-		} else if m.owedWrite != nil {
-			m.owedWrite.retire = id
-		}
+		m.endGitHubRoleStep(end)
+		m.repairWrite(ctx)
 	case errors.Is(err, ErrOtherDelivery):
 		m.dropOwedWrite("RetireDelivery", err)
 	default:

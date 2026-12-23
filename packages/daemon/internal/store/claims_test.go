@@ -1672,10 +1672,22 @@ func TestRetireDeliveryPersistsGitHubRoleEndWithDeletion(t *testing.T) {
 		t.Fatalf("boot recovery did not select the retired claim: %v %v", rows, err)
 	}
 	sameClaim(t, onlyClaim(t, st), c)
-	c.GitHubRoleEnds = nil
-	if err := st.PutClaim(ctx, c); err != nil {
+	end := c.GitHubRoleEnds[0]
+	stale := c
+	stale.GitHubRoleEnds = nil
+	if err := st.PutClaim(ctx, stale); err != nil {
 		t.Fatal(err)
 	}
+	sameClaim(t, onlyClaim(t, st), c)
+	other := supervise.GitHubRoleEnd{Enrollment: "another-enrollment", Step: "another-step"}
+	if err := st.ClearGitHubRoleEnd(ctx, c.Token, other); err != nil {
+		t.Fatal(err)
+	}
+	sameClaim(t, onlyClaim(t, st), c)
+	if err := st.ClearGitHubRoleEnd(ctx, c.Token, end); err != nil {
+		t.Fatal(err)
+	}
+	c.GitHubRoleEnds = nil
 	sameClaim(t, onlyClaim(t, st), c)
 	if rows, err := st.RetiredClaimsWithGitHubRoleEnds(ctx, c.Project); err != nil || len(rows) != 0 {
 		t.Fatalf("boot recovery selected a settled claim: %v %v", rows, err)

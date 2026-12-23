@@ -730,14 +730,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		start_phase, start_generation, start_plan_task, session_agent, role_entries, step_suspended, launch_failure_times, readmissions,
 		retired_at_write_mark, stopped_at, starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
-		start_owed_since, process_ended_incarnation, start_owed_generation, wake_place, answered_model, start_obligation, github_role_ends)
+		start_owed_since, process_ended_incarnation, start_owed_generation, wake_place, answered_model, start_obligation)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($91::text, ''), $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76::jsonb, $77, $78, $79,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
 		case when $11 = any($80::text[]) then now() end,
-		$81, $82, $83, $84, $85, $86, $87, $88, $92::jsonb, $93::jsonb, $94::jsonb, $95::jsonb)
+		$81, $82, $83, $84, $85, $86, $87, $88, $92::jsonb, $93::jsonb, $94::jsonb)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -753,7 +753,6 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		role = excluded.role, generation = excluded.generation, tree_epoch = excluded.tree_epoch,
 		session = case when claims.session = excluded.session then claims.session else excluded.session end,
 		session_file = excluded.session_file,
-		github_role_ends = excluded.github_role_ends,
 		locator = excluded.locator, state = excluded.state, failure = excluded.failure,
 		pod_end = excluded.pod_end,
 		launch_failures = excluded.launch_failures, deaths = excluded.deaths,
@@ -913,7 +912,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, wakePlace,
-		answeredModel, startObligation, c.GitHubRoleEnds,
+		answeredModel, startObligation,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1667,6 +1666,16 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 		if err != nil {
 			return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, err)
 		}
+		for _, end := range c.GitHubRoleEnds {
+			if end.Step == deliveryID && end.Enrollment != "" {
+				if _, err := tx.Exec(ctx, `update claims
+					set github_role_ends = coalesce(github_role_ends, '[]'::jsonb) || jsonb_build_array($2::jsonb)
+					where token = $1`, string(c.Token), end); err != nil {
+					return fmt.Errorf("record the GitHub role end for %s: %w", deliveryID, err)
+				}
+				break
+			}
+		}
 		if completion := c.CompletionWrite; completion.Revision != 0 &&
 			(assignmentID != deliveryID || uint64(completion.Revision) != uint64(assignmentRevision) ||
 				issueGeneration < 0 || completion.Generation != uint64(issueGeneration) ||
@@ -1678,6 +1687,17 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 		}
 		return releaseKeptDecisions(ctx, tx, c.Token, deliveryID)
 	})
+}
+
+// ClearGitHubRoleEnd acknowledges only the settled enrollment and step. It never
+// writes a claim snapshot that another decision may have replaced.
+func (s *Store) ClearGitHubRoleEnd(ctx context.Context, token claim.Token, end supervise.GitHubRoleEnd) error {
+	_, err := s.pool.Exec(ctx, `update claims c
+		set github_role_ends = (select jsonb_agg(item order by position)
+			from jsonb_array_elements(c.github_role_ends) with ordinality as held(item, position)
+			where item <> $2::jsonb)
+		where c.token = $1 and c.github_role_ends @> jsonb_build_array($2::jsonb)`, string(token), end)
+	return err
 }
 
 // MarkDeliveryRan records that the result of the prompt whose turn the claim's delivery's

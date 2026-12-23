@@ -2360,7 +2360,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	retired := m.stored()
 	githubEnd := GitHubRoleEnd{Enrollment: githubEnrollment, Step: p.ID}
 	if _, ok := m.deps.Secrets.(githubRoleEnroller); ok && githubEnrollment != "" {
-		retired.GitHubRoleEnds = append(retired.GitHubRoleEnds, githubEnd)
+		retired.GitHubRoleEnds = append(slices.Clone(retired.GitHubRoleEnds), githubEnd)
 	}
 	var completion PhaseCompletion
 	if completed && p.PhaseAssignment {
@@ -2410,6 +2410,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	}
 	if err != nil {
 		retired.CompletedPhase = m.claim.CompletedPhase
+		retired.GitHubRoleEnds = m.claim.GitHubRoleEnds
 	}
 	// The prompts the retired task waited on a result for go with it (Machine.outstanding): their
 	// results answer a task the claim no longer holds, and the fence drops them, so a newer task
@@ -2434,6 +2435,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 			"delivery", p.ID, "error", err)
 		m.oweWrite("RetireDelivery", err)
 		m.owedWrite.retire = p.ID
+		m.owedWrite.githubRoleEnd = githubEnd
 		m.recorded(ctx, err)
 		return nil
 	case err != nil:
@@ -2441,6 +2443,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 		m.oweWrite("RetireDelivery", err)
 		m.owedWrite.completion = completion
 		m.owedWrite.retire = p.ID
+		m.owedWrite.githubRoleEnd = githubEnd
 		m.recorded(ctx, err)
 		return err
 	}
