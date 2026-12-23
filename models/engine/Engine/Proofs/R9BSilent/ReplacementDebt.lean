@@ -4,6 +4,14 @@ namespace Engine.V7.Contracts.Proofs.R9BSilent
 
 open Engine.V6 TimedFleet
 
+private theorem replacementHasCurrentReader {s t : RuleRunner.State} {p id attempt}
+    (edge : RuleRunner.Step Original s p (.replaceSilent id attempt) t) :
+    ∃ owed, (world s).dispatch.obligations id = some owed ∧ s.fleet.current owed.key ∧
+      (world s).currentArchitect owed.key attempt := by
+  cases edge with
+  | replaceSilent _ _ owed _ _ _ stored _ current reader _ _ _ _ _ =>
+    exact ⟨owed, stored, current, reader⟩
+
 private theorem replacementPreservesObligation {s t : RuleRunner.State} {p id attempt}
     (edge : RuleRunner.Step Original s p (.replaceSilent id attempt) t)
     (owed : OwedRecord) (stored : (world s).dispatch.obligations id = some owed)
@@ -48,6 +56,16 @@ theorem selectedReplacementOwesArchitect (r : Runner Original) (boot : Boots r) 
   exact replacementPreservesObligation edge owed stored held fun other phase active live =>
     bootedArchitectAttemptsUnique r boot n owed.key other attempt phase .running active live reader.2 (by decide)
 
+theorem selectedReplacementHasCurrentReader (r : Runner Original) (n id : Nat) (attempt : SessionId)
+    (selected : r.event n = .replaceSilent id attempt) :
+    ∃ owed, (world (r.state n)).dispatch.obligations id = some owed ∧
+      (timed (r.state n)).current owed.key ∧ (world (r.state n)).currentArchitect owed.key attempt := by
+  have edge := r.nativeStepAt n _ selected (by intro _ impossible; cases impossible)
+  have pinned : r.policy n = Original := by simp [Runner.policy]
+  rw [pinned] at edge
+  exact replacementHasCurrentReader edge
+
 #print axioms selectedReplacementOwesArchitect
+#print axioms selectedReplacementHasCurrentReader
 
 end Engine.V7.Contracts.Proofs.R9BSilent

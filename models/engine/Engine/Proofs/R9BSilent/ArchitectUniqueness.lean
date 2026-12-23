@@ -39,7 +39,8 @@ private theorem receiveKeepsUnique {rows : Table SessionId Attempt} {id : Sessio
       Option.some.inj (by simpa [put] using stored)
     cases prior
     cases exactRow
-    exact ⟨_, found, by rw [pending]; decide⟩
+    change _ = .pending at pending
+    exact ⟨_, found, fun ended => by cases pending.symm.trans ended⟩
   · exact ⟨phase, by simpa only [put, ite_eq_right same] using stored, live⟩
 
 private theorem newArchKeepsUnique {s : World} {key : EscalationKey} {id : SessionId}
@@ -49,7 +50,8 @@ private theorem newArchKeepsUnique {s : World} {key : EscalationKey} {id : Sessi
   by_cases first : a = id
   · subst a
     obtain ⟨phase, stored, _⟩ := left
-    have same := Option.some.inj (by simpa [put] using stored)
+    have same : (⟨key, .architect, .pending⟩ : Attempt) = ⟨query, .architect, phase⟩ :=
+      Option.some.inj (by simpa [put] using stored)
     have keyEq : key = query := congrArg Attempt.key same
     subst query
     by_cases eq : b = id
@@ -60,7 +62,8 @@ private theorem newArchKeepsUnique {s : World} {key : EscalationKey} {id : Sessi
   · by_cases second : b = id
     · subst b
       obtain ⟨phase, stored, _⟩ := right
-      have same := Option.some.inj (by simpa [put] using stored)
+      have same : (⟨key, .architect, .pending⟩ : Attempt) = ⟨query, .architect, phase⟩ :=
+        Option.some.inj (by simpa [put] using stored)
       have keyEq : key = query := congrArg Attempt.key same
       subst query
       obtain ⟨q, found, live⟩ := left
@@ -73,7 +76,8 @@ private theorem newArchKeepsUnique {s : World} {key : EscalationKey} {id : Sessi
 
 private theorem worldKeepsUnique {s t : World} {p e} (move : Move s p e t)
     (native : Event.currentV7 e = true) (before : UniqueArch s.daemon.attempts) : UniqueArch t.daemon.attempts := by
-  cases move <;> try exact before <;> try cases native
+  cases move <;> try exact before
+  case intent | intentWorker => cases (show false = true from native)
   case receiveRunning => exact receiveKeepsUnique before (by assumption) (by assumption)
   case endAttempt => exact endOrWorkerKeepsUnique before (Or.inr rfl)
 
@@ -88,7 +92,7 @@ private theorem engineKeepsUnique {s t : V7.State} {p e} (move : V7.Step s p e t
   case engine => exact worldKeepsUnique (by assumption) (by assumption) before
   case failAttempt => exact endOrWorkerKeepsUnique before (Or.inr rfl)
   case retryArchitect => exact newArchKeepsUnique before exclusive
-  case workerIntent => exact endOrWorkerKeepsUnique before (Or.inl (by decide))
+  case workerIntent => exact endOrWorkerKeepsUnique before (Or.inl (by change Role.worker ≠ .architect; decide))
 
 private def FleetExclusive (s : Fleet.State) : Fleet.Action → Prop
   | .engine e => StartExclusive s.engine.world e
@@ -104,7 +108,7 @@ private theorem fleetKeepsUnique {s t : Fleet.State} {p e} (move : Fleet.Step s 
   | _ =>
     apply preserveUnique before
     rintro key id ⟨phase, row, live⟩
-    exact ⟨phase, (fleetFramesAttempt move (by trivial)).symm.trans row, live⟩
+    exact ⟨phase, (fleetFramesAttempt move (by intro impossible; cases impossible)).symm.trans row, live⟩
 
 private theorem regularFleetExclusive (s : Fleet.State) (e : Fleet.Action) (allowed : regular e) :
     FleetExclusive s e := by
@@ -142,7 +146,7 @@ private theorem stopKeepsUnique (s : TimedFleet.State) (stop : StopReceipt)
     split at found
     · have ended := congrArg Attempt.phase (Option.some.inj found)
       exact (live ended.symm).elim
-    · exact ⟨phase, found, live⟩
+    · exact ⟨phase, old.trans found, live⟩
 
 private theorem finalizationKeepsUnique {flag} {s t : NativeFinalization.State} {f g p e}
     (edge : NativeFinalization.StepWith flag s f p e t g)
@@ -156,7 +160,10 @@ private theorem dutiesKeepUnique {s t : NativeDuties.State} {f g z z' p e}
     (before : UniqueArch (NativeDuties.world f).daemon.attempts) : UniqueArch (NativeDuties.world g).daemon.attempts := by
   cases edge <;> try exact before
   case delivery => expose_names; cases duty <;> exact before
-  case finalized => expose_names; exact finalizationKeepsUnique recorded before
+  case finalized =>
+    expose_names
+    have anchored := finalizationKeepsUnique recorded before
+    exact anchored
 
 private theorem nativeKeepsUnique {s t : RuleRunner.State} {p e} (move : RuleRunner.Step Original s p e t)
     (before : UniqueArch (world s).daemon.attempts) : UniqueArch (world t).daemon.attempts := by
@@ -172,7 +179,7 @@ private theorem nativeKeepsUnique {s t : RuleRunner.State} {p e} (move : RuleRun
     · exact timedKeepsUnique edge before
     · cases observed <;> exact before
   case acceptReady | recoverReady => exact readyKeepsUnique (by assumption) before
-  case queueExpired | replaceSilent => exact endOrWorkerKeepsUnique before (Or.inr rfl)
+  case expireQueue | replaceSilent => exact endOrWorkerKeepsUnique before (Or.inr rfl)
   case applyStop => exact stopKeepsUnique _ _ before
   case workerClock => expose_names; cases move <;> exact before
   case workerDueSource => expose_names; cases move <;> exact before

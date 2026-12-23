@@ -13,6 +13,7 @@ import Engine.Proofs.Outbox.GrantDrainCoverage
 import Engine.Proofs.Outbox.StartDrainProgress
 import Engine.Proofs.Outbox.DrainProgress
 import Engine.Proofs.R9BSilent.ReplacementDebt
+import Engine.Proofs.R9BSilent.ArchitectSlot
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
@@ -132,6 +133,106 @@ theorem selectedReplacementEndsAttempt (r : Runner Original) (k id : Nat) (attem
   have actual := r.nativeStepAt k _ selected (by intro _ impossible; cases impossible)
   exact (replacementFrame actual).2
 
+/-- The selected replacement is a complete outcome for the original due
+work, with its consumed grace, recorded end, and immediately owed architect. -/
+theorem selectedReplacementSettlesDueWork (r : Runner Original) (boot : Boots r)
+    (n m id : Nat) (owed : OwedRecord) (attempt : SessionId)
+    (stored : (world (r.state n)).dispatch.obligations id = some owed)
+    (later : n ≤ m) (selected : r.event m = .replaceSilent id attempt) :
+    ∃ stamp, (world (r.state (m + 1))).daemon.nudged id = some stamp ∧ stamp ≤ (timed (r.state m)).now ∧
+      stamp + (r.limits.replace owed.key.issue) ≤ (timed (r.state m)).now ∧
+      (world (r.state (m + 1))).daemon.attempts attempt = some ⟨owed.key, .architect, .ended⟩ ∧
+      ArchitectOwed (r.state (m + 1)) owed.key := by
+  have still := (R9.recordedWakeRowsPersist r n m later).2.2 id owed stored
+  have actual := r.nativeStepAt m _ selected (by intro _ impossible; cases impossible)
+  have pinned : r.policy m = Original := by simp [Runner.policy]
+  rw [pinned] at actual
+  obtain ⟨d, limit, nudge, delivery, configured, before, _, _, nudged, _, _, elapsed⟩ :=
+    actual.replacedDeliveredDuty
+  have same := Option.some.inj (before.symm.trans still)
+  subst d
+  have initial : (r.state 0).native.limits = some limit := (r.configurationIsImmutable m).symm.trans configured
+  have limitEq : r.limits = limit := by simp [Runner.limits, initial]
+  have enough : nudge + limit.replace owed.key.issue ≤ (timed (r.state m)).now :=
+    Nat.le_trans (Nat.add_le_add_right (Nat.le_max_left ..) _) elapsed
+  obtain ⟨outcome, _, tied, _, _, _, _, ended⟩ := selectedReplacementEndsAttempt r m id attempt selected
+  have same := Option.some.inj (tied.symm.trans still)
+  subst outcome
+  obtain ⟨liveOwed, known, current, reader⟩ := selectedReplacementHasCurrentReader r m id attempt selected
+  have same := Option.some.inj (known.symm.trans still)
+  subst liveOwed
+  refine ⟨nudge, nudged, Nat.le_trans (Nat.le_add_right ..) enough, ?_, ended, ?_⟩
+  · rwa [limitEq]
+  · exact selectedReplacementOwesArchitect r boot m id attempt owed selected still
+      (currentArchitectHasAdmittedSlot r boot m attempt owed.key current reader) reader
+
+
+/-- If no intervening authorized outcome changes the installed reader,
+the clock, nudge and receipt services select its exact replacement. The
+stability assumptions apply only before that replacement is selected. -/
+theorem stableReaderEventuallyReplaces (r : Runner Original) (boot : Boots r)
+    (n id : Nat) (owed : OwedRecord) (attempt : SessionId) (limits : Limits)
+    (service : Temporal r)
+    (configured : ∀ k, (r.state k).native.limits = some limits)
+    (mode : (r.state n).keepsMode (r.state n).fleet)
+    (due : owed.deadline ≤ (timed (r.state n)).now)
+    (stable : ∀ k ≥ n, (∀ j, n ≤ j → j < k → r.event j ≠ .replaceSilent id attempt) →
+      (world (r.state k)).dispatch.obligations id = some owed ∧
+      (world (r.state k)).dispatch.decided id = none ∧ (timed (r.state k)).current owed.key ∧
+      NativeSilentArchitect (r.state k) owed.key attempt ∧ ¬ (world (r.state k)).openPersonWait owed.key ∧
+      (r.state k).native.workers.retained (id, owed.deadline) = none) :
+    ∃ k ≥ n, r.event k = .replaceSilent id attempt := by
+  apply Classical.byContradiction
+  intro never
+  have stays (k : Nat) (later : n ≤ k) := stable k later (fun j first _ chosen => never ⟨j, first, chosen⟩)
+  have intake : ∀ k ≥ n, DutyOpen (r.state k) owed.key (.work id) ∧
+      (timed (r.state k)).current owed.key ∧ NativeSilentArchitect (r.state k) owed.key attempt := by
+    intro k later
+    obtain ⟨stored, pending, current, live, _, _⟩ := stays k later
+    exact ⟨⟨owed, stored, rfl, pending⟩, current, live⟩
+  have consistent : ∀ k ≥ n, (r.state k).native.duties.reads (.work id, attempt) = none ∨
+      ((r.state k).native.duties.reads (.work id, attempt) = some owed.key ∧
+        ∃ stamp, (r.state k).native.firstDeliveryAt (.work id, attempt) = some stamp) := by
+    intro k later
+    cases found : (r.state k).native.duties.reads (.work id, attempt) with
+    | none => exact Or.inl rfl
+    | some key =>
+      obtain ⟨⟨record, stored, belongs⟩, sampled⟩ := workReceiptKeepsClockAndSource r boot k id attempt key found
+      have same := Option.some.inj (stored.symm.trans (stays k later).1)
+      subst record
+      subst key
+      exact Or.inr ⟨rfl, sampled⟩
+  obtain ⟨readAt, readLater, received, delivery, sampled⟩ :=
+    persistentUnreadWorkGetsReceipt r n id owed.key attempt limits service.1 configured mode intake consistent
+  have eventualNudge : ∃ k ≥ n, ∃ stamp, (world (r.state k)).daemon.nudged id = some stamp := by
+    apply Classical.byContradiction
+    intro absent
+    obtain ⟨k, later, _, selected⟩ :=
+      R9.persistentDueNudgeSelected r n id owed attempt limits service.1 service.2.2.1 configured mode (by
+        intro k later _
+        obtain ⟨stored, pending, current, live, _, _⟩ := stays k later
+        have fresh : (world (r.state k)).daemon.nudged id = none := by
+          cases known : (world (r.state k)).daemon.nudged id with
+          | none => rfl
+          | some t => exact (absent ⟨k, later, t, known⟩).elim
+        exact ⟨stored, pending, Nat.le_trans due (clockMonotone r n k later), fresh, current, live⟩)
+    exact absent ⟨k + 1, Nat.le_trans later (Nat.le_succ k), _, (selectedNudgeUsesSample r k id limits (configured k) selected).1⟩
+  obtain ⟨nudgeAt, nudgeLater, nudge, noted⟩ := eventualNudge
+  let start := max readAt nudgeAt
+  have since := Nat.le_trans readLater (Nat.le_max_left readAt nudgeAt)
+  obtain ⟨k, later, _, chosen⟩ := persistentDeliveredDutySelectsReplacement r start id owed attempt nudge
+    delivery limits service.1 service.2.2.2.1 configured (by
+      intro k later _
+      obtain ⟨stored, pending, current, live, wait, retained⟩ := stays k (Nat.le_trans since later)
+      obtain ⟨read, sampledNow⟩ := workReceiptPersists r readAt id attempt owed.key delivery received sampled
+        k (Nat.le_trans (Nat.le_max_left readAt nudgeAt) later)
+      exact ⟨stored, pending, current, live,
+        R9.recordedNudgePersists r nudgeAt id nudge noted k (Nat.le_trans (Nat.le_max_right readAt nudgeAt) later),
+        wait, read, sampledNow, retained⟩)
+  exact never ⟨k, Nat.le_trans since later, chosen⟩
+
+#print axioms stableReaderEventuallyReplaces
+#print axioms selectedReplacementSettlesDueWork
 #print axioms selectedReplacementEndsAttempt
 #print axioms persistentDeliveredDutySelectsReplacement
 #print axioms persistentUnreadWorkGetsReceipt
