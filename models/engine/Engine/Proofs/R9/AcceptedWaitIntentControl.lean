@@ -61,6 +61,43 @@ private structure WriterAt (s : RuleRunner.State) (row : Issue) : Prop where
   stepless : row.stepless = true
   process : (s.native.drain.ledger s.fleet 0).process ≠ .crashed
 
+private theorem writerPreserved (s : RuleRunner.State) (row : Issue) (e : TimedFleet.Event) (w : World)
+    (writer : WriterAt s row)
+    (issues : w.dispatch.issues = (world s).dispatch.issues)
+    (attempts : w.daemon.attempts = (world s).daemon.attempts)
+    (authority : w.daemon.architectAuthority = (world s).daemon.architectAuthority)
+    (slots : w.daemon.slots = (world s).daemon.slots)
+    (noNewStart : NativeDrain.captureQueue s.native.drain s.fleet (update s e w).fleet e 0 (.start, 3) = none) :
+    WriterAt (update s e w) row := by
+  let t := update s e w
+  have control : t.native.drain.control = s.native.drain.control := by
+    simp [t, update, RuleRunner.NativeState.captureFleet, NativeDrain.State.afterFleet, writer.config]
+  have rows : (NativeDrain.world t.fleet).dispatch.issues = (NativeDrain.world s.fleet).dispatch.issues := issues
+  have ledger : (t.native.drain.ledger t.fleet 0).toControl = (s.native.drain.ledger s.fleet 0).toControl := by
+    simp only [NativeDrain.State.ledger, control, rows]
+  have rowAt : (world t).dispatch.issues 0 = some row := (congrFun issues 0).trans writer.rowAt
+  have phase := (congrArg NativeDrain.Control.phase ledger).trans writer.phase
+  have epoch := (congrArg NativeDrain.Control.epoch ledger).trans writer.epoch
+  have reader : (world t).currentArchitect key 3 := by
+    change w.currentArchitect key 3
+    simpa only [World.currentArchitect, authority, attempts] using writer.author
+  have within : 0 ∈ (world t).daemon.slots := by
+    change 0 ∈ w.daemon.slots
+    rw [slots]
+    exact writer.within
+  have unchanged : (t.native.drain.rows 0).effects (.start, 3) = (s.native.drain.rows 0).effects (.start, 3) := by
+    change ((if s.native.limits.isSome then s.native.drain.afterFleet s.fleet t.fleet e
+      else s.native.drain).rows 0).effects (.start, 3) = _
+    simp only [writer.config, Option.isSome_some, ite_true]
+    change (NativeDrain.captureQueue s.native.drain s.fleet t.fleet e 0 (.start, 3)).orElse
+      (fun _ => (s.native.drain.rows 0).effects (.start, 3)) = _
+    rw [noNewStart]
+    rfl
+  exact ⟨rowAt, writer.keyAt, writer.active, ⟨row, rowAt, writer.keyAt, writer.stepless, phase,
+      epoch.trans writer.rowEpoch.symm⟩, reader, writer.actor, writer.slot, within, writer.free, writer.untracked,
+    writer.quiet, writer.config, unchanged.trans writer.start, phase, epoch, writer.rowEpoch, writer.stepless,
+    fun impossible => writer.process ((congrArg NativeDrain.Control.process ledger).symm.trans impossible)⟩
+
 private def authorState (s : RuleRunner.State) (id : Nat) (ask : PersonAsk) : RuleRunner.State :=
   let w := world s
   update s (label (.authorAsk id 3)) { w with agents := { w.agents with
@@ -82,7 +119,8 @@ private theorem authorStep (s : RuleRunner.State) (row : Issue) (writer : Writer
     rw [same]
     exact Or.inl ⟨writer.owned, by rw [show key.issue = 0 from rfl, writer.epoch]; exact writer.start⟩
   have trackedNative : Original.permitsNativeFleet s (label (.authorAsk id 3)) t.fleet := by
-    rw [RuleRunner.Rules.permitsNativeFleet, writer.config]
+    unfold RuleRunner.Rules.permitsNativeFleet
+    rw [writer.config]
     exact ⟨by simp [RuleRunner.Rules.allowsNormal, writer.quiet], ask, authored, askCurrent,
       same.symm ▸ writer.slot, same.symm ▸ writer.author, ownerGuard⟩
   have trackedDrain : Original.permitsDrainFleet s (label (.authorAsk id 3)) t.fleet := by
@@ -94,7 +132,7 @@ private theorem authorStep (s : RuleRunner.State) (row : Issue) (writer : Writer
         ((world t).agents.personAskIntents number).any (fun a => decide (a.key.issue = i)) then _ else none) = some effect at captured
       by_cases exactId : number = id
       · subst number
-        rw [authored, issueKey] at captured
+        simp only [authored, Option.any, issueKey] at captured
         by_cases exactIssue : i = 0
         · subst i
           have actual : stamp id = effect := by
@@ -131,7 +169,8 @@ private theorem commitStep (s : RuleRunner.State) (row : Issue) (writer : Writer
     change put (world s).dispatch.personAsks id (some ask) id = _
     simp [put]
   have native : Original.permitsNativeFleet s (label (.commitAsk id)) t.fleet := by
-    rw [RuleRunner.Rules.permitsNativeFleet, writer.config]
+    unfold RuleRunner.Rules.permitsNativeFleet
+    rw [writer.config]
     exact ⟨by simp [RuleRunner.Rules.allowsNormal, writer.quiet], trivial⟩
   have drain : Original.permitsDrainFleet s (label (.commitAsk id)) t.fleet := by
     rw [RuleRunner.Rules.permitsDrainFleet, writer.config]
@@ -172,7 +211,8 @@ private theorem declareStep (s : RuleRunner.State) (row : Issue) (writer : Write
     (same.symm ▸ writer.author) (by rw [issueKey]; exact writer.within)
   rw [show ask.key.issue = 0 from issueKey] at move
   have allowed : Original.permitsNativeFleet s (label (.declarePersonWait 0 id 3)) (declareState s id).fleet := by
-    rw [RuleRunner.Rules.permitsNativeFleet, writer.config]
+    unfold RuleRunner.Rules.permitsNativeFleet
+    rw [writer.config]
     refine ⟨by simp [RuleRunner.Rules.allowsNormal, writer.quiet], ask, committed, issueKey, ?_,
       same.symm ▸ writer.slot, same.symm ▸ writer.author, ?_⟩
     · rw [same]; exact ⟨row, writer.rowAt, writer.keyAt, writer.active⟩
@@ -192,15 +232,17 @@ private theorem acceptStep (s : RuleRunner.State) (row : Issue) (writer : Writer
     RuleRunner.Step Original s .daemon (.fleet (label (.acceptPersonWait 0))) (acceptState s id) := by
   have accepted : (world (acceptState s id)).daemon.personWaits 0 = some id := by simp [acceptState, update, put]
   have native : Original.permitsNativeFleet s (label (.acceptPersonWait 0)) (acceptState s id).fleet := by
-    rw [RuleRunner.Rules.permitsNativeFleet, writer.config]
+    unfold RuleRunner.Rules.permitsNativeFleet
+    rw [writer.config]
     refine ⟨by simp [RuleRunner.Rules.allowsNormal, writer.quiet], id, ask, intent, committed,
       congrArg EscalationKey.issue same, accepted, ?_, same.symm ▸ writer.slot⟩
     rw [same]; exact ⟨row, writer.rowAt, writer.keyAt, writer.active⟩
   exact nativeCore (.acceptPersonWait _ 0 id intent empty) rfl trivial trivial trivial trivial writer.untracked writer.free native
     (blankCapture rfl (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl))
 
-private def dueRow : Issue := { { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ } with
-  closeBasis := { issueRevision := 2, results := put (fun _ => none) ⟨0, 2⟩ (some .holds) } }
+private def dueRow : Issue :=
+  { row := ⟨.in_progress, true, ⟨2, 0⟩⟩
+    closeBasis := { issueRevision := 2, results := put (fun _ => none) ⟨0, 2⟩ (some .holds) } }
 
 private def beforeNudge (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := dutyDepartureState merge 10
@@ -210,7 +252,8 @@ private def beforeNudge (merge : OpaqueMerge.State) : RuleRunner.State :=
 private theorem tickStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (dutyDepartureState merge 10) .daemon (.fleet .tick) (beforeNudge merge) :=
   .fleet _ (.native (.tick _)) (by intro _ attached; cases attached) rfl trivial (Or.inl rfl)
-    ⟨trivial, trivial⟩ (blankCapture rfl (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl))
+    ⟨trivial, trivial⟩ (blankCapture (s := dutyDepartureState merge 10) (t := beforeNudge merge) (e := .tick)
+      rfl (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl))
 
 private def nudged (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := beforeNudge merge
@@ -241,12 +284,25 @@ private theorem writerSteps (merge : OpaqueMerge.State) :
     WriterAt (firstAuthor merge) dueRow ∧ WriterAt (firstCommit merge) dueRow ∧
     WriterAt (firstDeclare merge) dueRow ∧ WriterAt (firstAccept merge) dueRow ∧
     WriterAt (secondAuthor merge) dueRow ∧ WriterAt (secondCommit merge) dueRow := by
-  have common := initialWriter merge
-  rcases common with ⟨_, _, active, _, auth, actor, slot, within, free, untracked, quiet, config, _, phase, epoch,
-    rowEpoch, stepless, process⟩
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-  all_goals exact ⟨rfl, rfl, active, ⟨dueRow, rfl, rfl, stepless, phase, epoch⟩, auth, actor, slot, within,
-    free, untracked, quiet, config, rfl, phase, epoch, rowEpoch, stepless, process⟩
+  have a : WriterAt (firstAuthor merge) dueRow :=
+    writerPreserved (nudged merge) dueRow (label (.authorAsk 5 3)) (world (firstAuthor merge))
+      (initialWriter merge) rfl rfl rfl rfl rfl
+  have c : WriterAt (firstCommit merge) dueRow :=
+    writerPreserved (firstAuthor merge) dueRow (label (.commitAsk 5)) (world (firstCommit merge))
+      a rfl rfl rfl rfl rfl
+  have d : WriterAt (firstDeclare merge) dueRow :=
+    writerPreserved (firstCommit merge) dueRow (label (.declarePersonWait 0 5 3)) (world (firstDeclare merge))
+      c rfl rfl rfl rfl rfl
+  have accepted : WriterAt (firstAccept merge) dueRow :=
+    writerPreserved (firstDeclare merge) dueRow (label (.acceptPersonWait 0)) (world (firstAccept merge))
+      d rfl rfl rfl rfl rfl
+  have later : WriterAt (secondAuthor merge) dueRow :=
+    writerPreserved (firstAccept merge) dueRow (label (.authorAsk 6 3)) (world (secondAuthor merge))
+      accepted rfl rfl rfl rfl rfl
+  have committed : WriterAt (secondCommit merge) dueRow :=
+    writerPreserved (secondAuthor merge) dueRow (label (.commitAsk 6)) (world (secondCommit merge))
+      later rfl rfl rfl rfl rfl
+  exact ⟨a, c, d, accepted, later, committed⟩
 
 private theorem bootToReaderWithDebt (merge : OpaqueMerge.State) (n : Nat) (bound : n ≤ 10) :
     RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (dutyDepartureState merge n) := by
@@ -284,6 +340,60 @@ theorem newerIntentKeepsAcceptedWait (merge : OpaqueMerge.State) :
   rintro ⟨_, _, _, _, _, no, _⟩
   cases no
 
+private def oldAnswered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := secondDeclare merge
+  let f := NativeDuties.recordAnswer s.fleet 5 8 oldAsk
+  { s with fleet := f, native := { s.native with
+    duties := s.native.duties.markSource (.answer 5) key 8
+    choice := s.native.captureChoice s.fleet f } }
+
+private theorem oldAnswerStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (secondDeclare merge) .dispatch (.duties (.answer 5 8)) (oldAnswered merge) :=
+  .duties _ trivial (.answer _ _ _ 5 8 oldAsk rfl rfl ⟨rfl, rfl⟩) (by intro i h; cases h)
+
+private def oldWoken (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := oldAnswered merge
+  let w := world s
+  update s (label (.wakePersonWait 0)) { w with daemon := { w.daemon with
+    personWaits := put w.daemon.personWaits 0 none } }
+
+private theorem oldWakeStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (oldAnswered merge) .daemon (.fleet (label (.wakePersonWait 0))) (oldWoken merge) := by
+  have held : (fleet (oldAnswered merge)).hasAdmittedSlot key :=
+    ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩
+  refine nativeCore (.wakePersonWait _ 0 5 rfl rfl) rfl trivial
+    ⟨5, oldAsk, dueRow, rfl, rfl, rfl, rfl, rfl, Or.inl rfl⟩
+    trivial trivial rfl rfl ⟨trivial, 5, oldAsk, rfl, rfl, rfl, rfl, held,
+      Or.inl ⟨dueRow, rfl, rfl, rfl, rfl, rfl⟩⟩ ?_
+  exact blankCapture rfl (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl)
+
+/-- The old ask can first be answered after a separate new intent was
+declared. Its actual wake clears only the accepted registration. -/
+theorem answerAndWakeAfterNewerIntent (merge : OpaqueMerge.State) :
+    let declared := secondDeclare merge
+    let answered := oldAnswered merge
+    let awake := oldWoken merge
+    RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) declared ∧
+    RuleRunner.Step Original declared .dispatch (.duties (.answer 5 8)) answered ∧
+    RegisteredWait answered key 5 ∧ ¬ CurrentWait answered key 5 ∧
+    (world answered).dispatch.personAnswers 5 = some () ∧
+    RuleRunner.Step Original answered .daemon (.fleet (label (.wakePersonWait 0))) awake ∧
+    (world awake).daemon.personWaits 0 = none ∧
+    (world awake).agents.personWaitIntents 0 = some 6 ∧
+    (world awake).dispatch.personAnswers 6 = none ∧
+    (fleet awake).occupied = (fleet declared).occupied ∧
+    DutyClock awake (.work 8) = DutyClock answered (.work 8) := by
+  obtain ⟨first, later, _, _⟩ := newerIntentKeepsAcceptedWait merge
+  have reached : RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (secondDeclare merge) := by
+    induction later with
+    | initial => exact first
+    | next _ edge prior => exact .next prior edge
+  refine ⟨reached, oldAnswerStep merge, ⟨oldAsk, rfl, rfl, rfl, rfl, ⟨dueRow, rfl, rfl, Or.inl rfl⟩⟩,
+    ?_, rfl, oldWakeStep merge, rfl, rfl, rfl, rfl, rfl⟩
+  rintro ⟨_, _, _, _, _, incompatible, _⟩
+  cases incompatible
+
+#print axioms answerAndWakeAfterNewerIntent
 #print axioms newerIntentKeepsAcceptedWait
 
 end Engine.V7.Contracts.Proofs.R9
