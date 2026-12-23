@@ -330,6 +330,7 @@ go_test(
         "window_pin_handshake_test.go",
         "window_request_life_test.go",
         "window_request_test.go",
+        "window_send_bench_test.go",
         "write_deadline_test.go",
     ],
     data = glob([
