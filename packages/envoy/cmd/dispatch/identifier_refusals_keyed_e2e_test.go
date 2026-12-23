@@ -1889,7 +1889,7 @@ func famKeyedRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded 
 			if findings := scanIdentifierLeaks(scanBody, scanHeader, hLogs, identifierLeakScanConfig{CaseID: label, Tokens: seed.SideTokens}); len(findings) != 0 {
 				t.Errorf("%s: layered R4 scanner detected leak: %s", label, formatLeakFindingsSummary(findings))
 			}
-			if res := compareIdentifierAnswers(v.w, hObs, identifierComparisonConfig{Mode: compareWToH}); !res.Equal {
+			if res := famKeyedRefusedRunWToH(t, v.w, hObs, upgraded.gateTokenExpiry(t, v.headers.Get("Authorization"))); !res.Equal {
 				t.Errorf("%s: W-to-%s comparison found %d differences: %s", label, upgraded.Input.Role, len(res.Differences), famKeyedComparisonSummary(res))
 			}
 			if base != nil {
@@ -1901,6 +1901,67 @@ func famKeyedRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded 
 				t.Errorf("%s: a refused-run repeat changed the held request_keys row", label)
 			}
 		})
+	}
+}
+
+// famKeyedRefusedRunWToH compares w, W's answer to a refused run's request, with h, H's answer to
+// it on the database W seeded. Where the request presents a personal token H resolves, expires is
+// its expiry (identifierGateTokenExpiry), which H's limited-token gate names on the answer before
+// the keyed layer copies W's kept headers over it, and W's kept headers hold no such header: WB-54
+// holds H's Dispatch-Token-Expires to exactly that value and W's to none. Where expires is empty,
+// the header on either side stays a difference.
+func famKeyedRefusedRunWToH(t testing.TB, w, h identifierObservedAnswer, expires string) identifierComparisonResult {
+	t.Helper()
+	cfg := identifierComparisonConfig{Mode: compareWToH}
+	if expires != "" {
+		at, err := time.Parse(time.RFC3339Nano, expires)
+		if err != nil {
+			t.Fatalf("the gate's token expiry %q is no RFC 3339 time: %v", expires, err)
+		}
+		cfg.CompatRules = []identifierCompatibilityRule{wtobWB54Rule(at, expires)}
+	}
+	return compareIdentifierAnswers(w, h, cfg)
+}
+
+// TestFamKeyedRefusedRunWToHHoldsTheGatesTokenExpiry holds the refused run's W-to-H comparison
+// (famKeyedRefusedRunWToH) to WB-54 on H's Dispatch-Token-Expires: H's answer passes naming the
+// expiry of the token the request presents where W's names none, and each other answer fails by
+// name: H's header absent, another value or two lines, the header on W, and the header on H where
+// the request presents no personal token.
+func TestFamKeyedRefusedRunWToHHoldsTheGatesTokenExpiry(t *testing.T) {
+	t.Parallel()
+	const (
+		expires = "2027-03-23T08:02:36.364765Z"
+		path    = "header:" + identifierTokenExpiresHeader
+	)
+	answer := func(expiries ...string) identifierObservedAnswer {
+		h := http.Header{"Content-Type": {"application/json"}}
+		for _, value := range expiries {
+			h.Add(identifierTokenExpiresHeader, value)
+		}
+		return identifierObservedAnswer{Method: http.MethodPatch, Status: http.StatusOK, Header: h, Body: []byte("{}\n")}
+	}
+	res := famKeyedRefusedRunWToH(t, answer(), answer(expires), expires)
+	if !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Path == path && b.Source == "WB-54" }) {
+		t.Fatalf("H naming the presented token's expiry must bind under WB-54: %v %v", res.Differences, res.Bindings)
+	}
+	for _, c := range []struct {
+		name, names string
+		w, h        identifierObservedAnswer
+		expires     string
+	}{
+		{"the-expiry-absent-on-h", "compat rule WB-54", answer(), answer(), expires},
+		{"another-value-on-h", "compat rule WB-54", answer(), answer("2027-03-23T07:01:18.955291Z"), expires},
+		{"two-lines-on-h", "compat rule WB-54", answer(), answer(expires, expires), expires},
+		{"the-header-on-w", "compat rule WB-54", answer(expires), answer(expires), expires},
+		{"the-header-where-no-personal-token-is-presented", path + " presence mismatch", answer(), answer(expires), ""},
+	} {
+		res := famKeyedRefusedRunWToH(t, c.w, c.h, c.expires)
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, c.names) }) {
+			t.Errorf("%s must fail naming %q: %v", c.name, c.names, res.Differences)
+			continue
+		}
+		t.Logf("must-fail control %s: %v", c.name, res.Differences)
 	}
 }
 
