@@ -608,7 +608,10 @@ theorem repeatedReleaseFencesSend (merge : OpaqueMerge.State) (id : SessionId) :
     rw [off] at on
     cases on
   case dutyInput => cases ‹NativeDuties.Duty› <;> cases selected
-  case duties => cases ‹NativeDuties.Event› <;> cases selected
+  case duties =>
+    cases ‹NativeDuties.Event› <;> first
+    | cases selected
+    | cases ‹NativeDuties.Duty› <;> cases selected
 
 #print axioms repeatedReleaseFencesSend
 
@@ -624,6 +627,7 @@ private theorem gapRecordsPending {s : RuleRunner.State} {episode : Nat} (h : Pa
       | _, _, _, _ => none
     | _, _ => (ended s episode).native.releasePending) 3 = some (episode, ticket)
   rw [cfg]
+  dsimp only
   obtain ⟨ticketAt, unsent, unanswered, attempt⟩ := h.pending
   rw [ticketAt, unsent, unanswered, attempt] <;> simp
 
@@ -968,9 +972,9 @@ private theorem shareGrantPrefix (merge : OpaqueMerge.State) (n : Nat) (early : 
   have edge := grantLaunchStep merge n (by omega)
   rcases n with _ | _ | _ | _ | _ | n
   · exact shareFleetEdge edge (fun _ h => h)
-  · cases edge with
-    | eligibility authorized native payload apply mode drain =>
-      exact .eligibility _ _ authorized (.native (Audit.originalStep native)) payload apply mode drain
+  · cases edge
+    exact .eligibility _ _ (by assumption) (.native (Audit.originalStep (by assumption)))
+      (by assumption) (by assumption) (by assumption) (by assumption)
   · exact shareFleetEdge edge (fun _ h => h)
   · exact shareFleetEdge edge (fun _ h => h)
   · exact shareFleetEdge edge (fun _ h => ⟨h.1, rfl, h.2.2⟩)
@@ -1090,7 +1094,8 @@ def repeatedReleaseFromBoot (merge : OpaqueMerge.State) : Runner skipsDrain wher
       · have here : ¬ n < 13 := by omega
         have next : ¬ n + 1 < 13 := by omega
         have advance : n + 1 - 13 = n - 13 + 1 := by omega
-        simpa only [spliceRelease, here, next, ite_false, Nat.not_lt_zero, advance] using
+        have uniform : (repeatedRun merge).originalUntil = 0 := rfl
+        simpa only [spliceRelease, here, next, ite_false, Nat.not_lt_zero, advance, uniform] using
           (repeatedRun merge).valid (n - 13)
 
 theorem repeatedReleaseBoots (merge : OpaqueMerge.State) : Boots (repeatedReleaseFromBoot merge) := by
@@ -1159,8 +1164,8 @@ theorem repeatedReleaseFromBootKeepsExactTicket (merge : OpaqueMerge.State) (inp
     · rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
       all_goals first
       | omega
-      | (have missing := written.2.1; cases missing)
-      | (have allocated := written.1; cases allocated)
+      | (have missing := written.2.1; cases missing; done)
+      | (have allocated := written.1; cases allocated; done)
       have same : ticket = candidate := Option.some.inj written.2.1
       subst candidate
       have fixed : issue = row := Option.some.inj found
