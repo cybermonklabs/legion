@@ -1,7 +1,5 @@
 @import "tailwindcss";
 @import "@legion/design/theme.css";
-/* Keep the typography exclusion a class selector: changing the editor's focus class must not
-   restyle every block of the document. */
 @plugin "@tailwindcss/typography";
 
 /* A screen too narrow or too short for a wide sticky panel: a phone in either orientation, or a

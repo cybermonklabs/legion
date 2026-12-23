@@ -690,7 +690,6 @@ function describeSavedRow(press: NamedWritePress, main: Element): SavedRowTarget
       };
     }
     case TIMING_MARK.issueComment: {
-      // The document margin sits beside main, and can draw the result of its own composer.
       const margin =
         press.target instanceof Element ? press.target.closest("[data-margin-sheet]") : null;
       return {

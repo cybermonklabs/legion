@@ -49,7 +49,6 @@ export function visible(element: Element, allowPendingMarkdown = false): boolean
   return rect.bottom > clip.top && rect.top < clip.bottom;
 }
 
-/** A fixed phone thread is inside the sheet in the DOM, but outside its scroll clip. */
 function visibleInMargin(element: Element, rect: DOMRect): boolean {
   let top = Math.max(rect.top, 0);
   let left = Math.max(rect.left, 0);
