@@ -109,19 +109,17 @@ func podKindOf(labels map[string]string) (podKind, error) {
 		labelIssue, labels[labelIssue], labelTree, labels[labelTree], labelRole, labels[labelRole])
 }
 
-// keptVolume is the one rule that decides whether a launch keeps its volume: an issue pod (kind)
-// that runs in a microVM (microVM, launch.microVM) under keep_volume (MicroVM.KeepVolume). Its
-// disk is then a claim that its Sandbox owns and that outlives the pod (issuePod.disk), and its
-// shape records the setting (podShape). A gVisor pod keeps the ephemeral volume of its own. The
-// controller's pod ignores the setting: its volume is its Sandbox's in every case
-// (controllerPod.disk).
-func keptVolume(kind podKind, microVM *MicroVM) bool {
+// keptVolume is whether a non-virtual microVM issue pod keeps its workspace volume under
+// keep_volume. Its Sandbox owns the claim (issuePod.disk), and its shape records it (podShape).
+// A virtual or gVisor issue pod instead owns its own ephemeral volume.
+// The controller's pod ignores this setting: its Sandbox always owns its volume.
+func keptVolume(kind podKind, microVM *MicroVM, virtual bool) bool {
 	_, issue := kind.(issuePod)
-	return issue && microVM != nil && microVM.KeepVolume
+	return issue && microVM != nil && microVM.KeepVolume && !virtual
 }
 
 // keepsVolume is whether l's pod keeps its volume (keptVolume).
-func (l launch) keepsVolume() bool { return keptVolume(l.kind, l.microVM) }
+func (l launch) keepsVolume() bool { return keptVolume(l.kind, l.microVM, l.virtual != nil) }
 
 // keptTemplate is the one rule of the stored side: whether a claim template, by its name and the
 // value of its labelVolume label ("" for none), is an issue's kept volume. That is the one `issue`

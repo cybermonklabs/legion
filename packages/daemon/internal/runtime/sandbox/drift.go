@@ -163,12 +163,12 @@ type sandboxMetadataShape struct {
 // this once per kind and sandbox, as it is built, and keeps what it answers (podShapes,
 // r.podShapes): the pod template that records a shape and the sweep that compares one read that
 // string.
-func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
+func podShape(r *Runtime, kind podKind, microVM *MicroVM, virtual bool) string {
 	var where *sandboxShape
 	if microVM != nil {
 		where = &sandboxShape{
 			RuntimeClass: microVM.RuntimeClass, DefaultMemory: microVM.DefaultMemory,
-			ComputeClass: microVM.ComputeClass, StorageClass: microVMDiskClass(kind, microVM), KeepVolume: keptVolume(kind, microVM),
+			ComputeClass: microVM.ComputeClass, StorageClass: microVMDiskClass(kind, microVM), KeepVolume: keptVolume(kind, microVM, virtual),
 		}
 		if endpoint := microVM.Metadata; endpoint != nil {
 			where.Metadata = &sandboxMetadataShape{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
@@ -190,28 +190,25 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
 }
 
 // podShapeKey is what picks the shape a pod is built from and compared with (r.podShapes): its
-// kind, and the sandbox it runs in. An issue pod has one shape per sandbox, and so has the
-// controller's pod, whose sandbox is the project's type (SandboxConfig.Controller).
+// kind, sandbox and whether it mounts a virtual workspace.
 type podShapeKey struct {
 	kind    podKind
 	sandbox SandboxType
+	virtual bool
 }
 
-// podShapes are the shapes the runtime's pods are built from now, each encoded once (podShape):
-// an issue pod's in gVisor and, where the configuration names a microvm block, in a microVM, and
-// the controller's pod's in gVisor and, where the project's type is microvm
-// (SandboxConfig.Controller), in a microVM. Without that last key a microVM controller's template
-// would record no shape, which podShapeDrift reads as no drift, so no launch would ever move the
-// controller's pod into or out of a microVM.
+// podShapes are the shapes the runtime's pods are built from now, each encoded once. Include the
+// virtual microVM shape even with no selector: a live virtual pod can outlast its selector.
 func podShapes(r *Runtime) map[podShapeKey]string {
 	shapes := map[podShapeKey]string{
-		{kind: issuePod{}, sandbox: SandboxGVisor}:      podShape(r, issuePod{}, nil),
-		{kind: controllerPod{}, sandbox: SandboxGVisor}: podShape(r, controllerPod{}, nil),
+		{kind: issuePod{}, sandbox: SandboxGVisor}:      podShape(r, issuePod{}, nil, false),
+		{kind: controllerPod{}, sandbox: SandboxGVisor}: podShape(r, controllerPod{}, nil, false),
 	}
 	if microVM := r.sandboxConfig.MicroVM; microVM != nil {
-		shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM}] = podShape(r, issuePod{}, microVM)
+		shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM}] = podShape(r, issuePod{}, microVM, false)
+		shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM, virtual: true}] = podShape(r, issuePod{}, microVM, true)
 		if r.sandboxConfig.Controller() == SandboxMicroVM {
-			shapes[podShapeKey{kind: controllerPod{}, sandbox: SandboxMicroVM}] = podShape(r, controllerPod{}, microVM)
+			shapes[podShapeKey{kind: controllerPod{}, sandbox: SandboxMicroVM}] = podShape(r, controllerPod{}, microVM, false)
 		}
 	}
 	return shapes
@@ -222,19 +219,17 @@ func podShapes(r *Runtime) map[podShapeKey]string {
 // type.
 func (l launch) shapeKey() podShapeKey {
 	if l.microVM != nil {
-		return podShapeKey{kind: l.kind, sandbox: SandboxMicroVM}
+		return podShapeKey{kind: l.kind, sandbox: SandboxMicroVM, virtual: l.virtual != nil}
 	}
 	return podShapeKey{kind: l.kind, sandbox: SandboxGVisor}
 }
 
-// storedShapeKey is the key of the shape the issue pod of the stored Sandbox u is compared with
-// now: the issue pod's in the sandbox the configuration now gives the issue the Sandbox is labelled
-// with (labelIssue, SandboxConfig.ofIssueLabel), the issue a launch decides its pod's sandbox from
-// (prepare). PodDrift, its one caller, asks it only of a pod a round covers (roundCovers), an issue
-// pod.
-func (r *Runtime) storedShapeKey(u *unstructured.Unstructured) podShapeKey {
+// storedShapeKey compares the live issue pod against the configured sandbox for its issue, but uses
+// the pod's actual workspace mode: a selector change does not move its workspace or retain its disk.
+func (r *Runtime) storedShapeKey(u *unstructured.Unstructured, pod *corev1.Pod) podShapeKey {
 	label, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", labelIssue)
-	return podShapeKey{kind: issuePod{}, sandbox: r.sandboxConfig.ofIssueLabel(label)}
+	where := r.sandboxConfig.ofIssueLabel(label)
+	return podShapeKey{kind: issuePod{}, sandbox: where, virtual: where == SandboxMicroVM && pod.Labels[labelWorkspace] == workspaceVirtual}
 }
 
 // ofIssueLabel is Of for the issue whose legion.dev/issue label holds label. The label holds an
@@ -514,7 +509,7 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 		return nil, nil
 	}
 	var drifted runtime.DriftReasons
-	shape := r.storedShapeKey(u)
+	shape := r.storedShapeKey(u, pod)
 	annotations, _, _ := unstructured.NestedStringMap(u.Object, "spec", "podTemplate", "metadata", "annotations")
 	if annotations[podShapeAnnotation] != r.podShapes[shape] {
 		// Only a template whose recorded shape differs is decoded. shapeDrift reads that recorded

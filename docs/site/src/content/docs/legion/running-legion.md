@@ -831,7 +831,7 @@ Dispatch read them, delete the files, then install every App from
   conversation, which the session database holds. The daemon releases an idle pod only when a read
   of its workspace finds no unpushed work, and saves and restores nothing. The daemon-launched
   controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
-  A microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
+  A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
   exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
   goes when the issue leaves the workflow or when the daemon resets it after a failed init
   container (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
@@ -1229,8 +1229,8 @@ What each part is for:
   Both names are compared without case, wherever the daemon compares a repository name. The
   daemon also writes each pair's `to` over its `from` in its stored records, once: at boot, for
   every issue that has no live pod then (under tmux, no workspace under the old name), and when an
-  issue's pod ends, for that issue. Under `runtime.kubernetes.sandbox.microvm.keep_volume: true`,
-  an idle release keeps the issue's Sandbox and its volume for the issue's next pod. That pod
+  issue's pod ends, for that issue. When the issue has a kept checkout volume, an idle release
+  keeps the issue's Sandbox and its volume for the issue's next pod. That pod
   mounts the volume, and the workspace on it is under the old name. So such an issue keeps its old
   name until no kept volume is left. The pass at the issue's close, or a later boot, writes it then.
   Until it does, the pass's `left` count can stay above 0.

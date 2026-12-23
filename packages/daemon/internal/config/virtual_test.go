@@ -56,19 +56,20 @@ func TestVirtualRefusedOutsideMicroVM(t *testing.T) {
 	}
 }
 
-// A virtual block is refused beside `microvm.keep_volume: true`, naming why and what lifts it: a
-// virtual pod's edits jj has not snapshotted are on vws-disk, which goes with the pod, so a kept
-// volume would not keep them. The control is the same project with keep_volume false, which loads.
-func TestVirtualRefusedBesideKeptVolumes(t *testing.T) {
-	const block = "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm, keep_volume: %s}\n      virtual: {issues: [LEGSMOKE-9]}\n"
-	const want = "runtime.kubernetes.sandbox.virtual cannot be set while runtime.kubernetes.sandbox.microvm.keep_volume is true:" +
-		" a virtual pod's edits that jj has not snapshotted are on vws-disk, which goes with the pod, so a kept volume would not keep them;" +
-		" this lifts once vwsd adopts a workspace's upper layer again on a kept disk and Legion keeps vws-disk with the issue's Sandbox"
-	if _, err := LoadForValidation(writeConfigFile(t, kubernetesFile+fmt.Sprintf(block, "true")), noEnv); err == nil || err.Error() != want {
-		t.Fatalf("LoadForValidation error = %v, want %q", err, want)
-	}
-	if _, err := LoadForValidation(writeConfigFile(t, kubernetesFile+fmt.Sprintf(block, "false")), noEnv); err != nil {
-		t.Fatalf("the control, the same block with keep_volume false: LoadForValidation = %v, want it loaded", err)
+func TestVirtualSelectionAlongsideKeptVolumes(t *testing.T) {
+	const block = "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm, keep_volume: %t}\n      virtual: {issues: [LEGSMOKE-9]}\n"
+	for _, keep := range []bool{false, true} {
+		cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+fmt.Sprintf(block, keep)), noEnv)
+		if err != nil {
+			t.Fatalf("LoadForValidation with keep_volume %t: %v", keep, err)
+		}
+		sandbox := cfg.Runtime.Kubernetes.Sandbox
+		if sandbox.MicroVM.KeepVolume != keep {
+			t.Errorf("KeepVolume = %t, want %t", sandbox.MicroVM.KeepVolume, keep)
+		}
+		if !sandbox.VirtualWorkspace("LEGSMOKE-9", "acme/widgets") || sandbox.VirtualWorkspace("LEGSMOKE-8", "acme/widgets") {
+			t.Errorf("virtual selector should match only LEGSMOKE-9 with keep_volume %t", keep)
+		}
 	}
 }
 

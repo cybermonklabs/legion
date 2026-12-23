@@ -1,6 +1,6 @@
 # A kept volume on a microVM pod
 
-`runtime.kubernetes.sandbox.microvm.keep_volume` makes the volume of a microVM issue pod outlive the pod.
+`runtime.kubernetes.sandbox.microvm.keep_volume` makes a checkout volume outlive its microVM issue pod.
 Its default is `false`, and with `false` or with no key each pod has the disk that [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) describes.
 The loader refuses a value that is not a boolean: `runtime.kubernetes.sandbox.microvm.keep_volume must be true or false`.
 `legion config reference --json` prints the key, and `legion state --json` shows it as `keep_volume` in the `microvm` block of `settings.runtime.kubernetes.sandbox`.
@@ -16,10 +16,9 @@ runtime:
         keep_volume: true                      # the default is false
 ```
 
-Only an issue pod that runs in a microVM keeps its volume ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
-That is an issue pod of a `microvm` project that `canary_issues` does not name, and an issue pod of a `gvisor` project that `canary_issues` names.
-A gVisor issue pod keeps its own ephemeral volume, whatever the key says.
-The key changes nothing for the controller's pod, a repository cache pod or the image probe's pod.
+Only a microVM issue pod with a checkout can keep its volume. This includes a microVM canary on a gVisor project ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
+Virtual and gVisor issue pods use ephemeral volumes. The key changes nothing for the controller, repository cache or image probe pods.
+When the virtual selector names an issue with a kept checkout volume, its next pod keeps using the checkout while `keep_volume` is true ([A virtual workspace](a-virtual-workspace.md#a-virtual-workspace)).
 
 **The claim.**
 The volume is the claim `issue-<sandbox name>`, which is `issue-legion-<project>-<issue key lowercased>` (`IssueClaimName`, `names.go`).

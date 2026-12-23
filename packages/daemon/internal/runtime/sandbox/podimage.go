@@ -210,7 +210,8 @@ func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
 		return false
 	}
 	label, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", labelIssue)
-	want := IssueDisks{Sandbox: r.sandboxConfig, StorageClass: r.storageClass, Volume: r.volumeSize}.templates(r.project, label)
+	mode, _, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "metadata", "labels", labelWorkspace)
+	want := IssueDisks{Sandbox: r.sandboxConfig, StorageClass: r.storageClass, Volume: r.volumeSize}.templates(r.project, label, mode == workspaceVirtual)
 	return diskShapeChange(held, want) == ""
 }
 

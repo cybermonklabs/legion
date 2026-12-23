@@ -507,7 +507,7 @@ runtime:
     #     storage_class: example-microvm-disk # the class of a microVM issue pod's workspace volume.
     #                                  # The default is storage_class above. The controller's disk
     #                                  # stays on storage_class in either sandbox.
-    #     keep_volume: false           # true: a microVM issue pod's volume outlives the pod.
+    #     keep_volume: false           # true: a non-virtual microVM issue pod's volume outlives the pod.
     #                                  # docs/kubernetes/a-kept-volume-on-a-microvm-pod.md, A kept volume on a microVM pod.
     #     metadata:                    # optional: a microVM pod's launcher serves the metadata
     #                                  # server's paths inside the pod. The pod then gets its
@@ -532,9 +532,9 @@ runtime:
     #   virtual:                       # optional: microVM issue pods that mount a virtual workspace
     #                                  # at /vws/workspaces/<owner>/<repo>/<issue>, served by a
     #                                  # privileged vws sidecar, in place of a checkout. The image
-    #                                  # must hold vwsd at /opt/lattice/bin/vwsd. Refused beside
-    #                                  # microvm.keep_volume: true, which would not keep a virtual
-    #                                  # pod's edits jj has not snapshotted (a-virtual-workspace.md).
+    #                                  # must hold vwsd at /opt/lattice/bin/vwsd. A virtual pod's
+    #                                  # disks end with its pod, regardless of microvm.keep_volume.
+    #                                  # An existing kept checkout stays in use (a-virtual-workspace.md).
     #     issues: [WIDGETS-12]         # exact issue keys, each named once. Each must run in a microVM.
     #     repositories: [acme/widgets] # every issue of each. Refused unless type is microvm.
     #     disk_size: 64Gi              # the raw block device each such pod claims on the microvm

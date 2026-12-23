@@ -48,8 +48,8 @@ runtime:
   Left out, it is `runtime.kubernetes.storage_class`.
   The controller's disk stays on `runtime.kubernetes.storage_class` in either sandbox ("The disk", below).
 
-- `microvm.keep_volume` makes a microVM issue pod's workspace volume a claim that the issue's Sandbox owns, which outlives the pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
-  It is `false` by default, and a gVisor pod's volume ends with its pod whatever it says.
+- `microvm.keep_volume` makes a checkout pod's workspace volume a claim that the issue's Sandbox owns, so it outlives the pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+  It is `false` by default and applies only to microVM issue pods without a virtual workspace.
 
 - `microvm.metadata` turns on the pod-local metadata endpoint ([The pod-local metadata endpoint](the-pod-local-metadata-endpoint.md#the-pod-local-metadata-endpoint)).
 
@@ -142,7 +142,7 @@ Both sit on `spec.podTemplate.metadata` alone — never on the Sandbox, its Secr
 **The disk.**
 A microVM issue pod's workspace volume, its generic ephemeral volume, is of `microvm.storage_class`, else of `storage_class`, at `issue_volume` (`claimSpec`, `manifest.go`).
 `claimSpec` is the one place an issue disk's claim takes its class from, for a launch (`diskSpec`) and for the boot census, so a source of the issue disk added later takes its class from the same place.
-The kept volume is such a source: with `microvm.keep_volume: true`, the volume is a claim that the issue's Sandbox owns and that outlives the pod, of the class and size that `claimSpec` gives ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+With `microvm.keep_volume: true`, a checkout pod's volume is a claim that the issue's Sandbox owns and that outlives the pod, of the class and size that `claimSpec` gives ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 The controller's disk is always of `storage_class`.
 That disk is the claim template the controller's Sandbox owns, and `spec.volumeClaimTemplates` is immutable in the CRD, so a class that followed the controller's sandbox would need a new Sandbox at each change of `type`, and the delete of the old Sandbox takes the controller's volume with it.
 So a microVM controller pod mounts a disk of `storage_class` on a node of `microvm.compute_class`, and the nodes of that ComputeClass must attach disks of `storage_class` (dispatch://INFRA-3728).
@@ -169,10 +169,10 @@ Guest kernel parameters are not part of the recorded shape.
 A pod recreated from an existing template keeps that template's parameters; a change to the parameters takes effect when the daemon renders a new template and creates a pod from it.
 A microVM controller pod's member holds no StorageClass, since its disk stays on `storage_class` ("The disk", above), and no `keep_volume`, which changes nothing for the controller's pod.
 A gVisor pod's shape holds no `sandbox` member, so it reads byte for byte as a shape recorded before the block existed, and adding the block drifts no gVisor pod.
-The sweep compares each issue pod with the shape of the sandbox the configuration now gives the pod's issue (`storedShapeKey`, `drift.go`).
+The sweep compares each issue pod with the configured sandbox for the issue, using the live pod's workspace mode (`storedShapeKey`, `drift.go`).
 So a change of an issue's sandbox, through `canary_issues` or `type`, drifts each pod it moves, and no other pod.
 The drift reads `sandbox null, now {…}` for a pod that moves into a microVM, and `sandbox {…}, now null` for one that moves back.
-A change of `microvm.compute_class`, `microvm.runtime_class`, `microvm.default_memory`, `microvm.storage_class`, `microvm.keep_volume` or `microvm.metadata` drifts each microVM issue pod alone.
+A change of `microvm.compute_class`, `microvm.runtime_class`, `microvm.default_memory`, `microvm.storage_class` or `microvm.metadata` drifts each microVM issue pod. A change of `microvm.keep_volume` drifts only a microVM issue pod with a checkout.
 A shape with `keep_volume` off reads byte for byte as one recorded before the key existed, so the release that adds the key drifts no pod.
 Every microVM pod's shape records its guest memory, so the release that adds `runtime_class` and `default_memory` drifts each microVM pod built before it, which carries no Kata annotation: each such issue pod drains as below, and a microVM controller pod moves at its next launch that installs nothing, as for a change of either key.
 With `microvm.storage_class` left out, the microVM issue pods take `storage_class`, so a change of `storage_class` drifts each microVM issue pod, and still no gVisor pod.

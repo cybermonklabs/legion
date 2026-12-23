@@ -400,10 +400,9 @@ type MicroVMConfig struct {
 	// `microvm.storage_class`, else Kubernetes.StorageClass, which the loader fills in. The
 	// controller's disk stays on Kubernetes.StorageClass in either sandbox.
 	StorageClass string
-	// KeepVolume is `microvm.keep_volume`: when true, each microVM issue pod's workspace volume is
-	// a claim that the issue's Sandbox owns. The claim stays through the pod's ends and the
-	// issue's idle releases, and Kubernetes deletes it with the Sandbox. False when the file sets
-	// none. It applies to a microVM issue pod alone: a gVisor pod and the controller's pod ignore it.
+	// KeepVolume keeps the workspace volume of a non-virtual microVM issue pod on its Sandbox.
+	// It stays through pod ends and idle releases and is deleted with the Sandbox. Virtual issue
+	// pods, gVisor pods and the controller's pod ignore this setting. The default is false.
 	KeepVolume bool
 	// Metadata is the metadata endpoint a microVM pod's launcher serves on the pod itself; nil
 	// when the file names none.
@@ -449,10 +448,9 @@ const (
 // namespace git-cache (INFRA-4651's design, step 9).
 const defaultVirtualGitCache = "https://git-cache-serving.git-cache.svc.cluster.local"
 
-// VirtualWorkspace reports whether issue's pod, of repository repo, mounts a virtual workspace:
-// the block names the issue's exact key or the repository in any case, and the pod runs in a
-// microVM. The loader refuses a named issue whose pod runs in gVisor; it cannot tell the
-// repository of a canary a microVM project moves into gVisor, which this answers false for.
+// VirtualWorkspace reports whether the config selects issue or repo for virtual mode in a microVM.
+// Issue keys match exactly; repository names are case-insensitive. It does not read live pod mode
+// or existing kept checkout volumes. A canary moved into gVisor never matches a repository selector.
 func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
 	v := c.Virtual
 	if v == nil || !c.runsInMicroVM(issue) {
@@ -1362,13 +1360,6 @@ const (
 func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error) {
 	if value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping", virtualKey)
-	}
-	// A virtual pod's edits that jj has not yet snapshotted are in vwsd's upper layer on vws-disk,
-	// a claim the pod's end deletes, while a kept volume tells the issue's next pod it finds the
-	// work the last one left. Until vwsd adopts a workspace's upper layer again on a kept disk and
-	// the pod keeps vws-disk with the Sandbox, the two are not set together.
-	if sandbox.MicroVM != nil && sandbox.MicroVM.KeepVolume {
-		return nil, fmt.Errorf("%s cannot be set while %s.keep_volume is true: a virtual pod's edits that jj has not snapshotted are on vws-disk, which goes with the pod, so a kept volume would not keep them; this lifts once vwsd adopts a workspace's upper layer again on a kept disk and Legion keeps vws-disk with the issue's Sandbox", virtualKey, microVMKey)
 	}
 	fields, err := describedMembers(value, virtualKey, virtualKey)
 	if err != nil {

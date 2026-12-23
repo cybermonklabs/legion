@@ -90,9 +90,8 @@ type MicroVM struct {
 	// its Kata hypervisor for (kataDefaultMemoryAnnotation), which the loader settles for a block
 	// that names none.
 	DefaultMemory int
-	// KeepVolume is microvm.keep_volume. It applies to an issue pod that runs in a microVM alone:
-	// that pod's volume is then a claim that the issue's Sandbox owns, and the claim outlives the
-	// pod. A gVisor pod and the controller's pod ignore it.
+	// KeepVolume is microvm.keep_volume. It applies to non-virtual microVM issue pods: the
+	// issue's Sandbox owns the workspace claim, which outlives the pod.
 	KeepVolume bool
 	Metadata   *MetadataEndpoint
 }
@@ -117,9 +116,9 @@ type Virtual struct {
 	GitCache             string
 }
 
-// VirtualWorkspace reports whether issue's pod, of repository repo, mounts a virtual workspace:
-// the block names the issue's exact key or the repository in any case, and the pod runs in a
-// microVM (Of), the one sandbox whose kernel the vws sidecar can mount in.
+// VirtualWorkspace reports whether the config selects issue or repo for virtual mode in a microVM.
+// The launch honors an existing kept checkout (relaunch), and each live pod reports its actual
+// workspace mode through VirtualWorkspaceOf.
 func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
 	v := c.Virtual
 	if v == nil || c.Of(issue) != SandboxMicroVM {

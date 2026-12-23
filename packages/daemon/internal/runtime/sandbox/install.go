@@ -118,18 +118,15 @@ func (o Options) IssueDisks() IssueDisks {
 	return IssueDisks{Sandbox: o.Sandbox, StorageClass: o.StorageClass, Volume: o.IssueVolume}
 }
 
-// templates are the claim templates that the launch of the issue whose legion.dev/issue label
-// holds label renders (issuePod.disk), with the sandbox that prepare decides for that issue
-// (SandboxConfig.ofIssueLabel): the kept volume's (keptVolumeTemplates) where that launch keeps
-// its volume (keptVolume), on the class and at the size claimSpec gives, and none otherwise. The
-// census runs before any runtime is built, so it renders them from the configuration alone. The
-// stored label is already a label value, so it labels the template as it is.
-func (d IssueDisks) templates(project, label string) []volumeClaimTemplate {
+// templates are the claim templates for the issue whose legion.dev/issue label holds label, in
+// the configured sandbox and the stored template's workspace mode. The boot census has no new
+// launch to consult. The stored label is already a label value, so it labels the claim as it is.
+func (d IssueDisks) templates(project, label string, virtual bool) []volumeClaimTemplate {
 	var microVM *MicroVM
 	if d.Sandbox.ofIssueLabel(label) == SandboxMicroVM {
 		microVM = d.Sandbox.MicroVM
 	}
-	if !keptVolume(issuePod{}, microVM) {
+	if !keptVolume(issuePod{}, microVM, virtual) {
 		return nil
 	}
 	return keptVolumeTemplates(project, label, claimSpec(d.StorageClass, d.Volume, issuePod{}, microVM))
@@ -255,7 +252,8 @@ func treeVolumeLayout(object unstructured.Unstructured, kind podKind, project st
 	if !issue {
 		return "", ""
 	}
-	return "", diskShapeChange(held, disks.templates(project, object.GetLabels()[labelIssue]))
+	mode, _, _ := unstructured.NestedString(object.Object, "spec", "podTemplate", "metadata", "labels", labelWorkspace)
+	return "", diskShapeChange(held, disks.templates(project, object.GetLabels()[labelIssue], mode == workspaceVirtual))
 }
 
 // legacyIssueSandbox is why object's pod is not the one this runtime builds for kind, the kind its

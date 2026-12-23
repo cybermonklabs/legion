@@ -311,35 +311,35 @@ func TestPodShapeEncodesEqualConfigurationsIdentically(t *testing.T) {
 	keys := []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage}
 	first := spelled("2", "8Gi", "6Gi", "200Gi", keys...)
 	again := spelled("2", "8Gi", "6Gi", "200Gi", keys[2], keys[1], keys[0])
-	if podShape(first, issuePod{}, nil) != podShape(again, issuePod{}, nil) {
-		t.Fatalf("two spellings of one configuration encode differently:\n%s\n%s", podShape(first, issuePod{}, nil), podShape(again, issuePod{}, nil))
+	if podShape(first, issuePod{}, nil, false) != podShape(again, issuePod{}, nil, false) {
+		t.Fatalf("two spellings of one configuration encode differently:\n%s\n%s", podShape(first, issuePod{}, nil, false), podShape(again, issuePod{}, nil, false))
 	}
-	if got, repeated := podShape(first, issuePod{}, nil), podShape(first, issuePod{}, nil); got != repeated {
+	if got, repeated := podShape(first, issuePod{}, nil, false), podShape(first, issuePod{}, nil, false); got != repeated {
 		t.Fatalf("one configuration encodes differently twice:\n%s\n%s", got, repeated)
 	}
 
 	// The same amounts, spelled otherwise: the quantities are canonical, so the text is the same
 	// and the pod has drifted from nothing.
 	otherwise := spelled("2", "8192Mi", "6144Mi", "204800Mi", keys...)
-	if podShape(first, issuePod{}, nil) != podShape(otherwise, issuePod{}, nil) {
-		t.Fatalf("the same amounts spelled otherwise encode differently:\n%s\n%s", podShape(first, issuePod{}, nil), podShape(otherwise, issuePod{}, nil))
+	if podShape(first, issuePod{}, nil, false) != podShape(otherwise, issuePod{}, nil, false) {
+		t.Fatalf("the same amounts spelled otherwise encode differently:\n%s\n%s", podShape(first, issuePod{}, nil, false), podShape(otherwise, issuePod{}, nil, false))
 	}
 	built := &sandbox{Spec: sandboxSpec{PodTemplate: podTemplate{
-		Metadata: podMetadata{Annotations: map[string]string{podShapeAnnotation: podShape(first, issuePod{}, nil)}},
+		Metadata: podMetadata{Annotations: map[string]string{podShapeAnnotation: podShape(first, issuePod{}, nil, false)}},
 	}}}
-	if drifted := podShapeDrift(built, podShape(otherwise, issuePod{}, nil)); len(drifted) > 0 {
+	if drifted := podShapeDrift(built, podShape(otherwise, issuePod{}, nil, false)); len(drifted) > 0 {
 		t.Errorf("podShapeDrift = %q, want nothing: the same amounts spelled otherwise are the same configuration", drifted)
 	}
 
 	// A recorded shape that holds a key no field of podShapeRecord reads, such as `roles`, decodes,
 	// and reads as no drift: neither one that breaks nor a shape that cannot be read.
 	withRoles := &sandbox{Spec: sandboxSpec{PodTemplate: podTemplate{Metadata: podMetadata{Annotations: map[string]string{
-		podShapeAnnotation: strings.TrimSuffix(podShape(first, issuePod{}, nil), "}") + `,"roles":["checker"]}`,
+		podShapeAnnotation: strings.TrimSuffix(podShape(first, issuePod{}, nil, false), "}") + `,"roles":["checker"]}`,
 	}}}}}
-	if drifted := podShapeDrift(withRoles, podShape(first, issuePod{}, nil)); len(drifted) > 0 {
+	if drifted := podShapeDrift(withRoles, podShape(first, issuePod{}, nil, false)); len(drifted) > 0 {
 		t.Errorf("podShapeDrift of a shape that records roles = %+v, want no reason", drifted)
 	}
-	if podImageDrift(withRoles, podShape(first, issuePod{}, nil)) {
+	if podImageDrift(withRoles, podShape(first, issuePod{}, nil, false)) {
 		t.Error("podImageDrift of a shape that records roles = true, want false: its image is the configured one")
 	}
 }
@@ -369,16 +369,16 @@ func TestPodShapeIgnoresTheCacheTrimmersSettings(t *testing.T) {
 		kind    podKind
 		microVM *MicroVM
 	}{{issuePod{}, nil}, {controllerPod{}, nil}, {issuePod{}, testMicroVM()}, {controllerPod{}, testMicroVM()}} {
-		if podShape(none, shape.kind, shape.microVM) != podShape(trimming, shape.kind, shape.microVM) {
+		if podShape(none, shape.kind, shape.microVM, false) != podShape(trimming, shape.kind, shape.microVM, false) {
 			t.Fatalf("%T (microvm %v) encodes differently once the trimmer is configured:\n%s\n%s", shape.kind, shape.microVM != nil,
-				podShape(none, shape.kind, shape.microVM), podShape(trimming, shape.kind, shape.microVM))
+				podShape(none, shape.kind, shape.microVM, false), podShape(trimming, shape.kind, shape.microVM, false))
 		}
 	}
 	// The fixture pod's annotation predates this change, read by a daemon that has settings now.
 	built := &sandbox{Spec: sandboxSpec{PodTemplate: podTemplate{
-		Metadata: podMetadata{Annotations: map[string]string{podShapeAnnotation: podShape(none, issuePod{}, nil)}},
+		Metadata: podMetadata{Annotations: map[string]string{podShapeAnnotation: podShape(none, issuePod{}, nil, false)}},
 	}}}
-	if drifted := podShapeDrift(built, podShape(trimming, issuePod{}, nil)); len(drifted) > 0 {
+	if drifted := podShapeDrift(built, podShape(trimming, issuePod{}, nil, false)); len(drifted) > 0 {
 		t.Errorf("podShapeDrift = %q, want nothing: the trimmer's settings are no part of a pod's shape", drifted)
 	}
 }

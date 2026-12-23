@@ -1,14 +1,14 @@
 # A virtual workspace
 
-Where `runtime.kubernetes.sandbox.virtual` names an issue, or its repository, and the issue's pod runs in a microVM, the issue's workspace is a virtual one.
+`runtime.kubernetes.sandbox.virtual` selects issues or repositories whose microVM pods mount virtual workspaces instead of checkouts.
 vwsd, the pod's `vws` sidecar, mounts one commit of the default branch, the issue's fork point, as a lower layer under an overlay, and jj's `vws` working copy writes into the overlay only what the issue's commit changes from that commit.
 A new issue writes no file, and no checkout walks the repository's tree.
-The block's keys are in `deploy/kubernetes/daemon/legion.yaml.example`; a change of them applies to each issue's next pod.
+See `deploy/kubernetes/daemon/legion.yaml.example` for the block's keys.
 
-The loader refuses the block beside `microvm.keep_volume: true`.
-A virtual pod's edits that jj has not snapshotted are in vwsd's upper layer on `vws-disk`, which goes with the pod, so a kept volume would not keep them, while the daemon tells the issue's next pod it finds the work the last one left.
-The refusal lifts once vwsd adopts a workspace's upper layer again on a kept disk and Legion keeps `vws-disk` with the issue's Sandbox under `keep_volume`.
-The loader also refuses a `state_dir` whose workspaces it would lay out under `/vws/workspaces`, where every workspace is read as a virtual one:
+A project can set both `virtual` and `microvm.keep_volume: true`. A virtual pod does not keep a volume: its unsnapshotted edits are on `vws-disk`, which is deleted with the pod. Ordinary microVM pods still keep their volumes.
+Changing the selector does not change a live pod. The selector applies to its next pod, except when the issue already has a kept checkout volume and `keep_volume` is still true. The next pod then uses that checkout and its claim; selecting the issue does not delete or abandon the claim. Use an issue without a kept checkout volume to try virtual mode without risking existing work.
+
+The loader refuses a `state_dir` whose workspaces it would lay out under `/vws/workspaces`, where every workspace is read as a virtual one:
 `/vws` itself, or a `state_dir` under `/vws/workspaces`.
 Another `state_dir` under `/vws`, such as `/vws/legion`, loads.
 

@@ -673,13 +673,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 			l.virtual = r.sandboxConfig.Virtual
 		}
 	}
-	switch {
-	case spec.Role == claim.RoleController:
-	case l.virtual != nil:
-		l.gitCacheURL = gitCacheRepository(l.virtual.GitCache, spec.Repository)
-	default:
-		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
-	}
+	r.workspaceCache(&l)
 	if where == SandboxMicroVM {
 		l.microVM = r.sandboxConfig.MicroVM
 	}
@@ -744,6 +738,19 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("%w", err)
 	}
 	return l, nil
+}
+
+// workspaceCache sets only the cache inputs of the workspace the launch provisions.
+func (r *Runtime) workspaceCache(l *launch) {
+	if _, issue := l.kind.(issuePod); !issue {
+		return
+	}
+	l.cacheURL, l.gitCacheURL = "", ""
+	if l.virtual != nil {
+		l.gitCacheURL = gitCacheRepository(l.virtual.GitCache, l.spec.Repository)
+	} else {
+		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, l.spec.Repository))
+	}
 }
 
 // SessionOnVolume maps a recorded pod session path onto a tree or controller volume mounted at root.
