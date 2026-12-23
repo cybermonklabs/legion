@@ -263,7 +263,7 @@ func (r *recordWatchRig) barrier() {
 	r.record(sentinelPull, watchH1, "sentinel", 5000+r.barriers.Add(1), "in_progress", "")
 	waitFor(r.t, func() bool {
 		at, kept := r.expiresAt(sentinelPull)
-		return kept && at.After(before) || r.heldRowPuts(sentinelPull) > held
+		return kept && at.After(before)
 	}, func() string {
 		return fmt.Sprintf("the watch never applied the barrier's write: #79's expiry stays %s, and the watch found its head row held for %d puts, as before the write", before, held)
 	})
