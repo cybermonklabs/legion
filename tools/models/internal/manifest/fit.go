@@ -27,6 +27,11 @@ const (
 	TranspileHeapGiB = 2
 	TLCOverheadGiB   = 0.25
 	SetupMinutes     = 15
+	// ScheduleAnomalyAllowance doubles the observed early-exit overshoot. In
+	// TestFitDurationAnomalies, seed 41547, stall confirmation exceeded its
+	// full-cap estimate by one minute. Charge the allowance against the hard
+	// job limit, not the 80% planning threshold; it is measured, not proved.
+	ScheduleAnomalyAllowance = 2 * time.Minute
 )
 
 // NeedsIsolatedTLC reports whether the hosted runner can hold a TLC process and the shared
@@ -121,6 +126,10 @@ func FitAt(m Model, depth, leg string, r Runner, jobs int) FitResult {
 	if worst+SetupMinutes > limit {
 		terms = append(terms, fmt.Sprintf("the time term: %s of %s minutes (a worst case of %s and %d of setup)",
 			figure(worst+SetupMinutes), figure(limit), figure(worst), SetupMinutes))
+	}
+	if withAllowance := worst + SetupMinutes + ScheduleAnomalyAllowance.Minutes(); withAllowance > float64(r.LimitMinutes) {
+		terms = append(terms, fmt.Sprintf("the hard time limit: %s of %d minutes including setup and the schedule anomaly allowance",
+			figure(withAllowance), r.LimitMinutes))
 	}
 	if peak > checkerHeapLimit(r) {
 		terms = append(terms, fmt.Sprintf("the memory term: %s of %d GiB (a peak heap of %s and 1 for the simulators and Go)",

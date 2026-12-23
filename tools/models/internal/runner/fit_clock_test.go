@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -737,8 +738,8 @@ func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
 	}
 }
 
-// Run with MODELS_FIT_DURATION_SAMPLES=200 for the catalog experiment. The sample is a control
-// for list-scheduling anomalies, not part of the full-cap bound or a proof about shorter runs.
+// Run with MODELS_FIT_DURATION_SAMPLES=256 to measure the early-exit allowance.
+// This samples list-scheduling anomalies; it does not prove a bound on shorter runs.
 func TestFitDurationAnomalies(t *testing.T) {
 	count, err := strconv.Atoi(os.Getenv("MODELS_FIT_DURATION_SAMPLES"))
 	if err != nil || count <= 0 {
@@ -772,29 +773,44 @@ func TestFitDurationAnomalies(t *testing.T) {
 						t.Fatal("the full-cap control ran no commands")
 					}
 					var longest time.Duration
+					worstSample := -1
 					for i := range count {
 						shorten := func(index int, bound time.Duration) time.Duration {
-							// Alternately sample all commands and shorten just one. The latter
-							// keeps the schedule near the caps, where an anomaly matters more.
-							if i%2 == 1 && index != (i/2)%baseline.commands {
+							// Retain the original 200 samples. Later samples include multiple
+							// near-cap exits as well as wider single- and multi-command draws.
+							if (i < 200 && i%2 == 1 || i >= 200 && i%4 == 0) && index != (i/2)%baseline.commands {
 								return bound
 							}
 							if bound <= 0 {
 								return bound
 							}
 							r := rand.New(rand.NewPCG(seed+uint64(i), uint64(index)))
+							if i >= 200 {
+								switch i % 4 {
+								case 1:
+									if r.IntN(3) != 0 {
+										return bound
+									}
+								case 2:
+									return max(1, time.Duration(float64(bound)*(0.97+0.03*r.Float64())))
+								}
+							}
 							return max(1, time.Duration(float64(bound)*(0.1+0.9*r.Float64())))
 						}
 						end, meter := fitRun(t, root, selected, families, jobs, shorten)
-						longest = max(longest, end)
+						if end > longest {
+							longest, worstSample = end, i
+						}
 						if meter.commands != baseline.commands {
 							t.Fatalf("sample %d ran %d commands, want %d", i, meter.commands, baseline.commands)
 						}
-						if end.Minutes() > full.WorstMinutes {
-							t.Fatalf("sample %d with seed %d ended at %s, above the full-cap maximum %g minutes", i, seed, end, full.WorstMinutes)
-						}
 					}
-					t.Logf("duration samples=%d seed=%d longest=%s cap_minutes=%g", count, seed, longest, full.WorstMinutes)
+					estimate := time.Duration(math.Round(full.WorstMinutes * float64(time.Minute)))
+					overshoot := max(0, longest-estimate)
+					t.Logf("duration samples=%d seed=%d longest=%s cap=%s overshoot=%s longest_sample=%d", count, seed, longest, estimate, overshoot, worstSample)
+					if overshoot > manifest.ScheduleAnomalyAllowance {
+						t.Errorf("overshoot %s exceeds allowance %s", overshoot, manifest.ScheduleAnomalyAllowance)
+					}
 				})
 			}
 		})

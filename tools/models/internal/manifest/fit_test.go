@@ -144,6 +144,16 @@ func TestFitAirlock(t *testing.T) {
 	}
 }
 
+func TestFitReservesAnomalyAllowanceAtHardLimit(t *testing.T) {
+	m := fitCatalogModel(t, "airlock")
+	r := HostedRunner
+	r.LimitMinutes = 52 + SetupMinutes // Fits the estimate plus setup, but leaves no reserve.
+	got := FitAt(m, "deep", "", r, 4)
+	if got.Fits || !strings.Contains(got.Reason, "the hard time limit:") {
+		t.Fatalf("FitAt = %+v, want a separate hard-limit refusal for the anomaly allowance", got)
+	}
+}
+
 func TestFitChargesResidentTranspilerOnlyWhereItCanStay(t *testing.T) {
 	f := newFixture(t)
 	f.depth("deep")["exhaustive"].(fields)["heap"] = "12G"
