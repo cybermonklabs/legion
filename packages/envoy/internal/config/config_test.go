@@ -149,12 +149,15 @@ func TestLoadReadsTheListenerRole(t *testing.T) {
 // That user holds no read of the selection bucket either, so the listener runs fixed names for good:
 // the fresh naming mode is refused beside the setting, naming both variables, as beside a host's
 // listener (Service.NoSelectionRead). An edge listener's grant (natsgrant.Edge) holds the calls the
-// setting says its user does not, so edge mode is refused beside it, naming both variables.
+// setting says its user does not, so edge mode is refused beside it, naming both variables. The
+// setting's listener reads no list of private projects, so it could hold no broker token to the
+// projects the token names: broker authentication (ENVOY_AGENT_SECRETS_URL) is refused beside it,
+// naming both variables.
 func TestLoadReadsTheNoSessionConsumerGrantSetting(t *testing.T) {
 	for _, test := range []struct {
-		value, names, edge string
-		set                bool
-		refused            []string
+		value, names, edge, broker string
+		set                        bool
+		refused                    []string
 	}{
 		{value: ""},
 		{value: "false"},
@@ -162,18 +165,21 @@ func TestLoadReadsTheNoSessionConsumerGrantSetting(t *testing.T) {
 		{value: "true", names: "fixed", set: true},
 		{value: "", names: "fresh"},
 		{value: "false", edge: "PRIV"},
+		{value: "false", broker: "https://broker.example"},
 		{value: "True", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT", `"True"`}},
 		{value: "1", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT", `"1"`}},
 		{value: " true", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT", `" true"`}},
 		{value: "true", names: "fresh", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT=true", consumernames.ModeEnvVar + "=fresh"}},
 		{value: "true", edge: "PRIV", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT=true", EdgeProjectsEnvVar + "=PRIV"}},
+		{value: "true", broker: "https://broker.example", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT=true", "ENVOY_AGENT_SECRETS_URL"}},
 	} {
-		t.Run(fmt.Sprintf("%q names %q edge %q", test.value, test.names, test.edge), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%q names %q edge %q broker %q", test.value, test.names, test.edge, test.broker), func(t *testing.T) {
 			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
 			t.Setenv("ENVOY_NO_SESSION_CONSUMER_GRANT", test.value)
 			t.Setenv(consumernames.ModeEnvVar, test.names)
 			t.Setenv(EdgeProjectsEnvVar, test.edge)
+			t.Setenv("ENVOY_AGENT_SECRETS_URL", test.broker)
 			service, err := Load(9020)
 			if test.refused != nil {
 				if err == nil {

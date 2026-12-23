@@ -218,9 +218,9 @@ func TestMergeForUpsertMovesTheRowToTheMachineAndDirectoryOfASecondRegistration(
 	}
 }
 
-// A role claim carries the claiming listener's machine id and no directory (SetRoleWithPrevious),
-// so the row keeps the directory the session's registration stored: claiming a role never clears
-// the Cwd of the sender stamp.
+// A role claim carries a machine id and no directory (SetRoleWithPrevious), so the row keeps the
+// directory the session's registration stored: claiming a role never clears the Cwd of the sender
+// stamp.
 func TestMergeForUpsertKeepsTheStoredDirectoryForARoleClaimThatCarriesNone(t *testing.T) {
 	t.Parallel()
 	cur := Interest{

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -47,8 +48,9 @@ import (
 const (
 	// EnvBrokerURL is the secrets broker's base URL, the origin the RFC 7662 introspection route
 	// is asked on. Setting it is what turns the credential on; unset, the listener takes no
-	// broker token at all.
-	EnvBrokerURL = "ENVOY_AGENT_SECRETS_URL"
+	// broker token at all. config.Load reads it too, to refuse it beside
+	// ENVOY_NO_SESSION_CONSUMER_GRANT.
+	EnvBrokerURL = config.BrokerURLEnvVar
 	// EnvBrokerAccountTokenFile is the file holding this listener's own projected Kubernetes
 	// ServiceAccount token, the bearer each introspection presents. A listener in a pod sets it.
 	EnvBrokerAccountTokenFile = "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"

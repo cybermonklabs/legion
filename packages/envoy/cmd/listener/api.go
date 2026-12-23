@@ -3366,10 +3366,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// replica admitted it on (edgeAdmissions), and relays nothing to a session it admitted
 		// none of, so the claim records the admission of its own token first, as a registration
 		// does (subscribeHandler): the relay the refresh starts here has it, and the session's
-		// messages keep reaching it before its next registration. A listener whose NATS user holds
-		// no session-consumer grant relays no session (sessionRelays.wanted), so its refresh keeps
-		// the machine the record names (PutClearingGapKeepingMachine): moved here, the session's
-		// relay would stop where it runs and start nowhere until its next registration.
+		// messages keep reaching it before its next registration.
 		d.consumers.admitHeld(r, body.SessionID)
 		// Whether the claimant was live before this refresh is read before it, from this
 		// listener's cache with no bucket call, as a registration reads it (registerPass): a
@@ -3400,18 +3397,12 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// wants a registration of its own registers (POST /v1/sessions/subscribe). A leader read that
 		// did not answer is the bus-unavailable 503, so a hiccup never wipes a session's projects.
 		//
-		// registration is the registration the refresh left on the session's record, its
-		// admission token and registration time, and the claim below is stamped at that time
-		// (store.RoleClaimRequest.RegisteredAt says why).
+		// registration is the registration the refresh left on the session's record, its machine,
+		// admission token and registration time: the claim below is stamped at that time
+		// (store.RoleClaimRequest.RegisteredAt says why), and its interest write names that machine,
+		// so the session's entry and its interest row name the same listener.
 		_, brokerToken := brokerCaller(r)
-		var prior session.SessionEntry
-		var own bool
-		var registration session.ClaimRegistration
-		if d.consumers.configuredNoGrant() {
-			prior, own, registration, err = d.sessions.PutClearingGapKeepingMachine(ctx, body.SessionID, machineID, true)
-		} else {
-			prior, own, registration, err = d.sessions.PutClearingGap(ctx, body.SessionID, machineID, true)
-		}
+		prior, own, registration, err := d.refreshClaimant(ctx, body.SessionID, machineID)
 		if err != nil {
 			writeStoreError(ctx, w, fmt.Errorf("refresh role claimant registration: %w", err), http.StatusServiceUnavailable)
 			return
@@ -3636,7 +3627,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			tries := &takeoverTries{cfg: *d.delivery, claimant: body.SessionID, role: body.Role}
 			item, granted, err := d.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
 				SessionID:         body.SessionID,
-				MachineID:         machineID,
+				MachineID:         registration.MachineID,
 				ClientInstanceID:  claimantInstanceID,
 				RegisteredAt:      registration.UpdatedAt,
 				Role:              body.Role,
@@ -3803,6 +3794,18 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			return
 		}
 	}
+}
+
+// refreshClaimant is a role claim's refresh of sessionID's registration through this listener, of
+// machine machineID (session.SessionRegistry.PutClearingGap). A listener whose NATS user holds no
+// session-consumer grant relays no session (sessionRelays.wanted), so its refresh keeps the machine
+// the record names (PutClearingGapKeepingMachine): moved here, the session's relay would stop where
+// it runs and start nowhere until its next registration.
+func (d *listenerDeps) refreshClaimant(ctx context.Context, sessionID, machineID string) (session.SessionEntry, bool, session.ClaimRegistration, error) {
+	if d.consumers.configuredNoGrant() {
+		return d.sessions.PutClearingGapKeepingMachine(ctx, sessionID, machineID, true)
+	}
+	return d.sessions.PutClearingGap(ctx, sessionID, machineID, true)
 }
 
 // roleHeldElsewhere is the 409 body of a claim of role at the edge whose standing claim names a

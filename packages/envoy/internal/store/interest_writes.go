@@ -495,9 +495,9 @@ func (r *Registry) recordInterest(stored storedRow, revision, epoch uint64, getE
 // Registry.Match, the durable path's ownership check and the sender stamp of a message the
 // session sends (cmd/listener's senderStamp) - names the listener the session is registered
 // through now. A request that names no machine or no directory says nothing about where the
-// session runs, so for it the stored value stands: a role claim carries the claiming listener's
-// machine id and no directory (SetRoleWithPrevious), and claiming a role must not clear the
-// row's Cwd.
+// session runs, so for it the stored value stands: a role claim carries the machine its refresh left
+// on the session's entry (cmd/listener's roleSetHandler) and no directory (SetRoleWithPrevious),
+// and claiming a role must not clear the row's Cwd.
 //
 // A stopped row (Interest.Stopped) is merged into as any other, so a session that resumes gets
 // its subscriptions back without naming them. The row names the listener the write came

@@ -63,7 +63,9 @@ type Service struct {
 	// (bus.ParseNoSessionConsumerGrant): the listener's NATS user holds none of the session
 	// consumers' calls and no read of their selection bucket, as Dispatch's user does not, so the
 	// listener makes none of them and answers each caller as a refusal of the grant answers it
-	// (NoSelectionRead). Edge mode, whose grant holds those calls, is refused beside it.
+	// (NoSelectionRead). Edge mode, whose grant holds those calls, and broker authentication
+	// (BrokerURLEnvVar), which needs the private projects such a listener does not read, are
+	// refused beside it.
 	NoSessionConsumerGrant bool
 	// EdgeProjects is ENVOY_EDGE_PROJECTS (parseEdgeProjects): the project keys an edge listener
 	// serves, sorted, each once. Non-empty is edge mode, in which the listener runs under the edge
@@ -197,10 +199,6 @@ func Load(defaultPort int) (Service, error) {
 	if allowMsgTTL && interestRetention {
 		return Service{}, fmt.Errorf("%s=true requires Limits retention; unset %s or set it to limits", bus.NotificationsAllowMsgTTLEnvVar, bus.NotificationsRetentionEnvVar)
 	}
-	if noSessionConsumerGrant && len(edgeProjects) != 0 {
-		return Service{}, fmt.Errorf("%s=true with %s=%s: an edge listener's NATS grant (natsgrant.Edge) holds the session consumers' calls and the read of their selection bucket",
-			bus.NoSessionConsumerGrantEnvVar, EdgeProjectsEnvVar, os.Getenv(EdgeProjectsEnvVar))
-	}
 	service := Service{
 		AllowedHosts:             allowedHosts,
 		MachineID:                machine,
@@ -221,6 +219,14 @@ func Load(defaultPort int) (Service, error) {
 	if setting := service.NoSelectionRead(); setting != "" && consumerNames == consumernames.ModeFresh {
 		return Service{}, fmt.Errorf("%s with %s=%s: the listener's NATS user holds no selection bucket and no fresh name, so the listener runs fixed names for good",
 			setting, consumernames.ModeEnvVar, consumernames.ModeFresh)
+	}
+	if service.NoSessionConsumerGrant && len(edgeProjects) != 0 {
+		return Service{}, fmt.Errorf("%s=true with %s=%s: an edge listener's NATS grant (natsgrant.Edge) holds the session consumers' calls and the read of their selection bucket",
+			bus.NoSessionConsumerGrantEnvVar, EdgeProjectsEnvVar, os.Getenv(EdgeProjectsEnvVar))
+	}
+	if service.NoSessionConsumerGrant && strings.TrimSpace(os.Getenv(BrokerURLEnvVar)) != "" {
+		return Service{}, fmt.Errorf("%s=true with %s set: the listener reads no list of private projects, so it may take no broker token",
+			bus.NoSessionConsumerGrantEnvVar, BrokerURLEnvVar)
 	}
 	return service, nil
 }
@@ -278,6 +284,10 @@ func HostName(host string) string {
 
 // EdgeProjectsEnvVar names the projects an edge listener serves (Service.EdgeProjects).
 const EdgeProjectsEnvVar = "ENVOY_EDGE_PROJECTS"
+
+// BrokerURLEnvVar is the secrets broker's URL a listener introspects broker tokens at
+// (cmd/listener's EnvBrokerURL): set, the listener takes broker tokens.
+const BrokerURLEnvVar = "ENVOY_AGENT_SECRETS_URL"
 
 // parseEdgeProjects reads ENVOY_EDGE_PROJECTS: project keys separated by commas or white space,
 // read by the rule a broker token's own list is read by (oauthwire.ParseProjects): sorted, each

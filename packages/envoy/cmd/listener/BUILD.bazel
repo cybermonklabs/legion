@@ -568,6 +568,7 @@ go_test(
         "narrowing_pending_test.go",
         "nats_user_test_helpers_test.go",
         "new_durable_replay_test.go",
+        "no_session_consumer_grant_test.go",
         "not_sent_answer_test.go",
         "notice_window_test.go",
         "oidc_discovery_process_test.go",

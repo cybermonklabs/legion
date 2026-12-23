@@ -11,14 +11,17 @@ body: |-
   session's consumer filter after an unsubscribe or a role takeover (it answers as a refused write
   answers), and no read of the cutover marker at its start or at a reconnect. Each of those calls
   was refused, and logged at ERROR by the hub and by the listener. It relays no session, and a
-  role claim through it keeps the machine the session's record names, so the session's own
-  listener goes on relaying it: before, the claim moved the session's relay to this listener,
-  whose read of the session's consumer was refused, and the session's messages waited until its
-  next registration. It reads no list of private projects either, since nothing it serves reads
-  one. `true`, `false`, empty or unset are its values; any other refuses startup naming the
-  variable, and so does `true` beside `ENVOY_CONSUMER_NAMES=fresh` or `ENVOY_EDGE_PROJECTS`. A
-  listener build older than the setting ignores it. `envoy-infra:gcp:Dispatch` renders the setting
-  on its dispatch-listener, so that container's environment changes once.
+  role claim through it keeps the machine the session's record names and writes that machine on
+  its interest row too, so the session's own listener goes on relaying it and holding its messages:
+  before, the claim moved the session's relay to this listener, whose read of the session's
+  consumer was refused, and the session's messages waited until its next registration. It reads no
+  list of private projects, since it takes no broker token and relays no session, so nothing it
+  serves reads one. `true`, `false`, empty or unset are its values; any
+  other refuses startup naming the variable, and so does `true` beside
+  `ENVOY_CONSUMER_NAMES=fresh`, `ENVOY_EDGE_PROJECTS` or `ENVOY_AGENT_SECRETS_URL`, since a
+  listener that reads no list of private projects may take no broker token. A listener build
+  older than the setting ignores it. `envoy-infra:gcp:Dispatch` renders the setting on its
+  dispatch-listener, so that container's environment changes once.
 time: 2026-12-23T03:30:00Z
 custom:
     Issue: INFRA-9352

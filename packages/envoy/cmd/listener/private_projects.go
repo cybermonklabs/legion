@@ -227,9 +227,9 @@ func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *private
 // conn answers and asking nothing where lookup's environment connects as a static NATS user
 // (bus.ConnectsAsStaticUser), or nil where the listener reads none. An edge listener holds every
 // request to its token's projects already (project_scope.go). The listener beside envoy-dispatch
-// (config.Service.NoSessionConsumerGrant) serves Dispatch alone, whose service credential the rule
-// holds to no project (holdOf), and relays no session whose frames it would judge
-// (sessionRelays.wanted), so nothing it serves reads the list.
+// (config.Service.NoSessionConsumerGrant) takes no broker token, which config.Load refuses beside
+// the setting, so the rule holds none of its requests (holdOf), and it relays no session whose
+// frames it would judge (sessionRelays.wanted): nothing it serves reads the list.
 func privateProjectsFor(cfg config.Service, conn func() *nats.Conn, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
 	if len(cfg.EdgeProjects) != 0 || cfg.NoSessionConsumerGrant {
 		return nil
