@@ -2,10 +2,6 @@ package access
 
 import "fmt"
 
-// These clauses check access to asks, comments and messages. Project-owned rows use ProjectClause.
-// Projectless rows use PartyClause except where ConversationFilePostClause checks for a stored
-// conversation file.
-
 // IssueProjectClause passes the issue keyExpr names when the viewer sees the issue's project. An
 // issue no row holds passes nobody.
 func IssueProjectClause(keyExpr, viewerParam string) string {
