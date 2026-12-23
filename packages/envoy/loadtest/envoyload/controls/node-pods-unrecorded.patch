@@ -5,11 +5,11 @@ It must fail TestANativeRecordHoldsTheLaunchersReadingsOfItsNode:
 
 --- a/packages/envoy/loadtest/envoyload/cluster.go
 +++ b/packages/envoy/loadtest/envoyload/cluster.go
-@@ -466,9 +466,6 @@
+@@ -523,9 +523,6 @@
  		} else if err := admission.timingMachineErr(); err != nil {
  			fail(fmt.Errorf("the run is no timing measurement: %w", err))
  		}
--		if nodePods, err = readNodePods(ctx, w.opts.ClusterFolder); err != nil {
+-		if nodePods, err = readNodePods(ctx, w.opts.ClusterFolder, w.nativePod.Job); err != nil {
 -			fail(err)
 -		}
  		w.recordMu.Lock()

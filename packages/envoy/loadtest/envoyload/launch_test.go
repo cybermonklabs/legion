@@ -19,23 +19,27 @@ import (
 )
 
 // launchTestKubectl stands in for kubectl on the manager and the worker: it creates each Job it is
-// given, with a uid, and answers each Job's Workload and pods with the admission, placement, Ready
-// and eviction times admit, place, ready and evict hold for its name, read under mu, none where a
-// time is zero. An admitted Job's Workload reads admitted on worker-1, and its pod reads pending
-// with no node until it is placed on the node <Job>-node, or Ready there; an evicted Job's
-// Workload reads evicted for its PodsReady timeout, requeued once a minute on, and its pods are on
-// no worker. As the issue pod's kubectl does, it refuses a read of the pods of a Job not yet
-// admitted, so not yet placed, and it fails the first read of each admitted Job's pods, as one
-// before the worker is named. It answers each object's events from events, by the object's name,
-// the class build-nosandbox-c4d as launchTestComputeClass, the pods on each node from nodePods,
-// the run's own pod beside them once it is Ready, and each Job as complete from the time complete
-// names for it, failed from fail's and not found from gone's, by clock's time, the wall clock's
-// where clock is nil; a delete of a Job it keeps in deleted. Production's reads and every node and
-// storage class it answers as production does; calls is the kind of each call in order.
+// given, with a uid, naming the n-th Job of a generateName by launchTestSuffix, keeping when it
+// created it and calling onCreate, where set, with the Job's name and n under mu, and answers each
+// Job's Workload and pods with the admission, placement, Ready and eviction times admit, place,
+// ready and evict hold for its name, read under mu, none where a time is zero. An admitted Job's
+// Workload reads admitted on worker-1, and its pod reads pending with no node until it is placed
+// on the node <Job>-node, or Ready there; an evicted Job's Workload reads evicted for its PodsReady
+// timeout, requeued once a minute on, and its pods are on no worker. As the issue pod's kubectl
+// does, it refuses a read of the pods of a Job not yet admitted, so not yet placed, and it fails
+// the first read of each admitted Job's pods, as one before the worker is named. It answers each
+// object's events from events, by the object's name, the class build-nosandbox-c4d as
+// launchTestComputeClass, the pods on each node from nodePods, the run's own pod beside them once
+// it is Ready, and each Job as complete from the time complete names for it, failed from fail's and
+// not found from gone's, by clock's time, the wall clock's where clock is nil; a delete of a Job it
+// keeps in deleted. Production's reads and every node and storage class it answers as production
+// does; calls is the kind of each call in order.
 type launchTestKubectl struct {
 	t          *testing.T
 	mu         sync.Mutex
 	created    []string
+	createdAt  []time.Time
+	onCreate   func(name string, n int)
 	deleted    []string
 	uids       map[string]string
 	admit      map[string]time.Time
@@ -51,6 +55,14 @@ type launchTestKubectl struct {
 	clock      AuditClock
 	production *productionTestKubectl
 	calls      []string
+}
+
+// launchTestSuffix is the suffix the manager gives the n-th Job of a generateName, from 0.
+func launchTestSuffix(n int) string {
+	if n == 0 {
+		return "x7k2p"
+	}
+	return fmt.Sprintf("r%04d", n+1)
 }
 
 // launchTestComputeClass is the build class as GKE answers it while a capacity cooldown excludes
@@ -103,11 +115,15 @@ func (k *launchTestKubectl) run(ctx context.Context, stdin []byte, args ...strin
 			return nil, err
 		}
 		name := job.Metadata.Name
+		n := len(k.created)
 		if name == "" {
-			name = job.Metadata.GenerateName + "x7k2p"
+			name = job.Metadata.GenerateName + launchTestSuffix(n)
 		}
-		k.created, k.calls = append(k.created, name), append(k.calls, "create")
+		k.created, k.createdAt, k.calls = append(k.created, name), append(k.createdAt, time.Now()), append(k.calls, "create")
 		k.uids[name] = "uid-" + name
+		if k.onCreate != nil {
+			k.onCreate(name, n)
+		}
 		return fmt.Appendf(nil, `{"metadata":{"name":%q,"uid":%q,"creationTimestamp":"2026-12-20T09:00:00Z"}}`, name, k.uids[name]), nil
 	case len(args) == 8 && args[3] == "workloads.kueue.x-k8s.io":
 		k.calls = append(k.calls, "workload")
@@ -198,13 +214,15 @@ func (k *launchTestKubectl) run(ctx context.Context, stdin []byte, args ...strin
 
 // The launcher reads production's spread and NATS version first, and writes them under the run's
 // cluster folder before it submits anything; where production serves another version than the
-// run's, it refuses and submits nothing. It then submits the run's one Job, reads its admission and
+// run's, it refuses and submits nothing. It then submits the run's Job, reads its admission and
 // its pod's Ready time, node, the node's zone, class and machine type until the pod is Ready, and
-// writes them under the run's cluster folder, where the driver reads them into the record. Where
-// the Job is not admitted within the bound, it still writes what it read, says the run was not
-// within the bound, and fails naming the Job. Where the pod's node is not C4D, it refuses the node,
-// deletes the Job, still writes the node's class and machine type with the refusal, and fails
-// naming the node and its machine type, since a timing run measures only on C4D.
+// writes them under the attempt's folder of the run's cluster folder, where the driver reads them
+// into the record. Where the Job is not admitted within the bound, it still writes what it read,
+// says the run was not within the bound, and fails naming the Job. Where the pod's node is not C4D,
+// it refuses the node, deletes the Job, still writes the node's class and machine type with the
+// refusal, and submits the run's next attempt; where no attempt is Ready within the bound, the run
+// ends refused, failing naming the node and its machine type, since a timing run measures only on
+// C4D.
 func TestTheLauncherSubmitsTheRunsJobAndRecordsItsAdmission(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -257,8 +275,13 @@ func TestTheLauncherSubmitsTheRunsJobAndRecordsItsAdmission(t *testing.T) {
 				}
 				return
 			}
-			if !slices.Equal(kubectl.created, []string{name}) {
-				t.Errorf("the launcher created %v, want the run's one Job %s", kubectl.created, name)
+			refused := row.admitted && strings.HasPrefix(row.machine, "n4d-")
+			want := []string{name}
+			if refused {
+				want = append(want, "envoy-harness-job-test-1-"+launchTestSuffix(1))
+			}
+			if !slices.Equal(kubectl.created, want) {
+				t.Errorf("the launcher created %v, want %v: the run's Job, and its next attempt only where it refused the first's node", kubectl.created, want)
 			}
 			if p, c := slices.Index(kubectl.calls, "production"), slices.Index(kubectl.calls, "create"); p < 0 || c < 0 || p > c {
 				t.Errorf("the launcher's calls are %v, want production read before the create", kubectl.calls)
@@ -274,11 +297,11 @@ func TestTheLauncherSubmitsTheRunsJobAndRecordsItsAdmission(t *testing.T) {
 				t.Errorf("the launcher wrote production's spread %s", workloadRaw(production))
 			}
 			var written AdmissionRecord
-			if err := readJSON(ctx, store.at(prefix), admissionObject, "", &written); err != nil {
+			if err := readJSON(ctx, store.at(prefix), attemptFolder(name)+admissionObject, "", &written); err != nil {
 				t.Fatal(err)
 			}
-			if written.WithinBound != row.admitted || record.WithinBound != row.admitted || written.BoundS != 0.4 || len(written.Jobs) != 1 {
-				t.Fatalf("the launcher wrote %s, want within_bound %t for one Job", workloadRaw(written), row.admitted)
+			if written.WithinBound != row.admitted || record.WithinBound != (row.admitted && !refused) || written.BoundS != 0.4 || len(written.Jobs) != 1 {
+				t.Fatalf("the launcher wrote %s and ended within_bound %t, want within_bound %t for one Job", workloadRaw(written), record.WithinBound, row.admitted)
 			}
 			job := written.Jobs[0]
 			if job.Name != name || job.Role != "driver" || job.CreatedAt == nil {
@@ -291,12 +314,15 @@ func TestTheLauncherSubmitsTheRunsJobAndRecordsItsAdmission(t *testing.T) {
 				job.Zone != "us-west1-b" || job.ComputeClass != "build-nosandbox-c4d" || job.MachineType != row.machine) {
 				t.Errorf("%s's times and place are %s, want node %s of class build-nosandbox-c4d and machine type %s", job.Name, workloadRaw(job), name+"-node", row.machine)
 			}
-			if refused := strings.HasPrefix(row.machine, "n4d-"); row.admitted && (refused != (written.End == launchRefused) || refused != slices.Equal(kubectl.deleted, []string{name})) {
+			if row.admitted && (refused != (written.End == launchRefused) || refused != slices.Equal(kubectl.deleted, []string{name})) {
 				t.Errorf("the launch on %s ended %s and deleted %v, want it refused, deleting %s, only on a node outside C4D", row.machine, written.End, kubectl.deleted, name)
 			}
-			if r := written.Refused; row.admitted && row.machine == "n4d-highmem-48" &&
-				(r == nil || r.Node != name+"-node" || r.MachineFamily != "n4d" || r.MachineType != row.machine || !r.JobDeleted || r.LostS <= 0) {
-				t.Errorf("the refusal is %s, want node %s of family n4d and type %s, the Job deleted", workloadRaw(r), name+"-node", row.machine)
+			if r := written.Refusals; refused &&
+				(len(r) != 1 || r[0].Job != name || r[0].Node != name+"-node" || r[0].Reason != refusalMachineFamily || r[0].MachineFamily != "n4d" || r[0].MachineType != row.machine || !r[0].JobDeleted || r[0].LostS <= 0) {
+				t.Errorf("the refusals are %s, want node %s of family n4d and type %s, the Job deleted", workloadRaw(r), name+"-node", row.machine)
+			}
+			if refused && (record.End != launchRefused || len(record.Refusals) != 1) {
+				t.Errorf("the run whose next attempt was not admitted within the bound ended %s with refusals %s, want refused with the first attempt's", record.End, workloadRaw(record.Refusals))
 			}
 			raw, err := json.Marshal(written)
 			if err != nil || !strings.Contains(string(raw), `"admitted_at"`) || !strings.Contains(string(raw), `"machine_type"`) {
@@ -394,7 +420,7 @@ func TestTheLauncherRecordsHowTheJobWaitedForItsNode(t *testing.T) {
 			if row.wantError != "" && (err == nil || !strings.Contains(err.Error(), row.wantError)) {
 				t.Errorf("the launch answers %v, want a failure naming %s", err, row.wantError)
 			}
-			raw, err := store.at(prefix).ReadObject(ctx, admissionObject, "")
+			raw, err := store.at(prefix).ReadObject(ctx, attemptFolder(name)+admissionObject, "")
 			if err != nil {
 				t.Fatalf("the launcher wrote no admission record: %v", err)
 			}
@@ -482,20 +508,36 @@ func TestTheLauncherRecordsHowTheJobWaitedForItsNode(t *testing.T) {
 	}
 }
 
+// launchTestManifest is the rendered Job of the scan arm's committed load file, a deciding run's,
+// or, where deciding is false, a smoke's: the same file without its deciding mark.
+func launchTestManifest(t *testing.T, deciding bool) []byte {
+	t.Helper()
+	opts := nativeTestOptions(t, nativeTestRunFiles[0])
+	if !deciding {
+		data := strings.Replace(string(opts.RunFileData), "  deciding: true\n", "", 1)
+		if data == string(opts.RunFileData) {
+			t.Fatalf("%s holds no deciding mark", nativeTestRunFiles[0])
+		}
+		opts.RunFileData = []byte(data)
+	}
+	manifest, err := RenderJobManifest(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []byte(manifest)
+}
+
 // The launcher keeps in the admission record the run's node's disks and the other pods on it at
 // the launch's end, each with its namespace, name, CPU request, controlling owner's kind and Job
 // label, but for the run's own pod, and each NATS server's store as the Job declares it: under the
 // work volume, an emptyDir of default medium, on the node's boot disk, or on its local SSD where
 // the node keeps its ephemeral storage there. While the run's Job runs, it reads the node's pods
-// again every Watch and writes each reading under the run's cluster folder, in order, until the
-// Job is complete.
+// again every Watch and writes each reading under the attempt's folder, in order, until the Job is
+// complete: a smoke's, which keeps a build pod that came during the run.
 func TestTheLauncherRecordsTheNodesPodsAndDisks(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	manifest, err := RenderJobManifest(nativeTestOptions(t, nativeTestRunFiles[0]))
-	if err != nil {
-		t.Fatal(err)
-	}
+	manifest := launchTestManifest(t, false)
 	name := "envoy-harness-job-test-1-x7k2p"
 	node := name + "-node"
 	zones := map[string]string{"node-a": "us-west1-a", "node-b": "us-west1-b", "node-c": "us-west1-c", "node-l": "us-west1-b", node: "us-west1-b"}
@@ -517,13 +559,13 @@ func TestTheLauncherRecordsTheNodesPodsAndDisks(t *testing.T) {
 				production: &productionTestKubectl{natsImage: served, zones: zones, localSSD: map[string]bool{node: row.localSSD}}}
 			store := newMemoryStore()
 			var prefix string
-			opts := LaunchOptions{Manifest: []byte(manifest), Kubectl: kubectl.run, Store: func(_, p string) ObjectStore { prefix = p; return store.at(p) },
+			opts := LaunchOptions{Manifest: manifest, Kubectl: kubectl.run, Store: func(_, p string) ObjectStore { prefix = p; return store.at(p) },
 				Bound: 2 * time.Second, Poll: 10 * time.Millisecond, Watch: 20 * time.Millisecond}
 			record, err := LaunchJobs(ctx, opts)
 			if err != nil {
 				t.Fatal(err)
 			}
-			raw, err := store.at(prefix).ReadObject(ctx, admissionObject, "")
+			raw, err := store.at(prefix).ReadObject(ctx, attemptFolder(name)+admissionObject, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -564,11 +606,11 @@ func TestTheLauncherRecordsTheNodesPodsAndDisks(t *testing.T) {
 				defer kubectl.mu.Unlock()
 				kubectl.complete[name] = time.Now()
 			}()
-			w, err := WatchNode(ctx, opts, record)
+			_, w, err := WatchNode(ctx, opts, record)
 			if err != nil || w.End != watchComplete {
 				t.Fatalf("the watch ended %q (%v), want complete", w.End, err)
 			}
-			readings, err := readNodePods(ctx, store.at(prefix))
+			readings, err := readNodePods(ctx, store.at(prefix), name)
 			if err != nil || len(readings) != w.Readings || w.Readings < 2 {
 				t.Fatalf("the launcher wrote %d readings of the node's pods during the run and %d read (%v), want at least two", w.Readings, len(readings), err)
 			}
@@ -588,35 +630,39 @@ func TestTheLauncherRecordsTheNodesPodsAndDisks(t *testing.T) {
 }
 
 // The launcher reads the node as soon as the scheduler places the run's pod on it, before the
-// pod's containers start: a node of another family than C4D it refuses there, before the pod is
-// Ready and long before the bound, deletes the Job, and records the node's machine family and type,
-// when it refused it and the seconds lost from the submission, and watches no node afterwards. A
-// C4D node it takes, and the launch goes on until the pod is Ready.
+// pod's containers start: a node of another family than C4D it refuses there, on every run, a
+// smoke's too, before the pod is Ready and long before the bound, deletes the Job, records the
+// node's machine family and type, when it refused it and the seconds lost from that attempt's
+// submission, and submits the run's next attempt, which is Ready on a C4D node; it watches the
+// next attempt's node alone, never the refused one. A C4D node it takes, and the launch goes on
+// until the pod is Ready.
 func TestTheLauncherRefusesANodeOutsideC4DOnceThePodIsPlaced(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	manifest, err := RenderJobManifest(nativeTestOptions(t, nativeTestRunFiles[0]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := "envoy-harness-job-test-1-x7k2p"
+	name, next := "envoy-harness-job-test-1-x7k2p", "envoy-harness-job-test-1-"+launchTestSuffix(1)
 	node := name + "-node"
-	zones := map[string]string{"node-a": "us-west1-a", "node-b": "us-west1-b", "node-c": "us-west1-c", "node-l": "us-west1-b", node: "us-west1-b"}
+	zones := map[string]string{"node-a": "us-west1-a", "node-b": "us-west1-b", "node-c": "us-west1-c", "node-l": "us-west1-b", node: "us-west1-b", next + "-node": "us-west1-a"}
 	served := "mirror.gcr.io/library/nats:2.15.3-alpine@sha256:" + strings.Repeat("fa", 32)
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	const bound = 5 * time.Second
 	for _, row := range []struct {
-		name    string
-		machine string
-		refused bool
+		name     string
+		deciding bool
+		machine  string
+		refused  bool
 	}{
-		{"a pod placed on an N4D node", "n4d-highmem-48", true},
-		{"a pod placed on a C4D node", "c4d-highmem-32", false},
+		{"a smoke's pod placed on an N4D node", false, "n4d-highmem-48", true},
+		{"a deciding run's pod placed on a C4D node", true, "c4d-highmem-32", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			kubectl := &launchTestKubectl{t: t, uids: map[string]string{}, admit: map[string]time.Time{name: at}, place: map[string]time.Time{name: at.Add(time.Second)},
-				ready: map[string]time.Time{}, evict: map[string]time.Time{}, podReads: map[string]int{},
+				ready: map[string]time.Time{}, evict: map[string]time.Time{}, podReads: map[string]int{}, complete: map[string]time.Time{},
 				production: &productionTestKubectl{natsImage: served, zones: zones, machines: map[string]string{node: row.machine}}}
+			kubectl.onCreate = func(created string, n int) {
+				if n == 1 {
+					kubectl.admit[created], kubectl.ready[created] = at.Add(30*time.Second), at.Add(40*time.Second)
+				}
+			}
 			if !row.refused {
 				go func() {
 					time.Sleep(200 * time.Millisecond)
@@ -626,29 +672,24 @@ func TestTheLauncherRefusesANodeOutsideC4DOnceThePodIsPlaced(t *testing.T) {
 				}()
 			}
 			store := newMemoryStore()
-			opts := LaunchOptions{Manifest: []byte(manifest), Kubectl: kubectl.run, Store: func(_, p string) ObjectStore { return store.at(p) },
+			opts := LaunchOptions{Manifest: launchTestManifest(t, row.deciding), Kubectl: kubectl.run, Store: func(_, p string) ObjectStore { return store.at(p) },
 				Bound: bound, Poll: 10 * time.Millisecond, Watch: 10 * time.Millisecond}
 			record, err := LaunchJobs(ctx, opts)
-			want := fmt.Sprintf(`%s's pod's node %q has machine type %q: a timing run measures only on C4D`, name, node, row.machine)
-			if row.refused != (err != nil && strings.Contains(err.Error(), want)) || !row.refused && err != nil {
-				t.Errorf("the launch answers %v, want a failure naming %s only where it refused the node", err, want)
+			if err != nil {
+				t.Fatalf("the launch fails: %v", err)
 			}
 			job := record.Jobs[0]
 			if !row.refused {
-				if record.End != launchReady || record.Refused != nil || len(kubectl.deleted) != 0 || job.ReadyAt == nil {
-					t.Errorf("the launch on a C4D node ended %s with refusal %s and deleted %v, want it Ready, refusing nothing", record.End, workloadRaw(record.Refused), kubectl.deleted)
+				if record.End != launchReady || len(record.Refusals) != 0 || len(kubectl.deleted) != 0 || job.Name != name || job.ReadyAt == nil {
+					t.Errorf("the launch on a C4D node ended %s with refusals %s and deleted %v, want it Ready, refusing nothing", record.End, workloadRaw(record.Refusals), kubectl.deleted)
 				}
 				return
 			}
-			if record.End != launchRefused || job.ReadyAt != nil || job.Node != node || job.MachineType != row.machine || !slices.Equal(kubectl.deleted, []string{name}) {
-				t.Errorf("the launch ended %s, the pod Ready at %v on %s of %s, and deleted %v; want it refused before the pod was Ready, deleting %s", record.End, job.ReadyAt, job.Node, job.MachineType, kubectl.deleted, name)
+			if record.End != launchReady || job.Name != next || job.ReadyAt == nil || !slices.Equal(kubectl.created, []string{name, next}) || !slices.Equal(kubectl.deleted, []string{name}) {
+				t.Errorf("the launch ended %s on %s, Ready at %v, having created %v and deleted %v; want the next attempt %s Ready, the first deleted", record.End, job.Name, job.ReadyAt, kubectl.created, kubectl.deleted, next)
 			}
-			r := record.Refused
-			if r == nil || r.Node != node || r.MachineFamily != "n4d" || r.MachineType != row.machine || !r.JobDeleted || r.RefusedAt.Before(record.SubmittedAt) ||
-				math.Abs(r.LostS-r.RefusedAt.Sub(record.SubmittedAt).Seconds()) > 1e-6 || r.LostS >= bound.Seconds() {
-				t.Errorf("the refusal is %s, want node %s of family n4d and type %s refused within the bound of the submission, the Job deleted", workloadRaw(r), node, row.machine)
-			}
-			raw, err := store.at(ClusterPrefix("folder", "job-test-1")).ReadObject(ctx, admissionObject, "")
+			cluster := store.at(ClusterPrefix("folder", "job-test-1"))
+			raw, err := cluster.ReadObject(ctx, attemptFolder(name)+admissionObject, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -659,11 +700,273 @@ func TestTheLauncherRefusesANodeOutsideC4DOnceThePodIsPlaced(t *testing.T) {
 			if err := resultsSchema(t, "#/$defs/native_jobs/properties/admission").Validate(doc); err != nil {
 				t.Errorf("the admission record %s violates the schema: %v", raw, err)
 			}
-			if w, err := WatchNode(ctx, opts, record); w.End != "" || w.Readings != 0 || err != nil || slices.Contains(kubectl.calls, "job") {
-				t.Errorf("the launcher watched the refused node: ended %q with %d readings (%v), calls %v", w.End, w.Readings, err, kubectl.calls)
+			var first AdmissionRecord
+			if err := json.Unmarshal(raw, &first); err != nil || len(first.Jobs) != 1 {
+				t.Fatalf("the first attempt's admission record %s (%v) holds no one Job", raw, err)
+			}
+			if a := first.Jobs[0]; first.End != launchRefused || a.Name != name || a.ReadyAt != nil || a.Node != node || a.MachineType != row.machine {
+				t.Errorf("the first attempt ended %s, its pod Ready at %v on %s of %s; want it refused before the pod was Ready", first.End, a.ReadyAt, a.Node, a.MachineType)
+			}
+			if len(record.Refusals) != 1 || string(workloadRaw(first.Refusals)) != string(workloadRaw(record.Refusals)) {
+				t.Fatalf("the run's refusals are %s and the first attempt's %s, want its one refusal in both", workloadRaw(record.Refusals), workloadRaw(first.Refusals))
+			}
+			r, submitted := record.Refusals[0], first.Jobs[0].SubmittedAt
+			if r.Job != name || r.Node != node || r.Reason != refusalMachineFamily || r.MachineFamily != "n4d" || r.MachineType != row.machine || len(r.CoTenants) != 0 || !r.JobDeleted ||
+				r.RefusedAt.Before(submitted) || math.Abs(r.LostS-r.RefusedAt.Sub(submitted).Seconds()) > 1e-6 || r.LostS >= bound.Seconds() {
+				t.Errorf("the refusal is %s, want %s's node %s of family n4d and type %s refused within the bound of its submission at %s, the Job deleted", workloadRaw(r), name, node, row.machine, submitted)
+			}
+			kubectl.mu.Lock()
+			kubectl.complete[next] = time.Now()
+			kubectl.mu.Unlock()
+			if _, w, err := WatchNode(ctx, opts, record); w.End != watchComplete || err != nil {
+				t.Errorf("the watch of the next attempt ended %q (%v), want complete", w.End, err)
+			}
+			if refused := cluster.at(attemptFolder(name)).names(); !slices.Equal(refused, []string{admissionObject}) {
+				t.Errorf("the refused attempt's folder holds %v, want its admission record alone: the launcher watched the refused node", refused)
+			}
+			if _, err := cluster.ReadObject(ctx, attemptFolder(next)+nodeWatchObject, ""); err != nil {
+				t.Errorf("the next attempt's folder holds no end of its watch: %v", err)
 			}
 		})
 	}
+}
+
+// launchTestRefusals checks the refusals of the run's attempts created, each but the last created
+// refused for coTenant on its own node, its Job deleted, and its admission record, in its own
+// folder of cluster, refused before its pod was Ready with the run's refusals up to its own; and
+// the last attempt's admission record, which is the run's record.
+func launchTestRefusals(t *testing.T, ctx context.Context, cluster memoryStore, record AdmissionRecord, created []string, coTenant NodePod) {
+	t.Helper()
+	for i, name := range created {
+		raw, err := cluster.ReadObject(ctx, attemptFolder(name)+admissionObject, "")
+		if err != nil {
+			t.Fatalf("attempt %s wrote no admission record: %v", name, err)
+		}
+		doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := resultsSchema(t, "#/$defs/native_jobs/properties/admission").Validate(doc); err != nil {
+			t.Errorf("attempt %s's admission record %s violates the schema: %v", name, raw, err)
+		}
+		if i == len(created)-1 {
+			if string(raw) != string(workloadRaw(record)) {
+				t.Errorf("the last attempt's admission record is %s, want the run's %s", raw, workloadRaw(record))
+			}
+			continue
+		}
+		var attempt AdmissionRecord
+		if err := json.Unmarshal(raw, &attempt); err != nil || len(attempt.Jobs) != 1 || i >= len(record.Refusals) {
+			t.Fatalf("attempt %s's admission record %s (%v) holds no one Job, or the run's refusals %s hold none of it", name, raw, err, workloadRaw(record.Refusals))
+		}
+		if a := attempt.Jobs[0]; attempt.End != launchRefused || a.Name != name || a.ReadyAt != nil || string(workloadRaw(attempt.Refusals)) != string(workloadRaw(record.Refusals[:i+1])) {
+			t.Errorf("attempt %s ended %s, its pod Ready at %v, with refusals %s; want it refused before its pod was Ready, with the run's first %d", name, attempt.End, a.ReadyAt, workloadRaw(attempt.Refusals), i+1)
+		}
+		r, submitted := record.Refusals[i], attempt.Jobs[0].SubmittedAt
+		if r.Job != name || r.Node != name+"-node" || r.Reason != refusalCoTenant || !slices.Equal(r.CoTenants, []NodePod{coTenant}) || r.MachineType != "c4d-highmem-32" || !r.JobDeleted ||
+			r.RefusedAt.Before(submitted) || math.Abs(r.LostS-r.RefusedAt.Sub(submitted).Seconds()) > 1e-6 {
+			t.Errorf("refusal %d is %s, want %s's node %s refused for the build pod %+v, %s after its submission at %s, the Job deleted", i, workloadRaw(r), name, name+"-node", coTenant, r.RefusedAt.Sub(submitted), submitted)
+		}
+	}
+}
+
+// A deciding run's attempt whose pod the scheduler places beside another build pod, a Job's pod of
+// any namespace, the launcher refuses as soon as the pod is placed, before it is Ready: it deletes
+// the Job, records the refusal with the node, the build pod and its Job and the time lost from the
+// attempt's submission, and submits the run's next attempt, so that a run placed twice beside a
+// build pod and then on a node of its own is Ready on its third attempt with two refusals, each
+// attempt's admission record, in its own folder, holding the run's refusals up to it. A smoke's
+// pod beside another build pod is not refused: only a deciding run's node holds no other.
+func TestTheLauncherRefusesADecidingRunsPlacementBesideAnotherBuildPodAndRelaunches(t *testing.T) {
+	t.Parallel()
+	served := "mirror.gcr.io/library/nats:2.15.3-alpine@sha256:" + strings.Repeat("fa", 32)
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	daemon, build := launchTestPod("kube-system", "fluentbit-gke-x1", "100m", "DaemonSet", ""), launchTestPod("ci-builds", "infra-build-q7", "1.5", "Job", "infra-build")
+	coTenant := NodePod{Namespace: "ci-builds", Name: "infra-build-q7", CPURequestM: 1500, OwnerKind: "Job", JobName: "infra-build"}
+	for _, row := range []struct {
+		name     string
+		deciding bool
+		shared   int
+		refused  int
+	}{
+		{"a deciding run placed twice beside another build pod", true, 2, 2},
+		{"a smoke placed beside another build pod", false, 1, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			kubectl := &launchTestKubectl{t: t, uids: map[string]string{}, admit: map[string]time.Time{}, place: map[string]time.Time{}, ready: map[string]time.Time{},
+				evict: map[string]time.Time{}, podReads: map[string]int{}, nodePods: map[string][]string{},
+				production: &productionTestKubectl{natsImage: served, zones: map[string]string{"node-a": "us-west1-a", "node-b": "us-west1-b", "node-c": "us-west1-c", "node-l": "us-west1-b"}}}
+			kubectl.onCreate = func(name string, n int) {
+				node := name + "-node"
+				kubectl.production.zones[node], kubectl.admit[name], kubectl.nodePods[node] = "us-west1-b", at, []string{daemon}
+				if n < row.shared {
+					kubectl.nodePods[node] = append(kubectl.nodePods[node], build)
+				}
+				if n < row.refused {
+					kubectl.place[name] = at.Add(time.Second)
+				} else {
+					kubectl.ready[name] = at.Add(time.Minute)
+				}
+			}
+			store := newMemoryStore()
+			var prefix string
+			record, err := LaunchJobs(ctx, LaunchOptions{Manifest: launchTestManifest(t, row.deciding), Kubectl: kubectl.run,
+				Store: func(_, p string) ObjectStore { prefix = p; return store.at(p) }, Bound: 2 * time.Second, Poll: 10 * time.Millisecond})
+			if err != nil {
+				t.Fatalf("the launch fails: %v", err)
+			}
+			kubectl.mu.Lock()
+			created, deleted := slices.Clone(kubectl.created), slices.Clone(kubectl.deleted)
+			kubectl.mu.Unlock()
+			if len(created) != row.refused+1 || !slices.Equal(deleted, created[:row.refused]) {
+				t.Fatalf("the launcher created %v and deleted %v, want %d attempts, each but the last deleted", created, deleted, row.refused+1)
+			}
+			last := created[row.refused]
+			if record.End != launchReady || !record.WithinBound || len(record.Jobs) != 1 || record.Jobs[0].Name != last || record.Jobs[0].ReadyAt == nil || len(record.Refusals) != row.refused {
+				t.Fatalf("the launch ended %s with %d refusals, Jobs %s; want %s Ready within the bound, after %d refusals", record.End, len(record.Refusals), workloadRaw(record.Jobs), last, row.refused)
+			}
+			if p := record.Jobs[0].NodePods; row.shared > row.refused && (p == nil || !slices.Contains(p.Pods, coTenant)) {
+				t.Errorf("the smoke's reading of its node at the launch's end is %s, want the build pod beside it", workloadRaw(p))
+			}
+			launchTestRefusals(t, ctx, store.at(prefix), record, created, coTenant)
+		})
+	}
+}
+
+// A deciding run's node that takes another build pod while the run's pod runs, as a reading of the
+// launcher's watch shows, the launcher refuses there: it deletes the Job, ends that attempt's
+// watch refused, keeping the refusal with the node, the build pod and its Job and the time lost
+// from that attempt's submission, and submits the run's next attempt within the run's bound, whose
+// node it watches until its Job completes. Each attempt's folder keeps its own readings and the end
+// of its own watch, and the next attempt's admission record holds the refusal. The first attempt's
+// Job would complete long after the build pod came, so a launcher that kept it would end its watch
+// complete.
+func TestTheLauncherRefusesADecidingRunsNodeThatTakesAnotherBuildPodDuringTheRunAndRelaunches(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	served := "mirror.gcr.io/library/nats:2.15.3-alpine@sha256:" + strings.Repeat("fa", 32)
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	daemon, build := launchTestPod("kube-system", "fluentbit-gke-x1", "100m", "DaemonSet", ""), launchTestPod("ci-builds", "infra-build-q7", "1.5", "Job", "infra-build")
+	coTenant := NodePod{Namespace: "ci-builds", Name: "infra-build-q7", CPURequestM: 1500, OwnerKind: "Job", JobName: "infra-build"}
+	kubectl := &launchTestKubectl{t: t, uids: map[string]string{}, admit: map[string]time.Time{}, ready: map[string]time.Time{}, evict: map[string]time.Time{},
+		podReads: map[string]int{}, nodePods: map[string][]string{}, complete: map[string]time.Time{},
+		production: &productionTestKubectl{natsImage: served, zones: map[string]string{"node-a": "us-west1-a", "node-b": "us-west1-b", "node-c": "us-west1-c", "node-l": "us-west1-b"}}}
+	kubectl.onCreate = func(name string, n int) {
+		node := name + "-node"
+		kubectl.production.zones[node], kubectl.admit[name], kubectl.ready[name], kubectl.nodePods[node] = "us-west1-b", at, at.Add(time.Minute), []string{daemon}
+		kubectl.complete[name] = time.Now().Add([]time.Duration{3 * time.Second, 300 * time.Millisecond}[min(n, 1)])
+	}
+	store := newMemoryStore()
+	var prefix string
+	opts := LaunchOptions{Manifest: launchTestManifest(t, true), Kubectl: kubectl.run, Store: func(_, p string) ObjectStore { prefix = p; return store.at(p) },
+		Bound: 10 * time.Second, Poll: 10 * time.Millisecond, Watch: 20 * time.Millisecond}
+	record, err := LaunchJobs(ctx, opts)
+	if err != nil || record.End != launchReady || len(record.Jobs) != 1 {
+		t.Fatalf("the launch ended %s with Jobs %s (%v), want one Ready", record.End, workloadRaw(record.Jobs), err)
+	}
+	first := record.Jobs[0]
+	kubectl.mu.Lock()
+	kubectl.nodePods[first.Node] = append(kubectl.nodePods[first.Node], build)
+	kubectl.mu.Unlock()
+	final, w, err := WatchNode(ctx, opts, record)
+	if err != nil || w.End != watchComplete {
+		t.Fatalf("the watch ended %q (%v), want the next attempt's complete", w.End, err)
+	}
+	kubectl.mu.Lock()
+	created, deleted := slices.Clone(kubectl.created), slices.Clone(kubectl.deleted)
+	kubectl.mu.Unlock()
+	if len(created) != 2 || created[0] != first.Name || !slices.Equal(deleted, []string{first.Name}) {
+		t.Fatalf("the launcher created %v and deleted %v, want %s deleted and one more attempt", created, deleted, first.Name)
+	}
+	if final.End != launchReady || len(final.Jobs) != 1 || final.Jobs[0].Name != created[1] || len(final.Refusals) != 1 {
+		t.Fatalf("the run ended %s with Jobs %s and refusals %s, want %s Ready after one refusal", final.End, workloadRaw(final.Jobs), workloadRaw(final.Refusals), created[1])
+	}
+	r := final.Refusals[0]
+	if r.Job != first.Name || r.Node != first.Node || r.Reason != refusalCoTenant || !slices.Equal(r.CoTenants, []NodePod{coTenant}) || !r.JobDeleted ||
+		r.RefusedAt.Before(first.SubmittedAt) || math.Abs(r.LostS-r.RefusedAt.Sub(first.SubmittedAt).Seconds()) > 1e-6 {
+		t.Errorf("the refusal is %s, want %s's node %s refused for the build pod %+v, the time lost counted from its submission at %s, the Job deleted", workloadRaw(r), first.Name, first.Node, coTenant, first.SubmittedAt)
+	}
+	cluster := store.at(prefix)
+	for _, attempt := range []struct {
+		job, end string
+		refusal  *NodeRefusal
+		shared   bool
+	}{{first.Name, watchRefused, &r, true}, {created[1], watchComplete, nil, false}} {
+		raw, err := cluster.ReadObject(ctx, attemptFolder(attempt.job)+nodeWatchObject, "")
+		if err != nil {
+			t.Fatalf("attempt %s wrote no end of its watch: %v", attempt.job, err)
+		}
+		doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := resultsSchema(t, "#/$defs/node_watch").Validate(doc); err != nil {
+			t.Errorf("attempt %s's end of its watch %s violates the schema: %v", attempt.job, raw, err)
+		}
+		var ended NodeWatch
+		if err := json.Unmarshal(raw, &ended); err != nil || ended.End != attempt.end || string(workloadRaw(ended.Refusal)) != string(workloadRaw(attempt.refusal)) {
+			t.Errorf("attempt %s's watch ended %s (%v), want %s with refusal %s", attempt.job, raw, err, attempt.end, workloadRaw(attempt.refusal))
+		}
+		readings, err := readNodePods(ctx, cluster, attempt.job)
+		if err != nil || len(readings) == 0 {
+			t.Fatalf("attempt %s's folder holds readings %s (%v), want its own", attempt.job, workloadRaw(readings), err)
+		}
+		if held := slices.Contains(readings[len(readings)-1].Pods, coTenant); held != attempt.shared {
+			t.Errorf("attempt %s's last reading %s holds the build pod %t, want %t", attempt.job, workloadRaw(readings[len(readings)-1]), held, attempt.shared)
+		}
+	}
+	if raw, err := cluster.ReadObject(ctx, attemptFolder(created[1])+admissionObject, ""); err != nil || string(raw) != string(workloadRaw(final)) {
+		t.Errorf("the next attempt's admission record is %s (%v), want the run's %s", raw, err, workloadRaw(final))
+	}
+}
+
+// Once the run's bound has passed, the launcher submits no further attempt: a deciding run whose
+// every attempt the scheduler places beside another build pod ends refused, failing, with every
+// refusal in the list, each of a Job it deleted, and a next attempt submitted after each refusal
+// within the bound and after no other; the last attempt's admission record holds every refusal.
+func TestTheLaunchEndsRefusedWithEveryRefusalOnceTheRunsBoundRunsOut(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	served := "mirror.gcr.io/library/nats:2.15.3-alpine@sha256:" + strings.Repeat("fa", 32)
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	daemon, build := launchTestPod("kube-system", "fluentbit-gke-x1", "100m", "DaemonSet", ""), launchTestPod("ci-builds", "infra-build-q7", "1.5", "Job", "infra-build")
+	coTenant := NodePod{Namespace: "ci-builds", Name: "infra-build-q7", CPURequestM: 1500, OwnerKind: "Job", JobName: "infra-build"}
+	kubectl := &launchTestKubectl{t: t, uids: map[string]string{}, admit: map[string]time.Time{}, place: map[string]time.Time{}, ready: map[string]time.Time{},
+		evict: map[string]time.Time{}, podReads: map[string]int{}, nodePods: map[string][]string{},
+		production: &productionTestKubectl{natsImage: served, zones: map[string]string{"node-a": "us-west1-a", "node-b": "us-west1-b", "node-c": "us-west1-c", "node-l": "us-west1-b"}}}
+	kubectl.onCreate = func(name string, _ int) {
+		node := name + "-node"
+		kubectl.production.zones[node], kubectl.admit[name], kubectl.place[name], kubectl.nodePods[node] = "us-west1-b", at, at.Add(time.Second), []string{daemon, build}
+	}
+	store := newMemoryStore()
+	var prefix string
+	const bound = 150 * time.Millisecond
+	record, err := LaunchJobs(ctx, LaunchOptions{Manifest: launchTestManifest(t, true), Kubectl: kubectl.run,
+		Store: func(_, p string) ObjectStore { prefix = p; return store.at(p) }, Bound: bound, Poll: 20 * time.Millisecond})
+	kubectl.mu.Lock()
+	created, deleted := slices.Clone(kubectl.created), slices.Clone(kubectl.deleted)
+	kubectl.mu.Unlock()
+	if err == nil || !strings.Contains(err.Error(), "ends refused") || !strings.Contains(err.Error(), created[0]) {
+		t.Errorf("the launch answers %v, want a failure saying the run ends refused, naming each refused Job", err)
+	}
+	if record.End != launchRefused || record.WithinBound || len(deleted) < 2 || len(record.Refusals) != len(deleted) {
+		t.Fatalf("the launch ended %s, within its bound %t, with %d refusals of the %d Jobs it deleted, want refused with a refusal of each of two or more", record.End, record.WithinBound, len(record.Refusals), len(deleted))
+	}
+	deadline, relaunched := record.SubmittedAt.Add(bound), 0
+	for i, r := range record.Refusals {
+		if r.Job != deleted[i] || deleted[i] != created[i] {
+			t.Errorf("refusal %d is of %s, want of %s, the Job deleted and created %d", i, r.Job, deleted[i], i)
+		}
+		if r.RefusedAt.Before(deadline) {
+			relaunched++
+		}
+	}
+	if len(created) != 1+relaunched {
+		t.Errorf("the launcher created %d Jobs, refusing %d within the bound at %s: want one more attempt after each refusal within the bound, and none after one past it", len(created), relaunched, deadline)
+	}
+	launchTestRefusals(t, ctx, store.at(prefix), record, created, coTenant)
 }
 
 // launchTestClock is a clock whose waits pass at once, moving it on by their length, but for the
@@ -749,7 +1052,7 @@ func TestTheWatchEndsAtTheFirstReadOfTheJobsEnd(t *testing.T) {
 				Poll: poll, Watch: watch, clock: clock}
 			record := AdmissionRecord{SubmittedAt: admitted.Add(-time.Minute), BoundS: 1800, ReadAt: admitted.Add(time.Minute), WithinBound: true, End: launchReady,
 				Jobs: []JobAdmission{{Name: name, Role: "driver", AdmittedAt: new(admitted), ReadyAt: new(admitted.Add(30 * time.Second)), Pod: name + "-pod", Node: name + "-node"}}}
-			w, err := WatchNode(ctx, opts, record)
+			_, w, err := WatchNode(ctx, opts, record)
 			if w.End != row.end || !w.EndedAt.Equal(end) {
 				t.Fatalf("the watch ended %q at %s (%v), want %s at %s, the first read of the Job after its end", w.End, w.EndedAt.Format(time.RFC3339), err, row.end, end.Format(time.RFC3339))
 			}
@@ -760,15 +1063,15 @@ func TestTheWatchEndsAtTheFirstReadOfTheJobsEnd(t *testing.T) {
 				t.Errorf("the watch read the Job last as %s, with %d readings of the node's pods and %d failed reads; want %s, 3 readings and none failed", workloadRaw(s), w.Readings, w.FailedReads, workloadRaw(row.last))
 			}
 			cluster := store.at(ClusterPrefix(folder, run))
-			if readings, err := readNodePods(ctx, cluster); err != nil || len(readings) != w.Readings {
-				t.Errorf("the cluster folder holds %d readings of the node's pods (%v), want the watch's %d", len(readings), err, w.Readings)
+			if readings, err := readNodePods(ctx, cluster, name); err != nil || len(readings) != w.Readings {
+				t.Errorf("the attempt's folder holds %d readings of the node's pods (%v), want the watch's %d", len(readings), err, w.Readings)
 			}
-			raw, err := cluster.ReadObject(ctx, nodeWatchObject, "")
+			raw, err := cluster.ReadObject(ctx, attemptFolder(name)+nodeWatchObject, "")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if string(raw) != string(workloadRaw(w)) {
-				t.Errorf("the cluster folder's end of the watch is %s, want %s", raw, workloadRaw(w))
+				t.Errorf("the attempt's folder's end of the watch is %s, want %s", raw, workloadRaw(w))
 			}
 			doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 			if err != nil {

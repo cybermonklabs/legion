@@ -1,0 +1,20 @@
+Control launch-does-not-relaunch of the launcher's attempts: a refusal ends the run refused, and
+the launcher submits no next attempt, at the pod's placement or during the run.
+It must fail TestTheLauncherRefusesADecidingRunsPlacementBesideAnotherBuildPodAndRelaunches,
+TestTheLauncherRefusesADecidingRunsNodeThatTakesAnotherBuildPodDuringTheRunAndRelaunches and
+TestTheLauncherRefusesANodeOutsideC4DOnceThePodIsPlaced:
+  go -C packages/envoy test -count=1 -run '^TestTheLauncherRefusesADecidingRunsPlacementBesideAnotherBuildPodAndRelaunches$' ./loadtest/envoyload/
+  go -C packages/envoy test -count=1 -run '^TestTheLauncherRefusesADecidingRunsNodeThatTakesAnotherBuildPodDuringTheRunAndRelaunches$' ./loadtest/envoyload/
+  go -C packages/envoy test -count=1 -run '^TestTheLauncherRefusesANodeOutsideC4DOnceThePodIsPlaced$' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/launch.go
++++ b/packages/envoy/loadtest/envoyload/launch.go
+@@ -92,7 +92,7 @@
+ // relaunches says whether the refusal r is followed by the run's next attempt: one within the
+ // run's bound of a Job the launcher deleted, so that no two attempts of the run run at once.
+ func (l *launcher) relaunches(r *NodeRefusal) bool {
+-	return r != nil && r.JobDeleted && r.RefusedAt.Before(l.deadline())
++	return false
+ }
+ 
+ // LaunchJobs reads production's spread and the NATS version its hub serves, and refuses,

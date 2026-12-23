@@ -5,9 +5,9 @@ It must fail TestTheWatchEndsAtTheFirstReadOfTheJobsEnd:
 
 --- a/packages/envoy/loadtest/envoyload/launch.go
 +++ b/packages/envoy/loadtest/envoyload/launch.go
-@@ -719,7 +719,7 @@
- 	reads, next := 0, clock.Now().Add(every)
+@@ -866,7 +866,7 @@
  	var last error
+ 	var errs []error
  	for w.End == watchUnended && clock.Now().Before(until) {
 -		if err := launchSleep(ctx, clock, poll); err != nil {
 +		if err := launchSleep(ctx, clock, every); err != nil {

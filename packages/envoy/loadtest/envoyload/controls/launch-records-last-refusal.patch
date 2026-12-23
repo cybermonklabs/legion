@@ -1,0 +1,18 @@
+Control launch-records-last-refusal of the run's admission record: each refusal replaces the ones
+before it, so the record holds the last refusal of the run's attempts alone.
+It must fail TestTheLauncherRefusesADecidingRunsPlacementBesideAnotherBuildPodAndRelaunches and
+TestTheLaunchEndsRefusedWithEveryRefusalOnceTheRunsBoundRunsOut:
+  go -C packages/envoy test -count=1 -run '^TestTheLauncherRefusesADecidingRunsPlacementBesideAnotherBuildPodAndRelaunches$' ./loadtest/envoyload/
+  go -C packages/envoy test -count=1 -run '^TestTheLaunchEndsRefusedWithEveryRefusalOnceTheRunsBoundRunsOut$' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/launch.go
++++ b/packages/envoy/loadtest/envoyload/launch.go
+@@ -297,7 +297,7 @@
+ 	} else {
+ 		r.JobDeleted = true
+ 	}
+-	l.record.Refusals = append(l.record.Refusals, r)
++	l.record.Refusals = []NodeRefusal{r}
+ 	return r, err
+ }
+ 

@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  `loadgen envoy-job launch` runs a refused attempt of a native run again by itself: it refuses a
+  node of another machine family than C4D on every run, and on a deciding run a node that holds
+  another build pod, at the pod's placement, at the launch's end and at each reading of the node
+  during the run, deletes the Job and submits the run's next attempt while the run's bound from its
+  first submission lasts; past it the run ends `refused`. The admission record's `refused` is now
+  `refusals`, one entry for each refused attempt with its Job, node, reason, the other build pods,
+  when and the time lost from that attempt's submission, and each attempt writes its admission
+  record, its readings of its node and the end of its watch under its own folder of the run's
+  cluster folder, `cluster/jobs/<Job>/`, which its own driver alone reads into the run's record.
+time: 2026-12-23T01:45:00Z
+custom:
+    Issue: INFRA-8633

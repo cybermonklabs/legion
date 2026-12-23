@@ -36,15 +36,15 @@ const (
 	// (ProductionSpread.versionCheck), read at the run.
 	benchmarkNATSImage   = "ghcr.io/cybermonklabs/legion/ci@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
 	benchmarkNATSVersion = "2.15.4"
-	// admissionObject is the launcher's record of the Job's admission and Ready times, under the
-	// cluster folder (LaunchJobs).
+	// admissionObject is the launcher's record of an attempt's admission and Ready times, under the
+	// attempt's folder of the cluster folder (attemptFolder).
 	admissionObject = "admission.json"
-	// nodePodsFolder holds, under the cluster folder, each reading of the other pods on the run's
-	// node that the launcher takes while the run's pod runs (WatchNode), one object each, named by
-	// its sequence so that a listing reads them in order.
+	// nodePodsFolder holds, under an attempt's folder, each reading of the other pods on the
+	// attempt's node that the launcher takes while the attempt's pod runs (WatchNode), one object
+	// each, named by its sequence so that a listing reads them in order.
 	nodePodsFolder = "node-pods/"
-	// nodeWatchObject is the launcher's record of how its watch of the run's node ended, under the
-	// cluster folder (WatchNode).
+	// nodeWatchObject is the launcher's record of how its watch of an attempt's node ended, under
+	// the attempt's folder (WatchNode).
 	nodeWatchObject = "node-watch.json"
 	// routeProxiesContainer is the container that runs every server's route delay proxies, outside
 	// each NATS container's limits (job.yaml.tmpl); the driver writes each server's route proxy file
@@ -118,26 +118,27 @@ type NATSRouteRTT struct {
 	OverMS float64   `json:"over_ms"`
 }
 
-// AdmissionRecord is what the launcher writes once the run's Job is admitted and its pod Ready,
-// once it has refused the node the scheduler placed the pod on, once Kueue has evicted its
-// Workload, or once its bound has passed: when it submitted it, the bound, how the launch ended
-// (End: launchReady, launchRefused, launchEvicted or launchTimedOut), the refused node, null where
-// it refused none, the Job's compute class as read at that end, and the Job's. WithinBound says the
-// pod was Ready within the bound of the submission.
+// AdmissionRecord is what the launcher writes at the end of each attempt's launch, once its Job is
+// admitted and its pod Ready, once it has refused the node the scheduler placed the pod on, once
+// Kueue has evicted its Workload, or once the run's bound has passed: when it submitted the run's
+// first attempt, from which the bound runs, the bound, how the launch ended (End: launchReady,
+// launchRefused, launchEvicted or launchTimedOut), each refusal of the run's attempts so far, in
+// order, the Job's compute class as read at that end, and the attempt's Job. WithinBound says the
+// attempt's pod was Ready within the bound of the run's first submission.
 type AdmissionRecord struct {
 	SubmittedAt  time.Time           `json:"submitted_at"`
 	BoundS       float64             `json:"bound_s"`
 	ReadAt       time.Time           `json:"read_at"`
 	WithinBound  bool                `json:"within_bound"`
 	End          string              `json:"end"`
-	Refused      *NodeRefusal        `json:"refused"`
+	Refusals     []NodeRefusal       `json:"refusals"`
 	ComputeClass *LaunchComputeClass `json:"compute_class"`
 	Jobs         []JobAdmission      `json:"jobs"`
 }
 
-// The ways a launch ends: its pod Ready, its pod placed on a node the launcher refuses
-// (timingMachineErr), its Workload evicted by Kueue before either, or none of them within the
-// bound.
+// The ways a launch ends: its pod Ready; its pod on a node the launcher refuses (NodeRefusal), or
+// the run's bound passed after a refusal; its Workload evicted by Kueue before either; or the bound
+// passed with no refusal.
 const (
 	launchReady    = "ready"
 	launchRefused  = "refused"
@@ -145,38 +146,59 @@ const (
 	launchTimedOut = "timed_out"
 )
 
-// NodeRefusal is the launcher's refusal of the node the scheduler placed the run's pod on, which it
-// reads before the pod's containers start: the node, its machine family and machine type, when the
-// launcher refused it, the time from the submission to then, which the run lost, and whether the
-// launcher deleted the Job then, so that nothing of the run started on that node.
+// NodeRefusal is the launcher's refusal of an attempt's node: the attempt's Job, the node, why
+// (Reason: refusalMachineFamily or refusalCoTenant), the node's machine family and type, the other
+// build pods on it that a deciding run refused it for, when the launcher refused it, the time from
+// the attempt's submission to then, which the run lost, and whether the launcher deleted the Job
+// then, so that nothing more of the attempt ran on that node.
 type NodeRefusal struct {
+	Job           string    `json:"job"`
 	Node          string    `json:"node"`
+	Reason        string    `json:"reason"`
 	MachineFamily string    `json:"machine_family"`
 	MachineType   string    `json:"machine_type"`
+	CoTenants     []NodePod `json:"co_tenants"`
 	RefusedAt     time.Time `json:"refused_at"`
 	LostS         float64   `json:"lost_s"`
 	JobDeleted    bool      `json:"job_deleted"`
 }
 
-// NodeWatch is the end of the launcher's watch of the run's node (WatchNode): how it ended and
+// Why the launcher refuses a node: a timing run measures only on C4D (timingMachineErr), and a
+// deciding run shares its node with no other build pod (NodePod.jobPod).
+const (
+	refusalMachineFamily = "machine_family"
+	refusalCoTenant      = "co_tenant"
+)
+
+// attemptFolder is the folder, under the cluster folder, of what the launcher writes of the attempt
+// whose Job is job: its admission record, its readings of the node's pods and the end of its watch.
+// Each attempt has its own, so that the driver of one reads none of another's.
+func attemptFolder(job string) string { return "jobs/" + job + "/" }
+
+// NodeWatch is the end of the launcher's watch of an attempt's node (WatchNode): how it ended and
 // when, the last state it read of the Job, nil where no read of it answered, how many readings of
-// the node's pods it wrote, and how many reads of the Job or the node's pods, or writes of a
-// reading, failed. The Job ends after the driver writes the run's record, so no record holds it.
+// the node's pods it wrote, how many reads of the Job or the node's pods, or writes of a reading,
+// failed, and the refusal that ended it, nil where none did. The Job ends after the driver writes
+// the run's record, so no record holds it.
 type NodeWatch struct {
-	End         string    `json:"end"`
-	EndedAt     time.Time `json:"ended_at"`
-	JobState    *JobState `json:"job_state"`
-	Readings    int       `json:"readings"`
-	FailedReads int       `json:"failed_reads"`
+	End         string       `json:"end"`
+	EndedAt     time.Time    `json:"ended_at"`
+	JobState    *JobState    `json:"job_state"`
+	Readings    int          `json:"readings"`
+	FailedReads int          `json:"failed_reads"`
+	Refusal     *NodeRefusal `json:"refusal"`
 }
 
-// The ways the watch of the run's node ends: the Job read complete, the Job read failed, the Job
-// read not found before it read either, or one Watch past the Job's active deadline from its
-// admission passed first. Only a complete end leaves `envoy-job launch` with no error.
+// The ways the watch of an attempt's node ends: the Job read complete, the Job read failed, the Job
+// read not found before it read either, a reading of a deciding run's node held another build pod,
+// so the launcher refused the node and deleted the Job, or one Watch past the Job's active deadline
+// from its admission passed first. Only a complete end of the run's last attempt leaves
+// `envoy-job launch` with no error.
 const (
 	watchComplete = "complete"
 	watchFailed   = "failed"
 	watchDeleted  = "deleted"
+	watchRefused  = "refused"
 	watchUnended  = "unended"
 )
 
@@ -188,17 +210,18 @@ type JobState struct {
 	ReadAt time.Time `json:"read_at"`
 }
 
-// JobAdmission is one Job's: its name and role, when the manager created it, when Kueue admitted
-// its Workload, and when its first pod was Ready, each null where it has not been, and that pod's
-// node, or where no pod was Ready the node of one the scheduler placed, with the node's zone, the
-// compute class that made it, its machine type, when it was created and its disks. NATSStores is
-// each NATS server's JetStream store as the Job declares it, NodePods the other pods on the node at
-// the launch's end, Workload the Job's Kueue Workload as the launcher read it on the manager, and
-// Events each event of its pods, its Workload and itself as kubectl answered them at the launch's
-// end, each null where not read.
+// JobAdmission is one Job's: its name and role, when the launcher submitted it, when the manager
+// created it, when Kueue admitted its Workload, and when its first pod was Ready, each null where it
+// has not been, and that pod's node, or where no pod was Ready the node of one the scheduler placed,
+// with the node's zone, the compute class that made it, its machine type, when it was created and
+// its disks. NATSStores is each NATS server's JetStream store as the Job declares it, NodePods the
+// other pods on the node at the launch's end, Workload the Job's Kueue Workload as the launcher read
+// it on the manager, and Events each event of its pods, its Workload and itself as kubectl answered
+// them at the launch's end, each null where not read.
 type JobAdmission struct {
 	Name          string          `json:"name"`
 	Role          string          `json:"role"`
+	SubmittedAt   time.Time       `json:"submitted_at"`
 	CreatedAt     *time.Time      `json:"created_at"`
 	AdmittedAt    *time.Time      `json:"admitted_at"`
 	ReadyAt       *time.Time      `json:"ready_at"`
@@ -402,11 +425,11 @@ func decidingNodeErr(admission *AdmissionRecord, during []NodePods) error {
 	return errors.Join(errs...)
 }
 
-// readAdmission reads the launcher's record from store, the cluster folder; nil where it wrote
-// none.
-func readAdmission(ctx context.Context, store ObjectReader) (*AdmissionRecord, error) {
+// readAdmission reads the launcher's record of the attempt whose Job is job from store, the
+// cluster folder; nil where it wrote none.
+func readAdmission(ctx context.Context, store ObjectReader, job string) (*AdmissionRecord, error) {
 	var a AdmissionRecord
-	if err := readJSON(ctx, store, admissionObject, "", &a); errors.Is(err, ErrNotFound) {
+	if err := readJSON(ctx, store, attemptFolder(job)+admissionObject, "", &a); errors.Is(err, ErrNotFound) {
 		return nil, nil
 	} else if err != nil {
 		return nil, fmt.Errorf("the launcher's admission record: %w", err)
@@ -479,12 +502,13 @@ func (w *loadWorkload) readNativeProduction(ctx context.Context) error {
 	return nil
 }
 
-// finishNativeRecord fills the record's cluster.native_jobs with the launcher's admission record,
-// its readings of the node's pods and its reading of production where the run read none, into load
-// where the run has its sections. A read that fails fails the finalization without holding the
-// rest of it, and so does an admission record that does not show the run's Job on a C4D node
-// (timingMachineErr). A run whose servers its runtime options give, as a test's are, has no cluster
-// folder and reads none of them.
+// finishNativeRecord fills the record's cluster.native_jobs with the launcher's admission record
+// and readings of the node's pods of the run's own attempt, its Job's (attemptFolder), never those
+// of an attempt before it, and with the launcher's reading of production where the run read none,
+// into load where the run has its sections. A read that fails fails the finalization without
+// holding the rest of it, and so does an admission record that does not show the run's Job on a
+// C4D node (timingMachineErr). A run whose servers its runtime options give, as a test's are, has
+// no cluster folder and reads none of them.
 func (w *loadWorkload) finishNativeRecord(ctx context.Context, load *LoadSections) []FailureRecord {
 	var failures []FailureRecord
 	fail := func(err error) {
@@ -494,12 +518,12 @@ func (w *loadWorkload) finishNativeRecord(ctx context.Context, load *LoadSection
 	var nodePods []NodePods
 	if w.opts.ClusterFolder != nil {
 		var err error
-		if admission, err = readAdmission(ctx, w.opts.ClusterFolder); err != nil {
+		if admission, err = readAdmission(ctx, w.opts.ClusterFolder, w.nativePod.Job); err != nil {
 			fail(err)
 		} else if err := admission.timingMachineErr(); err != nil {
 			fail(fmt.Errorf("the run is no timing measurement: %w", err))
 		}
-		if nodePods, err = readNodePods(ctx, w.opts.ClusterFolder); err != nil {
+		if nodePods, err = readNodePods(ctx, w.opts.ClusterFolder, w.nativePod.Job); err != nil {
 			fail(err)
 		}
 		w.recordMu.Lock()
@@ -527,11 +551,11 @@ func (w *loadWorkload) finishNativeRecord(ctx context.Context, load *LoadSection
 	return failures
 }
 
-// readNodePods reads each reading of the node's pods that the launcher wrote under the cluster
-// folder store while the run's pod ran, in the order it took them, keeping those read before a
-// failure.
-func readNodePods(ctx context.Context, store ObjectReader) ([]NodePods, error) {
-	objects, err := store.ListObjects(ctx, nodePodsFolder)
+// readNodePods reads each reading of the node's pods that the launcher wrote under the folder of
+// the attempt whose Job is job, of the cluster folder store, while the attempt's pod ran, in the
+// order it took them, keeping those read before a failure.
+func readNodePods(ctx context.Context, store ObjectReader, job string) ([]NodePods, error) {
+	objects, err := store.ListObjects(ctx, attemptFolder(job)+nodePodsFolder)
 	if err != nil {
 		return nil, fmt.Errorf("list the launcher's readings of the node's pods: %w", err)
 	}

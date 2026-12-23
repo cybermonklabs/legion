@@ -1,0 +1,16 @@
+Control launch-relaunches-past-bound of the launcher's attempts: it submits the next attempt after
+every refusal, also one that came once the run's bound from its first submission had passed.
+It must fail TestTheLaunchEndsRefusedWithEveryRefusalOnceTheRunsBoundRunsOut:
+  go -C packages/envoy test -count=1 -run '^TestTheLaunchEndsRefusedWithEveryRefusalOnceTheRunsBoundRunsOut$' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/launch.go
++++ b/packages/envoy/loadtest/envoyload/launch.go
+@@ -92,7 +92,7 @@
+ // relaunches says whether the refusal r is followed by the run's next attempt: one within the
+ // run's bound of a Job the launcher deleted, so that no two attempts of the run run at once.
+ func (l *launcher) relaunches(r *NodeRefusal) bool {
+-	return r != nil && r.JobDeleted && r.RefusedAt.Before(l.deadline())
++	return r != nil && r.JobDeleted
+ }
+ 
+ // LaunchJobs reads production's spread and the NATS version its hub serves, and refuses,

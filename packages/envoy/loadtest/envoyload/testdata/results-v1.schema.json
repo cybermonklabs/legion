@@ -1043,7 +1043,7 @@
           "oneOf": [
             { "type": "null" },
             {
-              "$comment": "end, refused, compute_class and each Job's node_created_at, node_disks, nats_stores, node_pods, workload and events are not required, since an earlier record holds no such keys.",
+              "$comment": "The launcher's admission record of the run's attempt whose driver wrote the record, which it writes under that attempt's folder of the run's cluster folder (cluster/jobs/<Job>/admission.json): submitted_at is the run's first submission, from which the bound runs, end how the attempt's launch ended, and refusals each refusal of the run's attempts up to it. end, refusals, compute_class and each Job's submitted_at, node_created_at, node_disks, nats_stores, node_pods, workload and events are not required, since an earlier record holds no such keys.",
               "type": "object",
               "required": ["submitted_at", "bound_s", "read_at", "within_bound", "jobs"],
               "properties": {
@@ -1052,24 +1052,7 @@
                 "read_at": { "$ref": "#/$defs/time" },
                 "within_bound": { "type": "boolean" },
                 "end": { "enum": ["ready", "refused", "evicted", "timed_out"] },
-                "refused": {
-                  "$comment": "The node of another family than C4D that the scheduler placed the run's pod on, which the launcher refused before the pod's containers started, null where it refused none: the node, its machine family (cloud.google.com/machine-family) and type, when the launcher refused it, the seconds from the submission to then, which the run lost, and whether the launcher deleted the Job then.",
-                  "oneOf": [
-                    { "type": "null" },
-                    {
-                      "type": "object",
-                      "required": ["node", "machine_family", "machine_type", "refused_at", "lost_s", "job_deleted"],
-                      "properties": {
-                        "node": { "type": "string", "minLength": 1 },
-                        "machine_family": { "type": "string" },
-                        "machine_type": { "type": "string" },
-                        "refused_at": { "$ref": "#/$defs/time" },
-                        "lost_s": { "type": "number", "minimum": 0 },
-                        "job_deleted": { "type": "boolean" }
-                      }
-                    }
-                  ]
-                },
+                "refusals": { "type": "array", "items": { "$ref": "#/$defs/node_refusal" } },
                 "compute_class": {
                   "$comment": "The compute class the Job's pod selects as read at the launch's end, null where the pod selects none or the read failed: its conditions, and each priority's, where GKE says why it scales up no machine of that priority, such as an active capacity cooldown.",
                   "oneOf": [
@@ -1103,6 +1086,7 @@
                     "required": ["name", "role", "created_at", "admitted_at", "ready_at", "pod", "node", "zone", "compute_class", "machine_type"],
                     "properties": {
                       "name": { "type": "string", "minLength": 1 },
+                      "submitted_at": { "$ref": "#/$defs/time" },
                       "role": { "type": "string", "minLength": 1 },
                       "created_at": { "$ref": "#/$defs/nullable_time" },
                       "admitted_at": { "$ref": "#/$defs/nullable_time" },
@@ -1215,11 +1199,11 @@
       }
     },
     "node_watch": {
-      "$comment": "The end of the launcher's watch of the run's node, which it writes under the run's cluster folder as node-watch.json when the watch ends. The Job ends after the driver writes the run's record, so no record holds it. end is complete or failed where a read of the Job answered so, deleted where a read answered that the Job was not found before any read answered complete or failed, and unended where one watch interval past the Job's active deadline from its admission passed first; ended_at is when. job_state is the last read of the Job that answered, null where none did. readings is how many readings of the node's pods the watch wrote, and failed_reads how many reads of the Job or of the node's pods, or writes of a reading, failed. `envoy-job launch` fails for every end but complete.",
+      "$comment": "The end of the launcher's watch of an attempt's node, which it writes under that attempt's folder of the run's cluster folder as node-watch.json when the watch ends. The Job ends after the driver writes the run's record, so no record holds it. end is complete or failed where a read of the Job answered so, deleted where a read answered that the Job was not found before any read answered complete or failed, refused where a reading of a deciding run's node held another build pod, so the launcher refused the node and deleted the Job, with that refusal in refusal, null for every other end, and unended where one watch interval past the Job's active deadline from its admission passed first; ended_at is when. job_state is the last read of the Job that answered, null where none did. readings is how many readings of the node's pods the watch wrote, and failed_reads how many reads of the Job, of the node's pods or of the node, or writes of a reading, failed. `envoy-job launch` fails for every end of the run's last attempt but complete.",
       "type": "object",
-      "required": ["end", "ended_at", "job_state", "readings", "failed_reads"],
+      "required": ["end", "ended_at", "job_state", "readings", "failed_reads", "refusal"],
       "properties": {
-        "end": { "enum": ["complete", "failed", "deleted", "unended"] },
+        "end": { "enum": ["complete", "failed", "deleted", "refused", "unended"] },
         "ended_at": { "$ref": "#/$defs/time" },
         "job_state": {
           "oneOf": [
@@ -1236,7 +1220,24 @@
           ]
         },
         "readings": { "type": "integer", "minimum": 0 },
-        "failed_reads": { "type": "integer", "minimum": 0 }
+        "failed_reads": { "type": "integer", "minimum": 0 },
+        "refusal": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/node_refusal" }] }
+      }
+    },
+    "node_refusal": {
+      "$comment": "The launcher's refusal of an attempt's node: the attempt's Job, the node, why (reason: machine_family, a node of another family than C4D, which every run refuses as soon as the scheduler places the pod on it; co_tenant, a node that holds another build pod, a Job's pod of any namespace, which a deciding run refuses at the pod's placement, at the launch's end and at each reading of the node during the run), the node's machine family (cloud.google.com/machine-family) and type, the build pods it held for a co_tenant refusal, each as a node_pods reading lists it, empty for any other, when the launcher refused it, the seconds from the attempt's submission to then, which the run lost, and whether the launcher deleted the Job then. A refusal within the run's bound whose Job the launcher deleted is followed by the run's next attempt.",
+      "type": "object",
+      "required": ["job", "node", "reason", "machine_family", "machine_type", "co_tenants", "refused_at", "lost_s", "job_deleted"],
+      "properties": {
+        "job": { "type": "string", "minLength": 1 },
+        "node": { "type": "string", "minLength": 1 },
+        "reason": { "enum": ["machine_family", "co_tenant"] },
+        "machine_family": { "type": "string" },
+        "machine_type": { "type": "string" },
+        "co_tenants": { "type": "array", "items": { "$ref": "#/$defs/node_pod" } },
+        "refused_at": { "$ref": "#/$defs/time" },
+        "lost_s": { "type": "number", "minimum": 0 },
+        "job_deleted": { "type": "boolean" }
       }
     },
     "node_pods": {
@@ -1246,20 +1247,19 @@
       "properties": {
         "read_at": { "$ref": "#/$defs/time" },
         "node": { "type": "string", "minLength": 1 },
-        "pods": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["namespace", "name", "cpu_request_m", "owner_kind", "job_name"],
-            "properties": {
-              "namespace": { "type": "string", "minLength": 1 },
-              "name": { "type": "string", "minLength": 1 },
-              "cpu_request_m": { "type": "integer", "minimum": 0 },
-              "owner_kind": { "type": "string" },
-              "job_name": { "type": "string" }
-            }
-          }
-        }
+        "pods": { "type": "array", "items": { "$ref": "#/$defs/node_pod" } }
+      }
+    },
+    "node_pod": {
+      "$comment": "A pod on a run's node other than the run's own, as a node_pods reading lists it.",
+      "type": "object",
+      "required": ["namespace", "name", "cpu_request_m", "owner_kind", "job_name"],
+      "properties": {
+        "namespace": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "cpu_request_m": { "type": "integer", "minimum": 0 },
+        "owner_kind": { "type": "string" },
+        "job_name": { "type": "string" }
       }
     },
     "launch_condition": {

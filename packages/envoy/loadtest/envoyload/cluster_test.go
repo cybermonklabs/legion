@@ -319,10 +319,10 @@ func TestANativeRecordHoldsItsReadingsWhenTheGateFails(t *testing.T) {
 		t.Errorf("a run of 2.15.3 beside production's 2.15.4 answers %v, want a refusal naming both", err)
 	}
 	submitted := production.ReadAt.Add(time.Second)
-	admission := AdmissionRecord{SubmittedAt: submitted, BoundS: 1800, ReadAt: submitted.Add(3 * time.Minute), WithinBound: true, End: launchReady,
+	admission := AdmissionRecord{SubmittedAt: submitted, BoundS: 1800, ReadAt: submitted.Add(3 * time.Minute), WithinBound: true, End: launchReady, Refusals: []NodeRefusal{},
 		Jobs: []JobAdmission{{Name: pod.Job, Role: "driver", CreatedAt: new(submitted), AdmittedAt: new(submitted.Add(time.Second)),
 			ReadyAt: new(submitted.Add(2 * time.Minute)), Pod: pod.Name, Node: pod.Node, Zone: "us-west1-b", ComputeClass: "build-timing-c4d", MachineType: "c4d-highmem-96-lssd"}}}
-	if _, err := store.InsertOnce(ctx, admissionObject, "application/json", workloadRaw(admission)); err != nil {
+	if _, err := store.InsertOnce(ctx, attemptFolder(pod.Job)+admissionObject, "application/json", workloadRaw(admission)); err != nil {
 		t.Fatal(err)
 	}
 	cluster, got := finish("")
@@ -360,10 +360,10 @@ func TestANativeRecordOfANodeOutsideC4DFailsItsEnd(t *testing.T) {
 			t.Parallel()
 			store := newMemoryStore()
 			submitted := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-			admission := AdmissionRecord{SubmittedAt: submitted, BoundS: 1800, ReadAt: submitted.Add(3 * time.Minute), WithinBound: true,
+			admission := AdmissionRecord{SubmittedAt: submitted, BoundS: 1800, ReadAt: submitted.Add(3 * time.Minute), WithinBound: true, Refusals: []NodeRefusal{},
 				Jobs: []JobAdmission{{Name: pod.Job, Role: "driver", CreatedAt: new(submitted), AdmittedAt: new(submitted.Add(time.Second)),
 					ReadyAt: new(submitted.Add(2 * time.Minute)), Pod: pod.Name, Node: pod.Node, Zone: "us-west1-b", ComputeClass: "build-timing-c4d", MachineType: row.machine}}}
-			if _, err := store.InsertOnce(ctx, admissionObject, "application/json", workloadRaw(admission)); err != nil {
+			if _, err := store.InsertOnce(ctx, attemptFolder(pod.Job)+admissionObject, "application/json", workloadRaw(admission)); err != nil {
 				t.Fatal(err)
 			}
 			w := &loadWorkload{oc: &ObserverContext{WorkDir: t.TempDir()}, native: &nativeWorkload{run: &EffectiveNative{NATSVersion: "2.15.4", RouteRTT: nativeTestRouteRTT,
@@ -392,7 +392,7 @@ func TestANativeRecordOfANodeOutsideC4DFailsItsEnd(t *testing.T) {
 }
 
 // A native run's record holds each reading of the other pods on its node that the launcher wrote
-// under the cluster folder during the run, in the order taken, beside the admission record's
+// under its attempt's folder during the run, in the order taken, beside the admission record's
 // reading at the launch's end.
 func TestANativeRecordHoldsTheLaunchersReadingsOfItsNode(t *testing.T) {
 	t.Parallel()
@@ -401,7 +401,7 @@ func TestANativeRecordHoldsTheLaunchersReadingsOfItsNode(t *testing.T) {
 	pod := NativePod{Name: "envoy-harness-run-1-abcde-xyz12", UID: "uid-1", Node: "gk3-node-1", Job: "envoy-harness-run-1-abcde"}
 	submitted := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
 	resident := NodePod{Namespace: "kube-system", Name: "fluentbit-gke-x1", CPURequestM: 100, OwnerKind: "DaemonSet"}
-	admission := AdmissionRecord{SubmittedAt: submitted, BoundS: 1800, ReadAt: submitted.Add(3 * time.Minute), WithinBound: true, End: launchReady,
+	admission := AdmissionRecord{SubmittedAt: submitted, BoundS: 1800, ReadAt: submitted.Add(3 * time.Minute), WithinBound: true, End: launchReady, Refusals: []NodeRefusal{},
 		Jobs: []JobAdmission{{Name: pod.Job, Role: "driver", CreatedAt: new(submitted), AdmittedAt: new(submitted.Add(time.Second)), ReadyAt: new(submitted.Add(2 * time.Minute)),
 			Pod: pod.Name, Node: pod.Node, Zone: "us-west1-b", ComputeClass: "build-nosandbox-c4d", MachineType: "c4d-highmem-32",
 			NodePods: &NodePods{ReadAt: submitted.Add(3 * time.Minute), Node: pod.Node, Pods: []NodePod{resident}}}}}
@@ -410,6 +410,7 @@ func TestANativeRecordHoldsTheLaunchersReadingsOfItsNode(t *testing.T) {
 		{ReadAt: submitted.Add(13 * time.Minute), Node: pod.Node, Pods: []NodePod{resident, {Namespace: "ci-builds", Name: "infra-build-q7", CPURequestM: 1500, OwnerKind: "Job", JobName: "infra-build"}}},
 	}
 	for object, value := range map[string]any{admissionObject: admission, nodePodsFolder + "000002.json": readings[1], nodePodsFolder + "000001.json": readings[0]} {
+		object = attemptFolder(pod.Job) + object
 		if _, err := store.InsertOnce(ctx, object, "application/json", workloadRaw(value)); err != nil {
 			t.Fatal(err)
 		}
@@ -440,5 +441,68 @@ func TestANativeRecordHoldsTheLaunchersReadingsOfItsNode(t *testing.T) {
 	}
 	if a := record.Jobs.Admission; a == nil || a.Jobs[0].NodePods == nil || !slices.Equal(a.Jobs[0].NodePods.Pods, []NodePod{resident}) {
 		t.Errorf("the record's admission is %s, want the launcher's reading at the launch's end", workloadRaw(a))
+	}
+}
+
+// A run whose launcher refused one attempt and ran the next is recorded from the last attempt
+// alone: its driver reads its own attempt's admission record, which holds the refusal of the one
+// before, and its own attempt's readings of its node, never the refused attempt's records, so the
+// build pod that the refused attempt's node held is no part of the run's record, whose node
+// readings a deciding run's judgement accepts.
+func TestANativeRecordHoldsTheLaunchersRecordsOfItsOwnAttemptAlone(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := newMemoryStore()
+	refusedJob := "envoy-harness-run-1-abcde"
+	pod := NativePod{Name: "envoy-harness-run-1-fghij-xyz12", UID: "uid-2", Node: "gk3-node-2", Job: "envoy-harness-run-1-fghij"}
+	submitted := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	resident := NodePod{Namespace: "kube-system", Name: "fluentbit-gke-x1", CPURequestM: 100, OwnerKind: "DaemonSet"}
+	build := NodePod{Namespace: "ci-builds", Name: "infra-build-q7", CPURequestM: 1500, OwnerKind: "Job", JobName: "infra-build"}
+	job := func(name, podName, node string, at time.Duration) JobAdmission {
+		return JobAdmission{Name: name, Role: "driver", SubmittedAt: submitted.Add(at), CreatedAt: new(submitted.Add(at)), AdmittedAt: new(submitted.Add(at + time.Second)),
+			ReadyAt: new(submitted.Add(at + 2*time.Minute)), Pod: podName, Node: node, Zone: "us-west1-b", ComputeClass: "build-nosandbox-c4d", MachineType: "c4d-highmem-32",
+			NodePods: &NodePods{ReadAt: submitted.Add(at + 3*time.Minute), Node: node, Pods: []NodePod{resident}}}
+	}
+	refusal := NodeRefusal{Job: refusedJob, Node: "gk3-node-1", Reason: refusalCoTenant, MachineFamily: "c4d", MachineType: "c4d-highmem-32", CoTenants: []NodePod{build},
+		RefusedAt: submitted.Add(13 * time.Minute), LostS: 780, JobDeleted: true}
+	refused := AdmissionRecord{SubmittedAt: submitted, BoundS: 1800, ReadAt: submitted.Add(3 * time.Minute), WithinBound: true, End: launchReady, Refusals: []NodeRefusal{},
+		Jobs: []JobAdmission{job(refusedJob, refusedJob+"-xyz11", "gk3-node-1", 0)}}
+	last := AdmissionRecord{SubmittedAt: submitted, BoundS: 1800, ReadAt: submitted.Add(16 * time.Minute), WithinBound: true, End: launchReady, Refusals: []NodeRefusal{refusal},
+		Jobs: []JobAdmission{job(pod.Job, pod.Name, pod.Node, 13*time.Minute)}}
+	own := []NodePods{{ReadAt: submitted.Add(21 * time.Minute), Node: pod.Node, Pods: []NodePod{resident}}, {ReadAt: submitted.Add(26 * time.Minute), Node: pod.Node, Pods: []NodePod{resident}}}
+	for object, value := range map[string]any{
+		attemptFolder(refusedJob) + admissionObject:                refused,
+		attemptFolder(refusedJob) + nodePodsFolder + "000001.json": NodePods{ReadAt: submitted.Add(8 * time.Minute), Node: "gk3-node-1", Pods: []NodePod{resident}},
+		attemptFolder(refusedJob) + nodePodsFolder + "000002.json": NodePods{ReadAt: submitted.Add(13 * time.Minute), Node: "gk3-node-1", Pods: []NodePod{resident, build}},
+		attemptFolder(pod.Job) + admissionObject:                   last,
+		attemptFolder(pod.Job) + nodePodsFolder + "000001.json":    own[0],
+		attemptFolder(pod.Job) + nodePodsFolder + "000002.json":    own[1],
+	} {
+		if _, err := store.InsertOnce(ctx, object, "application/json", workloadRaw(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := &loadWorkload{oc: &ObserverContext{WorkDir: t.TempDir()}, native: &nativeWorkload{run: &EffectiveNative{NATSVersion: "2.15.4", RouteRTT: nativeTestRouteRTT, Deciding: true,
+		Settings: NativeSettings{MailboxesMaxBytes: 1000000000, NotificationsMaxBytes: 2000000000}}},
+		opts: WorkloadRuntimeOptions{ClusterFolder: store}, nativePod: pod}
+	w.startNativeCluster()
+	var load LoadSections
+	if failures := w.finishNativeRecord(ctx, &load); len(failures) != 0 {
+		t.Fatalf("the record's end fails %v", failures)
+	}
+	var record struct {
+		Jobs NativeJobsRecord `json:"native_jobs"`
+	}
+	if err := json.Unmarshal(load.Cluster, &record); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(workloadRaw(record.Jobs.Admission)); got != string(workloadRaw(last)) {
+		t.Errorf("the record's admission is %s, want its own attempt's %s, which holds the refusal before it", got, workloadRaw(last))
+	}
+	if !reflect.DeepEqual(record.Jobs.NodePods, own) {
+		t.Errorf("the record's readings of the node's pods are %s, want its own attempt's %s alone", workloadRaw(record.Jobs.NodePods), workloadRaw(own))
+	}
+	if err := decidingNodeErr(record.Jobs.Admission, record.Jobs.NodePods); err != nil {
+		t.Errorf("the last attempt's record, whose node held no other build pod, is refused: %v", err)
 	}
 }

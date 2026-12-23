@@ -1,0 +1,22 @@
+Control launch-keeps-co-tenant of the launcher's attempts: it finds no other build pod on a
+deciding run's node, so it keeps an attempt whose node holds one, at the pod's placement and
+during the run, and submits no next attempt.
+It must fail TestTheLauncherRefusesADecidingRunsPlacementBesideAnotherBuildPodAndRelaunches and
+TestTheLauncherRefusesADecidingRunsNodeThatTakesAnotherBuildPodDuringTheRunAndRelaunches:
+  go -C packages/envoy test -count=1 -run '^TestTheLauncherRefusesADecidingRunsPlacementBesideAnotherBuildPodAndRelaunches$' ./loadtest/envoyload/
+  go -C packages/envoy test -count=1 -run '^TestTheLauncherRefusesADecidingRunsNodeThatTakesAnotherBuildPodDuringTheRunAndRelaunches$' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/launch.go
++++ b/packages/envoy/loadtest/envoyload/launch.go
+@@ -277,11 +277,6 @@
+ // (NodePod.jobPod), which a deciding run's node holds none of.
+ func buildPods(reading NodePods) []NodePod {
+ 	pods := []NodePod{}
+-	for _, p := range reading.Pods {
+-		if p.jobPod() {
+-			pods = append(pods, p)
+-		}
+-	}
+ 	return pods
+ }
+ 
