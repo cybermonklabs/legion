@@ -904,8 +904,9 @@ private theorem directTurnTrigger (bad : Bool) :
       ¬ (fleet (r.state (before + 1))).hasAdmittedSlot key := by
   cases bad <;> refine ⟨⟨active, rfl, rfl, .inl rfl⟩, ?_, rfl, 1, by decide, todo, rfl, ?_,
     ⟨active, rfl, rfl, .inl rfl⟩, ?_⟩ <;> first
-  | (rintro (⟨_, present, _, _⟩ | ⟨_, present, _, _, _, _⟩); cases present)
-  | (rintro (h | h | h | h); cases h)
+  | (rintro (⟨_, present, _, _⟩ | ⟨_, present, _, _, _, _⟩)
+     all_goals (change _ ∈ ([] : List Admission.Reservation) at present; cases present))
+  | (rintro (h | h | h | h) <;> change IssueStatus.todo = _ at h <;> cases h)
   | (rintro ⟨_, held, _⟩; cases held)
 
 private theorem directTurnShared :
