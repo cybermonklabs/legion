@@ -56,6 +56,8 @@ private theorem intake (merge : OpaqueMerge.State) :
     Step {} (before merge) .daemon (.dutyInput (.work 4) 8) (delivered merge) :=
   .dutyInput _ (.deliver (.delivery _ _ _ _ _ key ⟨owed, rfl, rfl, rfl⟩
     (current merge) ⟨rfl, rfl⟩ ⟨rfl, trivial⟩)) (by simp [before, State.keepsMode])
+    ((before merge).intakeOfReader (.work 4) 8 key
+      (Or.inl ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, Or.inr ⟨rfl, rfl⟩⟩))
 
 private theorem tooEarlyAfterDelivery (merge : OpaqueMerge.State) (out : State) :
     ¬ Step {} (delivered merge) .daemon (.replaceSilent 4 8) out := by

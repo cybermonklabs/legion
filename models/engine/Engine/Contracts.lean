@@ -195,7 +195,7 @@ def DutyDeliveryEnabled {rules : Rules} (r : Runner rules) (n : Nat)
   let s := r.state n
   (∃ next fleet finalization,
     NativeDuties.Step s.native.duties s.fleet s.native.finalization .daemon (.delivery duty attempt)
-      next fleet finalization ∧ s.keepsMode fleet) ∧
+      next fleet finalization ∧ s.keepsMode fleet ∧ s.permitsDutyIntake duty attempt next) ∧
     RuleRunner.NativeUrgency.permits (r.policy n) s (.dutyInput duty attempt)
 
 def DutyService {rules : Rules} (r : Runner rules) (duty : NativeDuties.Duty) (attempt : SessionId) : Prop :=
@@ -604,6 +604,7 @@ def DeliveryOpportunity {rules : Rules} (r : Runner rules) (n : Nat) (key : Esca
     (duty : DutyId) (attempt : SessionId) : Prop :=
   DutyExecutable (r.state n) key duty ∧ (world (r.state n)).currentArchitect key attempt ∧
     NativeDuties.Intake (r.state n).native.duties (timed (r.state n)) duty.native attempt ∧
+    ((r.state n).native.limits = none ∨ (r.state n).nativeDutyReader key duty.native attempt) ∧
     RuleRunner.NativeUrgency.permits (r.policy n) (r.state n) (.dutyInput duty.native attempt)
 
 /-- A permitted wait delegates the next outside act, not the duty or its clock.
@@ -1470,9 +1471,9 @@ The after-state, not this label, records whether the event took effect. -/
 def nativeInputAt : RuleRunner.Event → Option Input
   | .queueRelease episode actor => some (.releaseQueued episode actor)
   | .request (.replay id reply) => some (.workReplyReplay id reply)
-  | .dutyInput (.work id) attempt => some (.dutyTaken (.work id) attempt)
-  | .dutyInput (.refusal id) attempt => some (.dutyTaken (.refusal id) attempt)
-  | .dutyInput (.parent id) attempt => some (.dutyTaken (.parent id) attempt)
+  | .dutyInput (.work id) attempt | .discardDutyInput (.work id) attempt => some (.dutyTaken (.work id) attempt)
+  | .dutyInput (.refusal id) attempt | .discardDutyInput (.refusal id) attempt => some (.dutyTaken (.refusal id) attempt)
+  | .dutyInput (.parent id) attempt | .discardDutyInput (.parent id) attempt => some (.dutyTaken (.parent id) attempt)
   | .trainInput (.outcome key result) =>
       some (.trainResult key.issue key.pr key.revision (TrainResult.ofNative result))
   | .trainInput (.implementation key task author) =>

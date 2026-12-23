@@ -55,6 +55,7 @@ structure Successor where
 
 structure State where
   snapshots : Table Address Debt := fun _ => none
+  readers : Table Address SessionId := fun _ => none
   dispositions : Table Address Disposition := fun _ => none
   inherited : Table Address (NativeDrain.Addr × Debt) := fun _ => none
   successors : Table Address Successor := fun _ => none
@@ -62,8 +63,13 @@ structure State where
 noncomputable def State.fence (s : State) (f : TimedFleet.State) (issue : IssueId) (old : Mode) (epoch : Nat) : State :=
   match old with
   | .a1 => s
-  | .a2 => { s with snapshots := fun (id, stamp, duty) =>
-      if id = issue ∧ stamp = epoch then eligible f issue duty else s.snapshots (id, stamp, duty) }
+  | .a2 => { s with
+      snapshots := fun (id, stamp, duty) =>
+        if id = issue ∧ stamp = epoch then eligible f issue duty else s.snapshots (id, stamp, duty)
+      readers := fun (id, stamp, duty) =>
+        if id = issue ∧ stamp = epoch then
+          (eligible f issue duty).bind fun d => (world f).daemon.architectAuthority d.key
+        else s.readers (id, stamp, duty) }
 
 /-- Work arriving during a drain stays in the original durable source table;
 conclusion examines both the fence snapshot and those late arrivals. -/
