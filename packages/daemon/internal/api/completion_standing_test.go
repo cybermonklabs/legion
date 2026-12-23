@@ -18,6 +18,7 @@ import (
 // Only an architect with no run uses the selected task's standing. The run fixture comes from
 // the real store; no test constructs a StepRef or derives a claim from a row's role.
 func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	const token claim.Token = "legion-legion-legion-208-tester"
 	const foreignToken claim.Token = "legion-legion-legion-209-tester"

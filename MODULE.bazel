@@ -14,6 +14,15 @@ single_version_override(
     patches = [
         "//patches:rules_go-action-memory.patch",
         "//patches:rules_go-sdk-test-srcs.patch",
+        "//patches:rules_go-nogo-facts-decoder.patch",
+        "//patches:rules_go-nogo-no-nolint.patch",
+        "//patches:rules_go-nogo-vet-files.patch",
+        "//patches:rules_go-nogo-read-file.patch",
+        "//patches:rules_go-nogo-xtest-path.patch",
+        "//patches:rules_go-nogo-cgo-line-paths.patch",
+        "//patches:rules_go-tool-gc-goopts.patch",
+        "//patches:rules_go-nogo-list-analyzers.patch",
+        "//patches:rules_go-test-archive-nogo.patch",
     ],
     version = "0.65.0",
 )
@@ -46,6 +55,15 @@ include("//bazel/tools:tools.MODULE.bazel")
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
 use_repo(go_sdk, "go_host_compatible_sdk_label")
+
+go_sdk.nogo(
+    includes = [
+        "//packages/daemon:__subpackages__",
+        "//packages/envoy:__subpackages__",
+        "//tools:__subpackages__",
+    ],
+    nogo = "//bazel/go:nogo",
+)
 
 # The GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): the modules the
 # go.mod and go.sum files in `srcs` name, downloaded by a build action keyed on those files, in a
@@ -287,6 +305,21 @@ bun_install(
 )
 
 include("//bazel:archives.MODULE.bazel")
+
+# GNU wget from Debian bookworm, called by the ClickHouse backup and restore test.
+wget_deb = use_repo_rule("//bazel/clickhouse:wget.bzl", "wget_deb")
+
+wget_deb(
+    name = "wget_linux_amd64",
+    sha256 = "b389052d1d8a8cacec4f0380d9ee54e8082bfbebe374299be95b5286c9380f80",
+    url = "https://deb.debian.org/debian/pool/main/w/wget/wget_1.21.3-1+deb12u1_amd64.deb",
+)
+
+wget_deb(
+    name = "wget_linux_arm64",
+    sha256 = "a5ff67df5132ab6792524b18b7139833d5fabc85512976bdd1ebf9eac695921c",
+    url = "https://deb.debian.org/debian/pool/main/w/wget/wget_1.21.3-1+deb12u1_arm64.deb",
+)
 
 # PostgreSQL 18 with pgvector, PostgreSQL 16 and PgBouncer 1.25.2, one tree of each for each CPU
 # type (bazel/postgres/extensions.bzl).
