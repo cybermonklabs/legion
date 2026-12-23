@@ -153,7 +153,14 @@
       ],
       "faults": [],
       "depths": {
-        "ci": { "limit": "3m", "simulate": { "seed": "0x7125", "samples": 2000, "steps": 40 } },
+        "ci": {
+          "limit": "3m",
+          "legs": [
+            { "name": "quint", "stages": ["typecheck", "simulate"] },
+            { "name": "go-tests", "stages": ["go-tests"] }
+          ],
+          "simulate": { "seed": "0x7125", "samples": 2000, "steps": 40 }
+        },
         "deep": { "simulate": { "samples": 20000, "steps": 40 } }
       },
       "inputs": []

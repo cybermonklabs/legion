@@ -60,7 +60,10 @@ go_test(
         "resultstoken_test.go",
         "revocation_model_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "revocation.qnt",
+        "//:bazel_pins",  # keep
+    ],
     embed = [":ciphertoken"],
     services = ["postgres"],
     tools = ["quint"],  # keep
@@ -100,7 +103,10 @@ go_test_part(
         ]),
         "-test.v",
     ],
-    data = glob(["testdata/**"]) + ["revocation.qnt"],
+    data = glob(["testdata/**"]) + [
+        "revocation.qnt",
+        "//:bazel_pins",  # keep
+    ],
     tools = ["quint"],
 )
 
@@ -122,7 +128,7 @@ with_tools_test(
         "tests/models/matrix-leg.sh",
         "run",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "revocation",
+        "revocation/quint",
     ],
     data = [
         "//tests/models:revocation_model_reads",
