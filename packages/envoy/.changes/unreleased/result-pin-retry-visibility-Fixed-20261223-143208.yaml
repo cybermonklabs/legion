@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Dispatch rechecks project access when it retries a versioned check reference. If the caller lost access, it records nothing and does not reveal the document version.
+  Dispatch rechecks access to a check's project when it resolves or retries a result request and before it writes a result. If the caller loses access, Dispatch does not reveal the document version, record a result, or append an event.
 time: 2026-12-23T14:32:08Z
 custom:
   Issue: result-pin-retry-visibility

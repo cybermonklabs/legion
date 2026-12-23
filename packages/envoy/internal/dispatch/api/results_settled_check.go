@@ -100,9 +100,15 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
-	found = slices.DeleteFunc(found, func(match matchedCheck) bool {
-		return !seesAnswerProject(ctx, caller, match.project, match.private)
-	})
+	if len(found) > 0 {
+		readCtx, err := freshResultViewer(ctx, q)
+		if err != nil {
+			return resolvedCheck{}, err
+		}
+		found = slices.DeleteFunc(found, func(match matchedCheck) bool {
+			return !seesAnswerProject(readCtx, caller, match.project, match.private)
+		})
+	}
 	if len(found) == 0 {
 		return resolvedCheck{}, unknownCheck(value)
 	}

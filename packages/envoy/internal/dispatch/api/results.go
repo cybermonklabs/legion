@@ -471,6 +471,37 @@ func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, ch
 	return nil
 }
 
+// freshResultViewer reads grants after the version or index stamp that the answer can expose.
+func freshResultViewer(ctx context.Context, q queryer) (context.Context, error) {
+	if _, held := viewerFrom(ctx); !held {
+		return ctx, nil
+	}
+	readCtx, _, err := snapshotViewerOf(ctx, q)
+	return readCtx, err
+}
+
+func refuseHiddenResultProject(ctx context.Context, q queryer, caller, project string, private bool, value string) error {
+	readCtx, err := freshResultViewer(ctx, q)
+	if err != nil {
+		return err
+	}
+	if !seesAnswerProject(readCtx, caller, project, private) {
+		return unknownCheck(value)
+	}
+	return nil
+}
+
+func refuseHiddenResultCheck(ctx context.Context, q queryer, caller, checkIssue, value string) error {
+	project, private, err := issueProject(ctx, q, checkIssue)
+	if err != nil {
+		return err
+	}
+	if project == "" {
+		return unknownCheck(value)
+	}
+	return refuseHiddenResultProject(ctx, q, caller, project, private, value)
+}
+
 // checkContendedRetryAfter is the Retry-After, in whole seconds, that a results write's 409
 // CHECK_CONTENDED carries, the refusal of a write whose check a document version moved at every
 // attempt (apicode.CheckContended): nothing is recorded, and the caller's retry resolves the check
@@ -529,6 +560,9 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 			if request.check.pin != 0 {
 				return s.refreshResultPin(ctx, request)
 			}
+			if err := refuseHiddenResultCheck(ctx, s.deps.Store.Pool, request.callerProject, request.check.IssueKey, request.input.Check); err != nil {
+				return checkResolution{}, err
+			}
 			attributes, err := s.checkBlockAttributes(ctx, request.check.ArtifactID, request.check.BlockID)
 			if err != nil {
 				return checkResolution{}, err
@@ -537,7 +571,8 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
 			written, found, err := s.recordResultUnderOwnerLocks(
-				ctx, request.issueKey, request.check.checkBlockRef, resolution, request.input, request.linkedCommitRepo, request.actor)
+				ctx, request.issueKey, request.callerProject, request.check.checkBlockRef, resolution,
+				request.input, request.linkedCommitRepo, request.actor)
 			locked = found
 			return written, err
 		},
@@ -573,16 +608,8 @@ func (s *server) refreshResultPin(ctx context.Context, request *resultRequest) (
 		if err != nil {
 			return checkResolution{}, err
 		}
-		readCtx := ctx
-		// Read grants after the version number so they cannot predate the version we may expose.
-		if _, held := viewerFrom(ctx); held {
-			readCtx, _, err = snapshotViewerOf(ctx, pool)
-			if err != nil {
-				return checkResolution{}, err
-			}
-		}
-		if !seesAnswerProject(readCtx, request.callerProject, project, private) {
-			return checkResolution{}, unknownCheck(request.input.Check)
+		if err := refuseHiddenResultProject(ctx, pool, request.callerProject, project, private, request.input.Check); err != nil {
+			return checkResolution{}, err
 		}
 		return s.resolveCheckPin(ctx, pool, request.check.checkBlockRef, indexed, latest, request.check.pin, request.input.Check)
 	})
@@ -597,7 +624,7 @@ func (s *server) refreshResultPin(ctx context.Context, request *resultRequest) (
 // rollback run before the error reaches resolveThenLock and nothing written; the version and
 // digest the locks found come back beside it, for the redo to read the words of.
 func (s *server) recordResultUnderOwnerLocks(
-	ctx context.Context, issueKey string, check checkBlockRef, resolved checkResolution,
+	ctx context.Context, issueKey, callerProject string, check checkBlockRef, resolved checkResolution,
 	input checkResultInput, linkedCommitRepo *string, actor model.Actor,
 ) (recordedCheckResult, indexedCheck, error) {
 	tx, err := s.begin(ctx)
@@ -653,6 +680,9 @@ func (s *server) recordResultUnderOwnerLocks(
 				return recordedCheckResult{}, indexed, errStaleResolution
 			}
 		}
+	}
+	if err := refuseHiddenResultCheck(ctx, tx, callerProject, check.IssueKey, input.Check); err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
 	}
 	// Asked again under the locks: a document write can have given the block a ci_check since the
 	// resolve, and a result recorded since takes the block back from CI. Both are read in this

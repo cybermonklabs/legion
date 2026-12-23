@@ -443,9 +443,11 @@ Only a key of `needs_add` is a target: the check before any lock and the check u
 A key of `needs_remove` gets no check, since removing a link closes no cycle.
 The write takes the dependency locks that a replacement write takes (`lockIssueDependencyWrite`), reads the issue's links under them and merges the change into that read (`mergeNeeds`), so two such writes of one issue run one after the other and each keeps the change of the other.
 A result and its retraction are appended to the check's issue, which a parent of another project can put in another project, and which the path does not name.
-The two results routes, `POST /api/v1/issues/{key}/results` and its dry run (`POST /api/v1/issues/{key}/results/dry-run`), leave out each check of a private project that the credential does not name when they resolve the body's `check`.
-So such a check alone is `400 UNKNOWN_CHECK`, the answer for a check that does not exist, and a `409 CHECK_AMBIGUOUS` names no issue of that project.
-Then they make the same check for the check's issue once, before anything is written.
+The result write and its dry run, in both API versions, leave out checks from projects the caller cannot see when they resolve the body's `check`.
+If no visible check matches, they answer `400 UNKNOWN_CHECK` without a document version, as they do for a missing check.
+A `409 CHECK_AMBIGUOUS` names only visible matches.
+The server reads the caller's grants after it queries for the check's version, including on a retry of a versioned check reference.
+It also checks access before an unversioned write retry reads the check again and under the issue locks before it writes a result or appends its event.
 `POST /api/v1/results/{id}/retract` makes it in the project check, beside the check of the result's own issue, before the request's `Idempotency-Key` is read and before the body is read, and again before it takes that issue's owner lock.
 For a check of a private project that the credential does not name, it answers `403 PROJECT_SCOPE` with the message of a result that does not exist, whatever the request holds.
 A status change's cascade can write a descendant of another project: `include_children` moves it or `unlink_children` unlinks it.

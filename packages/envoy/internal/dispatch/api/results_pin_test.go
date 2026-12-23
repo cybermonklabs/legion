@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -83,17 +85,25 @@ func TestAResultPinMustNameTheChecksCurrentWords(t *testing.T) {
 	}
 }
 
-func TestAResultPinRetryRefusesAProjectThatBecamePrivate(t *testing.T) {
+func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 	t.Parallel()
+	rewordedSibling := strings.Replace(siblingChecks, "A sibling check nobody reworded.", "A sibling check somebody reworded.", 1)
 	for _, tc := range []struct {
-		name, route string
-		restore     bool
-		personScope bool
+		name, route, edit                  string
+		v2, unpinned, restore, personScope bool
+		removeGrant, holdRefresh           bool
 	}{
 		{name: "preview of stale pin", route: "/results/dry-run"},
 		{name: "write with stale pin", route: "/results"},
 		{name: "write with restored words", route: "/results", restore: true},
-		{name: "write loses person sight during refresh", route: "/results", personScope: true},
+		{name: "v2 write with restored words", route: "/results", v2: true, restore: true},
+		{name: "v2 preview after grant removal", route: "/results/dry-run", v2: true, removeGrant: true},
+		{name: "v2 write loses grant during refresh", route: "/results", v2: true, restore: true, removeGrant: true, holdRefresh: true},
+		{name: "unpinned write with reworded check", route: "/results", unpinned: true},
+		{name: "unpinned retry after grant removal", route: "/results", unpinned: true, removeGrant: true},
+		{name: "first write with unchanged pinned words", route: "/results", edit: rewordedSibling},
+		{name: "first write after grant removal with unchanged pinned words", route: "/results", edit: rewordedSibling, removeGrant: true},
+		{name: "write loses person sight during refresh", route: "/results", personScope: true, holdRefresh: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const repo = "acme/widgets"
@@ -115,7 +125,7 @@ func TestAResultPinRetryRefusesAProjectThatBecamePrivate(t *testing.T) {
 					},
 				})
 			var read *heldResultVersionRead
-			if tc.personScope {
+			if tc.holdRefresh {
 				read = &heldResultVersionRead{held: make(chan struct{}), release: make(chan struct{})}
 				options.tracer = read
 			}
@@ -130,21 +140,35 @@ func TestAResultPinRetryRefusesAProjectThatBecamePrivate(t *testing.T) {
 			child := rig.issue(t, brokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
 			owner := "/api/v1/issues/" + parent
 			document := uploadDocument(t, rig.handler, owner, "verification.md", siblingChecks).Artifact.ID
-			path := "/api/v1/issues/" + child + tc.route
-			ref := "dispatch://" + parent + "/artifact/verification-md#b-k1@v1"
+			if tc.removeGrant {
+				seedMember(t, rig.database, rig.deps, accessRestricted, string(model.MemberRestricted), brokerTestProject)
+				seedMember(t, rig.database, rig.deps, accessRestricted, string(model.MemberRestricted), privateTestProject)
+			}
+			api := "/api/v1"
+			if tc.v2 {
+				api = "/api/v2"
+			}
+			path := api + "/issues/" + child + tc.route
+			ref := "k1"
+			if !tc.unpinned {
+				ref = "dispatch://" + parent + "/artifact/verification-md#b-k1@v1"
+			}
 			body := resultBody(ref, "pass", headCommit, nil)
-			request := rig.caller.presenting(t, http.MethodPost, path, token, body).
-				WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
+			present := func() *http.Request {
+				if tc.removeGrant {
+					return newDispatchRequest(t, http.MethodPost, path, body, accessRestricted)
+				}
+				return rig.caller.presenting(t, http.MethodPost, path, token, body)
+			}
+			request := present().WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 			done := startResultRequest(rig.handler, request)
 
-			select {
-			case <-held:
-			case response := <-done:
-				t.Fatalf("result answered before looking up the commit: status=%d body=%s", response.Code, response.Body)
-			case <-testwait.Context(t).Done():
-				t.Fatal("the result neither looked up the commit nor answered")
+			awaitResultStep(t, "look up the commit", held, done)
+			edit := tc.edit
+			if edit == "" {
+				edit = siblingChecksReworded
 			}
-			uploadDocument(t, rig.handler, owner, "verification.md", siblingChecksReworded)
+			uploadDocument(t, rig.handler, owner, "verification.md", edit)
 			requireIndexedAt(t, rig.database, document, 2)
 			if tc.restore {
 				uploadDocument(t, rig.handler, owner, "verification.md", siblingChecks)
@@ -153,30 +177,109 @@ func TestAResultPinRetryRefusesAProjectThatBecamePrivate(t *testing.T) {
 			if read != nil {
 				read.armed.Store(true)
 				close(release)
-				testwait.Receive(t, "the result retry to read the newer document version", read.held)
+				awaitResultStep(t, "read the newer document version", read.held, done)
 			}
-			rig.makePrivate(t)
-			before := rig.written(t, parent, child)
-			if read != nil {
-				close(read.release)
+			if tc.removeGrant {
+				accessWrite(t, rig.database, "remove the restricted member's grant", func(tx pgx.Tx) error {
+					_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson,
+						accessRestricted, model.Actor{Kind: "user", ID: brokerTestPerson})
+					return err
+				})
 			} else {
-				close(release)
+				rig.makePrivate(t)
 			}
-
-			response := testwait.Receive(t, "the result after the project became private", done)
-			if after := rig.written(t, parent, child); after != before {
-				t.Errorf("the retry changed %s to %s, want nothing written", before, after)
+			unblock := release
+			if read != nil {
+				unblock = read.release
 			}
-			fresh := rig.send(t, token, http.MethodPost, path, body)
-			if code, message := refusalOf(t, fresh); fresh.Code != http.StatusBadRequest ||
-				code != "UNKNOWN_CHECK" || strings.Contains(message, "current document version") {
-				t.Fatalf("fresh request: status=%d body=%s, want the missing-check refusal without a version", fresh.Code, fresh.Body)
-			}
-			if response.Code != fresh.Code || response.Body.String() != fresh.Body.String() {
-				t.Errorf("retry: status=%d body=%s, want the fresh refusal: status=%d body=%s",
-					response.Code, response.Body, fresh.Code, fresh.Body)
-			}
+			requireResultRefusedAfterAccessLoss(t, rig, parent, child, unblock, done, func() *httptest.ResponseRecorder {
+				return rig.serve(present())
+			})
 		})
+	}
+}
+
+func TestAResultWriteRechecksProjectAccessUnderOwnerLocks(t *testing.T) {
+	t.Parallel()
+	read := &heldResultVersionRead{
+		held: make(chan struct{}), release: make(chan struct{}),
+		contains: "select changed_version, text_sha256 from document_blocks",
+	}
+	rig := newPrivateProjectRig(t, testServerOptions{tracer: read})
+	parent := rig.issue(t, privateTestProject, "Holds the check", nil)
+	child := rig.issue(t, brokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+parent, "verification.md", siblingChecks)
+	path := "/api/v1/issues/" + child + "/results"
+	body := resultBody("dispatch://"+parent+"/artifact/verification-md#b-k1@v1", "pass", headCommit, nil)
+	request := rig.caller.presenting(t, http.MethodPost, path, scopedToken, body).
+		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
+	read.armed.Store(true)
+	done := startResultRequest(rig.handler, request)
+	awaitResultStep(t, "read the index under the owner locks", read.held, done)
+
+	rig.makePrivate(t)
+	requireResultRefusedAfterAccessLoss(t, rig, parent, child, read.release, done, func() *httptest.ResponseRecorder {
+		return rig.send(t, scopedToken, http.MethodPost, path, body)
+	})
+}
+
+func TestAResultPinUsesFreshProjectGrantsOnInitialRead(t *testing.T) {
+	t.Parallel()
+	read := &heldResultVersionRead{held: make(chan struct{}), release: make(chan struct{})}
+	rig := newPrivateProjectRig(t, testServerOptions{tracer: read})
+	seedSnapshotReader(t, rig.database)
+	parent := rig.issue(t, privateTestProject, "Holds the check", nil)
+	child := rig.issue(t, brokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
+	owner := "/api/v1/issues/" + parent
+	document := uploadDocument(t, rig.handler, owner, "verification.md", siblingChecks).Artifact.ID
+	rig.makePrivate(t)
+	grantPath := "/api/v1/projects/" + privateTestProject + "/access/persons/" + snapshotReader
+	requireTaken(t, "grant access to the check's project", rig.asPerson(t, http.MethodPut, grantPath, nil), http.StatusOK)
+
+	path := "/api/v1/issues/" + child + "/results/dry-run"
+	body := resultBody("dispatch://"+parent+"/artifact/verification-md#b-k1@v1", "pass", headCommit, nil)
+	requireTaken(t, "read the check while the grant exists", dispatchRequest(t, rig.handler, http.MethodPost, path, body, snapshotReader), http.StatusOK)
+	request := newDispatchRequest(t, http.MethodPost, path, body, snapshotReader).
+		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
+	read.armed.Store(true)
+	done := startResultRequest(rig.handler, request)
+	awaitResultStep(t, "read the initial document version", read.held, done)
+
+	requireTaken(t, "remove the grant", rig.asPerson(t, http.MethodDelete, grantPath, nil), http.StatusOK)
+	uploadDocument(t, rig.handler, owner, "verification.md", siblingChecksReworded)
+	requireIndexedAt(t, rig.database, document, 2)
+	requireResultRefusedAfterAccessLoss(t, rig, parent, child, read.release, done, func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, rig.handler, http.MethodPost, path, body, snapshotReader)
+	})
+}
+
+func awaitResultStep(t *testing.T, step string, held <-chan struct{}, done <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	select {
+	case <-held:
+	case response := <-done:
+		t.Fatalf("result answered before it could %s: status=%d body=%s", step, response.Code, response.Body)
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the result neither answered nor reached the step to %s", step)
+	}
+}
+
+func requireResultRefusedAfterAccessLoss(t *testing.T, rig *privateProjectRig, parent, child string, release chan struct{}, done <-chan *httptest.ResponseRecorder, fresh func() *httptest.ResponseRecorder) {
+	t.Helper()
+	before := rig.written(t, parent, child)
+	close(release)
+	response := testwait.Receive(t, "the result after the caller lost project access", done)
+	if after := rig.written(t, parent, child); after != before {
+		t.Errorf("the request changed %s to %s, want nothing written", before, after)
+	}
+	missing := fresh()
+	if code, message := refusalOf(t, missing); missing.Code != http.StatusBadRequest ||
+		code != "UNKNOWN_CHECK" || strings.Contains(message, "current document version") {
+		t.Fatalf("fresh request: status=%d body=%s, want the missing-check refusal without a version", missing.Code, missing.Body)
+	}
+	if response.Code != missing.Code || response.Body.String() != missing.Body.String() {
+		t.Errorf("request after access loss: status=%d body=%s, want the fresh refusal: status=%d body=%s",
+			response.Code, response.Body, missing.Code, missing.Body)
 	}
 }
 
@@ -287,15 +390,18 @@ func (c *resultRetryClock) awaitWait(t *testing.T, done <-chan *httptest.Respons
 }
 
 type heldResultVersionRead struct {
-	armed   atomic.Bool
-	held    chan struct{}
-	release chan struct{}
+	armed    atomic.Bool
+	held     chan struct{}
+	release  chan struct{}
+	contains string
 }
 
 func (h *heldResultVersionRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(heldCheckReadKey{}) != nil &&
-		strings.Contains(data.SQL, "from artifact_versions") && strings.Contains(data.SQL, "max(") &&
-		h.armed.CompareAndSwap(true, false) {
+	matches := strings.Contains(data.SQL, "from artifact_versions") && strings.Contains(data.SQL, "max(")
+	if h.contains != "" {
+		matches = strings.Contains(data.SQL, h.contains)
+	}
+	if ctx.Value(heldCheckReadKey{}) != nil && matches && h.armed.CompareAndSwap(true, false) {
 		close(h.held)
 		_ = awaitCheckGate(h.release, ctx.Done())
 	}
