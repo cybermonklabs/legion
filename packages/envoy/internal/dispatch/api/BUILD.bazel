@@ -166,20 +166,25 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
-# The two walks of the list of terms count each walk's statements in api_counted_walk_binary
-# (spec_form_terms_counted_test.go). They run in api_norace_counted_test, in the sandbox.
+# The tests that count their statements in api_counted_walk_binary (spec_form_terms_counted_test.go,
+# countedWalkBinary). They run in api_norace_counted_test, in the sandbox. api_test's race shards
+# run them too, and the race build checks their answers and counts no work (raceEnabled).
 NORACE_COUNTED = [
+    "TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements",
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
 ]
 
-# The packages whose statements the binary counts. The walks check the profile against
+# The packages whose statements the binary counts. The counted tests check the profile against
 # countedWalkPackages in spec_form_terms_counted_test.go.
 COUNTED_WALK_PACKAGES = [
     "github.com/sjawhar/envoy/internal/dispatch/api",
+    "github.com/sjawhar/envoy/internal/dispatch/text",
     "slices",
     "sort",
     "maps",
+    "strings",
+    "regexp",
 ]
 
 # The measurement on a restored corpus copy that DISPATCH_BENCH_DATABASE_URL names
@@ -778,8 +783,9 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# The walks use the prebuilt counted binary and read no checkout files at run time: the store's
-# migrations are embedded. The process tree, including PostgreSQL, measured at most 974 MB.
+# The counted tests (NORACE_COUNTED) use the prebuilt counted binary and read no checkout files at
+# run time: the store's migrations are embedded. The process tree, including PostgreSQL, measured
+# at most 974 MB with the two walks of the list of terms.
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -805,7 +811,7 @@ go_srcs(
     deps = [":api_norace_test"],
 )
 
-# The counted test binary of the walks of the list of terms (NORACE_COUNTED): this package's test
+# The counted test binary of the counted tests (NORACE_COUNTED): this package's test
 # binary with coverage counters in the packages spec_form_terms_counted_test.go's
 # countedWalkPackages names. Bazel builds it in one action from counted_go_srcs and //:go_work.
 # In run 50632657562 the old in-test compile was still linking when the test deadline stopped it.

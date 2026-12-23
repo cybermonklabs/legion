@@ -14,7 +14,7 @@ github.com/sjawhar/envoy/internal/dispatch/api TestPrioritiesReadTimeOnTheClock 
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
-github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set
+github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the counted tests start in their counted test binary (countedWalkBinary) with DISPATCH_COUNTED_WALK set
 github.com/sjawhar/envoy/internal/dispatch/api TestAnAppendWaitsAtMostOneFillBatchWithThePairStored is a measurement of minutes, run only with DISPATCH_APPEND_COST=1, which CI leaves unset (api_norace_test reads this line; api_test skips the test, which its race binary does not compile)'
 
 work="$(mktemp -d)"

@@ -1,0 +1,28 @@
+//go:build windows
+
+package cputest
+
+import (
+	"fmt"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+var getThreadTimes = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetThreadTimes")
+
+func thread() time.Duration {
+	var creation, exit, kernel, user windows.Filetime
+	ok, _, err := getThreadTimes.Call(uintptr(windows.CurrentThread()),
+		uintptr(unsafe.Pointer(&creation)), uintptr(unsafe.Pointer(&exit)),
+		uintptr(unsafe.Pointer(&kernel)), uintptr(unsafe.Pointer(&user)))
+	if ok == 0 {
+		panic(fmt.Sprintf("GetThreadTimes: %v", err))
+	}
+	return filetimeSpan(kernel) + filetimeSpan(user)
+}
+
+func filetimeSpan(span windows.Filetime) time.Duration {
+	return time.Duration(int64(span.HighDateTime)<<32|int64(span.LowDateTime)) * 100
+}

@@ -1,25 +1,16 @@
-// Package cputest reads CPU time, for the tests in this module that time a call. A
-// call's wall time counts every moment the scheduler leaves the process off a core, so a loaded
-// machine stretches it on either side of a comparison without the call doing more work; CPU time
-// leaves that out. It is not immune to load: a busy machine still slows the process's own CPU time
-// through shared caches and clock frequency, so a comparison still samples each side more than
-// once. pmdoc's one timed growth row, the api's save ladders, the api's bounds on the judgment of
-// the form of The Spec, specgraph's linear-time rows and the docs package's chained-clients row
-// time calls this way, and the docs row times them with the garbage collector stopped
-// (TimedWithoutCollections), so both live here once; it is an ordinary package rather than a
-// _test.go file because Go cannot share test-only code across packages (see internal/stacktest's
-// identical reasoning).
+// Package cputest reads thread CPU time for the tests in this module that time a call.
+// A call's wall time counts every moment the scheduler leaves it off a core; CPU time leaves
+// that out. A busy machine can still slow CPU work through shared caches and clock frequency,
+// so growth comparisons sample each side more than once.
 //
-// It reads two clocks. Process is the whole process's, every goroutine's and the garbage
-// collector's. OnThread is the clock of the one OS thread a call runs on, which counts that call's
-// goroutine alone. Growth compares the work of a call at two sizes on that thread clock.
+// OnThread counts the OS thread a call runs on; MeasureThread resolves short calls and Growth
+// compares two input sizes. Process counts every thread of the process, for a call whose work runs
+// on goroutines of its own. This is an ordinary package because Go cannot share test-only code
+// across packages (see internal/stacktest's identical reasoning).
 package cputest
 
 import (
-	"fmt"
 	"runtime"
-	"runtime/debug"
-	"runtime/metrics"
 	"sync"
 	"time"
 )
@@ -42,22 +33,19 @@ func OnThread(op func()) time.Duration {
 	return thread() - start
 }
 
-var (
-	resolution       = sync.OnceValue(func() time.Duration { return smallestStep(Process) })
-	threadResolution = sync.OnceValue(func() time.Duration {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		return smallestStep(thread)
-	})
-)
+var threadResolution = sync.OnceValue(func() time.Duration {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	return smallestStep()
+})
 
-func smallestStep(clock func() time.Duration) time.Duration {
+func smallestStep() time.Duration {
 	var step time.Duration
 	for range resolutionSamples {
-		start := clock()
-		next := clock()
+		start := thread()
+		next := thread()
 		for next == start {
-			next = clock()
+			next = thread()
 		}
 		if step == 0 || next-start < step {
 			step = next - start
@@ -70,36 +58,16 @@ const resolutionSamples = 5
 
 const windowSteps = 50
 
-// Measure returns the CPU time one run of an operation takes. batch runs the operation runs times
-// in one timed window and returns the window's CPU time (Process after less Process before); it
-// builds every run's input before the window opens, a fresh one for each run of an operation
-// that changes its input, and returns an error that makes the window's time meaningless. Measure
-// calls batch with more runs until a window lasts windowSteps steps of resolution, then divides
-// that window's time by its runs. A window shorter than that is discarded, never averaged in.
-func Measure(batch func(runs int) (time.Duration, error)) (time.Duration, error) {
-	return measure(resolution(), batch)
-}
-
-// MeasureThread is Measure on the thread clock (OnThread): prepare builds the input of runs runs
-// of an operation, untimed, and returns window, which runs them all on the calling goroutine.
-// MeasureThread times window on its thread and calls prepare with more runs until a window lasts
-// windowSteps steps of the thread clock's resolution, then divides that window's time by its runs.
+// MeasureThread returns the CPU time one run of an operation takes on the thread clock
+// (OnThread): prepare builds the input of runs runs of an operation, untimed, and returns window,
+// which runs them all on the calling goroutine. MeasureThread calls prepare with more runs until
+// a window lasts windowSteps steps of the thread clock's resolution, then divides by its runs.
 func MeasureThread(prepare func(runs int) (window func())) time.Duration {
-	took, _ := measure(threadResolution(), func(runs int) (time.Duration, error) {
-		return OnThread(prepare(runs)), nil
-	})
-	return took
-}
-
-func measure(resolution time.Duration, batch func(runs int) (time.Duration, error)) (time.Duration, error) {
-	want := windowSteps * resolution
+	want := windowSteps * threadResolution()
 	for runs := 1; ; {
-		took, err := batch(runs)
-		if err != nil {
-			return took / time.Duration(runs), err
-		}
+		took := OnThread(prepare(runs))
 		if took >= want {
-			return took / time.Duration(runs), nil
+			return took / time.Duration(runs)
 		}
 		if took <= 0 {
 			runs *= 10
@@ -120,14 +88,13 @@ func measure(resolution time.Duration, batch func(runs int) (time.Duration, erro
 //
 // small and large each build the input of one run, which is not the code under test, and return
 // the run, which does its work on the calling goroutine. A run that changes its input, as a write
-// into a document does, gets a fresh input from each call, and Again is the small or large of a run
-// that changes nothing. A unit of small is scale runs of it and a unit of large one run, so that for
-// work in proportion to the input the two windows last about as long, and a load of the machine
-// that comes and goes reaches both alike. MeasureThread builds every run of a window before the
-// window opens, and Growth collects the heap then (runtime.GC), so that neither window pays for the
-// garbage of the other. Each side is measured samples times, the two in turn; a busy machine only
-// adds to a side's time, so the least of each is its work. smallWork is the work of scale runs of
-// small, and largeWork of one run of large.
+// into a document does, gets a fresh input from each call. A unit of small is scale runs of it and
+// a unit of large one run, so that for work in proportion to the input the two windows last about
+// as long, and a load of the machine that comes and goes reaches both alike. MeasureThread builds
+// every run of a window before the window opens, and Growth collects the heap then (runtime.GC), so
+// that neither window pays for the garbage of the other. Each side is measured samples times, the
+// two in turn; a busy machine only adds to a side's time, so the least of each is its work.
+// smallWork is the work of scale runs of small, and largeWork of one run of large.
 func Growth(samples, scale int, small, large func() (run func())) (growth float64, smallWork, largeWork time.Duration) {
 	var least [2]time.Duration
 	for sample := range samples {
@@ -153,52 +120,4 @@ func Growth(samples, scale int, small, large func() (run func())) (growth float6
 		}
 	}
 	return float64(scale) * float64(least[1]) / float64(least[0]), least[0], least[1]
-}
-
-// Again is the small or large of Growth for run, a run that changes nothing that it reads: each
-// run of a window is run itself.
-func Again(run func()) func() func() {
-	return func() func() { return run }
-}
-
-// TimedWithoutCollections is the CPU time this process spends running work (Process after less
-// Process before), with the garbage collector settled before work starts and stopped while it
-// runs, so the time is work's own.
-//
-// A collection inside the window adds CPU time that depends on when it lands rather than on work.
-// Whether one lands depends on the heap goal the untimed setup and the tests before it leave
-// behind, and how long it runs depends on everything the process holds, not on work: its mark
-// workers run on every processor work leaves idle, and Process counts them. Stopping the collector
-// hides nothing a growth test asks about: work that grows faster than its input does so on its own
-// goroutines, inside the window, and allocation that grows faster still pays inside the window
-// for the fresh memory it touches.
-//
-// limit is the most memory, in bytes, the runtime may hold while the collector is stopped, unless
-// the process already runs under a lower memory limit, which is kept. Work that allocates without
-// bound is then collected rather than killing the process, and its window comes back with an
-// error naming its collections, since their time is in its reading. The collector's settings are
-// restored when work returns.
-//
-// It reports through no *testing.T, so a caller may run it on a goroutine that outlives its test
-// (testing panics the whole binary on a Fail from such a goroutine) and report the error on the
-// test's own.
-func TimedWithoutCollections(limit int64, work func()) (time.Duration, error) {
-	runtime.GC()
-	defer debug.SetGCPercent(debug.SetGCPercent(-1))
-	limit = min(debug.SetMemoryLimit(-1), limit)
-	defer debug.SetMemoryLimit(debug.SetMemoryLimit(limit))
-	cycles := gcCycles()
-	before := Process()
-	work()
-	took := Process() - before
-	if collected := gcCycles() - cycles; collected != 0 {
-		return took, fmt.Errorf("%d collections ran inside a timed window, which grew the memory the runtime holds to the %d MiB limit; their CPU time is in its %s", collected, limit>>20, took.Round(time.Millisecond))
-	}
-	return took, nil
-}
-
-func gcCycles() uint64 {
-	sample := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
-	metrics.Read(sample)
-	return sample[0].Value.Uint64()
 }

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,28 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// These rows compare the statements executed at n and 4n, not processor time.
-// Count slices, sort and maps as well as the API: a scan inside slices.Contains
-// costs one comparison per element, not one per call. The race build still runs
-// the same inputs and checks the answers; the plain CI job measures the work.
-
-// requireLinearCount fails t when the count of the work of the larger of two sizes grows
-// levelTwoWorkGrowth times or more over the count of the smaller. A count of none at the smaller
-// size fails, since a growth from nothing says nothing and a counter that sees nothing of the walk
-// passes any growth, and so does a larger count below the smaller, which is a counter that wrapped.
-func requireLinearCount(t *testing.T, sizes []int, counts []uint64) {
-	t.Helper()
-	if counts[0] == 0 || counts[1] < counts[0] {
-		t.Fatalf("the walk of %d units counted %d statements and the walk of %d counted %d, so their growth says nothing",
-			sizes[0], counts[0], sizes[1], counts[1])
-	}
-	grows := float64(counts[1]) / float64(counts[0])
-	t.Logf("%d units: %d statements; %d units: %d statements; %.2f times", sizes[0], counts[0], sizes[1], counts[1], grows)
-	if grows >= levelTwoWorkGrowth {
-		t.Errorf("the work grew %.2f times, from %d statements for %d units to %d for %d, want less than %d times",
-			grows, counts[0], sizes[0], counts[1], sizes[1], levelTwoWorkGrowth)
-	}
-}
+// These rows compare the statements executed at n and 4n, not processor time, in the packages
+// countedWalkPackages names: a scan inside slices.Contains costs one comparison per element, not
+// one per call. The race build still runs the same inputs and checks the answers; the plain run
+// measures the work.
 
 // noRows is a queryer whose every read finds no row, so that the work of a walk that reads the
 // database is its own work alone.
@@ -60,7 +43,8 @@ func (emptyRows) Scan(...any) error             { return pgx.ErrNoRows }
 
 // termListWalk is one walk of the list that reads the record in memory: its name, the n of its
 // smaller size, and walk, which builds its input of n units and returns the walk, which answers
-// what it found.
+// what it found. n is large enough that the walk's own counted work at n is several times what the
+// process beside it can add to a run (minCountedWork).
 type termListWalk struct {
 	name string
 	n    int
@@ -76,7 +60,7 @@ func termListWalks() []termListWalk {
 	const root = "ACME-1"
 	roots := []string{root}
 	return []termListWalk{
-		{"the unread list of a judgment", 1_000, func(t *testing.T, n int) func() int {
+		{"the unread list of a judgment", 20_000, func(t *testing.T, n int) func() int {
 			issue, rooted := "ACME-2", root
 			document := specFormDocument{
 				artifact: model.Artifact{ID: "judged", Name: "spec.md", IssueKey: &issue}, version: 1,
@@ -117,7 +101,7 @@ func termListWalks() []termListWalk {
 				return len(joins)
 			}
 		}},
-		{"the parents of many issues", 1_000, func(_ *testing.T, n int) func() int {
+		{"the parents of many issues", 15_000, func(_ *testing.T, n int) func() int {
 			history := parentHistory{}
 			keys := make([]string, n)
 			for index := range keys {
@@ -168,9 +152,9 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 				t.Logf("the walk found %v at %v units; the race build counts no work, the plain run does", found, sizes)
 				return
 			}
-			requireLinearCount(t, sizes, []uint64{
-				countedWalk(t, binary, row.name, sizes[0], found[0]),
-				countedWalk(t, binary, row.name, sizes[1], found[1]),
+			requireLinearCount(t, "the walk "+row.name, sizes, []countedWork{
+				countedWalk(t, binary, row.name, sizes[0], strconv.Itoa(found[0])),
+				countedWalk(t, binary, row.name, sizes[1], strconv.Itoa(found[1])),
 			})
 		})
 	}
@@ -228,11 +212,11 @@ func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToIt
 		return
 	}
 	binary := countedWalkBinary(t)
-	counts := make([]uint64, len(sizes))
+	counts := make([]countedWork, len(sizes))
 	rootList := strings.Join(roots, ",")
 	for i, n := range sizes {
-		counts[i] = countedWalk(t, binary, twoDocumentsWalk, n, listed[i],
+		counts[i] = countedWalk(t, binary, twoDocumentsWalk, n, strconv.Itoa(listed[i]),
 			countedWalkDBEnv+"="+db.Pool.Config().ConnString(), countedWalkRootsEnv+"="+rootList, countedWalkRootEnv+"="+roots[i+1])
 	}
-	requireLinearCount(t, sizes, counts)
+	requireLinearCount(t, "the read of the list of two documents", sizes, counts)
 }
