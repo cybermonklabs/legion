@@ -270,7 +270,6 @@ func TestIngressRulesAreNamedBySource(t *testing.T) {
 			}
 			require.NotContains(t, removed, prefix+"client-client-b")
 			require.NotContains(t, removed, prefix+"cidr-198-51-100-0-24")
-			// A key equal to the service port is distinct from the VPC CIDR rule.
 			if component == "nats" {
 				args := minimalNatsArgs()
 				args.Clients = []envoyaws.TaskClientArgs{{Key: port, SecurityGroupId: pulumi.String("sg-client")}}
@@ -346,7 +345,6 @@ func TestIngressRefusesDuplicateLiteralSources(t *testing.T) {
 	}
 }
 
-// AWS checks duplicate values that the component cannot know before outputs resolve.
 func TestIngressLeavesResolvedDuplicatesForAWS(t *testing.T) {
 	t.Run("clients", func(t *testing.T) {
 		args := minimalNatsArgs()

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/providers"
 )
 
-// dispatchType is the component's token.
 const dispatchType = "envoy-infra:aws:Dispatch"
 
 // DispatchArgs are the inputs of an envoy-infra:aws:Dispatch: native Dispatch on ECS Fargate with
@@ -25,129 +24,70 @@ const dispatchType = "envoy-infra:aws:Dispatch"
 // input names an existing piece or sets a value; left out, the component makes the piece or
 // derives the value from its name and namePrefix (resolveDispatch).
 type DispatchArgs struct {
-	// The image every Dispatch task runs, by digest; webDist the web app folder in it the server
-	// serves (DISPATCH_WEB_DIST) and the asset copy reads; unset, the image's default.
 	Image   string `pulumi:"image"`
 	WebDist string `pulumi:"webDist,optional"`
 
-	// Envoy: the NATS URL and the listener's URL and API token Dispatch calls.
 	NatsUrl                pulumi.StringInput `pulumi:"natsUrl"`
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
 
-	// EventStore is the event store's ClickHouse, whose event schema Dispatch applies once its own
-	// migrations have run; unset, Dispatch runs without one. Its three fields are Inputs, since
-	// envoy-infra:aws:EventStore's httpUrl, schemaUser and schemaPasswordSecretArn outputs give
-	// them. Dispatch reaches the store's port through a peers entry naming the store's group.
 	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
 
-	// Naming. Physical names are <namePrefix><name>[-<part>]; secrets are named
-	// <secretNamePrefix><part>, <namePrefix><name>/ unset; roles sit under iamPath, /<name>/ unset.
-	NamePrefix       string            `pulumi:"namePrefix,optional"`
-	SecretNamePrefix string            `pulumi:"secretNamePrefix,optional"`
-	IamPath          string            `pulumi:"iamPath,optional"`
-	BaseTags         map[string]string `pulumi:"baseTags,optional"` // the component adds `service`
-	// The logical name prefix of the backup bucket's resources; unset: <name>-backup.
-	BackupLogicalNamePrefix string `pulumi:"backupLogicalNamePrefix,optional"`
-	// The backup bucket's physical name; unset: <namePrefix><name>-pg-backups.
-	BackupBucketName string `pulumi:"backupBucketName,optional"`
-	// The two CloudWatch namespaces Dispatch's and the backup's metrics go to; unset:
-	// Dispatch/<name> and Dispatch/<name>-backup.
-	MetricNamespace       string `pulumi:"metricNamespace,optional"`
-	BackupMetricNamespace string `pulumi:"backupMetricNamespace,optional"`
-	// Each child takes over the root-level resource of its own name and type.
-	Adopt bool `pulumi:"adopt,optional"`
+	NamePrefix              string            `pulumi:"namePrefix,optional"`
+	SecretNamePrefix        string            `pulumi:"secretNamePrefix,optional"`
+	IamPath                 string            `pulumi:"iamPath,optional"`
+	BaseTags                map[string]string `pulumi:"baseTags,optional"`
+	BackupLogicalNamePrefix string            `pulumi:"backupLogicalNamePrefix,optional"`
+	BackupBucketName        string            `pulumi:"backupBucketName,optional"`
+	MetricNamespace         string            `pulumi:"metricNamespace,optional"`
+	BackupMetricNamespace   string            `pulumi:"backupMetricNamespace,optional"`
+	Adopt                   bool              `pulumi:"adopt,optional"`
 
-	// Environment is the backup metric's Environment dimension and its upload's DISPATCH_ENV;
-	// unset: <namePrefix><name>.
-	Environment string `pulumi:"environment,optional"`
-	// Protection: deletionProtection (unset: true) protects the database credentials, the files
-	// bucket, the backup bucket, its key and alias, and the database the component makes;
-	// disposable sets zero secret recovery windows and lets a destroy empty the buckets.
-	DeletionProtection *bool `pulumi:"deletionProtection,optional"`
-	Disposable         bool  `pulumi:"disposable,optional"`
+	Environment        string `pulumi:"environment,optional"`
+	DeletionProtection *bool  `pulumi:"deletionProtection,optional"`
+	Disposable         bool   `pulumi:"disposable,optional"`
 
-	// IAM: the boundary every role takes but the backup schedule's, which with
-	// scheduleRoleBoundary (unset: true) takes a boundary policy the component makes, limiting it to
-	// running Dispatch's backup task.
-	PermissionsBoundaryArn pulumi.StringInput `pulumi:"permissionsBoundaryArn,optional"`
-	ScheduleRoleBoundary   *bool              `pulumi:"scheduleRoleBoundary,optional"`
-	// Who may change Dispatch's own secrets and read the values Pulumi generates (the deployers),
-	// and who else may change them, as aws:PrincipalArn patterns. With either set, each secret the
-	// component holds carries a resource policy naming only its readers and these; neither set, none.
-	// The deployers must match the principal that runs pulumi up and pulumi refresh, which reads
-	// back each value it writes, so administrators without deployers are refused.
-	SecretDeployers      []string `pulumi:"secretDeployers,optional"`
-	SecretAdministrators []string `pulumi:"secretAdministrators,optional"`
-	// SecretPolicies are the resource policies the operator keeps on the secrets it passes by ARN;
-	// each task that reads those secrets starts only after them.
-	SecretPolicies pulumi.StringArrayInput `pulumi:"secretPolicies,optional"`
+	PermissionsBoundaryArn pulumi.StringInput      `pulumi:"permissionsBoundaryArn,optional"`
+	ScheduleRoleBoundary   *bool                   `pulumi:"scheduleRoleBoundary,optional"`
+	SecretDeployers        []string                `pulumi:"secretDeployers,optional"`
+	SecretAdministrators   []string                `pulumi:"secretAdministrators,optional"`
+	SecretPolicies         pulumi.StringArrayInput `pulumi:"secretPolicies,optional"`
 
-	// Network: vpcId with subnetIds names it; neither, the component makes its own. peers are the
-	// groups Dispatch's task reaches.
 	VpcId     pulumi.StringInput      `pulumi:"vpcId,optional"`
 	SubnetIds pulumi.StringArrayInput `pulumi:"subnetIds,optional"`
 	Peers     []DispatchPeerArgs      `pulumi:"peers,optional"`
 
 	ClusterArn pulumi.StringInput `pulumi:"clusterArn,optional"`
 
-	// EcsExec enables ECS Exec and its task-role policy.
 	EcsExec bool `pulumi:"ecsExec,optional"`
 
-	// Database: a server the operator runs, in which the bootstrap makes Dispatch's database and
-	// login; unset, the component makes an Aurora PostgreSQL Serverless v2 cluster.
-	ExistingDatabaseServer *DispatchDatabaseServerArgs `pulumi:"existingDatabaseServer,optional"`
-	DatabaseName           string                      `pulumi:"databaseName,optional"` // unset: dispatch
-	DatabaseUser           string                      `pulumi:"databaseUser,optional"` // unset: dispatch
-	DatabaseMinCapacity    *float64                    `pulumi:"databaseMinCapacity,optional"`
-	DatabaseMaxCapacity    *float64                    `pulumi:"databaseMaxCapacity,optional"`
-	// DatabaseTls verifies RDS endpoints by default; require keeps encrypted, unverified connections.
-	DatabaseTls string `pulumi:"databaseTls,optional"`
-	// DatabaseMasterSecretProtection selects key-and-policy (default), policy, or none.
-	DatabaseMasterSecretProtection string `pulumi:"databaseMasterSecretProtection,optional"`
-	// DatabaseClientImage is the PostgreSQL client the database bootstrap and restore run.
-	// The restore runs apk add, so the image must be Alpine-based. Unset, postgresImage, by digest;
-	// postgres:16.11-alpine keeps the tag earlier versions ran.
-	DatabaseClientImage string `pulumi:"databaseClientImage,optional"`
+	ExistingDatabaseServer         *DispatchDatabaseServerArgs `pulumi:"existingDatabaseServer,optional"`
+	DatabaseName                   string                      `pulumi:"databaseName,optional"`
+	DatabaseUser                   string                      `pulumi:"databaseUser,optional"`
+	DatabaseMinCapacity            *float64                    `pulumi:"databaseMinCapacity,optional"`
+	DatabaseMaxCapacity            *float64                    `pulumi:"databaseMaxCapacity,optional"`
+	DatabaseTls                    string                      `pulumi:"databaseTls,optional"`
+	DatabaseMasterSecretProtection string                      `pulumi:"databaseMasterSecretProtection,optional"`
+	DatabaseClientImage            string                      `pulumi:"databaseClientImage,optional"`
 
-	// The way in: exactly one.
-	Listener *DispatchListenerArgs `pulumi:"listener,optional"`
-	Tailnet  *DispatchTailnetArgs  `pulumi:"tailnet,optional"`
-	// PrivateDns registers the listener's hostname in the operator's Cloud Map namespace.
+	Listener   *DispatchListenerArgs   `pulumi:"listener,optional"`
+	Tailnet    *DispatchTailnetArgs    `pulumi:"tailnet,optional"`
 	PrivateDns *DispatchPrivateDnsArgs `pulumi:"privateDns,optional"`
 
-	// Secrets the operator holds, by ARN. Unset: the agent token and the signing key are random
-	// values in secrets the component makes; the GitHub App is off; the sign-in client's secret is
-	// the one the client the component makes holds.
-	AgentTokenSecretArn   pulumi.StringInput  `pulumi:"agentTokenSecretArn,optional"`
-	SigningKeySecretArn   pulumi.StringInput  `pulumi:"signingKeySecretArn,optional"`
-	GithubAppPemSecretArn pulumi.StringInput  `pulumi:"githubAppPemSecretArn,optional"`
-	GithubAppClientId     string              `pulumi:"githubAppClientId,optional"`
-	SignInClientSecretArn pulumi.StringInput  `pulumi:"signInClientSecretArn,optional"`
-	SignIn                *DispatchSignInArgs `pulumi:"signIn,optional"`
-	Broker                *DispatchBrokerArgs `pulumi:"broker,optional"`
-	AlarmTopicArn         pulumi.StringInput  `pulumi:"alarmTopicArn,optional"`
-	// AlarmTopicEncryption is how the topic the component makes is encrypted: key (unset) under
-	// <N>-alarms-key, which the component makes and lets CloudWatch alarms of the account publish
-	// under; none keeps it unencrypted. Refused beside alarmTopicArn.
-	AlarmTopicEncryption string `pulumi:"alarmTopicEncryption,optional"`
-	// RunningTaskAlarm (unset: true) registers <N>-no-running-task on a tailnet, where nothing else
-	// watches Dispatch's one task. False keeps the earlier alarms; behind a listener,
-	// no-healthy-targets watches it.
-	RunningTaskAlarm *bool  `pulumi:"runningTaskAlarm,optional"`
-	BackupSchedule   string `pulumi:"backupSchedule,optional"` // unset: cron(0 0 * * ? *)
-	// The description of the backup schedule's boundary policy; unset, a Legion sentence. IAM
-	// replaces a policy whose description changes, so an adopted deployment passes its own.
-	BackupScheduleBoundaryDescription string `pulumi:"backupScheduleBoundaryDescription,optional"`
-	// The description of the task's security group; unset, a Legion sentence. EC2 replaces a group
-	// whose description changes, so an adopted deployment passes its own.
-	TaskSecurityGroupDescription string `pulumi:"taskSecurityGroupDescription,optional"`
-	// StartService (unset: true) registers Dispatch's service and the backup's first run. False holds
-	// exactly those back, with the start command and the alarms on the service, and registers
-	// everything else, the sign-in client included: a deployment whose secrets the operator has not
-	// seeded yet, whose tasks would fail to start, applies once with it false, seeds them, and applies
-	// again with it true.
-	StartService *bool `pulumi:"startService,optional"`
+	AgentTokenSecretArn               pulumi.StringInput  `pulumi:"agentTokenSecretArn,optional"`
+	SigningKeySecretArn               pulumi.StringInput  `pulumi:"signingKeySecretArn,optional"`
+	GithubAppPemSecretArn             pulumi.StringInput  `pulumi:"githubAppPemSecretArn,optional"`
+	GithubAppClientId                 string              `pulumi:"githubAppClientId,optional"`
+	SignInClientSecretArn             pulumi.StringInput  `pulumi:"signInClientSecretArn,optional"`
+	SignIn                            *DispatchSignInArgs `pulumi:"signIn,optional"`
+	Broker                            *DispatchBrokerArgs `pulumi:"broker,optional"`
+	AlarmTopicArn                     pulumi.StringInput  `pulumi:"alarmTopicArn,optional"`
+	AlarmTopicEncryption              string              `pulumi:"alarmTopicEncryption,optional"`
+	RunningTaskAlarm                  *bool               `pulumi:"runningTaskAlarm,optional"`
+	BackupSchedule                    string              `pulumi:"backupSchedule,optional"`
+	BackupScheduleBoundaryDescription string              `pulumi:"backupScheduleBoundaryDescription,optional"`
+	TaskSecurityGroupDescription      string              `pulumi:"taskSecurityGroupDescription,optional"`
+	StartService                      *bool               `pulumi:"startService,optional"`
 }
 
 // DispatchPeerArgs is one security group Dispatch's task reaches on port: the component adds
@@ -206,7 +146,7 @@ func (a *DispatchTailnetArgs) Annotate(an infer.Annotator) { an.SetToken("aws", 
 // name, in the Cloud Map namespace namespaceId, aliased to the load balancer.
 type DispatchPrivateDnsArgs struct {
 	NamespaceId        pulumi.StringInput `pulumi:"namespaceId"`
-	ServiceLogicalName string             `pulumi:"serviceLogicalName,optional"` // unset: <name>-internal-cloudmap
+	ServiceLogicalName string             `pulumi:"serviceLogicalName,optional"`
 }
 
 func (a *DispatchPrivateDnsArgs) Annotate(an infer.Annotator) {
@@ -220,7 +160,7 @@ type DispatchSignInArgs struct {
 	IdentityProviderName pulumi.StringInput `pulumi:"identityProviderName"`
 	Issuer               pulumi.StringInput `pulumi:"issuer"`
 	Group                string             `pulumi:"group"`
-	ClientName           string             `pulumi:"clientName,optional"` // unset: <namePrefix><name>
+	ClientName           string             `pulumi:"clientName,optional"`
 	ManagedLoginBranding bool               `pulumi:"managedLoginBranding,optional"`
 }
 
@@ -282,19 +222,18 @@ type Dispatch struct {
 	BackupAlarmName              pulumi.StringOutput      `pulumi:"backupAlarmName"`
 }
 
-// dispatchSettings are a Dispatch's inputs with each value left out replaced by its default.
 type dispatchSettings struct {
 	name, prefix, secretPrefix, iamPath    string
-	base                                   string // <namePrefix><name>, every physical name's stem
+	base                                   string
 	backupPrefix                           string
-	backupBucket                           string // the backup bucket's name, "" for the derived one
+	backupBucket                           string
 	metricNamespace, backupMetricNamespace string
 	databaseName, databaseUser, schedule   string
-	databaseClientImage                    string // the bootstrap's and the restore's PostgreSQL client
+	databaseClientImage                    string
 	protect, scheduleBoundary, disposable  bool
 	startService                           bool
 	runningTaskAlarm                       bool
-	encryptAlarmTopic                      bool // makes its alarm topic encrypted under a key it makes
+	encryptAlarmTopic                      bool
 	scheduleBoundaryDescription            string
 	taskGroupDescription                   string
 	minCapacity, maxCapacity               float64
@@ -302,7 +241,6 @@ type dispatchSettings struct {
 	signInClientName                       string
 }
 
-// physical returns <namePrefix><name>-<part>, or <namePrefix><name> for no part.
 func (s dispatchSettings) physical(part string) string {
 	if part == "" {
 		return s.base
@@ -310,7 +248,6 @@ func (s dispatchSettings) physical(part string) string {
 	return s.base + "-" + part
 }
 
-// logical returns <name>-<part>.
 func (s dispatchSettings) logical(part string) string { return s.name + "-" + part }
 
 var (
@@ -320,8 +257,6 @@ var (
 	peerKeyRe           = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 )
 
-// resolveDispatch refuses the inputs NewDispatch cannot build a working Dispatch from, each a
-// core.InputError naming its input, and returns the settings it builds from.
 func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) {
 	if err := seededPlainInput(*args); err != nil {
 		return dispatchSettings{}, err
@@ -502,9 +437,6 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 			return dispatchSettings{}, core.InputErrorf(in.input, "%s %q is not a PostgreSQL identifier the bootstrap takes: a lowercase letter or _, then lowercase letters, digits and _", in.input, in.v)
 		}
 	}
-	// The bootstrap signs in as the master and runs ALTER ROLE <databaseUser> ... PASSWORD: on the
-	// master's own name it would set the master's password to Dispatch's, or, refused, leave the
-	// password in the server's log with the statement that failed.
 	master := auroraMasterUsername
 	if args.ExistingDatabaseServer != nil {
 		master = args.ExistingDatabaseServer.MasterUsername
@@ -513,8 +445,6 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		return dispatchSettings{}, core.InputErrorf("databaseUser", "databaseUser %q is the database server's master login, whose password the bootstrap would replace: give Dispatch a login of its own", s.databaseUser)
 	}
 	if len(args.SecretAdministrators) > 0 && len(args.SecretDeployers) == 0 {
-		// The provider reads each secret's value back after writing it, and the policy lets only
-		// readers read: with no deployer, the apply that runs as an administrator is refused there.
 		return dispatchSettings{}, core.InputErrorf("secretDeployers", "secretAdministrators is given without secretDeployers: each secret's policy then lets no principal that runs pulumi up read the value it writes, and the apply stops there; name that principal in secretDeployers")
 	}
 	if len(s.physical("tg")) > 32 {
@@ -534,14 +464,6 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	return s, nil
 }
 
-// refuseEventStoreValues refuses eventStore's url, once it resolves, where Dispatch's boot would
-// refuse it as DISPATCH_CLICKHOUSE_URL (httpURLSetting and credentialURLRefusal in
-// packages/envoy/cmd/dispatch), so the apply fails before it registers the task rather than every
-// task failing as it starts: not an http(s) URL with a host, or one holding a user name, a
-// password, a query or a fragment. A URL holding a password would also sit in the task definition's
-// plain environment. The URL is judged trimmed, as the boot judges it, and never quoted. It refuses
-// a schemaUser that is blank, which the boot refuses too, or that holds whitespace or a control
-// character, which no login of the store holds.
 func refuseEventStoreValues(storeURL, user string) error {
 	raw := strings.TrimSpace(storeURL)
 	u, err := url.Parse(raw)
@@ -592,9 +514,6 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 
 	comp.Url = pulumi.String(s.publicURL).ToStringOutput()
 	comp.Image = pulumi.String(args.Image).ToStringOutput()
-	// The service's outputs are "" while startService holds the service back. They stay required
-	// outputs: an optional output of a component plans as not known until apply under preview,
-	// which a consumer exporting it would see as a change on every preview.
 	held := pulumi.String("").ToStringOutput()
 	comp.ServiceName = held
 	comp.BackupTaskDefinitionArn, comp.BackupLogGroupName, comp.BackupAlarmName = held, held, held
@@ -607,8 +526,6 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.ClusterArn = b.cluster
 	comp.VpcId, comp.SubnetIds = b.vpcId, b.subnetIds
 	if b.network.made != nil {
-		// As NatsService's and WebhookListener's do: a second component given them waits for the
-		// made network's egress (taskNetwork.exported).
 		comp.VpcId, comp.SubnetIds = b.network.exported()
 	}
 	comp.TaskSecurityGroupId = b.taskGroup
@@ -629,7 +546,6 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	return comp, nil
 }
 
-// withOpts is child plus extra, a fresh slice each time.
 func withOpts(child []pulumi.ResourceOption, extra ...pulumi.ResourceOption) []pulumi.ResourceOption {
 	return append(slices.Clip(child), extra...)
 }

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// requireMountsDeclared checks every task definition among children: each mountPoint of each of its
-// containers names a volume the task definition declares, or ECS refuses to register it.
 func requireMountsDeclared(t *testing.T, children map[string]pulumitest.Registration) int {
 	t.Helper()
 	checked := 0
@@ -43,8 +41,6 @@ func requireMountsDeclared(t *testing.T, children map[string]pulumitest.Registra
 	return checked
 }
 
-// For each component that runs the tailnet sidecar, on each of its ways in and networks, every
-// container's mount names a volume its task definition declares.
 func TestEveryMountNamesADeclaredVolume(t *testing.T) {
 	type run func(t *testing.T) (map[string]pulumitest.Registration, error)
 	for _, row := range []struct {

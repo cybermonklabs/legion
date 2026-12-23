@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// minimalBrokerArgs are the inputs aws:SecretsBroker requires and nothing else: the image and the
-// tailnet as its way in.
 func minimalBrokerArgs() *envoyaws.SecretsBrokerArgs {
 	return &envoyaws.SecretsBrokerArgs{
 		Image: exampleDispatchImage,
@@ -30,8 +28,6 @@ func minimalBrokerArgs() *envoyaws.SecretsBrokerArgs {
 	}
 }
 
-// certificateBrokerArgs are the image and a certificate as its way in, behind the component's own
-// load balancer on its own network.
 func certificateBrokerArgs() *envoyaws.SecretsBrokerArgs {
 	args := minimalBrokerArgs()
 	args.Tailnet = nil
@@ -66,15 +62,11 @@ func runDefaultBroker(t *testing.T, args *envoyaws.SecretsBrokerArgs) (map[strin
 	return brokerChildren(t, m), nil
 }
 
-// The broker's data: the children deletionProtection guards.
 var brokerDataChildren = []string{
 	"agent-secrets-aurora", "agent-secrets-backup-bucket", "agent-secrets-backup-kms-key",
 	"agent-secrets-backup-kms-key-alias", "agent-secrets-kms-key", "agent-secrets-kms-key-alias",
 }
 
-// With only the image and a tailnet, the component makes its network, cluster, own Aurora, both
-// keys, its roles and alarm topic, and no load balancer; its data is protected, and the keys admit
-// the identity applying the stack as their administrator.
 func TestSecretsBrokerDefaultsMakeWhatItRunsOn(t *testing.T) {
 	children, err := runDefaultBroker(t, minimalBrokerArgs())
 	require.NoError(t, err)
@@ -101,24 +93,19 @@ func TestSecretsBrokerDefaultsMakeWhatItRunsOn(t *testing.T) {
 	for _, name := range []string{"agent-secrets-broker-alb", "agent-secrets-broker-listener-rule", "agent-secrets-internal-cloudmap"} {
 		require.NotContains(t, children, name, "the tailnet needs no load balancer")
 	}
-	// The key's administrator is the identity the mocks apply as.
 	var policy map[string]any
 	require.NoError(t, json.Unmarshal([]byte(children["agent-secrets-kms-key"].Inputs["policy"].StringValue()), &policy))
 	admins := policy["Statement"].([]any)[0].(map[string]any)["Condition"].(map[string]any)["ArnLike"].(map[string]any)["aws:PrincipalArn"]
 	require.Contains(t, admins, "arn:aws:sts::"+oracleAccount+":assumed-role/example-applier/*")
-	// The task runs the broker with sign-in off beside the Tailscale sidecar.
 	var containers []map[string]any
 	require.NoError(t, json.Unmarshal([]byte(children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue()), &containers))
 	require.Len(t, containers, 2)
 	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), `"name": "BROKER_SIGNIN", "value": "off"`)
 	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), "https://secrets.example-tailnet.ts.net")
-	// The bootstrap reruns whenever its SQL changes: the default's hash is a trigger.
 	require.Len(t, children["agent-secrets-db-bootstrap"].Inputs["triggers"].ArrayValue(), 3)
 	require.Contains(t, strings.Join(children["agent-secrets-broker-service"].RPC.GetDependencies(), " "), "agent-secrets-private-routes")
 }
 
-// deletionProtection false and disposable protect nothing, skip the final snapshot, let a destroy
-// empty the bucket and keep no key.
 func TestSecretsBrokerWithoutDeletionProtectionProtectsNothing(t *testing.T) {
 	args := minimalBrokerArgs()
 	off := false
@@ -135,8 +122,6 @@ func TestSecretsBrokerWithoutDeletionProtectionProtectsNothing(t *testing.T) {
 	require.Equal(t, 7.0, children["agent-secrets-kms-key"].Inputs["deletionWindowInDays"].NumberValue())
 }
 
-// Every role but the schedule's carries permissionsBoundaryArn, and retainRolesOnDelete keeps each
-// broker role but the Aurora monitoring one.
 func TestSecretsBrokerRolesCarryTheBoundary(t *testing.T) {
 	args := minimalBrokerArgs()
 	args.PermissionsBoundaryArn = pulumi.String("arn:aws:iam::000000000000:policy/example-boundary")
@@ -159,9 +144,6 @@ func TestSecretsBrokerRolesCarryTheBoundary(t *testing.T) {
 	require.Equal(t, 7, roles)
 }
 
-// On a tailnet the broker's node keeps its state on EFS, as Dispatch's does: the task mounts the
-// tsnet-state volume, the node is not ephemeral, and the service runs one task at a time after its
-// mount targets. Behind the load balancer none of it is made.
 func TestSecretsBrokerTailnetNodeOutlivesItsTask(t *testing.T) {
 	children, err := runDefaultBroker(t, minimalBrokerArgs())
 	require.NoError(t, err)
@@ -171,8 +153,6 @@ func TestSecretsBrokerTailnetNodeOutlivesItsTask(t *testing.T) {
 	definitions := task["containerDefinitions"].StringValue()
 	require.Contains(t, definitions, "?ephemeral=false&preauthorized=true")
 	require.Contains(t, definitions, `{"name": "TS_STATE_DIR", "value": "/var/lib/tailscale"}`)
-	// The sidecar's serve sets X-Forwarded-For to each caller's tailnet address, so the broker keys
-	// its rate limits on the caller rather than on the one proxy every request arrives from.
 	require.Contains(t, definitions, `{"name": "BROKER_TRUSTED_PROXY_HEADER", "value": "X-Forwarded-For"}`)
 	require.Contains(t, task["volumes"].ArrayValue()[0].ObjectValue(), resource.PropertyKey("efsVolumeConfiguration"))
 	service := children["agent-secrets-broker-service"]
@@ -186,9 +166,6 @@ func TestSecretsBrokerTailnetNodeOutlivesItsTask(t *testing.T) {
 	require.NotContains(t, certificate["agent-secrets-broker-task"].Inputs, resource.PropertyKey("volumes"))
 }
 
-// An existing database replaces the Aurora the component makes; the bootstrap signs in as its
-// master and the grants name its resource id. The database is in the operator's VPC, so the broker
-// runs there too, behind its load balancer.
 func TestSecretsBrokerOnAnExistingDatabase(t *testing.T) {
 	args := certificateBrokerArgs()
 	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})
@@ -204,7 +181,6 @@ func TestSecretsBrokerOnAnExistingDatabase(t *testing.T) {
 	require.Equal(t, "sg-db", children["agent-secrets-database-ingress-task"].Inputs["securityGroupId"].StringValue())
 }
 
-// databaseStorageAwsManagedKey leaves the store's storage under the AWS-managed aws/rds key: no kmsKeyId.
 func TestSecretsBrokerStorageUnderTheAwsManagedKey(t *testing.T) {
 	args := minimalBrokerArgs()
 	args.DatabaseStorageAwsManagedKey = true
@@ -216,8 +192,6 @@ func TestSecretsBrokerStorageUnderTheAwsManagedKey(t *testing.T) {
 	require.Equal(t, "arn:aws:test::agent-secrets-kms-key", db["masterUserSecretKmsKeyId"].StringValue())
 }
 
-// A named VPC with a certificate and no vpcCidr: the load balancer admits the named VPC's CIDR,
-// read through the component's provider.
 func TestSecretsBrokerCertificateOnANamedVpcReadsItsCidr(t *testing.T) {
 	args := certificateBrokerArgs()
 	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})
@@ -229,7 +203,6 @@ func TestSecretsBrokerCertificateOnANamedVpcReadsItsCidr(t *testing.T) {
 	require.NotContains(t, children, "agent-secrets-vpc")
 }
 
-// What the resolver refuses, each naming its input.
 func TestSecretsBrokerRefusals(t *testing.T) {
 	capacity := 4.0
 	for _, row := range []struct {
@@ -290,7 +263,6 @@ func TestSecretsBrokerRefusals(t *testing.T) {
 		{"a tag without roles", "keyUserAccessTag", func(a *envoyaws.SecretsBrokerArgs) {
 			a.KeyUserAccessTag = &envoyaws.SecretsBrokerAccessTagArgs{Key: "k", Value: "v"}
 		}},
-		// Each describes a piece the component would not make, and would be dropped.
 		{"a database group description beside an existing database", "databaseSecurityGroupDescription", func(a *envoyaws.SecretsBrokerArgs) {
 			a.DatabaseSecurityGroupDescription = "the store"
 			a.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{
@@ -303,7 +275,6 @@ func TestSecretsBrokerRefusals(t *testing.T) {
 			a.ScheduleRoleBoundary, a.BackupScheduleBoundaryDescription = &off, "the boundary"
 		}},
 		{"a metadata statement id with no readers", "kmsMetadataReadsSid", func(a *envoyaws.SecretsBrokerArgs) { a.KmsMetadataReadsSid = "Reads" }},
-		// A group in the operator's VPC, which the component's own VPC cannot reach.
 		{"an existing database on the component's own network", "existingDatabase", func(a *envoyaws.SecretsBrokerArgs) {
 			a.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{
 				Endpoint: pulumi.String("db"), MasterSecretArn: pulumi.String("arn:s"), MasterUsername: "admin",
@@ -313,7 +284,6 @@ func TestSecretsBrokerRefusals(t *testing.T) {
 		{"a peer on the component's own network", "peers", func(a *envoyaws.SecretsBrokerArgs) {
 			a.Peers = []envoyaws.DispatchPeerArgs{{Key: "nats", SecurityGroupId: pulumi.String("sg-nats"), Port: 4222}}
 		}},
-		// <name>-task-egress-https is the task's own HTTPS egress.
 		{"a peer keyed https", "peers[0].key", func(a *envoyaws.SecretsBrokerArgs) {
 			a.Peers = []envoyaws.DispatchPeerArgs{{Key: "https", SecurityGroupId: pulumi.String("sg-x"), Port: 8443}}
 		}},
@@ -329,9 +299,6 @@ func TestSecretsBrokerRefusals(t *testing.T) {
 	}
 }
 
-// With no namePrefix the dump bucket's name carries the account and the region, so a component
-// name that makes it longer than the 63 characters S3 takes is refused before anything is made:
-// 24 characters fit beside the longest region's suffix, and 25 do not.
 func TestSecretsBrokerRefusesANameTooLongForItsBackupBucket(t *testing.T) {
 	for name, refused := range map[string]bool{strings.Repeat("b", 24): false, strings.Repeat("b", 25): true} {
 		m := newBrokerMocks(t)

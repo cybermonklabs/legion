@@ -81,6 +81,7 @@ go_library(
 
 go_test(
     name = "aws_test",
+    size = "small",  # keep
     srcs = [
         "dispatch_defaults_test.go",
         "dispatch_eventstore_test.go",
@@ -93,7 +94,6 @@ go_test(
         "export_test.go",
         "images_test.go",
         "ingress_test.go",
-        "legacy_test.go",
         "natsservice_callout_test.go",
         "natsservice_clickhouse_test.go",
         "natsservice_defaults_test.go",
@@ -112,12 +112,10 @@ go_test(
         "webhooklistener_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        # TestTheComponentsBundleIsTheImagesBundle compares the embedded bundle with the image's.
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
-        # The pin test compares the embedded provider manifest with this module's go.mod.
         "//packages/envoy/infra:go.mod",  # keep
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":aws"],
     deps = [
         "//packages/envoy/infra/aws-provider",

@@ -134,8 +134,6 @@ func TestDispatchMasterSecretKeepsTheDeployerAnAdministrator(t *testing.T) {
 	}
 }
 
-// With no administrators named, the identity applying the stack administers the master key and
-// secret policies, read from the one caller-identity lookup the component makes.
 func TestDispatchMasterSecretDefaultsToTheApplyingIdentity(t *testing.T) {
 	m := defaultDispatchMocks(t)
 	call := m.CallResult

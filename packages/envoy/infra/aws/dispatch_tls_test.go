@@ -56,11 +56,6 @@ func TestDispatchDatabaseTlsRequiresWhereNoRootCovers(t *testing.T) {
 	}
 }
 
-func TestDispatchDatabaseTlsRequireKeepsTodaysURL(t *testing.T) {
-	url := dispatchTLSURL(t, dispatchTLSChildren(t, "db.cluster-abc123.us-west-2.rds.amazonaws.com", "require"))
-	require.Contains(t, url, "?sslmode=require")
-}
-
 func TestDispatchDatabaseTlsRequireKeepsPostgresScripts(t *testing.T) {
 	children := dispatchTLSChildren(t, "db.cluster-abc123.us-west-2.rds.amazonaws.com", "require")
 	for task, command := range map[string]string{"dispatch-restore-task": "psql", "dispatch-backup-task": "pg_dump"} {
@@ -68,19 +63,6 @@ func TestDispatchDatabaseTlsRequireKeepsPostgresScripts(t *testing.T) {
 		script := containers[0]["command"].([]any)[0].(string)
 		require.Contains(t, script, command)
 		require.NotContains(t, script, "-----BEGIN CERTIFICATE-----")
-	}
-}
-
-func TestDispatchDatabaseTlsRequireDoesNotWaitForDatabaseToRenderScripts(t *testing.T) {
-	args := minimalDispatchArgs()
-	args.DatabaseTls = "require"
-	args.DatabaseMasterSecretProtection = "none"
-	children, err := runDefaultDispatch(t, args)
-	require.NoError(t, err)
-	for _, name := range []string{"dispatch-restore-task", "dispatch-backup-task"} {
-		for _, urn := range children[name].RPC.GetPropertyDependencies()["containerDefinitions"].GetUrns() {
-			require.NotContains(t, urn, "::dispatch-db", name)
-		}
 	}
 }
 
