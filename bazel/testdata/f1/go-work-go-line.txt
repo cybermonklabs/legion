@@ -45,7 +45,6 @@
 # expect: //packages/daemon/internal/ghroute:ghroute_test
 # expect: //packages/daemon/internal/githubrest:githubrest_test
 # expect: //packages/daemon/internal/intake:intake_test
-# expect: //packages/daemon/internal/launcher:launcher_norace_test
 # expect: //packages/daemon/internal/launcher:launcher_test
 # expect: //packages/daemon/internal/leakguard:leakguard_test
 # expect: //packages/daemon/internal/lookpath:lookpath_test
@@ -546,7 +545,6 @@
 //packages/daemon/internal/intake:intake
 //packages/daemon/internal/intake:intake_test
 //packages/daemon/internal/launcher:launcher
-//packages/daemon/internal/launcher:launcher_norace_test
 //packages/daemon/internal/launcher:launcher_test
 //packages/daemon/internal/leakguard/leakguardtest:leakguardtest
 //packages/daemon/internal/leakguard:leakguard
@@ -625,7 +623,6 @@
 //packages/daemon/internal/shim:shim_test
 //packages/daemon/internal/shimwire:shimwire
 //packages/daemon/internal/shimwire:shimwire_test
-//packages/daemon/internal/startwalk:startwalk
 //packages/daemon/internal/stateevent:stateevent
 //packages/daemon/internal/store/migrations:migrations
 //packages/daemon/internal/store/migrations:migrations_test
