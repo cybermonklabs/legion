@@ -77,7 +77,10 @@ while [ $i -lt ${#a[@]} ]; do
 done
 
 d=""
-if [ "${a[0]} ${a[1]:-}" = "run download" ]; then
+if [ "${a[0]} ${a[1]:-}" = "workflow run" ]; then
+  printf '%s\n' "$*" >> "${STUB_DISPATCH_LOG:?}"
+  exit 0
+elif [ "${a[0]} ${a[1]:-}" = "run download" ]; then
   var="STUB_EVENT_FIELDS_${a[2]}"
   name="" dir=""
   i=3
@@ -123,6 +126,8 @@ elif [ "${a[0]}" = api ]; then
       exit 1
     fi
     d=$(jq -nc --arg login "${!var}" '{triggering_actor: {login: $login}}')
+  elif [[ "$url" == */actions/runs/"${STUB_TRAIN_RUN_ID:-none}" ]]; then
+    d="${STUB_TRAIN_RUN:?}"
   elif [[ "$url" == *"/runs?"* ]]; then
     if [[ "$url" == *"event=push"* ]]; then
       d="${STUB_PUSH_RUNS:-"{\"workflow_runs\": []}"}"
@@ -491,7 +496,8 @@ stage_tree=$(git -C "$history" rev-parse 'HEAD^{tree}')
 
 git -C "$history" switch -q main
 printf 'new service version\n' > "$history/packages/envoy/README.md"
-git -C "$history" commit -qam "Squash service changes onto main"
+git -C "$history" commit -qam "Squash service changes onto main" \
+  -m "$(printf 'Train-Run: %s\nTrain-Member: #17 %s' "$staging_run_id" "$stage_sha")"
 main_prefix=$(git -C "$history" rev-parse HEAD)
 prefix_real_tree=$(git -C "$history" rev-parse 'HEAD^{tree}')
 check "prefix tree differs from the staged tree" \
@@ -502,6 +508,8 @@ git -C "$checkout" switch -q --detach "$project_sha"
 # The event is a cue; list-runs and check-runs are the evidence read by the real gate.
 route_push_runs=$(staging_push_response "$stage_tree" "$stage_sha")
 stage_ci_ok=$(passing_ci_ok_suite ci-ok "$staging_suite")
+named_stage=$(jq -c '.workflow_runs[0] + {path: ".github/workflows/ci.yaml", status: "completed"}' <<<"$route_push_runs")
+export STUB_TRAIN_RUN_ID="$staging_run_id" STUB_TRAIN_RUN="$named_stage"
 completion_payload() {
   jq -c --arg repo "$repo" '
     .workflow_runs[0] + {name: "CI", path: ".github/workflows/ci.yaml", status: "completed",
@@ -554,7 +562,8 @@ run_admission workflow_run refs/heads/main "$main_prefix" "$stage_cue" \
 check_pin ""
 
 git -C "$history" merge -q --squash "$staging_branch"
-git -C "$history" commit -qm "Squash the final pull request onto main"
+git -C "$history" commit -qm "Squash the final pull request onto main" \
+  -m "$(printf 'Train-Run: %s\nTrain-Member: #18 %s' "$staging_run_id" "$stage_sha")"
 main_final=$(git -C "$history" rev-parse HEAD)
 git -C "$checkout" fetch -q origin
 check "final main tree is the staging tree" "$(is "$(git -C "$history" rev-parse 'HEAD^{tree}')" "$stage_tree")"
@@ -567,6 +576,15 @@ echo "case: the docs-only final push pins the tested squash commit"
 run_admission push refs/heads/main "$main_final" "$(push_payload "$main_prefix" "$main_final")" \
   STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
 check_pin "$main_final"
+
+echo "case: unrelated main CI cannot authorize an intermediate train landing"
+prefix_run=$(jq -c --arg head "$main_prefix" --arg tree "$prefix_real_tree" \
+  '.workflow_runs[0] |= (.head_sha = $head | .head_commit.tree_id = $tree)' <<< "$bypass_dispatch")
+run_admission push refs/heads/main "$main_prefix" "$(push_payload "$project_sha" "$main_prefix")" \
+  STUB_PUSH_RUNS="$route_push_runs" STUB_DISPATCH_RUNS="$prefix_run" \
+  "STUB_CHECK_RUNS_${main_prefix}=$(passing_ci_ok_suite ci-ok "$bypass_suite")" \
+  "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
+check_pin ""
 
 echo "case: a staging cue names a different CI head but pins the tested receiving source"
 run_admission workflow_run refs/heads/main "$main_final" "$stage_cue" \
@@ -626,6 +644,40 @@ echo "case: a tested receiving SHA remains eligible after an untested main push"
 run_admission push refs/heads/main "$main_final" "$(push_payload "$main_prefix" "$main_final")" \
   STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
 check_pin "$main_final"
+
+# Replay the workflow's own step bodies on separate arrivals. GitHub's run
+# lookup and dispatch are the only stubbed boundaries.
+yq -er '.jobs[].steps[] | select(.id == "train") | .run' \
+  "$script_dir/../workflows/main-bypass-check.yaml" > "$work/train-step.sh"
+mkdir -p "$checkout/.github/scripts"
+cp "$script_dir"/{ci-route,gh-read,release-tree-check}.sh "$checkout/.github/scripts/"
+export STUB_DISPATCH_LOG="$work/dispatches"
+
+run_train_step() {
+  : > "$work/train-output"
+  : > "$STUB_DISPATCH_LOG"
+  (
+    cd "$checkout"
+    env GITHUB_SHA="$1" GITHUB_OUTPUT="$work/train-output" \
+      GITHUB_REPOSITORY="$repo" PATH="$stub_dir:$PATH" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok" \
+      bash --noprofile --norc -eo pipefail "$work/train-step.sh"
+  )
+}
+
+echo "case: neither train landing dispatches duplicate main CI"
+run_train_step "$main_prefix"
+check "intermediate landing is routed as a train push" "$(is "$(cat "$work/train-output")" landing=train)"
+check "intermediate landing dispatched no CI" "$(is "$(cat "$STUB_DISPATCH_LOG")" "")"
+run_train_step "$main_final"
+check "last landing is routed as a train push" "$(is "$(cat "$work/train-output")" landing=train)"
+check "last landing reuses staging CI" "$(is "$(cat "$STUB_DISPATCH_LOG")" "")"
+
+echo "case: a direct main push goes to the unchanged bypass route"
+run_train_step "$main_bypass"
+check "direct push is left to the bypass step" "$(is "$(cat "$work/train-output")" landing=direct)"
+check "the bypass step runs for direct pushes only" "$(is "$(yq -er \
+  '.jobs[].steps[] | select(.env.HEAD_SHA != null) | .if' "$script_dir/../workflows/main-bypass-check.yaml")" \
+  "steps.train.outputs.landing == 'direct'")"
 
 # =============================================================================
 summary "release-tree-check"

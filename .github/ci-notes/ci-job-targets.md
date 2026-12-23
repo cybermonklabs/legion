@@ -54,8 +54,10 @@ There are no workflow-level path filters: every change starts the workflow and t
 A draft pull request runs `gate`, which cancels its older heads' runs and decides `draft`, `pr-title`, which checks no text and runs no lint that decides, and `ci-ok`, and skips `targets`, `build` and the test jobs; `ci-ok` posts `ci-ok (not tested: a draft)`, so no draft leaves a check named `ci-ok`. A label added to or removed from a draft starts the same run as a draft's push: one group holds every run of a head, so a label run that skipped its jobs would cancel the push run and post skipped checks that GitHub counts as passes.
 A pull request that is not a draft runs the cheap checks on each push and on each label added or removed: `gate`, `targets` and `pr-title`, and `build` and the test jobs where [the gate](#the-pull-request-gate) decides `check`; the merge queue or a train runs every required test again before the merge.
 An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
-The push trigger names the merge bot's branches alone (below): the merge queue or the bot's staging tests a tree before it merges, so a push to main starts no run.
-The bypass checker dispatches main with `migration-base` when a push's head has no passing merge-group verdict, ends no passing train group's landing, is not the squash commit of a pull request whose head carries the merge bot's passing `merge-bot` check, and is not a member's squash whose `Train-Run: <run id>` and `Train-Member: #<pull request> <member head sha>` trailers name a passing group-route run of `ci.yaml` that merged that member head (`.github/scripts/main-bypass-check.sh`).
+The push trigger names the merge bot's staging branches alone; `ci.yaml` does not run on a push to `main`.
+The bypass checker dispatches main with `migration-base` for a direct push whose head has no qualifying merge queue, train or merge bot evidence.
+A squash with the hand train's `Train-Run` and `Train-Member` trailers does not dispatch main CI.
+Only the group's final tree is tested, and the release check uses that result instead of requesting a second run.
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 

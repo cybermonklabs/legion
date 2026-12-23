@@ -14,6 +14,12 @@ Every job declares its own permissions; nothing runs under this
 workflow-level default, so it stays empty rather than becoming an unreviewed grant to a job
 added later with no block of its own.
 
+`tree_tested` pins the receiving main commit before any build or publish job.
+For a hand-train squash, `Train-Run` and `Train-Member` identify the group.
+The named CI run must have passed with its own `ci-ok` and tested the receiving commit's exact tree.
+Main CI does not rerun those landings: intermediate squashes have no release pin, and the group's final squash reuses the group result.
+An unrelated CI run cannot qualify an intermediate landing for release.
+
 Each package is built by a build job of its own and published by the one publish job. A build job
 versions, installs, packs, builds and tests: it runs the dependencies' code and every third-party
 module it links, so it holds no write scope and no secret, uploads what it made as an artifact,

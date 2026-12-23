@@ -142,6 +142,7 @@ def release_targets():
             "ci-route.sh",
             "gh-read.sh",
             "test-lib.sh",
+            "//:.github/workflows/main-bypass-check.yaml",
         ],
     )
 

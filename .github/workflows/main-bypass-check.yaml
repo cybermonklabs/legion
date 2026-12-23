@@ -4,27 +4,16 @@ name: CI (main bypass check)
 # direct push, a ruleset bypass. ci.yaml runs on no push to main, since the queue tests a tree
 # before it lands, and its daily scheduled run tests such a commit only when it next runs, and
 # GitHub can start that run hours after its cron time; it tests main's tip then; this check
-# tests it at its push. On every push to main this workflow reads the push's head alone and decides
-# whether the merge queue tested it, it ends a passing merge-train group's landing, it is the
-# squash commit of a pull request the merge bot landed, or it is the squash commit of a member of
-# a train or a staging whose run passed and merged it, as its Train-Run and Train-Member trailers
-# name them (.github/scripts/main-bypass-check.sh). Otherwise it dispatches ci.yaml on main's tip,
-# whose full route tests the push's head with the other commits on that tip. The job summary holds
-# what the check read of the head, and which of those counted it as tested.
+# tests it at its push. The hand train tests its final tree before landing,
+# so intermediate squashes get no main CI and the last needs no second run.
 #
 # Why the head alone answers for the push: a passing run of the tree the head names tested main
 # as the push leaves it, every commit the push carried included. The queue lands a group by
 # pushing that group's own tested head onto main. The merge train tests its group on a
 # force-march/ branch and squash-merges the group's pull requests onto main, so the landing's
 # commits name the trees of the group's merges, the last one the tree the group run passed. The
-# merge bot tests a staging ref of main and its batch, then squash-merges each pull request once
-# it has posted merge-bot, as its GitHub App, on that pull request's head. A train or a staging
-# can also land each member by an admin squash-merge whose message names, in two trailers, the
-# run that merged and tested it and the member. So a push from any of them carries nothing
-# untested, and a push carrying anything no run passed arrives with a head that is the head of no
-# passing merge-group run, ends no passing group's landing, is no landing of the merge bot and
-# names no passing run that merged it. The script's header sets that out, with what a group run,
-# a landing of the bot and a member's squash must be to count.
+# merge bot tests a staging ref of main and its batch. Pushes without the hand
+# train's trailers use the bypass rules in .github/scripts/main-bypass-check.sh.
 #
 # A workflow_dispatch made with this job's GITHUB_TOKEN does create a run, unlike most events that
 # token causes (docs.github.com, "Triggering a workflow from a workflow"), and `actions: write` is
@@ -69,6 +58,7 @@ jobs:
     # fetched as deep as it takes them to meet, at most six fetches of each up to 3,200 commits
     # without trees), and at most one dispatch.
     timeout-minutes: 10
+    cache-mode: none
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # The dispatch of ci.yaml needs `actions: write`, and `gh run list` and the read of the run a
@@ -84,12 +74,18 @@ jobs:
       checks: read
       pull-requests: read
     steps:
-      # The job reads nothing of the tree but .github/scripts/main-bypass-check.sh, so the
-      # .github cone is the whole checkout it needs; the commits it reads it fetches without trees.
+      # The decision reads scripts and commit metadata, not package files.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+
+      - name: Classify the main landing
+        id: train
+        shell: bash
+        run: |
+          landing=$(.github/scripts/release-tree-check.sh --landing-kind)
+          echo "landing=$landing" >> "$GITHUB_OUTPUT"
 
       # `shell: bash` runs the step as `bash --noprofile --norc -eo pipefail {0}`; naming no
       # shell would run it as `bash -e {0}`, which has no `pipefail` (docs.github.com, "Workflow
@@ -101,6 +97,7 @@ jobs:
       # outcome this backstop exists to prevent. main-bypass-check.test.sh holds every `run:` step
       # of this workflow to that shell.
       - name: Start ci.yaml when this push's head was never tested
+        if: steps.train.outputs.landing == 'direct'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

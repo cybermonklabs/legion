@@ -34,6 +34,25 @@ else
   _gh() { gh_wait_reset gh "$@"; }
 fi
 
+# Landing identity is distinct from test evidence. The trailers point to the
+# run to verify; they do not say the squash has the same tree as that run.
+train_landing_run() {
+  git show -s --format=%B "$1" |
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C / interpret-trailers --parse --no-divider |
+    jq -nRr '
+      [inputs] as $trailers |
+      [$trailers[] | select(test("^Train-Run:"; "i"))] as $runs |
+      [$trailers[] | select(test("^Train-Member:"; "i"))] as $members |
+      select(($runs | length) == 1 and ($members | length) == 1 and
+        ($members[0] | test("^Train-Member: #[1-9][0-9]* [0-9a-f]{40}$"))) |
+      $runs[0] | capture("^Train-Run: (?<id>[1-9][0-9]*)$") | .id'
+}
+if [[ ${1:-} == --landing-kind ]]; then
+  train_run=$(train_landing_run "$GITHUB_SHA")
+  if [[ -n "$train_run" ]]; then echo train; else echo direct; fi
+  exit 0
+fi
+
 resolve_main=false
 if [[ -z ${COMMIT_SHA:-} ]]; then
   [[ ${GITHUB_REF:-} == refs/heads/main ]] || exit 0
@@ -63,13 +82,29 @@ COMMIT_TREE=${COMMIT_TREE:-$(git rev-parse --verify "$COMMIT_SHA^{tree}")}
 [[ $COMMIT_TREE =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { echo "::error::COMMIT_TREE is no whole tree id: $COMMIT_TREE" >&2; exit 2; }
 
 echo "tree of $COMMIT_SHA is $COMMIT_TREE" >&2
+train_run=''
+if [[ $resolve_main == true ]]; then
+  train_run=$(train_landing_run "$COMMIT_SHA")
+fi
 
 # The workflow-scoped endpoint identifies CI.
 since=$(date -u -d '3 days ago' +%F)
 tested=false
 fields_dir=$(mktemp -d)
 trap 'rm -rf "$fields_dir"' EXIT
-for event in merge_group push workflow_dispatch; do
+events=(merge_group push workflow_dispatch)
+if [[ -n "$train_run" ]]; then
+  named_run=$(_gh api "repos/$GITHUB_REPOSITORY/actions/runs/$train_run")
+  events=()
+  event=$(jq -r --arg id "$train_run" --arg tree "$COMMIT_TREE" '
+    select((.id | tostring) == $id and .path == ".github/workflows/ci.yaml" and
+      .status == "completed" and .conclusion == "success" and .head_commit.tree_id == $tree and
+      ((.event == "push" and (.head_branch | startswith("automation/merge-bot/"))) or
+       (.event == "workflow_dispatch" and (.head_branch | startswith("force-march/"))))) |
+    .event' <<<"$named_run")
+  [[ -z "$event" ]] || events+=("$event")
+fi
+for event in "${events[@]}"; do
   if [[ "$event" == merge_group ]]; then
     query="head_sha=$COMMIT_SHA"
     match=".head_sha == \"$COMMIT_SHA\""
@@ -77,12 +112,17 @@ for event in merge_group push workflow_dispatch; do
     query="created=>=$since"
     match=".head_commit.tree_id == \"$COMMIT_TREE\""
   fi
-  listed=$(_gh api --paginate \
-    "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=$event&status=success&$query&per_page=100" \
-    --jq ".workflow_runs[] | select(.event == \"$event\" and .conclusion == \"success\" and $match) |
-      {id, headBranch: .head_branch, headSha: .head_sha, checkSuiteId: .check_suite_id,
-       runAttempt: .run_attempt}")
-  listed=$(jq -c . <<<"$listed")
+  if [[ -n "$train_run" ]]; then
+    listed=$(jq -c '{id, headBranch: .head_branch, headSha: .head_sha,
+      checkSuiteId: .check_suite_id, runAttempt: .run_attempt}' <<<"$named_run")
+  else
+    listed=$(_gh api --paginate \
+      "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=$event&status=success&$query&per_page=100" \
+      --jq ".workflow_runs[] | select(.event == \"$event\" and .conclusion == \"success\" and $match) |
+        {id, headBranch: .head_branch, headSha: .head_sha, checkSuiteId: .check_suite_id,
+         runAttempt: .run_attempt}")
+    listed=$(jq -c . <<<"$listed")
+  fi
   while IFS= read -r run; do
     [ -n "$run" ] || continue
     id=$(jq -r .id <<<"$run")
@@ -107,6 +147,8 @@ for event in merge_group push workflow_dispatch; do
         elif (.job // "") != "" then "was dispatched with job \(.job), which runs one job alone"
         elif (.["two-builds-previous"] // "") != "" then
           "was dispatched with two-builds-previous \(.["two-builds-previous"]), which runs the release comparison alone"
+        elif (.["formal-models-deep"] // "false" | tostring) == "true" then
+          "was dispatched with formal-models-deep, which runs formal models alone"
         else empty end' <<<"${inputs:-null}")
       if [ -n "$why" ]; then
         echo "run $id on $branch $why: not counted" >&2
