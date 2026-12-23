@@ -3,8 +3,50 @@
 Run `python3 tools/instruction-analysis/instruction_analysis.py --help` for the command list.
 Each command has its own `--help`.
 
-Run `bazel test //tools/instruction-analysis:unittest_test` from the repository root to test the tool with synthetic data.
+Run `bazel test //tools/instruction-analysis:unittest_test //tools/instruction-analysis:ledger_unittest_test` from the repository root to test the tool with synthetic data.
 Do not put live input or output in this checkout.
+
+## Reconstruct instruction context
+
+Run `instruction_analysis.py ledger build --start <UTC time> --end <UTC time> --host <source host> --out-dir <new private directory>`.
+Repeat `--host` for each source. Start is included and end is not. Earlier records can establish context for a turn inside the window.
+The build reads `tq` first. To fill development-box gaps from journals, supply `--local-host <host>` and `--local-root <journal directory>` together.
+Add `--local-read-rate <bytes per second>` to stream complete inventoried local files one at a time without the default file-size cap. Read under the box's low-priority CPU and I/O settings. Skipped or unreadable entries do not prove absence.
+For store-only journals, recorded text proves loading only when the retained entries link it to the assistant turn. A detached read or snapshot does not prove that the turn received it.
+Only after a live read succeeds under an authorized read-only account, supply `--legion-services <json file>` to fill remote gaps. The object maps transcript hosts to libpq service names.
+Use `--episodes <episodes.jsonl>` to select session files from a diagnosis. Add `--episode-turns-only` to write just their recorded assistant lines.
+Set `--exposures <jsonl>` to supply verified prompt blocks from a delivered exposure or request capture. Each row needs `host`, `session_id`, `raw_file`, `raw_line` and `blocks`. The journal's base prompt does not prove the text of an overridden turn.
+Use `--recorded-prompts <jsonl>` for prompt and digest entries exported from a completed local read. These rows name the source host, session, file and physical line. `--digest-donors <jsonl>` supplies complete recorded `blocks` keyed by `digest` from compatible journal records. A matching digest supplies exact text; conflicting or missing donors do not. A base digest cannot fill an unresolved turn override.
+`--git-mappings <jsonl>` can annotate an exact observed file version. Each row maps a recorded `source_prefix` to an `origin` and a local `checkout`. Do not map dotfiles: their versions and change times come only from recorded text and its first observation.
+Context resets drop earlier skills. Compaction retains an older passage only when the retained records or the summary show it. A later patch that removes a skill's text does not restore the original from another copy.
+
+The ledger writes five files:
+
+- `turns.jsonl` joins the source journal line to the assistant turn and records the default state for unread passages.
+- `passages.jsonl` uses the transcript-store writer schema. An explicit loaded row overrides the default. The `@prompt` and `@skill` rows give the defaults for their scopes; `unknown` is not `not_loaded`. A passage observed in both scopes is absent only when both defaults say so. A turn that the ledger cannot find is unknown.
+- `catalog.jsonl` supplies passage text, file and content hash. `observations.jsonl` records the document version, scope, position, evidence and observation time on the turn that carried it. Screens derive scope and version changes from the discovery observations, not the shared catalog.
+- `receipt.json` counts sessions, turns, passage rows and gaps. It records the byte size and SHA-256 of each output. Only a completed build produces it.
+Use `--gzip` to write the four JSON Lines files with a `.gz` suffix. The receipt names their logical files and verifies the compressed bytes; both commands accept this format.
+
+Run `instruction_analysis.py ledger load --passages <passages.jsonl or passages.jsonl.gz> --endpoint <HTTPS origin>/v2/passages-write/ --token-file <projected token file>` in the authorized analysis job.
+Use its projected token for the `transcript-store` audience. The store proxy verifies the identity and selects the writer login; the job does not receive a database password.
+This command only inserts into the passages table; it does not make an incomplete store import complete.
+The loader validates the data file against the adjacent completion receipt before sending any bytes.
+
+To recover hypotheses when actual context is unavailable, run `instruction_analysis.py ledger reconstruct --session-baselines <jsonl> --git-mappings <jsonl> --out-dir <new private directory>`.
+The baseline rows name `host`, `session_id`, `raw_file`, `cwd` and `started_at`. The Git mapping can name a `ref`; it otherwise uses the locally recorded `origin/main`.
+Add `--role-pins <jsonl>` only for sessions with an evidenced release pin. Each pin names the same session key, repository `origin`, exact `git_commit`, its provenance `source` and the release's role `files` or known role name. A configured project pin is not a pod's observed image.
+This command reads repository `AGENTS.md` and `ARCHITECTURE.md` as of session start and role files at the pinned daemon commit. Its separate `reconstruction.jsonl` is not evidence that a passage reached the model.
+
+## Screen instruction passages
+
+Run `instruction_analysis.py screens --ledger-dir <completed ledger directory> --episodes <episodes.jsonl> --labels <locked screen-outcomes.jsonl> --seed <recorded seed> --out-dir <new private directory>`.
+Each label row names `episode_id`, `kind`, `outcome`, `host`, `session_id`, `raw_file` and `decisive_raw_line`. Outcomes are `yes`, `no`, or `UNKNOWN`; a missing decisive line is not a clean turn.
+Use the locked relabel's flat outcome export, not the initial diagnosis's nested label records.
+Screens use the seeded discovery half of sessions. `held-out.json` names the sessions not used to choose a passage.
+`screens.json` records the contrasts and their denominators. `passage-packets.jsonl` keeps the most-loaded text for a writing review.
+Optionally supply `--reconstruction <reconstruction.jsonl>` to screen Git candidates separately. These candidates never enter the comparisons of loaded, absent and unknown context.
+The screens rank suspects, not causes. Keep the source and label coverage beside any ranking, including comparison groups too small or incomplete to estimate.
 
 ## Check claims against tool results
 
