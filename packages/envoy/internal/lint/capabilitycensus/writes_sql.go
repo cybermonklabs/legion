@@ -125,8 +125,12 @@ func (w *writesWalk) readings(statement writeStatement) []reading {
 	return out
 }
 
-// judgeStatement judges one reading of statement.
+// judgeStatement judges one reading of statement; a walk of the tables reads its tables instead.
 func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
+	if w.mode == tablesWalk {
+		w.statementTables(statement, at)
+		return
+	}
 	switch statement.kind {
 	case sendsBatch:
 		return

@@ -118,7 +118,8 @@ func placeOf(n *node, pos program.Pos) place {
 
 // readSyntax reads an api function from its syntax: each call its own body makes, a go and a
 // deferred one among them, a range statement's call of the func value it ranges over (rangeCall),
-// and each literal it declares.
+// and each literal it declares; of the windowed function's body, only those between the window's
+// ends.
 func (w *writesWalk) readSyntax(n *node) {
 	sites := map[report.Site][]*program.CallSite{}
 	if n.fn != nil {
@@ -126,16 +127,23 @@ func (w *writesWalk) readSyntax(n *node) {
 			sites[site.Site()] = append(sites[site.Site()], site)
 		}
 	}
+	within := func(x ast.Node) bool {
+		return n != w.windowed || x.Pos() >= w.from && x.End() <= w.to
+	}
 	forms := map[string]int{}
 	ast.Inspect(n.body, func(visited ast.Node) bool {
 		switch x := visited.(type) {
 		case *ast.FuncLit:
-			w.edge(w.c.byLit[x], writeSite{caller: n, at: place{at: x.Pos()}, passed: true})
+			if within(x) {
+				w.edge(w.c.byLit[x], writeSite{caller: n, at: place{at: x.Pos()}, passed: true})
+			}
 			return false
 		case *ast.CallExpr:
-			w.readCall(n, x, w.siteAt(x, sites), forms)
+			if within(x) {
+				w.readCall(n, x, w.siteAt(x, sites), forms)
+			}
 		case *ast.RangeStmt:
-			if made := w.c.rangeCall(x); made != nil {
+			if made := w.c.rangeCall(x); made != nil && within(made) {
 				w.readCall(n, made, w.siteAt(made, sites), forms)
 			}
 		}
