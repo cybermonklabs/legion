@@ -149,7 +149,7 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 			result.Actions = append(result.Actions, engineevent.EngineDecisionActionResult{ActionID: ids[j]})
 			continue
 		}
-		if kind != "task_terminal" {
+		if kind != "task_terminal" && kind != "handover_acknowledge" {
 			var action engineevent.EngineSessionRequestAction
 			if kind != "session_request" || json.Unmarshal(body.Actions[j], &action) != nil ||
 				(action.Role != "retro" && action.Role != "merger") {
@@ -231,6 +231,12 @@ func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIss
 		}
 		reason, err := selectA2WorkPlan(ctx, tx, issue, action)
 		return result, reason, err
+	case "handover_acknowledge":
+		var action engineevent.EngineHandoverAcknowledgeAction
+		if err := json.Unmarshal(raw, &action); err != nil || action.ParentIssue == "" || issue.Mode != "a2" {
+			return result, "", errorf(apicode.StatusWriteInput, "handover_acknowledge needs the receiving parent issue")
+		}
+		return result, "", acknowledgeWorkHandover(ctx, tx, issue, action.ParentIssue)
 	case "task_terminal":
 		var action engineevent.EngineTaskTerminalAction
 		if err := json.Unmarshal(raw, &action); err != nil || action.TaskID == "" || (action.Outcome != "done" && action.Outcome != "cancelled") {

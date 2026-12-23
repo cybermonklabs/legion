@@ -72,6 +72,9 @@
     "task_id": {
       "type": "string"
     },
+    "task_issue_key": {
+      "type": "string"
+    },
     "task_text": {
       "type": [
         "null",

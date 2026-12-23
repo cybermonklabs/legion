@@ -156,6 +156,12 @@ type EngineSessionCancelAction struct {
 	Reason    string `json:"reason"`
 }
 
+type EngineHandoverAcknowledgeAction struct {
+	ActionID    UUID     `json:"action_id"`
+	Kind        string   `json:"kind"`
+	ParentIssue IssueKey `json:"parent_issue"`
+}
+
 type EngineCloseAction struct {
 	ActionID    UUID     `json:"action_id"`
 	Kind        string   `json:"kind"`

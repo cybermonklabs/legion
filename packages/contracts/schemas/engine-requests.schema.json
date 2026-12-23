@@ -391,6 +391,16 @@
         "reason": { "type": "string", "minLength": 1 }
       }
     },
+    "EngineHandoverAcknowledgeAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action_id", "kind", "parent_issue"],
+      "properties": {
+        "action_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "kind": { "const": "handover_acknowledge" },
+        "parent_issue": { "$ref": "engine-events.schema.json#/$defs/IssueKey" }
+      }
+    },
     "EngineCloseAction": {
       "type": "object",
       "additionalProperties": false,
@@ -447,6 +457,7 @@
       "oneOf": [
         { "$ref": "#/$defs/EngineSessionRequestAction" },
         { "$ref": "#/$defs/EngineSessionCancelAction" },
+        { "$ref": "#/$defs/EngineHandoverAcknowledgeAction" },
         { "$ref": "#/$defs/EngineCloseAction" },
         { "$ref": "#/$defs/EnginePlanSelectAction" },
         { "$ref": "#/$defs/EngineTaskTerminalAction" }

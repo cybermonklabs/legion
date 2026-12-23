@@ -292,7 +292,9 @@ test("a session request may name an original task in another issue", async () =>
   if (!action) throw new Error("missing session request fixture");
   const validate = validator("engine-requests", "EngineSessionRequestAction");
   expect(validate(action), ajv.errorsText(validate.errors)).toBe(true);
-  expect(validate({ ...action, task_issue_key: "TEST-1" }), ajv.errorsText(validate.errors)).toBe(true);
+  expect(validate({ ...action, task_issue_key: "TEST-1" }), ajv.errorsText(validate.errors)).toBe(
+    true
+  );
   expect(validate({ ...action, task_issue_key: null }), ajv.errorsText(validate.errors)).toBe(true);
   expect(validate({ ...action, task_issue_key: "not an issue" })).toBe(false);
 });
