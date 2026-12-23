@@ -331,6 +331,22 @@ func TestTheWindowFoldsVerificationResultsByRecordBeforeTime(t *testing.T) {
 			check(t, "success", "o/r", states[:]...)
 		}
 	})
+	t.Run("same_generation_pass_does_not_clear_failure", func(t *testing.T) {
+		failed := record("R", "failure", "", 1, 30)
+		passed := record("R", "success", "2026-11-22T00:20:00Z", 1, 32)
+		for _, pair := range [][2]cistore.State{{failed, passed}, {passed, failed}} {
+			view := reduceWindowChecks(nil, cistore.SummaryOf(pair[0], true))
+			view = reduceWindowChecks(&view, cistore.SummaryOf(pair[1], true))
+			for _, run := range windowPullRequestCheckRuns(view) {
+				if run.Name == name && run.Conclusion == "success" {
+					t.Errorf("same-generation success cleared failure: %+v", run)
+				}
+			}
+			if got := cistore.MergeStates(pair[:]...).Checks[name].Conclusion; got == "success" {
+				t.Errorf("folded CI store cleared the same-generation failure")
+			}
+		}
+	})
 	t.Run("earlier_spelling", func(t *testing.T) {
 		losingFailure := record("R", "failure", "2026-11-22T00:10:00Z", 2, 12)
 		winner := record("r", "failure", "2026-11-22T00:20:00Z", 1, 22)
