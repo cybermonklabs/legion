@@ -33,8 +33,6 @@ export interface ReviewSeed {
   readonly priority: string;
   /** The `from=…&to=…` query string, without the leading "?". */
   readonly deliveryQuery: string;
-  /** The `?at=` value the Pipeline page pins its seven days to. */
-  readonly pipelineAt: string;
   /** The read marks the seed wrote before any row (`markWhatTheShotPagesRead`), which the guard on
    *  a shared corpus lets a page write again only exactly as they stand (`e2e/corpus-guard.ts`). */
   readonly readMarks: SeededReadMarks;
@@ -544,22 +542,8 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // (`web/src/features/delivery/Timeline.tsx:550`, as `e2e/two-builds.multiprocess.e2e.ts`
     // locates it). The page's heading is drawn while that query is still pending, under
     // "Loading delivery timeline…" (`DeliveryPage.tsx:446`), and that is the whole page the
-    // probe found missing in one run: the measure cards, the facets and the chart all wait on
-    // the same answer.
+    // probe found missing in one run: the facets and the chart both wait on the same answer.
     ready: (page) => [page.getByTestId("delivery-chart").locator("canvas").first()],
-  },
-  {
-    kind: "reviewed",
-    layers: bothLayers,
-    name: "pipeline",
-    path: (seed) => `/pipeline?at=${seed.pipelineAt}`,
-    pattern: "/pipeline",
-    // Both tables draw only from seeded rows, and a reading of their widths needs them drawn.
-    ready: (page) => [
-      page.getByRole("heading", { level: 1, name: "Pipeline" }),
-      page.getByRole("table", { name: "PR CI: slowest jobs" }),
-      page.getByRole("table", { name: "PR CI: jobs that failed in the last 24 hours" }),
-    ],
   },
   {
     kind: "reviewed",
@@ -608,6 +592,22 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     reason:
       "It needs a fake-GitHub repository and a synced architecture source, and without one the " +
       "tab does not render at all (e2e/architecture.e2e.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "project-delivery",
+    pattern: "/projects/:key/delivery",
+    reason:
+      "Its numbers come from the telemetry store, which the review stack runs without, so the " +
+      "tab draws only the words telemetry not configured (e2e/pipeline.e2e.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "project-pipeline",
+    pattern: "/projects/:key/pipeline",
+    reason:
+      "Its numbers come from the telemetry store, which the review stack runs without, so the " +
+      "tab draws only the words telemetry not configured (e2e/pipeline.e2e.ts).",
   },
   {
     kind: "excluded",
