@@ -164,22 +164,38 @@ filegroup(
 # keep
 go_test(
     name = "e2e_tooluser_test",
-    size = "large",
+    size = "small",
     srcs = ["//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go"],
     args = [
         "-test.run",
-        anchored(TOOLUSER_TESTS),
+        anchored(["TestToolUserCannotReadRunCredentials"]),
     ],
     data = E2E_DATA + [":e2e_credential_guest"],
-    deadline = 900,
+    deadline = 60,
     embed = ["//packages/daemon/internal/agentsession/credentialtest"],
     env = TOOLUSER_ENV,
     images = CREDENTIAL_IMAGES,
     services = ["postgres"],
+    shared_inner = True,
     tags = [
         "requires-docker",
         "x86_64",
     ],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
+# Each credential launcher target starts one container.
+# keep
+go_test_part(
+    name = "e2e_tooluser_files_test",
+    size = "small",
+    of = "e2e_tooluser_test",
+    args = [
+        "-test.run",
+        anchored(["TestCredentialFilesUnreadableOnOneHost"]),
+    ],
+    deadline = 60,
+    shared = True,
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
@@ -438,8 +454,8 @@ go_control_test(
 # keep
 go_control_run_test(
     name = "control_e2e_authenticate_first_caller_run",
-    size = "medium",
-    deadline = 120,
+    size = "small",
+    deadline = 60,
     env = E2E_ENV,
     filter = "TestActorsAcceptance",
     library = "//packages/daemon/internal/agentsession/gateway",
@@ -480,8 +496,8 @@ _A18_CONTROLS = [
 [
     go_control_run_test(
         name = "control_e2e_" + patch.replace("-", "_") + "_run",
-        size = "medium",
-        deadline = 120,
+        size = "small",
+        deadline = 60,
         env = E2E_ENV,
         filter = "TestAcceptedInputsStaySendable/run/" + witness,
         library = "//packages/daemon/internal/agentsession/" + library,
@@ -506,8 +522,8 @@ _A18_CONTROLS = [
 # keep
 go_control_run_test(
     name = "control_e2e_measure_tail_by_index_run",
-    size = "medium",
-    deadline = 120,
+    size = "small",
+    deadline = 60,
     env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},
     filter = "TestMeteredSizeCountsInputCommittedDuringTheCall",
     library = "//packages/daemon/internal/agentsession/driver",
