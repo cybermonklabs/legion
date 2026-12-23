@@ -159,7 +159,7 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 	going := func(prefix string) streamingCase {
 		return func(t *testing.T, rig durationRig, route string) {
 			seedGoingProject(t, rig.handler, "GOS")
-			asked := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": "pelicans", "project": "GOS"}, "alice")
+			asked := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "pelicans", "project": "GOS"}, "alice")
 			if asked.Code != http.StatusCreated {
 				t.Fatalf("ask: %d %s", asked.Code, asked.Body.String())
 			}
@@ -211,7 +211,6 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			rig.requireTimedAtItsLastWrite(t, route, "4xx", owner+"/artifacts/"+file.Slug+"/versions/9", "alice")
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", bySlug(owner, file), "alice")
 		},
-		"GET /api/v1/going/requests/{id}/stream": going("/api/v1/going/requests/"),
 		"GET /api/v2/going-requests/{id}/stream": going("/api/v2/going-requests/"),
 		"GET /api/v1/asks/{id}/rewrites/stream":  rewriteDraft("/api/v1/asks/"),
 		"GET /api/v2/asks/{id}/rewrites/stream":  rewriteDraft("/api/v2/asks/"),

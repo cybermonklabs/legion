@@ -64,19 +64,6 @@ type textModelSetting struct {
 	ModelConfigured bool `json:"model_configured"`
 }
 
-func (s *server) createGoingRequest(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.goingAsker(w, r)
-	if !ok {
-		return
-	}
-	var input createGoingRequestInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.createGoingRequestFrom(w, r, caller, input)
-}
-
 func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {

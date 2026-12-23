@@ -378,7 +378,7 @@ func miscTourSteps() []tourStep {
 
 func (tour *routeTour) goingRequest(t *testing.T) string {
 	t.Helper()
-	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/going/requests",
+	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v2/going-requests",
 		map[string]any{"words": "Where does the tour end?"}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("ask a question: %d %s", created.Code, created.Body.String())

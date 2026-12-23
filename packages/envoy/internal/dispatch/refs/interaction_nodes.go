@@ -92,7 +92,7 @@ var interactionFramesOf = `case when ` + graphstore.RunRowGoneSQL("run.id") + ` 
 // graphstore.FrameValueSQL wrote, decoded with its numbers kept as written. They are read through
 // the run's own predicate over its row, as the loader reads the run, so a reader the run is not
 // answered to reads none of them. The stream reads the same frames from going_events, their
-// projection (`GET /api/v1/going/requests/{id}/stream`, under the same whole-credential test).
+// projection (`GET /api/v2/going-requests/{id}/stream`, under the same whole-credential test).
 //
 // A withdrawn run answers what its stream answers, since this read is a second view of the frames
 // the stream decides on and does not decide it again (api's goingWithdrawal): once a comment or an
