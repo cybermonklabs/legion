@@ -170,10 +170,6 @@ test("a baseline whose version held no text marks nothing", () => {
   });
 });
 
-// The server leaves out a tree it could not encode, and its reader falls back to the markdown
-// beside it (`pmdoc/display_json.go`'s `encodeDisplayTree`). The approver must still be shown
-// what changed: the text is parsed by the engine the tree would have been drawn with, and marks
-// the same blocks.
 test("a baseline whose tree failed to encode is parsed into the same marks", () => {
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n\nThe old note.\n";
   const doc = render("# Plan\n\nThe plan ships behind a canary today.\n");

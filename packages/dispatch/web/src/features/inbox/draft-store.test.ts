@@ -98,9 +98,6 @@ test("another person's sign-in forgets every draft in the tab too, and a lapse k
   });
 });
 
-// Another person's sign-in forgets every draft the store can read, in the page and in the tab, and
-// leaves byte for byte an entry under the store's name it cannot read that names nobody: whose it
-// is, nothing here says.
 test("another person's sign-in leaves an entry the store cannot read that names nobody byte for byte", () => {
   const { storage } = keptTab();
   const nobodys = JSON.stringify({ text: "A later build's answer", version: 2 });
@@ -116,10 +113,6 @@ test("another person's sign-in leaves an entry the store cannot read that names 
   }).toEqual({ alices: null, nobodys, read: "" });
 });
 
-// No store reads back the entries of a store name the app does not have - a later build's, or one
-// the app no longer has - and a load leaves each as it stands, but for one whose text does not
-// parse, which no build can read, and one another person kept, which it drops. An entry of a store
-// the app has is that store's own load to judge, so this pass leaves it, another person's included.
 test("a load leaves every entry of a store name the app does not have, but one no build can read or another person kept", () => {
   const { storage } = keptTab();
   const kept = (login: string, text: string) => JSON.stringify({ login, text, version: 1 });
@@ -140,10 +133,6 @@ test("a load leaves every entry of a store name the app does not have, but one n
   });
 });
 
-// An entry of the store's own name the page cannot read - another version's, or one with no words
-// - is neither taken up nor deleted, and a draft the reader writes under its key does not write over
-// it: the draft stays in the page, the page says it is not kept, and emptying the draft leaves the
-// entry too. One whose text does not parse is dropped, and one of the store's format is taken up.
 test("an entry the store cannot read stays byte for byte, and a draft under its key is not kept over it", () => {
   const { storage } = keptTab();
   const newer = JSON.stringify({ login: "alice", text: "A later build's answer", version: 2 });
@@ -185,9 +174,6 @@ test("an entry the store cannot read stays byte for byte, and a draft under its 
   });
 });
 
-// The tab can hold a reply draft that a build whose reply store keeps text alone kept: an entry of
-// the reply's words. This build's store reads it as a reply written while the ask was settled,
-// since that build draws a reply composer only under a settled ask.
 test("the reply store takes up a reply that a store of text kept, as one written while the ask was settled", () => {
   const { storage } = keptTab();
   storage.setItem(
@@ -199,8 +185,6 @@ test("the reply store takes up a reply that a store of text kept, as one written
   expect(replies.read("ask-1")).toEqual({ text: "Ship it on Friday", writtenSettled: true });
 });
 
-// The reply this build keeps comes back on the next page load with its words and whether it was
-// written to a settled ask.
 test("a reply the reply store keeps comes back on the next page load with its settledness", () => {
   const { storage } = keptTab();
   const replies = draftStore("reply", REPLY_DRAFTS, storage);
@@ -255,10 +239,6 @@ test("a sign-out forgets the person's drafts in the page and in the tab, keeps a
   });
 });
 
-// A sign-out drops every entry the tab keeps that names the person, readable or not, under any
-// store name - one the app does not have too, which no store of this page reads - so the next
-// person at this browser finds none of it. Another person's entries, and one that names nobody,
-// stay byte for byte.
 test("a sign-out drops every entry naming the person under any store name, readable or not, and leaves another person's", () => {
   const { storage } = keptTab();
   const kept = (login: string, text: string, version = 1) =>
@@ -266,7 +246,6 @@ test("a sign-out drops every entry naming the person under any store name, reada
   const store = createDraftStore("answer", storage);
   store.signedIn("alice");
   store.set("ask-1", "My answer");
-  // Written after the load, as another tab of this browser would.
   const alices = {
     "dispatch.draft:answer:ask-2": kept("alice", "A later build's answer", 2),
     "dispatch.draft:later:ask-3": kept("alice", "A draft of a later build's store"),
@@ -357,9 +336,6 @@ test("a draft that would take its store past its bound is not kept, the page say
   });
 });
 
-// A draft whose key holds an entry the page cannot read is not kept whatever room its store has,
-// so the page says its place is taken, not that the store is full, and it waits for no room: once
-// room comes, it is still not kept over that entry.
 test("a draft under a taken key in a full store is said to be taken, and waits for no room", () => {
   const { storage } = keptTab();
   const newer = JSON.stringify({ login: "alice", text: "A later build's answer", version: 2 });

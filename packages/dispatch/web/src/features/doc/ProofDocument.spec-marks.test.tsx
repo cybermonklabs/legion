@@ -254,9 +254,6 @@ test("with no read version the Spec tab shows no line and marks no changed block
   }
 });
 
-// A read of the person's read mark asked before the Spec tab's mark lands answers the version they
-// read before this visit. Landing after the mark's answer, it would put that version back, and the
-// next visit would mark every block changed since it again, though the person has read the latest.
 test("a read of the read mark asked before the mark landed does not bring back the version read before", async () => {
   const reads = stubReads(2);
   const before = Promise.withResolvers<DocumentRead>();

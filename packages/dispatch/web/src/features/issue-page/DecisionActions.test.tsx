@@ -800,11 +800,6 @@ test("the quote of a first block with a hard break holds one space between its l
   expect(await quoteOf({ text, text_tree: displayTree(text) })).toBe("line one line two");
 });
 
-// R6, R8 and the reading list's `decision-change-quote`: the Change quotes the words it is
-// anchored to as the reader reads the decision - the plain-text projection of its first block,
-// an issue reference in it read, once named, as its key alone - while the change it sends is still
-// anchored to the own words of the document the decision's block stands in, which the server
-// matches (`pmdoc.FindQuote`).
 test("the Change quotes its block's plain-text projection and anchors to the document's own words", async () => {
   const written = "The presets read dispatch://CORE-7 first.";
   const text = decisionText("d1", `## One tree, five presets\n\n${written}`);

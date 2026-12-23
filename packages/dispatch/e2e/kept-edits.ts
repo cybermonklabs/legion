@@ -317,7 +317,6 @@ export async function removeDocumentRow(id: string): Promise<void> {
   if (removed !== id) throw new Error(`the removal of ${id} removed ${JSON.stringify(removed)}`);
 }
 
-/** The string `name` of a JSON body, or "" where the body holds none. */
 function textField(body: unknown, name: "code" | "error"): string {
   if (body === null || typeof body !== "object" || !(name in body)) return "";
   const value: unknown = Reflect.get(body, name);

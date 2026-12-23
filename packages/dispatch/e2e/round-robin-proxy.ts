@@ -103,8 +103,6 @@ function noProcessRunning(): Response {
   );
 }
 
-/** The process `request` is pinned to, undefined when it names none, or the refusal of a pin
- *  that names no process: the header, else the context's cookie. */
 function pinOf(request: Request): DispatchProcess | undefined | Response {
   const refuse = (source: string, value: string) =>
     Response.json(

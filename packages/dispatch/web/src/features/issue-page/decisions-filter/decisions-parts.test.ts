@@ -254,9 +254,6 @@ test("a person's decision is the answered ask's entry with its ties, and a readi
   }
 });
 
-// R2: the third part is the reader's own decisions. What another person answered, declined or
-// kept is theirs, and so is a question its asker took back: each is still an entry of the
-// filter, under the heading that says it is not the reader's.
 test("another person's answer, decline and keep stand with what others decided", () => {
   const bob = { id: "bob", kind: "user" as const };
   const parts = partsOf(

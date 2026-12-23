@@ -199,8 +199,6 @@ export class WriteStorage {
   readonly #storage: Storage | undefined;
   readonly #unload: EventTarget;
   readonly #unconfirmed = new Set<string>();
-  /** The names of the entries of this format the store left as they stand: each holds a write of
-   *  a kind, or a record, this page does not read (`leave`). */
   readonly #left = new Set<string>();
   #retired = false;
   #leavingToSignIn = false;
@@ -214,15 +212,11 @@ export class WriteStorage {
     return write.state.status === "refused" || write.presentation === "quiet";
   }
 
-  /** The page's own format for the entry `name`: an entry of this version filed under its key. */
   static #readableAt(name: string): Shape<KeptEntry> {
     return (value): value is KeptEntry =>
       keptEntryShape(value) && `${ENTRY_PREFIX}${value.key}` === name;
   }
 
-  /** Whether the page may write over or remove the entry `name` holds, as kept for `login`
-   *  (undefined where the caller names nobody): anything but an entry it cannot read (`load`),
-   *  or one it left as it stands (`leave`). */
   #mayReplace(name: string, login: string | undefined): boolean {
     const storage = this.#storage;
     if (storage === undefined) return true;
@@ -232,13 +226,6 @@ export class WriteStorage {
     );
   }
 
-  /** Keeps `write` under its key, replacing what was kept there, and says whether a reload will
-   *  find it there: `false` where the page has no storage, once this storage is retired, or where
-   *  its key holds an entry this page cannot read, which stays as it stands (`#mayReplace`). One
-   *  the storage refuses to write (full, or refused the page) removes what was kept under its key
-   *  before rather than leaving it to stand for it, so a reload never resumes a state the write has
-   *  left - a write the reader stopped never comes back as one still being tried - and is `false`
-   *  too. */
   keep(write: KeptWrite): boolean {
     if (this.#retired) return false;
     const name = `${ENTRY_PREFIX}${write.key}`;
@@ -249,7 +236,6 @@ export class WriteStorage {
       try {
         this.#storage?.setItem(name, JSON.stringify({ ...write, version: FORMAT_VERSION }));
       } catch {
-        // The write is still made; only its reload is lost.
         removeEntry(this.#storage, name);
         kept = false;
       }
@@ -272,15 +258,10 @@ export class WriteStorage {
     this.#confirm(key, true);
   }
 
-  /** Leaves the entry under `key` as it stands, for good: it holds a write of a kind, or a record
-   *  of its kind, this page does not read (`Writes.resume`). Nothing this page keeps, keeps
-   *  nothing of, or forgets under the key removes it or writes over it. */
   leave(key: string): void {
     this.#left.add(`${ENTRY_PREFIX}${key}`);
   }
 
-  /** Whether a write the reader sees is still out, which is while leaving the page asks to confirm:
-   *  a page that reloads by itself does so only while this is false (`DeploymentResilience`). */
   holdsUnconfirmed(): boolean {
     return this.#unconfirmed.size > 0;
   }
@@ -309,9 +290,6 @@ export class WriteStorage {
     return loaded.sort((a, b) => a.pressedAt - b.pressedAt);
   }
 
-  /** Drops every entry whose text does not parse, which no build can read, and every one another
-   *  person than `login` kept, of whatever format, and leaves every other as it stands: what a
-   *  load does first, and what a sign-in of another person does (`Writes.signedIn`). */
   keepOnly(login: string): void {
     const storage = this.#storage;
     if (storage === undefined || this.#retired) return;
@@ -323,11 +301,6 @@ export class WriteStorage {
     }
   }
 
-  /** Drops every entry that names `login`, of whatever format, one this page cannot read or left
-   *  as it stands (`leave`) included, and every one whose text does not parse, which no build can
-   *  read; one that names nobody, or another person, stays as it stands. That person's sign-out
-   *  landed: in this page (`Writes.signedOut`), or in another tab of the browser or under a lapse
-   *  here (`Writes.dropLogin`). */
   dropLogin(login: string): void {
     const storage = this.#storage;
     if (storage === undefined || this.#retired) return;
@@ -341,9 +314,6 @@ export class WriteStorage {
     }
   }
 
-  /** Lets every kept write go, every entry of this format with it, and stops asking to confirm
-   *  leaving: the unit-test preload, and a test's page that goes (`Writes.clear`). A sign-out goes
-   *  by `dropLogin`. */
   clear(): void {
     if (this.#retired) return;
     this.#dropAll();

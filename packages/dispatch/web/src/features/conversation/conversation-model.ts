@@ -124,10 +124,6 @@ function askConversation(ask: IssueAskThreadRow): Conversation {
   };
 }
 
-/** The comment threads among `comments`, in the order `comments` first names each: one per root
- *  comment, including a root nobody has replied to, with every comment whose chain of `reply_to`
- *  leads to it, oldest first, and the newest of their creation times (`at`). A comment under an
- *  ask is in no thread, and neither is a chain that reaches no root. */
 function commentThreads(
   comments: readonly CommentWithTrees[]
 ): { at: string; replies: CommentWithTrees[]; root: CommentWithTrees }[] {

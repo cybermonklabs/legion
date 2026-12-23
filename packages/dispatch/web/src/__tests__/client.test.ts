@@ -1447,9 +1447,6 @@ test("isRetryableQueryError does not retry a deleted document's 410", async () =
   expect(isRetryableQueryError(other)).toBe(true);
 });
 
-// A by-id text read that finds no document answers `404 ARTIFACT_TEXT_NOT_FOUND`: it names a
-// document whose saved edits the page cannot send. Any other 404 - a proxy's, a route a server
-// does not serve - says nothing of the document, and stays retryable.
 test("a removed document is the by-id text read's 404 ARTIFACT_TEXT_NOT_FOUND, and no other 404", async () => {
   const answered = (code: string) =>
     createApiClient(stubFetch(() => Response.json({ code, error: "gone" }, { status: 404 })).fetch)

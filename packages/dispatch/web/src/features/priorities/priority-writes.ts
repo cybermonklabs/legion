@@ -100,19 +100,6 @@ function textRequest(write: PriorityTextWrite) {
   );
 }
 
-/**
- * The texts besides `write.expected` a write of the field may go over (`PriorityTextWrite.also`):
- * among `own`, the field's own texts the server may hold as its turn comes - its start, the texts
- * of its chain, and its writes whose end is unknown (`unknownTexts`) - each once, in that order,
- * while the write's body stays within `JSON_REQUEST_MAX_BYTES`; a text past that is left out. The
- * body holds the text written and the one it goes over already, so where the texts are about a
- * quarter of that size it names one more of them, and where they are a third of it, none. A text
- * left out may be the one the server holds, which then refuses the write as it refuses a write
- * naming one text, where a body past the bound would be refused `413 REQUEST_TOO_LARGE` every
- * time, since a Retry sends the same body again. Absent where the field has no such text. Empty
- * where the body holds none of them: the write still names its one text as a list
- * (`textRequest`), as every write with texts of its own to go over does.
- */
 function ownTexts(
   write: Omit<PriorityTextWrite, "also">,
   own: readonly string[]

@@ -56,15 +56,6 @@ export const liveWindowSeconds = 15;
 const liveBuilds = `SELECT dashboard_build FROM server_processes
           WHERE heartbeat_at > now() - interval '${liveWindowSeconds} seconds' AND dashboard_build <> ''`;
 
-/**
- * Retires the build this stack serves for every page that opens a live socket after it: the
- * dashboard_builds row of each build a live process serves names another entry chunk and a first
- * start two hours ago, which, with no other build served in the hour, is a retired build to
- * Dispatch (`retiredBuild`, `api/dashboard_builds.go`). The values it changes are kept first, in a
- * table no reset empties, each build only where the table does not hold it yet, and the next reset
- * puts them back whatever became of the row that retired the build (`retiredBuildsTable`).
- * Answers how many builds it retired.
- */
 export async function retireTheServedBuild(): Promise<number> {
   const columns = "build, entry, first_started_at";
   await sql(`DO $$
@@ -83,7 +74,6 @@ export async function retireTheServedBuild(): Promise<number> {
   return Number(await sql(`SELECT count(*) FROM ${retiredBuildsTable}`));
 }
 
-/** Puts back what `retireTheServedBuild` changed, as the next reset would. */
 export async function restoreRetiredBuilds(): Promise<void> {
   await sql(`DO $$ BEGIN ${restoreRetiredBuildsBlock} END $$`);
 }

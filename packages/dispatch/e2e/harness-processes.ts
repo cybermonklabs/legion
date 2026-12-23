@@ -16,8 +16,6 @@ export const responseAttributionHeader = "X-Dispatch-E2E-Response";
 
 export const processPinCookie = "dispatch-e2e-process";
 
-/** packages/envoy, which a path in `DISPATCH_E2E_BINARY_B` or in a web dist variable is read from,
- *  as the server, which runs there, reads its own. */
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
 
 export const binaryB = process.env.DISPATCH_E2E_BINARY_B

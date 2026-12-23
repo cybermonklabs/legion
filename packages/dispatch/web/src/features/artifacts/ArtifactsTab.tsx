@@ -93,8 +93,6 @@ function kindIcon(kind: Artifact["kind"]): ReactNode {
   );
 }
 
-/** Who owns an artifact, as a References row names it: its issue, its project, or the agent
- *  whose conversation holds it. */
 function ArtifactOwner({
   artifact,
 }: {
@@ -217,16 +215,6 @@ function ReferenceLinkRow({
   );
 }
 
-// The issue's references read, one hop in each direction, drawn as two disclosures, each collapsed
-// by default and each counting its rows in its summary, so each count shows while it is closed:
-// References, each node the issue's own content links to, and under it Referenced by, each node
-// that links to the issue or to its own content. A disclosure with no row is not drawn. A node of
-// both is drawn once, under References, marked as one that also references the issue
-// (`issueReferenceSections`). Each row's node and name come in the answer, so the section reads
-// nothing to draw them, and a one-hop read cuts no walk, so no row has a depth. This is not the
-// issue header's "Referenced by" toggle, which reads the edges into the issue's own node alone. It
-// is memoized: a keystroke in the tab's filter renders the tab again, and the answer, the one
-// prop, is the same object until the read answers anew.
 const References = memo(function References({
   references,
 }: {

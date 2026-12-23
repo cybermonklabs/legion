@@ -311,9 +311,6 @@ test("VersionView shows what refused the version instead of an empty document", 
   }
 });
 
-// The server builds no reading of an empty text (`text_trees.go`), so a version that holds no
-// text arrives with its markdown alone. It is drawn from that markdown, as the empty document it
-// is, rather than refused as a version that could not be loaded.
 test("VersionView draws a version whose text is empty from its markdown", async () => {
   const { editors, view } = renderVersionView({ highlight: undefined, markdown: "" });
 
@@ -327,10 +324,6 @@ test("VersionView draws a version whose text is empty from its markdown", async 
   }
 });
 
-// The server leaves out a tree it could not encode, and its reader falls back to the markdown
-// beside it (`pmdoc/display_json.go`'s `encodeDisplayTree`). The version is a stored text like
-// every other, so it is drawn by parsing that markdown rather than refused: a reader who is told
-// the version could not be loaded has lost a document the answer carried.
 test("VersionView draws a version whose tree failed to encode from its markdown", async () => {
   const markdown = "The plan **ships** behind a canary.";
   const { editors, view } = renderVersionView({
@@ -349,11 +342,6 @@ test("VersionView draws a version whose tree failed to encode from its markdown"
   }
 });
 
-// The reader who followed a comment's deep link into such a version must still be taken to the
-// quote: the highlight is embedded in a tree, and where the answer carried none it is embedded
-// in the editor's own reading of the markdown the view has just drawn. Telling that reader the
-// range is gone, with the quote right there in the text, is the one reading this view must not
-// make.
 test("VersionView marks the highlighted quote of a version whose tree failed to encode", async () => {
   const markdown = "# Plan\n\nThe plan ships behind a canary today.\n";
   const { editors, view } = renderVersionView({

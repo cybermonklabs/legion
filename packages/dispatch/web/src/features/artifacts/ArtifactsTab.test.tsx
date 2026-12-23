@@ -589,13 +589,6 @@ test("the filter rides in the address: absent until set, and found again after a
   }
 });
 
-// dispatch://INFRA-4704: from an answer with `links`, References lists each node the issue's own
-// content links to, one hop out, and Referenced by under it each node that links to the issue or
-// to its own content, one hop in. A node of both is drawn once, in References, marked as linking
-// back. A one-hop read reaches no 8th hop, so no row draws a depth and no line says the read was
-// cut, though the answer says `truncated`. Each row's node and name come in the answer, so the tab
-// reads nothing to draw them: its two reads, which the test answers above the network, are the
-// only requests it makes, and no request reaches `fetch`.
 test("References lists the issue's links and Referenced by the nodes that link to it, each node once, with no depth and no read beyond the references route", async () => {
   const comment = "cccccccc-0000-4000-8000-000000000009";
   const message = "eeeeeeee-0000-4000-8000-000000000007";
@@ -884,10 +877,6 @@ test("a references row reads an issue reference in its name as its key alone", a
   });
 });
 
-// Dispatch sends a row's name with no tree where the tree failed to encode (`pmdoc.DisplayJSONOf`
-// answers none and leaves the reader the markdown beside it): the tab reads the name's parse on
-// the page in its place, never the characters as written, so the address still reads as its key
-// alone.
 test("a references row sent with no name_tree reads its name's parse, an issue reference in it as its key alone", async () => {
   await withAddressedRow(addressedAnswer(undefined), (link) => {
     expect(link).toHaveAttribute("href", `/issues/OPS-1/comments/${addressedComment}`);
@@ -1065,9 +1054,6 @@ test("a References row for a block of a deleted comment draws the deleted line a
   }
 });
 
-// An agent's artifact belongs to the session whose conversation holds it, its node's parent
-// (`refs/graph.go`'s `loadArtifactNodes`), so its row names that agent through `AgentName`, a link
-// to its live conversation, where a document of an issue or of a project names those.
 test("a References row for an agent's artifact names the agent whose conversation holds it", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([
@@ -1140,8 +1126,6 @@ test("a references read cut at its bound says References unavailable with a Retr
   }
 });
 
-// The delete asks first, in a dialog that names the document and says the removal is permanent,
-// and Cancel there sends nothing. Once it lands, the row the person pressed on goes with it.
 test("Delete on a document's row asks first, says the removal is permanent, and the row goes", async () => {
   const user = userEvent.setup();
   const notes: Artifact = {

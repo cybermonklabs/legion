@@ -53,9 +53,6 @@ test("a Change counts its quote's places over its decision's document's reading"
   ).toEqual({ occurrence: 2, quote: "Draw it once." });
 });
 
-// The server sends no reading of a text whose tree it could not encode (`pmdoc.DisplayJSON`
-// answers none, and the reader is left the markdown beside it), so a Change reads the decision's
-// stored words (`storedReading`): it quotes the same words as from the reading, at the same place.
 test("a decision the read sent no reading of is anchored by its stored words, at its own place", () => {
   const document = displayTree(twoDecisionsText("The decisions this issue made."));
   expect(changeAnchor({ ...OWN, text_tree: undefined }, document)).toEqual({

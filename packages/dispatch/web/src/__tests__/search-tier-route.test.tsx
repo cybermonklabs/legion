@@ -15,8 +15,6 @@ import { onFakeClock, onRealTurns, tick } from "./fake-clock";
 import { answerRequests } from "./network";
 
 test("both tiers ask for the results path when the reader narrowed by nothing", async () => {
-  // The paths the two tiers asked for, in the order they were asked. Each is answered an empty
-  // page, which is all the hook needs to resolve; a request for `/api/v1/search` is recorded too.
   const asked: string[] = [];
   const record = ({ request }: { request: Request }): Response => {
     asked.push(new URL(request.url).pathname);

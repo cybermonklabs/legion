@@ -303,25 +303,15 @@ func waitForNoSettlementOwed(t *testing.T, ctx context.Context, builds *twoBuild
 	}
 }
 
-// fleetDepartureSlack is what the wait below allows a loaded runner on top of the registry's own
-// window, and fleetPollInterval how often it reads the registry. The wait is never slept through:
-// a process stopped as a deploy stops it deletes its row at the end of its HTTP drain, so the
-// row is usually gone by the first read.
 const (
 	fleetDepartureSlack = 5 * time.Second
 	fleetPollInterval   = 200 * time.Millisecond
 )
 
-// fleetDepartureBound is how long a stopped process's row may still count as live: a live window
-// after its last heartbeat (processes.LiveWindow), which may itself have been one heartbeat
-// before it stopped (processes.HeartbeatInterval), and the slack above. A process that
-// deregisters leaves at once and is well inside it; one killed without deregistering spends it.
 func fleetDepartureBound() time.Duration {
 	return processes.LiveWindow + processes.HeartbeatInterval + fleetDepartureSlack
 }
 
-// liveProcesses is how many rows of the registry (server_processes) are live now: a heartbeat
-// inside the live window (processes.LiveWindow).
 func (b *twoBuilds) liveProcesses(t *testing.T) int {
 	t.Helper()
 	var live int
@@ -335,10 +325,6 @@ func (b *twoBuilds) liveProcesses(t *testing.T) int {
 	return live
 }
 
-// waitForThePreviousBuildToLeaveTheFleet reads the registry until the current build's process is
-// the only live row. It reads every fleetPollInterval through testwait.UntilPolling, and gives up
-// at fleetDepartureBound. It fails the test when the registry holds no live row, since the current
-// build's process is in it.
 func waitForThePreviousBuildToLeaveTheFleet(t *testing.T, builds *twoBuilds) {
 	t.Helper()
 	started := time.Now()
@@ -356,8 +342,6 @@ func waitForThePreviousBuildToLeaveTheFleet(t *testing.T, builds *twoBuilds) {
 	})
 }
 
-// latestVersionOf is the document's newest version, its number and its stored text, as p reads
-// them (GET /api/v1/artifacts/{id} and GET /api/v1/artifacts/{id}/versions/{number}).
 func latestVersionOf(t *testing.T, p *dispatchProcess, artifactID string) (int, string) {
 	t.Helper()
 	var artifact struct {

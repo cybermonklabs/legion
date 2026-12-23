@@ -15,42 +15,6 @@ import { wordsOf } from "../refs/tree-fragment";
 import { DECISION_ACT_WORDS } from "./decision-card-words";
 import { storedReading } from "./stored-reading";
 
-/**
- * Where a Change of a decision is anchored, and the document it is anchored in
- * (dispatch://INFRA-5702/spec#b-r-two-lists).
- *
- * An agent's decision is a `decision` block of one of the issue's documents, the spec's or
- * another's (`decisionread`): the decisions read's entry for it (`DecisionEntry`) names it by that
- * block's address (`DecisionEntry.ref`) and answers its text as that one block, whose own content
- * is what the decision says (`decisionContent`). A Change is a comment of the issue anchored to
- * the decision's own words in the document its block stands in (`decisionDocumentId`), which is
- * the write the Decisions tab, its comments margin, Dashboard and the new issue page's
- * `DecisionActions.tsx` make; `changeAnchor` gives the quote and the occurrence it is written
- * with, counted over that document's own reading, so it lands on the decision's first block that
- * is no heading though another decision, or the document's text around it, holds the same words.
- *
- * The decision card's callers read these functions, and the new issue page's
- * `issue-page/decision-review.ts` reads `decisionDocumentId`, `decisionBlockId`, `decisionWords`
- * and `flat` to find the Changes a person asked. Keep and Change are written by the same rules on
- * both pages (`useDecisionWrites.ts`, `issue-page/DecisionActions.tsx`): the entry a Keep settles
- * (`keptDecisions`) and how its answer is stored (`applyDecisionKeep`), the comment a Change is
- * (`changeCommentInput`), the anchor it is sent with (`readChangeAnchor`) and the subject a reload
- * keeps it under (`changeSubject`). This module, as
- * every file under `features/decision-card/`, imports no file under `features/issue-page/` (R22).
- */
-
-/**
- * What `decision` says: the decisions read answers a decision's text as its one `decision` block
- * (`decisionread`'s words, the block rendered alone, the readings it closes with left out as
- * `pmdoc.TypedContent` leaves them) and the server's reading of it as that block's
- * (`DecisionEntry.text_tree`), so its own words are that text with the lines that open and close
- * the block left out (`ownWords`), and its own reading is the block's content at the top level
- * (`ownTree`), where a section's blocks stood. `decisionBlock` says the reading was that one
- * block (`decisionBlockOf`), so `tree` is its content. A text or a reading that is no such block
- * is its own already. `tree` is absent where the read sent no reading. Every reader of a
- * decision's words reads them here: the tree's node (`issue-page/tree-drafts.ts`) and a Change's
- * quote (`anchorQuote`).
- */
 export function decisionContent(decision: Pick<DecisionEntry, "text" | "text_tree">): {
   readonly decisionBlock?: true;
   readonly text: string;
@@ -64,22 +28,10 @@ export function decisionContent(decision: Pick<DecisionEntry, "text" | "text_tre
     : { decisionBlock: true, text, tree };
 }
 
-/**
- * The id of the document whose block `decision` is: the document the decisions read names for
- * it (`DecisionEntry.document`), the spec or another of the issue's documents. A Change's anchor
- * names the document it is anchored in by that id (`Anchor.artifact_id`), and a Keep is written
- * against it. Undefined for an entry that names none: an ask on the issue itself, and an ask whose
- * block its document no longer holds.
- */
 export function decisionDocumentId(decision: Pick<DecisionEntry, "document">): string | undefined {
   return decision.document?.artifact_id;
 }
 
-/**
- * The id of the block `decision` is: the block the read names its document by
- * (`DecisionEntry.document`), which a Keep is written against. Undefined for an entry that names
- * none, as `decisionDocumentId` is.
- */
 export function decisionBlockId(decision: Pick<DecisionEntry, "document">): string | undefined {
   return decision.document?.block_id;
 }

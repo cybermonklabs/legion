@@ -1190,7 +1190,6 @@ test("a node's one line is cut from its first block, so a heading is never run i
   expect(line).toBe("Keep it");
   expect(firstLineOf(line)).toEqual({ cut: false, line: "Keep it", sentence: false });
   expect(drawnLine(firstLineOf(line))).toBe("Keep it");
-  // A chip naming a block is cut from the first block of the block's reading the same way.
   expect(nodeOf(root, blockNodeId("plan-md", "t1"))?.chips.map(nameOf)).toEqual(["Keep it"]);
 });
 

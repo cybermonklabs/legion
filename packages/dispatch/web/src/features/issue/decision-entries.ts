@@ -1,19 +1,5 @@
 import type { DecisionEntry } from "../../api/types";
 
-/**
- * The entries of the Decisions read (`GET /api/v1/issues/{key}/decisions`), which every view of
- * an issue's decisions reads: the Decisions tab, the issue page's tree, its Decisions filter and
- * its count of what waits, a decision's Keep and Change, the margin's decision cards and the
- * spec's stale marks. Each reads `entries` and nothing else of the read, so the page holds that
- * read under its one query key (`spec-marks.ts`'s `issueDecisionsQuery`).
- *
- * This module is pure: it holds no React and makes no request.
- */
-
-/** Whether an entry of the Decisions read is a decision: a `decision` block, whoever decided it,
- *  or an ask a person answered. An open ask is a question, and a declined one decided nothing, so
- *  neither is a decision a view draws beside the nodes its `shaped` tuples reach, as the old
- *  `decisions` member never held them. */
 export function isDecisionEntry(entry: Pick<DecisionEntry, "answer_state" | "kind">): boolean {
   return entry.kind === "agent" || entry.answer_state === "answered";
 }
@@ -22,12 +8,6 @@ export function isPersonDecision(entry: Pick<DecisionEntry, "decided_by" | "kind
   return entry.kind === "person" || entry.decided_by?.kind === "person";
 }
 
-/**
- * The ask a person's decision is, by the ask's id: an answered ask's entry names it as its own
- * node. Undefined for an agent's decision, whose block is its own node. Every view that draws a
- * person's decision at its ask - the tree's node and its `shaped` edge, the Decisions filter's
- * entry - reads the ask here, so they cannot disagree.
- */
 export function personDecisionAsk(entry: Pick<DecisionEntry, "kind" | "node">): string | undefined {
   return entry.kind === "person" && entry.node.kind === "ask" ? entry.node.id : undefined;
 }

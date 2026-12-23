@@ -610,8 +610,6 @@ test("a pane's decision block hosts its answer form and tells its host which que
   }
 });
 
-// The live text's asks answer a copy's source, its state and its answer, and its markdown holds
-// none of them.
 test("a project document's copy of an ask on another of its project's documents shows its source's state and answer from the live text's asks", async () => {
   const text = {
     markdown:
@@ -642,8 +640,6 @@ test("a project document's copy of an ask on another of its project's documents 
   };
   const queryClient = createQueryClient();
   queryClient.setQueryData(["artifact", notes.id], notes);
-  // The document's own asks hold no row for the copy: its source is on the project's plan, and no
-  // route lists a project's asks.
   queryClient.setQueryData(["artifact", notes.id, "asks"], []);
   queryClient.setQueryData(["artifact", notes.id, "text"], text);
   const { editors, sync, view } = renderProofDocument({
@@ -663,7 +659,6 @@ test("a project document's copy of an ask on another of its project's documents 
     >;
     const construct = nodeViews.ask;
     if (construct === undefined) throw new Error("the ask node view was not installed");
-    // The copy as the live tree holds it: no state, no source.
     act(() => {
       editor.root.append(construct(askNode({ urgency: "high" })).dom);
     });
@@ -682,7 +677,6 @@ test("a project document's copy of an ask on another of its project's documents 
       "After the fix & the review."
     );
     expect(section.getAttribute("data-dispatch-ask-state")).toBe("answered");
-    // The copy has no ask of its own to answer.
     expect(block.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
   } finally {
     view.unmount();

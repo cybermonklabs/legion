@@ -417,7 +417,6 @@ test("an agent's decision links each ask its from_ask settles", async () => {
   }
 });
 
-/** The view of one person's decision: an ask bob answered, `fields` its answer. */
 function answeredView(fields: Partial<DecisionEntry>): IssueDecisions {
   const question = "Name them notices";
   return {
@@ -817,10 +816,6 @@ test("a decision's references are read from its own markdown, not from the words
   }
 });
 
-// The server leaves out a tree it could not encode, and its reader falls back to the markdown
-// beside it (`pmdoc/display_json.go`'s `encodeDisplayTree`). The panel draws such a decision the
-// way every other view does: it splits the markdown itself and parses each block, so the
-// decision keeps its body, its doubt and its Change.
 test("a decision whose tree failed to encode is still drawn, quoted and marked unsure", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(

@@ -156,8 +156,6 @@ test("rotation counts each replay and keeps turns and metadata that the new repl
   expect(result.current.conversation.commands).toEqual(commands);
   expect(result.current.conversation.context).toBeUndefined();
 
-  // A branch change while the viewer was away can be discovered from a delayed replay.
-  // Live frames of the new branch can arrive first, even if that smaller replay omits them.
   act(() => second.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
   const third = sockets.latest();
   act(() => third.open());

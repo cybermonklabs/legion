@@ -359,12 +359,6 @@ test("a held statement keeps its row across a reload, and a record with a malfor
   }
 });
 
-// A reply the issue page's box sent keeps the mentions the box wrote in front of its draft, so a
-// box that mounts again over the send after a reload takes those out when the reply ends, and no
-// link the reader wrote; the request goes out with the body alone. A record kept before the box
-// kept them holds none and loads with none. A record whose mentions are not mentions - a target
-// that is no string - is one the page cannot read: it is not restored for the box to read, and it
-// stays in the tab byte for byte.
 test("a held reply keeps the mentions its box wrote across a reload, one kept without them loads with none, and one with malformed ones stays as it was kept", async () => {
   const tab = keptTab();
   const createComment = spyOn(api, "createComment").mockReturnValue(
@@ -408,7 +402,6 @@ test("a held reply keeps the mentions its box wrote across a reload, one kept wi
     expect(after.get(keyOf("send-unseeded"))?.request.seeds).toBeUndefined();
     expect(after.get(keyOf("send-malformed"))).toBeUndefined();
     expect(tab.storage.getItem("dispatch.write:send-malformed")).toBe(malformed);
-    // Each press went out once, with the body alone: the mentions are the page's own.
     expect(createComment).toHaveBeenCalledTimes(3);
     expect(createComment.mock.calls[0]?.[1]).toEqual({
       body: `${link} hello`,

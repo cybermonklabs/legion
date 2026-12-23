@@ -44,16 +44,9 @@ const kept = (key: string, fields: Partial<KeptWrite> = {}): KeptWrite => ({
   ...fields,
 });
 
-/** The names of the entries `tab` holds, sorted. */
 const namesIn = (tab: { readonly storage: Storage }): string[] =>
   Array.from({ length: tab.storage.length }, (_, index) => tab.storage.key(index) ?? "").sort();
 
-// Every write is kept in one format, one entry per key, versioned and stamped with the login of
-// the person who pressed it, and a page takes up only that person's. Of the entries it does not
-// take up it drops one whose text does not parse, which no build can read, and one another person
-// kept; one it cannot read - another version's, one filed under another key, a method no write
-// goes as, a refusal it cannot read - stays byte for byte as it was kept. Every write method a
-// page write goes as is one the format accepts, a PUT and a DELETE included (W29).
 test("one versioned format, every write method kept, and an entry the page cannot read left byte for byte", () => {
   const tab = keptTab();
   const page = tab.page();
@@ -102,10 +95,6 @@ test("one versioned format, every write method kept, and an entry the page canno
   }
 });
 
-// A write kept under a key whose entry the page cannot read - another version's - is not kept for
-// a reload: that entry stays byte for byte through the keep, the write's forgetting and a keep of
-// nothing, as it does once its write is left as it stands (`leave`). Under a key that holds an
-// entry of the page's own format, the same keep writes over it.
 test("a write kept under the key of an entry the page cannot read leaves that entry byte for byte", () => {
   const tab = keptTab();
   const page = tab.page();
@@ -151,9 +140,6 @@ test("a write kept under the key of an entry the page cannot read leaves that en
   }
 });
 
-// A sign-out of Alice lets every kept write of hers go: every entry that names her goes, of the
-// page's format or one it cannot read, and every one whose text does not parse; one that names
-// nobody stays byte for byte, and so does one that names another person.
 test("a sign-out drops every entry that names the person, and leaves one that names nobody or another person", () => {
   const tab = keptTab();
   const page = tab.page();

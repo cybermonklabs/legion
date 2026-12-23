@@ -921,12 +921,6 @@ const PURITY_DOCUMENT = specReading("Keep the model pure.", [
   ]),
 ]);
 
-// One rule reads a decision for a Change: a reading that holds no blocks - a `text_tree` with no
-// `content` - is no reading, so the decision is read by its stored words' reading
-// (`storedReading`). Its quote is then the words of its first paragraph, which the spec's reading
-// lines up with here, and a Change quoting its words is placed on it. Read as the blockless
-// reading's words, which are none, the decision would hold no block to quote, and a Change quoting
-// the first decision's words would be placed on none.
 test("a decision whose reading holds no blocks is read by its stored markdown", () => {
   const worded = (blockId: string, heading: string, own: string): Decision => ({
     ...waitingDecision(blockId, []),

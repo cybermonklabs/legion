@@ -145,16 +145,11 @@ func (m blockManifest) declared() map[string]elementVersions {
 	return declared
 }
 
-// creates reports whether a build of the manifest may create an element of these numbers: one
-// whose creatable_since, 1 where the manifest names none, is at most the manifest's version.
 func (m blockManifest) creates(element elementVersions) bool {
 	_, creatableSince := element.numbers()
 	return creatableSince <= m.Version
 }
 
-// createDocument creates an issue in project whose spec is markdown, through p, and returns its key
-// and its spec's id. It is forced past the duplicate check: the rows create many issues of one
-// shape on purpose.
 func createDocument(t *testing.T, p *dispatchProcess, project, title, markdown string) (string, string) {
 	t.Helper()
 	created := p.call(t, http.MethodPost, "/api/v1/issues",
@@ -190,7 +185,6 @@ func withParagraph(render, paragraph string) string {
 	}
 }
 
-// corpusFiles is every markdown file of a corpus directory, by name.
 func corpusFiles(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)

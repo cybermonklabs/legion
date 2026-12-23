@@ -47,11 +47,6 @@ export function useDecisionsEntries({
   const asksRead = useQuery({ ...issueAsksQuery(issue.key), ...EVENT_FRESH });
   const asks = asksRead.data;
   const comments = useQuery({ ...issueCommentsQuery(issue.key), ...EVENT_FRESH }).data;
-  // The blocks of each document the tree reads that a decision's block stands in, which name the
-  // decision whose block holds each Change's anchor and so the decision it changes, under the
-  // key the tree reads them by, as the header's count reads them (`IssuePropertiesRow.tsx`). A
-  // document no decision stands in is not read here. `combine` keeps one value for them,
-  // replaced only when a document's own read changes, as the tree's does (`useIssueTree`).
   const decided = changeDocumentIds(decisions);
   const documentIds = treeDocumentIds(issue).filter((id) => decided.has(id));
   const documents = useQueries({

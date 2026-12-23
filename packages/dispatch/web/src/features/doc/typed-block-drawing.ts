@@ -246,16 +246,6 @@ export function servedAskOf(
   return own === undefined ? undefined : { ask: own };
 }
 
-/**
- * The ask the block `blockId` shows in `text`, a document's live text (`GET
- * /api/v1/artifacts/{id}/text`): the entry of its `asks` member for the block, which the server
- * reads from the block's own ask, or from the ask on another document of the owner the block is a
- * copy of, with that ask's id and document. It is where a copy on a project document reads its
- * source, which no read the page makes lists. Undefined where the text has no entry for the block
- * with a state - a block no ask stands behind yet - or more than one entry for it, and where the
- * text has no `asks` member, which the server leaves out only for a document that holds no ask
- * block (textAsks in packages/envoy/internal/dispatch/docs/ask_text.go).
- */
 export function liveAskOf(
   text: { readonly asks?: readonly TextAsk[] | null } | undefined,
   blockId: string

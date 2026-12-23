@@ -21,10 +21,6 @@ if [[ -z "${RUNNER_TEMP:-}" ]]; then
   export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
 fi
 
-# Each dashboard shard is a separate Playwright run: its global setup starts two Dispatch
-# processes and its own Postgres. Playwright rejects two workers inside one two-process run.
-# Give each shard its own stall library directory, test output and Bazel report directory, so
-# neither can replace the other's files.
 stall_root=
 if [[ -n "${DISPATCH_E2E_PG_STALL_DIR:-}" ]]; then
   mkdir -p "$DISPATCH_E2E_PG_STALL_DIR"

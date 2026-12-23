@@ -855,8 +855,6 @@ type writtenVersion struct {
 	holds    string
 }
 
-// versionMarkdownThrough is the markdown of version number of the document as p serves it (GET
-// /api/v1/artifacts/{id}/versions/{n}).
 func versionMarkdownThrough(t *testing.T, p *dispatchProcess, artifactID string, number int) string {
 	t.Helper()
 	var version struct {
@@ -906,7 +904,6 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 
 	own := map[*documentSide]*servedDocument{}
 	for _, writer := range []*documentSide{previousSide, currentSide} {
-		// The texts name the build by a plain word, so its markdown renders as written.
 		build := strings.Fields(writer.name)[0]
 		label := build + " build"
 		p, name := writer.process, "written-by-the-"+build+".md"
@@ -1080,8 +1077,6 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 		}
 	}
 
-	// The last row is the current build's settlement, whose text above read as written.
-	// The plain Markdown read is not an admission check: ask the current server to parse its blocks.
 	settled := written[len(written)-1]
 	target := "/api/v1/artifacts/" + settled.document.id + "/versions/" + strconv.Itoa(settled.number) + "?blocks=true"
 	currentSide.process.call(t, http.MethodGet, target, "", http.StatusOK)

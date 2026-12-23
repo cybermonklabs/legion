@@ -227,10 +227,6 @@ test("an unconverted decision holds its Unsure: paragraph once", async () => {
   }
 });
 
-// A decision's name is markdown its writer wrote, and it names the card and words a link, neither
-// of which holds markup: both read the name's plain-text projection, so a link in it is its words
-// there and never the link's source. Drawn as the characters it is, the card would be named
-// `Decision: Keep **notices** in [a table](https://example.test/table)`.
 test("a heading that holds markdown names the card and its link in plain words", async () => {
   const view = renderCard({
     text: ":::decision{#d-1}\nKeep **notices** in [a table](https://example.test/table)\n:::\n",

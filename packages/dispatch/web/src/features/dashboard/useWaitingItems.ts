@@ -232,7 +232,6 @@ export function useWaitingItems(issueKey: string): WaitingView {
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH }).data;
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
-  // The documents a Change of one of the decisions can be anchored in, whose comments hold them.
   const changeDocuments = useMemo(() => [...changeDocumentIds(decisions)], [decisions]);
   const changes = useQueries({
     combine: everyDocumentsChanges,

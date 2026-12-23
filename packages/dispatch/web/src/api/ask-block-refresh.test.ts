@@ -71,8 +71,6 @@ test.each(["ask.answered", "ask.resolved", "ask.opened"])(
       version: 1,
       asks: [{ block_id: "q2", state: "open" }],
     });
-    // A text with no `asks` member, as Dispatch answers a document that holds no ask block (the
-    // server's textAsks), holds no copy, whatever its words name.
     queryClient.setQueryData(none, {
       markdown: "Notes on what copied_from= means.\n",
       token: "sha256:none",

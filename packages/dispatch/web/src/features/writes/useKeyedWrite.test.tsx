@@ -198,13 +198,6 @@ test("a stopped press the store's Retry lands is the hook's stopped press no lon
   }
 });
 
-// The order review 11 traced: the reader makes a new press, and the shell's Retry of the stopped
-// press lands before React draws that new press. TanStack tells React of a press on a timer of its
-// own (`holdNotifications`), and here the press and the landing fall in one task, so React draws
-// neither before both are done. The landing lets the stopped press go and nothing more: the new
-// press stays pending, and Dispatch's refusal of it is the hook's error, which a surface says. A
-// surface makes a press by `mutate` or by `mutateAsync` (a label's or an agent pin's save), and
-// each must count as the press the hook made last.
 for (const made of ["mutate", "mutateAsync"] as const) {
   test(`a stopped press the store's Retry lands before a newer press is drawn leaves that press its state (${made})`, async () => {
     jest.useFakeTimers();

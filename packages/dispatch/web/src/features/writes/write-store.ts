@@ -129,10 +129,6 @@ export interface WriteKind<D, K = D> {
   readonly destination?: (detail: D) => string | undefined;
   readonly keptInIndicator?: (detail: D) => boolean;
   readonly refusalOfAnotherBuild?: (detail: D, refusal: KeptRefusal) => boolean;
-  /** What a write of this kind that landed refreshes, whether or not a surface awaits it:
-   *  `answer` is Dispatch's, `null` for a landing it had no answer to give for, and `awaited`
-   *  says whether the surface that made it is still waiting for it. Left out, every query is read
-   *  again for a write no surface awaits and for a landing without an answer. */
   readonly landed?: (
     client: QueryClient,
     write: Write<D>,
@@ -766,18 +762,12 @@ export class Writes {
     this.#kept.clear();
   }
 
-  /** This page's sign-out of `login` landed: every write goes, with every kept file, and every
-   *  entry the tab keeps that names `login`, one this page cannot read or left as it stands
-   *  included (`WriteStorage.dropLogin`), and every listener is told (`onSignedOut`). */
   signedOut(login: string): void {
     this.#letGoEvery();
     this.#kept.dropLogin(login);
     for (const listener of this.#signedOut) listener(login);
   }
 
-  /** Lets every write go, out or refused, its trying stopped and its entry forgotten, ends every
-   *  hold this page's sign-out put on writes, lets each kind forget the person, and lets every
-   *  kept file go. */
   #letGoEvery(): void {
     this.#take([...this.#entries.values()]);
     this.#signingOut.clear();
@@ -1052,7 +1042,6 @@ export class Writes {
       login: entry.write.login,
       planned: entry.request ?? undefined,
       sent: (request) => {
-        // The request is going out under this key now, whatever becomes of this entry.
         this.#carried.set(entry.write.key, request.method);
         if (!current()) return;
         entry.request = request;
@@ -1072,12 +1061,6 @@ export class Writes {
         }
       },
       signal: stop.signal,
-      // The person's session may have lapsed under the write: the page reads who is signed in
-      // again, and a lapse holds every write until the sign-in that follows (`signedIn`). The
-      // answer says whether the check, read afresh, still names the person who pressed it,
-      // which makes a repeated 401 Dispatch's refusal (`writeUnderKey`). The answer read is
-      // the newest check's, once it is in (`askSignInAgain`): another ask made meanwhile starts
-      // a check of its own, and a check paused offline has not answered yet.
       unauthorized: async () => {
         await askSignInAgain(this.#client);
         const state = this.#client.getQueryState<AuthenticatedUser>(["whoami"]);
@@ -1099,9 +1082,6 @@ export class Writes {
           const held = entry.held;
           entry.held = false;
           if (current()) {
-            // A write a lapse held goes back in its line, to be made again under its key once
-            // its person signs in; one whose key Dispatch has forgotten meanwhile has no key to go
-            // under, so it is refused for the reader to Retry as a new write.
             if (held && retriesUnderItsKey(refusal)) this.#rejoin(entry);
             else this.#refused(entry, refusal);
           }

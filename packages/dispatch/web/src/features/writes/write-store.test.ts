@@ -974,10 +974,6 @@ const draftWrite = defineWriteKind<{ readonly draft: string }>({
   name: "test-draft",
 });
 
-// A kept write of a kind this page does not know, and one whose record its kind does not read, are
-// neither made nor dropped: each stays in the tab byte for byte, and a write this page presses
-// under the same key keeps nothing over it (`WriteStorage.leave`). A write of a kind and a record
-// it reads is taken up as before.
 test("a kept write of a kind, or a record, this page does not read stays in the tab byte for byte", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
@@ -1026,10 +1022,6 @@ test("a kept write of a kind, or a record, this page does not read stays in the 
   });
 });
 
-/** Alice's writes kept in `tab` and taken up by a page signed in as her: one of a kind this page
- *  does not know, which it leaves as it stands, and one it resumes; then, as another tab of this
- *  browser would write them after the load, an entry of hers of a later version, one of Bob's of a
- *  later version, and one of a later format that names nobody. */
 async function alicesTab() {
   const tab = keptTab();
   keptEntry(tab, "later-kind", { status: "sending" }, patch, {
@@ -1058,10 +1050,6 @@ async function alicesTab() {
   return { kept, resumed: writes.rows().map((write) => write.key), tab, writes, written };
 }
 
-// Alice's sign-out, landed in another tab of this browser (or under a lapse here), drops every
-// entry the tab keeps that names her - the write this page resumed, one of a kind it left as it
-// stands, and one of a version it cannot read - so the next person at this browser finds none of
-// her records. Bob's entry, and one that names nobody, stay byte for byte.
 test("a landed sign-out drops every entry naming the person, readable or not, and leaves another person's", async () => {
   await onFakeClock(async () => {
     const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
@@ -1086,9 +1074,6 @@ test("a landed sign-out drops every entry naming the person, readable or not, an
   });
 });
 
-// Bob's sign-in over Alice's page, with no reload, drops every write of hers and every entry the
-// tab keeps that names her, readable or not, as a load would. His own entry, and one that names
-// nobody, stay byte for byte.
 test("another person's sign-in drops every entry naming the person before, readable or not, and leaves the newcomer's", async () => {
   await onFakeClock(async () => {
     const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
@@ -1113,9 +1098,6 @@ test("another person's sign-in drops every entry naming the person before, reada
   });
 });
 
-// Alice's sign-out in this page goes by the same rule as one landed elsewhere
-// (`WriteStorage.dropLogin`): every entry the tab keeps that names her goes, readable or not, and
-// Bob's entry and one that names nobody stay byte for byte.
 test("this page's sign-out drops every entry naming the person, readable or not, and leaves another person's", async () => {
   await onFakeClock(async () => {
     const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
@@ -1140,8 +1122,6 @@ test("this page's sign-out drops every entry naming the person, readable or not,
   });
 });
 
-/** Alice's writes when her session lapses: one being tried (an upload, its file kept), and one
- *  Dispatch refused, holding her draft. */
 async function lapsedWrites() {
   const tab = keptTab();
   const files = memoryFiles();
@@ -2759,9 +2739,6 @@ test("a reload reads back whether each write goes under its key, with no request
   });
 });
 
-// A write with a subject keeps it across a reload, and no surface claims a refused write that
-// ended without Dispatch's verdict (stopped or interrupted): claim takes only a conflict, so the
-// shell's line shows a stopped write while the surface drawn for its subject shows it too.
 test("a write with a subject keeps it across a reload, and claim refuses a stopped write", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
@@ -2840,10 +2817,6 @@ const olderBuildWrite = defineWriteKind<{ readonly olderBuildShowsIt: boolean }>
     olderBuildShowsIt && refusal.kind === "api" && refusal.code === "NO_HEADER",
 });
 
-// A composer's write is kept where it shows, in its composer, whatever its kind says of records
-// kept as one Pending changes shows. A record the release before kept so - a composer's write it
-// took up in no composer - goes back to its composer at a take-up where its kind says so
-// (`keptInIndicator`), and one its kind does not take back is taken up where it was kept.
 test("a composer's write is kept in its composer, and a take-up gives a record the release before kept in Pending changes back to its composer", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
@@ -2887,7 +2860,6 @@ test("a composer's write is kept in its composer, and a take-up gives a record t
         pressed: "composer",
         takenUp: {
           "kept-before-false": "indicator",
-          // `keptEntry` keeps its write as one Pending changes shows.
           "kept-before-true": "composer",
           "pressed here": "composer",
         },

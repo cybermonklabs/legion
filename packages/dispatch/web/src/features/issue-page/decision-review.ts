@@ -62,8 +62,6 @@ export function decisionChangeComments(
 ): ReadonlyMap<string, string> {
   const changes = new Map<string, string>();
   const byDocument = changeableByDocument(decisions);
-  // A decision's whole words as a quote is matched against them (`decisionWords`), for each one a
-  // change can be asked of.
   const words = new Map(
     [...byDocument.values()]
       .flat()

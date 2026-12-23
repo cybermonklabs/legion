@@ -59,7 +59,6 @@ export const STORE_NAMES = ["unsent", "away", "answer", "reply", "live"] as cons
 
 export type StoreName = (typeof STORE_NAMES)[number];
 
-/** The format's version: an entry of any other is left as it stands, never read. */
 const FORMAT_VERSION = 1;
 
 const keptDraftShape = shape.record({
@@ -68,29 +67,16 @@ const keptDraftShape = shape.record({
   version: shape.oneOf(FORMAT_VERSION),
 }) satisfies Shape<{ readonly login: string; readonly text: string; readonly version: 1 }>;
 
-/** What a store makes of one of its entries (`judgeEntry`), the draft its kind reads in it where
- *  it reads one, with the words it was kept as. */
 type EntryJudged<D> =
   | Exclude<EntryVerdict<unknown>, { readonly verdict: "read" }>
   | { readonly verdict: "read"; readonly draft: D; readonly text: string };
 
-/**
- * The longest draft a store keeps for a reload, in UTF-16 code units of the words it keeps for a
- * key (`DraftKind.kept`): a composer's draft, an answer and a reply as they were typed. It is
- * twice the longest block Dispatch takes in a body (32,000 units). A longer draft stays in the
- * page while it is open, and the page says it is not kept (`DraftsNotKept`).
- */
 export const DRAFT_KEPT_UNITS = 65_536;
 
 export const STORE_KEPT_UNITS = 262_144;
 
-/** Why the tab does not keep a draft for a reload, which the page says (`DraftsNotKept`): it is
- *  longer than `DRAFT_KEPT_UNITS`, its store holds `STORE_KEPT_UNITS` already, the browser
- *  refused the write (its storage for the tab is full, or the page has none), or its key holds an
- *  entry this page cannot read, which it leaves as it stands (`taken`). */
 export type NotKeptReason = "too long" | "store full" | "refused" | "taken";
 
-/** The order the page names the reasons in. */
 const REASONS: readonly NotKeptReason[] = ["too long", "store full", "refused", "taken"];
 
 const notKept = new Map<string, NotKeptReason>();
@@ -115,8 +101,6 @@ export function useDraftsNotKept(): readonly NotKeptReason[] {
   return useSyncExternalStore(subscribeNotKept, () => notKeptReasons);
 }
 
-/** The names of the entries under a store name none of `STORE_NAMES` is: a later build's store,
- *  or one the app no longer has. No store of this page reads them. */
 function unknownStoreEntries(storage: Storage): string[] {
   const known = STORE_NAMES.map((name) => `${ENTRY_PREFIX}${name}:`);
   return entryNames(storage, ENTRY_PREFIX).filter(
@@ -124,9 +108,6 @@ function unknownStoreEntries(storage: Storage): string[] {
   );
 }
 
-/** Drops every entry of a store name none of `STORE_NAMES` is that no build can read (its text
- *  does not parse) or that another person than `login` kept, and leaves every other as it stands:
- *  an entry of a store the app has is that store's own load to judge. */
 function dropUnknownStores(storage: Storage, login: string): void {
   for (const entry of unknownStoreEntries(storage)) {
     const { verdict } = judgeEntry(storage, entry, shape.unknown, login);
@@ -157,9 +138,6 @@ export function draftStore<D>(
 
   const read = (key: string): D => drafts.get(key) ?? kind.empty;
 
-  /** What the store makes of the entry `entry` holds, as kept for `login` (undefined where the
-   *  caller names nobody): an entry of its format is one it reads only where its kind reads the
-   *  draft in it, and is otherwise one it cannot read, as an entry of another format is. */
   const judge = (entry: string, login: string | undefined): EntryJudged<D> => {
     if (storage === undefined) return { verdict: "absent" };
     const judged = judgeEntry(storage, entry, keptDraftShape, login);
@@ -170,11 +148,6 @@ export function draftStore<D>(
       : { draft, text: judged.value.text, verdict: "read" };
   };
 
-  /** Writes the key's entry for `draft`, whose words are `text`, or says why the tab does not
-   *  keep it: an entry under the key this page cannot read stays as it stands, and the draft is
-   *  not kept (`taken`), whatever room the store has. A key whose entry the store wrote or read
-   *  (`keptUnits`) holds its own, so only another key's entry is judged. The kind's own fields
-   *  come first, so none of them can stand for the entry's own. */
   const write = (key: string, draft: D, text: string): NotKeptReason | undefined => {
     const before = keptUnits.get(key) ?? 0;
     if (text.length > DRAFT_KEPT_UNITS) return "too long";
@@ -292,8 +265,6 @@ export function draftStore<D>(
     waiting.clear();
   };
 
-  /** Forgets every draft, in the page and every entry of this store's in the tab but one it
-   *  cannot read, which stays as it stands: another person's sign-in, and the unit-test preload. */
   const reset = (): void => {
     ended = false;
     forget();

@@ -39,15 +39,6 @@ function keptAs(
   };
 }
 
-/**
- * The structural sharing of the Conversation's pages, by comment id rather than by place. The
- * pages are the newest activity first, so a new comment moves every thread under it down by one,
- * and TanStack's own sharing, which matches the old answer to the new one place by place, would
- * hand every comment a new object and draw every card again. Here each comment, root or reply,
- * whose new value is deep-equal to the one the read held under its id keeps that object, a
- * thread whose root and replies are all kept keeps its row, a page of kept rows keeps its page,
- * and an answer of kept pages is the answer the read held.
- */
 function shareCommentsById(previous: unknown, next: unknown): unknown {
   const before = previous as ConversationCommentPages | undefined;
   const after = next as ConversationCommentPages;

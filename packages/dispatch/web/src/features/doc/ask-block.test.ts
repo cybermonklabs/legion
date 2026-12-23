@@ -443,8 +443,6 @@ test("an ask block of a version records its answer where its own attributes hold
   expect(recordsAnswerState(block)).toBe(false);
 });
 
-// A plan role's id is the role's name: the word a plan task's `steps` names it by, which its
-// header draws beside the block's type and its `type` and `model`.
 const planRoleSchema = new Schema({
   nodes: {
     doc: { content: "block+" },

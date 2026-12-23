@@ -22,7 +22,10 @@ const asset = (url: URL) => url.origin === dashboardOrigin && url.pathname.start
 for (const source of dispatchProcesses) {
   const peer = source === "a" ? "b" : "a";
   test(`a page loaded on ${source} lazy-loads Delivery from ${peer}`, async ({ browser }) => {
-    test.skip(!servesThisTree(source) || !servesThisTree(peer), "both servers must serve this tree");
+    test.skip(
+      !servesThisTree(source) || !servesThisTree(peer),
+      "both servers must serve this tree"
+    );
     const context = await pinnedUser(browser, "alice", source);
     try {
       const page = await context.newPage();
@@ -48,7 +51,6 @@ for (const source of dispatchProcesses) {
         expect.objectContaining({ path: entry, upstream: source })
       );
 
-      // Change only the asset requests. Navigation, API calls and sockets keep the original pin.
       await page.route(asset, (route) =>
         route.continue({ headers: { ...route.request().headers(), ...pinnedTo(peer) } })
       );

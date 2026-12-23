@@ -726,7 +726,6 @@ export function retryAfterDelayMs(value: string | null | undefined): number | un
     : undefined;
 }
 
-/** The wait a response's `Retry-After` names (`retryAfterDelayMs`). */
 function retryAfterMs(response: Response): number | undefined {
   return retryAfterDelayMs(response.headers.get("Retry-After"));
 }
@@ -736,7 +735,6 @@ async function errorFrom(response: Response): Promise<ApiError> {
   return new ApiError(response.status, payload, retryAfterMs(response));
 }
 
-/** The statuses whose response carries no body, which `new Response` refuses one for. */
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
 function headersOf(xhr: XMLHttpRequest): Headers {
@@ -1955,12 +1953,6 @@ export class DispatchApiClient {
     return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
   }
 
-  /** The single reads of several records in one request (`GET /api/v1/reference-reads`): `reads`
-   *  names each single read by the path and query this client sends it at (`routeUrl`), and the
-   *  answer holds one member per read, in order, each the status and the JSON body that single
-   *  read's route answers this caller, its refusal included. At most `REFERENCE_TARGETS_MAX`
-   *  reads: past that the server answers `400 CAP_EXCEEDED`. A page reads its references through
-   *  it in batches that keep both bounds (`features/refs/reference-reads-together.ts`). */
   getReferenceReads(reads: readonly string[]) {
     return this.read("/api/v1/reference-reads", {}, { read: [...reads] });
   }

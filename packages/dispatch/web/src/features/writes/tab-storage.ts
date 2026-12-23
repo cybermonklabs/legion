@@ -74,11 +74,6 @@ export function loginOf(value: unknown): string | undefined {
   return typeof login === "string" ? login : undefined;
 }
 
-/** What a page makes of one entry of the tab (`judgeEntry`): there is none (`absent`); its text
- *  does not parse as JSON, so no build can read it (`damaged`); it names a person other than the
- *  one signed in (`another person's`); it is of the page's own format and the page reads it
- *  (`read`); or it parses and is of a format, a version or a shape the page does not read
- *  (`unreadable`), which the page leaves as it stands. */
 export type EntryVerdict<T> =
   | { readonly verdict: "absent" }
   | { readonly verdict: "damaged" }
@@ -86,14 +81,6 @@ export type EntryVerdict<T> =
   | { readonly verdict: "read"; readonly value: T }
   | { readonly verdict: "unreadable"; readonly value: unknown };
 
-/**
- * Judges the entry `name` holds in `storage`: `readable` is the page's own format, and `login`
- * the person signed in, undefined where the caller asks for no person. A page drops an entry
- * judged `damaged` or `another person's` - its text does not parse as JSON, or it is an object
- * whose `login` is a string other than `login` - reads one judged `read`, and leaves one judged
- * `unreadable` byte for byte as it stands: it neither deletes it nor writes another entry under
- * its name.
- */
 export function judgeEntry<T>(
   storage: Storage,
   name: string,

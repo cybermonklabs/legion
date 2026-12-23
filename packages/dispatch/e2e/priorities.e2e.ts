@@ -3211,8 +3211,6 @@ async function holdTableReads(cell: TableCell) {
   };
 }
 
-/** Presses each Retry the shell offers, newest line first, at most `most` times, waiting after
- *  each press for that write's answer. */
 async function retryEach(cell: TableCell, most: number): Promise<void> {
   const retry = pendingWrites(cell.page).getByRole("button", { exact: true, name: "Retry" });
   for (let pressed = 0; pressed < most; pressed++) {

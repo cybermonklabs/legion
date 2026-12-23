@@ -654,10 +654,6 @@ test("a Spec address whose absent line arrives after the reader's act and a live
   }
 });
 
-// While a read of the view is still out when the addressed row draws, the row takes the focus only
-// in the frame after the last read answers (the held frame), and the reader's act or an unrelated
-// loss of focus before that frame ends the take. So each row holds the decisions read until every
-// other read has answered and the row is drawn, and only then answers it.
 test.each([
   ["conversation", "reader stays"],
   ["conversation", "unrelated focus loss"],
@@ -687,7 +683,6 @@ test.each([
       if (found === null) throw new Error("the held address drew no comment row");
       return found;
     });
-    // Every other read has answered, and the decisions read alone is out.
     await waitFor(() => expect(client.isFetching()).toBe(1));
     expect(
       client.getQueryState(["decisions", KEY])?.fetchStatus,

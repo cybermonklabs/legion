@@ -791,8 +791,6 @@ test("created-by sessions use their live name and state, and a null creator is U
   ).toBeDefined();
 });
 
-// Two issues of one rank in the Legion queue go in the order they were created: the issue with the
-// higher key was created first here, so the key order cannot stand in for it.
 test("the Legion queue puts the earlier created of two issues of the same rank first", async () => {
   table([
     issue("CORE-1", { created_at: "2026-09-10T00:00:01Z", labels: ["legion"], rank: "m" }),

@@ -322,9 +322,6 @@ export function useMarginItems(
   }: {
     readonly documentShown?: boolean;
     readonly held?: ReadonlySet<string>;
-    /** Whether the margin's issue is closed, from the issue read the margin already holds:
-     *  undefined for a document, and while that read has not answered, when only the open asks
-     *  anchored to the visible document are the issue's for certain. */
     readonly issueClosed?: boolean;
   } = {}
 ) {

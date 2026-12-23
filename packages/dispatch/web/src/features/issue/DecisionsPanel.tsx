@@ -327,12 +327,6 @@ export function DecisionsPanel({
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(
     view.data?.entries
   );
-  // Each decision beside the shape the card draws it by, made once per answer of the decisions
-  // read and of the statements' names, so a card's text is a new object only when the decisions
-  // were read again and a repaint of the tab repaints no body it already drew. The three lists
-  // below are this one reading filtered, never three readings of it. An ask is a decision once a
-  // person answered it; an open one is a question, and a declined one decided nothing. Each is
-  // written in the document the read names for it (`decisionDocumentId`).
   const rows = useMemo(
     () =>
       (view.data?.entries ?? [])

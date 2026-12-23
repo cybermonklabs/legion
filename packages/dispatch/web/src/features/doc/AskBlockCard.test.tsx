@@ -586,7 +586,6 @@ test("a block whose live text names no source takes no other document's ask unde
     version: 1,
   };
   expect(servedAskOfBlock([sameIdElsewhere], noAsks, "artifact-copy", "b-1")).toBeUndefined();
-  // The block's own ask is read whatever the text says.
   const own = servedAskOfBlock([sameIdElsewhere], open, "artifact-notes", "b-1");
   expect(own).toEqual({ ask: sameIdElsewhere });
 });

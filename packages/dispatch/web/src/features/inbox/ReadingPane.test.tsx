@@ -599,10 +599,6 @@ test("an approval draws the latest version marked against the version it follows
   }
 });
 
-// The server leaves out a tree it could not encode, and its reader falls back to the markdown
-// beside it (`pmdoc/display_json.go`'s `encodeDisplayTree`). Read as a tree alone, such an answer
-// would leave the approver with an unmarked document and a "Next change" control with nothing to
-// step to: the text is the baseline either way.
 test("an approval marks the version against a baseline whose tree failed to encode", async () => {
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n\nThe old note.\n";
@@ -1651,11 +1647,6 @@ test.each([
   }
 );
 
-// The same version as the row above, answered with no reading because its tree failed to encode
-// (`pmdoc/display_json.go`'s `encodeDisplayTree`): its markdown alone. The column draws it by
-// parsing that text (`VersionView`), and the question block in it is hosted and carded as it is
-// for a drawn reading, so the approver reads the decision rather than a message about a document
-// the answer carried.
 test("an approval draws the ask card of a version whose tree failed to encode", async () => {
   await warmMarkdownRenderer();
   const latest = '# Plan\n\n:::ask{urgency="high"}\nShip behind a flag?\n:::\n';

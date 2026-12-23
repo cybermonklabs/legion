@@ -150,8 +150,6 @@ export function decisionsParts({
     };
     if (node.type === "ask") {
       const askId = askIdOf(node) ?? "";
-      // A person's decision is the answered ask itself (`personDecisionAsk`): its `shaped` ties
-      // are the statements the person's decision shaped, each once.
       const shaped = personal.get(askId)?.shaped ?? [];
       const shapes = shapesOf({ shaped }, nodeIdOf, placed);
       const closing = closings.get(askId);
