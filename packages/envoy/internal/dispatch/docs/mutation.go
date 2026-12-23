@@ -4348,12 +4348,9 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	// it does not touch: an agent edit's as its splice carried them, any other writer's measured
 	// here (version_totals.go). The state the rendering was read from is recorded beside them, with
 	// what that render recorded of its blocks, so a room loaded ahead of this version takes its
-	// totals by the delta of the blocks changed since (version_states.go).
-	layout, err := recordVersionTotals(ctx, tx, artifactID, version.Number, markdown, tree, rendered.layout)
-	if err != nil {
-		return versionWriteResult{}, err
-	}
-	if err := storeVersionState(ctx, tx, artifactID, version.Number, markdown, layout, rendered.state); err != nil {
+	// totals by the delta of the blocks changed since (version_states.go). Both rows are one
+	// statement on the write phase's batch (recordVersionRows).
+	if err := recordVersionRows(ctx, tx, artifactID, version.Number, markdown, tree, rendered.layout, rendered.state); err != nil {
 		return versionWriteResult{}, err
 	}
 	// The version's references, its mentions' excerpts and its blocks are indexed from the render

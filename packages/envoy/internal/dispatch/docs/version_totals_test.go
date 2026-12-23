@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -199,6 +200,58 @@ func TestAnAgentEditStoresTheTotalsOfTheRenderingItWrites(t *testing.T) {
 	}
 	if want.Tasks != 2 || want.Checked != 1 || want.Padding == 0 && want.ReadSpanless == 0 && want.ReadWritten == 0 && want.Nodes == 0 {
 		t.Errorf("the measured totals %+v do not count the fixture's two task items, one checked, and its table: the comparison is of nothing", want)
+	}
+}
+
+// A version's write stores its totals and its state as one statement on the batch that inserts the
+// version (recordVersionRows): the version an agent edit writes sends one statement that writes
+// document_version_totals and document_version_states both, in the round trip that carries the
+// version's insert, and the rows it writes are that version's.
+func TestAVersionWritesItsTotalsAndStateAsOneStatementOnItsInsertsBatch(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	tracer := &statementTracer{}
+	traced := storetest.TracedStore(t, database, tracer)
+	artifactID := createDocument(t, traced, "# First")
+	service := newTestServiceOn(t, traced)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Alpha paragraph holds words.\n\nBravo paragraph.\n")
+	since := tracer.mark()
+	if _, err := editCostApply(service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}, nil); err != nil {
+		t.Fatalf("the edit answered %v, want it taken", err)
+	}
+	rows, beside := 0, 0
+	tracer.mu.Lock()
+	for _, trip := range tracer.trips[since:] {
+		inserts := false
+		for _, statement := range trip.statements {
+			inserts = inserts || strings.Contains(statement.sql, "insert into artifact_versions")
+		}
+		for _, statement := range trip.statements {
+			totals := strings.Contains(statement.sql, "insert into document_version_totals")
+			state := strings.Contains(statement.sql, "insert into document_version_states")
+			if !totals && !state {
+				continue
+			}
+			rows++
+			if totals && state && inserts {
+				beside++
+			}
+		}
+	}
+	tracer.mu.Unlock()
+	if rows != 1 || beside != 1 {
+		t.Fatalf("the edit's version sent %d statements writing its totals or its state, %d of them writing both in the round trip of the version's insert; want one, writing both there", rows, beside)
+	}
+	var states, totals int
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select (select count(*) from document_version_states s where s.artifact_id = v.artifact_id and s.version = v.number),
+		       (select count(*) from document_version_totals t where t.artifact_id = v.artifact_id and t.version = v.number)
+		  from artifact_versions v where v.artifact_id = $1 order by v.number desc limit 1`, artifactID).Scan(&states, &totals); err != nil {
+		t.Fatalf("read the rows of the edit's version: %v", err)
+	}
+	if states != 1 || totals != 1 {
+		t.Fatalf("the edit's version holds %d state rows and %d totals rows, want one of each", states, totals)
 	}
 }
 
