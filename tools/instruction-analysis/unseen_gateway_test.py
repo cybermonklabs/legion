@@ -485,7 +485,10 @@ class GatewayTest(WireTest):
 
         missing_type = message(content=[text])
         del missing_type['type']
-        for incomplete in (message(stop_reason=None, content=[text]), missing_type):
+        missing_role = message(content=[text])
+        del missing_role['role']
+        for incomplete in (message(stop_reason=None, content=[text]), missing_type, missing_role,
+                           message(role='user', content=[text])):
             with self.subTest(incomplete=incomplete):
                 self.responses[:] = [(200, batch_rows(row(type='succeeded', message=incomplete)))]
                 with self.assertRaisesRegex(self.stop, '^invalid_response$'):

@@ -2,8 +2,6 @@ import { createReadStream } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-// Launched by native_replay.py with a validated stdin job inside a new network
-// namespace. Do not use the SDK request functions, session manager, or live tools.
 type Data = Record<string, unknown>;
 type Entry = Data & { type: string; id: string; parentId: string | null };
 type Job = {
@@ -46,8 +44,6 @@ const text = (value: unknown): value is string => typeof value === "string" && v
 const identifier = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 
 async function loadNative(root: string) {
-	// Absolute file URLs resolve internal imports from the trusted source tree,
-	// where its workspace packages are installed. No copy or link into it.
 	const module = (path: string) => import(pathToFileURL(resolve(root, path)).href);
 	const session = (path: string) => module(`packages/coding-agent/src/session/${path}.ts`);
 	try {
@@ -70,8 +66,6 @@ async function loadNative(root: string) {
 type Native = Awaited<ReturnType<typeof loadNative>>;
 
 async function readPrefix(file: string, through: number): Promise<string> {
-	// Count physical LF bytes; the upstream journal parser then assembles records
-	// spanning several lines and removes the optional fixed-width title slot.
 	const chunks: Buffer[] = [];
 	let line = 1;
 	let size = 0;
@@ -107,7 +101,6 @@ async function readPrefix(file: string, through: number): Promise<string> {
 		throw new Refused("ancestry_incomplete");
 	}
 	need(terminated || !raw.endsWith("\n"), "ancestry_incomplete");
-	// Do not accept a later blank line as the address of the decisive record.
 	const end = terminated ? raw.length - 1 : raw.length;
 	const start = raw.lastIndexOf("\n", end - 1) + 1;
 	need(raw.slice(start, end).trimEnd().endsWith("}"), "ancestry_incomplete");
@@ -227,8 +220,6 @@ function retained(path: Entry[]) {
 	const boundary = path[cut];
 	const { summary } = boundary;
 	need(text(summary) && !/^\[.*(?:summary|compacted).*\]$/i.test(summary), "summary_missing");
-	// Current-settings replay starts with the latest literal compaction summary.
-	// Do not restore messages from the discarded side of the cut.
 	const summaryEntry = {
 		id: boundary.id, type: "message", parentId: null, timestamp: boundary.timestamp,
 		message: { role: "user", attribution: "agent", content: summary, timestamp: Date.parse(String(boundary.timestamp)) },
@@ -288,7 +279,6 @@ async function reconstruct(native: Native, job: Job) {
 	need(model && model.id === job.model && model.api === "anthropic-messages", "native_model_missing");
 	const { system, definitions } = declarations(native, path, job.proof);
 	const { tools, deferred } = toollist(action, definitions, job.headers);
-	// Use one native strict budget in declared order, including deferred tools.
 	const toolFields = native.toolSchema.anthropicWireToolFields(
 		native.toolSchema.anthropicToolsRequest(model, job.origin), tools,
 	);

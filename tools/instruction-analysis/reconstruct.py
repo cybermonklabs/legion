@@ -131,8 +131,7 @@ def _branch(entries, decisive_id, *, current=False):
         _need('parentId' in entry, 'ancestry_incomplete')
         path.append(entry)
         before, cursor = position, entry['parentId']
-    # Stored patches can target an entry on this path from a different leaf.
-    # Only mutations written before the decisive reply can have affected its request.
+    # An off-branch patch can affect this request if it predates the decisive reply.
     branch = path[:0:-1]
     retained = _current_slice(branch) if current else branch
     path_ids = {entry['id'] for entry in retained} | {decisive_id}
@@ -326,8 +325,7 @@ def _tools(recorded, definitions, anthropic, *, current=False):
                   for key in ('strict', 'defer_loading', 'eager_input_streaming')), 'tools_unsupported')
         _need(not definition.get('deferLoading') or options.get('defer_loading') is True, 'tool_controls_mismatch')
         schema = definition['parameters']
-        # Do not guess at a strict-mode schema rewrite in archival replay.
-        # In a fresh Messages request, keep the recorded schema with its optional properties.
+        # Archived option flags do not identify a provider's strict schema rewrite.
         if options.get('strict') and not (current and anthropic):
             _need(_strict_schema(schema), 'tools_unsupported')
         tools[name] = ({'name': name, 'description': definition['description'], 'input_schema': schema} if anthropic else
@@ -515,7 +513,6 @@ def _read_history(branch, *, current=False):
 
 
 def _timestamp(value):
-    # Custom messages store time on the entry; ordinary messages store milliseconds.
     if isinstance(value, str):
         try:
             dt = datetime.fromisoformat(value)
@@ -688,7 +685,7 @@ def _current_tools(message, recorded, anthropic, headers):
         if isinstance(recorded, list):
             _need(not any(isinstance(tool, dict) and tool.get('defer_loading') for tool in recorded),
                   'context_controls_unknown')
-        return recorded  # An independently recorded roster is required without journal controls.
+        return recorded
     roster = controls['tools']
     reason = 'tool_controls_mismatch'
     _need(_fieldmap(roster, {'declared', 'active', 'deferred'}), reason)

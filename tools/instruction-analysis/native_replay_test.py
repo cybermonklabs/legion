@@ -213,7 +213,6 @@ class NativeSmokeTests(unittest.TestCase):
         ]
 
     def save(self):
-        # The native loader sees the padded title and assembles a physical multi-line turn.
         prefix = b'\n'.join([*(encode(row) for row in self.rows[:-1]),
                              json.dumps(self.rows[-1], indent=2).encode()])
         self.journal.write_bytes(prefix + b'\n\nnot part of this journal cut\n')

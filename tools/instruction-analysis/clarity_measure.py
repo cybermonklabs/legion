@@ -154,6 +154,8 @@ def _cli_message(command, recorded_files):
         flag, equals, value = arg.partition('=')
         if flag in _NOT_A_SEND or flag == '--':
             return None
+        if field == 'question' and flag in ('--option', '--options-json', '--ref', '--ref-file', '--image'):
+            return None
         if not flag.startswith('-') or flag in _FLAG_ONLY:
             continue
         if not equals:
@@ -246,7 +248,7 @@ _REPO = rf'{_PART}/{_PART}'
 _NUMBER = re.compile(rf'(?:(?P<repo>{_REPO})#|(?i:(?P<type>pull request|PR|run|job))[ \t]+#?|#)(?P<n>[0-9]+)')
 _EXT = ('bash|c|cc|cfg|conf|csv|go|h|html|ini|java|js|json|jsonl|jsx|lean|lock|log|md|patch|pdf|'
         'proto|py|rst|rs|sh|sql|svg|toml|ts|tsx|txt|v|xml|yaml|yml')
-_PATH = (rf'(?:/|~/|{_PART}/)(?:{_PART}/)*{_PART}|'  # Slash path, possibly extensionless.
+_PATH = (rf'(?:/|~/|{_PART}/)(?:{_PART}/)*{_PART}|'
          rf'{_PART}\.(?i:{_EXT})|\.(?:env|gitignore|gitattributes)|(?:Dockerfile|Makefile|BUILD|WORKSPACE)')
 _PLAIN = re.compile(
     rf'(?P<number>(?<![\w/#-]){_NUMBER.pattern}(?![\w/-]))'

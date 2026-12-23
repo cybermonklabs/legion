@@ -30,7 +30,6 @@ _RESPONSES = 'openai-responses'
 _CHAT = 'openai-completions'
 _PATHS = {_ANTHROPIC: '/v1/messages', _RESPONSES: '/v1/responses', _CHAT: '/v1/chat/completions'}
 _BATCHES = _PATHS[_ANTHROPIC] + '/batches'
-# These are the headers the capture keeps. Authorization and framing belong to this transport.
 _HEADERS = frozenset({'anthropic-beta', 'anthropic-version', 'content-encoding', 'content-type',
                       'openai-beta', 'openai-version', 'x-goog-api-version'})
 _MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}')
@@ -194,7 +193,6 @@ def _function(tool):
 def _action(record, value, token):
     if value is None:
         raise GatewayStop('no_action')
-    # A successful provider reply can still reflect the runtime credential.
     if token in value:
         raise GatewayStop('invalid_response')
     value.encode('utf-8')

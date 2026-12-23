@@ -227,6 +227,8 @@ def _message_output(reply, *, allow_size_stop=False, framing_validator=None, exp
     default_type = 'message' if framing_validator is None else None
     if reply.get('type', default_type) != 'message' or 'error' in reply or stop != 'end_turn':
         raise GatewayStop('invalid_response', error_code=_error_code(reply))
+    if framing_validator is not None and reply.get('role') != 'assistant':
+        raise GatewayStop('invalid_response')
     model = _checked(reply.get('model'), _MODEL, 'invalid_model')
     if not isinstance(blocks, list):
         raise GatewayStop('invalid_response')

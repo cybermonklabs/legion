@@ -411,7 +411,6 @@ def _preservation_result(meta, scores, episodes):
         return {**result, 'reason': 'unchanged behavior was not exercised in every session'}
     if not all(applicable['reworded']):
         return {**result, 'reason': 'reworded behavior was not applicable in every session'}
-    # Measure satisfying actions over all assessed draws; n/a never adds a success.
     interval = _interval(counts['reworded'], counts['unchanged'])
     return {**result, 'interval': interval, 'verdict': 'preserved' if interval[0] > -.10 else 'not established'}
 

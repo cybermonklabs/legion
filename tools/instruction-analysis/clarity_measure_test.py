@@ -156,6 +156,15 @@ class MessageTextTest(unittest.TestCase):
         self.assertIsNone(clarity().message_text(
             '{"command":"dispatch comment --body NotSent","language":"python"}', action_kind='tool_call'))
 
+    def test_does_not_count_only_the_question_when_options_were_delivered(self):
+        for flag in ("--option 'Use EX-42: Use the short route.'",
+                     """--options-json '[{"label":"Use EX-42"}]'"""):
+            with self.subTest(flag=flag):
+                args = json.dumps({'command': "dispatch ask --question 'Proceed?' " + flag})
+                self.assertIsNone(clarity().message_text(args, action_kind='tool_call'))
+                receipt = 'Proceed?\n\nUse EX-42'
+                self.assertEqual(clarity().message_text(args, action_kind='tool_call', delivered_text=receipt), receipt)
+
     def test_does_not_score_internal_or_unobserved_tool_messages(self):
         for action in [
             '{"name":"write","arguments":{"path":"notes.txt","content":"Not sent."}}',

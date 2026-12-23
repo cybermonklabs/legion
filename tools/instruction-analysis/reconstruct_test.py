@@ -318,8 +318,6 @@ class ReconstructTest(unittest.TestCase):
 
 def current_fixture():
     entries, options, proof = fixture(anthropic=True)
-    # The first summary, a pre-cut user turn, and the hidden notice all end up
-    # below the latest compaction. A sibling compaction isn't on this branch.
     old_summary = entry('compaction', 'old-summary', 'hidden', summary='Old summary.')
     old_user = entry('message', 'old-user', 'old-summary', message={
         'role': 'user', 'content': 'Raw pre-compaction text.', 'timestamp': 0,
@@ -329,7 +327,6 @@ def current_fixture():
     named(entries, 'user')['parentId'] = 'summary'
     entries[6:6] = [old_summary, old_user, latest, entry('compaction', 'sibling-summary', 'old-user',
                                                         summary='Off-branch summary.')]
-    # The execution trace is not another copy of the tool call or tool result.
     before_result = next(index for index, row in enumerate(entries) if row.get('id') == 'result')
     entries[before_result:before_result] = [
         {'type': 'tool_execution_start', 'toolCallId': 'toolu_fixture'},
