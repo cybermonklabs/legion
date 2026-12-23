@@ -23,10 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// storedJobsGitHub answers a deploy workflow whose run listing holds runs, and the jobs listing of
-// each run, counting the jobs requests each run is read with. A run's jobs listing holds one
-// finished job until answerJobs gives it others. The run listing holds every run whatever window a
-// request names, unless listByCreation makes it hold only the runs created in that window.
 type storedJobsGitHub struct {
 	fake *fakeGitHub
 
@@ -40,7 +36,6 @@ type storedJobsGitHub struct {
 	paging   map[string]string
 }
 
-// newStoredJobsGitHub lists each of runs completed, of no attempt, until list lists others.
 func newStoredJobsGitHub(t *testing.T, runs ...int) *storedJobsGitHub {
 	t.Helper()
 	g := &storedJobsGitHub{fake: newFakeGitHub(t), asked: map[string]int{}, listed: []map[string]any{}, jobs: map[string][]map[string]any{}, paging: map[string]string{}}
@@ -86,7 +81,6 @@ func newStoredJobsGitHub(t *testing.T, runs ...int) *storedJobsGitHub {
 		if !answered {
 			jobs = []map[string]any{listedJob("build", "2024-01-01T02:00:00Z", "2024-01-01T02:05:00Z", "success")}
 		}
-		// Pages of 40, the page size the reconcile asks for, each linking the next while jobs remain.
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		page = max(page, 1)
 		start, end := min((page-1)*40, len(jobs)), min(page*40, len(jobs))
@@ -104,52 +98,42 @@ func newStoredJobsGitHub(t *testing.T, runs ...int) *storedJobsGitHub {
 	return g
 }
 
-// listByCreation makes the run listing hold only the runs created in the window a request names,
-// as GitHub's created qualifier does.
 func (g *storedJobsGitHub) listByCreation() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.windowed = true
 }
 
-// beforeRunsListing makes each deploy run listing request run f before it is answered.
 func (g *storedJobsGitHub) beforeRunsListing(f func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.onList = f
 }
 
-// list makes the deploy workflow's run listing hold runs, in place of the runs it held.
 func (g *storedJobsGitHub) list(runs ...map[string]any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.listed = runs
 }
 
-// answerJobs makes run's jobs listing hold jobs.
 func (g *storedJobsGitHub) answerJobs(run int, jobs ...map[string]any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.jobs[strconv.Itoa(run)] = jobs
 }
 
-// pageJobs makes run's jobs listing answer every page but its first with no job where paging is
-// "empty", or with the first page's jobs again where it is "repeat", though it counts every job,
-// and answer each page whole again where paging is "".
 func (g *storedJobsGitHub) pageJobs(run int, paging string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.paging[strconv.Itoa(run)] = paging
 }
 
-// beforeJobs makes each jobs request run f before it is answered.
 func (g *storedJobsGitHub) beforeJobs(f func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.onJobs = f
 }
 
-// requests is how many jobs requests every run was read with so far.
 func (g *storedJobsGitHub) requests() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -160,16 +144,12 @@ func (g *storedJobsGitHub) requests() int {
 	return n
 }
 
-// requestsOf is how many jobs requests run was read with so far.
 func (g *storedJobsGitHub) requestsOf(run int) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.asked[strconv.Itoa(run)]
 }
 
-// listedRun is run id as a workflow-runs listing holds it: created at 02:00, which a re-run keeps,
-// its attempt (none where attempt is 0) started at started, and completed with success at ended,
-// or in progress where ended is empty.
 func listedRun(id, attempt int, started, ended string) map[string]any {
 	run := map[string]any{
 		"id": id, "head_sha": fmt.Sprintf("%040x", id), "html_url": fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id),
@@ -186,8 +166,6 @@ func listedRun(id, attempt int, started, ended string) map[string]any {
 	return run
 }
 
-// runningDeployRun is deploy run id as the intake stores it while its attempt runs, started at
-// started: created at 02:00, as listedRun lists it, and not yet ended.
 func runningDeployRun(id, attempt int, started string) DeliveryRun {
 	return DeliveryRun{
 		Repo: "acme/widgets", RunID: int64(id), Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040x", id),
@@ -196,15 +174,10 @@ func runningDeployRun(id, attempt int, started string) DeliveryRun {
 	}
 }
 
-// listedJob is a job of a jobs listing, started at started and finished with conclusion at
-// completed.
 func listedJob(name, started, completed, conclusion string) map[string]any {
 	return map[string]any{"name": name, "started_at": started, "completed_at": completed, "conclusion": conclusion}
 }
 
-// endAttempt1WithReleaseFailed makes the deploy workflow's run listing hold only run's attempt 1,
-// started at 02:00 and ended at 02:10, and run's jobs listing hold build, succeeded at 02:05, and
-// release, failed at 02:09.
 func (g *storedJobsGitHub) endAttempt1WithReleaseFailed(run int) {
 	g.list(listedRun(run, 1, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z"))
 	g.answerJobs(run,
@@ -212,9 +185,6 @@ func (g *storedJobsGitHub) endAttempt1WithReleaseFailed(run int) {
 		listedJob("release", "2024-01-01T02:05:00Z", "2024-01-01T02:09:00Z", "failure"))
 }
 
-// endAttempt2WithReleaseSucceeded makes the deploy workflow's run listing hold only run's attempt
-// 2, started at 02:20 and ended at 02:30, and run's jobs listing hold build, succeeded at 02:25,
-// and release, succeeded at 02:29.
 func (g *storedJobsGitHub) endAttempt2WithReleaseSucceeded(run int) {
 	g.list(listedRun(run, 2, "2024-01-01T02:20:00Z", "2024-01-01T02:30:00Z"))
 	g.answerJobs(run,
@@ -222,7 +192,6 @@ func (g *storedJobsGitHub) endAttempt2WithReleaseSucceeded(run int) {
 		listedJob("release", "2024-01-01T02:25:00Z", "2024-01-01T02:29:00Z", "success"))
 }
 
-// requireStoredJob fails t unless run's stored job name finished with conclusion at completed.
 func requireStoredJob(t *testing.T, ctx context.Context, pool *store.Pool, run int64, name string, conclusion DeliveryJobConclusion, completed string) {
 	t.Helper()
 	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", run)
@@ -286,9 +255,8 @@ func TestAProductionSettingsChangeReadsAProvedRunsJobsAgain(t *testing.T) {
 		beforeJobs, afterJobs []string
 		beforeStep, afterStep *string
 		afterReads            int
-		// asMain commits the change with main's settings statement (putSettingsAsMain).
-		asMain bool
-		want   map[string]storedApply
+		asMain                bool
+		want                  map[string]storedApply
 	}{
 		{
 			name: "the apply step is renamed", beforeJobs: []string{release}, beforeStep: new("apply"),
@@ -367,16 +335,10 @@ func TestJobsAPassStoredUnderReplacedSettingsAreReadAgain(t *testing.T) {
 	t.Parallel()
 	release, build := "widgets-release / widgets-release", "widgets-build"
 	for _, row := range []struct {
-		name string
-		// lists makes the change commit during the racing pass's first run listing, which starts after
-		// the run's creation, once an earlier pass has proved the run; else it commits during the
-		// racing pass's read of the run's jobs.
-		lists bool
-		// atMostOnce lets the pass after the racing one read the run's jobs once or not at all, so
-		// long as the stored jobs follow the new settings after it; else it reads them exactly once.
+		name       string
+		lists      bool
 		atMostOnce bool
-		// asMain commits the change with main's settings statement (putSettingsAsMain).
-		asMain bool
+		asMain     bool
 	}{
 		{name: "the racing pass stores the run's jobs", atMostOnce: true},
 		{name: "the racing pass never lists the run an earlier pass proved", lists: true},
@@ -392,7 +354,6 @@ func TestJobsAPassStoredUnderReplacedSettingsAreReadAgain(t *testing.T) {
 			github.listByCreation()
 			github.answerJobs(971, releaseAndBuildJobs()...)
 			reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
-			// Run 971 was created at 02:00 on 1 January, 34 hours before every pass.
 			reconcile.clock = clocktest.New(time.Date(2024, 1, 2, 12, 0, 0, 0, time.UTC))
 			if row.lists {
 				requireJobsReadsOfPasses(t, ctx, reconcile, github, 971, "under the first settings", 1)
@@ -563,8 +524,6 @@ func TestARunWhoseJobsListingCameBackShortIsReadAgain(t *testing.T) {
 	}
 }
 
-// releaseAndBuildJobs is a jobs listing of two jobs that both succeeded: the release job, whose
-// step apply failed and step apply-v2 succeeded, and the build job, whose step apply succeeded.
 func releaseAndBuildJobs() []map[string]any {
 	release := listedJob("widgets-release / widgets-release", "2024-01-01T02:00:00Z", "2024-01-01T02:09:00Z", "success")
 	release["steps"] = []map[string]any{
@@ -583,9 +542,6 @@ func putDeliverySettings(t *testing.T, ctx context.Context, pool *store.Pool, se
 	}
 }
 
-// putSettingsAsMain saves settings on a connection of its own with the statement main's
-// PutSettings runs, as main's release writes them beside this one during a rolling deploy: it
-// deletes every progress row and touches no run.
 func putSettingsAsMain(ctx context.Context, pool *store.Pool, settings DeliverySettings) error {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
@@ -622,8 +578,6 @@ func putSettingsAsMain(ctx context.Context, pool *store.Pool, settings DeliveryS
 	return err
 }
 
-// requireJobsReadsOfPasses runs one pass per count of want and fails t unless each read run's jobs
-// that many times.
 func requireJobsReadsOfPasses(t *testing.T, ctx context.Context, reconcile *Reconcile, github *storedJobsGitHub, run int, when string, want ...int) {
 	t.Helper()
 	for i, w := range want {
@@ -635,15 +589,11 @@ func requireJobsReadsOfPasses(t *testing.T, ctx context.Context, reconcile *Reco
 	}
 }
 
-// storedApply is a stored job's apply step and that step's conclusion, both nil for a job that is
-// not a production job or where no apply step is set.
 type storedApply struct {
 	step       *string
 	conclusion *DeliveryJobConclusion
 }
 
-// requireStoredApply fails t unless run's stored jobs are the jobs want names, each with its apply
-// step and conclusion.
 func requireStoredApply(t *testing.T, ctx context.Context, pool *store.Pool, run int64, want map[string]storedApply) {
 	t.Helper()
 	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", run)
@@ -681,12 +631,10 @@ func describeStoredApply(want map[string]storedApply) string {
 	return strings.Join(parts, "; ")
 }
 
-// jobsLine is one pass's jobs line: its jobs_read and jobs_skipped.
 type jobsLine struct {
 	read, skipped int64
 }
 
-// requireJobsLines fails t unless the jobs lines records holds are want, one a pass, in order.
 func requireJobsLines(t *testing.T, records *logtest.Recorder, want ...jobsLine) {
 	t.Helper()
 	var got []jobsLine
@@ -720,7 +668,6 @@ func TestARunWhoseStoredJobsWereReadWhileItRanIsReadAgain(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t, 950)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
-	// The jobs read while the run ran: one job, not yet finished.
 	if err := UpsertRun(ctx, pool, DeliveryRun{
 		Repo: "acme/widgets", RunID: 950, Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040x", 950),
 		HeadCommitAt: *ptrTime("2024-01-01T01:55:00Z"), StartedAt: *ptrTime("2024-01-01T02:00:00Z"),
@@ -757,8 +704,6 @@ func TestARunWhoseJobsWereListedWhileItRanIsReadAgainOnceItEnds(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
-	// The run as the intake stores it when it starts, and its jobs as the job intake lists them
-	// once build has finished, before GitHub has created release.
 	if err := UpsertRun(ctx, pool, runningDeployRun(960, 1, "2024-01-01T02:00:00Z")); err != nil {
 		t.Fatalf("store the running run: %v", err)
 	}
@@ -768,7 +713,6 @@ func TestARunWhoseJobsWereListedWhileItRanIsReadAgainOnceItEnds(t *testing.T) {
 	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 960}, Production{})
 	requireStoredJob(t, ctx, pool, 960, "build", DeliveryJobConclusionSuccess, "2024-01-01T02:05:00Z")
 
-	// The run ends, with release, which GitHub created after that listing.
 	github.answerJobs(960, build, listedJob("release", "2024-01-01T02:06:00Z", "2024-01-01T02:09:00Z", "success"))
 	github.list(listedRun(960, 1, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z"))
 	before := github.requestsOf(960)
@@ -789,12 +733,10 @@ func TestARerunRunIsReadAgainOnceItsNewAttemptEnds(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
-	// Attempt 1 ends with release failed, and a pass stores its jobs.
 	github.endAttempt1WithReleaseFailed(970)
 	reconcile.runOnce(ctx)
 	requireStoredJob(t, ctx, pool, 970, "release", DeliveryJobConclusionFailure, "2024-01-01T02:09:00Z")
 
-	// Attempt 2 re-runs the run and ends with release succeeded.
 	github.endAttempt2WithReleaseSucceeded(970)
 	before := github.requestsOf(970)
 	reconcile.runOnce(ctx)
@@ -819,16 +761,13 @@ func TestARerunRunStoredWhileItRanIsReadAgainOnceItEnds(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	github := newStoredJobsGitHub(t)
 	reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
-	// Attempt 1 ends with release failed, and a pass stores its jobs.
 	github.endAttempt1WithReleaseFailed(980)
 	reconcile.runOnce(ctx)
 	requireStoredJob(t, ctx, pool, 980, "release", DeliveryJobConclusionFailure, "2024-01-01T02:09:00Z")
 
-	// Attempt 2 runs, and a pass stores the run so.
 	github.list(listedRun(980, 2, "2024-01-01T02:20:00Z", ""))
 	reconcile.runOnce(ctx)
 
-	// Attempt 2 ends with release succeeded.
 	github.endAttempt2WithReleaseSucceeded(980)
 	before := github.requestsOf(980)
 	reconcile.runOnce(ctx)
@@ -852,7 +791,6 @@ func TestAJobsListingOfAReplacedAttemptLeavesTheRerunToBeRead(t *testing.T) {
 	var rerun sync.Once
 	github.beforeJobs(func() {
 		rerun.Do(func() {
-			// Attempt 2 starts: GitHub lists it running, and the intake stores it so.
 			github.list(listedRun(990, 2, "2024-01-01T02:20:00Z", ""))
 			if err := UpsertRun(ctx, pool, runningDeployRun(990, 2, "2024-01-01T02:20:00Z")); err != nil {
 				t.Errorf("store the re-run's start: %v", err)
@@ -861,7 +799,6 @@ func TestAJobsListingOfAReplacedAttemptLeavesTheRerunToBeRead(t *testing.T) {
 	})
 	reconcile.runOnce(ctx)
 
-	// Attempt 2 ends with release succeeded.
 	github.endAttempt2WithReleaseSucceeded(990)
 	before := github.requestsOf(990)
 	reconcile.runOnce(ctx)
