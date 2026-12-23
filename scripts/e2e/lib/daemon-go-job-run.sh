@@ -168,15 +168,16 @@ daemon_go_jj() {
 
 daemon_go_postgres() {
   local config=$1 key=$2 dsn=$3 setting shown identity rolsuper datcollate datctype datlocprovider problems='' i
+  local endpoint=${dsn##*@}
   local -a settings=() shows=() values=()
   mapfile -t settings < <(jq -r --arg key "$key" '.[$key] // [] | .[]' "$config")
   [ "${#settings[@]}" -gt 0 ] || { echo "invalid PostgreSQL settings: the configuration names no PostgreSQL settings in $key to hold the server to" >&2; return 1; }
   for setting in "${settings[@]}"; do shows+=(-c "show ${setting%%=*}"); done
-  shown=$(psql "$dsn" -XAtq -v ON_ERROR_STOP=1 "${shows[@]}") || { echo "invalid PostgreSQL settings: the server at $dsn did not answer them" >&2; return 1; }
+  shown=$(psql "$dsn" -XAtq -v ON_ERROR_STOP=1 "${shows[@]}") || { echo "invalid PostgreSQL settings: the server at $endpoint did not answer them" >&2; return 1; }
   mapfile -t values <<<"$shown"
   identity=$(psql "$dsn" -XAtq -v ON_ERROR_STOP=1 \
     -c 'select rolsuper, datcollate, datctype, datlocprovider from pg_roles, pg_database where rolname = current_user and datname = current_database()') ||
-    { echo "invalid PostgreSQL settings: the server at $dsn did not say who it serves" >&2; return 1; }
+    { echo "invalid PostgreSQL settings: the server at $endpoint did not say who it serves" >&2; return 1; }
   IFS='|' read -r rolsuper datcollate datctype datlocprovider <<<"$identity"
   [ "$rolsuper" = t ] || problems+=" rolsuper=$rolsuper, not t;"
   server=$(jq -cn --arg rolsuper "$rolsuper" --arg datcollate "$datcollate" --arg datctype "$datctype" --arg datlocprovider "$datlocprovider" \
@@ -186,14 +187,26 @@ daemon_go_postgres() {
     [ "${values[$i]-}" = "${setting#*=}" ] || problems+=" ${setting%%=*}=${values[$i]-}, not ${setting#*=};"
     server=$(jq -c --arg name "${setting%%=*}" --arg value "${values[$i]-}" '.settings[$name] = $value' <<<"$server")
   done
-  [ "${#problems}" -eq 0 ] || { echo "invalid PostgreSQL settings at $dsn:${problems%;}" >&2; return 1; }
-  printf 'PostgreSQL at %s: rolsuper=%s %s datcollate=%s datctype=%s datlocprovider=%s\n' "${dsn##*@}" "$rolsuper" "${settings[*]}" "$datcollate" "$datctype" "$datlocprovider"
+  [ "${#problems}" -eq 0 ] || { echo "invalid PostgreSQL settings at $endpoint:${problems%;}" >&2; return 1; }
+  LEGION_PG_AUTH_DSN="$dsn" daemon-go-job-auth || return 1
+  printf 'PostgreSQL at %s: rolsuper=%s %s datcollate=%s datctype=%s datlocprovider=%s\n' "$endpoint" "$rolsuper" "${settings[*]}" "$datcollate" "$datctype" "$datlocprovider"
 }
 
 daemon_go_module_downloads() {
   [ -d "$1" ] || return 0
   find "$1" -type f -path '*/@v/*' \( -name '*.info' -o -name '*.mod' -o -name '*.zip' \) -printf '%P\n' |
     LC_ALL=C sort
+}
+
+daemon_go_database_env() {
+  local kind=$1 bun_dsn=$2
+  local -n assignments=$3
+  case "$kind" in
+    postgres) assignments=() ;;
+    pg_stat) assignments=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
+    postgres_bun) assignments=(LEGION_TEST_PG_DSN="$bun_dsn" DISPATCH_TEST_DATABASE_URL="$bun_dsn" BROKER_TEST_DATABASE_URL="$bun_dsn") ;;
+    *) echo "database the Job does not run: $kind" >&2; return 3 ;;
+  esac
 }
 
 daemon_go_main() {
@@ -208,6 +221,7 @@ daemon_go_main() {
   daemon_go_module_downloads "$download_cache" > "$cache_baseline" || cache_baseline=''
   local dsn='postgres://postgres:ci@localhost:5432/postgres?sslmode=disable'
   local pg_stat_dsn='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable'
+  local bun_dsn="postgres://postgres_bun:ci@${dsn##*@}"
   export DISPATCH_TEST_DATABASE_URL="$dsn" BROKER_TEST_DATABASE_URL="$dsn" LEGION_TEST_PG_DSN="$dsn" LEGION_E2E_PG_DSN="$dsn"
   export DISPATCH_PG_STAT_DATABASE_URL="$pg_stat_dsn"
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
@@ -233,6 +247,15 @@ daemon_go_main() {
   postgresql=$(jq -c '{postgres: .}' <<<"$server")
   daemon_go_postgres "$config" postgres_pg_stat_settings "$pg_stat_dsn" || return 3
   postgresql=$(jq -c --argjson server "$server" '.postgres_pg_stat = $server' <<<"$postgresql")
+  # Bun's SQL client (including Oh My Pi's session store) requires the verifier strength
+  # of //bazel/postgres:server_bun. Create a login just for those steps, not a third server.
+  if jq -e 'any(.steps[] | (.runs // [.])[]; .database == "postgres_bun")' "$config" >/dev/null; then
+    if ! psql "$dsn" -Xqw -v ON_ERROR_STOP=1 \
+      -c "SET password_encryption = 'scram-sha-256'; SET scram_iterations = 4096; CREATE ROLE postgres_bun WITH LOGIN SUPERUSER PASSWORD 'ci'"; then
+      echo "could not create the PostgreSQL login for Bun's SQL client" >&2
+      return 3
+    fi
+  fi
   if ! command -v cc >/dev/null; then
     if [ "$(jq -r '.race' "$config")" = true ]; then echo 'no cc for --race' >&2; else echo 'no cc for cgo' >&2; fi
     return 3
@@ -297,11 +320,12 @@ daemon_go_main() {
     : >"$logged"
     : >"$errors"
     names=$(jq -c '.tests' <<<"$step")
+    daemon_go_database_env "$(jq -r '.database // "postgres"' <<<"$step")" "$bun_dsn" database || return 3
     whole=$(jq -r '.whole_package // false' <<<"$step")
     step_status=0
     if [ "$whole" = true ]; then
       if ! listing=$(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-        "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
+        "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
         printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
         cat "$errors" >&2
         return 3
@@ -329,7 +353,7 @@ daemon_go_main() {
         local -a skip=()
         [ -z "$pg_pattern" ] || skip=(-skip "^($pg_pattern)\$")
         daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-          "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
+          "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
         step_status=$status
       fi
       if [ -n "$pg_pattern" ]; then
@@ -339,17 +363,16 @@ daemon_go_main() {
         [ "$status" -eq 0 ] || step_status=$status
       fi
     else
-      mapfile -t tests < <(jq -r '.tests[]' <<<"$step")
-      pattern=$(IFS='|'; echo "${tests[*]}")
-      database=()
-      case $(jq -r '.database // "postgres"' <<<"$step") in
-        postgres) ;;
-        pg_stat) database=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
-        *) echo "step $n names a database the Job does not run: $(jq -c '.database' <<<"$step")" >&2; return 3 ;;
-      esac
-      daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-        "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
-      step_status=$status
+      local invocation
+      while IFS= read -r invocation; do
+        mapfile -t packages < <(jq -r '.packages[]' <<<"$invocation")
+        mapfile -t tests < <(jq -r '.tests[]' <<<"$invocation")
+        pattern=$(IFS='|'; echo "${tests[*]}")
+        daemon_go_database_env "$(jq -r '.database // "postgres"' <<<"$invocation")" "$bun_dsn" database || return 3
+        daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
+          "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
+        [ "$status" -eq 0 ] || step_status=$status
+      done < <(jq -c '(.runs // [.])[]' <<<"$step")
     fi
     if [[ $dir == packages/envoy &&
       ( -e packages/envoy/scripts/database-skips.sh || -L packages/envoy/scripts/database-skips.sh ) ]]; then

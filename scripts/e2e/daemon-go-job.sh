@@ -51,16 +51,28 @@ for pair in "${envs[@]}"; do
 done
 root=$(cd "$here/../.." && pwd)
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-nats-image.py report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
     -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
     scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
-daemon_go_pg_stat_tests() {
-  python3 -c 'import ast, re, sys
+daemon_go_database_metadata() {
+  python3 -c 'import ast, json, re, sys
+
+def uses_bun_service(tree):
+    for kw in ast.walk(tree):
+        if not (isinstance(kw, ast.keyword) and kw.arg == "services" and isinstance(kw.value, ast.List)):
+            continue
+        items = kw.value.elts
+        if all(isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items):
+            if any(item.value == "postgres_bun" for item in items):
+                return True
+    return False
+
 tree = ast.parse(sys.stdin.read())
 markers = {"DISPATCH_PG_STAT_DATABASE_URL", "postgres_pg_stat"}
 unread = {id(node) for node in ast.walk(tree)
           if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in markers}
+pg_stat = []
 for part in tree.body:
     call = part.value if isinstance(part, ast.Expr) else None
     if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "go_test_part"):
@@ -85,9 +97,10 @@ for part in tree.body:
     if not isinstance(tests, list) or not tests or not all(isinstance(test, str) and re.fullmatch(r"Test\w*", test) for test in tests):
         name = kwargs.get("name")
         sys.exit("cannot read the tests of %s, which runs on the pg_stat server" % (name.value if isinstance(name, ast.Constant) else "a go_test_part"))
-    print("\n".join(tests))
+    pg_stat.extend(tests)
 if unread:
-    sys.exit("pg_stat routing outside a supported go_test_part")'
+    sys.exit("pg_stat routing outside a supported go_test_part")
+print(json.dumps({"pg_stat": pg_stat, "postgres_bun": uses_bun_service(tree)}))'
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
 mkdir -p "${TMPDIR:-$HOME/.cache}"
@@ -129,24 +142,38 @@ for step in "${steps[@]}"; do
   for name in "${package_list[@]}"; do
     [[ $name != *...* ]] || refuse "invalid package in $step: $name is a pattern, so no BUILD.bazel says which server CI runs its tests on; name the packages"
   done
-  pg_stat_tests=$(for name in "${package_list[@]}"; do
+  databases=$(for name in "${package_list[@]}"; do
     build=$dir/${name#./}
     build=${build%/}
     [ "$name" != . ] || build=$dir
-    if GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files --error-unmatch -- "$build/BUILD.bazel" >/dev/null 2>&1; then
-      GIT_INDEX_FILE="$work/tree.index" git -C "$root" show ":$build/BUILD.bazel" || exit 1
-    fi
-  done | daemon_go_pg_stat_tests) || refuse "cannot tell which server CI runs $step on"
-  pg_stat_tests=$(jq -Rsc '[splits("\n") | select(length > 0)]' <<<"$pg_stat_tests")
-  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --argjson pg_stat "$pg_stat_tests" --slurpfile list <(printf '%s' "$step_json") '
+    {
+      if GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files --error-unmatch -- "$build/BUILD.bazel" >/dev/null 2>&1; then
+        GIT_INDEX_FILE="$work/tree.index" git -C "$root" show ":$build/BUILD.bazel" || exit 1
+      fi
+    } | daemon_go_database_metadata | jq -c --arg package "$name" '. + {package:$package}' || exit 1
+  done | jq -cs '.') || refuse "cannot tell which server CI runs $step on"
+  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --argjson databases "$databases" --slurpfile list <(printf '%s' "$step_json") '
     {dir:$dir, packages:($pkgs|split(","))} as $step | split(",") as $tests |
+    def requested($stat; $on_stat): $tests | map(select((. as $t | $stat | index($t) != null) == $on_stat));
+    $databases[0] as $first |
+    $first.pg_stat as $pg_stat |
+    ($step + (if $first.postgres_bun then {database:"postgres_bun"} else {} end)) as $primary |
     $list[0] + (if $tests == ["*"] then
-      [$step + {whole_package:true, tests:[], pg_stat_tests:$pg_stat}]
-    else
-      ($tests | map(select(. as $t | $pg_stat | index($t) == null))) as $service |
-      ($tests | map(select(. as $t | $pg_stat | index($t) != null))) as $stat |
-      [if ($service | length) > 0 then $step + {tests:$service} else empty end,
+      [$primary + {whole_package:true, tests:[], pg_stat_tests:$pg_stat}]
+    elif ($databases | map(del(.package)) | unique | length) == 1 then
+      (requested($pg_stat; false)) as $service |
+      (requested($pg_stat; true)) as $stat |
+      [if ($service | length) > 0 then $primary + {tests:$service} else empty end,
         if ($stat | length) > 0 then $step + {tests:$stat, database:"pg_stat"} else empty end]
+    else
+      # Judge the named tests over all packages, as for a single Go invocation. Splitting the
+      # receipt would report a test missing in every run except the one whose package owns it.
+      [$step + {tests:$tests, runs:[
+        (false, true) as $on_stat | $databases[] |
+        {packages:[.package], tests:requested(.pg_stat; $on_stat),
+         database:(if $on_stat then "pg_stat" elif .postgres_bun then "postgres_bun" else "postgres" end)}
+        | select(.tests | length > 0)
+      ]}]
     end)')
 done
 job_steps=$(jq length <<<"$step_json")
