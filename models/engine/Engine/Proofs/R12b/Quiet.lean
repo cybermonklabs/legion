@@ -45,7 +45,7 @@ structure QuietAt (rules : Rules) (s : RuleRunner.State) (sender : SenderState) 
   duty : ∀ duty attempt next fleet finalization,
     ¬ NativeDuties.Step s.native.duties s.fleet s.native.finalization .daemon (.delivery duty attempt)
       next fleet finalization
-  scoped : ∀ e t, RuleRunner.Step rules s .dispatch e t → ¬ scopedDispatchSelected s e
+  scopedOffers : ∀ e t, RuleRunner.Step rules s .dispatch e t → ¬ scopedDispatchSelected s e
 
 private theorem servicesOfQuiet {rules : Rules} {r : Runner rules} {finish : Nat}
     {p : Part} {selects : RuleRunner.Event → Prop}
@@ -91,7 +91,7 @@ private theorem quietScoped {rules : Rules} {r : Runner rules} {finish : Nat}
     ServicesAt r .dispatch selects := by
   intro n enabled
   obtain ⟨k, later, e, t, chosen, move, _⟩ := enabled (max n finish) (Nat.le_max_left ..)
-  exact ((quiet k (Nat.le_trans (Nat.le_max_right n finish) later)).scoped e t move
+  exact ((quiet k (Nat.le_trans (Nat.le_max_right n finish) later)).scopedOffers e t move
     (selectedBy _ _ chosen)).elim
 
 /-- After all selected obligations have settled, that suffix rules out the
@@ -237,6 +237,7 @@ theorem settledClockStep {rules : Rules} (s : RuleRunner.State) (n : Nat)
       simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, configured,
         Bool.false_eq_true, ite_false, ite_true, NativeDuties.State.captureFleet,
         RuleRunner.NativeState.captureReleasePendingTick, RuleRunner.NativeState.captureReleaseDebtTick,
+        RuleRunner.NativeState.captureWorkerEndTick,
         NativeChoice.observesFleet, Bool.and_false, metering, drainFrame, noQueuedRelease, Option.bind]
     all_goals
       change { s.native with pendingRelease := none } = s.native
