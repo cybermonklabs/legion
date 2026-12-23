@@ -151,6 +151,8 @@ const (
 	// keyedRefusalDaemonToken is the broker-issued token of brokerTestProject's Legion daemon, the
 	// one credential that publishes that project's controller.
 	keyedRefusalDaemonToken = "lone-cr-keyed-daemon-token"
+	// keyedRefusalDaemonSession is the session that token proves (liveDaemonToken).
+	keyedRefusalDaemonSession = legionDaemonSessionPrefix + brokerTestProject
 )
 
 // keyedRefusalRig is the route tour's server with every statement it sends that names a watched
@@ -165,7 +167,13 @@ type keyedRefusalRig struct {
 	broker       *brokerCaller
 	daemon       *brokerCaller
 	approveToken string
-	sequence     atomic.Int64
+	// settingsToken proves no session and holds the settings scope a settings write needs, as
+	// the shared token, which holds no scope, no longer does.
+	settingsToken string
+	// settingsOnlyToken holds settings and not person, so a settings write reads its ?session
+	// through settingsWriter's own branch.
+	settingsOnlyToken string
+	sequence          atomic.Int64
 }
 
 func newKeyedRefusalRig(t *testing.T) *keyedRefusalRig {
@@ -177,7 +185,9 @@ func newKeyedRefusalRig(t *testing.T) *keyedRefusalRig {
 	rig := &keyedRefusalRig{
 		routeTour: tour, statements: statements, mounted: map[string]apiRoute{}, steps: tourSteps(),
 		broker: newBrokerCaller(t), daemon: newBrokerCaller(t),
-		approveToken: personalTokenOwnedBy(t, tour.database, "alice", model.ScopePerson, model.ScopeApprove),
+		approveToken:      personalTokenOwnedBy(t, tour.database, "alice", model.ScopePerson, model.ScopeApprove, model.ScopeSettings),
+		settingsToken:     personalTokenOwnedBy(t, tour.database, "alice", model.ScopePerson, model.ScopeSettings),
+		settingsOnlyToken: personalTokenOwnedBy(t, tour.database, "alice", model.ScopeSettings),
 	}
 	tour.brokerTokens.Says(keyedRefusalBrokerToken, signInApproveAnswer(rig.broker.jkt))
 	tour.brokerTokens.Says(keyedRefusalApproveOnlyToken, approveOnlyAnswer(rig.broker.jkt))
@@ -259,6 +269,7 @@ func (rig *keyedRefusalRig) quiet(t *testing.T) map[string]string {
 	t.Helper()
 	awaitBackgroundWrites(t, rig.served)
 	awaitNoSettlementOwed(t, rig.database)
+	awaitLoneCRDeliveriesSettled(t, rig.database)
 	tables := databaseFingerprint(t, rig.database)
 	// Authentication records token use before routing and before any pre-claim refusal: a broker
 	// token's verify spends its DPoP proof into dpop_proofs (store/dpopreplay) and ties the
@@ -618,6 +629,9 @@ func (rig *keyedRefusalRig) freshKey(t *testing.T, entry, refusal identifierEntr
 func (rig *keyedRefusalRig) prepared(t *testing.T, entry, refusal identifierEntry, made tourRequest, value string) tourRequest {
 	t.Helper()
 	request := rig.placed(t, entry, made, value)
+	if rig.needsSettings(entry) || entry.Pattern == "/api/v2/projects/{key}" {
+		request = rig.controllerSeeded(t, entry, request)
+	}
 	if refusal.ID != entry.ID && refusal.Field != entry.Field {
 		request = placeField(t, refusal, request, value)
 	}

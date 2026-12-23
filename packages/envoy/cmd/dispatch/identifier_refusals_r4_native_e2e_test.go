@@ -331,7 +331,7 @@ func r4NativeAttemptComparison(t *testing.T, left, right r4NativeAttemptSet, rul
 			if !r4NativeHoldsLoneCR(slot) {
 				continue
 			}
-			for _, field := range []string{"error", "resolve_error", "payload.error", "payload.title"} {
+			for _, field := range []string{"error", "resolve_error", "last_error", "payload.error", "payload.title"} {
 				values := row.Columns
 				name := field
 				if suffix, nested := strings.CutPrefix(field, "payload."); nested {
@@ -345,7 +345,7 @@ func r4NativeAttemptComparison(t *testing.T, left, right r4NativeAttemptSet, rul
 	r4NativeBindAnswerValues(&cfg, left.obs, right.obs)
 	r4BindWindows(&cfg, left.obs, right.obs)
 	if r4NativeHoldsLoneCR(slot) {
-		for _, c := range r4WindowCopies(left.obs, right.obs, []string{"comment_deliveries", "message_deliveries", "events"}, "error", "resolve_error", "payload.error", "payload.title") {
+		for _, c := range r4WindowCopies(left.obs, right.obs, []string{"comment_deliveries", "message_deliveries", "delivery_intents", "events"}, "error", "resolve_error", "last_error", "payload.error", "payload.title") {
 			permit(c.location(), c.value)
 		}
 		for _, name := range sortedMapKeys(left.obs.Answers, nil) {

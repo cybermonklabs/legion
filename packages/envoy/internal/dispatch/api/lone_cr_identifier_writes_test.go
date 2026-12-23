@@ -530,6 +530,37 @@ func loneCRSettingsCase(version int, field, entry string) loneCRFieldCase {
 	return row
 }
 
+// loneCRNewIssueSettingsCase sends the new-issue settings with field holding the value, under
+// alice's sign-in, and the other field empty. The stored setting is the value trimmed.
+func loneCRNewIssueSettingsCase(version int, field string) loneCRFieldCase {
+	prefix := fmt.Sprintf("/api/v%d", version)
+	row := loneCRFieldCase{
+		name: "PUT " + prefix + "/settings/new-issue " + field, entryID: fmt.Sprintf("r22-put-api-v%d-settings-new-issue-%s", version, field),
+		fieldTerms: []string{field}, code: "INVALID_BODY", keyed: version == 2,
+		refuses: loneCRAllFourRefused, base: "SIDEAAA-NEWISSUE",
+	}
+	if field == "session" {
+		// An interior CR, LF or CRLF leaves no session id, which the route refuses as it always
+		// has.
+		invalid := loneCRCompatAnswer{status: http.StatusBadRequest, code: "INVALID_BODY"}
+		row.refuses = []string{loneCRFormLeading, loneCRFormTrailing, loneCRFormOnly}
+		row.compat = map[string]loneCRCompatAnswer{loneCRFormInterior: invalid, loneCRFormLF: invalid, loneCRFormCRLF: invalid}
+	}
+	row.arrange = func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+		body := map[string]any{"label": "", "session": ""}
+		body[field] = sent
+		return loneCRFieldAttempt{
+			request: loneCRJSONRequest(t, http.MethodPut, prefix+"/settings/new-issue", body, "alice", "", ""),
+			check: func(t *testing.T, _ *httptest.ResponseRecorder, _, _ loneCRStateSnapshot) {
+				if got := storedText(t, rig.database, field, `select coalesce((select `+field+` from new_issue_settings where singleton), '')`); got != strings.TrimSpace(sent) {
+					t.Errorf("new_issue_settings.%s does not hold the value trimmed (digest %s)", field, loneCRValueDigest(sent))
+				}
+			},
+		}
+	}
+	return row
+}
+
 func loneCRBroadcastCase(version int, entry string) loneCRFieldCase {
 	prefix := fmt.Sprintf("/api/v%d", version)
 	return loneCRFieldCase{
@@ -614,6 +645,10 @@ var loneCRDocumentDeliveryFieldCases = []loneCRFieldCase{
 	loneCRSettingsCase(2, "excluded_repos", "r14-put-api-v2-settings-delivery-excluded-repos"),
 	loneCRBroadcastCase(1, "r15-post-api-v1-broadcasts-session-ids"),
 	loneCRBroadcastCase(2, "r15-post-api-v2-broadcasts-session-ids"),
+	loneCRNewIssueSettingsCase(1, "label"),
+	loneCRNewIssueSettingsCase(1, "session"),
+	loneCRNewIssueSettingsCase(2, "label"),
+	loneCRNewIssueSettingsCase(2, "session"),
 	{
 		name: "PUT /api/v1/me/issues/{key}/state dismissed[]", entryID: "r16-put-api-v1-me-issues-key-state-dismissed",
 		fieldTerms: []string{"dismissed"}, code: "INVALID_STATE", refuses: loneCRAllFourRefused, base: "SIDEAAA-MARKER",

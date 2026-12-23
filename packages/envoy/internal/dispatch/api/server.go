@@ -3200,7 +3200,19 @@ func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied
 	}
 	if !actorNamesWriter(supplied) {
 		sent := requestSessionSent(r)
-		warnOfALoneCR(r, "session", sent)
+		proven := ""
+		if caller, _, err := s.optionalActor(r); err == nil && caller.Credential != nil {
+			proven = caller.Credential.Session
+		}
+		// A CR alone sent by a credential that proved no session trims to no writer, which
+		// requireActor refuses 400 ACTOR_KIND as the tested main does, so only the other forms are
+		// refused here.
+		if strings.TrimSpace(sent) != "" || proven != "" {
+			if err := loneCRActSessionRefusal("session", sent, proven); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Actor{}, false
+			}
+		}
 		if session := strings.TrimSpace(sent); session != "" {
 			supplied = &model.Actor{Kind: "session", ID: session}
 		}

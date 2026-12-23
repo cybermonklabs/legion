@@ -293,3 +293,18 @@ func loneCRResultScreenshotsRefusal(screenshots []string, dryRun bool) error {
 	}
 	return nil
 }
+
+// loneCRNewIssueSettingsRefusal refuses a lone CR in a new-issue label or session that
+// newIssueSettingsFrom would store, its trim taking the CR off or leaving the setting empty; a pair
+// it refuses keeps that refusal.
+func loneCRNewIssueSettingsRefusal(label, session string) error {
+	switch _, problem := newIssueSettingsFrom(label, session); {
+	case problem != "":
+		return nil
+	case lonecr.HoldsALoneCR(label):
+		return newLoneCRFieldError(apicode.InvalidBody, "label")
+	case lonecr.HoldsALoneCR(session):
+		return newLoneCRFieldError(apicode.InvalidBody, "session")
+	}
+	return nil
+}

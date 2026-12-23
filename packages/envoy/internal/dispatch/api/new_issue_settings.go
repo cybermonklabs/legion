@@ -135,6 +135,10 @@ func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidBody, "label and session are required; send an empty string to clear either")
 		return
 	}
+	if err := loneCRNewIssueSettingsRefusal(input.Label, input.Session); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	set, problem := newIssueSettingsFrom(input.Label, input.Session)
 	switch problem {
 	case "label":

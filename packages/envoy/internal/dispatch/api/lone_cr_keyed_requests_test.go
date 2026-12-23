@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // keyedRefusalBase makes afresh the objects an entry's route writes, and answers the route's
@@ -237,6 +239,23 @@ var keyedRefusalOwnBases = map[string]keyedRefusalBase{
 	"PUT /api/v2/asks/{id}/state":                                  askStateBase,
 	"PUT /api/v2/issues/{key}/steps/{id}":                          acceptanceBase(false),
 	"PUT /api/v2/issues/{key}/steps/{id}/commit-set":               acceptanceBase(true),
+	"PUT /api/v2/settings/new-issue":                               newIssueSettingsBase,
+	"DELETE /api/v2/settings/new-issue":                            newIssueSettingsBase,
+}
+
+// newIssueSettingsBase is a write of the deployment's new-issue settings, which the route tour
+// takes no step of, under alice's sign-in: a label and a session for PUT, and an empty body for
+// DELETE, whose actor is optional.
+func newIssueSettingsBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
+	t.Helper()
+	if entry.Method == http.MethodDelete {
+		return tourRequest{Body: map[string]any{}, As: tourPerson("alice")}
+	}
+	n := rig.sequence.Add(1)
+	return tourRequest{
+		Body: map[string]any{"label": fmt.Sprintf("Keyed new-issue label %d", n), "session": fmt.Sprintf("session-keyed-new-issue-%d", n)},
+		As:   tourPerson("alice"),
+	}
 }
 
 // keyedRefusalOwner makes the object request writes the session's own: the author of the post or
@@ -616,12 +635,15 @@ func controllerBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) t
 	}
 }
 
-// cleanValueOf is the clean value of entry's field in request: the broker's own session for a
-// branch whose act names it, the value the route's ordinary request already holds there, or one of
-// the rig's own: for an actor of row 1, the session the tour's fixtures write as.
+// cleanValueOf is the clean value of entry's field in request: the broker's or the daemon's own
+// session for a branch whose act names it, the value the route's ordinary request already holds
+// there, or one of the rig's own: for an actor of row 1, the session the tour's fixtures write as.
 func (rig *keyedRefusalRig) cleanValueOf(entry identifierEntry, request tourRequest) string {
 	if strings.HasSuffix(entry.Branch, "broker-own-session") {
 		return brokerTestSession
+	}
+	if strings.HasSuffix(entry.Branch, "no-person-own-session") {
+		return keyedRefusalDaemonSession
 	}
 	if entry.Branch == "own-session" {
 		return request.Path["session_id"]
@@ -699,8 +721,9 @@ func heldValueOf(field string, request tourRequest) string {
 
 // callerOf is the credential entry's branch sends its field under: the broker's token acting for
 // its own session, whether the body names that session or another (its approve-only token on a
-// route a box sign-in with approve may not call, since it creates or approves a credential),
-// alice's personal token holding person and approve, on row 1 the bearer token the route's
+// route a box sign-in with approve may not call, since it creates or approves a credential), the
+// Legion daemon's token admitted as the project's controller, alice's personal token holding
+// person and approve, her token holding settings alone, on row 1 the bearer token the route's
 // request chose or else the shared agent token a body names its session under, and the route's
 // own otherwise.
 func (rig *keyedRefusalRig) callerOf(entry identifierEntry, own tourCaller) tourCaller {
@@ -710,8 +733,14 @@ func (rig *keyedRefusalRig) callerOf(entry identifierEntry, own tourCaller) tour
 			return tourCaller{Token: keyedRefusalApproveOnlyToken, Broker: rig.broker}
 		}
 		return tourCaller{Token: keyedRefusalBrokerToken, Broker: rig.broker}
+	case strings.HasSuffix(entry.Branch, "no-person-own-session"), strings.HasSuffix(entry.Branch, "no-person-other-session"):
+		return tourCaller{Token: keyedRefusalDaemonToken, Broker: rig.daemon}
+	case strings.HasSuffix(entry.Branch, "no-person-token"):
+		return tourBearer(rig.settingsOnlyToken)
 	case strings.HasSuffix(entry.Branch, "person-token"):
 		return tourBearer(rig.approveToken)
+	case entry.Row == 1 && own.Token == "" && rig.needsSettings(entry):
+		return tourBearer(rig.settingsToken)
 	case entry.Row == 1 && own.Token == "":
 		return tourBearer("agent-token")
 	}
@@ -725,6 +754,46 @@ func (rig *keyedRefusalRig) createsCredential(entry identifierEntry) bool {
 	arm, _, _ := strings.Cut(entry.Branch, "/")
 	state, isState := strings.CutPrefix(arm, "state:")
 	return route.CreatesCredential || (isState && slices.Contains(route.CreatesCredentialStates, state))
+}
+
+// needsSettings is whether entry's route holds its writer to the settings scope, which a broker
+// token holds nowhere: such a route admits that token only as its project's controller.
+func (rig *keyedRefusalRig) needsSettings(entry identifierEntry) bool {
+	route := rig.mounted[entry.Method+" "+entry.Pattern]
+	return slices.Contains(route.OAuthScopes, model.ScopeSettings) || route.OAuthAlternative == controllerRule
+}
+
+// controllerSeeded names the broker token's own session, or the daemon token's on a branch of a
+// credential that proves a session and holds no person scope, the controller of the project the
+// request's path names, so the controller rule admits that token on a settings write. A daemon
+// branch's request then presents a daemon token bound to that project alone, since a
+// project-bound token's caller project must be the project the rule admits it on
+// (projectControllerMatches).
+func (rig *keyedRefusalRig) controllerSeeded(t *testing.T, entry identifierEntry, request tourRequest) tourRequest {
+	t.Helper()
+	project := request.Path["key"]
+	session := brokerTestSession
+	daemon := strings.HasSuffix(entry.Branch, "no-person-own-session") || strings.HasSuffix(entry.Branch, "no-person-other-session")
+	switch {
+	case project == "":
+		return request
+	case daemon:
+		session = keyedRefusalDaemonSession
+	case !strings.HasPrefix(entry.Branch, "broker-") && !strings.Contains(entry.Branch, "/broker-"):
+		return request
+	}
+	seedExec(t, rig.database, "name "+session+" "+project+"'s controller", `insert into project_controllers
+		(project_key, session, written_at, publication_revision, published_session) values ($1, $2, now(), 1, $2)
+		on conflict (project_key) do update set session = excluded.session, published_session = excluded.published_session`,
+		project, session)
+	if daemon {
+		token := keyedRefusalDaemonToken + "-" + project
+		answer := liveDaemonToken(rig.daemon.jkt)
+		answer.Projects = []string{project}
+		rig.brokerTokens.Says(token, answer)
+		request.As = tourCaller{Token: token, Broker: rig.daemon}
+	}
+	return request
 }
 
 // sessionActorOf is a body's actor naming the session id.
@@ -814,7 +883,7 @@ func placeField(t *testing.T, entry identifierEntry, request tourRequest, value 
 		body["external_links"] = []map[string]string{{"url": value}}
 	case "design_gates[].artifact_id":
 		body["design_gates"] = []map[string]string{{"step": "spec", "artifact_id": value}}
-	case "name", "fix_check", "turn_id", "url", "config_fingerprint", "session", "status_session":
+	case "name", "fix_check", "turn_id", "url", "config_fingerprint", "session", "status_session", "label":
 		body[entry.Field] = value
 	default:
 		t.Fatalf("%s names a field this test does not place", entry.named())

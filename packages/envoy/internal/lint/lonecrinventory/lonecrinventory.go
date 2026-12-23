@@ -20,7 +20,8 @@
 // (body actor.id, row 1, unless notInventoried names the route, with no field or actor.id, and
 // every outer call of a body-actor entry point hands it nil or an actor the walk proves the server
 // built), of actingPerson or of actingPersonWithCredential, which reads ?session for it and which a
-// route may call itself (?session, row 2, with its HEAD entry beside a GET's), of
+// route may call itself, or of settingsWriter, which reads ?session for a writer without the person
+// scope (?session, row 2, with its HEAD entry beside a GET's), of
 // actSessionFromBody (body act actor.id, row 2), a read of the label filter (row 6, with its HEAD
 // entry), each call of warnOfALoneCR or of a loneCR<Field>Refusal helper outside the boundaries
 // (unless notInventoried names the route and the field the helper's first argument names, and the
@@ -107,6 +108,7 @@ const (
 	unboundBodyActor  = "api.bearerSessionActor"
 	actSessionQuery   = "api.server.actingPerson"
 	actSessionReader  = "api.server.actingPersonWithCredential"
+	settingsSession   = "api.server.settingsWriter"
 	actSessionBody    = "api.actSessionFromBody"
 	actSessionWarning = "api.warnLoneCRActSession"
 )
@@ -136,9 +138,12 @@ var refusalHelpers = map[int]string{
 	19: "api.loneCRDesignGateArtifactRefusal",
 	20: "api.loneCRProjectControllerSessionRefusal",
 	21: "api.loneCRResultScreenshotsRefusal",
+	22: "api.loneCRNewIssueSettingsRefusal",
 }
 
-// bodyActorEntrySymbols are the shared entry points into bearerSessionActor's unbound branch.
+// bodyActorEntrySymbols are the shared entry points into bearerSessionActor's unbound branch. The
+// actor settingsWriter builds from ?session is no body's: its own refusal is the ?session row's,
+// so only the actor a route hands it is a body actor.
 var bodyActorEntrySymbols = map[string]bool{
 	"api.server.requireActor":        true,
 	"api.server.actorFrom":           true,
@@ -148,6 +153,7 @@ var bodyActorEntrySymbols = map[string]bool{
 	"api.server.correctionActor":     true,
 	"api.server.subscriptionRemover": true,
 	"api.server.askFollowerActor":    true,
+	settingsSession:                  true,
 	unboundBodyActor:                 true,
 }
 
@@ -155,6 +161,7 @@ var boundaryFunctions = map[string]bool{
 	unboundBodyActor:  true,
 	actSessionQuery:   true,
 	actSessionReader:  true,
+	settingsSession:   true,
 	actSessionBody:    true,
 	actSessionWarning: true,
 }
@@ -1240,13 +1247,15 @@ func (r reach) allOuterActorsBuilt() bool {
 
 // actSessionQueryReached names the ?session boundary the route reaches: actingPerson, or else
 // actingPersonWithCredential, which reads ?session for actingPerson and which a route may call
-// itself; "" for neither.
+// itself, or else settingsWriter; "" for none.
 func (r reach) actSessionQueryReached() string {
 	switch {
 	case r.functions[actSessionQuery]:
 		return actSessionQuery
 	case r.functions[actSessionReader]:
 		return actSessionReader
+	case r.functions[settingsSession]:
+		return settingsSession
 	}
 	return ""
 }

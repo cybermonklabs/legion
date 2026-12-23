@@ -13646,11 +13646,7 @@ var identifierTreeV1Routes = sync.OnceValues(func() (identifierV1Routes, error) 
 	if len(src) == 0 {
 		return nil, fmt.Errorf("no route file under %s", identifierAPIDir)
 	}
-	awaiting, err := fieldRowAwaitingV2()
-	if err != nil {
-		return nil, err
-	}
-	return identifierParseV1Routes(src, identifierAPIStringConstant, func(route string) bool { return awaiting[route] })
+	return identifierParseV1Routes(src, identifierAPIStringConstant, func(route string) bool { return fieldRowAwaitingV2[route] })
 })
 
 // identifierAPIStringConstant is the value of package api's string constant name.

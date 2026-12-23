@@ -565,7 +565,7 @@ func TestABodyActorIDWithALoneCRIsRefusedBeforeAnyWrite(t *testing.T) {
 	listener := &loneCRHTTPProbe{}
 	listenerServer := httptest.NewServer(listener.wrap(sessionListenerHandler(t, &sessionsLive, &sends)))
 	testcleanup.Add(t, listenerServer.Close)
-	deliveries := newLoneCRFieldRig(t, testServerOptions{envoyURL: listenerServer.URL},
+	deliveries := newLoneCRFieldRig(t, testServerOptions{envoyURL: listenerServer.URL, relay: true},
 		loneCRFieldProbe{name: "listener", read: func(*testing.T) string { return listener.snapshot() }})
 	deliveries.logs = logs
 	runLoneCRFieldCases(t, deliveries, loneCRRow1DeliveryCases)
@@ -603,6 +603,10 @@ type loneCRActRoute struct {
 	personEntry    string
 	brokerEntry    string
 	otherEntry     string
+	// settingsWriter: the route's handler calls settingsWriter, whose own ?session read a token
+	// holding settings and not person and the project's controller daemon take; their entries
+	// are personEntry's with the credential in place of person-token.
+	settingsWriter bool
 	prepare        func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (method, path string, body map[string]any, check func(t *testing.T, before, after loneCRStateSnapshot))
 }
 
@@ -620,15 +624,28 @@ func loneCRActCases(routes []loneCRActRoute) []loneCRFieldCase {
 		case route.skipsCompare:
 			credentials = append(credentials, "broker-other-session")
 		}
+		if route.settingsWriter {
+			credentials = append(credentials, "no-person-token", "no-person-own-session")
+		}
 		for _, credential := range credentials {
-			broker := credential != "person-token"
+			broker := strings.HasPrefix(credential, "broker-")
 			entry := route.personEntry
+			via := route.via
 			row := loneCRFieldCase{
 				fieldTerms: terms, code: "ACT_SESSION_INPUT", keyed: route.keyed, ordinaryStatus: route.ordinaryStatus,
 				refuses: loneCRAllFourRefused, base: "SIDEAAA-ACTING",
 			}
 			mismatch := loneCRCompatAnswer{status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"}
 			switch {
+			case credential == "no-person-token":
+				entry, via = strings.TrimSuffix(route.personEntry, "person-token")+credential, []string{"settingsWriter"}
+				row.refuses, row.compat = loneCRThreeRefused, loneCROnlyCompat("ACTOR_KIND")
+			case credential == "no-person-own-session":
+				entry, via = strings.TrimSuffix(route.personEntry, "person-token")+credential, []string{"settingsWriter"}
+				row.base = loneCRDaemonSession
+				row.forms = []string{loneCRFormInterior, loneCRFormLeading, loneCRFormTrailing, loneCRFormOnly, loneCRFormOrdinary}
+				row.refuses = []string{loneCRFormLeading, loneCRFormTrailing, loneCRFormOnly}
+				row.compat = map[string]loneCRCompatAnswer{loneCRFormInterior: mismatch}
 			case credential == "broker-other-session":
 				entry = route.otherEntry
 				row.forms = []string{loneCRFormInterior, loneCRFormLeading, loneCRFormTrailing, loneCRFormOrdinary}
@@ -655,7 +672,7 @@ func loneCRActCases(routes []loneCRActRoute) []loneCRFieldCase {
 			}
 			row.name = route.name + " " + field + " " + route.branch + credential
 			row.entryID = entry
-			row.row12 = loneCRTriples("2", route.branch+credential, route.via...)
+			row.row12 = loneCRTriples("2", route.branch+credential, via...)
 			row.arrange = func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
 				var actor map[string]any
 				switch {
@@ -673,7 +690,12 @@ func loneCRActCases(routes []loneCRActRoute) []loneCRFieldCase {
 					path = loneCRWithQuery(path, "session", sent)
 				}
 				var request *http.Request
-				if broker {
+				switch {
+				case credential == "no-person-token":
+					request = loneCRJSONRequest(t, method, path, body, "", rig.settingsOnly.Token, "")
+				case credential == "no-person-own-session":
+					request = rig.caller.presenting(t, method, path, rig.daemonTokenFor(t, loneCRPathProject(t, path)), body)
+				case broker:
 					token := rig.brokerToken
 					switch {
 					case route.approve:
@@ -682,7 +704,7 @@ func loneCRActCases(routes []loneCRActRoute) []loneCRFieldCase {
 						token = rig.approveOnlyToken
 					}
 					request = rig.caller.presenting(t, method, path, token, body)
-				} else {
+				default:
 					request = loneCRJSONRequest(t, method, path, body, "", rig.personal.Token, "")
 				}
 				return loneCRFieldAttempt{
@@ -698,6 +720,20 @@ func loneCRActCases(routes []loneCRActRoute) []loneCRFieldCase {
 		}
 	}
 	return cases
+}
+
+// loneCRDaemonSession is the session the field rig's Legion daemon token proves (liveDaemonToken).
+const loneCRDaemonSession = legionDaemonSessionPrefix + brokerTestProject
+
+// loneCRPathProject is the project key a /api/v{1,2}/projects/{key} path names.
+func loneCRPathProject(t *testing.T, path string) string {
+	t.Helper()
+	route, _, _ := strings.Cut(path, "?")
+	parts := strings.Split(route, "/")
+	if len(parts) < 5 || parts[3] != "projects" {
+		t.Fatalf("%s names no project", path)
+	}
+	return parts[4]
 }
 
 func loneCRWithActor(body map[string]any, actor map[string]any) map[string]any {
@@ -765,19 +801,31 @@ var loneCRRow2Routes = []loneCRActRoute{
 		prepare: loneCRPersonRewordPrepare,
 	},
 	{
-		name: "PATCH /api/v2/projects/{key}", branch: "default_assignee/", via: []string{"actingPerson"}, keyed: true,
+		name: "PATCH /api/v2/projects/{key}", branch: "default_assignee/", via: []string{"actingPerson"}, keyed: true, settingsWriter: true,
 		personEntry: "r02-patch-api-v2-projects-key-q-session-default-assignee-person-token", brokerEntry: "r02-patch-api-v2-projects-key-q-session-default-assignee-broker-own-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
-			return http.MethodPatch, "/api/v2/projects/" + rig.nextProject(t, "BDA"), map[string]any{"default_assignee": "bob"}, loneCRChanged("events")
+			project := rig.nextProject(t, "BDA")
+			rig.seedBrokerController(t, project)
+			return http.MethodPatch, "/api/v2/projects/" + project, map[string]any{"default_assignee": "bob"}, loneCRChanged("events")
 		},
 	},
 	{
-		name: "PATCH /api/v2/projects/{key}", branch: "proven_sessions/", via: []string{"actingPerson"}, keyed: true,
+		name: "PATCH /api/v2/projects/{key}", branch: "proven_sessions/", via: []string{"actingPerson"}, keyed: true, settingsWriter: true,
 		personEntry: "r02-patch-api-v2-projects-key-q-session-proven-sessions-person-token", brokerEntry: "r02-patch-api-v2-projects-key-q-session-proven-sessions-broker-own-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			project := rig.nextProject(t, "BPS")
+			rig.seedBrokerController(t, project)
 			wantStatus(t, "prove the project's sessions", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"proven_sessions": true}, brokerTestPerson), http.StatusOK)
 			return http.MethodPatch, "/api/v2/projects/" + project, map[string]any{"proven_sessions": false}, loneCRChanged("events")
+		},
+	},
+	{
+		name: "PUT /api/v1/projects/{key}/default-assignee", via: []string{"actingPerson"}, settingsWriter: true,
+		personEntry: "r02-put-api-v1-projects-key-default-assignee-q-session-person-token", brokerEntry: "r02-put-api-v1-projects-key-default-assignee-q-session-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			project := rig.nextProject(t, "BDV")
+			rig.seedBrokerController(t, project)
+			return http.MethodPut, "/api/v1/projects/" + project + "/default-assignee", map[string]any{"assignee": "bob"}, loneCRChanged("events")
 		},
 	},
 	{
@@ -1107,6 +1155,87 @@ func loneCROwnedProject(t *testing.T, rig *loneCRFieldRig) string {
 
 var loneCRRow2Cases = loneCRActCases(slices.Concat(loneCRRow2Routes, loneCRReaderRoutes))
 
+// loneCRRow1SettingsCases send a body actor.id on the writes that hold their writer to the settings
+// scope, under a personal token of the person's that proves no session and holds settings: each
+// reaches bearerSessionActor's unbound branch, which the shared token, holding no scope, no longer
+// reaches there.
+var loneCRRow1SettingsCases = []loneCRFieldCase{
+	loneCRSettingsActorCase(1, http.MethodPut, "/settings/new-issue", http.StatusOK),
+	loneCRSettingsActorCase(2, http.MethodPut, "/settings/new-issue", http.StatusOK),
+	loneCRSettingsActorCase(1, http.MethodDelete, "/settings/new-issue", http.StatusNoContent),
+	loneCRSettingsActorCase(2, http.MethodDelete, "/settings/new-issue", http.StatusNoContent),
+	loneCRSettingsActorCase(1, http.MethodDelete, "/projects/{key}/legion/daemon", http.StatusNoContent),
+	loneCRSettingsActorCase(2, http.MethodDelete, "/projects/{key}/legion/daemon", http.StatusNoContent),
+	loneCRPatchNoPersonActorCase("default_assignee"),
+	loneCRPatchNoPersonActorCase("proven_sessions"),
+}
+
+// loneCRPatchNoPersonActorCase is the body actor.id row of PATCH /api/v2/projects/{key}'s settings
+// arm under the person's token holding settings and not person, whose body actor settingsWriter
+// hands requireActor (v2_projects.go:166-167).
+func loneCRPatchNoPersonActorCase(arm string) loneCRFieldCase {
+	branch := arm + "/no-person-token"
+	return loneCRFieldCase{
+		name: "PATCH /api/v2/projects/{key} actor.id " + branch, entryID: "r01-patch-api-v2-projects-key-actor-id-" + strings.ReplaceAll(arm, "_", "-") + "-no-person-token",
+		row12:      loneCRTriples("1", branch, append([]string{"settingsWriter"}, loneCRRequireActorVia...)...),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+			project := rig.nextProject(t, "BNP")
+			body := map[string]any{"default_assignee": "bob"}
+			if arm == "proven_sessions" {
+				wantStatus(t, "prove the project's sessions", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"proven_sessions": true}, brokerTestPerson), http.StatusOK)
+				body = map[string]any{"proven_sessions": false}
+			}
+			body["actor"] = loneCRSessionActor(sent)
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, http.MethodPatch, "/api/v2/projects/"+project, body, "", rig.settingsOnly.Token, ""),
+				check:   loneCREventsChanged,
+			}
+		},
+	}
+}
+
+// loneCRSettingsActorCase is the body actor.id row of a settings write: the new-issue writes, keyed
+// at /api/v2, and the legion daemon's removal, an OfINFRA979 row keyed at neither version, which
+// records its actor through recordedActor and needs a daemon to remove.
+func loneCRSettingsActorCase(version int, method, pattern string, ordinary int) loneCRFieldCase {
+	prefix := fmt.Sprintf("/api/v%d", version)
+	legion := strings.HasSuffix(pattern, "/legion/daemon")
+	via, table := loneCRRequireActorVia, "new_issue_settings"
+	if legion {
+		via, table = []string{"recordedActor", "bearerSessionActor"}, "legion_settings"
+	}
+	slug := strings.NewReplacer("/", "-", "{", "", "}", "").Replace(strings.TrimPrefix(pattern, "/"))
+	return loneCRFieldCase{
+		name: method + " " + prefix + pattern + " actor.id", entryID: fmt.Sprintf("r01-%s-api-v%d-%s-actor-id", strings.ToLower(method), version, slug),
+		row12:      loneCRTriples("1", "default", via...),
+		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: version == 2 && !legion, ordinaryStatus: ordinary,
+		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
+		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
+			path := prefix + pattern
+			body := map[string]any{"actor": loneCRSessionActor(sent)}
+			switch {
+			case legion:
+				project := rig.nextProject(t, "BLD")
+				nameLegionDaemon(t, rig.handler, project, "http://legion-"+strings.ToLower(project)+".internal:13370")
+				path = strings.Replace(path, "{key}", project, 1)
+			case method == http.MethodPut:
+				body["label"], body["session"] = "Keyed new-issue label", ""
+			default:
+				wantStatus(t, "store the new-issue settings the removal takes", dispatchRequest(t, rig.handler, http.MethodPut, prefix+pattern,
+					map[string]any{"label": "Removed new-issue label", "session": ""}, brokerTestPerson), http.StatusOK)
+			}
+			return loneCRFieldAttempt{
+				request: loneCRJSONRequest(t, method, path, body, "", rig.personal.Token, ""),
+				check: func(t *testing.T, _ *httptest.ResponseRecorder, before, after loneCRStateSnapshot) {
+					assertLoneCRSomeTableChanged(t, "the ordinary write", before, after, table)
+				},
+			}
+		},
+	}
+}
+
 var loneCRRow2SubscriberCases = loneCRActCases([]loneCRActRoute{
 	{
 		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id}", branch: "other-session/", via: []string{"subscriptionRemover", "actingPerson"}, ordinaryStatus: http.StatusNoContent,
@@ -1191,6 +1320,7 @@ func TestAnActSessionWithALoneCRIsRefusedOnWritesAndReadOnReads(t *testing.T) {
 		}})
 	rig.logs = logs
 	runLoneCRFieldCases(t, rig, loneCRRow2Cases)
+	runLoneCRFieldCases(t, rig, loneCRRow1SettingsCases)
 	runLoneCRFieldCases(t, rig, loneCRRow2ReadCases)
 
 	subscriberURL, subscriberListener := newFakeListener(t, map[string][]string{}, nil)

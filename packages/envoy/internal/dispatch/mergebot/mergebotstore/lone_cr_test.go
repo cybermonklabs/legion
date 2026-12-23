@@ -44,7 +44,7 @@ func loneCRTexts() []loneCRText {
 func landingStaging(t *testing.T, s *mergebotstore.Store, repo string) mergebot.Staging {
 	t.Helper()
 	g := mergebot.Staging{Repo: repo, ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mergebot.ModeLand}
-	if ok, err := s.StartStaging(t.Context(), g); !ok || err != nil {
+	if ok, err := s.StartStaging(t.Context(), g, nil); !ok || err != nil {
 		t.Fatalf("StartStaging = %v, %v", ok, err)
 	}
 	return g

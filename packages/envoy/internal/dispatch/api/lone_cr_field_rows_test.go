@@ -23,12 +23,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -145,6 +147,7 @@ func declaredLoneCRFieldCoverage() loneCRFieldCoverage {
 		loneCRRow1SubscriberCases,
 		loneCRRow1BoundCases,
 		loneCRRow2Cases,
+		loneCRRow1SettingsCases,
 		loneCRRow2SubscriberCases,
 		loneCRRow2ReadCases,
 	} {
@@ -234,6 +237,11 @@ type loneCRFieldRig struct {
 	approveToken     string
 	approveOnlyToken string
 	personal         agentTokenResponse
+	// settingsOnly holds settings and not person; broker answers for the Legion daemon tokens
+	// daemonTokenFor binds to one project each: the two credentials that take settingsWriter's own
+	// ?session read.
+	settingsOnly agentTokenResponse
+	broker       *ciphertokentest.StubBroker
 
 	stream       *agentstream.Memory
 	live         *liveRegistry
@@ -271,7 +279,7 @@ func newLoneCRBrokerFieldRig(t *testing.T, options testServerOptions, probes ...
 	brokerRig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
 	brokerRig.broker.Says(approveToken, signInApproveAnswer(caller.jkt))
 	brokerRig.broker.Says(approveOnlyToken, approveOnlyAnswer(caller.jkt))
-	personal := mintPersonalToken(t, brokerRig.handler, brokerTestPerson, actingTokenName, nil)
+	personal := mintPersonalToken(t, brokerRig.handler, brokerTestPerson, actingTokenName, append(defaultTokenScopes(model.Scopes), model.ScopeSettings))
 	return &loneCRFieldRig{
 		handler:          brokerRig.handler,
 		database:         brokerRig.database,
@@ -283,6 +291,8 @@ func newLoneCRBrokerFieldRig(t *testing.T, options testServerOptions, probes ...
 		approveToken:     approveToken,
 		approveOnlyToken: approveOnlyToken,
 		personal:         personal,
+		settingsOnly:     mintPersonalToken(t, brokerRig.handler, brokerTestPerson, "lone-cr-settings-only", []string{model.ScopeSettings}),
+		broker:           brokerRig.broker,
 		revisions:        map[string]int{},
 		cachedProj:       map[string]string{},
 		fixtures:         map[string]string{},
@@ -314,6 +324,35 @@ func (rig *loneCRFieldRig) nextProject(t *testing.T, prefix string) string {
 	key := fmt.Sprintf("%s%c%c", prefix, 'A'+(rig.projects/26)%26, 'A'+rig.projects%26)
 	createTestProject(t, rig.handler, key)
 	return key
+}
+
+// seedBrokerController names the broker token's own session the project's controller, so the
+// controller rule admits that token on a settings write, a scope no broker token holds.
+func (rig *loneCRFieldRig) seedBrokerController(t *testing.T, project string) {
+	t.Helper()
+	rig.seedController(t, project, brokerTestSession)
+}
+
+// seedController names session the project's controller, in place of any it names.
+func (rig *loneCRFieldRig) seedController(t *testing.T, project, session string) {
+	t.Helper()
+	seedExec(t, rig.database, "name "+session+" "+project+"'s controller", `insert into project_controllers
+		(project_key, session, written_at, publication_revision, published_session) values ($1, $2, now(), 1, $2)
+		on conflict (project_key) do update set session = excluded.session, published_session = excluded.published_session`,
+		project, session)
+}
+
+// daemonTokenFor is a broker-issued Legion daemon token bound to project alone, proving
+// loneCRDaemonSession, which it names the project's controller: a project-bound token's caller
+// project must be the project the controller rule admits it on (projectControllerMatches).
+func (rig *loneCRFieldRig) daemonTokenFor(t *testing.T, project string) string {
+	t.Helper()
+	token := "lone-cr-daemon-token-" + project
+	answer := liveDaemonToken(rig.caller.jkt)
+	answer.Projects = []string{project}
+	rig.broker.Says(token, answer)
+	rig.seedController(t, project, loneCRDaemonSession)
+	return token
 }
 
 func (rig *loneCRFieldRig) project(t *testing.T, name string) string {
@@ -367,6 +406,7 @@ func (rig *loneCRFieldRig) snapshot(t *testing.T) loneCRStateSnapshot {
 	if rig.served != nil {
 		awaitBackgroundWrites(t, rig.served)
 	}
+	awaitLoneCRDeliveriesSettled(t, rig.database)
 	tables := databaseFingerprint(t, rig.database)
 	// Authentication bookkeeping is written when a request proves its credential, before
 	// route validation decides whether to accept or refuse; exclude it from route effects. A
@@ -393,6 +433,25 @@ func (rig *loneCRFieldRig) snapshot(t *testing.T) loneCRStateSnapshot {
 		probes[probe.name] = probe.read(t)
 	}
 	return loneCRStateSnapshot{tables: tables, probes: probes}
+}
+
+// awaitLoneCRDeliveriesSettled waits, where a delivery intent is pending or an outbox holds the
+// publisher hold, until the relay settles every intent and the outbox publishes what it can: the
+// relay writes an earlier request's delivery, and the outbox the delivered_to tuples of an earlier
+// request's events (outbox/delivered_graph.go), after that request answered, which would otherwise
+// land inside a later request's snapshot window. With neither, nothing writes after an answer.
+func awaitLoneCRDeliveriesSettled(t *testing.T, database *store.Store) {
+	t.Helper()
+	var owed bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select 1 from delivery_intents where state = 'pending')
+		    or exists (select 1 from duty_holds where name = 'dispatch-outbox' and expires_at > now())
+	`).Scan(&owed); err != nil {
+		t.Fatalf("read whether a delivery intent is pending or an outbox publishes: %v", err)
+	}
+	if owed {
+		awaitRelayAndOutboxIdle(t, database)
+	}
 }
 
 func assertLoneCRSnapshotUnchanged(t *testing.T, label string, before, after loneCRStateSnapshot, allowTables ...string) {

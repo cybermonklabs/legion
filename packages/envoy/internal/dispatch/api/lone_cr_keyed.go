@@ -416,6 +416,23 @@ func loneCRV2ActBodyRule[T any](actorOf func(T) *model.Actor) loneCRRule {
 	}
 }
 
+// loneCRV2NewIssueSettingsRule holds the new-issue settings' write to putNewIssueSettings' order:
+// the body actor first, and the label and session only once the body names both, since a body
+// that leaves one out is refused for it first.
+func loneCRV2NewIssueSettingsRule(_ *server, r *http.Request, caller model.Actor, human bool, _ *keyedBody) error {
+	input := v2Body[putNewIssueSettingsInput](r)
+	if err := loneCRCheckBodyActor(caller, human, input.Actor); err != nil {
+		return err
+	}
+	decoded, _ := decodedV2(r)
+	label, hasLabel := decoded.members["label"]
+	session, hasSession := decoded.members["session"]
+	if !hasLabel || !hasSession || string(label) == "null" || string(session) == "null" {
+		return nil
+	}
+	return loneCRNewIssueSettingsRefusal(input.Label, input.Session)
+}
+
 func loneCRV2ArtifactRenameRule(_ *server, r *http.Request, caller model.Actor, human bool, _ *keyedBody) error {
 	body := v2Body[renameArtifactInput](r)
 	if err := loneCRCheckCorrection(r, caller, human, body.Actor); err != nil {
@@ -666,9 +683,30 @@ func loneCRV2MarksRule(_ *server, r *http.Request, caller model.Actor, _ bool, _
 func loneCRV2ProjectPatchRule(_ *server, r *http.Request, caller model.Actor, human bool, _ *keyedBody) error {
 	body := v2Body[patchProjectV2Input](r)
 	if body.DefaultAssignee != nil || (body.ProvenSessions != nil && !*body.ProvenSessions) {
-		return loneCRCheckActQuery(r, caller)
+		return loneCRCheckSettingsWriter(r, caller, human, body.Actor)
 	}
 	return loneCRCheckBodyActor(caller, human, body.Actor)
+}
+
+// loneCRCheckSettingsWriter holds a write to settingsWriter's order: a caller holding the person
+// scope has actingPerson's ?session check, a body that names a writer has its actor's, and any
+// other caller has its ?session refused against the session its credential proved, but for a CR
+// alone from a credential that proved none, which the handler refuses 400 ACTOR_KIND.
+func loneCRCheckSettingsWriter(r *http.Request, caller model.Actor, human bool, supplied *model.Actor) error {
+	if caller.Credential.Holds(model.ScopePerson) {
+		return loneCRCheckActQuery(r, caller)
+	}
+	if actorNamesWriter(supplied) {
+		return loneCRCheckBodyActor(caller, human, supplied)
+	}
+	sent, proven := requestSessionSent(r), ""
+	if caller.Credential != nil {
+		proven = caller.Credential.Session
+	}
+	if strings.TrimSpace(sent) == "" && proven == "" {
+		return nil
+	}
+	return loneCRActSessionRefusal("session", sent, proven)
 }
 
 func loneCRV2ProjectControllerRule(s *server, r *http.Request, caller model.Actor, human bool, _ *keyedBody) error {

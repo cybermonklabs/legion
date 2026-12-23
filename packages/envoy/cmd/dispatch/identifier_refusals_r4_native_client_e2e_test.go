@@ -117,16 +117,16 @@ func r4NativeExactStringPerm(ruleID, path string, transform func(bVal string) (s
 
 // r4NativeComposedCopies permits, in cfg, which compares right's attempt set with left's, H's value
 // wherever transform changes B's: at each attempt row's and receipt's error, resolve_error,
-// payload.error and payload.title, at each copy of one in the rows a window of left changed
-// (r4WindowCopies), and in each notification of that window that carries one at $.payload.error or
-// $.payload.title (r4EffectCopiesOf). Each must be exactly transform of B's value, and H's equal to
-// B's fails, so a change that composes two rules reaches every copy as a single rule's change does
-// (r4NativeAttemptComparison). It answers the error of a window whose two sides hold different
-// numbers of such notifications.
+// payload.error and payload.title, and each delivery intent's last_error, at each copy of one in
+// the rows a window of left changed (r4WindowCopies), and in each notification of that window that
+// carries one at $.payload.error or $.payload.title (r4EffectCopiesOf). Each must be exactly
+// transform of B's value, and H's equal to B's fails, so a change that composes two rules reaches
+// every copy as a single rule's change does (r4NativeAttemptComparison). It answers the error of a
+// window whose two sides hold different numbers of such notifications.
 func r4NativeComposedCopies(cfg *r4ComparisonConfig, left, right r4NativeAttemptSet, ruleID string, transform func(string) string) error {
 	derive := func(bVal string) (string, error) { return transform(bVal), nil }
 	check := r4NativeExactStringPerm(ruleID, "", derive).Check
-	fields := []string{"error", "resolve_error", "payload.error", "payload.title"}
+	fields := []string{"error", "resolve_error", "last_error", "payload.error", "payload.title"}
 	for table, rows := range left.obs.Tables {
 		for _, row := range rows {
 			for _, field := range fields {
@@ -142,7 +142,7 @@ func r4NativeComposedCopies(cfg *r4ComparisonConfig, left, right r4NativeAttempt
 		}
 	}
 	sources := map[string][]r4EffectCopySource{}
-	for _, c := range r4WindowCopies(left.obs, right.obs, []string{"message_deliveries", "events"}, fields...) {
+	for _, c := range r4WindowCopies(left.obs, right.obs, []string{"message_deliveries", "delivery_intents", "events"}, fields...) {
 		if value, _ := c.value.(string); transform(value) != value {
 			cfg.TablePermissions = append(cfg.TablePermissions, r4TablePermission{RuleID: ruleID, Location: c.location(), Check: check})
 			sources[c.answer] = append(sources[c.answer], r4EffectCopySource{RuleID: ruleID, Stored: c.location(), Transform: derive})
@@ -1482,7 +1482,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				return strings.ReplaceAll(bVal, tc.rawReason, tc.wantProj), nil
 			}
 			var sources []r4EffectCopySource
-			for _, c := range r4WindowCopies(lObs, hObs, []string{"message_deliveries", "events"}, "error", "payload.error") {
+			for _, c := range r4WindowCopies(lObs, hObs, []string{"message_deliveries", "delivery_intents", "events"}, "error", "last_error", "payload.error") {
 				if value, _ := c.value.(string); strings.Contains(value, tc.rawReason) {
 					bh.TablePermissions = append(bh.TablePermissions, r4TablePermission{RuleID: "D27", Location: c.location(), Check: r4NativeExactStringPerm("D27", "", project).Check})
 					sources = append(sources, r4EffectCopySource{RuleID: "D27", Stored: c.location(), Transform: project})
@@ -1622,7 +1622,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	// answer's slot.
 	roleNotKeptCopies := func(left, right r4Observation, slots map[string]string) []r4PermittedTransform {
 		var out []r4PermittedTransform
-		for _, c := range r4WindowCopies(left, right, []string{"message_deliveries", "events"}, "error", "payload.error") {
+		for _, c := range r4WindowCopies(left, right, []string{"message_deliveries", "delivery_intents", "events"}, "error", "last_error", "payload.error") {
 			slot := slots[c.answer]
 			if value, _ := c.value.(string); slot != "" && strings.Contains(value, slot) {
 				out = append(out, r4PermittedTransform{RuleID: "D27", Location: c.location(), Kind: r4TransformWholeIdentifier, Slot: slot})
@@ -2448,11 +2448,16 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 			ID string `json:"id"`
 		}
 		_ = json.Unmarshal(cAns.body, &cOut)
+		// W writes the attempt's resolve_error before the create answers; B and H commit the attempt
+		// unresolved, and the relay, which the intent's insert wakes (delivery_intents_notify,
+		// store/migrations/20261222210717_delivery_intents.up.sql:84-92 at d00d0711), writes it as it
+		// settles the attempt in its first pass (api/relay_comment_intent.go:178-181 at d00d0711).
 		var cPtr *string
-		if err := s.Pool.QueryRow(context.Background(),
-			`SELECT resolve_error FROM comment_deliveries WHERE comment_id = $1 ORDER BY attempt ASC LIMIT 1`, cOut.ID).Scan(&cPtr); err != nil || cPtr == nil || *cPtr == "" {
-			t.Fatalf("%s %s missing comment_deliveries.resolve_error: %v", s.Role, tc.name, err)
-		}
+		r4NativeWaitUntil(t, 10*time.Second, s.Role+" "+tc.name+" comment_deliveries.resolve_error", func() bool {
+			return s.Pool.QueryRow(context.Background(),
+				`SELECT resolve_error FROM comment_deliveries WHERE comment_id = $1 ORDER BY attempt ASC LIMIT 1`, cOut.ID).Scan(&cPtr) == nil &&
+				cPtr != nil && *cPtr != ""
+		})
 		res.commentResolveErr = *cPtr
 
 		cReadAns, cReadObs, _, cReadLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{

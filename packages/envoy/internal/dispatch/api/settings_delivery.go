@@ -121,34 +121,6 @@ func optionalJobName(name *string) *string {
 	return &trimmed
 }
 
-func warnDeliverySettingsLoneCR(r *http.Request, input *deliverySettingsInput) {
-	for _, text := range []struct {
-		name  string
-		value *string
-	}{
-		{"deploy_workflow_path", &input.DeployWorkflowPath},
-		{"production_apply_step_name", input.ProductionApplyStepName},
-		{"pr_checks_workflow_path", &input.PRChecksWorkflowPath},
-		{"staging_e2e_job_name", input.StagingE2EJobName},
-		{"staging_apply_job_name", input.StagingApplyJobName},
-		{"pr_checks_rollup_job_name", input.PRChecksRollupJobName},
-	} {
-		if text.value != nil {
-			warnOfALoneCR(r, text.name, *text.value)
-		}
-	}
-	for _, list := range []struct {
-		name   string
-		values []string
-	}{
-		{"production_job_names", input.ProductionJobNames},
-		{"population_authors", input.PopulationAuthors},
-		{"excluded_repos", input.ExcludedRepos},
-	} {
-		warnOfALoneCR(r, list.name, list.values...)
-	}
-}
-
 func trimmedProductionJobNames(raw []string) ([]string, string) {
 	if len(raw) == 0 {
 		return nil, "production_job_names must name at least one job"

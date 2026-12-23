@@ -5573,14 +5573,22 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			}
 		}
 
+		// W writes an API held-WARN line at the comment's create and the outbox's line later; B and H
+		// write the outbox's alone, since the relay sends a mention after the write commits
+		// (8c455a1c, #10316), so the wait holds W to both and B and H to the outbox's.
 		const (
 			apiMarker    = "dispatch: a comment mention's send waits behind an earlier event of its owner"
 			outboxMarker = "dispatch outbox: a fallback copy of a mention waits behind an earlier event of its owner"
 		)
 		apiLines := map[string]string{}
 		outboxLines := map[string]string{}
+		writesAPILine := role == "W"
+		sites := role + " the outbox held-WARN site for every control"
+		if writesAPILine {
+			sites = role + " both API and outbox held-WARN sites for every control"
+		}
 
-		r4NativeWaitUntil(t, 95*time.Second, role+" both API and outbox held-WARN sites for every control", func() bool {
+		r4NativeWaitUntil(t, 95*time.Second, sites, func() bool {
 			out := eph.Stack.Process.Output.String()
 			if beforeLen > len(out) {
 				return false
@@ -5603,8 +5611,11 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 					}
 				}
 			}
-			return len(apiLines) == len(controls) && len(outboxLines) == len(controls)
+			return (!writesAPILine || len(apiLines) == len(controls)) && len(outboxLines) == len(controls)
 		})
+		if !writesAPILine && len(apiLines) > 0 {
+			t.Errorf("%s wrote an API held-WARN line for %d controls, which its build no longer writes", role, len(apiLines))
+		}
 
 		rows := map[string]map[string][]r4TableRow{}
 		for _, tc := range controls {
@@ -5675,22 +5686,15 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 	}
 
 	for _, tc := range controls {
-		apiH := parseSlogTextLine(hRes.apiLines[tc.name])
 		obxH := parseSlogTextLine(hRes.outboxLines[tc.name])
 		if raw {
-			apiL := parseSlogTextLine(leftRes.apiLines[tc.name])
 			obxL := parseSlogTextLine(leftRes.outboxLines[tc.name])
-			r4RequireRaw(t, "H D36 "+tc.name+" API held-WARN publish_error", "D36", apiL["publish_error"], apiH["publish_error"])
 			r4RequireRaw(t, "H D36 "+tc.name+" outbox held-WARN publish_error", "D36", obxL["publish_error"], obxH["publish_error"])
 			r4RequireRaw(t, "H D36 "+tc.name+" outbox held-WARN destination", "D36", obxL["destination"], obxH["destination"])
 		} else {
 			wantErr := tc.errText
 			if tc.hasLoneCR {
 				wantErr = r4NativeLoneCRWords
-			}
-			if apiH["publish_error"] != wantErr {
-				t.Errorf("H D36 %s API held-WARN publish_error mismatch (hasLoneCR=%v got_sha=%s want_sha=%s)",
-					tc.name, tc.hasLoneCR, sha256HexString(apiH["publish_error"])[:12], sha256HexString(wantErr)[:12])
 			}
 			if obxH["publish_error"] != wantErr {
 				t.Errorf("H D36 %s outbox held-WARN publish_error mismatch (hasLoneCR=%v got_sha=%s want_sha=%s)",
@@ -5699,20 +5703,27 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			if tc.destLoneCR && obxH["destination"] != r4NativeLoneCRWords {
 				t.Errorf("H D36 %s outbox held-WARN destination did not protect the whole lone-CR destination", tc.name)
 			}
-			if tc.hasLoneCR && (r4NativeHoldsLoneCR(apiH["publish_error"]) || r4NativeHoldsLoneCR(obxH["publish_error"])) {
+			if tc.hasLoneCR && r4NativeHoldsLoneCR(obxH["publish_error"]) {
 				t.Errorf("H D36 %s held-WARN still holds raw lone CR", tc.name)
 			}
 		}
 		if !tc.destLoneCR && obxH["destination"] != contracts.AgentTopicPrefix+"r4-d36-fb-"+tc.name {
 			t.Errorf("H D36 %s outbox held-WARN changed a clean destination", tc.name)
 		}
+		// Each build's held_warn stream holds the lines it wrote in order: W's API line and its
+		// outbox line, and B's and H's outbox line alone, so B-to-H reads the outbox line at 0.
 		observation := func(role string, res heldResult) r4OutputsBackground {
+			var held []r4LogEntry
+			if line := res.apiLines[tc.name]; line != "" {
+				held = append(held, r4OutputsLine(line, res.window))
+			}
+			held = append(held, r4OutputsLine(res.outboxLines[tc.name], res.window))
 			return r4OutputsBackground{
 				obs: r4Observation{
 					Role:    role,
 					Answers: map[string]identifierObservedAnswer{"setup:comment": res.setups[tc.name]},
 					Logs: map[string][]r4LogEntry{
-						"held_warn":            {r4OutputsLine(res.apiLines[tc.name], res.window), r4OutputsLine(res.outboxLines[tc.name], res.window)},
+						"held_warn":            held,
 						r4OutputsMetricsStream: {res.metrics},
 					},
 					Tables: res.rows[tc.name],
@@ -5735,12 +5746,11 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		var perms []r4PermittedTransform
 		if tc.hasLoneCR {
 			perms = append(perms,
-				r4PermittedTransform{RuleID: "D36", Location: r4LogLocation("held_warn", 0, "publish_error"), Kind: r4TransformWholeIdentifier, Slot: tc.errText},
-				r4PermittedTransform{RuleID: "D36", Location: r4LogLocation("held_warn", 1, "publish_error"), Kind: r4TransformWholeIdentifier, Slot: tc.errText})
+				r4PermittedTransform{RuleID: "D36", Location: r4LogLocation("held_warn", 0, "publish_error"), Kind: r4TransformWholeIdentifier, Slot: tc.errText})
 		}
 		if tc.destLoneCR {
 			perms = append(perms,
-				r4PermittedTransform{RuleID: "D36", Location: r4LogLocation("held_warn", 1, "destination"), Kind: r4TransformWholeIdentifier, Slot: badDest})
+				r4PermittedTransform{RuleID: "D36", Location: r4LogLocation("held_warn", 0, "destination"), Kind: r4TransformWholeIdentifier, Slot: badDest})
 		}
 		wb, bh := r4OutputsBackgroundConfigs(t, wSide, bSide, hSide,
 			map[string]string{"comment": "comments.id", "comment_id": "comments.id", "event_id": "events.id", "owner": "issues.key"}, nil)

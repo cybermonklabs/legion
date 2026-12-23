@@ -140,7 +140,7 @@ func TestARefusesEntryWhoseRouteMissesItsHelperIsReported(t *testing.T) {
 	t.Parallel()
 	const inventory = "unrefused.json"
 	expect(t, analysistest.TestData(), "testdata/"+inventory,
-		unrefused(inventory, 49, "r22-deliveries-unmapped (POST /api/v1/deliveries row=22): no refusal helper mapped for row"),
+		unrefused(inventory, 49, "r99-deliveries-unmapped (POST /api/v1/deliveries row=99): no refusal helper mapped for row"),
 		unrefused(inventory, 50, "r18-deliveries-turn-id (POST /api/v1/deliveries field=turn_id branch=json): write path does not call api.loneCRInterruptTurnIDRefusal"),
 		unrefused(inventory, 51, "r21-deliveries-screenshots (POST /api/v1/deliveries field=screenshots[] branch=json): api.loneCRResultScreenshotsRefusal is not declared yet"),
 	)
@@ -190,6 +190,15 @@ func TestTheInnerOfTwoLiteralsOnOneLineIsWalked(t *testing.T) {
 	t.Parallel()
 	expect(t, filepath.Join(analysistest.TestData(), "oneline"), InventoryFile,
 		at("api.go", 59, "reached identifier route/field/branch missing from internal/dispatch/api/testdata/identifier-inventory.json: POST /api/v1/wake: reaches api.loneCRFixCheckRefusal at internal/dispatch/api/api.go:53 with no matching inventory entry"))
+}
+
+// A route that reads ?session through settingsWriter alone is held to a row-2 entry; the refusal
+// settingsWriter makes is no field site of the route's own, and the actor it builds from ?session
+// is no body's, so the nil the route hands it holds the route's notInventoried item.
+func TestASessionReadThroughTheSettingsWriterIsReported(t *testing.T) {
+	t.Parallel()
+	expect(t, filepath.Join(analysistest.TestData(), "settings"), InventoryFile,
+		at("api.go", 68, "reached identifier route/field/branch missing from internal/dispatch/api/testdata/identifier-inventory.json: PUT /api/v1/settings: reaches api.server.settingsWriter (?session) with no row-2 entry"))
 }
 
 // A notInventoried item holds only where the walk proves its value: an actor the server builds

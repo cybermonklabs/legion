@@ -2319,10 +2319,12 @@ func wtobFxMetricShape(families []wtobFxMetricFamily) func(map[string]wtobFxMetr
 // (api/results_ci.go:115), rate_reading (cmd/dispatch/ratereading.go:26), ci_verify
 // (cireconcile/verify.go:80), webhook_intake (delivery/intake.go:68), the four leased reads
 // (githubreads/githubreads.go:38-41), merge_bot (mergebot/bot.go:119), merge_window
-// (mergewindow/model.go:49) and merge_group_cancel (mergewindow/cancel/worker.go:75).
+// (mergewindow/model.go:49), merge_group_cancel (mergewindow/cancel/worker.go:75),
+// parent_pull_requests (delivery/parent_pull_requests.go:31,57 at d00d0711, from 544d10cc14) and
+// merge_state (cmd/dispatch/merge_state.go:23,58 at d00d0711, from 05bd599272).
 var wtobWB40Callers = []string{"api", "proxy", "results", "rate_reading", "ci_verify", "webhook_intake",
 	"webhook_redelivery", "architecture_import", "delivery_reconcile", "ci_reconcile",
-	"merge_bot", "merge_window", "merge_group_cancel", "other"}
+	"merge_bot", "merge_window", "merge_group_cancel", "parent_pull_requests", "merge_state", "other"}
 
 // wtobWB40Families are the two series B counts and times its calls to GitHub in
 // (api/metrics_github.go:17-18,34-36 at B), and the count of its GitHub GraphQL queries that found

@@ -1,6 +1,10 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
@@ -13,5 +17,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusNoContent},
 		Scope:       scopeDeployment,
 		OAuthScopes: settingsScope,
+		LoneCRs:     loneCRV2BodyActorRule(func(in actorInput) *model.Actor { return in.Actor }),
 	}
 })

@@ -17,6 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusOK, Response: newIssueSettings{}},
 		Scope:       scopeDeployment,
 		OAuthScopes: settingsScope,
+		LoneCRs:     loneCRV2NewIssueSettingsRule,
 		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, {Condition: apicode.SettingValueInvalid, Code: apicode.InvalidBody}},
 	}
 })

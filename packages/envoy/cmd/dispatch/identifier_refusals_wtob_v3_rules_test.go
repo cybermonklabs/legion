@@ -2354,6 +2354,11 @@ func wtobV3TestWB40(t *testing.T) {
 	wtobFxExpect(t, "a call under the stand-in's installation token, answered", true, wtobFxR4(compareWToB, b(func(s map[string]any) {
 		s[total+`{installation="1",resource="none",caller="api",status_class="2xx"}`] = "1"
 	}), wtobWB40Observation))
+	for _, caller := range []string{"parent_pull_requests", "merge_state"} {
+		wtobFxExpect(t, "a call under B's caller "+caller, true, wtobFxR4(compareWToB, b(func(s map[string]any) {
+			maps.Copy(s, calls(caller, 1))
+		}), wtobWB40Observation))
+	}
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxR4(compareBToH, recorded, wtobWB40Observation))
 	wtobFxExpect(t, "no rule", false, wtobFxR4(compareWToB, recorded, noRule))
 	wtobV3ExpectNamed(t, "present on W", "W's scrape holds",
