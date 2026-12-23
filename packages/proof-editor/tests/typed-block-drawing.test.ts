@@ -1,15 +1,3 @@
-/**
- * The headless engine's default mode (without `readOnly`) draws a typed block whose content
- * breaks its ProseMirror content rule as its literal lines, where Milkdown used to drop it
- * silently with all its text (`createNodeInParserFail`), and keeps the parser's directive
- * refusals (INFRA-565). The live editor draws such a block the same way, and decides typed
- * blocks as the read-only mode does (`remarkLiveTypedBlocks`, the `'live'` mode of the parse
- * list's typed-block step in `src/remark-plugins.ts`): a container directive the block schema
- * refuses is drawn as its lines too, and a paragraph line that opens like a directive stays the
- * text it is, where a refusal thrown from a paste let the browser insert the plain text itself,
- * its lines joined (sjawhar/legion#2433).
- */
-
 import { expect, spyOn, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
@@ -17,7 +5,6 @@ import { serverBlockSchema as blockSchema, blocks, runs } from "./block-schema-f
 import { withMarksEditor } from "./marks-editor";
 import { pastePlainText, withHTMLElementGlobal } from "./paste";
 
-/** An ask holding a heading, which its `paragraph+ bullet_list?` rule refuses. */
 const HEADING_ASK = ":::ask{#a1}\n# Heading words\n:::\n";
 const LIST_THEN_PARAGRAPH_ASK = "Lead\n\n:::ask{#a1}\nQ?\n\n- a\n\nAfter list\n:::\n";
 const MARK_SPAN_HEADING_ASK =
@@ -40,11 +27,6 @@ function nodeTypes(doc: ProseMirrorNode): string[] {
 
 type NodeJson = { type: string; attrs?: Record<string, unknown>; content?: NodeJson[] };
 
-/**
- * `doc` as JSON without the ids either engine mints on its own: every block id, which each parse
- * mints afresh, and a heading's `id`, which the live editor's heading-id plugin fills in from
- * its text after a load and the headless engine, which has no view, leaves empty.
- */
 function withoutMintedIds(doc: ProseMirrorNode): NodeJson {
   const strip = (node: NodeJson): NodeJson => {
     const attrs = { ...node.attrs };
@@ -210,8 +192,6 @@ test("the live editor draws a pasted ask whose heading sits in a block-level mar
 });
 
 test("the live editor decides typed blocks after the mark plugins have run", async () => {
-  // Decided before the mark plugins, the span would still be raw HTML around the question, and
-  // a valid ask would be drawn as text.
   await withMarksEditor(
     "",
     ({ handle, view }) => {
@@ -327,7 +307,6 @@ test("the headless default mode and the live editor read a drawn ask alike", asy
   });
 });
 
-/** An answered decision as a past version's text carries it: the server writes every attribute. */
 const ANSWERED_ASK =
   ':::ask{#a1 urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-01T00:00:00Z" selected="[&#x22;Option A&#x22;]"}\nWhich one?\n\n- Option A\n- Option B\n:::\n';
 
