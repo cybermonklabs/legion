@@ -22,6 +22,7 @@ import {
   phaseOpParameters,
   RUN_SUPERSEDED_INSTRUCTION,
   STALE_ENTRY_INSTRUCTION,
+  typedWaitParameters,
 } from "./legion-phase-ops";
 
 /** A contract the test's client states on every request, and the build's package names. */
@@ -3488,6 +3489,35 @@ test("declare_wait posts its own claim and session, then tells the host the retu
     },
   ]);
   expect(declared).toEqual([wait.id]);
+});
+
+test("a host can send a session-fact predicate through declare_wait unchanged", async () => {
+  const { ops } = runtime();
+  const predicate = {
+    type: "session.fact_recorded",
+    request_id: "00000000-0000-4000-8000-000000000022",
+    state: "running",
+  };
+  const args = z
+    .object({ op: z.literal("declare_wait"), ...phaseOpParameters(z), ...typedWaitParameters(z) })
+    .parse({
+      op: "declare_wait",
+      waiting_on: "the merger to take its work",
+      wake_at: "2026-12-09T13:00:00Z",
+      ends_on: [predicate],
+    });
+  const bodies: unknown[] = [];
+  const daemon = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: (async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ wait: { id: "merger-running" } });
+    }) as typeof fetch,
+  });
+  await executePhaseOp({ ...ops, daemon }, args);
+  expect(bodies).toEqual([
+    expect.objectContaining({ ends_on: [predicate], waitingOn: "the merger to take its work" }),
+  ]);
 });
 
 test("declare_wait rejects missing fields before a request or a host declaration", async () => {

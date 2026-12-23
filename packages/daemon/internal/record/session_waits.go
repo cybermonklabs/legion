@@ -24,13 +24,18 @@ func DeclareEngineWait(ctx context.Context, tx pgx.Tx, claim string, w EngineWai
 		return EngineWait{}, false, err
 	}
 	w.AttemptID, w.RunEpoch, w.ModeEpoch = attempt.ID, issue.RunEpoch, issue.ModeEpoch
-	w.DeclaredEventSeq = issue.AppliedEventSeq
+	if err := tx.QueryRow(ctx, `select greatest($2, coalesce(max(event_seq), 0))
+		from engine_wait_signals where project = $1`, issue.Project, issue.AppliedEventSeq).Scan(&w.DeclaredEventSeq); err != nil {
+		return EngineWait{}, false, err
+	}
 	return RegisterEngineWait(ctx, tx, w)
 }
 
 type WaitPredicate struct {
-	Type string `json:"type"`
-	ID   string `json:"id,omitempty"`
+	Type      string `json:"type"`
+	ID        string `json:"id,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	State     string `json:"state,omitempty"`
 }
 
 type EngineWait struct {
@@ -131,7 +136,7 @@ func ResolveEngineWait(ctx context.Context, tx pgx.Tx, attemptID, waitID string,
 		  and w.fact_recorded_at is not null
 		  and exists (select 1 from engine_issues i where `+currentEngineWaitRun+`)
 		  and (w.deadline <= $3 or exists (select 1 `+matchingEngineWaitObligations+`
-		      and (`+newlyOpenedEngineWaitObligation+` or o.deadline <= $3)))`, attemptID, waitID, at)
+		      and (`+newlyOpenedEngineWaitObligation+` or o.deadline <= $3)) or `+engineWaitMatches+`)`, attemptID, waitID, at)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
@@ -169,7 +174,7 @@ func ReadyEngineWaits(ctx context.Context, tx pgx.Tx, at time.Time) ([]EngineWai
 		join engine_issues i on `+currentEngineWaitRun+` where w.state = 'open'
 		and w.fact_recorded_at is not null
 		and (w.deadline <= $1 or exists (select 1 `+matchingEngineWaitObligations+`
-		 and (`+newlyOpenedEngineWaitObligation+` or o.deadline <= $1)))
+		 and (`+newlyOpenedEngineWaitObligation+` or o.deadline <= $1)) or `+engineWaitMatches+`)
 		order by w.deadline, w.attempt_id`, at)
 	if err != nil {
 		return nil, err

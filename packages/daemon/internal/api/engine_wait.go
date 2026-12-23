@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -34,8 +35,9 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 		return
 	}
 	for _, predicate := range req.EndsOn {
-		if predicate.Type != "work.obligation_opened" {
-			s.refuseBadBody(w, r, errors.New("endsOn must name work.obligation_opened predicates"))
+		if !validEngineWaitPredicate(predicate) {
+			s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_PREDICATE_INVALID",
+				"endsOn must name a supported event with its required selectors; nothing was recorded")
 			return
 		}
 	}
@@ -68,4 +70,26 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 		ID: stored.ID, Issue: stored.Issue, Claim: held.Token, WaitingOn: stored.WaitingOn,
 		WakeAt: stored.Deadline, DeclaredAt: stored.DeclaredAt,
 	}})
+}
+
+func validEngineWaitPredicate(predicate record.WaitPredicate) bool {
+	switch predicate.Type {
+	case "work.obligation_opened":
+		return predicate.RequestID == "" && predicate.State == ""
+	case "review.ready_changed", "evidence.standing_changed":
+		return predicate.ID != "" && predicate.RequestID == "" && predicate.State == ""
+	case "session.fact_recorded":
+	default:
+		return false
+	}
+	if predicate.ID != "" || len(predicate.RequestID) != 36 || uuid.Validate(predicate.RequestID) != nil {
+		return false
+	}
+	switch predicate.State {
+	case record.SessionStarting, record.SessionRunning, record.SessionWaiting,
+		record.SessionFailed, record.SessionEnded, "exhausted":
+		return true
+	default:
+		return false
+	}
 }
