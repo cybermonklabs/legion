@@ -5,6 +5,7 @@ import { EditorState } from "@milkdown/kit/prose/state";
 import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import minutesAttributeValues from "../../../contracts/fixtures/minutes-attribute-values.json";
+import { readerBlockSchema } from "../../tests/content-shapes-fixture.js";
 import { withMarksEditor } from "../../tests/marks-editor.js";
 import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "../../tests/paste.js";
 import {
@@ -1084,6 +1085,33 @@ await test("an ask or a decision holding readings is built from a shared documen
       schema.nodes.decision.createChecked({ blockId: "d1" }, [schema.text("loose")])
     ) !== undefined,
     "a decision holding text was built"
+  );
+});
+
+await test("a requirement, check, plan task or reading holding a list, a content shape the manifest reads, is built from a shared document", async () => {
+  const proof = await createHeadlessProof({ blockSchema: readerBlockSchema });
+  const { schema } = proof;
+  const paragraph = (text: string) => schema.nodes.paragraph.create(null, schema.text(text));
+  const list = schema.nodes.bullet_list.create(
+    null,
+    schema.nodes.list_item.create(null, paragraph("An item."))
+  );
+  // y-prosemirror deletes an element whose node createChecked refuses, so a block a writer of the
+  // wider rule stored must be built, its list kept.
+  for (const name of ["requirement", "check", "plan_task", "reading"] as const) {
+    for (const content of [[paragraph("Words."), list], [list]]) {
+      const built = schema.nodes[name].createChecked({ blockId: "b1" }, content);
+      assert(built.lastChild?.type.name === "bullet_list", `${name} = ${built.toString()}`);
+    }
+  }
+  // What it may hold is still the block group, so no bare list item.
+  assert(
+    thrownBy(() =>
+      schema.nodes.requirement.createChecked({ blockId: "r1" }, [
+        schema.nodes.list_item.create(null, paragraph("loose")),
+      ])
+    ) !== undefined,
+    "a requirement holding a bare list item was built"
   );
 });
 

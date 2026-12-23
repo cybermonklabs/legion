@@ -51,8 +51,9 @@
  * neither a virtual DOM nor a virtualized list. Each batch carries `ySyncPluginKey`'s
  * `isChangeOrigin` exactly as `_forceRerender`'s own transaction does, so every plugin that
  * tells a remote change from a reader's - the block-id stamp (`./editor/schema/block-ids.ts`)
- * and the ask content rule (`./ask-content.ts`) - reads the build as what it is, none of it is
- * undoable, and none of it is written back to the Yjs document. Each batch also carries
+ * and the editor's filter of off-rule content (`./ask-content-plugin.ts`) - reads the build as
+ * what it is, none of it is undoable, and none of it is written back to the Yjs document. Each
+ * batch also carries
  * `DOCUMENT_LOAD_META`, as `loadDocument` (`./document-load.ts`) marks the
  * transaction of `setMarkdown` and `setDocumentJSON`, because the build is a
  * load of the document and not an edit of it: neither prosemirror-tables'
@@ -69,10 +70,12 @@
  */
 import type { Fragment, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 import { Selection, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
+import { ReplaceStep } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { initProseMirrorDoc, updateYFragment, ySyncPluginKey } from "y-prosemirror";
 import type * as Y from "yjs";
 
+import { breaksBaseRule } from "./content-shapes";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import { fragmentDiff } from "./fragment-diff";
 import { DOCUMENT_LOAD_META } from "./table-editing";
@@ -541,6 +544,15 @@ function startOf(doc: ProseMirrorNode, index: number): number {
   return doc.resolve(0).posAtIndex(index);
 }
 
+/** Whether `node`, or a node of it around `pos`, breaks its type's own content rule. */
+function offRuleAround(node: ProseMirrorNode, pos: number): boolean {
+  const $pos = node.resolve(pos);
+  for (let depth = 0; depth <= $pos.depth; depth++) {
+    if (breaksBaseRule($pos.node(depth))) return true;
+  }
+  return false;
+}
+
 export interface ProgressiveBuild {
   /**
    * Hands the mapping the batches made to `ySyncPlugin`
@@ -757,6 +769,13 @@ export async function buildTheDocumentInBatches({
    * made three list items of the one, all three under its one `blockId`, and the binding's
    * first write after the adoption carried that split into the Yjs document. A slice carries the
    * depths it is open to, so the same range goes in as the characters it is.
+   *
+   * `replace` fits that slice to each type's own content rule, which a node off its rule breaks
+   * (`breaksBaseRule`): it would put a list another person adds to a requirement after the
+   * requirement, and the editor would hold a block unlike the Y.Doc's. Where a node around either
+   * end of the range is off its rule, the range goes in as a raw step, checked against the relaxed
+   * rule the block was drawn by (`relaxContentChecks`), and `replace` fits it only where that rule
+   * refuses it too.
    */
   const redraw = (index: number): number => {
     const block = fragment.get(index) as Block | undefined;
@@ -787,7 +806,16 @@ export async function buildTheDocumentInBatches({
       const diff = fragmentDiff(current.content, drawn.content);
       if (diff === null) return;
       const inside = from + 1;
-      tr.replace(inside + diff.start, inside + diff.endA, drawn.slice(diff.start, diff.endB));
+      const slice = drawn.slice(diff.start, diff.endB);
+      const offRule =
+        offRuleAround(current, diff.start) ||
+        offRuleAround(current, diff.endA) ||
+        offRuleAround(drawn, diff.start) ||
+        offRuleAround(drawn, diff.endB);
+      const step = new ReplaceStep(inside + diff.start, inside + diff.endA, slice);
+      if (!offRule || tr.maybeStep(step).failed !== null) {
+        tr.replace(inside + diff.start, inside + diff.endA, slice);
+      }
     });
     return 0;
   };

@@ -79,8 +79,8 @@ export function caretThroughTheirChangesPlugin(ydoc: Y.Doc) {
  * `beforeTransaction` before the `try` that closes it. `pageSelectionProseMirrorWouldTake` calls
  * the `createSelectionBetween` props, which run other plugins' code. prosemirror-gapcursor's
  * throws on a node whose content its type's rule refuses (`contentMatchAt`), which the editor
- * keeps (`relaxTableContentCheck` in `./table-repair.ts`, `relaxAskContentCheck` in
- * `./ask-content.ts`). On a throw this warns and leaves the binding's selection as it is.
+ * keeps (`relaxTableContentCheck` in `./table-repair.ts`, `relaxContentChecks` in
+ * `./content-shapes.ts`). On a throw this warns and leaves the binding's selection as it is.
  */
 function holdThePagesSelection(view: EditorView): void {
   if (!canReadTheCaret(view)) return;

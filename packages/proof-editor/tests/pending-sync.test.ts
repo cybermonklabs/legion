@@ -29,6 +29,7 @@ import {
   startPendingSync,
 } from "../src/pending-sync";
 import { readField } from "../src/sync-wire";
+import { corpusFile, widenedYDoc } from "./content-shapes-fixture";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import {
   appendParagraph,
@@ -60,7 +61,7 @@ import {
   typeParagraph,
   updateFrame,
 } from "./pending-fixture";
-import { deleteStoredRowsOf, storedRowsOf, v36Reach } from "./pending-raw";
+import { deleteStoredRowsOf, putOldFormRow, storedRowsOf, v36Reach } from "./pending-raw";
 
 withFakeIndexedDB();
 
@@ -125,6 +126,28 @@ test("a local edit is recorded, and an acknowledgement of its frame clears that 
   await sync.frameReceived(syncStatusFrame(true));
 
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 2)]);
+});
+
+// Each row's `destroySyncs` ends the sync `scripted` started: one it missed would go on storing
+// the edits made to its document after the row.
+test("destroySyncs ends the sync scripted started, which stores no edit made after it", async () => {
+  const { artifact, doc, type } = await scripted();
+  type("Before the end.");
+  await eventually("the sync stores the edit made before the end", async () => {
+    expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
+  });
+  destroySyncs();
+  type(" After it.");
+  // IndexedDB writes a document's rows in the order their transactions began, so a row another
+  // client stores now lands after any row the edit began.
+  const later = await storedRow(
+    artifact,
+    7001,
+    changeOf(browserDoc(7001, doc), (each) => typeInto(each, " Another tab's."))
+  );
+  expect(sortedKeys(await rowsOf(artifact))).toEqual(
+    sortedKeys([newFormKey(artifact, doc.clientID, 1), later])
+  );
 });
 
 // What the document's indicator times the room's acknowledgement from (Dispatch's
@@ -1417,6 +1440,85 @@ for (const { when, by } of [
   });
 }
 
+// A v36.7.0 tab's row reaches the store, with no login, after this page's admission, and the live
+// document already holds that row's edit as parked: it types into a block of a third client the
+// document lacks. The server refuses the row's client from its first clock, so the refusal finds
+// the stored row tainted by its own clocks, and its aborted transaction leaves this tab a copy
+// under the row's key of the old form. Judged against the next page's document, which parks the
+// same edit, the row would add nothing parked and apply: the next admission in this tab sets it
+// aside by that exact key instead, and sends nothing of it.
+test("a v36.7.0 row tainted by its own clocks, whose client's edit the live document already holds as parked, is set aside by its exact key and sent by no later admission", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const third = browserDoc(9802, server);
+  changeOf(third, (doc) => appendParagraph(doc, "third"));
+  const oldTab = browserDoc(9801, third);
+  const parkedEdit = changeOf(oldTab, (doc) => {
+    const text = blockText(doc, 1);
+    text.insert(text.length, " old");
+  });
+  const live = Y.mergeUpdates([Y.encodeStateAsUpdate(server), parkedEdit]);
+  const logged = quietConsoleError();
+  try {
+    const page = await scripted(artifact, live, abortingReplace);
+    expect(page.doc.store.pendingStructs?.missing.has(9802)).toBe(true);
+    await admit(page.sync, false);
+    await putOldFormRow({
+      artifactId: artifact,
+      at: 1,
+      clientId: 9801,
+      seq: 1,
+      update: parkedEdit,
+    });
+
+    expect(await refuse(page.sync, [[9801, 0]])).toEqual(outcome(1, true, 1, 1));
+    expect(await v36Reach(artifact)).toBe(1);
+    page.sync.destroy();
+
+    const next = await scripted(artifact, live);
+    const provided = sentByProvider(next.doc);
+    await admit(next.sync, false);
+
+    expect([...provided, ...next.sent].some((update) => carries(update, 9801))).toBe(false);
+    expect(
+      (await storedRowsOf(artifact)).map((row) => [row.artifactId === artifact, row.parked])
+    ).toEqual([[false, true]]);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+/** Makes every IndexedDB open of this process throw from here on, as a browser whose backing store
+ *  failed refuses them; answers the spy, whose `mockRestore` lets opens through again. */
+function refusingOpens() {
+  return spyOn(Object.getPrototypeOf(indexedDB) as IDBFactory, "open").mockImplementation(() => {
+    throw new DOMException("The backing store failed.", "UnknownError");
+  });
+}
+
+/** A page over `doc` of document `artifact` whose store is in memory, as a page whose IndexedDB
+ *  open was refused keeps its rows, which name `writer`, with each update its sync sent and each
+ *  report it gave. */
+function memoryPage(
+  artifact: string,
+  doc: Y.Doc,
+  writer?: RowWriter
+): { sent: Uint8Array[]; states: PendingState[]; sync: PendingSync } {
+  const sent: Uint8Array[] = [];
+  const states: PendingState[] = [];
+  const sync = startPendingSync({
+    artifactId: artifact,
+    doc,
+    onChange: (state) => states.push(state),
+    remoteOrigin: SERVER,
+    send: (update) => sent.push(update),
+    store: Promise.resolve(undefined),
+    writer,
+  });
+  cleanups.push(() => sync.destroy());
+  return { sent, states, sync };
+}
+
 // A store that refused the refusal's transaction is likely to refuse the Discard too: its delete,
 // or its open. The edit's stored row then stays unparked, and its copy in this tab's memory, which
 // sets that row aside at the next admission in this tab, stays with it: a refused Discard removes
@@ -1452,11 +1554,13 @@ for (const refused of ["delete", "open"] as const) {
               request.addEventListener("success", () => this.transaction.abort(), { once: true });
               return request;
             })
-          : spyOn(Object.getPrototypeOf(indexedDB) as IDBFactory, "open").mockImplementation(() => {
-              throw new DOMException("The backing store failed.", "UnknownError");
-            });
+          : refusingOpens();
       try {
-        await expect(discardPendingEdits([key])).rejects.toBeDefined();
+        await expect(discardPendingEdits([key])).rejects.toEqual(
+          refused === "delete"
+            ? new Error("IndexedDB aborted a write")
+            : new Error("IndexedDB refused to open.")
+        );
       } finally {
         refusing.mockRestore();
       }
@@ -1475,23 +1579,14 @@ for (const refused of ["delete", "open"] as const) {
 }
 
 // A page whose IndexedDB open was refused keeps its rows in memory alone, so a Discard of them
-// while opens keep failing removes them, in a tab that once opened IndexedDB too.
+// while opens keep failing removes them.
 test("a Discard while IndexedDB refuses to open removes the rows a page whose store is in memory kept through a refusal", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const logged = quietConsoleError();
   try {
-    expect(await readKeptRows(artifact, undefined)).toEqual([]);
     const doc = browserDoc(9211, server);
-    const sync = startPendingSync({
-      artifactId: artifact,
-      doc,
-      onChange: () => {},
-      remoteOrigin: SERVER,
-      send: () => {},
-      store: Promise.resolve(undefined),
-    });
-    cleanups.push(() => sync.destroy());
+    const { sync } = memoryPage(artifact, doc);
     await admit(sync, false);
     const refusedAt = Y.getState(doc.store, doc.clientID);
     changeOf(doc, (page) => appendParagraph(page, "refused"));
@@ -1502,18 +1597,48 @@ test("a Discard while IndexedDB refuses to open removes the rows a page whose st
     expect(await kept()).toEqual([key]);
     sync.destroy();
 
-    const refusing = spyOn(
-      Object.getPrototypeOf(indexedDB) as IDBFactory,
-      "open"
-    ).mockImplementation(() => {
-      throw new DOMException("The backing store failed.", "UnknownError");
-    });
+    const refusing = refusingOpens();
     try {
       await discardPendingEdits([key]);
       expect(await kept()).toEqual([]);
     } finally {
       refusing.mockRestore();
     }
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+// An edit whose write failed is in no row of IndexedDB, so the copy this tab keeps of it is all
+// there is of it, and a Discard while opens keep failing removes it.
+test("a Discard while IndexedDB refuses to open removes a refused edit whose write failed, which IndexedDB never held", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const client = 9231;
+  const logged = quietConsoleError();
+  try {
+    const page = await writerPage(artifact, client, server, (store) =>
+      failingWrites(store, artifact, client, () => true)
+    );
+    await admit(page.sync, false);
+    const refusedAt = Y.getState(page.doc.store, client);
+    changeOf(page.doc, (doc) => appendParagraph(doc, "refused"));
+    expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(1, true, 1, 1));
+    const key = newFormKey(artifact, client, 1);
+    const kept = async () =>
+      (await readKeptRows(artifact, keptWriter.login))
+        .filter((row) => row.parked)
+        .map((row) => row.key);
+    expect(await kept()).toEqual([key]);
+    page.sync.destroy();
+
+    const refusing = refusingOpens();
+    try {
+      await discardPendingEdits([key]);
+    } finally {
+      refusing.mockRestore();
+    }
+    expect(await kept()).toEqual([]);
   } finally {
     logged.mockRestore();
   }
@@ -1787,22 +1912,8 @@ test("a page that restores another tab's refused row sends it once, parks it at 
 test("a page with no IndexedDB keeps its rows in memory through a refusal: the next admission sends the independent row and nothing of the refused row or the row after it", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
-  const start = (doc: Y.Doc) => {
-    const sent: Uint8Array[] = [];
-    const states: PendingState[] = [];
-    const started = startPendingSync({
-      artifactId: artifact,
-      doc,
-      onChange: (state) => states.push(state),
-      remoteOrigin: SERVER,
-      send: (update) => sent.push(update),
-      store: Promise.resolve(undefined),
-    });
-    cleanups.push(() => started.destroy());
-    return { sent, states, sync: started };
-  };
   const doc = browserDoc(9201, server);
-  const first = start(doc);
+  const first = memoryPage(artifact, doc);
   await admit(first.sync, false);
   const a = changeOf(doc, (page) => typeInto(page, " a"));
   const refusedAt = Y.getState(doc.store, doc.clientID);
@@ -1815,7 +1926,7 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal: the n
 
   const reloaded = browserDoc(9202, server);
   const provided = sentByProvider(reloaded);
-  const second = start(reloaded);
+  const second = memoryPage(artifact, reloaded);
   await admit(second.sync, false);
   expect(second.sent).toEqual([a]);
   expect(
@@ -1823,6 +1934,30 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal: the n
   ).toBe(false);
   expect(paragraphText(reloaded).toString()).toBe("shared a");
   expect(second.states.at(-1)).toMatchObject({ count: 2, kept: 2, stored: false });
+});
+
+// A page whose IndexedDB open was refused keeps its edits in this tab's memory. The next page in
+// this tab that opens IndexedDB takes them in as stored rows, so its writable admission sends them
+// as it sends every row an earlier page left.
+test("an edit a page whose store is in memory left unanswered is sent by the next page in this tab that opens IndexedDB", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const doc = browserDoc(9241, server);
+  const first = memoryPage(artifact, doc, keptWriter);
+  await admit(first.sync, false);
+  const typed = changeOf(doc, (page) => typeInto(page, " typed"));
+  const key = newFormKey(artifact, doc.clientID, 1);
+  await eventually("the page's row kept in memory", async () =>
+    expect((await readKeptRows(artifact, keptWriter.login)).map((row) => row.key)).toEqual([key])
+  );
+  first.sync.destroy();
+
+  const next = await writerPage(artifact, 9242, server);
+  await admit(next.sync, false);
+
+  expect(next.sent).toEqual([typed]);
+  expect(shown(next.doc)).toContain("shared typed");
+  expect(await rowsOf(artifact)).toEqual([key]);
 });
 
 test("a recovery row built on a history a rebuild replaced parks once the server closes the socket as rebuilt", async () => {
@@ -1843,6 +1978,49 @@ test("a recovery row built on a history a rebuild replaced parks once the server
   expect(await rowsOf(artifact)).toEqual([recoveryKey]);
   expect(await sendableKeys(artifact)).toEqual([]);
   await eventually("the report of the kept row", () => expect(page.states.at(-1)?.kept).toBe(1));
+});
+
+// A store that refuses the park of the row a rebuild's close names, as one whose connection the
+// browser closed does, leaves that row as it was, unparked: the page keeps it in this tab's memory
+// as a row that parks, as a refusal keeps the rows its store did not park, so the next admission in
+// this tab parks the stored row and does not send it.
+test("a recovery row built on a history a rebuild replaced, whose park fails, is kept in this tab and not sent by the next admission", async () => {
+  const artifact = artifactId();
+  const lost = serverWith("shared", 100);
+  const recovered = browserDoc(8211, lost);
+  typeInto(recovered, " recovered");
+  const recoveryKey = await storedRecovery(artifact, 8211, Y.encodeStateAsUpdate(recovered));
+  const server = serverWith("shared", 200);
+  const logged = quietConsoleError();
+  try {
+    const page = await scripted(artifact, Y.encodeStateAsUpdate(server), (store) => ({
+      ...store,
+      park: () => Promise.reject(new Error("park refused")),
+    }));
+    const provided = sentByProvider(page.doc);
+    await admit(page.sync, false);
+    page.sync.socketOpened();
+    page.sync.frameWritten(updateFrame(provided[0] ?? Uint8Array.of()));
+    await page.sync.frameReceived(syncStatusFrame(false));
+
+    await page.sync.rebuilt();
+
+    expect(await sendableKeys(artifact)).toEqual([recoveryKey]);
+    expect((await readKeptRows(artifact, undefined)).map((row) => [row.key, row.parked])).toEqual([
+      [recoveryKey, true],
+    ]);
+    page.sync.destroy();
+
+    const next = await scripted(artifact, Y.encodeStateAsUpdate(server));
+    const providedNext = sentByProvider(next.doc);
+    await admit(next.sync, false);
+
+    expect([...providedNext, ...next.sent].some((update) => carries(update, 8211))).toBe(false);
+    expect(shown(next.doc)).not.toContain("recovered");
+    expect(await sendableKeys(artifact)).toEqual([]);
+  } finally {
+    logged.mockRestore();
+  }
 });
 
 test("the document keeps what the page's own unanswered edit deleted, and lets it go once the server answers 1", async () => {
@@ -2092,32 +2270,69 @@ const keptWriter: RowWriter = {
   login: "ada",
 };
 
+/** What a page of the rows below names on each row it writes: the count of the document's deletes
+ *  its connection carries (none by default) and its writer (`keptWriter` by default); and how its
+ *  provider writes. */
+interface PageOptions {
+  deleteCount?: number;
+  writer?: RowWriter;
+  /** Whether each local update of the page's document reaches the socket from an update listener
+   *  registered before the sync's, as the provider writes it. */
+  provider?: boolean;
+}
+
+/** A page `writerPage` started, with each update its sync sent and each report it gave. */
+interface Page {
+  doc: Y.Doc;
+  sent: Uint8Array[];
+  states: PendingState[];
+  sync: PendingSync;
+  /** Each frame that reached the page's socket, in order. */
+  wire: Uint8Array[];
+}
+
 /**
  * A page of Yjs client `clientId` over `server`'s document, started as the transport starts one,
- * whose rows name `keptWriter`, with each update its sync sent and each report it gave.
- * `wrapStore` stands in for its store, as `scripted`'s does.
+ * whose rows name what its `PageOptions` name, with each update its sync sent and each report it
+ * gave. `wrapStore` stands in for its store, as `scripted`'s does.
  */
 async function writerPage(
   artifact: string,
   clientId: number,
   server: Y.Doc,
-  wrapStore: (store: PendingEdits) => PendingEdits = (store) => store
-): Promise<{ doc: Y.Doc; sent: Uint8Array[]; states: PendingState[]; sync: PendingSync }> {
+  wrapStore: (store: PendingEdits) => PendingEdits = (store) => store,
+  { deleteCount, writer = keptWriter, provider = false }: PageOptions = {}
+): Promise<Page> {
   const doc = browserDoc(clientId, server);
-  const store = wrapStore(await storeFor(artifact, clientId, undefined, keptWriter));
+  const store = wrapStore(await storeFor(artifact, clientId, deleteCount, writer));
   const sent: Uint8Array[] = [];
   const states: PendingState[] = [];
-  const sync = startPendingSync({
+  const wire: Uint8Array[] = [];
+  let sync: PendingSync | undefined;
+  if (provider) {
+    // The transport hands each frame to the sync's `filterOutgoing` first, and to `frameWritten`
+    // once it is on the socket.
+    doc.on("update", (update: Uint8Array, origin: unknown) => {
+      const outgoing = origin === SERVER ? undefined : sync?.filterOutgoing(updateFrame(update));
+      if (sync !== undefined && outgoing !== undefined) {
+        wire.push(outgoing);
+        sync.frameWritten(outgoing);
+      }
+    });
+  }
+  const started = startPendingSync({
     artifactId: artifact,
+    deleteCount,
     doc,
     onChange: (state) => states.push(state),
     remoteOrigin: SERVER,
     send: (update) => sent.push(update),
     store: Promise.resolve(store),
-    writer: keptWriter,
+    writer,
   });
-  cleanups.push(() => sync.destroy());
-  return { doc, sent, states, sync };
+  sync = started;
+  cleanups.push(() => started.destroy());
+  return { doc, sent, states, sync: started, wire };
 }
 
 /**
@@ -2285,10 +2500,15 @@ async function withClosableConnections<T>(
 }
 
 /** A writable page of client `clientId` over `server`'s document whose store's connections
- *  `close` closes. */
-async function closablePage(artifact: string, clientId: number, server: Y.Doc) {
+ *  `close` closes, its rows naming what `options` names (`writerPage`). */
+async function closablePage(
+  artifact: string,
+  clientId: number,
+  server: Y.Doc,
+  options: PageOptions = {}
+) {
   const { opened: page, close } = await withClosableConnections(() =>
-    writerPage(artifact, clientId, server)
+    writerPage(artifact, clientId, server, undefined, options)
   );
   await admit(page.sync, false);
   return { close, page };
@@ -2428,6 +2648,55 @@ test("a refused restored row of an earlier page on a store that cannot be read i
   }
 });
 
+// A recovery row this page restored is sent as the diff its application made, which leaves out
+// what the document already held. A refusal of its content on a store that cannot be read keeps it
+// in this tab's memory as the bytes it was stored as, as a refusal on a store that can be read
+// does: where the stored row has gone with the site's data, the copy still holds the whole row.
+test("a refused restored recovery row on a store that cannot be read is kept in this tab with the bytes it was stored as", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const recovered = browserDoc(8301, server);
+    typeInto(recovered, " recovered");
+    const recovery = Y.encodeStateAsUpdate(recovered);
+    const key = await storedRecovery(artifact, 8301, recovery);
+    const { close, page } = await closablePage(artifact, 9721, server);
+    expect(shown(page.doc)).toContain("shared recovered");
+    close();
+    await deleteStoredRowsOf(artifact);
+
+    expect(await refuse(page.sync, [[8301, 0]])).toEqual(outcome(0, true, 0, 0));
+
+    const kept = await readKeptRows(artifact, keptWriter.login);
+    expect(kept.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
+    expect(kept[0]?.update).toEqual(recovery);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+// An update the editor derived, held unanswered and never stored, here a heading's id, joins the
+// closure of a refusal on a store that cannot be read, as it joins one on a store that can: the
+// refusal of it takes it off what the page holds unanswered, which changes what the page sends.
+test("a held update in the closure of a refusal on a store that cannot be read goes with the refusal", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWithHeading(100);
+    const client = 9731;
+    const { close, page } = await closablePage(artifact, client, server);
+    close();
+    const stampedAt = Y.getState(page.doc.store, client);
+    stampHeadingId(page.doc);
+    expect(await rowsOf(artifact)).toEqual([]);
+
+    expect(await refuse(page.sync, [[client, stampedAt]])).toEqual(outcome(0, true, 0, 0));
+  } finally {
+    logged.mockRestore();
+  }
+});
+
 // An earlier page's row that this page restored holds no refused content, and travels in the
 // refused SyncStep2 beside the refused edit, so the server never took it; its stored row then goes
 // with the site's data. The recovery update kept in this tab's memory carries it to the next
@@ -2465,9 +2734,15 @@ test("an unrefused restored row the server never took is sent by the next admiss
 
 // An edit that holds no refused content travels in the refused SyncStep2 beside the refused one,
 // so the server never took it, and the store that would hold it cannot be read: its write failed
-// (A2), or its row may have gone with the site's data (A). The recovery update kept in this tab's
-// memory carries it to the next admission in this tab, which records, stores and sends it.
-for (const unrefused of ["its write failed", "its row was deleted with the site's data"] as const) {
+// (A2), its row survives in the store, or its row may have gone with the site's data (A). The
+// recovery update kept in this tab's memory carries it to the next admission in this tab, which
+// records, stores and sends it once; where its row survives, the restore of that row sends its
+// bytes too, which carry the same Yjs structs, so the server takes them once.
+for (const unrefused of [
+  "its write failed",
+  "its row survives",
+  "its row was deleted with the site's data",
+] as const) {
   test(`an unrefused edit the server never took is sent by the next admission in this tab after a refusal on a store that cannot be read: ${unrefused}`, async () => {
     const logged = quietConsoleError();
     try {
@@ -2478,13 +2753,15 @@ for (const unrefused of ["its write failed", "its row was deleted with the site'
       const unrefusedAt = Y.getState(page.doc.store, client);
       if (unrefused === "its write failed") {
         close();
-        changeOf(page.doc, (doc) => typeInto(doc, " unrefused"));
-      } else {
-        changeOf(page.doc, (doc) => typeInto(doc, " unrefused"));
+      }
+      const typed = changeOf(page.doc, (doc) => typeInto(doc, " unrefused"));
+      if (unrefused !== "its write failed") {
         await eventually("the unrefused edit's row stored", async () =>
           expect(await rowsOf(artifact)).toHaveLength(1)
         );
         close();
+      }
+      if (unrefused === "its row was deleted with the site's data") {
         await deleteStoredRowsOf(artifact);
       }
       const refusedAt = Y.getState(page.doc.store, client);
@@ -2497,8 +2774,14 @@ for (const unrefused of ["its write failed", "its row was deleted with the site'
       const provided = sentByProvider(next.doc);
       await admit(next.sync, false);
 
-      expect(provided.some((update) => carries(update, client, unrefusedAt))).toBe(true);
-      expect(provided.some((update) => carries(update, client, refusedAt))).toBe(false);
+      // Counted from before the admission: the recovery, recorded as the page's own edit, once,
+      // and the surviving row's own bytes, once.
+      expect(provided).toHaveLength(1);
+      expect(carries(provided[0] ?? Uint8Array.of(), client, unrefusedAt)).toBe(true);
+      expect(next.sent).toEqual(unrefused === "its row survives" ? [typed] : []);
+      expect([...provided, ...next.sent].some((update) => carries(update, client, refusedAt))).toBe(
+        false
+      );
       expect(shown(next.doc)).toContain("shared unrefused");
       expect(shown(next.doc)).not.toContain(">refused<");
       await eventually("the next page's row of the unrefused edit", async () =>
@@ -2524,9 +2807,15 @@ for (const unrefused of ["its write failed", "its row was deleted with the site'
 
 /** Refuses, on a page of client `client` whose store's connections closed, a SyncStep2 that holds
  *  an unrefused edit whose write failed and a refused edit after it: the refusal keeps in this
- *  tab's memory a recovery update that carries the unrefused edit. */
-async function refusedBesideAFailedWrite(artifact: string, server: Y.Doc, client: number) {
-  const { close, page } = await closablePage(artifact, client, server);
+ *  tab's memory a recovery update that carries the unrefused edit, for the login and the count of
+ *  deletes the page's `options` name. */
+async function refusedBesideAFailedWrite(
+  artifact: string,
+  server: Y.Doc,
+  client: number,
+  options: PageOptions = {}
+) {
+  const { close, page } = await closablePage(artifact, client, server, options);
   close();
   const unrefusedAt = Y.getState(page.doc.store, client);
   changeOf(page.doc, (doc) => typeInto(doc, " unrefused"));
@@ -2587,6 +2876,66 @@ test("a read-only admission leaves the recovery a refusal kept in this tab, and 
   }
 });
 
+// A recovery a refusal kept in this tab carries the typing of the login whose page kept it: a
+// writable admission of another login in this tab leaves it, and the next writable admission of
+// its own login sends what it carries.
+test("a recovery a refusal kept in this tab for one login is applied only by that login's next writable admission", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const client = 9681;
+    const { unrefusedAt } = await refusedBesideAFailedWrite(artifact, server, client);
+    const other = await writerPage(artifact, 9682, server, undefined, {
+      writer: { ...keptWriter, login: "bea" },
+    });
+    const providedToOther = sentByProvider(other.doc);
+    await admit(other.sync, false);
+
+    expect(providedToOther.some((update) => carries(update, client, unrefusedAt))).toBe(false);
+    expect(shown(other.doc)).not.toContain("unrefused");
+
+    const own = await writerPage(artifact, 9683, server);
+    const providedToOwn = sentByProvider(own.doc);
+    await admit(own.sync, false);
+
+    expect(providedToOwn.some((update) => carries(update, client, unrefusedAt))).toBe(true);
+    expect(shown(own.doc)).toContain("shared unrefused");
+  } finally {
+    logged.mockRestore();
+  }
+});
+
+// A recovery a refusal kept in this tab holds the document as it stood at the count of deletes the
+// page's connection carried: an admission at another count, after the document was deleted and
+// restored, leaves it, and the next writable admission at its own count sends what it carries.
+test("a recovery a refusal kept in this tab at one delete count is not applied by an admission at another", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const client = 9691;
+    const { unrefusedAt } = await refusedBesideAFailedWrite(artifact, server, client, {
+      deleteCount: 0,
+    });
+    const later = await writerPage(artifact, 9692, server, undefined, { deleteCount: 1 });
+    const providedToLater = sentByProvider(later.doc);
+    await admit(later.sync, false);
+
+    expect(providedToLater.some((update) => carries(update, client, unrefusedAt))).toBe(false);
+    expect(shown(later.doc)).not.toContain("unrefused");
+
+    const same = await writerPage(artifact, 9693, server, undefined, { deleteCount: 0 });
+    const providedToSame = sentByProvider(same.doc);
+    await admit(same.sync, false);
+
+    expect(providedToSame.some((update) => carries(update, client, unrefusedAt))).toBe(true);
+    expect(shown(same.doc)).toContain("shared unrefused");
+  } finally {
+    logged.mockRestore();
+  }
+});
+
 // A SyncStep2 answered 1 takes the edits it answered off the unanswered ones before it asks the
 // store for anything, and asks no clear of an edit whose write failed: on a store whose connection
 // closed, the editor's repair made while they were unanswered goes out though the store refuses
@@ -2598,7 +2947,7 @@ for (const restored of [false, true]) {
       const artifact = artifactId();
       const server = serverWithRequirement("Edit the requirement body.");
       const requirement = requirementOf(server);
-      const invalid = listInRequirement(7001, server);
+      const invalid = bareItemInRequirement(7001, server);
       if (restored) {
         await storedRow(artifact, 7001, invalid);
       }
@@ -2858,11 +3207,40 @@ test("a recovery row cuts a collected struct that spans the refused clock, so it
   expect(Y.getState(reloaded.doc.store, client)).toBeLessThanOrEqual(refusedAt);
 });
 
+// A frame of the page's goes to the room as the provider writes it, whatever blocks its deletions
+// reach: the room takes a deletion, a requirement holding a list among them, whatever build sent
+// it.
+
+test("a frame that deletes a widened block the server holds is sent", async () => {
+  const artifact = artifactId();
+  const server = await widenedYDoc(`${corpusFile("requirement", "list-only").markdown}\nNotes.\n`);
+  const requirement = server.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
+  expect([requirement.nodeName, (requirement.get(0) as Y.XmlElement).nodeName]).toEqual([
+    "requirement",
+    "bullet_list",
+  ]);
+  const page = await writerPage(artifact, 9701, server, undefined, { provider: true });
+  await admit(page.sync, false);
+  const wireAt = page.wire.length;
+
+  const deletion = changeOf(page.doc, (doc) => doc.getXmlFragment("prosemirror").delete(0, 1));
+
+  expect(page.wire.slice(wireAt)).toEqual([updateFrame(deletion)]);
+  Y.applyUpdate(server, deletion);
+  await page.sync.frameReceived(syncStatusFrame(true));
+  expect(shown(server)).not.toContain("late-requirement-2");
+  expect(shown(server)).toContain("Notes.");
+  await eventually("the answer clears the deletion's row", async () =>
+    expect(await rowsOf(artifact)).toEqual([])
+  );
+});
+
 // The editor's repair: y-prosemirror (`createNodeFromYElement`) deletes an element the editor's
 // schema cannot build, in a transaction of its own whose origin is its sync plugin key and which
-// carries no `addToHistory` meta. The rows below hold a pending row that puts a bullet list inside
-// a requirement, which neither the server nor the editor's schema takes: the editor deletes the
-// whole requirement, the person's text among it.
+// carries no `addToHistory` meta. The rows below hold a pending row that puts a bare list item
+// inside a requirement, outside every rule the server or the editor's schema takes, a content
+// shape's wider one among them: the editor deletes the whole requirement, the person's text among
+// it.
 
 /** A server document holding a requirement whose paragraph reads `text`. */
 function serverWithRequirement(text: string): Y.Doc {
@@ -2885,9 +3263,9 @@ function requirementOf(server: Y.Doc): Y.ID {
   return id;
 }
 
-/** A bullet list put in the requirement by client `clientId` over `base`: an update the server
+/** A bare list item put in the requirement by client `clientId` over `base`: an update the server
  *  refuses. */
-function listInRequirement(clientId: number, base: Y.Doc): Uint8Array {
+function bareItemInRequirement(clientId: number, base: Y.Doc): Uint8Array {
   return changeOf(browserDoc(clientId, base), (doc) => {
     const requirement = doc.getXmlFragment("prosemirror").get(0);
     if (!(requirement instanceof Y.XmlElement)) {
@@ -2897,9 +3275,7 @@ function listInRequirement(clientId: number, base: Y.Doc): Uint8Array {
     paragraph.insert(0, [new Y.XmlText("A listed line.")]);
     const item = new Y.XmlElement("list_item");
     item.insert(0, [paragraph]);
-    const list = new Y.XmlElement("bullet_list");
-    list.insert(0, [item]);
-    requirement.insert(requirement.length, [list]);
+    requirement.insert(requirement.length, [item]);
   });
 }
 
@@ -2958,7 +3334,7 @@ for (const kind of ["ordinary", "recovery"] as const) {
       const valid = changeOf(browserDoc(7000, server), (doc) =>
         appendParagraph(doc, "Another tab's paragraph.")
       );
-      const invalid = listInRequirement(7001, server);
+      const invalid = bareItemInRequirement(7001, server);
       const save = kind === "recovery" ? storedRecovery : storedRow;
       if (earlier) await save(artifact, 7000, valid);
       const invalidKey = await save(artifact, 7001, invalid);
@@ -2986,7 +3362,7 @@ for (const kind of ["ordinary", "recovery"] as const) {
           block instanceof Y.XmlElement &&
           block
             .toArray()
-            .some((child) => child instanceof Y.XmlElement && child.nodeName === "bullet_list")
+            .some((child) => child instanceof Y.XmlElement && child.nodeName === "list_item")
         ) {
           doc.transact(() => fragment.delete(0, 1), ySyncPluginKey);
         }
@@ -3041,7 +3417,7 @@ test("the editor's repair made while a restored row is unanswered is sent in no 
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
   const requirement = requirementOf(server);
-  const invalid = listInRequirement(7001, server);
+  const invalid = bareItemInRequirement(7001, server);
   await storedRow(artifact, 7001, invalid);
   const { doc, sent, sync } = await retainingPage(artifact, server);
   await admit(sync, false);
@@ -3067,7 +3443,7 @@ test("the editor's repair made while a restored row is unanswered is sent in no 
   const taken = browserDoc(6001, server);
   Y.applyUpdate(taken, payload);
   expect(shown(taken)).toContain("Edit the requirement body.");
-  expect(shown(taken)).toContain("<bullet_list><list_item><paragraph>A listed line.");
+  expect(shown(taken)).toContain("<list_item><paragraph>A listed line.");
 
   // The refusal drops the row, and its recovery row leaves the requirement standing.
   expect(await refuse(sync, [[7001, 0]])).toEqual(outcome(1));
@@ -3083,7 +3459,7 @@ test("the editor's repair made while the refusal of a restored row is handled is
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
   const requirement = requirementOf(server);
-  const invalid = listInRequirement(7001, server);
+  const invalid = bareItemInRequirement(7001, server);
   await storedRow(artifact, 7001, invalid);
   const { doc, sent, sync } = await retainingPage(artifact, server);
   await admit(sync, false);
@@ -3109,7 +3485,7 @@ test("the editor's repair kept while a restored row is unanswered is released an
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
   const requirement = requirementOf(server);
-  const invalid = listInRequirement(7001, server);
+  const invalid = bareItemInRequirement(7001, server);
   await storedRow(artifact, 7001, invalid);
   const { doc, sent, sync } = await retainingPage(artifact, server);
   await admit(sync, false);
@@ -3136,7 +3512,7 @@ test("the editor's repair kept while a restored row is unanswered is released an
 test("the editor's repair kept while restored rows are unanswered is never sent once the server refuses one of them, though its answer 1 to the other is cleared after the refusal", async () => {
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
-  const invalid = listInRequirement(7001, server);
+  const invalid = bareItemInRequirement(7001, server);
   await storedRow(artifact, 7001, invalid);
   const other = changeOf(browserDoc(7002, server), (doc) =>
     appendParagraph(doc, "Another tab's paragraph.")
@@ -3181,7 +3557,7 @@ test("the editor's repair is sent once the server answers 1 the edit unanswered 
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
   const requirement = requirementOf(server);
-  const invalid = listInRequirement(7001, server);
+  const invalid = bareItemInRequirement(7001, server);
   await storedRow(artifact, 7001, invalid);
   const { doc, sent, sync } = await retainingPage(artifact, server);
   await admit(sync, false);
@@ -3211,7 +3587,7 @@ test("the editor's repair stays kept and unsent while an edit made before it is 
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
   const requirement = requirementOf(server);
-  const invalid = listInRequirement(7001, server);
+  const invalid = bareItemInRequirement(7001, server);
   await storedRow(artifact, 7001, invalid);
   const { doc, sent, sync } = await retainingPage(artifact, server);
   await admit(sync, false);
@@ -3233,7 +3609,7 @@ test("the editor's repair kept while a restored row is unanswered is dropped uns
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
   const requirement = requirementOf(server);
-  const invalid = listInRequirement(7001, server);
+  const invalid = bareItemInRequirement(7001, server);
   await storedRow(artifact, 7001, invalid);
   const { doc, sent, sync } = await retainingPage(artifact, server);
   await admit(sync, false);
@@ -3257,7 +3633,7 @@ test("the editor's repair of a block the server sent, with no edit unanswered, g
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
   const requirement = requirementOf(server);
-  Y.applyUpdate(server, listInRequirement(7002, server));
+  Y.applyUpdate(server, bareItemInRequirement(7002, server));
   const { doc, sync } = await retainingPage(artifact, server);
   await admit(sync, false);
 

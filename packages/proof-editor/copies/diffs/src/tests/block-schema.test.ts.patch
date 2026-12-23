@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/tests/block-schema.test.ts
 +++ b/src/tests/block-schema.test.ts
-@@ -1,19 +1,23 @@
+@@ -1,19 +1,24 @@
 +import { DISPATCH_BLOCK_POINTER_VALUES } from "@legion/contracts";
 +import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
 +import { DOMParser, DOMSerializer, Schema } from "@milkdown/kit/prose/model";
@@ -11,6 +11,7 @@
 +import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 +import * as Y from "yjs";
 +import minutesAttributeValues from "../../../contracts/fixtures/minutes-attribute-values.json";
++import { readerBlockSchema } from "../../tests/content-shapes-fixture.js";
 +import { withMarksEditor } from "../../tests/marks-editor.js";
 +import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "../../tests/paste.js";
 +import {
@@ -41,7 +42,7 @@
    if (!condition) throw new Error(message);
  }
  
-@@ -59,6 +63,32 @@ await test("headless Proof registers a typed block and round-trips its remark-di
+@@ -59,6 +64,32 @@ await test("headless Proof registers a typed block and round-trips its remark-di
    assert(proof.serializeMarkdown(doc) === markdown, "typed block markdown did not round-trip");
  });
  
@@ -74,7 +75,7 @@
  const serverOwnedSchema = {
    version: 1,
    types: [
-@@ -285,6 +315,8 @@ await test("headless Proof rejects a content rule naming an unknown node type",
+@@ -285,6 +316,8 @@ await test("headless Proof rejects a content rule naming an unknown node type",
    let thrown: unknown;
    try {
      await createHeadlessProof({
@@ -83,7 +84,7 @@
        blockSchema: {
          version: 1,
          types: [
-@@ -295,7 +327,7 @@ await test("headless Proof rejects a content rule naming an unknown node type",
+@@ -295,7 +328,7 @@ await test("headless Proof rejects a content rule naming an unknown node type",
              attributes: {},
            },
          ],
@@ -92,7 +93,7 @@
      });
    } catch (error) {
      thrown = error;
-@@ -306,4 +338,867 @@ await test("headless Proof rejects a content rule naming an unknown node type",
+@@ -306,4 +339,894 @@ await test("headless Proof rejects a content rule naming an unknown node type",
      `unknown content rule error = ${(thrown as Error).message}`
    );
  });
@@ -843,6 +844,33 @@
 +      schema.nodes.decision.createChecked({ blockId: "d1" }, [schema.text("loose")])
 +    ) !== undefined,
 +    "a decision holding text was built"
++  );
++});
++
++await test("a requirement, check, plan task or reading holding a list, a content shape the manifest reads, is built from a shared document", async () => {
++  const proof = await createHeadlessProof({ blockSchema: readerBlockSchema });
++  const { schema } = proof;
++  const paragraph = (text: string) => schema.nodes.paragraph.create(null, schema.text(text));
++  const list = schema.nodes.bullet_list.create(
++    null,
++    schema.nodes.list_item.create(null, paragraph("An item."))
++  );
++  // y-prosemirror deletes an element whose node createChecked refuses, so a block a writer of the
++  // wider rule stored must be built, its list kept.
++  for (const name of ["requirement", "check", "plan_task", "reading"] as const) {
++    for (const content of [[paragraph("Words."), list], [list]]) {
++      const built = schema.nodes[name].createChecked({ blockId: "b1" }, content);
++      assert(built.lastChild?.type.name === "bullet_list", `${name} = ${built.toString()}`);
++    }
++  }
++  // What it may hold is still the block group, so no bare list item.
++  assert(
++    thrownBy(() =>
++      schema.nodes.requirement.createChecked({ blockId: "r1" }, [
++        schema.nodes.list_item.create(null, paragraph("loose")),
++      ])
++    ) !== undefined,
++    "a requirement holding a bare list item was built"
 +  );
 +});
 +

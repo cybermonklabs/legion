@@ -15,6 +15,7 @@ import {
   wrapInHeadingCommand,
   wrapInOrderedListCommand,
 } from "@milkdown/preset-commonmark";
+import { offRuleAncestor } from "./content-shapes";
 import { mayMakeTask } from "./outliner-actions";
 import { capture, caretParagraph, slashQuery } from "./table-commands";
 
@@ -106,19 +107,26 @@ function dividerAt(tr: Transaction, at: number): boolean {
  * would, without building its transaction: the preset command's own answer when run with no
  * dispatch, for a task list also whether the manifest lets the editor make a task, as typing its
  * box reads it (`mayMakeTask`), and for a divider whether the rule and the line after it fit where
- * the line is.
+ * the line is. Inside a node off its own content rule (`offRuleAncestor`), where the command reads
+ * the broken rule, it makes none; a command or `canReplace` that throws makes none either, as the
+ * table's check does (`./table-commands.ts`).
  */
 export function insertBlockFits(ctx: Ctx, state: EditorState, block: InsertBlock): boolean {
   const $head = caretParagraph(state);
-  if (!$head || slashQuery($head) === undefined) return false;
+  if (!$head || slashQuery($head) === undefined || offRuleAncestor($head) !== undefined)
+    return false;
   if (block === "task-list" && !mayMakeTask(state)) return false;
-  if (block !== "divider") return presetCommand(ctx, block)(state);
-  const hr = state.schema.nodes.hr;
-  const index = $head.index(-1);
-  return (
-    hr !== undefined &&
-    $head.node(-1).canReplace(index, index + 1, Fragment.fromArray([hr.create(), $head.parent]))
-  );
+  try {
+    if (block !== "divider") return presetCommand(ctx, block)(state);
+    const hr = state.schema.nodes.hr;
+    const index = $head.index(-1);
+    return (
+      hr !== undefined &&
+      $head.node(-1).canReplace(index, index + 1, Fragment.fromArray([hr.create(), $head.parent]))
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**

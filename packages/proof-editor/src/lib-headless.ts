@@ -74,9 +74,10 @@ export interface HeadlessProofOptions {
    *  directive refusals listed at `parseMarkdown`, which the pmdoc fixture generators rely on to
    *  refuse what the document service refuses, and draws a typed block whose content breaks its
    *  content rule as its literal lines through `remarkUnfitTypedBlocks` rather than dropping it.
-   *  In both modes the content check (a built node's, not a parse's) of an ask and of a decision
-   *  accepts what the document service accepts (`relaxAskContentCheck`). A general read-only
-   *  mode, so later read-only rules hang on it too. */
+   *  Both modes are reads, which keep typed a block whose content follows a content shape's wider
+   *  rule. In both modes the content check (a built node's, not a parse's) of an ask, of a
+   *  decision and of a block holding a content shape accepts what the document service accepts
+   *  (`relaxContentChecks`). A general read-only mode, so later read-only rules hang on it too. */
   readOnly?: boolean;
 }
 
