@@ -69,8 +69,8 @@ func (c *countingLandReads) Changes(ctx context.Context, repo string, number int
 }
 
 // newIssueLandingRig is a landing rig whose group of n members, each with a Dispatch issue, has
-// passed its staging, with every read of the landing counted from here on. The base's ruleset
-// requires Legion verification, so the bot reads no design gate of its own (Bot.readIssue): each
+// passed its staging, with every read of the landing counted from here on. No member is a Legion
+// pull request, so the bot classifies each and reads no design gate (Bot.designGateReady): each
 // issue read is one read of the issue's results.
 func newIssueLandingRig(t *testing.T, n int) (*stagingRig, *landingGitHub, *countingLandReads) {
 	t.Helper()
@@ -83,7 +83,6 @@ func newIssueLandingRig(t *testing.T, n int) (*stagingRig, *landingGitHub, *coun
 	for i := range r.readiness.Snapshot.PullRequests {
 		r.readiness.Snapshot.PullRequests[i].Rank.HasIssue = true
 	}
-	requireLegionVerification(r)
 	c := &countingLandReads{reads: map[string]int{}}
 	counting := false
 	r.b.Results = func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
