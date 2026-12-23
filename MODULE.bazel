@@ -566,11 +566,7 @@ ci_tools_archive(
     row = "uv",
 )
 
-# The gh the worker image ships, which the stand-in GitHub's tests and the answer proof run
-# (bazel/tools/defs.bzl's gh tool, testbin.GH): the row's digest is of the binary itself, the
-# member of the release tarball, so the repository holds that one file. The row pins the amd64
-# build alone, as ARG GH_SHA256 does, and those tests are x86_64 (bazel/tools's linux_tool,
-# arm64 = False).
+# The digest identifies the binary both the release tarball and the mirror supply.
 ci_tools_archive(
     name = "gh_linux_amd64",
     build_file_content = 'exports_files(["gh"])',

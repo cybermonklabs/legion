@@ -170,7 +170,6 @@ linux_tool(
 
 linux_tool(
     name = "gh",
-    arm64 = False,
     repository = "gh",
     target = "gh",
 )
