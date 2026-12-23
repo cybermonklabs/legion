@@ -1593,8 +1593,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// in both versions at its /api/v1 path as at its /api/v2 path, so that path reads, gates and
 	// answers the row's one declaration as /api/v2 does (R2). The keyed layer does not follow
 	// them: keyedMethod keys a PUT and a DELETE on a route the rules of /api/v2 bind alone
-	// (apiRoute.v2Bound), since on /api/v1 neither takes an Idempotency-Key
-	// (docs/site/src/content/docs/dispatch/server/keyed-writes.md).
+	// (apiRoute.v2Bound), since on /api/v1 neither takes an Idempotency-Key.
 	var decoder *v2Decoder
 	if route.decoded() {
 		decoder = mustV2Decoder(route)

@@ -1788,9 +1788,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireNoSeedLine(t, lines, "seed_probe_named_raise drops")
 	})
 
-	// The store's README: a deferred constraint trigger fires at the table's commit, after each
-	// row's savepoint, so the seed drops no row that such a trigger refuses, even with a unique
-	// violation's code: the refusal rolls back every row of the table.
 	t.Run("a deferred constraint trigger's refusal is not dropped", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,

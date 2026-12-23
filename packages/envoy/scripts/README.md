@@ -429,7 +429,7 @@ and in an agent pod, where the probe came early, the whole run took 2.5 minutes.
 ## dev-postgres.sh
 
 `dev-postgres.sh` starts PostgreSQL for local Dispatch and broker development.
-See [Local Postgres](../../../docs/site/src/content/docs/dispatch/server/local-postgres.md) for the reuse checks and the database move commands.
+See [Local Postgres](../../../docs/site/src/content/docs/dispatch/server/local-postgres.md) for how to start it and the server settings it passes.
 
 ## dev-broker.sh
 

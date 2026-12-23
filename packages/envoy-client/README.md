@@ -1059,7 +1059,7 @@ write's own attempts, the re-send after `401 BROKER_TOKEN_NOT_ACTIVE`, and each 
 build's answer of no route.
 So Dispatch runs the write once however many attempts reach it and
 answers a repeat from that run without running it again
-([Keyed writes](../../docs/site/src/content/docs/dispatch/server/keyed-writes.md#keyed-writes) says with what).
+(the description of `IDEMPOTENCY_KEY_HEADER` in [`dispatch-api-constants.ts`](../contracts/src/dispatch-api-constants.ts) says with what).
 A `GET`, `PUT`, `DELETE` or the read-only `deliveryRank` and `deliveryRankAcross` POSTs carry none, the `DELETE` of
 `deleteComment` and `deleteMessage` included, and each is sent
 again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request

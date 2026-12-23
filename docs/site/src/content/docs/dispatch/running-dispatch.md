@@ -455,9 +455,9 @@ An `anthropic` group's `_ENDPOINT` is https, or http to a host inside the cluste
 The group is unset by default.
 A group set in part, a setting its kind does not read, and an http endpoint outside the cluster stop Dispatch from starting, naming the setting.
 
-The [shared pacer](/legion/dispatch/server/rewrite-and-define/#one-pacer-per-deployment) owns the quota, per-call charge and boot-refusal rules for Rewrite, Define and the command bar's card.
+The [shared pacer](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/modelpace/modelpace.go) holds one limiter for each model deployment that Rewrite, Define and the command bar's card call.
 
-The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and [Rewrite and Define](/legion/dispatch/server/rewrite-and-define/) says what each part does.
+The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/).
 
 ## Command-bar runs
 

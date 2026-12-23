@@ -887,8 +887,7 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
  * admission held against has joined or rolled away, so that page may no longer write
  * (`RunSchemaAdmission`). The close carries this code and
  * `DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON`; what that close waits for, and what a peer too slow
- * to take it reads instead, are in `docs/site/src/content/docs/dispatch/server/processes.md`,
- * "Stored documents: the document socket, and ygo's encoding" under "Two builds at once".
+ * to take it reads instead, are in `packages/envoy/internal/dispatch/docs/socket_end.go`.
  * The pinned `@hocuspocus/provider` (2.15) stops reconnecting only on 4401, 4403 and 1009
  * (`HocuspocusProviderWebsocket.ts` `onClose`), so the page reconnects on this code, presents
  * its numbers again and is admitted again: read-only, unless a live process admits it.

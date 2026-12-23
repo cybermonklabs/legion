@@ -70,7 +70,7 @@ else
       fi
       reason="$container runs the pinned $image, but its server runs with pg_textsearch.compress_segments '$compression', not off, and pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end. The server takes the setting from the arguments passed at container creation, so $container must be created again."
     else
-      reason="$container runs the pinned $image, but its server does not preload both pg_stat_statements and pg_textsearch (shared_preload_libraries is '$preload'). The priorities read's bound test needs pg_stat_statements, and Dispatch needs pg_textsearch. The server loads these libraries at startup from the arguments passed at container creation, so $container must be created again."
+      reason="$container runs the pinned $image, but its server does not preload both pg_stat_statements and pg_textsearch (shared_preload_libraries is '$preload'). api_pg_stat_test runs the TestThePrioritiesRead* tests on a server that preloads pg_stat_statements, and Dispatch needs pg_textsearch. The server loads these libraries at startup from the arguments passed at container creation, so $container must be created again."
     fi
   fi
 fi

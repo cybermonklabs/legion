@@ -12,7 +12,8 @@ Only one Dispatch process holds the intake lease at a time.
 It creates a missing consumer but never deletes or changes an existing consumer on takeover.
 Under interest retention, deleting a consumer can remove unread messages that no other consumer needs.
 A change to the consumer filters is therefore an operator action that must record a gap before the consumer is replaced.
-`dispatch-ci` is declared in code (`natsgrant.DispatchDurables`), and the operator's held grant may delete any consumer of the stream: a census or cleanup of consumers must keep it, since its delete drops its unread copies.
+`dispatch-ci` is declared in code as `bus.DispatchCIDurable`, and `natsgrant.DispatchReservedDurables` reserves it for Dispatch's user, which may not delete it.
+The operator's held grant may delete any consumer of the stream: a census or cleanup of consumers must keep `dispatch-ci`, since its delete drops its unread copies.
 
 At first creation the consumer starts with new messages.
 If the consumer is missing after Dispatch has recorded its position, it is recreated from the next fetched sequence, or the stream's first sequence when that is later.
@@ -57,4 +58,4 @@ select stream_epoch, coalesce(fetched_seq, last_applied_seq) + 1, coalesce(fetch
 from ci_event_positions where durable = 'dispatch-ci' and worker = 0;
 ```
 
-Then run the full CI backfill, not its statuses-only form: with the copies off, no check run or workflow copy reached Dispatch either.
+No command reads the window's check runs and workflow runs again from GitHub, so they stay missing from Dispatch's CI record; the closed gap row records that window.

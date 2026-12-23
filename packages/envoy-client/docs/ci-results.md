@@ -147,7 +147,7 @@ every result of an attempt at once, or records why it refused the run and writes
 second read of that attempt writes nothing.
 `dispatch results --project` reads these results as it reads a job's own, and each names
 Dispatch's read as its recorder (below). [CI reconcile](../../../docs/site/src/content/docs/dispatch/server/ci-reconcile.md)
-describes the read. `delivery.CIResults.Read` (`packages/envoy/internal/dispatch/delivery/ci_results.go`)
+says where Dispatch's listing of CI-results runs starts. `delivery.CIResults.Read` (`packages/envoy/internal/dispatch/delivery/ci_results.go`)
 gives each condition of the read and the code it refuses a run with, and the description of
 `GET /api/v1/projects/{key}/results` in the
 [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) gives

@@ -625,7 +625,7 @@ One line per file. These judgments concern the #4193 change, not a claim that an
 - `refs/stale_lenses.go:29` *(new)* — Pure read helper (`StaleLensesOn`, `StaleLensesOnSQL`) called by W9 (`api/artifact_removal.go`) and `graphcensus/object_pass_owed.go`.
 - `refs/target_texts.go:43` — Pure read (`BlockTexts`); adds `who` param and `KindLensBlock` finding text read behind `heldNodesWhere`.
 - `refs/visibility.go:183-243,387-419,639-681` — registry/predicate construction and startup in-memory admission; no durable write. Its admission/visibility effects are in the common section.
-- `store/README.md:1-16` — storage/migration documentation; no executable write site.
+- `store/README.md` — storage/migration documentation; no executable write site.
 - `store/migrations/20261116081010_block_pointer_targets_present.up.sql:1-34`: replaces SQL read function `block_pointer_targets` (`attribute.state = 'live'` → `<> 'gone'`); writes no rows and creates no trigger.
 - `store/migrations/20261116172615_graph_nodes_proposed_index.down.sql:1-4`: creates/drops partial concurrent index `graph_nodes_proposed` on `graph_nodes (kind, id) where state = 'proposed'`; writes no data rows and creates no trigger.
 - `store/migrations/20261116172615_graph_nodes_proposed_index.up.sql:1-19`: creates/drops partial concurrent index `graph_nodes_proposed` on `graph_nodes (kind, id) where state = 'proposed'`; writes no data rows and creates no trigger.

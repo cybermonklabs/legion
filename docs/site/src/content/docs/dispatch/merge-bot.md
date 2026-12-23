@@ -843,9 +843,8 @@ A current acceptance refusal appears in the group's `left_out`; it does not fabr
 staging departure. A stored notice claim likewise does not prove comment delivery.
 
 The merge window journals each event that can change a pull request's verdict, with the verdict
-each pass gave it, and `GET /api/v2/merge-window/decisions` reads a UTC day of that journal
-([The decision journal](/legion/dispatch/server/merge-window/#the-decision-journal)). A change of
-an issue's design gates appends no Dispatch event, so
+each pass gave it, and `GET /api/v2/merge-window/decisions` reads a UTC day of that journal. A change of
+an issue's design gates appends no Dispatch event ([The decision journal](/legion/dispatch/server/merge-window/#the-decision-journal)), so
 `design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
 UTC day's changes of the issues the caller may see, oldest first. A write of a plan or of an
 acceptance run appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD` reads each such
