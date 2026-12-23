@@ -281,8 +281,9 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
-# Run the client, route and document planners, relay, and latency reducer on synthetic inputs.
+# Run the client, planners, relay, delivery reader, and latency reducer on synthetic inputs.
 # gazelle:exclude api_test.go
+# gazelle:exclude live_test.go
 # gazelle:exclude plandocs_test.go
 # gazelle:exclude relay_test.go
 # gazelle:exclude routes_test.go
@@ -293,6 +294,7 @@ go_test(
     size = "medium",
     srcs = [
         "api_test.go",
+        "live_test.go",
         "plandocs_test.go",
         "relay_test.go",
         "routes_test.go",
@@ -303,6 +305,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
