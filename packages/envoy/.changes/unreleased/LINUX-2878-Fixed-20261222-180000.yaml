@@ -12,10 +12,13 @@ body: |-
   before. pgx prepares such a statement in a round trip of its own before the one that runs it, and
   PostgreSQL's parse there waits for the lock of each table the statement names; the read's
   `statement_timeout`, sent in the same batch, was not yet in force then. The block index's scope
-  read, the display tree read of the requests, and the embedding queue's due-time read and its read
-  of the batch to claim now each run in a transaction of their own whose `BEGIN` carries the bound, so a
-  held table ends them at their bound. The display tree read keeps its one batch at an as-of cut,
-  where the bound already ran first; at the present it costs two more round trips a statement.
+  read and the embedding queue's due-time read and its read of the batch to claim now each run in
+  a transaction of their own whose `BEGIN` carries the bound, so a held table ends them at their
+  bound. The display tree read of the requests runs so the first time on a connection, where it
+  prepares its bound and its statement under names of their own; from then on it sends both by
+  name in one batch, one round trip as before, which nothing parses again, so the bound has run
+  before the statement waits for its table. At an as-of cut it keeps its one batch, where the bound
+  already ran first.
 time: 2026-12-22T18:00:00Z
 custom:
   Issue: LINUX-2878

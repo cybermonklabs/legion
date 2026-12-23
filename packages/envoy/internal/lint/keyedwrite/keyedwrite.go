@@ -193,8 +193,9 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/hold.go", "Pool.RunHolding"}, Reason: "runs its caller's attempt in a transaction of the shared pool that takes ctx's commit step, after lock and row waits that write no row but a missing comment watermark at the value it reads as"},
 	// A read of stored display trees (texttrees.Table.ReadKeys): each slice of at most a thousand
 	// keys is one batch, its own implicit transaction, of its statement_timeout set local and one
-	// select of text_trees, which writes no row.
-	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.readSlice"}, Reason: "reads stored display trees in a batch of set_config and a select, which writes no row"},
+	// select of text_trees, sent by the names its connection prepared them under, or on a connection
+	// that has not, a read-only transaction that prepares them and reads; neither writes a row.
+	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.readSlice"}, Reason: "reads stored display trees in a batch of set_config and a select, or a read-only transaction, which write no row"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
