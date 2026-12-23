@@ -79,6 +79,53 @@ test("Inbox rows are 56 px tall at 390 px @phone @phone-only", async ({ page }) 
   await expectCompactRows(page, 390, 844);
 });
 
+// SLOW(>=2s): seed a blocking question, then measure the rendered row at seven widths.
+test("the compact Inbox fits its whole Blocking badge and timestamp without overlap", async ({
+  page,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Mirror retries" });
+  const ask = await createAsk(
+    issue.key,
+    { question: "Should the freeze block the mirror?", urgency: "blocking" },
+    asSession()
+  );
+  await page.goto("/?group=none");
+  await page.evaluate(() => document.fonts.ready.then(() => {}));
+  const row = inboxRow(page, ask.id);
+  const badge = row.getByText("Blocking", { exact: true }).and(row.locator("[data-inbox-urgency]"));
+  const time = row.locator("time");
+  await expect(badge).toBeVisible();
+  await expect(time).toBeVisible();
+
+  for (const width of [390, 768, 1023, 1024, 1279, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await nextFrames(page);
+    const [pill, stamp, slot, frame] = await Promise.all([
+      badge.boundingBox(),
+      time.boundingBox(),
+      row.locator('[data-row-part="urgency"]').boundingBox(),
+      row.boundingBox(),
+    ]);
+    if (!pill || !stamp || !slot || !frame) throw new Error(`${width} px: missing compact row box`);
+    const fits = (inner: typeof pill, outer: typeof frame) =>
+      inner.x >= outer.x &&
+      inner.x + inner.width <= outer.x + outer.width &&
+      inner.y >= outer.y &&
+      inner.y + inner.height <= outer.y + outer.height;
+    const overlaps =
+      pill.x < stamp.x + stamp.width &&
+      stamp.x < pill.x + pill.width &&
+      pill.y < stamp.y + stamp.height &&
+      stamp.y < pill.y + pill.height;
+    expect.soft(fits(pill, slot), `${width} px: Blocking fits its slot`).toBe(true);
+    expect.soft(fits(pill, frame), `${width} px: Blocking stays inside the row`).toBe(true);
+    expect.soft(fits(stamp, frame), `${width} px: time stays inside the row`).toBe(true);
+    expect.soft(overlaps, `${width} px: Blocking overlaps the time`).toBe(false);
+  }
+});
+
 async function expectItemAddress(page: Page, id: string | null): Promise<void> {
   await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(id);
 }
