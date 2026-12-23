@@ -2,6 +2,7 @@
 package model
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,24 +51,12 @@ const (
 )
 
 // ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. It proves that token
-// for the records a daemon writes of an issue, its step records, its plans, its attestation
-// records, its role holders and the step_session of its own project's handoffs (api's
 // isIssueDaemon): a broker token that proves a daemon's session writes them only while it holds
 // this scope. The secrets broker grants it to the daemon's token alone, and Dispatch reads it from
 // the broker's answer (brokerTokenActor).
 //
 // It is not in Scopes, and it must stay out. The browser's credential and the words a personal
 // token's scopes may hold both read Scopes, and neither may hold this scope: it is the daemon's
-// broker token's alone. A broker token that names a person under the project scope person holds
-// ScopePerson alone (brokerPersonScopes), except a confirmed box sign-in and the approve-only
-// token, which hold ScopePerson and ScopeApprove (brokerSignInApproveScopes and
-// brokerApproveOnlyScopes), and a Dispatch sign-in's token, which holds the ones of ScopePerson,
-// ScopeP0, ScopeSettings and ScopeIssueCreate its person approved. The token of a machine nobody
-// has signed in on names a service and no person under that project scope and holds no scope.
-// None of them holds this scope. DISPATCH_SCOPES in @legion/contracts and the check on
-// agent_tokens.scopes do not name it either, so no personal token can hold it. The word is the
-// broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are one
-// string.
 const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 
 // Scopes is every OAuth scope a person's own credential can hold (ScopeLegionStatus is not one),
@@ -206,7 +195,9 @@ type Credential struct {
 	// decision rather than a write made for them: the answer, the approval, the decline and the
 	// hand-on of that person's ask, and the close of another session's approval request
 	// (recordAnswer, recordDecline, handAskOn, recordResolution). False for every other credential.
-	PersonPod bool
+	PersonPod     bool
+	BoxMachine    string `json:"-"`
+	KeyThumbprint string `json:"-"`
 	// Projects is the credential's list, sorted: a broker token's ciphertoken.Caller.Projects, a
 	// personal token's agent_tokens.projects, and nil for every other credential. Empty is a
 	// credential that names none. What a list decides is access.CredentialCovers': for a full
@@ -334,6 +325,20 @@ func (a Actor) Recorded() Actor {
 func (a Actor) Reader() Actor {
 	a.Credential = nil
 	return a
+}
+
+type socketReaderKey struct{}
+
+// WithSocketReader binds an authenticated reader to a socket read without
+// changing the query's role or the rows it returns.
+func WithSocketReader(ctx context.Context, reader Actor) context.Context {
+	return context.WithValue(ctx, socketReaderKey{}, reader)
+}
+
+// SocketReader returns the caller carried to a socket read, when one was bound.
+func SocketReader(ctx context.Context) (Actor, bool) {
+	reader, ok := ctx.Value(socketReaderKey{}).(Actor)
+	return reader, ok
 }
 
 // DeliveryRankCutoverActor is Dispatch's own system actor of the project.updated events the
@@ -2139,7 +2144,8 @@ const (
 // there. Result is the id of the
 // result the read derived from the run (displaymodel.CheckResult.ID, `ci-run:` and the check run's id), set
 // where the run passed or failed and only there: a reader picks the derived result of a head by
-// this id, never by the words of Line.
+// this id, never by the words of Line. URL links to the GitHub job that produced Result.
+// It is empty when Result is empty or GitHub supplies no link.
 type CheckCI struct {
 	Run    string `json:"run"`
 	State  string `json:"state" enum:"pass,fail,no_result,unread"`
@@ -2149,6 +2155,7 @@ type CheckCI struct {
 	Commit string `json:"commit,omitempty"`
 	Repo   string `json:"repo,omitempty"`
 	Result string `json:"result,omitempty"`
+	URL    string `json:"url,omitempty"`
 }
 
 // CheckResultEventPayload is the payload of result.recorded, appended on the check's issue: the
@@ -2656,10 +2663,6 @@ type Ask struct {
 	// event payloads.
 	WaitingOnPerson string `json:"waiting_on_person,omitempty"`
 	// Rewrite is the ask's rewrite where one runs, was written or failed (TextRewrite). Set on
-	// ask reads only (api.loadAskReadDetails, api.loadAskEditsAndRewrite), never on the Ask an
-	// ask.* event payload embeds: ask.rewriting and ask.rewrite_failed carry the rewrite as
-	// AskRewriteEventPayload.Rewrite, and a rewrite's ask.edited carries a record of another shape
-	// under the key `rewrite` (AskEditEventPayload.Rewrite).
 	Rewrite *TextRewrite `json:"rewrite,omitempty"`
 }
 
@@ -3033,10 +3036,6 @@ type AskEditEventPayload struct {
 	Quiet bool `json:"quiet,omitempty"`
 	// Rewrite is set on the ask.edited of a rewrite: whose rewrite it
 	// is, who asked for it and why, and whether it read the asking session's answer. Previous
-	// holds the wording the edit replaced: for a refine, the run's first rewrite, with the wording
-	// before that first rewrite in the record's Original. Its actor and EditedBy are Dispatch itself.
-	// The key `rewrite` shadows Ask.Rewrite, which only a read sets; ask.rewriting and
-	// ask.rewrite_failed carry that shape (AskRewriteEventPayload).
 	Rewrite *AskRewriteEdit `json:"rewrite,omitempty"`
 	// ScopeArtifactID is the ask's scope at the write, as AskEventPayload.ScopeArtifactID.
 	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
@@ -3051,7 +3050,6 @@ const RewriteByPerson = "person"
 // QuestionMessage the message that keeps that question and its answer, on the asking session's
 // own conversation, absent where no side question was sent. Original is set on a refine alone, the
 // edit that writes a rewrite that read the answer over the run's first rewrite: the wording before
-// that first rewrite, since the refine's previous wording is the first rewrite.
 type AskRewriteEdit struct {
 	By              string       `json:"by"`
 	AskedBy         Actor        `json:"asked_by"`
@@ -3079,9 +3077,6 @@ var RewriteStates = []string{RewriteRewriting, RewriteRewritten, RewriteFailed}
 // RewriteFailed), whose rewrite it is (By: RewriteByPerson), when it started, was written or
 // failed, the wording before it (Original, in the kind's fields), and why a failed one failed. A
 // rewritten ask's comes from its ask.edited, and a run that goes on or failed from its
-// ask_rewrites row; a read carries none where no rewrite touched the text. ask.rewriting and
-// ask.rewrite_failed carry a run's as it then stands (AskRewriteEventPayload), and a rewrite's
-// ask.edited carries an AskRewriteEdit instead.
 type TextRewrite struct {
 	State    string      `json:"state"`
 	By       string      `json:"by"`
@@ -3619,7 +3614,6 @@ var MentionSweepWindowInterval = fmt.Sprintf("interval '%d seconds'", int64(Ment
 // leases, past which that copy is a comment_fallback_copies row rather than a wait. Which process
 // acts on an attempt in each state, and what becomes of the mentioned session's copy of the comment
 // meanwhile, is described once, on publishFallbackCopies in internal/dispatch/outbox.
-
 // DeliveryClaimFreeSQL is true of a delivery attempt no sender holds: never claimed, or claimed
 // more than DeliveryClaimLapse ago. The API's claim transactions take a pending attempt that reads
 // so, a comment mention's and a targeted message's alike.
@@ -3875,10 +3869,6 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 // for each role topic one of them owes, that topic and the earliest such event, with its id and
 // publish_error, the comment's comment.created event's id being $1. Its rows are the earlier
 // events MentionCopyHolderSQL cannot judge: each holds a copy bound for the role's holder, and
-// only the caller can read who that is now (copyrule.Holder's holds, which the relay's lane of
-// delivery intents and the outbox's fallback pass each give it). It reads the same owner's
-// unpublished events as MentionCopyHolderSQL, through events_outbox_owner, and answers no row -
-// the usual case - when none of them owes a role route.
 const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k.id, k.publish_error
 		from events c
 		join events k on coalesce(k.issue_key, k.artifact_id::text, k.project_key) = coalesce(c.issue_key, c.artifact_id::text, c.project_key)

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# The fetch of a directory's files from a partial clone, under a user setting that fails git diff.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -38,7 +37,6 @@ missing_before=$(git_fixture -C "$clone" rev-list --objects --missing=print "$co
 packs() { find "$clone/.git/objects/pack" -name '*.promisor' | wc -l; }
 packs_before=$(packs)
 
-# A diff.orderFile git cannot read fails git diff, and the user's global config can set one.
 config=$work/gitconfig
 git_fixture config --file "$config" diff.orderFile "$work/no-such-order-file"
 

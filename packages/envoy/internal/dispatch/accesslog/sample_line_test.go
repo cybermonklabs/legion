@@ -13,17 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 )
 
-// accessLogPage is the server guide that shows a sample access line, from this package's
-// directory, where go test runs the test; Bazel runs it in its runfiles, which hold the page as
-// the test's data.
 var accessLogPage = filepath.Join("..", "..", "..", "..", "..", "docs", "site", "src", "content", "docs", "dispatch", "server", "access-log.md")
 
-// lineField is one field of a line slog's text handler writes, with the space before it: its key,
-// then its value, which the handler quotes where the value holds a space, a quote or an equals
-// sign.
 var lineField = regexp.MustCompile(`(?:^| )([^ ="]+)=(?:"(?:[^"\\]|\\.)*"|[^ ]*)`)
 
-// fieldKeys is the keys of line's fields, in order. A line that is not a run of fields fails t.
 func fieldKeys(t *testing.T, line string) []string {
 	t.Helper()
 	var keys []string
@@ -38,7 +31,6 @@ func fieldKeys(t *testing.T, line string) []string {
 	return keys
 }
 
-// lacking is the keys of want that have does not hold.
 func lacking(have, want []string) []string {
 	var lacks []string
 	for _, key := range want {
@@ -49,10 +41,6 @@ func lacking(have, want []string) []string {
 	return lacks
 }
 
-// An operator reads the name and the order of each field of the access line from the page's
-// sample, so the sample holds the keys of a line write emits, in write's order. Every key the
-// sample shows is one each line carries but credential, which a line carries only where Note kept
-// a credential for the session, so the request here notes a session the shared token named.
 func TestThePageSampleLineHasTheFieldsAnAccessLineCarries(t *testing.T) {
 	page, err := os.ReadFile(accessLogPage)
 	if err != nil {

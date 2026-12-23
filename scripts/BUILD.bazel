@@ -236,7 +236,6 @@ exports_files(
     visibility = [
         "//docs/site:__pkg__",
         "//packages/claude-envoy:__pkg__",
-        "//packages/daemon:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
@@ -254,11 +253,6 @@ exports_files(
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
-)
-
-exports_files(
-    ["daemon-contract-order.sh"],
-    visibility = ["//packages/daemon:__pkg__"],
 )
 
 exports_files(
@@ -331,7 +325,6 @@ exports_files(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],
 )

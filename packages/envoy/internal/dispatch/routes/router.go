@@ -258,6 +258,7 @@ type AppContextOptions struct {
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// api.Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []api.ServiceSubject
+	SessionMoveConsumers     []api.ServiceSubject
 	ExclusionRosterReaders   map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
@@ -443,6 +444,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		IssueCreateScope:         opts.IssueCreateScope,
 		OutageIssueProjects:      opts.OutageIssueProjects,
 		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
+		SessionMoveConsumers:     opts.SessionMoveConsumers,
 		ExclusionRosterReaders:   opts.ExclusionRosterReaders,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
@@ -686,7 +688,6 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 }
 
 // ───── auth ─────────────────────────────────────────────────────────────────
-
 // authStart sends the browser to the issuer to sign in, to come back to the callback of the origin
 // it started at among the canonical origin and the served addresses (hostOrigins.callbackURL). The
 // sign-in in flight (its state, nonce, the page it returns to and when it lapses) travels in the
@@ -735,18 +736,11 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 //
 // The sign-in must be one this browser started: its state cookie verifies under a key of the set,
 // has not lapsed, and names the state the issuer returned in the URL. Nothing records that a
-// state was used, yet each completes at most once: once auth.ParseCallback accepts the query, the
-// callback clears the cookie before it reads it, the issuer's authorization code is single-use,
-// and Exchange accepts only an ID token carrying the nonce the cookie bound the sign-in to. A
-// query auth.ParseCallback refuses (one that names an error, lacks a code or a state, or holds a
-// code longer than oidc.MaxCallbackCode) is answered 400 with the cookie left as it is, and
-// completes nothing. An exchange that meets an issuer this
 // process has not discovered (another process started the sign-in), a token endpoint that
 // cannot answer it (a 5xx, a 408 or a 429, an answer whose body was cut off, or no answer), or a
 // key set of the issuer that cannot be read to check the ID token (each oidc.ErrIssuerUnavailable)
 // is answered 503 SIGNIN_UNAVAILABLE. Every other answer of the token endpoint - a 4xx with or
 // without an OAuth error, a 2xx that names an error or holds no token, a 3xx - and every other
-// failure of the exchange is answered 502 SIGNIN_FAILED.
 func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.SignIn == nil {
 		signInUnconfigured(w)
@@ -993,7 +987,6 @@ func signInUnconfigured(w http.ResponseWriter) {
 }
 
 // ───── static ───────────────────────────────────────────────────────────────
-
 // serverRoots are the path roots the server itself answers: an unmatched path under one of them
 // is a real JSON 404, decided before any dashboard lookup, never the SPA shell. "/v1" is
 // reserved because it is the API path typed without its "/api" prefix — an API client's mistake
@@ -1491,7 +1484,6 @@ func contentType(path string) string {
 }
 
 // ───── helpers ──────────────────────────────────────────────────────────────
-
 // writeNoRoute answers the 404 a path under serverRoots that no route serves answers. A path under
 // /api/v2 answers that version's no-route code and points at its own index; every other root
 // answers as /api/v1 always has, and one under /api/v1 carries that version's Deprecation and Link

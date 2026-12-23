@@ -296,18 +296,6 @@ func CountGitHubCalls(ctx context.Context) (context.Context, *atomic.Int64) {
 
 // GitHubTransport is base, http.DefaultTransport where base is nil, adding each request it hands
 // to base to the github_calls of the request whose line the request's context carries (TimingOf),
-// whatever GitHub answers. The App's client (githubapp.New) sends through it its REST and GraphQL
-// calls, its installation lookups and token mints and the web app's GitHub reads
-// (/api/github/rest/), and the account link's client (githuboauth.New) its code exchange,
-// refresh, /user read and revocation, so an answer a client serves from its cache, and a request
-// a rate limit holds before it is sent, add nothing, a revalidation GitHub answers 304 adds one,
-// and a redirect a client follows is two requests. A shared fetch keeps the values of the context
-// of the request that started it (githubapp's ttlCache.get, githubapi's responseCache.read), so
-// its requests count on that request's line alone, and on none of those that wait on it, while
-// that request still waits on it: the fetch runs on after that request stops waiting, and a
-// request it sends once that request's line is written counts on no line. A request
-// githubrate.WithoutCounting marks is no request to GitHub (githubapp's download of an artifact
-// from the storage GitHub redirects to), and adds nothing.
 func GitHubTransport(base http.RoundTripper) http.RoundTripper {
 	return gitHubTransport{base: cmp.Or(base, http.DefaultTransport)}
 }
@@ -1117,8 +1105,6 @@ const (
 	fieldCallerKind = "caller_kind"
 
 	// fieldCaller is the caller's identity: a person's lowercase email, the session ID, the
-	// personal token's owner, the service account's subject (KindService) or the identity the
-	// broker token names (KindBrokerToken). Shared-token and anonymous callers name nobody.
 	fieldCaller = "caller"
 
 	// fieldHost is the Host the client wrote, with its case and port, not a forwarded header.
@@ -1188,8 +1174,6 @@ const (
 	// records zero.
 	fieldRosterWaitMS = "roster_wait_ms"
 
-	// fieldGitHubCalls is the number of requests to GitHub that GitHubTransport counted on the
-	// request's line. A request that sent none records zero.
 	fieldGitHubCalls = "github_calls"
 
 	// fieldReadShape is the form NoteReadShape recorded for a route that reads in more than one
@@ -1341,7 +1325,6 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start))
 	}
-	// Keep the fixed fields in the declaration order above, before every optional field.
 	attrs := []any{
 		fieldMethod, Clip(r.Method),
 		fieldRoute, rec.route,

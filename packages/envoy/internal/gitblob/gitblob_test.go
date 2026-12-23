@@ -12,8 +12,6 @@ const (
 	second = "2222222222222222222222222222222222222222"
 )
 
-// answering stands in for the git Read runs: it fails the test unless Read runs one
-// git cat-file --batch with each of ids on its own line of standard input, and answers out.
 func answering(t *testing.T, ids []string, out string) func(io.Reader, ...string) ([]byte, error) {
 	return func(stdin io.Reader, args ...string) ([]byte, error) {
 		t.Helper()
@@ -43,8 +41,6 @@ func TestReadAnswersEachBlobInTheOrderAsked(t *testing.T) {
 	}
 }
 
-// Each text is part of git's one answer: an append to it writes past its end, over the next text,
-// unless the text is capped at its own length.
 func TestAnAppendToOneTextLeavesTheNextAsGitWroteIt(t *testing.T) {
 	t.Parallel()
 	ids := []string{first, second}
@@ -69,8 +65,6 @@ func TestReadOfNoBlobsRunsNoGit(t *testing.T) {
 	}
 }
 
-// Read refuses, whole, an answer of git's that is not the blob asked for followed by the newline
-// git writes after it, and its error names the file whose blob it is.
 func TestReadRefusesAnAnswerThatIsNotTheBlobAskedFor(t *testing.T) {
 	t.Parallel()
 	const name = "migrations/03.up.sql"

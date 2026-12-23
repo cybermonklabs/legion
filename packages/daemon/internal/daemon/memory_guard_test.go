@@ -82,10 +82,6 @@ func appliedMemoryGuardKills(t *testing.T, pool *store.Pool, eventID string) int
 	return applied
 }
 
-// The holder applies a kill as one fact under the kill's own identity, so the same report sent
-// twice is one fact and one note; the note's row, run by the outbox's role message executor, is
-// published once, to the role topic of the role whose connection reported the kill, and to no
-// other topic.
 func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -138,13 +134,6 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 	}
 }
 
-// The holder applies a kill of the controller's pod as one fact under the kill's own identity, so
-// the same report sent twice is one fact and one controller notice; the outbox's run publishes
-// that notice once, to the controller's role topic while the registered controller session holds
-// the role live, as `memory-guard-kill on LEGION`, and to no other topic. The notice's reason is
-// the guard's note whole: the process, its pid, its size, the pod's reading and the limit, then
-// the advice, with no pointer to the controller's skill, which has no section for this notice
-// (dispatch://INFRA-3368/ask/aa99c6ba-8a58-4830-998c-7f8102f65dd0).
 func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleTopic(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -195,8 +184,6 @@ func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleT
 	}
 }
 
-// A holder the boot never bound refuses a kill of the controller's pod as it refuses an issue
-// pod's, so the runtime logs the failed attempt while it retains the report for retry.
 func TestMemoryGuardAnUnboundHolderRefusesEveryControllerKill(t *testing.T) {
 	t.Parallel()
 	err := (&memoryGuardKills{}).controllerKilled(context.Background(), claim.ControllerToken("legion"), "pod-controller", memoryGuardKill())
@@ -205,9 +192,6 @@ func TestMemoryGuardAnUnboundHolderRefusesEveryControllerKill(t *testing.T) {
 	}
 }
 
-// A kill the pod's kernel made reaches the workflow through the same holder, with its cause: it is
-// applied once under the same identity a guard's kill is, memory-guard-kill:<guard>:<sequence>,
-// and the role is told the kernel's note rather than the guard's.
 func TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -239,8 +223,6 @@ func TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID(t *t
 	}
 }
 
-// A holder the boot never bound has no fact path, and says so to the runtime, which logs each
-// failed attempt while it retries: a boot that skipped the bind shows in the log rather than nowhere.
 func TestMemoryGuardAnUnboundHolderRefusesEveryKill(t *testing.T) {
 	t.Parallel()
 	err := (&memoryGuardKills{}).killed(context.Background(), memoryGuardIssue, "legion-legion-legion-209-tester", "pod-209", memoryGuardKill())
@@ -249,15 +231,6 @@ func TestMemoryGuardAnUnboundHolderRefusesEveryKill(t *testing.T) {
 	}
 }
 
-// runtime.kubernetes.memory_guard reaches sandbox.Options each pod kind's block apart: with
-// different numbers in the two, Options.MemoryGuard carries issue_pods' settings, which an issue
-// pod's launchers are handed, and Options.ControllerMemoryGuard controller_pod's, which the
-// controller pod's launcher is handed, neither ever the other's; a kind turned off is none, and
-// leaves the other kind's settings as they were. Options.IssuePodsActPercentSet carries whether
-// the file sets issue_pods' act share, by which the runtime settles the act share of an issue pod
-// launcher whose hello does not say that it acts again after a give-up, with either kind on or
-// off. At the defaults the issue pods' settings act at 75, with no act share set, and the
-// controller pod's at 85.
 func TestMemoryGuardEachPodKindsSettingsReachTheSandboxRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}

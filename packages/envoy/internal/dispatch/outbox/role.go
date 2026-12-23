@@ -38,10 +38,6 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 // lane use) and forwards to the holder's agent subject, so nothing of Dispatch's crosses
 // notifications.role.*. Exactly one of four holds:
 //
-//   - keptFor names a role no live holder can take - one no claim holds, or one whose claim's
-//     holder is gone (session.Gone) by a record or a memory that dates it - whose copy is kept on
-//     that role's kept lane for the holder that claims it next (keptOrSkipped, send), and is empty
-//     for every other forward;
 //   - skip names why the destination counts as reached with nothing sent: the holder is the
 //     event's own actor (the listener's echo skip), or the role token is one no claim can name,
 //     which is kept for nobody;
@@ -51,25 +47,12 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 //     (session.Unresponsive), or nothing dates the holder at all (heldStateUndated);
 //   - otherwise the envelope is forwarded to holder with a Request (sendChains).
 //
-// No arm of it takes anything from the holder: nothing releases a claim for its holder's silence
-// until the listener's role-claim reaper finds the holder gone, so a stalled holder's role is
-// still its own when it answers again.
-//
 // holder is the claim's holder whenever it is known, so the destination's key is the holder's agent
 // subject (destination.key) even while it stays pending; a keep carries none, since it reaches no
 // session. settledKeys is the comment's settled mentions by session, a delivered mention's
 // included (destination.settledKeys), which a keep stores on the copy it keeps so that whoever
 // forwards it to the role's next holder keys it by that holder's own mention (keep,
 // contracts.Envelope.MentionDedupeKeys); mentionKeys is the failed ones alone, which is what the
-// key a keep is stored under is chosen from (roleFallbackKey). The batch that resolved the role
-// (resolveRoleHolders) and the fallback pass that decides a held copy of one (decideFallbackCopy)
-// put both on the role forwards they make, from the comment's mention deliveries. For a comment
-// whose event has delivery intents the batch reads none, and the keep it makes for a role carries
-// settledKeys alone, which the intent decision gives it (decideKeptIntentCopy). The expiry pass
-// that keeps an expired copy again (keepExpiredCopiesAgain) puts settledKeys alone, the copy's
-// MentionDedupeKeys, and the handover behind a keep (handOverKeptCopy) puts neither. Both are
-// empty for an event that neither creates a comment nor edits one with delivery intents, which has
-// no mention to key by.
 type roleForward struct {
 	holder      string
 	keptFor     string
@@ -698,20 +681,12 @@ func fallbackRoleForward(ctx context.Context, deps Deps, item contracts.Envelope
 }
 
 // forwardOf maps a role's resolution to how item reaches it, as the listener's role lane maps the
-// same resolution to its delivery outcomes, but for three cases the lane keeps a copy for and the
-// outbox leaves pending: the unresponsive holder and the holder nothing dates below, which the lane
-// keeps for as it keeps for every roles.Lapsed holder (roleKeepable), and a failed claim read, which
-// the lane keeps for until a claim read answers (resolveCoreRoleHolder):
 //
 //   - no claim (the listener's no_holder): kept on the role's kept lane for its next holder, who
 //     is handed the copy inside the copy's hour (one hour from the keep);
 //   - a holder whose own record is past the gone horizon (session.Gone, dated by that record or
 //     by what the lookup remembers of it): kept as an unclaimed role is, as the listener keeps
 //     it (roleKeepable). The listener's role-claim reaper releases that claim, unless an
-//     unsubscribe, a deregistration or a registration of the holder that refuses it the role
-//     releases it first (at the edge, a role of a project its token does not list; on any other
-//     listener, a role of a private project its token does not name), and the holder that claims
-//     the role next is handed the copy inside its hour;
 //   - a holder past the live window and within that horizon (session.Unresponsive), which the
 //     listener's lane keeps for too (roleKeepable): pending, so the event waits for the session
 //     to answer again rather than being published to nobody, and nothing is kept, for the reason
@@ -726,15 +701,6 @@ func fallbackRoleForward(ctx context.Context, deps Deps, item contracts.Envelope
 //     sent; the stream's acknowledgement of that copy is what counts the forward as having
 //     reached the holder, for every holder alike, because every holder is delivered its copy
 //     from its own consumer by the listener's relay and answers the forward with nothing.
-//
-// The outbox keeps no copy for two no-holder cases, a holder that is only unresponsive and a holder
-// nothing dates, and each stays the pending error above. The outbox sends a pending event again
-// until the session answers and the forward reaches it, or until a case above keeps the copy: the
-// holder's record passes the gone horizon, or its claim is released. A copy kept now would wait one
-// hour, and its end would cost a keep of the outbox's bound (maxRoleKeeps) for a session that may
-// still be alive: the walk that drops it at the end of that hour tells Dispatch with an expiry
-// notice (cmd/listener, endKeptCopyWithExpiryNotice), and the outbox keeps the event again or
-// records it undelivered (readKeptExpiries).
 //
 // The listener's capability check (frameDeliveryMode) does not apply: a Dispatch envelope's payload
 // is the event itself, which has no top-level delivery key, so the listener reads it as an untagged
@@ -928,12 +894,6 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // The batch resolves a role's holder as it opens (resolveRoleHolders) and publishes the keep at
 // its end (sendChains), and a claim that lands between the two leaves the copy on a lane with a
 // live holder and nothing draining it: that claim's own drain read the lane before the copy was
-// on it and ended (cmd/listener/role_takeover.go, runTakenRoleDrain, which walks the lane through
-// handOverKeptRole), or, for a claim made at an edge listener, never ran. Nothing walks the lane
-// again until a shared listener's sweep, up to its interval later (sweepKeptRoleLanes), while the
-// issue's next event resolves that holder live and is forwarded straight to its agent subject. The
-// holder would be handed event N + 1 minutes before event N. The listener closes the same race at
-// its own keep, by starting a handover after every one of them (keepForNextHolder); the outbox is
 // that lane's second writer and has no drain of its own, so it reads the claim and that lane
 // again - it holds the role readers already - and forwards the copy itself, under the id the
 // drain's forward of it would carry (bus.ForwardMsgID of the key contracts.RoleForwardDedupeKey
@@ -955,25 +915,10 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // the copy waits on the lane for the listener's next handover of it, as it did before the
 // handover, nothing is logged for it, and nothing is recorded as handed over, so the batch's next
 // copy of that role finds this one in front of it and declines, as it should. A copy is kept only
-// for a role no live holder can take, so a keep's handover ends on its resolution unless a live
-// session other than the event's actor holds the role by then, and a claim whose holder is gone is
-// read here as no holder, as the route's own resolution reads it: neither releases the claim.
 //
 // The copy is handed over only when it is the first on the lane past the role's drain cursor and
 // past what this batch has handed to that same holder, with no walk's claim outstanding there
 // (keptCopyLeadsTheLane), because a drain sends a lane strictly in order from its cursor on: a
-// handover made while older copies of the role are still on the lane would overtake them. Those
-// copies can be the same owner's earlier events, whose holder would then take a later event of
-// that owner before its earlier ones, or another owner's, since an answer's party route can name
-// any role. Off the edge, leaving such a copy to the drain costs nothing: the claim that landed
-// under the keep starts a drain of its own (runTakenRoleDrain), which finds the copies before it
-// and this one behind them and sends the lot in order, so nothing on that lane waits for the sweep
-// either. A claim made at an edge listener starts no drain, and its lane waits for a shared
-// listener's sweep. A lane the copy just kept is alone on is the race above, where that claim's
-// drain read the lane empty or, at the edge, never ran, and the copy is then the first past the
-// cursor, so the handover fires exactly as it did without the guard. The outbox grows no second
-// drain for this: the cursor, the claim and the ordering stay the listener's to own, and two
-// writers of them are how the two would drift apart.
 //
 // The copy stays on the lane as it is and no cursor is written for it: the cursor and the drain
 // stay the authority for a holder that claims later, which is why what this batch's own handovers
@@ -982,9 +927,6 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // The handover is made before the keep's answer rather than beside it, so that the holder's later
 // events - which the batch after this one forwards to its agent subject, once this owner is
 // settled and given back (publishBatch, lanes) - follow it, which a handover of its own would
-// race. Every acknowledged keep costs the role's claim read; a keep whose claim names a holder, a
-// gone holder's among them, also costs a session read, and the lane's two reads and a forward
-// follow only for a keep whose role a live session holds by then.
 // A keep is keyed on its role topic, no holder being known when the batch planned its chains
 // (destination.key), so an event of the same owner that this batch sends to that session on a key
 // of its own - an author or follower route among them - races the handover as any two keys of one

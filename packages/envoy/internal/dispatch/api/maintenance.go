@@ -26,8 +26,6 @@ const maintenanceLease = "suggestion-outcomes"
 // RunMaintenanceSweep removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
 // and spent DPoP proofs past their acceptance window (dpopreplay.DPoPProofs.Sweep). It finishes
 // expired answer runs with no terminal event, states runs past their TTL gone, and removes
-// their rows (sweepGoingRequests). It repairs up to store.MeaningVectorOwnerRepairBatch queued
-// meaning-vector owners (store.RepairMeaningVectorOwners).
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
 // with their opened hits (sweepSearchRecords), and settles owed delivery attempts nothing can send
 // any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343). A nil callback

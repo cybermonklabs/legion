@@ -65,22 +65,16 @@ func (c category) name() string {
 	}
 }
 
-// StatusGroup is the per-status view: an explicit count plus the full sorted
-// list of check names in that status (nothing is collapsed).
 type StatusGroup struct {
 	Count  int      `json:"count"`
 	Checks []string `json:"checks"`
 }
 
-// FailingCheck identifies a failed check and its GitHub URL.
 type FailingCheck struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
 }
 
-// Summary is the JSON checks notification body. Every check-run group is always present (count 0,
-// empty checks when none), and `Statuses` alone is left out when the record holds none, so
-// consumers see a stable schema.
 type Summary struct {
 	Kind                 string            `json:"kind"`
 	Repo                 string            `json:"repo"`
@@ -102,11 +96,6 @@ type Summary struct {
 	CheckRunsByApp       []CheckRunRef     `json:"check_runs_by_app,omitempty"`
 }
 
-// ConcludedRunRef names a check's concluded run (Check.Concluded): the check's name, the run's id,
-// GitHub's conclusion word of that run, and the name of the group the listener's rule (classify)
-// puts that run in, which a consumer decides by as it decides by the groups: passed, failed,
-// cancelled, or skipped for a neutral run, which classify groups skipped and which is no skipped
-// run here (concludes).
 type ConcludedRunRef struct {
 	Name       string `json:"name"`
 	ID         uint64 `json:"id"`
@@ -114,8 +103,6 @@ type ConcludedRunRef struct {
 	Group      string `json:"group"`
 }
 
-// CheckRunRef names one check, its latest GitHub check-run id, GitHub's own conclusion of that
-// run, and the App that posted it.
 type CheckRunRef struct {
 	Name       string `json:"name"`
 	ID         uint64 `json:"id"`
@@ -170,9 +157,6 @@ func checkRunsByApp(s State, runs []CheckRunRef) []CheckRunRef {
 	return refs
 }
 
-// StatusRef names one commit status, its state (success, failure or error) and GitHub's
-// created_at as the record keeps it (Status.CreatedAt), GitHub's RFC 3339 text. The snapshot
-// (State.Hash) takes the context and the state alone, so a new created_at alone settles nothing.
 type StatusRef struct {
 	Context   string `json:"context"`
 	State     string `json:"state"`
@@ -183,11 +167,6 @@ func statusFailed(state string) bool {
 	return state == "failure" || state == "error"
 }
 
-// SummaryOf derives the stable checks payload of a record: the settlement the listener publishes
-// of it once it settles. Names within each group are sorted; publication owns the settlement
-// timestamp and JSON encoding. A consumer that reads a record rather than a settlement, Dispatch's
-// merge window reconcile, reads it in this shape, so the record and the settlement are one kind
-// of observation, ordered and named by one rule.
 func SummaryOf(s State) Summary {
 	groups := map[category][]string{}
 	failingChecks := make([]FailingCheck, 0)
@@ -259,10 +238,6 @@ func group(names []string) StatusGroup {
 	return StatusGroup{Count: len(names), Checks: names}
 }
 
-// FailedChecks names every check the settlement puts in its failed or cancelled group, and every
-// commit status in failure or error, sorted and each once: a check run and a status of one name
-// are one name here. Which group a run is in stays the listener's classification (classify),
-// unknown future conclusions included.
 func (s Summary) FailedChecks() []string {
 	names := slices.Concat(s.Failed.Checks, s.Cancelled.Checks)
 	for _, status := range s.Statuses {
