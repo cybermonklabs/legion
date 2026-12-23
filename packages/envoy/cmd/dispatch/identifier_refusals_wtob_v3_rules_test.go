@@ -89,6 +89,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-65", wtobV3TestWB65)
 	t.Run("WB-66", wtobV3TestWB66)
 	t.Run("WB-67", wtobV3TestWB67)
+	t.Run("WB-68", wtobV3TestWB68)
 	t.Run("WB-69", wtobV3TestWB69)
 	t.Run("WB-70", wtobV3TestWB70)
 }

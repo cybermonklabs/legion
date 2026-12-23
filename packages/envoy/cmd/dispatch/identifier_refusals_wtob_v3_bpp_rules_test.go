@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"maps"
+	"net/http"
 	"testing"
 	"time"
 )
@@ -61,4 +63,66 @@ func wtobV3TestWB67(t *testing.T) {
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxEffects(compareWToB, tc.c, wtobWB67Answer))
 	}
+}
+
+// wtobV3TestWB68 holds the projects B's agent-token answers carry: a mint's root lists its body's
+// projects, sorted and each once, and every other token of a mint, a list or a scope change lists
+// none; each near miss fails by name.
+func wtobV3TestWB68(t *testing.T) {
+	token := func(id string, extra map[string]any) map[string]any {
+		out := map[string]any{"id": id, "name": "idref-" + id, "prefix": "dsp_" + id, "scopes": []any{"person"}, "created_at": "2026-12-17T12:01:00.5Z",
+			"last_used_at": nil, "revoked_at": nil}
+		maps.Copy(out, extra)
+		return out
+	}
+	text := func(v any) string {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw) + "\n"
+	}
+	projects := func(list ...any) map[string]any { return map[string]any{"projects": append([]any{}, list...)} }
+	build := func(r wtobTestRequest, status int, w, b any) identifierWToBCase {
+		sent := &identifierSentRequest{Method: r.method, Pattern: r.pattern, Path: r.path, Body: []byte(r.body), Credential: credPersonCookie}
+		return identifierWToBCase{Mode: compareWToB, Answer: "answer",
+			Request: identifierWToBRequest{Method: r.method, Pattern: r.pattern, Path: r.path, Body: []byte(r.body), Credential: credPersonCookie},
+			W:       wtobFxAnswer(r.method, status, text(w), wtobV3JSONHeader(), wtobFxDelta(wtobFxLWin, nil, nil, nil), sent),
+			B:       wtobFxAnswer(r.method, status, text(b), wtobV3JSONHeader(), wtobFxDelta(wtobFxRWin, nil, nil, nil), sent)}
+	}
+	mint := func(body string) wtobTestRequest {
+		return wtobTestUnkeyed(http.MethodPost, "/api/v1/me/agent-tokens", "/api/v1/me/agent-tokens").with(func(r *wtobTestRequest) { r.body = body })
+	}
+	list := wtobTestUnkeyed(http.MethodGet, "/api/v2/me/agent-tokens", "/api/v2/me/agent-tokens")
+	change := wtobTestUnkeyed(http.MethodPatch, "/api/v1/me/agent-tokens/{id}", "/api/v1/me/agent-tokens/t-1")
+	minted := build(mint(`{"name":"idref-t-1"}`), http.StatusCreated, token("t-1", nil), token("t-1", projects()))
+	wtobFxExpect(t, "a mint naming no projects", true, wtobFxAnswers(compareWToB, minted, wtobWB68Answer))
+	wtobFxExpect(t, "a mint naming projects", true, wtobFxAnswers(compareWToB,
+		build(mint(`{"name":"idref-t-1","projects":["P2","P1","P2"]}`), http.StatusCreated, token("t-1", nil), token("t-1", projects("P1", "P2"))), wtobWB68Answer))
+	listed := build(list, http.StatusOK, map[string]any{"items": []any{token("t-1", nil), token("t-2", nil)}},
+		map[string]any{"items": []any{token("t-1", projects()), token("t-2", projects())}})
+	wtobFxExpect(t, "a list", true, wtobFxAnswers(compareWToB, listed, wtobWB68Answer))
+	wtobFxExpect(t, "a scope change", true, wtobFxAnswers(compareWToB, build(change, http.StatusOK, token("t-1", nil), token("t-1", projects())), wtobWB68Answer))
+	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxAnswers(compareBToH, minted, wtobWB68Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, minted))
+	for name, tc := range map[string]struct {
+		c    identifierWToBCase
+		want string
+	}{
+		"projects on W": {build(mint(`{"name":"idref-t-1"}`), http.StatusCreated, token("t-1", projects()), token("t-1", projects())),
+			"W's token carries projects, which W's answers never carry"},
+		"a project the mint did not name": {build(mint(`{"name":"idref-t-1"}`), http.StatusCreated, token("t-1", nil), token("t-1", projects("P1"))),
+			`B's token lists projects ["P1"], where its mint's body names []`},
+		"a mint's projects in another order": {build(mint(`{"name":"idref-t-1","projects":["P2","P1"]}`), http.StatusCreated, token("t-1", nil), token("t-1", projects("P2", "P1"))),
+			`B's token lists projects ["P2","P1"], where its mint's body names ["P1","P2"]`},
+		"a listed token with a project": {build(list, http.StatusOK, map[string]any{"items": []any{token("t-1", nil)}}, map[string]any{"items": []any{token("t-1", projects("P1"))}}),
+			`B's token lists projects ["P1"], where the case's mints name none`},
+		"another member": {build(mint(`{"name":"idref-t-1"}`), http.StatusCreated, token("t-1", nil), token("t-1", map[string]any{"projects": []any{}, "members": nil})),
+			"members unexpected member on right"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB68Answer))
+	}
+	wtobFxExpect(t, "beside WB-55's expiry", true, wtobFxAnswers(compareWToB,
+		build(mint(`{"name":"idref-t-1"}`), http.StatusCreated, token("t-1", nil),
+			token("t-1", map[string]any{"projects": []any{}, "expires_at": "2027-03-17T12:01:00.5Z"})), wtobWB55Answer, wtobWB68Answer))
 }
