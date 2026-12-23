@@ -43,17 +43,6 @@ func startsIn(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, p p
 	return in
 }
 
-// childLeavesDone is a person's done on heldParentChild in Dispatch, which takes it out of the
-// workflow (leave).
-func childLeavesDone(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
-	t.Helper()
-	fact := intake.DispatchIssue{Key: heldParentChild, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "done",
-		Title: heldParentChild, Parent: "LEGION-208", Rank: "V"}
-	if result := applyFacts(t, pool, engine)("child-done", fact); result.Refusal != nil {
-		t.Fatalf("the done of %s was refused: %+v", heldParentChild, result.Refusal)
-	}
-}
-
 // A merger's move back out of merging into the retro starts the retro at once while a child of
 // the parent still works: no hold and no wait on the children stands before a retro. The child
 // stays beneath its parent; the move does not end it.

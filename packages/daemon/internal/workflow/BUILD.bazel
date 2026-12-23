@@ -583,7 +583,6 @@ go_test(
         "task_join_text_test.go",
         "task_joined_test.go",
         "task_own_standing_test.go",
-        "task_scope_test.go",
         "task_text_tasks_test.go",
         "task_text_test.go",
         "task_view_test.go",
