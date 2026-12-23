@@ -68,9 +68,10 @@ export const ENVOY_CONTEXT_SYNC_KEY =
 export const ENVOY_CONTEXT_SYNC_KEY_SUBJECT =
   `$KV.${ENVOY_CONTEXT_RECORDS_BUCKET}.${ENVOY_CONTEXT_SYNC_KEY}` as const;
 /** The first token of a session's slot key, `s.<sid>`, which holds its slot record, and of its
- *  read-fence key, `r.<sid>`, which catch-up's stored read writes after it reads its page and
- *  before it answers. Each names the session id in full and is shorter than the session's head
- *  key, so neither changes the native session-id bound. */
+ *  read-fence key, `r.<sid>`, which a catch-up reader writes to prove a head of the session
+ *  current before it answers: the stored read after it reads its page, and a reader that would
+ *  answer unknown from a head. Each names the session id in full and is shorter than the
+ *  session's head key, so neither changes the native session-id bound. */
 export const ENVOY_CONTEXT_SLOT_KEY_TOKEN = "s" as const;
 export const ENVOY_CONTEXT_READ_FENCE_KEY_TOKEN = "r" as const;
 /** The token after a context's ckey that names what its key holds: one topic's text
