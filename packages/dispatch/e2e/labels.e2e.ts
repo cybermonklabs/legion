@@ -9,6 +9,48 @@ async function expectTouchTarget(locator: Locator): Promise<void> {
   expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
 }
 
+test("opens the issue label picker without downloading any issue rows @pr", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await createProject({ key: "OTHER", name: "Other" });
+  const edited = await createIssue({ project: "CORE", title: "Editable issue" });
+  const closed = await createIssue({ project: "CORE", title: "Closed issue" });
+  const outsider = await createIssue({ project: "OTHER", title: "Another project's issue" });
+  await patchIssue(edited.key, { labels: ["selected"] });
+  await patchIssue(closed.key, { labels: ["closed-only"], status: "done" });
+  await patchIssue(outsider.key, { labels: ["outside-project"] });
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${edited.key}`);
+    const paths: string[] = [];
+    const pickerRead = (url: URL) =>
+      (url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "CORE") ||
+      url.pathname === "/api/v2/projects/CORE/labels";
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (request.method() === "GET" && pickerRead(url)) paths.push(url.pathname);
+    });
+    const [answer] = await Promise.all([
+      page.waitForResponse((response) => pickerRead(new URL(response.url()))),
+      page.getByRole("button", { name: "Edit labels" }).click(),
+    ]);
+    expect(answer.ok()).toBe(true);
+    await expect(page.getByRole("option", { name: "closed-only", exact: true })).toBeVisible();
+    await expect(page.getByRole("option", { name: "outside-project", exact: true })).toHaveCount(0);
+    const bytes = (await answer.body()).length;
+    console.log(`Label picker: ${paths.length} project reads, ${bytes} decoded body bytes`);
+    expect(paths).toEqual(["/api/v2/projects/CORE/labels"]);
+    expect(JSON.parse((await answer.body()).toString())).toEqual({
+      labels: ["closed-only", "selected"],
+    });
+  } finally {
+    await context.close();
+  }
+});
+
 test("edits issue labels from a searchable multi-select and filters project issues by every selected label", async ({
   browser,
 }) => {
