@@ -179,13 +179,13 @@ def awaitingChildrenWords (parent : String) (t : Task) (cause : String) («open�
   let words :=
     s!"{parent} is in awaiting_children, holding the start of {startNamed t t.«at»}: {cause}. No phase of {parent} starts while Dispatch shows an open child under it: {openChildNames «open»}." ++
       childCycleSentences «open»
-  let mut back := ""
+  let mut back := " at the step it was waiting to start"
   let place := childrenReturnPlace t
   if place != t.«at» then
-    back := s!", as {startNamed t place} unless its pull request merged meanwhile (a merge into another issue's branch is no merge of it)"
+    back := s!" at {startNamed t place} if its own pull request has not merged during the wait, or at {startNamed t t.«at»} if it has. A merge into another issue's branch does not count"
   return words ++
     s!" The wait ends when no child under {parent} is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under {parent} to an issue outside its tree or to no parent." ++
-    s!" Then {parent} goes back to the start it held by itself{back}, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of {parent} runs on its head merged with the tip of the pull request's base branch." ++
+    s!" Then {parent} resumes automatically{back}. The task names each finished child whose own pull request merged during the wait. Resuming does not require a separate merge of the base branch into the task branch. Each testing round of {parent} runs on its head merged with the tip of the pull request's base branch." ++
     s!" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused ({waitingOnChildren})." ++
     s!" {childrenLeave}"
 
