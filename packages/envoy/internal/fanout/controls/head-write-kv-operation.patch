@@ -1,0 +1,17 @@
+Control head-write-kv-operation of fanout-v-eligibility, the head-key writes' headers: the owner's
+confirmation of a registration carries KV-Operation: DEL, so the head key it writes is a delete
+marker that a reader of the bucket takes as no key.
+It must fail TestEveryHeadKeyWriteCarriesOnlyItsCondition:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestEveryHeadKeyWriteCarriesOnlyItsCondition$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/confirm.go
++++ b/packages/envoy/internal/fanout/store/confirm.go
+@@ -102,7 +102,7 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
+ 			return nil, err
+ 		}
+ 		attempt, cancel := context.WithTimeout(ctx, o.h.js.Options().DefaultTimeout)
+-		_, err = h.client.PublishIfLastSubjectSequence(attempt, ContextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, "", rec.Revision)
++		_, err = h.client.PublishIfLastSubjectSequence(attempt, ContextRecordsStream, bus.SubjectWrite{Subject: subject, Header: map[string][]string{kvOperationHeader: {"DEL"}}, Data: value}, "", rec.Revision) // Control head-write-kv-operation.
+ 		cancel()
+ 		switch {
+ 		case err == nil:
