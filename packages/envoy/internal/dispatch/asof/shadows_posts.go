@@ -304,10 +304,11 @@ func messagesShadow(cut string) string {
 // the creating event of the reply that answered it at the cut (state sent, as the callback
 // writes it, api/comment_delivery.go), and the columns its send wrote with that state
 // (envelope_id, resolve_error) are the row's, which nothing writes again once the attempt is
-// settled. An attempt no event at the cut dates holds a state the records cannot give (reason E):
-// its state is the empty string and every column a send writes is its default (delivery the
-// empty string; session_id, envelope_id, error, resolve_error and reply_id null; duplicate
-// false). claimed_at is a sender's lease, which no record dates; it is null.
+// settled, as is requested_by, which the Retry that opened or resumed it wrote. An attempt no
+// event at the cut dates holds a state the records cannot give (reason E): its state is the empty
+// string and every column a send or a Retry writes is its default (delivery the empty string;
+// session_id, envelope_id, error, resolve_error, reply_id and requested_by null; duplicate false).
+// claimed_at is a sender's lease, which no record dates; it is null.
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
@@ -325,7 +326,8 @@ func commentDeliveriesShadow(cut string) string {
 			when r.id is not null then (r.payload->>'reply_id')::uuid end as reply_id,
 		d.created_at as created_at,
 		null::timestamptz as claimed_at,
-		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate
+		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate,
+		case when r.id is not null or y.id is not null then d.requested_by end as requested_by
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (

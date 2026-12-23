@@ -1,32 +1,5 @@
 //go:build ignore
 
-// Command join joins a split that split.go wrote back into the shared file: the joiner of a
-// file_split map whose splitter is split.go, run with the same table and -local, and built, as
-// split.go is, with common.go (tools/moves/README.md, "A Go file split").
-//
-// Usage: go run join.go common.go -local <module path prefix> <table> <shared path>
-//
-// It reads the split on standard input as split.go writes it, each path and each content followed
-// by a NUL byte: one <path> <content> pair for each part, and last the skeleton at the shared path.
-// It writes, each followed by a NUL byte, the shared file, then, for each part in the order it
-// read them, one <path> <start line> pair for each run of the part, in ascending line order, where
-// the start line is the 1-based line of the shared file at which the run begins.
-//
-// A part file is "package <name>", the skeleton's package, a blank line, its canonical import
-// declaration and a blank line where it imports any, and then its runs: it cuts them at the
-// declarations the table names as the part's starts, each run beginning at its start's doc
-// comment, and drops each run's trailing blank lines. It does not see the shared file's order, so
-// it reads the table's: two starts that follow each other in the part are one run unless a start
-// of another part or of "-", which the split holds, comes between their lines in the table. A
-// parenthesized var or const declaration of the part with no doc comment, of the kind of a block
-// that one of the part's //carry:part lines is inside, is a run on its own: its specs go back
-// between that line's parentheses. The k-th run of a part takes the place of the skeleton's k-th
-// "//carry:part <part file name>" line, and the joined file is formatted with go/format, so each
-// block's alignment is gofmt's. The shared file's import declaration is the canonical one of the
-// skeleton's imports and every part's, each line once.
-//
-// It fails a split that it cannot join back exactly, naming each problem on standard error and
-// exiting 1.
 package main
 
 import (
@@ -44,11 +17,8 @@ const command = "join"
 
 func main() { run(join, "the split") }
 
-// record is one <path> <content> pair of the split protocol.
 type record struct{ path, content string }
 
-// join joins input, a split of the shared file at shared, by the table's rows, into the joiner
-// protocol's output, or returns the problems that fail the join.
 func join(input []byte, rows []row, shared, local string) ([]byte, []string) {
 	records, problems := readSplit(input, shared)
 	if len(problems) > 0 {
@@ -91,8 +61,6 @@ func join(input []byte, rows []row, shared, local string) ([]byte, []string) {
 		}
 	}
 
-	// A place is a //carry:part line of the skeleton: outside any declaration, or inside the
-	// parentheses of a var or const block, whose kind it names.
 	inside := map[int]token.Token{}
 	for _, d := range file.Decls {
 		if g, ok := d.(*ast.GenDecl); ok && g.Lparen.IsValid() && (g.Tok == token.VAR || g.Tok == token.CONST) {
@@ -185,15 +153,12 @@ func join(input []byte, rows []row, shared, local string) ([]byte, []string) {
 	return []byte(b.String()), nil
 }
 
-// place is a //carry:part line of the skeleton, 0-based: the part whose run takes its place, and
-// the kind of block it is inside, or token.ILLEGAL outside any.
 type place struct {
 	line int
 	part string
 	tok  token.Token
 }
 
-// where says where a run or a place of the kind of block tok is.
 func where(tok token.Token) string {
 	if tok == token.ILLEGAL {
 		return "outside a block"
@@ -201,8 +166,6 @@ func where(tok token.Token) string {
 	return "inside a " + tok.String() + " block"
 }
 
-// readSplit reads input as the protocol's records, the skeleton at shared last, or returns why it
-// cannot.
 func readSplit(input []byte, shared string) ([]record, []string) {
 	if len(input) == 0 || input[len(input)-1] != 0 {
 		return nil, []string{"the input does not end with a NUL byte after the skeleton"}
@@ -221,9 +184,6 @@ func readSplit(input []byte, shared string) ([]record, []string) {
 	return records, nil
 }
 
-// partFile is a part file as readPart reads it: its path, its lines, the index of the line at
-// which its runs begin, its top-level declarations other than its imports, its units by name, the
-// 0-based line of a position of it, and its imports.
 type partFile struct {
 	path    string
 	lines   []string
@@ -234,9 +194,6 @@ type partFile struct {
 	specs   []spec
 }
 
-// readPart reads the part file at p, content, as split.go writes it: "package <pkg>", a blank
-// line, its canonical import declaration and a blank line where it imports any, then its runs. It
-// returns the part, or the problems that fail the join.
 func readPart(p, content, pkg, local string) (*partFile, []string) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, p, content, parser.ParseComments)
@@ -281,20 +238,11 @@ func readPart(p, content, pkg, local string) (*partFile, []string) {
 	}, nil
 }
 
-// partRun is the text of one run of a part, and the kind of block it goes back inside, or
-// token.ILLEGAL for a run outside any block.
 type partRun struct {
 	text string
 	tok  token.Token
 }
 
-// cutRuns cuts p into its runs. A parenthesized var or const declaration of p with no doc comment,
-// of a kind in kinds, the kinds of block its part's places are inside, is one run, of the specs
-// between its parentheses, and a run begins after it. Any other run begins at a declaration of p
-// that a row of p's part names, unless the declaration of p above it that a row names is in its
-// run: where no row of another part whose start the split holds comes between their rows. It
-// returns the runs in file order, each without its trailing blank lines and ending in a newline, or
-// the problems that fail the join.
 func cutRuns(p *partFile, rows []row, holds func(row) bool, kinds map[token.Token]bool) ([]partRun, []string) {
 	name := path.Base(p.path)
 	var problems []string
