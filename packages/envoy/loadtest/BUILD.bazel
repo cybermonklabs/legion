@@ -184,9 +184,9 @@ go_test(
     name = "loadtest_test",
     srcs = [
         "cloudsqlcpu_test.go",
+        "events_test.go",
         "guard_test.go",
         "loopseed_check_test.go",
-        "events_test.go",
         "loopseed_export_test.go",
         "oidcmint_test.go",
         "opendocs_day_test.go",
@@ -199,6 +199,10 @@ go_test(
         "stubembed_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "cluster/manifests/oidc-issuer.yaml",  # keep
+        "open-docs-2026-11-30.json",  # keep
+        "routes-polls.txt",  # keep
+        "routes-spec-loop-2026-11-03.txt",  # keep
         "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":loadtest_lib"],
