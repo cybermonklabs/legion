@@ -12,7 +12,7 @@ import {
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { refPickerTest as test } from "../refs/ref-picker-fixture";
+import { refPickerFakeClockTest as test } from "../refs/ref-picker-fixture";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import type { EditorHandle } from "./editor";
 

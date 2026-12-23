@@ -91,8 +91,6 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		if claimedBy != wantClaim || !sameTime(claimed, wantClaimed) {
 			t.Errorf("issue %s is claimed by %q at %v, want %q at %v", want.Key, claimedBy, claimed, wantClaim, wantClaimed)
 		}
-		// Every spec holds version 1 dated at its issue's creation, as the create route writes it,
-		// an empty one included.
 		if specVersions != 1 || !sameTime(specAt, &want.CreatedAt) {
 			t.Errorf("the spec of issue %s holds %d versions, the first at %v; want 1 at %s", want.Key, specVersions, specAt, want.CreatedAt)
 		}
@@ -167,15 +165,10 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		if body != comment.Body || author != comment.Author || !created.Equal(comment.CreatedAt) {
 			t.Errorf("comment %s holds %q by %s at %s, want %q by %s at %s", comment.ID, body, author, created, comment.Body, comment.Author, comment.CreatedAt)
 		}
-		// An issue's log lists its comments as the comment route leaves them: each under a
-		// comment.created event of its owner's, which carries its body.
 		if eventSeq == nil || *eventSeq > ownerSeq || eventBody == nil || *eventBody != comment.Body {
 			t.Errorf("comment %s has the comment.created event %v with the body %v under an owner whose last sequence is %d, want one at or below it with the comment's body",
 				comment.ID, eventSeq, eventBody, ownerSeq)
 		}
-		// The comment is a node of the store as a comment the server writes is: its row names its
-		// node, the node is held, and the comment's authored_by tuple ends at a held node of the
-		// author its row records (graphstore.AuthorOf), as production's census reads a comment.
 		var stored model.Actor
 		var nodeKind, nodeAddress *string
 		var nodeHeld bool
@@ -218,17 +211,11 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		if issue != message.Issue || author != message.Author || !created.Equal(message.CreatedAt) {
 			t.Errorf("message %s is on %s by %s at %s, want %s by %s at %s", message.ID, issue, author, created, message.Issue, message.Author, message.CreatedAt)
 		}
-		// An issue's log lists its messages as the message route leaves them: each under a
-		// message.created event of its issue, dated when it was written, which carries its body.
 		if eventBody == nil || *eventBody != message.Body || eventAt == nil || !eventAt.Equal(message.CreatedAt) {
 			t.Errorf("message %s has the message.created event with the body %v at %v, want one on %s with the message's body at %s",
 				message.ID, eventBody, eventAt, message.Issue, message.CreatedAt)
 		}
 	}
-	// Each issue's, ask's and document's log holds the events its history appended, each dated
-	// when it happened and carrying what its route's payload carries: an issue as it was created
-	// (a done one todo, with no close and no claim), its claim, its close, an ask's answer, and a
-	// document's or a file's create.
 	type wantEvent struct {
 		owner, kind string
 		at          time.Time
@@ -280,8 +267,6 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 			t.Errorf("%s has %d %s events at %s holding %s, want one", want.owner, found, want.kind, want.at, holds)
 		}
 	}
-	// Each owner's log is in the order its events happened, as a server writing them one by one
-	// numbers them: no event is numbered after a later one.
 	var disordered []string
 	rows, err := database.Pool.Query(ctx, `
 		select coalesce(issue_key, artifact_id::text) || ' ' || seq || ' ' || type
@@ -313,8 +298,6 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		}
 	}
 
-	// A server reads a document's text from its live state: each seeded document and spec
-	// answers its own text through the document service, as the text routes read it.
 	service := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker()})
 	defer func() { _ = service.Shutdown(ctx) }()
 	read := func(owner, slug, markdown string) {
@@ -354,8 +337,6 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		t.Errorf("DEMO-16's events at 2026-11-15T09:00:00Z read %v by seq (%v), want %v", order, err, want)
 	}
 
-	// A reopen follows the latest version of each document of its issue (the reopen route's
-	// docs.Service.FollowClosedIssueVersions), so each closed issue reopens, its empty spec too.
 	for _, issue := range seed.Issues {
 		if issue.ClosedAt == nil {
 			continue
@@ -546,8 +527,6 @@ func TestTheSeedNumbersEventsByTheMicrosecondPostgresStores(t *testing.T) {
 	}
 }
 
-// seededServer is the route table a Dispatch server serves over database, as the eval's server
-// serves the seeded store, with header identity naming the person a request is made as.
 func seededServer(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
@@ -573,7 +552,6 @@ func seededServer(t *testing.T, database *store.Store) http.Handler {
 	return handler
 }
 
-// rosterTitles is the title of each session of the seed's roster, by the session's id.
 func rosterTitles(seed *Seed) map[string]string {
 	titles := map[string]string{}
 	for _, session := range seed.Sessions {
@@ -582,10 +560,6 @@ func rosterTitles(seed *Seed) map[string]string {
 	return titles
 }
 
-// reopen reopens the issue key as the reopen route does in its transaction, joined with the
-// document service: it clears the issue's close, marks owing a settlement each of its documents
-// whose ask blocks wait for the reopen, reads the versions its documents' settlements wrote while
-// it was closed (ClosedIssueVersions), and follows the latest version of each of its documents.
 func reopen(ctx context.Context, database *store.Store, service *docs.Service, key string) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

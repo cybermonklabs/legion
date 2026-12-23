@@ -25,41 +25,25 @@ import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
-/**
- * The message boxes of an opened record (dispatch://INFRA-5704/spec#b-r-new-thread, R10, R15):
- * the box at the foot and the box under an entry say before the send that a send to a live party
- * that advertises no delivery mode records a failed attempt, as New thread's box says it
- * (`NewThread.test.tsx`), and the send goes as it would without the warning. The record is the
- * reader's message to the planner's role over the server's answers captured at the stack base
- * (`fixtures/README.md`). No capture holds the agent registry, so each case puts the registry's
- * answer in the cache before the record opens, as a page that read it earlier holds it, with the
- * planner as every picker's test draws it (`__tests__/search-fixture.ts`).
- */
-
 const MESSAGES = (messagesInBody as unknown as MessageThreadPage).threads ?? [];
 
-/** The root of the message thread of All's first page whose words begin with `words`. */
 function messageRoot(words: string) {
   const found = MESSAGES.find((row) => row.message.body.startsWith(words));
   if (found === undefined) throw new Error(`No message page of the fixtures holds "${words}".`);
   return found.message;
 }
 
-/** The reader's message to the planner's role (`role:planner`), with the planner's replies. */
 const ROOT = messageRoot("Can the list show");
 
-/** Dispatch's `201` to a box's send. */
 const CREATED = messageCreatedBody as unknown as Message;
 
 const WORDS = "Under the root.";
 
-/** What a box says of a party that takes no message, in the words New thread's case reads. */
 const FAILED_ATTEMPT = /records a failed attempt/i;
 
 const box = (which: string) =>
   document.querySelector<HTMLElement>(`[data-thread-box="${which}"]`) ?? undefined;
 
-/** Waits for the record's box at the foot, then opens the box under its root. */
 async function openBoxes(user: UserEvent): Promise<void> {
   await waitFor(() => expect(box("foot")).toBeDefined());
   await user.click(
@@ -93,9 +77,6 @@ describe("the message boxes of an opened record (R10, R15)", () => {
     const user = userEvent.setup();
     const answered = Promise.withResolvers<Message>();
     const create = spyOn(api, "createMessage").mockReturnValue(answered.promise as never);
-    // The planner's session is live, listed and holds the thread's role, but its capabilities
-    // hold no delivery mode (`deliveryModesOf`), as a session whose plugin cannot reach its
-    // conversation advertises.
     const client = signedInAsReader(newQueryClient());
     seedTarget(client, [plannerAgent({ capabilities: [] })]);
     const drawn = drawThreads(threadsAt(ROOT.id), { client });
@@ -156,7 +137,6 @@ describe("the message boxes of an opened record (R10, R15)", () => {
         seedTarget(client, [plannerAgent({ capabilities: [] })]);
         states.mockRejectedValueOnce(new Error("The listener did not answer."));
         await client.prefetchQuery({ ...agentStatesQuery([ROOT.target ?? ""]), staleTime: 0 });
-        // The read that failed is the case's own; what the record sends is counted after it.
         states.mockClear();
       },
     ],
@@ -185,10 +165,6 @@ describe("the message boxes of an opened record (R10, R15)", () => {
   }
 });
 
-// A reader typing Chinese, Japanese or Korean drops a candidate with Escape: that Escape is the
-// input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's
-// end, as Safari sends it (WebKit bug 165004). In the box under an entry it leaves the box open
-// with the caret in it; a plain Escape after it leaves the box, which goes.
 test("an input method's Escape in the box under an entry leaves the box open, and a plain Escape leaves it", async () => {
   const window = stubWindow(1440);
   answerThreads();
