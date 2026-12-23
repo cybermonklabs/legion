@@ -140,6 +140,124 @@ theorem protectedDeliveryVerdictFork :
   · change ¬ 1 ≤ 0
     omega
 
+private def selectedRules (faulty : Bool) : Rules := if faulty then mutant else Original
+private def selectedIssueId (faulty : Bool) : IssueId := if faulty then 1 else 0
+private def selectedRow (faulty : Bool) : Issue := if faulty then landedIssue else todo
+private def selectedCut (faulty : Bool) : RuleRunner.State :=
+  after delivered higher (if faulty then delivered.fleet else publish delivered higher)
+
+private def reservation (faulty : Bool) : Admission.Reservation :=
+  ⟨3, (selectedRow faulty).key (selectedIssueId faulty), (selectedRow faulty).row.basis, .needsGrant⟩
+
+private def reserveLabel : TimedFleet.Event := .base (.admission (.reserve 3))
+
+private def reservedFleet (faulty : Bool) : TimedFleet.State :=
+  let s := selectedCut faulty
+  let r := reservation faulty
+  let w := { (world s) with daemon := { (world s).daemon with slots := r.key.issue :: (world s).daemon.slots } }
+  { s.fleet with fleet := { (fleet s) with
+    occupied := r :: (fleet s).occupied
+    grants := put (fleet s).grants 3 (some r)
+    engine := { (fleet s).engine with world := w } } }
+
+private theorem noOtherEligible (faulty : Bool) (i : IssueId) (row : Issue)
+    (notHigh : i ≠ 0) (notLow : i ≠ 1) :
+    (fleet (selectedCut faulty)).eligibility i ≠ some ⟨row.row.basis, true⟩ := by
+  intro found
+  cases faulty <;>
+    simp [selectedCut, after, publish, lowerPublished, lower, higher, base, BlockerTrace.sample, put, notHigh, notLow] at found
+
+private theorem firstCandidate (faulty : Bool) (i : IssueId) (row : Issue) (route : Admission.Route)
+    (candidate : (fleet (selectedCut faulty)).admission.candidate i row route) :
+    (fleet (selectedCut faulty)).admission.precedesOrTies (selectedIssueId faulty) .needsGrant i route := by
+  by_cases high : i = 0
+  · subst i
+    cases faulty
+    · change 0 ≤ 0
+      omega
+    · have invalid : some (⟨todo.row.basis, false⟩ : Admission.Eligibility) = some ⟨row.row.basis, true⟩ :=
+        candidate.1.2.2
+      cases congrArg Admission.Eligibility.blockersHold (Option.some.inj invalid)
+  · by_cases low : i = 1
+    · subst i
+      cases faulty
+      · change 0 ≤ 1
+        omega
+      · change 1 ≤ 1
+        omega
+    · exact (noOtherEligible faulty i row high low candidate.1.2.2).elim
+
+private theorem timedReserve (faulty : Bool) :
+    TimedFleet.Step (selectedCut faulty).fleet .daemon reserveLabel (reservedFleet faulty) := by
+  let s := selectedCut faulty
+  let i := selectedIssueId faulty
+  let row := selectedRow faulty
+  have ready : (fleet s).admission.candidate i row .needsGrant := by
+    cases faulty <;> exact ⟨⟨rfl, rfl, rfl⟩, rfl, fun _ h => by cases h⟩
+  have free : (fleet s).occupied.length < (fleet s).engine.capacity := by
+    change 0 < 1
+    omega
+  have fresh : (fleet s).grants 3 = none := by cases faulty <;> rfl
+  have episode : (fleet s).startsOpen := by cases faulty <;> exact ⟨0, rfl⟩
+  exact .base _ _ _ _ (.admission _ _ _ _ (.reserve _ i 3 row .needsGrant ready free fresh
+    (firstCandidate faulty)) trivial episode) trivial trivial
+
+private theorem capturesReservation (faulty : Bool) :
+    (selectedRules faulty).permitsDrainFleet (selectedCut faulty) reserveLabel (reservedFleet faulty) := by
+  let s := selectedCut faulty
+  let t := reservedFleet faulty
+  have sameRows := TimedFleet.writesOnlyOwnedFacts (timedReserve faulty) (.core .issue) (by decide)
+  have config : (selectedCut faulty).native.limits = some {} := by cases faulty <;> rfl
+  simp only [RuleRunner.Rules.permitsDrainFleet, config]
+  refine ⟨fun i x found => ⟨x, (congrFun sameRows i).trans found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect authored
+    cases kind <;> try cases authored
+    rename_i generation
+    change (if decide (3 = id ∧ s.fleet.fleet.grants id = none) &&
+      (t.fleet.grants id).any (fun res => decide (res.key.issue = i)) &&
+      ((world s).dispatch.issues i).any (fun row => decide (row.modeEpoch = generation)) then
+        ((world s).dispatch.issues i).map
+          (fun x => ⟨id, .admissionGrant generation, NativeDrain.issueMode x, x.modeEpoch⟩)
+      else none) = some effect at authored
+    by_cases atId : id = 3
+    · subst id
+      have registered : t.fleet.grants 3 = some (reservation faulty) := by cases faulty <;> rfl
+      rw [registered] at authored
+      by_cases atIssue : i = selectedIssueId faulty
+      · subst i
+        by_cases stamp : generation = 0
+        · subst generation
+          have exactEffect : (⟨3, .admissionGrant 0, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := by
+            cases faulty <;> exact Option.some.inj authored
+          subst effect
+          cases faulty <;> exact ⟨rfl, rfl, _, rfl, ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+        · cases faulty <;>
+            change (if decide (0 = generation) then _ else none) = some effect at authored
+          all_goals simp [Ne.symm stamp] at authored
+      · have wrong : (reservation faulty).key.issue ≠ i := Ne.symm atIssue
+        simp [wrong] at authored
+    · simp [Ne.symm atId] at authored
+  · rintro _ ⟨kind, _⟩ wrote
+    cases kind <;> cases wrote
+
+/-- The same native admission handler reserves the actual first eligible
+issue in each arm. The lost publication, not a different ranking, picks
+the newer row in the mutation. -/
+theorem reservesAfterProtectedVerdict (faulty : Bool) :
+    ∃ t, RuleRunner.Step (selectedRules faulty) (selectedCut faulty) .daemon (.fleet reserveLabel) t ∧
+      (fleet t).occupied = [reservation faulty] ∧ (fleet t).grants 3 = some (reservation faulty) := by
+  let s := selectedCut faulty
+  let f := reservedFleet faulty
+  let t := { s with fleet := f, native := s.native.captureFleet s.fleet reserveLabel f }
+  have unbound : s.modeIssue = none := by cases faulty <;> rfl
+  have noGap : s.gap = none := by cases faulty <;> rfl
+  have normal : (selectedRules faulty).permitsNativeFleet s reserveLabel f := by cases faulty <;> exact ⟨trivial, trivial⟩
+  have parent : (selectedRules faulty).parent.keeps reserveLabel := by cases faulty <;> exact Or.inl rfl
+  exact ⟨t, .fleet _ (.native (timedReserve faulty)) (noMode unbound _) noGap trivial parent normal
+    (capturesReservation faulty), rfl, (by cases faulty <;> rfl)⟩
+
+#print axioms reservesAfterProtectedVerdict
+
 #print axioms protectedDeliveryVerdictFork
 
 end Engine.V7.Proofs.R12b.RankVerdict
