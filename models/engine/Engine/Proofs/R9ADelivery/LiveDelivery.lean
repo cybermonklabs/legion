@@ -382,4 +382,116 @@ theorem nativeDeliveryOrActualInterruption (r : Runner Original) (input : InputT
 
 #print axioms nativeDeliveryOrActualInterruption
 
+/-- A native generation stays authoritative through every cut before
+its first fence, provided the issue run itself is not replaced. -/
+theorem nativeOwnerThroughFenceFreeInterval (r : Runner Original) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) (start finish : Nat) (key : EscalationKey)
+    (ordered : start ≤ finish)
+    (owned : RuleRunner.nativeDeciderOwns (r.state start).native.drain (timed (r.state start)) key)
+    (current : ∀ j, start ≤ j → j ≤ finish → (timed (r.state j)).current key)
+    (noFence : ∀ j, start ≤ j → j < finish → ∀ target,
+      ¬ IssueFenceAt r key.issue ((r.state start).native.drain.ledger (timed (r.state start)) key.issue).epoch j .a2 target) :
+    RuleRunner.nativeDeciderOwns (r.state finish).native.drain (timed (r.state finish)) key ∧
+      ((r.state finish).native.drain.ledger (timed (r.state finish)) key.issue).epoch =
+        ((r.state start).native.drain.ledger (timed (r.state start)) key.issue).epoch := by
+  have initial := owned
+  obtain ⟨first, stored, _, _, phase, epoch⟩ := initial
+  have window : NativeWindowAt (r.state start) key.issue first.modeEpoch := ⟨⟨first, stored, rfl⟩, phase, epoch⟩
+  have rowEpoch (j : Nat) (lower : start ≤ j) (upper : j ≤ finish) (row : Issue)
+      (found : (world (r.state j)).dispatch.issues key.issue = some row) : row.modeEpoch = first.modeEpoch := by
+    apply Classical.byContradiction
+    intro changed
+    obtain ⟨fence, after, before, target, exactFence, _⟩ :=
+      firstFenceAfterNativeWindow r configured start j key.issue first.modeEpoch lower window ⟨row, found, changed⟩
+    exact noFence fence after (Nat.lt_of_lt_of_le before upper) target (epoch.symm ▸ exactFence)
+  have covers (k : Nat) (bound : start + k ≤ finish) :
+      RuleRunner.nativeDeciderOwns (r.state (start + k)).native.drain (timed (r.state (start + k))) key := by
+    induction k with
+    | zero => exact owned
+    | succ k ih =>
+      obtain ⟨prior, priorAt, _, native, active, aligned⟩ := ih (by omega)
+      obtain ⟨row, rowAt, same, _⟩ := current (start + k + 1) (by omega) bound
+      have sameEpoch := (rowEpoch _ (by omega) bound row rowAt).trans
+        (rowEpoch _ (by omega) (by omega) prior priorAt).symm
+      obtain ⟨keeps, mode⟩ := R9.composedWindow configured (.start, 0) .a2
+        (by intro _ h; cases h) active priorAt rowAt sameEpoch
+      have nativeRow : row.stepless = true := by
+        unfold NativeDrain.issueMode at mode
+        rw [native] at mode
+        split at mode
+        · assumption
+        · cases mode
+      exact ⟨row, rowAt, same, nativeRow, keeps.1.trans active, keeps.2.1.trans (aligned.trans sameEpoch.symm)⟩
+  obtain ⟨k, same⟩ := Nat.exists_eq_add_of_le ordered
+  have ownerAtFinish : RuleRunner.nativeDeciderOwns (r.state finish).native.drain (timed (r.state finish)) key := by
+    rw [same]
+    exact covers k (by omega)
+  refine ⟨ownerAtFinish, ?_⟩
+  obtain ⟨atFinish, lookup, _, _, _, lastEpoch⟩ := ownerAtFinish
+  exact lastEpoch.trans ((rowEpoch finish ordered (Nat.le_refl _) atFinish lookup).trans epoch.symm)
+
+#print axioms nativeOwnerThroughFenceFreeInterval
+
+/-- Select the first interruption. A departure is credited only if the
+attempt was accountable before it and the same native owner survives it. -/
+theorem nativeDeliveryOrFirstInterruption (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (daemon : DaemonService r)
+    (n : Nat) (key : EscalationKey) (duty : DutyId) (id : SessionId)
+    (current : (timed (r.state n)).current key) (running : (world (r.state n)).currentArchitect key id)
+    (native : RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key)
+    (stamped : ((r.state n).native.drain.rows key.issue).effects (.start, id) = some
+      ⟨id, .start, .a2, ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch⟩) :
+    DeliveryOutcome r (project r input) n key duty ∨
+      ∃ m ≥ n,
+        (∀ j, n ≤ j → j ≤ m → (world (r.state j)).currentArchitect key id ∧
+          ActiveDeliveryReader (r.state j) key id) ∧
+        ((∃ target, IssueFenceAt r key.issue
+          ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch m .a2 target) ∨
+          (¬ (world (r.state (m + 1))).currentArchitect key id) ∧
+            RuleRunner.nativeDeciderOwns (r.state (m + 1)).native.drain (timed (r.state (m + 1))) key) := by
+  let epoch := ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch
+  let fences := fun j => ∃ target, IssueFenceAt r key.issue epoch j .a2 target
+  let intact := fun j => ¬ fences j ∧ (world (r.state (j + 1))).currentArchitect key id
+  rcases nativeDeliveryOrActualInterruption r input boot causal daemon n key duty id current running native stamped with
+    delivered | departed | fenced
+  · exact Or.inl delivered
+  all_goals
+    by_cases delivered : DeliveryOutcome r (project r input) n key duty
+    · exact Or.inl delivered
+    have interrupted : ∃ j ≥ n, ¬ intact j := by
+      first
+      | obtain ⟨j, later, _, gone⟩ := departed
+        exact ⟨j, later, fun remains => gone remains.2⟩
+      | obtain ⟨j, later, target, fence⟩ := fenced
+        exact ⟨j, later, fun remains => remains.1 ⟨target, fence⟩⟩
+    obtain ⟨last, after, missing⟩ := interrupted
+    obtain ⟨m, later, stopped, prior⟩ := firstFailure after missing
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+    have stays := R9A.noReplacementKeepsCurrent r n key current
+      (fun j later changed => delivered (Or.inr ⟨j, later, Or.inr (Or.inl changed)⟩))
+    have ownerTo (j : Nat) (lower : n ≤ j) (no : ∀ h, n ≤ h → h < j → ¬ fences h) :=
+      nativeOwnerThroughFenceFreeInterval r configured n j key lower native
+        (fun k after _ => stays k after) (fun h lower upper mode f => no h lower upper ⟨mode, f⟩)
+    refine Or.inr ⟨m, later, ?_, ?_⟩
+    · intro j lower upper
+      have active : (world (r.state j)).currentArchitect key id := by
+        by_cases same : j = n
+        · rwa [same]
+        · have exactIndex : j - 1 + 1 = j := by omega
+          have was := (prior (j - 1) (by omega) (by omega)).2
+          rwa [exactIndex] at was
+      obtain ⟨ownerAt, alignment⟩ := ownerTo j lower (fun h lo hi => (prior h lo (by omega)).1)
+      have stampAt := R9.queuedEffectPersists r n key.issue (.start, id) ⟨id, .start, .a2, epoch⟩ stamped j lower
+      exact ⟨active, Or.inr ⟨ownerAt, Or.inl (by rw [alignment]; exact stampAt)⟩⟩
+    · by_cases fence : fences m
+      · exact Or.inl fence
+      · refine Or.inr ⟨fun live => stopped ⟨fence, live⟩, ?_⟩
+        exact (ownerTo (m + 1) (by omega) (fun h lower upper => by
+          by_cases same : h = m
+          · rwa [same]
+          · exact (prior h lower (by omega)).1)).1
+
+#print axioms nativeDeliveryOrFirstInterruption
+
 end Engine.V7.Contracts.Proofs.R9ADelivery
+

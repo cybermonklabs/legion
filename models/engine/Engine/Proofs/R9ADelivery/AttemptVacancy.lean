@@ -86,7 +86,7 @@ theorem liveArchitectCannotHideNewReplacement (r : Runner Original) (boot : Boot
   by_cases sameCut : authored = n
   · subst authored
     exact ((R9A.architectLaunchWrites r n other key started).2.2.1 (tokenBlocksLaunch currentToken)).elim
-  · exact liveTokenUnique r boot n key (sameInterval n (by omega) (Nat.le_refl _)) currentToken
+  · exact liveTokenUnique r boot n key (sameInterval n (by omega) (by omega)) currentToken
 
 /-- When the exact running attempt ends, no parallel pending architect
 for its issue run was present or silently opened on the same edge. -/
