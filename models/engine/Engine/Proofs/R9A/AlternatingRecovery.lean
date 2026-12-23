@@ -1,5 +1,6 @@
 import Engine.Contracts
 import Engine.NativeDrainControls
+import Engine.Proofs.FairContinuation.Scheduler
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
@@ -33,7 +34,8 @@ private theorem addTracking {s t : RuleRunner.State} {p e}
     | some limits =>
       have nn : Original.permitsNativeGap (tracked s cursor) (.fleet e) next := by
         simpa only [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet,
-          RuleRunner.Rules.permitsCompetingStart, RuleRunner.Rules.permitsReleaseBegin, tracked, cfg] using native
+          RuleRunner.Rules.permitsCompetingStart, RuleRunner.Rules.permitsReleaseBegin,
+          RuleRunner.State.protectedReady, RuleRunner.State.validReady, tracked, cfg] using native
       have dd : Original.permitsDrainGap (tracked s cursor) (.fleet e) next := by
         simpa only [RuleRunner.Rules.permitsDrainGap, RuleRunner.Rules.permitsDrainFleet, tracked, cfg] using drain
       have mode : (tracked s cursor).keepsMode (gap.afterFleet p next).fleet := keeps
@@ -294,7 +296,7 @@ private def offlineFromRelease (merge : OpaqueMerge.State) : OfflineWindow :=
     unattached := rfl
     configured := rfl
     quiet := rfl
-    live := by decide }
+    live := (show OpaqueModeDrain.Process.running ≠ .crashed by decide) }
 
 private def downCursor (w : OfflineWindow) : GapControls.Cursor := published w.cursor .dispatch
 private def crashState (w : OfflineWindow) : RuleRunner.State := processState w.state .crashed
@@ -313,7 +315,8 @@ private theorem recoveredTracked (w : OfflineWindow) :
 
 private theorem gapKeepsQuiet (s : RuleRunner.State) (e : GapControls.Event) (f : TimedFleet.State) :
     (s.native.captureGap s.fleet e f).pendingInput = s.native.pendingInput := by
-  cases s.native.limits <;> cases e <;> rfl
+  cases h : s.native.limits <;> cases e <;>
+    simp [RuleRunner.NativeState.captureGap, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, h]
 
 private theorem onlineQuiet (w : OfflineWindow) : (onlineState w).native.pendingInput = none := by
   change ((crashState w).native.captureGap _ _ _).pendingInput = none
@@ -330,7 +333,9 @@ private theorem onlineLimits (w : OfflineWindow) : (onlineState w).native.limits
 
 private theorem gapKeepsControl (s : RuleRunner.State) (e : GapControls.Event) (f : TimedFleet.State) :
     (s.native.captureGap s.fleet e f).drain.control = s.native.drain.control := by
-  cases h : s.native.limits <;> cases e <;> rfl
+  cases h : s.native.limits <;> cases e <;>
+    simp [RuleRunner.NativeState.captureGap, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet,
+      NativeDrain.State.afterFleet, h]
 
 private theorem crashedControl (w : OfflineWindow) :
     (crashState w).native.drain.control 0 =
@@ -344,7 +349,8 @@ private theorem onlineControl (w : OfflineWindow) :
 private theorem tickControl (w : OfflineWindow) :
     (tickState w).native.drain.control = (onlineState w).native.drain.control := by
   change ((onlineState w).native.captureFleet _ .tick _).drain.control = _
-  cases limits : (onlineState w).native.limits <;> rfl
+  cases h : (onlineState w).native.limits <;>
+    simp [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, NativeDrain.State.afterFleet, h]
 
 private theorem lostControl (w : OfflineWindow) :
     (lostState w).native.drain.control = (tickState w).native.drain.control :=
@@ -449,7 +455,10 @@ def alternatingRecoveryTail (merge : OpaqueMerge.State) : Runner Original where
   sender _ := {}
   senderEvent _ := none
   valid n := by
-    change ComposedStep Original _ _ _ none _ _
+    simp only [Nat.not_lt_zero, ite_false]
+    change ComposedStep Original (phaseState (windows merge (n / 5)) (n % 5)) {}
+      (phaseOwner (n % 5)) (phaseEvent (windows merge (n / 5)) (n % 5)) none
+      (phaseState (windows merge ((n + 1) / 5)) ((n + 1) % 5)) {}
     have h : n % 5 < 5 := Nat.mod_lt _ (by decide)
     have step := phaseValid (windows merge (n / 5)) (n % 5) h
     dsimp only at step
@@ -474,8 +483,9 @@ theorem alternatingTailFacts (merge : OpaqueMerge.State) :
     · change (fleet (tail.state n)).admission.wanted root ∧ ¬ LiveOrReplacing (world (tail.state n)) root
       change fleet (tail.state n) = fleet (released merge) at same
       rw [← same] at wanted
-      exact ⟨wanted, fun live => absent (by simpa [show world (tail.state n) = world (released merge) from
-        congrArg (fun f : Fleet.State => f.engine.world) same] using live)⟩
+      have sameWorld : world (tail.state n) = world (released merge) :=
+        congrArg (fun f : Fleet.State => f.engine.world) same
+      exact ⟨wanted, fun live => absent (sameWorld ▸ live)⟩
     · exact (congrArg Fleet.State.release same).trans isReady
   · intro n due
     refine ⟨5 * (n + due), by omega, ?_⟩
@@ -510,6 +520,30 @@ theorem alternatingTailServiceCadence (merge : OpaqueMerge.State) :
     generalize n % 5 = phase at label
     rcases phase with _ | _ | _ | _ | other <;> cases label
 
+private def cycleSchedule : FairContinuation.Schedule Nat Nat where
+  legal source label after := label = source % 5 ∧ after = source + 1
+  serves selector _ label _ := label = selector
+  next source := ⟨source % 5, source + 1, rfl, rfl⟩
+
+/-- The exact phase stream is a projection of the shared recurrent fair
+scheduler on this control's restricted transition relation. -/
+theorem alternatingScheduleFair :
+    ∀ first id, (∀ k ≥ first, ∃ n ≥ k, cycleSchedule.Enabled n id) →
+      ∃ n ≥ first, n % 5 = id := by
+  obtain ⟨states, labels, init, valid, fair⟩ := cycleSchedule.recurrentFairRun 0
+  have stateIndex (n : Nat) : states n = n := by
+    induction n with
+    | zero => exact init
+    | succ n prior => exact (valid n).2.trans (congrArg (· + 1) prior)
+  intro first id recurring
+  obtain ⟨n, later, picked⟩ := fair first id (by
+    intro k after
+    obtain ⟨n, hn, enabled⟩ := recurring k after
+    exact ⟨n, hn, by rw [stateIndex]; exact enabled⟩)
+  have label : labels n = n % 5 := (valid n).1.trans (congrArg (· % 5) (stateIndex n))
+  exact ⟨n, later, label.symm.trans picked⟩
+
+#print axioms alternatingScheduleFair
 #print axioms alternatingTailServiceCadence
 #print axioms alternatingRecoveryTail
 #print axioms alternatingTailFacts

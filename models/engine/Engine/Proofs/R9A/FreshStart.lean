@@ -124,7 +124,8 @@ private theorem keepsReady {s : TimedFleet.State} {next : World} {id : SessionId
         exact tracks id a intent
       · exact tracks other afterAttempt (by simpa [put, same] using found)
     have before := frame received tracked.1
-    by_cases worker : ticket.role = .worker <;> simpa [NativeTiming.acceptReady, worker] using before
+    by_cases worker : ticket.role = .worker <;>
+      simpa [TimedFleet.State.tracksAttempts, NativeTiming.acceptReady, worker] using before
   · exact resultAtKnownTicket tracked.2 pending.1 _
 
 private theorem observationTracks {s t : TimedFleet.State} {e}
@@ -160,7 +161,9 @@ private theorem nativeTracks {s t : RuleRunner.State} {p e} (step : RuleRunner.S
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> simp only [RuleRunner.Rules.afterWorkerClock] <;>
       try exact tracksFromFields tracked rfl rfl rfl
-    case exhaust => exact ⟨changedPhaseTracks tracked.1 (by assumption) .ended, tracked.2⟩
+    case exhaust =>
+      expose_names
+      exact ⟨changedPhaseTracks (id := id) (a := ⟨key, .worker, .running⟩) tracked.1 running .ended, tracked.2⟩
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact tracksFromFields tracked rfl rfl rfl
   case replaceSilent =>
     expose_names
@@ -198,7 +201,8 @@ private theorem nativeTracks {s t : RuleRunner.State} {p e} (step : RuleRunner.S
     refine ⟨changedPhaseTracks tracked.1 found .ended, ?_⟩
     by_cases pending : attempt.phase = .pending
     · obtain ⟨ticket, known, _⟩ := tracked.1 id attempt found
-      simpa [NativeTiming.retireOlder, pending] using resultAtKnownTicket tracked.2 known (.obsolete s.fleet.now)
+      simpa [ResultsTrack, NativeTiming.retireOlder, NativeTiming.mapDaemon, pending] using
+        resultAtKnownTicket tracked.2 known (.obsolete s.fleet.now)
     · simpa [ResultsTrack, NativeTiming.retireOlder, NativeTiming.mapDaemon, pending] using tracked.2
 
 private theorem trackedFromBoot (r : Runner Original) (boot : Boots r) (n : Nat) :
@@ -208,7 +212,11 @@ private theorem trackedFromBoot (r : Runner Original) (boot : Boots r) (n : Nat)
     obtain ⟨⟨_, _, _, empty⟩, _⟩ := boot
     change TracksStart (r.state 0).fleet
     rw [empty]
-    exact ⟨fun _ _ impossible => by cases impossible, fun _ _ => rfl⟩
+    constructor
+    · intro _ _ impossible
+      cases impossible
+    · intro _ _
+      rfl
   | succ n ih =>
     have valid := r.valid n
     cases tag : r.senderEvent n with
@@ -238,6 +246,13 @@ theorem freshStartId (r : Runner Original) (boot : Boots r) (n : Nat) :
   have empty := fresh bound (Nat.le_refl _)
   exact ⟨bound, empty, unusedTicketHasNoAttemptOrResult r boot n bound empty⟩
 
+/-- An attempt's key and role are those of the original ticket, even after retirement. -/
+theorem attemptTicketMatches (r : Runner Original) (boot : Boots r) (n id : Nat) (attempt : Attempt)
+    (found : (world (r.state n)).daemon.attempts id = some attempt) :
+    ∃ ticket, (timed (r.state n)).starts id = some ticket ∧ ticket.key = attempt.key ∧ ticket.role = attempt.role :=
+  (trackedFromBoot r boot n).1 id attempt found
+
+#print axioms attemptTicketMatches
 #print axioms unusedTicketHasNoAttemptOrResult
 #print axioms freshStartId
 
