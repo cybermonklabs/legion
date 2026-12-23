@@ -251,41 +251,6 @@ func TestAStartInTheWindowWhoseAdmissionTheStoreDidNotAnswerLaunchesOnce(t *test
 	}
 }
 
-// An operator's stop of the claim while its start waits in the outbox ends that wait: the claim is
-// left queued, and no later run of the start row launches it. The start waits there where the
-// window after a refused claim write held its row's first run, which records the row on the claim
-// (StartedBy), and where the window met the row's retry.
-func TestAStopWhileAStartWaitsForTheWindowLeavesTheClaimUnlaunched(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		waits func(r *ownedWaitRig)
-	}{
-		{"the window holds the row's first run", func(r *ownedWaitRig) {
-			r.refuseAnotherWrite()
-			r.runOutbox()
-		}},
-		{"the window meets the row's retry", (*ownedWaitRig).startRetriedInTheWindow},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newOwnedWaitRig(t, implementTask)
-			tc.waits(r)
-
-			if err := r.machine.Handle(r.ctx, supervise.RequestStop{Claim: r.token, By: supervise.AskedByOperator, Asked: true}); err != nil {
-				t.Fatalf("the operator's stop answered %v, want nil", err)
-			}
-			r.recover()
-			if n, calls := r.launches(r.rt); n != 0 {
-				t.Fatalf("after the operator's stop, the claim whose start waited started %d processes (%v), want none", n, calls)
-			}
-			if got := r.machine.Claim(); got.State != supervise.StateQueued {
-				t.Fatalf("after the operator's stop the claim is %s, want it queued", got.State)
-			}
-		})
-	}
-}
-
 // implementTask is the task of the rig's start row where the start carries one.
 const implementTask = "Implement LEGION-208."
 

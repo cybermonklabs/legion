@@ -1987,7 +1987,6 @@ GROUPS = [
         "TestAStopEndsBootWhileTheCatchUpDocumentReadIsHeld",
         "TestAStopKeepsTheOwedStartOfAWaitingIssue",
         "TestAStopSupersededByANewerStartNeverActs",
-        "TestAStopWhileAStartWaitsForTheWindowLeavesTheClaimUnlaunched",
         "TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController",
         "TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree",
         "TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce",

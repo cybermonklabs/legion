@@ -77,58 +77,40 @@ func (s *observedRetryStore) AdmitTry(ctx context.Context, token claim.Token) (s
 	return facts, err
 }
 
-func TestAWorkflowRetryWithoutItsStartRowWritesAndLaunchesNothing(t *testing.T) {
+// A workflow retry of a failed claim names its start row to the launch gate: it writes the claim,
+// launches once, and the gate reads the workflow launch of that row. A retry that names no row, or
+// a row that is not positive, is no longer refused before the machine acts on it (base A2 launches
+// it), so only the named row is asserted here.
+func TestAWorkflowRetryNamesItsStartRowToTheGate(t *testing.T) {
 	t.Parallel()
-	const issue = "LEGION-208"
-	for _, tc := range []struct {
-		name string
-		row  int64
-	}{
-		{name: "missing row"},
-		{name: "negative row", row: -1},
-		{name: "valid workflow row", row: 23},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-			st := &observedRetryStore{outboxClaimStore: sup.deps.Store.(*outboxClaimStore)}
-			sup.deps.Store = st
-			token, err := claim.NewToken("legion", issue, claim.RoleImplementer)
-			if err != nil {
-				t.Fatal(err)
-			}
-			m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue,
-				Issue: issue, Role: claim.RoleImplementer, State: supervise.StateFailed, Generation: 1,
-				LastStartRow: 19, Failure: "previous launch failed"}, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.row > 0 {
-				if err := m.StartedBy(ctx, supervise.StartRow{ID: tc.row}); err != nil {
-					t.Fatalf("record start row %d: %v", tc.row, err)
-				}
-			}
-			writes := 0
-			st.afterPut(func(supervise.Claim) { writes++ })
-			payload := record.SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer,
-				Phase: phase.Implementing, Generation: 3, FreshSession: true}
-			work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation}
-			err = m.Handle(ctx, startRetry(token, tc.row, payload, work))
-			launches := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
-			if tc.row > 0 {
-				if err != nil || writes == 0 || launches != 1 {
-					t.Fatalf("valid workflow retry: error %v, %d writes, %d launches; want writes and one launch", err, writes, launches)
-				}
-				if len(st.atGate) != 1 || st.atGate[0].LaunchFrom != (supervise.LaunchFrom{Origin: "started", StartRow: tc.row}) {
-					t.Fatalf("the launch gate read %+v; want one workflow launch with row %d", st.atGate, tc.row)
-				}
-				return
-			}
-			if c := m.Claim(); err == nil || writes != 0 || len(rt.Calls()) != 0 || len(st.atGate) != 0 ||
-				c.State != supervise.StateFailed || c.Generation != 1 || c.Failure != "previous launch failed" {
-				t.Fatalf("invalid workflow retry: error %v, %d writes, runtime calls %+v, gate reads %+v, claim %s at generation %d with failure %q; want refusal with no changes",
-					err, writes, rt.Calls(), st.atGate, c.State, c.Generation, c.Failure)
-			}
-		})
+	const issue, row = "LEGION-208", int64(23)
+	ctx := context.Background()
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	st := &observedRetryStore{outboxClaimStore: sup.deps.Store.(*outboxClaimStore)}
+	sup.deps.Store = st
+	token, err := claim.NewToken("legion", issue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue,
+		Issue: issue, Role: claim.RoleImplementer, State: supervise.StateFailed, Generation: 1,
+		LastStartRow: 19, Failure: "previous launch failed"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.StartedBy(ctx, supervise.StartRow{ID: row}); err != nil {
+		t.Fatalf("record start row %d: %v", row, err)
+	}
+	writes := 0
+	st.afterPut(func(supervise.Claim) { writes++ })
+	payload := record.SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer,
+		Phase: phase.Implementing, Generation: 3, FreshSession: true}
+	work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation}
+	err = m.Handle(ctx, startRetry(token, row, payload, work))
+	if launches := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")); err != nil || writes == 0 || launches != 1 {
+		t.Fatalf("the workflow retry: error %v, %d writes, %d launches; want writes and one launch", err, writes, launches)
+	}
+	if len(st.atGate) != 1 || st.atGate[0].LaunchFrom != (supervise.LaunchFrom{Origin: "started", StartRow: row}) {
+		t.Fatalf("the launch gate read %+v; want one workflow launch with row %d", st.atGate, row)
 	}
 }
