@@ -1064,7 +1064,7 @@ func TestChangingLegacyDecisionsToSpecDoesNotOweCheckSettlement(t *testing.T) {
 
 func TestTheCheckStateBasisMigrationLeavesLegacySetsWritable(t *testing.T) {
 	t.Parallel()
-	database := migratedOver(t, 20261221084308, 20261221230533, "the check-state Verification basis", []seedStatement{
+	database := migratedOver(t, 20261221082654, 20261221230533, "the check-state Verification basis", []seedStatement{
 		{`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`, nil},
 		{`insert into issues (key, project_key, number, title, created_by, rank) values
 			('ACME-1', 'ACME', 1, 'Previously published', '{"kind":"user","id":"alice"}', 'U1')`, nil},
@@ -1075,21 +1075,19 @@ func TestTheCheckStateBasisMigrationLeavesLegacySetsWritable(t *testing.T) {
 	hub := startCheckStatesHub(t, database)
 	testwait.Receive(t, "the first LISTEN's wake", hub.wake)
 
-	// The old settler can publish again without naming either new column. It
-	// advances the serial even when it leaves the set of check IDs unchanged.
+	// The old settler can publish again without supplying a stamp.
+	// It advances the serial even when it leaves the set of check IDs unchanged.
 	if _, err := database.Pool.Exec(t.Context(), `
 		update check_state_serials set serial = 2 where issue_key = 'ACME-1'
 	`); err != nil {
 		t.Fatalf("publish a legacy check-state serial: %v", err)
 	}
 	testwait.Receive(t, "the wake from a publication without a Verification basis", hub.wake)
-	var approval *int
 	var serial *int64
 	if err := database.Pool.QueryRow(t.Context(), `
-		select approved_verification_version, verification_serial
-		from check_state_sets where issue_key = 'ACME-1'
-	`).Scan(&approval, &serial); err != nil || approval != nil || serial != nil {
-		t.Fatalf("legacy set approval=%v serial=%v (%v), want both sides of the basis unstamped", approval, serial, err)
+		select verification_serial from check_state_sets where issue_key = 'ACME-1'
+	`).Scan(&serial); err != nil || serial != nil {
+		t.Fatalf("legacy set Verification stamp=%v (%v), want unstamped", serial, err)
 	}
 	if held := marksOf(t, database, "ACME-1"); held != 0 {
 		t.Errorf("legacy settle left %d marks, want the serial to wake the new build without a mark", held)

@@ -306,7 +306,7 @@ func TestStateShowsAnArchitectStallWithoutAControllerNotice(t *testing.T) {
 
 func TestDesignGateOverdueReminderDelivery(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"same run", "gate registered", "root readmitted", "root left admitted"} {
+	for _, scenario := range []string{"same run", "gate registered", "root readmitted", "root left admitted", "root waits for a person"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := pg.Worker(t.Context(), pg.ClassSupervise)
 			pool := isolatedOutboxPool(t)
@@ -316,6 +316,7 @@ func TestDesignGateOverdueReminderDelivery(t *testing.T) {
 			engine := workflow.New(records, workflow.Config{Project: quietStallProject, Repositories: testRepositories,
 				Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 			admission := admit.New(records, engine, 1, quietStallProject, log)
+			admission.UseClock(func() time.Time { return now })
 			if _, err := intake.ApplyFact(ctx, pool, "entry-sweep", "overdue-design", intake.EntrySweep{}, engine, admission); err != nil {
 				t.Fatalf("sweep the overdue root: %v", err)
 			}
@@ -360,6 +361,11 @@ func TestDesignGateOverdueReminderDelivery(t *testing.T) {
 				case "root left admitted":
 					_, err := recordtest.SeedAt(ctx, tx, records, root, phase.Planning)
 					return err
+				case "root waits for a person":
+					waiting := root
+					waiting.Awaiting = &record.Awaiting{Ask: "wait-ask", Since: record.EventMark{Seq: 1, At: now}}
+					_, err := recordtest.SeedAt(ctx, tx, records, waiting, phase.AwaitingPerson)
+					return err
 				}
 				return nil
 			}); err != nil {
@@ -384,6 +390,45 @@ func TestDesignGateOverdueReminderDelivery(t *testing.T) {
 			if err := pool.QueryRow(ctx, `select exists (select from outbox
 				where issue = $1 and kind = 'notice' and payload->>'kind' = 'design-gate-overdue')`, root.Key).Scan(&waiting); err != nil || waiting {
 				t.Fatalf("overdue reminder still queued after the retry = %t, err = %v; want the row finished", waiting, err)
+			}
+			if scenario != "root waits for a person" {
+				return
+			}
+
+			// The answer returns the same run to admitted and raises a new architect entry.
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				resumed, err := recordtest.SeedAt(ctx, tx, records, root, phase.Admitted)
+				if err != nil {
+					return err
+				}
+				if resumed.TreeRun() != root.TreeRun() {
+					t.Fatalf("resume changed the tree run from %d to %d", root.TreeRun(), resumed.TreeRun())
+				}
+				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: root.Key, Role: claim.RoleArchitect, Claim: token,
+					Entry: 3, EntryTask: "Read the person's answer.", EntryRaisedAt: now})
+			}); err != nil {
+				t.Fatalf("resume the root: %v", err)
+			}
+			sweepAndDrain := func(id string) {
+				t.Helper()
+				if _, err := intake.ApplyFact(ctx, pool, "entry-sweep", id, intake.EntrySweep{}, engine, admission); err != nil {
+					t.Fatalf("sweep after the answer: %v", err)
+				}
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatalf("drain after the answer: %v", err)
+				}
+			}
+			sweepAndDrain("inside-the-new-bound")
+			if tried, got := publisher.snapshot(); tried != 1 || len(got) != 0 {
+				t.Fatalf("the resumed root was not overdue yet: %+v after %d publish attempts", got, tried)
+			}
+
+			now = now.Add(workflow.ArchitectGateWake + time.Minute)
+			sweepAndDrain("overdue-again")
+			sweepAndDrain("overdue-after-delivery")
+			if tried, got := publisher.snapshot(); tried != 2 || len(got) != 1 || got[0].topic != topic ||
+				got[0].message != "design-gate-overdue on "+root.Key {
+				t.Fatalf("after the resumed root became overdue: %+v after %d publish attempts, want one reminder to %s", got, tried, topic)
 			}
 		})
 	}

@@ -123,7 +123,6 @@ func (n ControllerNotice) validateObligation() error {
 // notices, and the migration 20261115121838_drop_controller_wakes_for_nothing deletes the rows an
 // earlier release left queued.
 //
-// kept for one release: architect-stalled
 // Older daemons' queued architect-stalled notices still publish to the controller with their
 // original reasons. Remove this compatibility path once no daemon can queue these notices and
 // none remain in the outbox.
@@ -225,8 +224,8 @@ const (
 // A rollback removes it first, as docs/rollbacks/sections/rolling-back-the-release-that-holds-a-production-check-its-closed-tree-cannot-start.md describes.
 const ProductionCheckHeldNotice NoticeKind = "production-check-held"
 
-// ArchitectStallArm identifies the stall in state. Only the third arm queues a new notice,
-// to the root's architect, with one mark per root and run.
+// ArchitectStallArm identifies a condition shown in state. Only the third arm queues a reminder,
+// for the root's architect.
 //
 //   - ArchitectTookNothing: the task of the entry the architect's phases row names stands queued
 //     to its claim, no turn of that claim confirmed it, and more than
@@ -276,8 +275,9 @@ func (a ArchitectStallArm) Words() string {
 
 // ArchitectStall is one arm an admission pass read over one root's own architect: the root, the
 // tree it stands in, the generation of that tree's run, the arm, and the moment the pass read it.
-// The first four are the key of the mark that keeps one wake to one root, one run and one arm
-// (Store.TellArchitectsStalled), and At is kept on the mark for a reader of the table alone.
+// The first four key the mark (Store.TellArchitectsStalled). It prevents another reminder for
+// the same root and run until the outbox drops the last queued reminder on leaving admitted.
+// At records when the pass read the stall.
 type ArchitectStall struct {
 	Issue      string
 	Tree       string

@@ -58,6 +58,7 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 	if err != nil {
 		return nil, err
 	}
+	requiresApproval := len(a.engine.GatedSteps()) > 0
 	var stalls []architectStall
 	for _, held := range read.holders {
 		if held.role != claim.RoleArchitect {
@@ -78,7 +79,7 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 				stalls = append(stalls, architectStall{root: root, arm: record.ArchitectClaimUnreachable, at: now})
 			}
 		}
-		if why := architectSlowBeforeGate(root, facts.Gates[root.Tree], held.admittedAt, row, run, floor, letOuts[root.Key], now); why != "" {
+		if why := architectSlowBeforeGate(root, facts.Gates[root.Tree], requiresApproval, held.admittedAt, row, run, floor, letOuts[root.Key], now); why != "" {
 			stalls = append(stalls, architectStall{root: root, arm: record.ArchitectSlowBeforeGate, why: why, at: now})
 		}
 	}
@@ -243,8 +244,8 @@ func (a *Admission) readArchitectStalls(ctx context.Context, tx pgx.Tx, root str
 	return a.architectStalls(ctx, tx, read, facts, floor, true)
 }
 
-// remindOverdueDesigns writes all marks in one statement and queues an architect reminder
-// for each fresh mark. The mark prevents repeats within the same root and run.
+// remindOverdueDesigns marks and queues the reminders in one transaction. A mark prevents
+// repeats within the same run unless the outbox drops the reminder because the root left admitted.
 func (a *Admission) remindOverdueDesigns(ctx context.Context, tx pgx.Tx, stalls []architectStall) error {
 	if len(stalls) == 0 {
 		return nil
@@ -444,7 +445,7 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 // It reads a root standing at admitted and no other. A root a hand-over carried in stands in a
 // phase of the run that carried it, where its tree's work is already running under a phase
 // worker, and a gate it has not registered holds nothing up yet.
-func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt time.Time, row record.PhaseEntry, run record.RoleRun,
+func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, requiresApproval bool, admittedAt time.Time, row record.PhaseEntry, run record.RoleRun,
 	floor stallFloor, letOut, now time.Time,
 ) string {
 	if root.Phase != phase.Admitted || len(gate.Rows) > 0 {
@@ -468,7 +469,12 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt
 	if now.Sub(from) <= workflow.ArchitectGateWake {
 		return ""
 	}
-	return fmt.Sprintf("%s has waited more than %d minutes (since %s) with no step of its design gate registered, so its work cannot start. "+
-		"For each step on your Design gate steps line, register it with register_gate once the person approves its document, and ask for any approval still missing with dispatch request-approval.",
-		root.Key, int(workflow.ArchitectGateWake.Minutes()), from.UTC().Format(time.RFC3339))
+	next := "Use the `register_gate` tool to register only the current spec (the latest `spec.md` version). No approval is required."
+	if requiresApproval {
+		next = "Check the `Design gate steps` line in your prompt. Request missing approval with `dispatch request-approval`. " +
+			"For each listed step, register the approved document version with the `register_gate` tool. " +
+			"If you register both `verification.md` and `spec.md`, register `verification.md` first."
+	}
+	return fmt.Sprintf("%s has waited more than %d minutes (since %s) for you to register its design gate. %s",
+		root.Key, int(workflow.ArchitectGateWake.Minutes()), from.UTC().Format(time.RFC3339), next)
 }

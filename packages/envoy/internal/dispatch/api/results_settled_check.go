@@ -84,7 +84,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (matchedCheck, error) {
 		match := matchedCheck{check: resolvedCheck{checkBlockRef: checkBlockRef{BlockID: blockID}}}
 		err := row.Scan(&match.check.IssueKey, &match.slug, &match.check.ArtifactID, &match.check.Version, &match.check.SHA256,
-			&match.check.approvedDocumentVersion, &match.project, &match.private)
+			&match.check.approvalCandidate, &match.project, &match.private)
 		return match, err
 	})
 	if err != nil {
@@ -96,15 +96,19 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	}
 	matches := found[:0]
 	for _, match := range found {
-		if version := match.check.approvedDocumentVersion; version != 0 {
-			approved, found, err := approvedCheckResolution(ctx, q, match.check.checkBlockRef, version)
+		if version := match.check.approvalCandidate; version != 0 {
+			approved, held, err := approvedCheckResolution(ctx, q, match.check.checkBlockRef, version)
 			if err != nil {
+				// An unreadable snapshot is not evidence of a second match. Do not
+				// let it stop a write naming a check in a different document.
+				var unreadable *unreadableCheckVersion
+				if artifactFilter == "" && match.check.Version == 0 && errors.As(err, &unreadable) {
+					continue
+				}
 				return resolvedCheck{}, err
 			}
-			if found {
+			if held {
 				match.check.checkResolution = approved
-			} else {
-				match.check.approvedDocumentVersion = 0
 			}
 		}
 		if match.check.Version == 0 {
@@ -147,8 +151,9 @@ func approvedCheckResolution(ctx context.Context, q queryer, ref checkBlockRef, 
 	}
 	check := checks[0]
 	return checkResolution{
-		indexedCheck: indexedCheck{Version: check.Version, SHA256: check.SHA256, approvedDocumentVersion: version},
-		Attributes:   docs.CheckAttributesOfBlock(check),
+		indexedCheck: indexedCheck{Version: check.Version, SHA256: check.SHA256,
+			approvalCandidate: version, approvedDocumentVersion: version},
+		Attributes: docs.CheckAttributesOfBlock(check),
 	}, true, nil
 }
 
@@ -173,27 +178,6 @@ var approvedCheckCandidateSQL = `
 		where t.artifact_id = a.id and t.block_id = $2 and t.version <= approved.version
 		order by t.version desc limit 1
 	), false)`
-
-// A previous build can consume a mark or publish a set's states without
-// recording which Verification it used. Compare the approval and the serial
-// of the publication even when no mark survives.
-var staleVerificationCheckSetsSQL = `
-	select sets.issue_key
-	from check_state_sets sets
-	join issues i on i.key = sets.issue_key
-	join projects p on p.key = i.project_key
-	left join check_state_serials s on s.issue_key = sets.issue_key
-	left join lateral (
-		select a.id, approved.version
-		from artifacts a
-		left join lateral (` + latestVerificationApprovalSQL + `) approved on true
-		where a.issue_key = i.key and ` + inboxsql.AliasedVerificationRole + `
-		limit 1
-	) basis on ` + verificationApprovalApplies + `
-	where coalesce(sets.approved_verification_version, 0) <> coalesce(basis.version, 0)
-	   or (basis.version is not null and
-	       (sets.check_artifact_id is distinct from basis.id or
-	        sets.verification_serial is distinct from s.serial))`
 
 func approvedVerificationVersion(ctx context.Context, q queryer, artifactID string) (int, error) {
 	var version int
@@ -227,24 +211,38 @@ const approvedCheckHistorySQL = `
 const approvedCheckIndexSQL = approvedCheckHistorySQL + `
 	  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = $2)`
 
-func approvedCheckBlocks(ctx context.Context, q queryer, artifactID string, version int, blockID string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
+// unreadableCheckVersion distinguishes an unusable snapshot from a database read failure.
+// It preserves the document reader's error, such as DOC_NEWER_CONTENT.
+type unreadableCheckVersion struct{ cause error }
+
+func (e *unreadableCheckVersion) Error() string { return e.cause.Error() }
+func (e *unreadableCheckVersion) Unwrap() error { return e.cause }
+
+// storedCheckVersionTree reads an exact snapshot, never the live document. When
+// onlyUnindexed is set, an indexed version with missing history is not a fallback candidate.
+func storedCheckVersionTree(ctx context.Context, q versions.Querier, artifactID string, version int, onlyUnindexed bool) (*pmdoc.Node, bool, error) {
 	var markdown *string
 	stored := versions.Stored{Number: version}
 	var indexed bool
 	err := q.QueryRow(ctx, `
-		select `+versions.TextOf("v")+`, coalesce(`+versions.SchemaVersionOf("v")+`, 0), exists (
+		select case when not $3 or not i.indexed then `+versions.TextOf("v")+` end,
+		       coalesce(`+versions.SchemaVersionOf("v")+`, 0), i.indexed
+		from artifact_versions v cross join lateral (select exists (
 			select 1 from document_indexed_versions i where i.artifact_id = v.artifact_id and i.version = v.number
-		)
-		from artifact_versions v where v.artifact_id = $1 and v.number = $2
-	`, artifactID, version).Scan(&markdown, &stored.SchemaVersion, &indexed)
+		) as indexed) i
+		where v.artifact_id = $1 and v.number = $2
+	`, artifactID, version, onlyUnindexed).Scan(&markdown, &stored.SchemaVersion, &indexed)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, blockIndexOwed(artifactID, "the approved checks", version)
+		return nil, false, &unreadableCheckVersion{fmt.Errorf("Verification %s has no stored version %d", artifactID, version)}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read approved Verification %s version %d: %w", artifactID, version, err)
+		return nil, false, fmt.Errorf("read Verification %s version %d: %w", artifactID, version, err)
+	}
+	if onlyUnindexed && indexed {
+		return nil, true, nil
 	}
 	if markdown == nil {
-		return nil, blockIndexOwed(artifactID, "the approved checks", version)
+		return nil, indexed, &unreadableCheckVersion{fmt.Errorf("Verification %s version %d has no stored Markdown", artifactID, version)}
 	}
 	stored.Text = *markdown
 	if !indexed {
@@ -252,10 +250,15 @@ func approvedCheckBlocks(ctx context.Context, q queryer, artifactID string, vers
 	}
 	tree, err := docs.ReadStoredVersion(stored)
 	if err != nil {
-		if !indexed {
-			return nil, blockIndexOwed(artifactID, "the approved checks", version)
-		}
-		return nil, fmt.Errorf("read the check blocks of document %s: %w", artifactID, err)
+		return nil, indexed, &unreadableCheckVersion{fmt.Errorf("read the check blocks of document %s: %w", artifactID, err)}
+	}
+	return tree, indexed, nil
+}
+
+func approvedCheckBlocks(ctx context.Context, q queryer, artifactID string, version int, blockID string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
+	tree, indexed, err := storedCheckVersionTree(ctx, q, artifactID, version, false)
+	if err != nil {
+		return nil, err
 	}
 	checks := checkBlocksOfTree(artifactID, tree, nil, trees)
 	if blockID != "" {
@@ -270,8 +273,8 @@ func approvedCheckBlocks(ctx context.Context, q queryer, artifactID string, vers
 	}
 	if !indexed {
 		// Reconciliation can index a newer draft without indexing this approved version.
-		if !stampChecksFromStoredVersion(tree, checks, version) {
-			return nil, blockIndexOwed(artifactID, "the approved checks", version)
+		if err := stampChecksFromStoredVersion(tree, checks, version); err != nil {
+			return nil, &unreadableCheckVersion{fmt.Errorf("stamp the checks of Verification %s version %d: %w", artifactID, version, err)}
 		}
 		// A later pass may have dated a text back to an older version; use that
 		// version only when the text agrees with the approved snapshot.
@@ -291,10 +294,10 @@ func approvedCheckBlocks(ctx context.Context, q queryer, artifactID string, vers
 }
 
 // stampChecksFromStoredVersion uses the same rendered block ranges as the index.
-func stampChecksFromStoredVersion(tree *pmdoc.Node, checks []displaymodel.CheckBlock, version int) bool {
+func stampChecksFromStoredVersion(tree *pmdoc.Node, checks []displaymodel.CheckBlock, version int) error {
 	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil {
-		return false
+		return err
 	}
 	byID := make(map[string]*displaymodel.CheckBlock, len(checks))
 	for i := range checks {
@@ -305,17 +308,17 @@ func stampChecksFromStoredVersion(tree *pmdoc.Node, checks []displaymodel.CheckB
 			check.Version, check.SHA256 = version, refs.BlockTextSum(markdown[offset.From:offset.To])
 			delete(byID, offset.ID)
 			if len(byID) == 0 {
-				return true
+				return nil
 			}
 		}
 	}
-	return false
+	return fmt.Errorf("no rendered text for %d check blocks", len(byID))
 }
 
-func checkBlocksOf(ctx context.Context, q queryer, documents docs.API, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, int, error) {
+func checkBlocksOf(ctx context.Context, q queryer, documents docs.API, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	version, err := approvedVerificationVersion(ctx, q, artifact.ID)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	var checks []displaymodel.CheckBlock
 	if version == 0 {
@@ -324,10 +327,10 @@ func checkBlocksOf(ctx context.Context, q queryer, documents docs.API, artifact 
 		checks, err = approvedCheckBlocks(ctx, q, artifact.ID, version, "", trees)
 	}
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	addressChecks(checks, artifact)
-	return checks, version, nil
+	return checks, nil
 }
 
 func liveCheckBlocks(ctx context.Context, q queryer, documents docs.API, artifactID string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {

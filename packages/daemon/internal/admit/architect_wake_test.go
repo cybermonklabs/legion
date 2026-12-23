@@ -246,9 +246,8 @@ func assertDesignGateOverdue(t *testing.T, pool *pgxpool.Pool, root string, coun
 		t.Fatalf("overdue design notices for %s = %+v, want %d: %s", root, notices, count, why)
 	}
 	for _, notice := range notices {
-		if notice.Role != claim.RoleArchitect || !strings.Contains(notice.Reason, root+" has waited more than 90 minutes") ||
-			!strings.Contains(notice.Reason, "register_gate") {
-			t.Errorf("overdue design gate notice for %s = %+v, want it to name the root and the next step and go to its architect: %s", root, notice, why)
+		if notice.Role != claim.RoleArchitect {
+			t.Errorf("overdue design gate notice for %s targets %q, want the root's architect: %s", root, notice.Role, why)
 		}
 	}
 	return notices
@@ -393,6 +392,41 @@ func TestArchitectDesignStallTellsOnlyTheRootArchitect(t *testing.T) {
 			}
 			if entrySweepGateOpens(t, pool, admission) {
 				t.Error("the entry sweep still opens after the notice was queued")
+			}
+		})
+	}
+}
+
+func TestDesignGateReminderGivesTheActionForTheProjectsGate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		gate            config.DesignGate
+		requestApproval bool
+	}{
+		{name: "no steps", gate: config.DesignGateOff},
+		{name: "gates the spec", gate: config.DesignGateRootIssues, requestApproval: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmissionWithGate(t, 1, tc.gate, nil)
+			const root = "LEGION-820"
+			fixture := architectWakeRoot(root)
+			since := fixedNow.Add(-pastTheGate)
+			fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = since, since, since
+			seedArchitectWakeRoot(t, pool, fixture)
+
+			applySweep(t, pool, admission, "remind-overdue-design")
+
+			notice := assertDesignGateOverdue(t, pool, root, 1, tc.name)[0]
+			if notice.TreeGeneration != architectWakeGeneration {
+				t.Errorf("notice targets run %d, want run %d", notice.TreeGeneration, architectWakeGeneration)
+			}
+			if asks := strings.Contains(notice.Reason, "dispatch request-approval"); asks != tc.requestApproval {
+				t.Errorf("notice instructs how to request approval = %t, want %t: %q", asks, tc.requestApproval, notice.Reason)
+			}
+			if !tc.requestApproval && !strings.Contains(notice.Reason, "current spec") {
+				t.Errorf("notice gives no instruction to register the current spec: %q", notice.Reason)
 			}
 		})
 	}

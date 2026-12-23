@@ -17,6 +17,8 @@ where project = '<PROJECT>'
 The outbox deletes finished rows.
 This statement discards only the reminders still queued for that project; it leaves other notices and design-gate registrations intact.
 
-Keep the `slow-before-gate` marks in `architect_stalled_notices`.
-The earlier daemon uses the same issue, tree, run, and stall type to check whether it already told the controller.
-It still shows the stall in state, but does not send a controller notice for a marked run, even if the rollback discarded that run's reminder.
+Keep the remaining `slow-before-gate` marks in `architect_stalled_notices`.
+The daemon clears a mark when it drops the last queued reminder because the root left `admitted` in the same run.
+This rollback does not clear marks for the rows it deletes.
+The earlier daemon still shows the stall in state.
+It does not send a controller notice for a marked run, even if the rollback discarded that run's reminder.

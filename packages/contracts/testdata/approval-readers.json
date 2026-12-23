@@ -407,7 +407,10 @@
         ],
         ["envoy/internal/dispatch/docs/approval_review.go", "func StandingDesignVersionSQL("],
         ["envoy/internal/dispatch/api/results.go", "func indexedCheckBlock("],
-        ["envoy/internal/dispatch/api/check_states.go", "func (c *checkStatesSettler) owedIssues("]
+        [
+          "envoy/internal/dispatch/api/check_states.go",
+          "func (c *checkStatesSettler) beforeMergeChecks("
+        ]
       ],
       "mode": "go typed",
       "held": [
@@ -426,6 +429,10 @@
         [
           "envoy/internal/dispatch/api/parent_approval_verification_test.go",
           "TestUngatedChildResultsUseNewestApprovedVerification"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_settlement_test.go",
+          "TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges"
         ]
       ],
       "later": []
