@@ -19,7 +19,7 @@ import (
 const (
 	// goingGrantSignIn is a sign-in cookie (identity.CookieIdentity).
 	goingGrantSignIn = "sign_in"
-	// goingGrantIAP identifies a persisted grant from a build that supported Identity-Aware Proxy.
+	// goingGrantIAP is read only: earlier builds stored it for Identity-Aware Proxy sign-ins.
 	goingGrantIAP = "iap"
 	// goingGrantToken is a personal agent token.
 	goingGrantToken = "token"
@@ -28,23 +28,22 @@ const (
 	goingGrantHeader = "header"
 )
 
-// Why a run's grant no longer names its person (goingGrantEnded.Reason): the reason its run stops
-// with.
+// Why a stored grant cannot authorize a call (goingGrantEnded.Reason).
 const (
 	// goingGrantSessionEnded is a sign-in whose person signed out, which moved the generation of
 	// their sign-ins, or one the deployment can no longer check.
 	goingGrantSessionEnded = "SESSION_ENDED"
-	// goingGrantSignInExpired covers an expired cookie or a grant from the retired proxy identity.
+	// goingGrantSignInExpired covers an expired cookie or an IAP grant past its run's budget.
 	goingGrantSignInExpired = "SIGN_IN_EXPIRED"
 	// goingGrantTokenRevoked is a personal token revoked, or no longer its person's.
 	goingGrantTokenRevoked = "TOKEN_REVOKED"
 	goingGrantTokenExpired = "TOKEN_EXPIRED"
 	// goingGrantMembershipEnded is a person the deployment's membership check no longer admits.
 	goingGrantMembershipEnded = "MEMBERSHIP_ENDED"
+	goingGrantMembershipHeld  = "MEMBERSHIP_HELD"
 )
 
-// goingGrantEnded refuses a call of a run whose grant no longer names its person, and Reason says
-// why.
+// goingGrantEnded refuses a call without deleting or changing the stored grant.
 type goingGrantEnded struct {
 	Reason string
 }
@@ -61,6 +60,8 @@ func (e goingGrantEnded) Error() string {
 		return "TOKEN_EXPIRED: the agent token this run acts with has expired"
 	case goingGrantMembershipEnded:
 		return "MEMBERSHIP_ENDED: the person this run acts for may no longer use Dispatch"
+	case goingGrantMembershipHeld:
+		return "MEMBERSHIP_HELD: the person this run acts for is held by Dispatch"
 	}
 	return e.Reason + ": this run's grant no longer names its person"
 }
@@ -134,14 +135,25 @@ func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, 
 	}
 	switch grant.kind {
 	case goingGrantSignIn:
-		if err := s.goingSignInStands(ctx, grant, hold); err != nil {
+		if err := s.goingSignInStands(ctx, q, grant, hold); err != nil {
 			return resolvedCaller{}, err
 		}
 	case goingGrantIAP:
-		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantSignInExpired}
+		if !time.Now().Before(budgetEnds) {
+			return resolvedCaller{}, goingGrantEnded{Reason: goingGrantSignInExpired}
+		}
+		if err := s.goingHoldStands(ctx, q, grant.login); err != nil {
+			return resolvedCaller{}, err
+		}
+		if err := s.goingMembershipStands(ctx, grant.login); err != nil {
+			return resolvedCaller{}, err
+		}
 	case goingGrantToken:
 		return s.goingTokenCaller(ctx, q, grant, run, lock)
 	case goingGrantHeader:
+		if err := s.goingHoldStands(ctx, q, grant.login); err != nil {
+			return resolvedCaller{}, err
+		}
 	default:
 		return resolvedCaller{}, fmt.Errorf("the run's grant is of kind %q, which this server does not read", grant.kind)
 	}
@@ -150,16 +162,18 @@ func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, 
 	return goingBarCaller(person, true, run), nil
 }
 
-// goingSignInStands checks a sign-in grant as CookieIdentity checks the cookie it was made from:
-// the generation of the person's sign-ins is still the grant's, the cookie's expiry is ahead, and
-// the membership check passes (goingMembershipStands). A deployment that no longer names its
-// people by a session cookie checks no cookie, so the sign-in has ended there.
-func (s *server) goingSignInStands(ctx context.Context, grant goingGrant, hold bool) error {
+// goingSignInStands checks the cookie's generation and expiry before it checks
+// the person's hold and membership. A deployment without session cookies
+// cannot check the grant.
+func (s *server) goingSignInStands(ctx context.Context, q queryer, grant goingGrant, hold bool) error {
 	people, cookies := s.deps.Identity.(identity.CookieIdentity)
 	if !cookies || people.Sessions == nil || grant.generation == nil || grant.expires == nil {
 		return goingGrantEnded{Reason: goingGrantSessionEnded}
 	}
 	if err := goingSignInCurrent(ctx, people.Sessions, grant); err != nil {
+		return err
+	}
+	if err := s.goingHoldStands(ctx, q, grant.login); err != nil {
 		return err
 	}
 	if people.Membership == nil {
@@ -207,8 +221,28 @@ func (s *server) goingMembershipStands(ctx context.Context, login string) error 
 	return err
 }
 
-// goingTokenCaller is the caller of a token grant while the token is unexpired,
-// unrevoked and still the grant's person's: the person, with the token's credential and
+// goingHoldStands checks the same hold for every stored grant. The worker has
+// no presenting credential to drive the ordinary request's hold check.
+func (s *server) goingHoldStands(ctx context.Context, q queryer, login string) error {
+	if !s.holdsPeople() {
+		return nil
+	}
+	facts, err := personRowFactsOn(ctx, q, login)
+	if err != nil {
+		return identityUnavailable(err)
+	}
+	standing, err := s.personHold(ctx, login, facts)
+	if err != nil {
+		return err
+	}
+	if standing.Held {
+		return goingGrantEnded{Reason: goingGrantMembershipHeld}
+	}
+	return nil
+}
+
+// goingTokenCaller resolves an unexpired, unrevoked token grant whose owner is
+// not held: the person, with the token's credential and
 // scopes its row holds now, which the route's scope gate reads - and an act naming the token. So
 // each change of the run is the person's own, as every route records a person, and its history
 // names the token and the command bar; a route the token's scopes do not open refuses the call as
@@ -243,6 +277,9 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 	}
 	if expired {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenExpired}
+	}
+	if err := s.goingHoldStands(ctx, q, grant.login); err != nil {
+		return resolvedCaller{}, err
 	}
 	person := model.Actor{
 		Kind:       "user",

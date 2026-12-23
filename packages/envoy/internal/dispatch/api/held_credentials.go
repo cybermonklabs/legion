@@ -28,8 +28,12 @@ const personRowColumns = `coalesce(people.held_since > people.signed_in_at, fals
 // personRowFacts reads email's people row as a credential's check reads it (personRowColumns), the
 // address spelled as people.email holds it. An address with no row reads as no hold and no token.
 func (s *server) personRowFacts(ctx context.Context, email string) (identity.RowFacts, error) {
+	return personRowFactsOn(ctx, s.deps.Store.Pool, email)
+}
+
+func personRowFactsOn(ctx context.Context, q queryer, email string) (identity.RowFacts, error) {
 	var facts identity.RowFacts
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select `+personRowColumns+` from (select) as asked left join people on people.email = $1`, email).
+	if err := q.QueryRow(ctx, `select `+personRowColumns+` from (select) as asked left join people on people.email = $1`, email).
 		Scan(&facts.Held, &facts.EarlierAccount, &facts.TokenStored, &facts.ConfirmedAge, &facts.ReadAt); err != nil {
 		return identity.RowFacts{}, fmt.Errorf("read the people row of a credential's person: %w", err)
 	}
