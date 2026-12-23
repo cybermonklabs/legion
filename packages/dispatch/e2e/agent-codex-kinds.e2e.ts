@@ -126,13 +126,13 @@ async function readRows(rows: Locator): Promise<ShownRow[]> {
         };
       }
       if (kind === "agent-message-assistant") {
-        // The turn's text parts are the row's children that are none of its marked parts and
-        // hold none of its calls: a call of a kind that runs together with others sits in its
-        // run's box, which is marked only while it holds more than one.
-        const words = [...row.children].filter(
-          (child) =>
-            !child.hasAttribute("data-testid") &&
-            child.querySelector('[data-testid="agent-tool-call"]') === null
+        // The turn's text parts are its parts (`data-turn-part`) whose content is none of its
+        // marked parts and holds none of its calls: a call of a kind that runs together with
+        // others sits in its run's box, which is marked only while it holds more than one.
+        const words = [...row.querySelectorAll(":scope > [data-turn-part]")].filter(
+          (part) =>
+            ![...part.children].some((child) => child.hasAttribute("data-testid")) &&
+            part.querySelector('[data-testid="agent-tool-call"]') === null
         );
         return {
           id,

@@ -1,8 +1,7 @@
 diff --git a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx b/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
-index 8143b76..9c79611 100644
 --- a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
 +++ b/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
-@@ -241,6 +241,22 @@
+@@ -250,6 +250,22 @@
        });
        return;
      }
@@ -22,10 +21,10 @@ index 8143b76..9c79611 100644
 +      });
 +      return;
 +    }
-     local.set(
-       slot.rowKey,
-       sendRow(
-@@ -298,8 +314,8 @@
+     // A session that does not say it streams the card of a Dispatch message, as an older plugin
+     // does not, may take the message as a card that no frame shows.
+     const end =
+@@ -317,8 +333,8 @@
      }
      // A take this tab saw before its frame left the replay places the stored copy where that take
      // frame did (`sendTakes`); native history brings the frame itself back.
@@ -36,7 +35,7 @@ index 8143b76..9c79611 100644
      const content =
        outputs === undefined && echo === undefined
          ? [{ text: message.body, type: "text" as const }]
-@@ -365,6 +381,12 @@
+@@ -384,6 +400,12 @@
        taken.add(source.id);
        continue;
      }

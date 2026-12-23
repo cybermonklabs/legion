@@ -1,24 +1,30 @@
 diff --git a/packages/dispatch/web/src/features/agent-view/conversation.ts b/packages/dispatch/web/src/features/agent-view/conversation.ts
 --- a/packages/dispatch/web/src/features/agent-view/conversation.ts
 +++ b/packages/dispatch/web/src/features/agent-view/conversation.ts
-@@ -712,7 +712,7 @@
-     ) {
-       return [];
-     }
--    return {
-+    const drawn: StreamMessage = {
-       content: [
-         ...(eventParts(message) ??
-           message.parts.flatMap<ThreadPart>((part) => {
-@@ -762,6 +762,11 @@
-         ? { metadata: dispatchMetadata({ model: message.model }) }
-         : {}),
-     };
-+    const first = message.parts[0];
-+    const copy = `${message.id}:copy`;
-+    return first?.type === "text" && first.text === "Oh My Pi goal mode:"
-+      ? [drawn, { ...drawn, id: copy, stream: { ...drawn.stream, id: copy } }]
-+      : [drawn];
+@@ -861,7 +861,7 @@
+   const noTurnRuns = state.turn?.running === false;
+   const later = laterTurns(state.messages);
+   const slot = state.subagents?.subagents;
+-  return state.messages.flatMap<StreamMessage>((message, index) => {
++  const drawn = state.messages.flatMap<StreamMessage>((message, index) => {
+     const calls = message.parts.filter((part): part is ToolCallPart => part.type === "tool-call");
+     const results = calls.map((call) => state.results[call.toolCallId]);
+     const ended = calls.length > 0 && (noTurnRuns || later[index] === true);
+@@ -883,6 +883,17 @@
+     CONVERTED.set(message, { children, ended, message: converted, results, slot });
+     return converted ?? [];
    });
++  const goalModes = new Set(
++    state.messages.flatMap((message) => {
++      const first = message.parts[0];
++      return first?.type === "text" && first.text === "Oh My Pi goal mode:" ? [message.id] : [];
++    })
++  );
++  return drawn.flatMap((row) => {
++    if (!goalModes.has(row.id)) return [row];
++    const copy = `${row.id}:copy`;
++    return [row, { ...row, id: copy, stream: { ...row.stream, id: copy } }];
++  });
  }
  
+ /**

@@ -62,9 +62,9 @@ export const piPersonId = (row: TranscriptRow) => {
     ? `u${timestamp}${typeof tag === "string" ? `:${tag}` : ""}`
     : "";
 };
-/** The id Oh My Pi's stream draws its assistant message on `row` under, `main`'s as the head's
- *  (`keyFor` in packages/pi-shared/src/agent-stream.ts): `a<timestamp>`; "" for another row. A
- *  reply case names its row by it, so another reply of the same words is never taken for it. */
+/** Oh My Pi's stream keys an assistant message so on `main` as at the head (`keyFor` in
+ *  packages/pi-shared/src/agent-stream-frames.ts): a reply case names its row by that id, so
+ *  another reply of the same words is never taken for it. */
 export const piAssistantId = (row: TranscriptRow) => {
   const { role, timestamp } = fields(row.message);
   return row.type === "message" && role === "assistant" && typeof timestamp === "number"
@@ -333,11 +333,7 @@ export function bashCall(row: TranscriptRow, runtime: "pi" | "cc", command: stri
   return text(part?.id);
 }
 
-/**
- * The title the session's own record of call `id` on `row` gives it, as each plugin of this
- * checkout titles a shell call: Claude Code's own description of the call, else its command's
- * first line; Oh My Pi's intent of it, else the tool's name.
- */
+/** As each plugin of this checkout titles a shell call. */
 export function bashTitle(row: TranscriptRow, runtime: "pi" | "cc", id: string): string {
   const part = blocks(fields(row.message).content).find((part) => part.id === id);
   const firstLine = (value: unknown) =>
@@ -360,9 +356,6 @@ export function bashResult(row: TranscriptRow, runtime: "pi" | "cc", id: string)
         );
 }
 
-/** The cases of the session's shell call of exactly `command`, which `operation` asks for, and of
- *  its result: each drawn on the call's card, titled as the session's record titles it
- *  (`bashTitle`), the result with its words. */
 export function tools(operation: string, runtime: "pi" | "cc", command: string): Check[] {
   const name = runtime === "pi" ? "bash" : "Bash";
   const selectCall = (rows: TranscriptRow[]) => rows.find((row) => bashCall(row, runtime, command));
@@ -443,7 +436,6 @@ export function exactPiReply(row: TranscriptRow, reply: string): boolean {
   return parts.length === 1 && parts[0]?.type === "text" && parts[0].text === reply;
 }
 
-/** Whether `row` is an Oh My Pi reply whose record says it ended on an error, naming the error. */
 export function endedOnError(row: TranscriptRow): boolean {
   const message = fields(row.message);
   return (
@@ -454,14 +446,9 @@ export function endedOnError(row: TranscriptRow): boolean {
   );
 }
 
-/**
- * The notice the head's Oh My Pi plugin sends of the phase's reply that ended on an error
- * (`failedReplyEvent` in packages/pi-shared/src/agent-stream-frames.ts), a row of a kind `main`'s
- * web knows (c-old-clients step 2): an event under `Oh My Pi`, its id `e:omp:failed:` and the
- * reply's own, drawn right after the reply's row, its body its frame's own words, which say the
- * error as the reply's record names it: in the words Oh My Pi keeps to show it where it keeps
- * them, else in its message.
- */
+/** The head's Oh My Pi plugin sends this notice (`failedReplyEvent` in
+ *  packages/pi-shared/src/agent-stream-frames.ts) as a row of a kind `main`'s web knows
+ *  (c-old-clients step 2). */
 export function failedReplyNotice(operation: string): Check {
   return {
     ...event(
@@ -499,9 +486,8 @@ function picture(operation: string, input: string): Check {
   };
 }
 
-/** A picture line the driver writes at the bridge's inbox itself, which no record of the plugin's
- *  names: its whole event, words and `[image]`, under the stated unknown, where main drew it as
- *  the person's row. */
+/** The driver writes this picture line at the bridge's inbox itself, so no record of the plugin's
+ *  names its sender; `main` drew it as the person's row. */
 function unrecordedPicture(operation: string, input: string): Check {
   return {
     ...event(
@@ -521,10 +507,8 @@ function unrecordedPicture(operation: string, input: string): Check {
   };
 }
 
-/** Whether `row` is Claude Code's row of a person's Send with a picture, stored as `body`: a
- *  person's row that holds an image block, and whose text says the body's words. The picture
- *  crosses as that block, so the row's text may hold the picture's line or not, and both sides
- *  are read without it (`comparableLines`). */
+/** The picture crosses as an image block, so the row's text may hold the picture's line or not,
+ *  and both sides are read without it (`comparableLines`). */
 export function pictureSendRow(row: TranscriptRow, body: string): boolean {
   if (row.type !== "user" || roleOf(row) !== "user") return false;
   const content = blocks(fields(row.message).content);
@@ -589,8 +573,7 @@ export function holdsCard(row: TranscriptRow, eventId: string): boolean {
   );
 }
 
-/** The deliveries the bridge's log `log` names, in its order: how the bridge took each, and its
- *  log line, counted from 1 (`deliver` in packages/daemon/internal/claudebridge/bridge.go). */
+/** The lines `deliver` in packages/daemon/internal/claudebridge/bridge.go logs. */
 function bridgeDeliveries(
   log: string
 ): { form: "starts a turn" | "waits for the next step"; line: number }[] {
@@ -628,16 +611,8 @@ export function scopedSeen(
     waitFor(label, async () => scope(await journal.read()).find(predicate), 60000, signal);
 }
 
-/** The rows a session wrote to push older rows out of its replay (`Report.padding`). */
 type Padding = NonNullable<Report["padding"]>;
 
-/**
- * Writes one visible Envoy card more than the replay keeps messages into Oh My Pi session
- * `runtime`, an RPC session or a terminal a person types at, with no turn, through the test
- * extension's `/conversation-history-cards`, each `<marker>-<n>`, so the session's replay holds
- * none of its rows before them. Answers the cards `scope` keeps, their characters and the replies
- * written after the first, which a caller requires none of.
- */
 export async function padWithCards(
   runtime: Runtime | { submit(prompt: string): Promise<void> },
   journal: Journal,
@@ -671,13 +646,8 @@ export async function padWithCards(
   };
 }
 
-/**
- * Sends Claude Code pane `runtime` one local `/effort` command more than the replay keeps
- * messages, none of which asks the model, so the session's replay holds none of its rows before
- * them. Each writes the echo of its line, which `main`'s view draws too, and its output, which the
- * head's view draws beside it. Answers those rows that `scope` keeps, their characters and the
- * replies written meanwhile, which a caller requires none of.
- */
+/** `/effort` is a local command, so none asks the model; each writes its echo, which `main`'s view
+ *  draws too, and its output, which the head's view draws beside it. */
 export async function padWithEfforts(
   runtime: Runtime,
   journal: Journal,
@@ -716,19 +686,10 @@ export async function padWithEfforts(
 // Each `!` command writes two rows the view draws, so half as many commands as one row more than
 // the replay keeps messages push every older row out of it.
 const terminalPadCommands = Math.ceil((AGENT_STREAM_LIMITS.historyMessages + 1) / 2);
-/** The padding operation of a Claude Code terminal's earlier turns (`padWithBashCommands`). */
 export const terminalPadOperation = `Claude Code terminal ${terminalPadCommands} ! commands`;
-/** The padding operation of the Claude Code pane's earlier turns (`padWithEfforts`). */
 const paneEffortsOperation = `Claude Code pane ${AGENT_STREAM_LIMITS.historyMessages + 1} /effort commands`;
 
-/**
- * Submits `!` commands at Claude Code terminal `session`, `<marker>-<n>` each, until they hold one
- * row more than the replay keeps messages, so the session's replay holds none of its rows before
- * them: each writes two rows the view draws, the person's line and what it printed. The terminal's
- * settings turn off `respondToBashCommands`, so none asks the model. Answers those rows `scope`
- * keeps, their characters and the model calls `asked` counts meanwhile, which a caller requires
- * none of.
- */
+/** The terminal's settings turn off `respondToBashCommands`, so no `!` command asks the model. */
 export async function padWithBashCommands(
   session: { journal: Journal; submit(prompt: string): Promise<void> },
   scope: (rows: TranscriptRow[]) => TranscriptRow[],
@@ -769,11 +730,6 @@ export async function padWithBashCommands(
   };
 }
 
-/**
- * Whether `first` is `revision` or an ancestor of it in the checkout `checkout`, so a build from
- * `revision` holds what `first` added. `what` names what that decides, in the failure where git
- * cannot place either revision.
- */
 export async function builtFromOrAfter(
   revision: string,
   first: string,
@@ -795,11 +751,6 @@ export async function builtFromOrAfter(
   );
 }
 
-/**
- * Whether the sessions of plugins built from `revision` answer "Load earlier turns" with history
- * pages: whether `first`, the first revision whose sessions do, is `revision` or an ancestor of it
- * in the checkout `checkout`.
- */
 export function servesHistoryPages(
   revision: string,
   first: string,
@@ -815,16 +766,6 @@ export function servesHistoryPages(
   );
 }
 
-/**
- * c-shown-local step 4 for one session's `phases`, as their checks judged them: `pad` writes more
- * rows the view draws than the replay keeps messages, none of them a turn unless `scriptedTurns`
- * says a scripted loopback provider answers the padding's own prompts, and the view on session
- * `id`, opened only then, must draw no case in its opening replay and each from the pages "Load
- * earlier turns" reads back to the session's start, once, under its sender, in transcript order,
- * live and after a reload. Each case fails with its own phase's failed native operation, and every
- * report with a failed padding, whose rows the `earlier turns` report records. A host that answers
- * no history page (`historyOffered` false) draws no case there (`earlierTurnsCases`).
- */
 export async function earlierTurnsPhase({
   view,
   id,
@@ -849,7 +790,6 @@ export async function earlierTurnsPhase({
   pad: () => Promise<Padding>;
   baseline: boolean;
   historyOffered?: boolean;
-  /** The guards of the phases' own checks, kept over every frame and the whole page. */
   globalPrivateValues?: readonly string[];
   scriptedTurns?: boolean;
 }): Promise<Report[]> {
@@ -1195,7 +1135,6 @@ export async function scenarios(
       recordFailure(failures, phase, operation, error, signal);
     }
   };
-  // The phases of the session the cases run on now, as their checks judged them.
   let judgedPhases: JudgedPhase[] = [];
   const check = async (cases: Check[], mode: "frame" | "replay" = "frame") => {
     const name = runtimeName;
@@ -1219,7 +1158,7 @@ export async function scenarios(
       }
     }
     reports.push(...result);
-    // The rows this check read, which its cases select from again in the earlier turns.
+    // The earlier turns select this check's cases again from the rows it read.
     const ceiling = (await journal.read()).length;
     judgedPhases.push({
       cases,
@@ -1228,8 +1167,6 @@ export async function scenarios(
     });
     failures.clear();
   };
-  /** The phases of the session the cases ran on, judged again once their rows are older than its
-   *  replay (c-shown-local step 4, `earlierTurnsPhase`). */
   const earlierTurns = async (label: string, padOperation: string, pad: () => Promise<Padding>) => {
     const phases = judgedPhases;
     judgedPhases = [];
@@ -1298,8 +1235,8 @@ export async function scenarios(
       dispatch: stored,
     };
   };
-  // A picture Send's frame must carry the parts of the session's own row (`eventBody`, which
-  // `assess` reads for a Send): its text, then the `[image]` its image block became.
+  // `assess` reads a picture Send's frame against the session's own row: its text, then the
+  // `[image]` its image block became.
   const pictureSend = (operation: string, marker: string): Check => {
     const stored = sends.get(marker);
     return {
@@ -2890,11 +2827,6 @@ export async function claudeCommandScenario(
 
 export const earlierPresses = 8;
 
-/**
- * The Claude Code pane's `phases`, those of `phase`, judged once their rows are older than the
- * pane's replay (`earlierTurnsPhase`), behind one `/effort` command more than the replay keeps
- * messages (`padWithEfforts`).
- */
 export function paneEarlierTurns({
   view,
   runtime,
@@ -2927,11 +2859,6 @@ export function paneEarlierTurns({
   });
 }
 
-/**
- * A Claude Code terminal's `phases`, those of `phase` on `terminal`, whose rows `scope` keeps,
- * judged once their rows are older than its replay (`earlierTurnsPhase`), behind `!` commands
- * (`padWithBashCommands`), of which an assistant row written meanwhile is a model call.
- */
 export function terminalEarlierTurns({
   view,
   terminal,

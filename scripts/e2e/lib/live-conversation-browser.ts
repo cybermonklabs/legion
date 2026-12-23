@@ -28,19 +28,14 @@ const rowWatchBinding = "__liveConversationRowWatch";
 const require = createRequire(new URL("../../../packages/dispatch/package.json", import.meta.url));
 const { chromium }: { chromium: BrowserType } = require("@playwright/test");
 const probeHeader = DISPATCH_AGENT_HISTORY_PROBE_HEADER.toLowerCase();
-/** How long a turn the thread holds in its held form may take to draw in full once it is
- *  scrolled into view: the thread draws it once the turn comes near, on the scroll's next frame. */
 const HELD_TURN_DRAW_MS = 5000;
-/** The headers of Dispatch's answer to a history page that no longer hold once the driver's own
- *  fetch has decoded the body (`answerHistoryPage`). */
+/** These no longer hold once the driver's own fetch has decoded the body. */
 const REENCODED_HEADERS: Readonly<Record<string, true>> = {
   "content-encoding": true,
   "content-length": true,
   "transfer-encoding": true,
 };
 
-/** The session, as the path names it, whose history page `url` reads on the Dispatch at `origin`
- *  (`/stream/history?before=<cursor>`, not the support probe); undefined for any other address. */
 function historyPageSession(url: URL, origin: string): string | undefined {
   const before = url.searchParams.get("before");
   if (url.origin !== origin || before === null || before === AGENT_STREAM_HISTORY_PROBE) {
@@ -54,7 +49,6 @@ export type HistoryRead = { status: number; frames: number; earlier: boolean; bo
 
 export type HistoryProbeResponse = { url: string; status: number; probeHeader: boolean };
 export type SendMode = "steer" | "aside";
-/** A picture the composer's file input attaches, as Playwright hands a file to it. */
 export type ComposerPicture = { name: string; mimeType: string; buffer: Buffer };
 export type HeldAnswer = {
   readonly stored: Promise<{ status: number; request: Fields; answer: Fields }>;
@@ -128,7 +122,6 @@ type SendWatchWindow = Window & {
   };
 };
 export type StoredSend = { id: string; body: string; watch?: SendWatch };
-/** A question a call asks the person, and the choices it offers, in their order. */
 export type FormQuestion = { question: string; choices: string[] };
 export type Row = {
   dispatchTurn: string | null;
@@ -137,22 +130,12 @@ export type Row = {
   id: string;
   model: string;
   pending: boolean;
-  /** Each picture the row draws from its frame's image cursor (`agent-image`): whether it drew
-   *  its bytes, a loaded `img`, rather than its waiting or failed state. */
   pictures: boolean[];
   reasoning: string[];
   testId: string;
   text: string[];
-  /**
-   * Each call's card or row: the call it names (`data-tool-call-id`), what its header or its row
-   * calls it and the title it shows after that, its raw arguments, what it answered or printed,
-   * and the questions an opened question card draws above its answer, each with its list of
-   * choices. A to-do update's row and a subagent start's row have no header: their row's own line
-   * calls the call "To-do", "Subagent", or by its tool's name where it started several, and its
-   * title is what the line says after that, with the result under the row's `result` control.
-   * `main`'s older card names no call (`callId` null) and names its tool in its button, with no
-   * title.
-   */
+  /** `main`'s older card names no call (`callId` null) and names its tool in its button, with no
+   *  title. */
   tools: {
     callId: string | null;
     name: string;
@@ -180,19 +163,11 @@ export class ConversationPage {
   readonly url: string;
   session = "";
   olderDispatch = false;
-  /** The web under test predates event rows, which came with f048df29, so it draws an event frame
-   *  or an Oh My Pi Envoy card as a person's row, its source heading first. */
+  /** Such a web draws an event frame or an Oh My Pi Envoy card as a person's row, its source
+   *  heading first. */
   predatesEventRows = false;
-  /** This view's reports are `main`'s drawing for the head's view to be judged against
-   *  (`--main-web`, main's view): each phase's report keeps every row its page drew, and each
-   *  compaction case's own row is found by its frame (`frameCompactions`). */
   recordsReference = false;
-  /** `main`'s view of the same sessions, beside this one (`--main-web`): it opens each session
-   *  once this page has opened it, and `clearCapture` clears its capture with this page's; a
-   *  navigation of either page clears that page's own capture alone. */
   beside: ConversationPage | undefined;
-  /** On `main`'s view, each report its phases recorded: the drawing the head's view is judged
-   *  against, which the run writes for a person to read. */
   readonly recorded: Report[] = [];
   private document = 0;
   private readonly foldedBodies = new Map<string, string>();
@@ -297,14 +272,9 @@ export class ConversationPage {
     );
   }
 
-  /**
-   * Answers each history page the thread reads (`/stream/history?before=<cursor>`, not the probe)
-   * from the driver's own fetch of it, and captures the page from those bytes before the thread
-   * gets them: its frames join the capture, so a row drawn from a page is checked against the
-   * frame that drew it. Chromium can report a fetch the thread read to its end as aborted and then
-   * keep no body for the page's `Response`, so a capture read from that response can lose a page
-   * the thread drew.
-   */
+  /** Chromium can report a fetch the thread read to its end as aborted and then keep no body for
+   *  the page's `Response`, so a capture read from that response can lose a page the thread drew:
+   *  the driver fetches each history page itself and captures it from those bytes. */
   async routeHistoryPages(): Promise<void> {
     await this.page.route(
       (url) => historyPageSession(url, this.url) !== undefined,
@@ -312,8 +282,7 @@ export class ConversationPage {
     );
   }
 
-  /** Captures the history page `route` reads (`capturePage`) and answers the thread with it. The
-   *  thread may have dropped its read meanwhile (a reload, or its own abort), which leaves the
+  /** The thread may have dropped its read meanwhile (a reload, or its own abort), which leaves the
    *  route nothing to answer. */
   private async answerHistoryPage(route: Route): Promise<void> {
     const document = this.document;
@@ -350,9 +319,6 @@ export class ConversationPage {
     await route.fulfill({ body, headers, status: response.status() }).catch(() => {});
   }
 
-  /** Records a history page of `session` that `document` read, as a viewer reads its body
-   *  (`readAgentStreamHistoryPage`), or undefined where the body is no history page of that
-   *  session. */
   private capturePage(
     document: number,
     session: string,
@@ -810,12 +776,6 @@ export class ConversationPage {
     }
   }
 
-  /**
-   * Attaches `picture` through the composer's file input after `words`, and answers the draft once
-   * the upload has landed in it: `words`, a space, and the picture's line the composer appends,
-   * `![<caption>](dispatch://agent/<session>/artifact/<slug>@v<n>)` (`uploadedFileText`,
-   * packages/dispatch/web/src/features/artifacts/ArtifactUpload.tsx).
-   */
   private async attachPicture(
     composer: Locator,
     box: Locator,
@@ -1061,26 +1021,6 @@ export class ConversationPage {
     return true;
   }
 
-  /**
-   * The thread's rows in its order, each with its folds open: each reasoning part's, each event's,
-   * a notice's among them, whose words the view draws only while its fold is open, and where the
-   * read reads calls (`expandTools`) each call's. What an event's closed fold drew of its body,
-   * none for a notice, is kept as its row's `foldedBody`, from the first read that found it
-   * closed. A member of a folded run keeps its turn's element and id while hidden, so it is read in
-   * its place, by its id, with its run left folded and none of its folds waited on, unless the read
-   * reads calls or a case's event (`eventIds`), which a run can hide: it opens the runs first.
-   * A turn the thread has not yet drawn near the reader stands in its held form, its words as
-   * plain text and none of its folds; each such turn is scrolled into view, read once it is drawn
-   * in full there, and never read as a row while held. A held turn that is not drawn in full, or
-   * that draws away from its held form's place among the thread's turns, fails the read with its
-   * id. Its folds open with a click in the page, and so do those of a drawn turn whose fold the
-   * read opens is still closed, as a turn drawn in full after the browser's clicks looked, and
-   * every event's: before each click the read makes the checks Playwright waits on before its own
-   * click, that the fold is visible, is enabled and takes the pointer, and a fold that still fails
-   * one at the read's bound fails the read with its turn's id and that check. Such a turn is read
-   * once each picture it draws has loaded or failed, and one still loading at the read's bound
-   * fails the read with its id.
-   */
   async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {
     const thread = this.page.getByTestId("agent-thread");
     for (;;) {
@@ -1125,10 +1065,8 @@ export class ConversationPage {
                   const output = visibleText(
                     card.querySelector('[data-testid="agent-tool-result"]')
                   );
-                  // A to-do update's row and a subagent start's rows (packages/dispatch/web/src/
-                  // features/agent-view/parts/activity-rows.tsx) have no header: their line names
-                  // the call in the first span of its lead and says what it did after that, and the
-                  // call's result opens under the row's own `result` control.
+                  // A to-do update's row and a subagent start's rows have no header
+                  // (packages/dispatch/web/src/features/agent-view/parts/activity-rows.tsx).
                   const line = card.querySelector(
                     ':scope > [data-testid="agent-plan-row"], :scope > [data-testid="agent-subagent-call"], :scope > [data-testid="agent-subagent-row"]'
                   );
@@ -1167,8 +1105,6 @@ export class ConversationPage {
                       form: [],
                     };
                   }
-                  // What the call is and its title: the header's first two spans, after the kind's
-                  // glyph.
                   const [name, title] = Array.from(header.querySelectorAll(":scope > span"));
                   return {
                     callId: card.getAttribute("data-tool-call-id"),
@@ -1179,9 +1115,8 @@ export class ConversationPage {
                       card.querySelector('[data-testid="agent-tool-result"]') ??
                         card.querySelector('[data-testid="agent-terminal"] pre')
                     ),
-                    // An answered question's form, as `FormWords` in packages/dispatch/web/src/
-                    // features/agent-view/parts/tool-parts.tsx draws it in the opened card: each
-                    // question a paragraph, its choices the list after it. The answer is a `pre`.
+                    // As `FormWords` in packages/dispatch/web/src/features/agent-view/parts/
+                    // question-form.tsx draws an answered question's form in the opened card.
                     form: Array.from(
                       card.querySelectorAll(':scope > [data-slot="tool-fallback-content"] > p'),
                       (question) => {
@@ -1198,8 +1133,6 @@ export class ConversationPage {
               ),
             };
           };
-          // A turn in its held form (`HeldTurn`, packages/dispatch/web/src/features/agent-view/
-          // held-turn.tsx), until the thread draws it in full as it comes near the reader.
           const held = (node: Element) => node.hasAttribute("data-turn-held");
           // Each turn keyed by its id and the number of turns before it of the same id, so a
           // turn drawn twice is read twice.
@@ -1228,16 +1161,14 @@ export class ConversationPage {
               : []),
             ...(openTools ? ['[data-testid="agent-tool-call"] button[aria-expanded="false"]'] : []),
           ].join(", ");
-          // Each fold of drawn turn `node` that the read opens and that is still closed, and its
-          // event's (`event`) among them.
           const closedFolds = (node: Element) => {
             const all = Array.from(node.querySelectorAll(folds)).filter(
               (fold) => openRuns || fold.closest(inFoldedRun) === null
             );
             return { event: all.find((fold) => fold.matches(eventFold)) ?? null, all };
           };
-          // Whether drawn turn `node` holds a member of a run still folded where the read opens
-          // runs: it is read once its run, whose fold can stand in an earlier turn, has opened.
+          // A run's fold can stand in an earlier turn, so a turn holding a member of a folded run
+          // is read once the run has opened.
           const runFolded = (node: Element) => openRuns && node.querySelector(inFoldedRun) !== null;
           const opening = turns().filter(
             ({ node }) => held(node) || node.getClientRects().length > 0
@@ -1257,15 +1188,10 @@ export class ConversationPage {
           if (pending.size === 0) {
             return { kind: "read" as const, order, rows: [...rows], previews };
           }
-          // A held turn draws its folds only once it is drawn in full, so each read opens every
-          // held turn's folds as it is drawn, and those of a turn drawn in full after
-          // `#openFolds` looked. They open here, in the page, the folds `#openFolds` opens with
-          // the browser's clicks, which on every held turn of a long thread would outlast an
-          // observation's bound. So before each click it makes the checks Playwright waits on
-          // before its own: the fold has a box, is enabled, and is what the pointer finds at its
-          // centre once scrolled into view, first as little as that takes and then centred, as
-          // Playwright scrolls again where something covers the fold. Answers the check it fails,
-          // and a later pass clicks the fold once it passes them.
+          // A held turn draws its folds only once it is drawn in full. The browser's clicks of
+          // `#openFolds` on every held turn of a long thread would outlast an observation's bound,
+          // so the folds open here, each after the checks Playwright makes before its own click:
+          // Playwright scrolls again, centred, where something covers the fold.
           const unclickable = (fold: HTMLElement): string | undefined => {
             if (fold.getClientRects().length === 0) return "is visible";
             if (fold.hasAttribute("disabled") || fold.getAttribute("aria-disabled") === "true") {
@@ -1289,10 +1215,9 @@ export class ConversationPage {
             return promise;
           };
           const find = (key: string) => turns().find((turn) => turn.key === key);
-          // Whether turn `node` draws a picture that still loads: its `img` neither loaded nor
-          // failed, or its bytes still on their way, where `ImageGenerating` (packages/dispatch/
-          // web/src/features/agent-view/parts/image.tsx) says so to a screen reader alone; its
-          // failed state shows words of its own instead and loads no further.
+          // `ImageGenerating` (packages/dispatch/web/src/features/agent-view/parts/image.tsx) tells
+          // only a screen reader that a picture's bytes are still on their way; its failed state
+          // loads no further.
           const picturesLoading = (node: Element) =>
             node.querySelector('[data-slot="image-preview-loading"]') !== null ||
             Array.from(node.querySelectorAll('[data-slot="image-generating"]')).some(
@@ -1322,7 +1247,6 @@ export class ConversationPage {
                 // A fold that fails a check this pass: Playwright would wait on it, and so the
                 // read waits, until its bound.
                 let refused: { id: string; check: string } | undefined;
-                // A turn this pass found still loading a picture.
                 let loading: string | undefined;
                 const drawnTurns = turns();
                 // Each of the opening's turns by its place among them alone, so a turn drawn since
@@ -1353,9 +1277,8 @@ export class ConversationPage {
                       continue;
                     }
                     // A turn drawn in full from its held form draws its pictures from their
-                    // bytes, which load a moment later: a reader sees them then. Each pass looks
-                    // at the turn's element as it stands now, so a turn drawn in full since the
-                    // last pass waits on its new element's pictures.
+                    // bytes, which load a moment later: a turn drawn in full since the last pass
+                    // waits on its new element's pictures.
                     if (picturesLoading(node)) {
                       loading = id;
                       opened = true;
@@ -1413,7 +1336,6 @@ export class ConversationPage {
         },
         { timeout: budget.remaining() }
       );
-      // The thread lost a turn under the read: read it again as it stands now.
       if (read.kind === "changed") continue;
       if (read.kind === "late") {
         throw new WaitTimeout(`Timed out waiting for the thread's turn ${read.id} to draw`);
@@ -1449,10 +1371,8 @@ export class ConversationPage {
     }
   }
 
-  /** Open with the browser's clicks, all on one deadline, the folded runs where the read reads a
-   *  call or a case's event, either of which a run can hide, then each collapsed fold of a call
-   *  where it reads calls. Every event's fold opens in the page instead (`rows`), once the read
-   *  has taken what that fold draws while closed. */
+  /** Every event's fold opens in the page instead (`rows`), once the read has taken what that fold
+   *  draws while closed. */
   async #openFolds(
     thread: Locator,
     budget: Budget,
@@ -1483,14 +1403,12 @@ export class ConversationPage {
   }
 }
 
-/** How long one click of a fold's toggle may wait for its target before the fold is counted again. */
 const FOLD_CLICK_MS = 1_000;
 
 /**
- * Clicks the first of `folded` while any is on the page, on `budget`'s deadline. A toggle can leave
- * the page between the count and the click, as the thread draws a row again or windows it out, and
- * a click whose target never comes would wait out the whole budget: so each click waits a second at
- * most, and a click that times out counts the folds again.
+ * A toggle can leave the page between the count and the click, as the thread draws a row again or
+ * windows it out, and a click whose target never comes would wait out the whole budget: so each
+ * click waits a second at most, and a click that times out counts the folds again.
  */
 async function openEach(folded: Locator, budget: Budget): Promise<void> {
   while ((await folded.count()) > 0) {
@@ -1503,9 +1421,8 @@ async function openEach(folded: Locator, budget: Budget): Promise<void> {
 }
 
 /**
- * A page of a context of its own in `browser`, signed in as `person`, which reaches only `url`'s
- * origin (the test sessions talk to their model separately), its DOM traced until `finish` writes
- * the trace. Closing the page when `signal` aborts also cancels an in-flight Playwright wait.
+ * The test sessions talk to their model separately, so the page reaches only `url`'s origin.
+ * Closing the page when `signal` aborts also cancels an in-flight Playwright wait.
  */
 async function conversationPage(
   browser: Browser,
@@ -1535,11 +1452,6 @@ async function conversationPage(
   };
 }
 
-/**
- * Runs `run` on a page of this proof's Dispatch at `url`, tracing it to `trace`, and, with
- * `beside`, on `main`'s view of the same sessions at `beside.url` beside it, traced to
- * `beside.trace` (`ConversationPage.beside`).
- */
 export async function withBrowser<T>(
   url: string,
   person: string,

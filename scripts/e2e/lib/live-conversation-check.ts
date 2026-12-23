@@ -106,13 +106,7 @@ export type HookWitness =
       modelJournalEntries: number;
     };
 type NativeWitness = { kind: "journal"; line: number; id?: string; type: string };
-/**
- * A tool call a case names by its tool's name, its `command` argument where it runs a command,
- * and `toolKind`, the kind a plugin of this checkout sends it as, whose words head its card, then
- * `title`, the title its case expects, never one read from a frame. A question names the questions
- * it asks and each one's choices, in their order (`form`), which its frame's form and the form
- * its opened card draws must hold.
- */
+/** `title` is the title the case expects, never one read from a frame. */
 type Tool = {
   name: string;
   command?: string;
@@ -151,30 +145,19 @@ export type Check = {
   testId?: string;
   tool?: (row: TranscriptRow, rows: TranscriptRow[]) => Tool | undefined;
   dispatch?: StoredSend;
-  /** The case is a person's whole input typed or pasted at a Claude Code or Oh My Pi terminal,
-   *  `personText`: its own row only, by its id, and its words the person's literal input
-   *  (`typedTerminal`). */
   typed?: boolean;
   carriers?: (rows: TranscriptRow[]) => TranscriptRow[];
   queue?: QueueWitness;
   heldTurn?: HeldTurnWitness;
   reasoning?: boolean;
-  /** Whether the case is a picture: on the head its row must draw the picture's bytes
-   *  (`Row.pictures`), since the row's words stand also where every picture draws its failed
-   *  state. */
+  /** A row's words stand also where every picture draws its failed state, so on the head a
+   *  picture case's row must draw the picture's bytes (`Row.pictures`). */
   picture?: boolean;
   nativeOrder?: number;
-  /**
-   * The case is the notice a runtime's publisher sends of how its native row, a reply, ended: its
-   * row stands right after the row of `reply`, the reply's id, and its body is its frame's own
-   * words, which must hold `words`, the ending as the reply's record names it.
-   */
   replyEnding?: {
     reply: (row: TranscriptRow) => string;
     words: (row: TranscriptRow) => string;
   };
-  /** Why the session wrote no native row of the case where its select finds none, which its
-   *  report names after `no native journal witness`. */
   unseen?: string;
 };
 
@@ -186,8 +169,7 @@ type Selected = {
   attachment?: ExpectedClaudeAttachment;
   bodyRow?: TranscriptRow;
   carriers?: TranscriptRow[];
-  /** For a reply's case that names its row by an id (`Check.id`), the id that gives each other
-   *  row of the phase: a row drawn under one is another reply, never the case's. */
+  /** A row drawn under another reply's id is that reply, never the case's. */
   others?: ReadonlySet<string>;
 };
 type Captured = { messages: Map<string, Fields>; results: Map<string, Fields> };
@@ -195,26 +177,20 @@ type Observation = {
   exposed: boolean;
   results: Result[];
   settled: boolean;
-  /** Where it did not settle, the kinds of the cases, and the page's report (`PAGE_ROWS`), that
-   *  still failed at its last read; none where it did not settle for a cause of its own. */
   holding: string[];
   capturedFrames: number;
   ids: string[];
   replayed: string[];
   lines: (number | undefined)[];
-  /** Every row the last read found drawn (`PageRecord`). */
   page: PageRecord;
 };
 
-/** The settle report's failure for an observation (`which`, live or the reload's) that did not
- *  settle: the cases that kept it from settling, where any still failed. */
 function unsettled(which: string, observed: Observation | undefined): string {
   const holding = observed?.holding ?? [];
   return holding.length === 0
     ? `the ${which} observation did not settle`
     : `the ${which} observation did not settle while ${holding.join(", ")} failed`;
 }
-/** The size of the replay a document opened on (`replaySize`). */
 export type ReplaySize = { frames: number; messages: number; bytes: number };
 type EarlierTurns = {
   opening: Observation;
@@ -260,9 +236,8 @@ const personRow = "agent-message-user";
 
 const LEGACY_TASK = "<task-notification>";
 const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
-/** What this checkout's web calls each kind of tool call in the call's header, and a to-do
- *  update's or one subagent's row in its line (`KIND_WORDS` in
- *  `packages/dispatch/web/src/features/agent-view/parts/tool-parts.tsx`). */
+/** As `KIND_WORDS` in `packages/dispatch/web/src/features/agent-view/parts/tool-parts.tsx` words
+ *  each kind. */
 const KIND_WORDS: Readonly<Record<AgentStreamToolKind, string>> = {
   edit: "Edit",
   execute: "Run",
@@ -330,8 +305,7 @@ export function frameBody(message: Fields): string | undefined {
 
 const dispatchKey = (row: Row) => row.dispatchTurn ?? row.id;
 
-/** Whether a drawn row's key is a Send's: its stored Dispatch message's (`dispatch:<id>`) or, until
- *  Dispatch stores it, the view's own (`send:<id>`). */
+/** `send:<id>` is the view's own key for a Send until Dispatch stores it. */
 const isSendKey = (key: string) => key.startsWith("dispatch:") || key.startsWith("send:");
 
 export function replayedRowIds(rows: readonly Row[], wires: readonly Wire[]): string[] {
@@ -465,12 +439,8 @@ function drawnAsEvent(check: Check, baseline: boolean, predatesEventRows: boolea
   return check.source !== undefined && !predatesEventRows && (!baseline || check.piCard === true);
 }
 
-/** The web under test as `assess` judges a row it draws: older than the head's (`olderDispatch`),
- *  and before event rows (`predatesEventRows`). */
 export type Web = Pick<ConversationPage, "olderDispatch" | "predatesEventRows">;
 
-/** The first revision whose web draws event rows: a web built from it or a later revision does
- *  not predate them (`ConversationPage.predatesEventRows`). */
 export const EVENT_ROWS_FIRST = "f048df29d712c8c7b0d725cebac776f4e8d40b20";
 
 function firstLine(row: Row): string {
@@ -479,8 +449,6 @@ function firstLine(row: Row): string {
   return normalize(end < 0 ? words : words.slice(0, end));
 }
 
-/** The body of a notice's frame `parts`, its text parts after its source heading, where they hold
- *  `words`, the ending of a reply as the reply's record names it; none where they do not. */
 function endingBody(parts: readonly Fields[], words: string): string[] | undefined {
   const body = parts.slice(1);
   if (words === "" || body.length === 0 || body.some((part) => part.type !== "text")) {
@@ -737,15 +705,14 @@ export function assess(
   const first = wireText[0];
   const displayBody = body?.join("\n") || null;
   const preview = dom?.foldedBody;
-  // A runtime notice, an event no sender delivered that is neither a Pi Envoy card nor a
-  // compaction, as the head's web reads one.
+  // As the head's web reads a runtime notice.
   const notice =
     message.sender === undefined &&
     isAgentStreamEventId(text(message.id)) &&
     !isAgentStreamPiCardId(text(message.id)) &&
     message.eventKind !== "compaction";
-  // Opened from a fold that drew none of the body, as only a notice's does, or a preview of it
-  // that ends in an ellipsis, as a long event's.
+  // Only a notice's fold draws none of the body; a long event's draws a preview of it that ends in
+  // an ellipsis.
   const openedFromFolded =
     dom?.event.expanded === "true" &&
     preview !== undefined &&
@@ -765,8 +732,7 @@ export function assess(
       parts.every((part, index) => part.type === "text" && part.text === wanted[index])
     );
   };
-  // The case's own check of its drawn row, condition by condition: `source` holds where none
-  // fails, and `misses` names each that does, so a head judged against `main`'s drawing can be held
+  // `misses` names each condition that fails, so a head judged against `main`'s drawing can be held
   // to failing no condition `main`'s row passed. A drawn row of a finished frame is judged on its
   // branch's conditions whatever its style, so a row both views draw in another style is still
   // held to its words and the rest of its content.
@@ -897,10 +863,9 @@ export function assess(
       ["drawn words", domText[0] === normalize(text(actualFirst))],
     ];
   } else if (dispatch) {
-    // The session's row of the Send carries the stored body as its one text part, or, where the
-    // case reads the row's own parts (`body`), those: a picture Send's text, then the `[image]`
-    // its image block became. The row draws a picture's line as the picture, with no words, and
-    // that `[image]` as words only where the web does not draw the picture in its place.
+    // A picture Send's row carries its text, then the `[image]` its image block became. The row
+    // draws a picture's line as the picture, with no words, and that `[image]` as words only where
+    // the web does not draw the picture in its place.
     const said = body ?? [dispatch.body];
     conditions = [
       ["role", message.role === "user"],
@@ -1036,15 +1001,11 @@ export type Result = Observed & {
   openedFromFolded?: boolean;
   domDigest?: string;
   carried?: string[];
-  /** For a picture case on the head, whether its row drew each picture's bytes. */
   pictureDrawn?: boolean;
-  /** For the notice of a reply's ending (`Check.replyEnding`), the reply's id, and the id of the
-   *  row drawn right above the notice's, null where none is. */
   follows?: { reply: string; above: string | null };
 };
 
-/** How many characters of a row's drawn words its record keeps, for a person to read where its
- *  words are not compared (`unjudgedWords`). */
+/** Enough of a row's drawn words for a person to read where its words are not compared. */
 const keptWords = 600;
 
 function nativeWitness(row: TranscriptRow): NativeWitness {
@@ -1065,20 +1026,13 @@ type OrderInversion = {
 };
 
 /**
- * What a run's verdict reads of a failure beside its words, which the check that pushes the
- * failure records: that the view saw nothing of the case to judge (`unseen`: no frame, journal
- * row or observation of it), that an observation did not settle (`unsettled`), or that a check
- * the session's records decide failed (`records`), which both views read rather than what one
- * page draws: a Pi mode's `message_end` order against its rows' order, which the records decide
- * where both pages draw those rows alike. No page-level check of order or place is one of them.
+ * `unseen`: the view saw no frame, journal row or observation of the case; `unsettled`: an
+ * observation did not settle; `records`: a check the session's records decide, which both views
+ * read alike, as a Pi mode's `message_end` order against its rows' order. No page-level check of
+ * order or place is one of them.
  */
 export type FailureClass = "unseen" | "unsettled" | "records";
 
-/**
- * A failure as a check pushes it: its words, its class where a verdict reads one, and the
- * observation it belongs to, live, the reload's, or the change across the reload (`across`),
- * which a read `main`'s view drew otherwise meanwhile leaves not judged (`heldApart`).
- */
 export type Failure = {
   text: string;
   class?: FailureClass;
@@ -1124,29 +1078,16 @@ export type Report = {
     allFrameKinds: true;
   };
   evidence?: Record<string, unknown>;
-  /** Against `main`'s drawing, each pair of rows whose words the run does not compare, for a
-   *  person to judge (`unjudgedWords`). */
   wordsNotCompared?: UnjudgedWords[];
-  /** Against `main`'s drawing, each observation where the case's own check fails on `main`'s row
-   *  and on the head's: the conditions each fails (`Result`'s `misses`). */
   mainFailsToo?: string[];
-  /** Beside `main`'s view, each failure of an observation that `main`'s view drew otherwise once
-   *  the head's had been read: not judged, as the phase's `main's view held still` report says. */
   notJudged?: string[];
-  /** For the report each phase adds of its page (`PAGE_ROWS`), every row it drew, live and after
-   *  the reload. */
   page?: RecordedPage;
   failures: string[];
-  /** The class of each of `failures` that has one, by its words (`Failure`'s `class`). */
   failureClasses?: Record<string, FailureClass>;
 };
 
-/** The failure of a Pi mode's case drawn at or above a case whose `message_end` the journal
- *  ended before its own (`Check.nativeOrder`). */
 const nativeOrderReversed = "native message_end order reversed against";
 
-/** `failures` as a report holds them: their words, in order, and the class of each that has one
- *  (`failureClasses`). */
 export function reportedFailures(
   failures: readonly Failure[]
 ): Pick<Report, "failures" | "failureClasses"> {
@@ -1159,7 +1100,6 @@ export function reportedFailures(
   };
 }
 
-/** The failures of `report` of class `of` (`Report`'s `failureClasses`), in their order. */
 export function failuresOf(
   report: Pick<Report, "failures" | "failureClasses">,
   ...of: FailureClass[]
@@ -1170,12 +1110,6 @@ export function failuresOf(
   });
 }
 
-/**
- * The failures of the head's report of a case (`head`) of a check the records decide (class
- * `records`) that `main`'s report of the same case (`main`) holds identically: the same check of
- * the same journal rows in the same order. Beside `main`'s view they are set apart, beside the
- * case's own conditions that `main`'s row fails too (`mainFailsToo`).
- */
 export function sharedRecordFailures(
   head: readonly Failure[],
   main: Pick<Report, "failures" | "failureClasses"> | undefined
@@ -1184,8 +1118,6 @@ export function sharedRecordFailures(
   return head.filter((failure) => failure.class === "records" && shared.has(failure.text));
 }
 
-/** The failure of a case's own check of its drawn row: its frame's shape, its source and its
- *  rendered content. */
 const ownCheck = "wrong frame shape, source or rendered content";
 
 export function problems(observed: Result, expected: Baseline): Failure[] {
@@ -1233,18 +1165,12 @@ export function problems(observed: Result, expected: Baseline): Failure[] {
   ];
 }
 
-/** A row's drawn words as its record keeps them: at most `keptWords` characters, a cut marked. */
 function keptDrawn(drawn: string): string {
   return drawn.length > keptWords
     ? `${drawn.slice(0, keptWords)}… [${drawn.length - keptWords} more characters]`
     : drawn;
 }
 
-/**
- * A drawn row's words, whitespace folded (`drawn`), read against its own frame (`own`) where the
- * observation holds one: that frame's id, and digests of the row's words and of the frame's
- * words, with whether those are the frame's words (`DrawnRow`'s `words`).
- */
 function readRow(
   shown: Row,
   own: Fields | undefined
@@ -1266,9 +1192,6 @@ function readRow(
   };
 }
 
-/** Every row of `rows`, the page an observation drew (`PageRecord`), each row's words read against
- *  its own frame among `messages` as a case's row is (`assess`), and each row whose id is among
- *  `restyled`, which a case the head's web restyles on purpose took, so marked. */
 export function pageRecord(
   rows: readonly Row[],
   messages: ReadonlyMap<string, Fields>,
@@ -1401,9 +1324,6 @@ export function failureStatus(error: unknown): string {
 const windowRefusal =
   /prompt is too long|context ?window|context_window_exceeded|context_length_exceeded|context limit reached/i;
 
-/** The words of a runtime's error record on `row`, or undefined for any other row: Claude Code's
- *  API error row (`isApiErrorMessage`), an Oh My Pi reply that stopped on an error, and a Codex
- *  turn that completed with one. */
 function errorRecord(row: TranscriptRow): string | undefined {
   const message = fields(row.message);
   if (row.isApiErrorMessage === true) {
@@ -1421,8 +1341,6 @@ function errorRecord(row: TranscriptRow): string | undefined {
   return undefined;
 }
 
-/** The input tokens of the model call `row` records: Claude Code's usage, its cache reads and
- *  writes among them, Oh My Pi's, and Codex's last token count; 0 for any other row. */
 function promptTokens(row: TranscriptRow): number {
   const count = (value: unknown) => (typeof value === "number" ? value : 0);
   const usage = fields(fields(row.message).usage);
@@ -1442,8 +1360,6 @@ function promptTokens(row: TranscriptRow): number {
     : 0;
 }
 
-/** Whether `row` is an input that opens a turn: a person's or a session's prompt row of Claude
- *  Code, a user message of Oh My Pi, or a user message Codex completed. */
 function opensTurn(row: TranscriptRow): boolean {
   const message = fields(row.message);
   if (row.type === "user") {
@@ -1455,12 +1371,7 @@ function opensTurn(row: TranscriptRow): boolean {
   return payload.type === "item_completed" && fields(payload.item).type === "UserMessage";
 }
 
-/**
- * What transcript `rows` says of its model's window: its largest prompt, in input tokens, and each
- * turn its model refused for the window, named by the error record's line, the line and first
- * words of the input that opened the turn, and the error's words. A run whose session holds such a
- * refusal proves only what happened before it.
- */
+/** A run whose session holds a refusal for the window proves only what happened before it. */
 export function transcriptWindow(rows: readonly TranscriptRow[]): {
   largestPrompt: number;
   refusals: string[];
@@ -1486,8 +1397,6 @@ export function transcriptWindow(rows: readonly TranscriptRow[]): {
   return { largestPrompt, refusals };
 }
 
-/** `transcriptWindow` of each JSONL transcript under `directory` that records a model call or a
- *  refusal, by its path; none where a stack that stopped early made no such directory. */
 export async function sessionWindows(
   directory: string
 ): Promise<{ transcript: string; largestPrompt: number; refusals: string[] }[]> {
@@ -1507,8 +1416,6 @@ export async function sessionWindows(
   return windows.sort((a, b) => a.transcript.localeCompare(b.transcript));
 }
 
-/** The report of `phase`'s session (`transcript` names it) on its model's window: its largest
- *  prompt, and each turn its model refused for the window (`transcriptWindow`), which fails it. */
 export function windowReport(
   phase: string,
   transcript: string,
@@ -1708,9 +1615,6 @@ export function earlierTurnsProblems(
   return failures;
 }
 
-/** The size of the replay a document opened on: the frames its replays carried, those that are
- *  messages, which the replay keeps at most `AGENT_STREAM_LIMITS.historyMessages` of, and their
- *  bytes as JSON, which it keeps at most `historyBytes` of. */
 export function replaySize(wires: readonly Wire[]): ReplaySize {
   const frames = wires.filter(({ mode }) => mode === "replay").map(({ frame }) => frame);
   return {
@@ -1720,10 +1624,6 @@ export function replaySize(wires: readonly Wire[]): ReplaySize {
   };
 }
 
-/**
- * One phase's cases as its check judged them: `scope` keeps the session's rows that check read,
- * and `failed` names each of the phase's native operations that failed, by operation.
- */
 export type JudgedPhase = {
   cases: readonly Check[];
   scope: (rows: TranscriptRow[]) => TranscriptRow[];
@@ -1731,13 +1631,10 @@ export type JudgedPhase = {
 };
 
 /**
- * The cases of `phases`, one session's, to be judged again once their rows are older than the
- * session's replay, each with the failure of its own native operation where its phase recorded
- * one. Each case selects from its own phase's rows, as that phase's check did. A baseline that drew
- * a Send out of transcript order live draws it at its journal place in a replay, and the earlier
- * turns read replays and their pages alone, so there that Send is expected in its place. A host
- * that answers no history page (`historyOffered` false), as a baseline older than history pages,
- * draws no case there, so each is expected missing, and a withheld one stays withheld.
+ * A baseline that drew a Send out of transcript order live draws it at its journal place in a
+ * replay, and the earlier turns read replays and their pages alone, so there that Send is expected
+ * in its place. A host that answers no history page, as a baseline older than history pages, draws
+ * no case there, so each is expected missing, and a withheld one stays withheld.
  */
 export function earlierTurnsCases(
   phases: readonly JudgedPhase[],
@@ -1768,29 +1665,18 @@ export function earlierTurnsCases(
   );
 }
 
-/** What `checkPhase` takes of a phase. */
 type PhaseOptions = Parameters<typeof preparePhase>[0];
 
-/** The drawing a phase is judged against, `main`'s view's of the same sessions: each case's
- *  record, or why it holds none (`take`), and the page's (`takePage`). */
 type Drawing = {
   take: (phase: string, check: Pick<Check, "kind" | "operation">) => ReferenceCase | string;
   takePage: (phase: string) => RecordedPage | undefined;
 };
 
-/** The report a phase beside `main`'s view adds where `main`'s view drew otherwise once the
- *  head's had been read: a timing failure of the two reads, not a fault of the head's view. */
+/** A timing failure of the two views' reads, not a fault of the head's view. */
 export const MAIN_HELD = "main's view held still";
 
-/** An observation `main`'s view can draw otherwise once the head's had been read: the live one or
- *  the reload's. */
 export type HeldRead = "live" | "reload";
 
-/**
- * The failures a held read leaves not judged (`notJudged`), and those still judged: each of an
- * observation `main`'s view drew otherwise once the head's had been read (`held`), as its
- * `Failure`'s `observation` names it, and each change across the reload where either read was.
- */
 export function heldApart(
   failures: readonly Failure[],
   held: ReadonlySet<HeldRead>
@@ -1803,13 +1689,6 @@ export function heldApart(
   };
 }
 
-/**
- * Judges a phase (`preparePhase`). Beside `main`'s view of the same sessions (`view.beside`), both
- * views read each observation in turn: `main`'s live page, then the head's, judged against it;
- * both reloads; then `main`'s replay, then the head's. After each of the head's reads, `main`'s
- * still-open page is read again, and a page that changed meanwhile fails the phase as a timing
- * failure (`MAIN_HELD`). `main`'s reports are kept on its view (`recorded`).
- */
 export async function checkPhase(options: PhaseOptions): Promise<Report[]> {
   const main = options.view.beside;
   if (main === undefined) return judgePhase(options);
@@ -1875,19 +1754,14 @@ export async function checkPhase(options: PhaseOptions): Promise<Report[]> {
   return reports;
 }
 
-/** What of a page row `main`'s view draws that a read of it again compares (`heldChange`): not
- *  the frames the row is read against, whose times move with a newer frame of an unchanged row. */
+/** Not the frames a row is read against, whose times move with a newer frame of an unchanged
+ *  row. */
 const drawnOf: [string, (row: PageRow) => unknown][] = [
   ["another style", ({ style }) => style],
   ["another source heading", ({ source }) => source],
   ["other words", ({ words }) => words.drawn],
 ];
 
-/**
- * The first row `main`'s view drew otherwise when its page was read again (`again`) than when it
- * was recorded (`page`), Send rows apart, and what it drew otherwise: undefined where it drew the
- * same rows in the same order, styles, headings and words.
- */
 export function heldChange(page: PageRecord, again: PageRecord): string | undefined {
   for (const [what, before, after] of [
     ["row", page.rows, again.rows],
@@ -1907,7 +1781,6 @@ export function heldChange(page: PageRecord, again: PageRecord): string | undefi
   return undefined;
 }
 
-/** A phase judged by one view (`preparePhase`), its observations in order. */
 async function judgePhase(options: PhaseOptions): Promise<Report[]> {
   const run = await preparePhase(options);
   await run.live();
@@ -1916,28 +1789,15 @@ async function judgePhase(options: PhaseOptions): Promise<Report[]> {
   return run.report();
 }
 
-/**
- * One view's phase, once its native witnesses are taken: its live observation (`live`), the
- * reload (`reload`), the replay's observation (`replay`) and the reports (`report`), which
- * `checkPhase` runs in turn, and the page as it draws now (`pageNow`). `drawing` is this view's
- * drawing of each case and of the page, filled in by each observation, which the head's view of
- * the same sessions is judged against when this is `main`'s view.
- */
 type PhaseRun = {
   drawing: { cases: (ReferenceCase | string)[]; page: RecordedPage };
   live: () => Promise<Observation>;
   reload: () => Promise<void>;
   replay: () => Promise<Observation | undefined>;
   pageNow: (transport: "frame" | "replay") => Promise<PageRecord>;
-  /** The reports; each failure of an observation in `held`, which `main`'s view drew otherwise
-   *  once this view had been read, is kept as not judged (`heldApart`), and each failure of a
-   *  check the records decide that `main`'s reports (`main`) hold identically is set apart
-   *  (`sharedRecordFailures`). */
   report: (held?: ReadonlySet<HeldRead>, main?: readonly Report[]) => Report[];
 };
 
-/** A report as `preparePhase` pushes its failures (`Failure`), before a held read's are set apart
- *  (`heldApart`). */
 type Draft = Omit<Report, "failures" | "notJudged" | "failureClasses"> & { failures: Failure[] };
 
 async function preparePhase({
@@ -2154,8 +2014,8 @@ async function preparePhase({
       placed: placedByMain(index),
     });
   };
-  // Every row of the page, taken by a case or not, in a run that records `main`'s drawing and in a
-  // run judged against it, which pairs those rows with the rows `main`'s web drew of the same page.
+  // A run judged against `main`'s drawing pairs every row of the page, taken by a case or not, with
+  // the rows `main`'s web drew of it.
   const keepsPage = reference !== undefined || view.recordsReference;
   const recordedPage = reference?.takePage(phase);
   const inspect = async (

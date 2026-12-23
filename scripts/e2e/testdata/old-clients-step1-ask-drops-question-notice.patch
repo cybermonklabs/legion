@@ -1,10 +1,10 @@
-diff --git a/packages/dispatch/web/src/features/agent-view/parts/tool-parts.tsx b/packages/dispatch/web/src/features/agent-view/parts/tool-parts.tsx
---- a/packages/dispatch/web/src/features/agent-view/parts/tool-parts.tsx
-+++ b/packages/dispatch/web/src/features/agent-view/parts/tool-parts.tsx
-@@ -143,6 +143,7 @@ function FormWords({ form }: { form: QuestionForm }): ReactNode {
- /** A question that waits for the person in the session's own terminal, and how to answer it
-  *  from here. `titled` where the call's header does not already say it is a question. */
- function QuestionNotice({ form, titled }: { form: QuestionForm; titled: boolean }): ReactNode {
+diff --git a/packages/dispatch/web/src/features/agent-view/parts/question-form.tsx b/packages/dispatch/web/src/features/agent-view/parts/question-form.tsx
+--- a/packages/dispatch/web/src/features/agent-view/parts/question-form.tsx
++++ b/packages/dispatch/web/src/features/agent-view/parts/question-form.tsx
+@@ -44,6 +44,7 @@
+   form: QuestionForm;
+   titled: boolean;
+ }): ReactNode {
 +  if (form !== undefined) return null;
    return (
      <div className="space-y-2 pt-2 pb-1" data-testid="agent-native-question">
