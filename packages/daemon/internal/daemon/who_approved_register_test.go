@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// shown is the approval of an artifact read that shows the maker's review in state of version at
-// latest version latest, as Dispatch answers GET /api/v1/artifacts/{id}: the reviewer under `by`
-// (absent for an approval naming nobody), its kind (absent where the maker's record holds no
-// `kind` key) and its `carries_version`.
 func (m whoMaker) shown(state string, version, latest int) map[string]any {
 	shown := map[string]any{"state": state, "version": version, "latest_version": latest, "seq": 5, "at": basisAt(5).Format(time.RFC3339Nano),
 		"carries_version": nil}
@@ -35,8 +31,6 @@ func (m whoMaker) shown(state string, version, latest int) map[string]any {
 	return shown
 }
 
-// listed is the maker's review of version in state, made at at, as Dispatch's review list answers
-// it.
 func (m whoMaker) listed(state string, version int, at time.Time) map[string]any {
 	review := map[string]any{"version": version, "state": state, "actor": map[string]any{"kind": m.actor.Kind, "id": m.actor.ID},
 		"created_at": at.Format(time.RFC3339Nano), "reason": nil, "carries_version": nil}
@@ -52,7 +46,6 @@ func (m whoMaker) listed(state string, version int, at time.Time) map[string]any
 	return review
 }
 
-// reviewList is reviews, newest first, as GET /api/v1/artifacts/{id}/reviews answers them.
 func reviewList(reviews ...map[string]any) string {
 	raw, err := json.Marshal(append([]map[string]any{}, reviews...))
 	if err != nil {
@@ -61,46 +54,31 @@ func reviewList(reviews ...map[string]any) string {
 	return string(raw)
 }
 
-// awaitingShown is an artifact read's approval of a document at latest version latest with an
-// open approval request ask that waits on the person.
 func awaitingShown(latest int, ask string) map[string]any {
 	return map[string]any{"state": "awaiting", "latest_version": latest, "ask_id": ask, "waiting_on": "human"}
 }
 
-// draftShown is an artifact read's approval of a document at latest version latest that nobody
-// has reviewed.
 func draftShown(latest int) map[string]any {
 	return map[string]any{"state": "draft", "latest_version": latest}
 }
 
-// registerCell is one register_gate call of the readers table: the root whose architect makes it,
-// the call's body, and what it comes to: the refusal's code ("200" for a registration taken), and
-// how many of the rule's lines each of register_gate's reads writes for the documents the call
-// reads (approval, reviews, nearer, ancestor, ancestor_reviews).
 type registerCell struct {
 	root  string
 	body  map[string]any
 	docs  []string
 	want  string
 	lines map[string]int
-	// actor is the maker each line names, "" where the cell's lines name more than one.
 	actor string
 }
 
-// registerReads are the reads of register_gate that name what they read in the rule's line.
 var registerReads = []string{"approval", "reviews", "nearer", "ancestor", "ancestor_reviews"}
 
-// docID is the document the rows name name, as Dispatch names a document: a UUID, which
-// register_gate takes alone (INVALID_ARTIFACT_ID otherwise), made from the name so each row's
-// document is its own.
 func docID(name string) string {
 	sum := sha256.Sum256([]byte(name))
 	h := hex.EncodeToString(sum[:16])
 	return h[:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
 }
 
-// registerBody is a register_gate body of the spec step on doc at version, on the basis basis at
-// basisVersion where basis is not "", each document named by its docID.
 func registerBody(doc string, version int, basis string, basisVersion int) map[string]any {
 	body := map[string]any{"artifactId": docID(doc), "version": version, "step": "spec"}
 	if basis != "" {
@@ -109,25 +87,13 @@ func registerBody(doc string, version int, basis string, basisVersion int) map[s
 	return body
 }
 
-// registerGateRows are the rows of register_gate's reads of who approved, for the readers table:
-// the read of the root's document (documentOfIssue), with its early refusals and a registration
-// that goes on to a basis, and registrationBasis's own four reads, with the refusal codes and the
-// pending basis each cell names, for each maker, and the rows of a review two reads show, which
-// each of them logs. One daemon on the test bus serves every row, against the fake Dispatch, and
-// each call is the root architect's own, under a grant its registered session buys, as the plugin
-// makes it.
 func registerGateRows(t *testing.T, makers []whoMaker) {
 	r := newBusRig(t)
-	// Every basis marks a requirement block, which a registration on it serves; every root lists
-	// one document, its Verification document, whose check serves the ancestor's block, so a root
-	// that registers on a basis is a view on it.
 	r.board.blocks = []dispatch.DocumentBlock{{ID: "r1", Type: dispatch.RequirementBlockType, Text: "**R1.** The first requirement."}}
 	person := makers[0]
 	session := whoMakers()[3]
 	app := whoMakers()[4]
 	ancestor, sibling := r.key(1), r.key(2)
-	// The ancestor every basis names: a root handed to Legion at work, whose spec a person approved
-	// at its latest version 1 (spec-ok); and a sibling that is on no root's chain.
 	r.board.placeParked(ancestor, "in_progress", docID("spec-ok"))
 	r.board.approvals.showBody(docID("spec-ok"), artifactShown(ancestor, person.shown("approved", 1, 1)))
 	verification := docID("verification")
@@ -206,9 +172,6 @@ func registerGateRows(t *testing.T, makers []whoMaker) {
 		show("changes-"+n, ancestor, awaitingShown(5, "ask-changes-"+n), reviewList(person.listed("changes_requested", 4, at(7)), m.listed("approved", 4, at(6))))
 		scenarios[7].cells = append(scenarios[7].cells, registerCell{root: refused, body: registerBody("own-"+n, 1, "changes-"+n, 5),
 			docs: []string{"own-" + n, "changes-" + n}, want: "200", lines: lines(m, "ancestor_reviews"), actor: actor})
-		// A person's standing approval of the root's own document needs no basis, and the read
-		// shows no other review; any other maker's is passed over by both reads, and the
-		// registration takes the ancestor's approval as its basis.
 		show("root-own-"+n, onOwn, m.shown("approved", 1, 1), reviewList(m.listed("approved", 1, at(5))))
 		want := lines(m, "approval", "reviews")
 		if m.person {
@@ -232,9 +195,6 @@ func registerGateRows(t *testing.T, makers []whoMaker) {
 		scenarios[11].cells = append(scenarios[11].cells, registerCell{root: throughNearer, body: registerBody("own-nearer-"+n, 1, "spec-ok", 1),
 			docs: []string{"own-nearer-" + n, "near-" + n}, want: "BASIS_NOT_NEAREST", lines: lines(m, "nearer"), actor: actor})
 	}
-	// Each read of register_gate logs what it shows, so a review both reads show is
-	// named twice and each read names the review it showed; and the reviews read under an open
-	// request logs every review it visits that is no person's.
 	sessionStale := session.shown("stale", 3, 4)
 	d23 := []struct {
 		name    string

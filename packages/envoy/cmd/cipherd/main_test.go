@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipherd/main_test.go
-//
-// main() calls fatal on every failure, which calls os.Exit — so it cannot be driven directly by a
-// test. refusePortZeroPublicURLInProduction is main's own port-0 refusal outside a local run,
-// extracted so this test can drive it without exiting the test process.
 package main
 
 import (

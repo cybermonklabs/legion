@@ -79,9 +79,6 @@ func TestGoTestCannotStart(t *testing.T) {
 	}
 }
 
-// An interrupt during one Go test records no row for it and starts no later Go
-// test, although the tests run in parallel groups: the model's one row is its
-// interrupted selection row.
 func TestInterruptDuringGoTestRecordsNoGoRow(t *testing.T) {
 	s, m, _ := fixture(t)
 	m.GoTests[0].Run = "^TestComparison$"

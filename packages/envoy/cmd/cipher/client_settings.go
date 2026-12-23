@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/client_settings.go
-//
-// The two broker routes the secret forms call: GET /v1/settings, which takes no credential, and
-// POST /v1/secrets/{name}/reread, which answers a session's proof in full and a call with none
-// with the same 202 for every name.
 package main
 
 import (

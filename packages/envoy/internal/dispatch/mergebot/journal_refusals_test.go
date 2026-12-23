@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// RefusalKinds is the kinds of mergebot.Refusals in its order, each named once and none "", the
-// kind of a row no refusal stopped.
 func TestRefusalKindsAreTheKindsOfTheTableEachOnce(t *testing.T) {
 	t.Parallel()
 	kinds := make([]string, len(mergebot.Refusals))
@@ -29,9 +27,6 @@ func TestRefusalKindsAreTheKindsOfTheTableEachOnce(t *testing.T) {
 	}
 }
 
-// Each place the bot refuses a journal row records the refusal's kind, one of mergebot's refusal
-// kinds, beside the refusal's words, and when it refused the row; the row also records when its
-// failure went out. A reader of the journal tells the kinds apart by the kind, never by the words.
 func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
 	t.Run("GitHub refuses the merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
@@ -70,9 +65,6 @@ func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
 	})
 }
 
-// refusedRow is the journal row of r's staging whose bottom layer is number. It must record a
-// refusal of kind, when the bot refused it, at or after the row's write, and its failure posted at
-// or after the refusal: each refusal the bot records comes before the failure it posts for it.
 func refusedRow(t *testing.T, r *stagingRig, number int, kind string) mergebot.MergeAction {
 	t.Helper()
 	a := journalRow(t, r, number)
@@ -87,7 +79,6 @@ func refusedRow(t *testing.T, r *stagingRig, number int, kind string) mergebot.M
 	return a
 }
 
-// journalRow is the journal row of r's staging whose bottom layer is number.
 func journalRow(t *testing.T, r *stagingRig, number int) mergebot.MergeAction {
 	t.Helper()
 	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)

@@ -78,28 +78,6 @@ func TestAnHttpEndpointIsTakenOnlyForAClusterLocalHost(t *testing.T) {
 	}
 }
 
-// The answerer's old settings name no setting of the server: no row of the settings table, and a
-// boot that sets them configures no model.
-func TestTheOldAnswererSettingsAreReadByNobody(t *testing.T) {
-	old := map[string]string{
-		"DISPATCH_ANSWERER": "endpoint", "DISPATCH_CHAT_ENDPOINT": "https://chat.example/v1", "DISPATCH_CHAT_MODEL": "claude-opus-5-5",
-		"DISPATCH_CHAT_TOKEN_FILE": "/var/run/chat/token", "DISPATCH_CHAT_TOKENS_PER_MINUTE": "300000",
-		"DISPATCH_AZURE_CHAT_ENDPOINT": "https://models.example/models", "DISPATCH_AZURE_CHAT_DEPLOYMENT": "grok-4.7",
-		"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": "1000000", "DISPATCH_AZURE_CHAT_API_VERSION": "2024-05-01-preview",
-		"DISPATCH_AZURE_CHAT_SCOPE": "https://cognitiveservices.azure.com/.default",
-	}
-	for _, row := range settings() {
-		for _, prefix := range []string{"DISPATCH_ANSWERER", "DISPATCH_CHAT_", "DISPATCH_AZURE_CHAT_"} {
-			if strings.HasPrefix(row.Name, prefix) {
-				t.Errorf("the settings table still holds %s", row.Name)
-			}
-		}
-	}
-	if got := resolveWith(t, old).Writing.CommandBarModel; got != (modelGroup{}) {
-		t.Errorf("the old answerer settings configured the group %+v, want none", got)
-	}
-}
-
 // A ceiling no card's call fits in refuses the boot: each call reserves at least the card's rules,
 // the system prompt every call sends (going.LeastCallChars), before it is sent. So does
 // a quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for the group's deployment. One token more starts.

@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// Each wait lies between half its step and the whole of it, the step doubling from base with each
-// failure and growing no more after the sixth; the draws spread over that span rather than landing
-// on one point.
 func TestEachWaitLiesBetweenHalfItsStepAndTheWholeOfIt(t *testing.T) {
 	const base = 2 * time.Second
 	for failures, step := range map[int]time.Duration{
@@ -29,8 +26,6 @@ func TestEachWaitLiesBetweenHalfItsStepAndTheWholeOfIt(t *testing.T) {
 	}
 }
 
-// Sleep returns at once when its context has ended, with that context's error, and otherwise after
-// the whole wait with none.
 func TestSleepEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

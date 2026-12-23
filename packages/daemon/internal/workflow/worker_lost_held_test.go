@@ -19,16 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// bWorkerLost is the failure of b's implementer's claim in seedSinks' plan, at its attempt of start
-// row 41: the claim of b's open run at entry 1, an agent of its own (implementer-2).
 func bWorkerLost(t *testing.T, root record.Issue) intake.ClaimFailed {
 	t.Helper()
 	return intake.ClaimFailed{Issue: root.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, root.Key, "implementer-2"),
 		Reason: budgetRanOut, StartRow: 41}
 }
 
-// lostPoints is how many points of a lost worker the workflow core keeps on key's generation
-// (workflowcore's lostWorkers: processed_events of source worker-lost).
 func lostPoints(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) int {
 	t.Helper()
 	var points int
@@ -155,11 +151,6 @@ func TestTheVersionThatEndsTheHoldSendsTheEntryOfAWorkerLostWhileHeld(t *testing
 	sent("after the version and a boot")
 }
 
-// sinksDuePoints runs, as the outbox's core-point lane does (internal/daemon's deliverCorePoint),
-// each core_point row of key that is due at engine's clock, and answers each point the workflow
-// core's runner applied, as "<obligation kind> <subject> <point>". A point of an issue the core
-// holds (corerun.ErrPointHeld) is a wait, as the lane reads it: its row stays queued, and runs again
-// once the hold ends. It lists again until no due row it can run is left.
 func sinksDuePoints(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) []string {
 	t.Helper()
 	runner := workflowcore.Runner(corePool(pool), workflowcore.New(adapterStore(engine), engine)).WithClock(engine)
@@ -200,12 +191,6 @@ func sinksDuePoints(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 	}
 }
 
-// stepTells is each tell the obligation table made of a step obligation of task of key, as the
-// outbox holds it, oldest first: the owner's notice after its work point (a notice row of kind
-// core-obligation-owner: the table's OwnerNotice), the alert at its alert point (a
-// controller_notice row of kind core-obligation-alert: IssueAlert) and the join of the outage item
-// at its outage point (a core_outage row whose action is join: OutageJoin), each as "<row kind>
-// <notice kind or action> <obligation subject>".
 func stepTells(t *testing.T, pool *pgxpool.Pool, key, task string) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select kind::text || ' ' || coalesce(payload->>'kind', payload->>'action') || ' ' || (payload->'obligation'->>'subject')
@@ -224,10 +209,6 @@ func stepTells(t *testing.T, pool *pgxpool.Pool, key, task string) []string {
 	return tells
 }
 
-// pastEveryPoint is past the work point, the alert point and the outage point of an obligation
-// opened under the default limits (coredaemon.DefaultLimits): the work limit of a delivery, 120 s,
-// and the budget after it, 1900 s, put the alert point 2000 s and the outage point 2010 s after the
-// open.
 const pastEveryPoint = 4000 * time.Second
 
 // No owner, alert or outage point fires for the entry of a worker lost while its issue was held

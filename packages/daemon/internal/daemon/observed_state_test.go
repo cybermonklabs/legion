@@ -30,24 +30,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// observedAt is the fixed instant the observed rig's source reads its state at.
 var observedAt = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
-// observedRig is a store of project LEGION, token legion, seeded (seedObserved) with an issue in
-// every phase, an issue for every word of admission.held (record.HeldReasons), phases rows of
-// several roles, pull requests, design gates, slots and claims, and the daemon's own state source
-// over it (source), configured from stateGoldenSettingsFile as the daemon's serve configures it and
-// reading the fixed clock observedAt. The record store writes with the state events on, and the
-// seed writes with them off, as a daemon's records stand before a boot turns them on.
 type observedRig struct {
 	*stateRig
 	claims *store.Store
-	// scoped is the rig's record store scoped to the project (projectRecords), as the workflow
-	// and the state route read and write through it.
 	scoped projectRecords
 	src    *source
-	// keys is every issue key the seed records, in the order it records them.
-	keys []string
+	keys   []string
 }
 
 func newObservedRig(t *testing.T) *observedRig {
@@ -66,9 +56,6 @@ func newObservedRig(t *testing.T) *observedRig {
 	}
 	t.Cleanup(r.claims.Close)
 	r.scoped = projectRecords{Store: r.records, project: cfg.Project}
-	// No design-gate step and no admission cap, as internal/projection's
-	// TestEveryIssueInTheWorkflowHasAPlace projects the fixture this seed records: every word of
-	// the ladder reads the same over these records with nothing promoted.
 	r.src = &source{store: r.claims, records: r.records, project: cfg.Project, projectToken: "legion", runtime: cfg.Runtime.Name,
 		startedAt: observedAt.Add(-time.Hour), now: func() time.Time { return observedAt }, settings: api.SettingsOf(cfg),
 		experiments: cfg.ExperimentsDeclared(), stateRun: stateTestRun,
@@ -78,8 +65,6 @@ func newObservedRig(t *testing.T) *observedRig {
 	return r
 }
 
-// observedIssue is an issue of the seed: a labelled issue of project LEGION in tree, ranked by its
-// own key, as internal/projection's lineIssue records one.
 func observedIssue(key, tree, parent, status string, stands phase.Phase) record.Issue {
 	issue := record.Issue{Key: key, Tree: tree, Project: "LEGION", Title: key, Phase: stands, Generation: 1,
 		Status: status, DispatchStatus: status, Rank: key, HandedOver: true,
@@ -90,7 +75,6 @@ func observedIssue(key, tree, parent, status string, stands phase.Phase) record.
 	return issue
 }
 
-// observedClaim is the claim of issue's role, in tree, at state.
 func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supervise.ClaimState) supervise.Claim {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, role)
@@ -101,28 +85,6 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 		State: state, Session: "ses_" + string(token)}
 }
 
-// seedObserved records the rig's store. Its first part is internal/projection's
-// TestEveryIssueInTheWorkflowHasAPlace over the real store. A ready child whose parent awaits
-// merge is in the waiting line (LEGION-173). The held list includes a member of a closed tree
-// (LEGION-101) and of a parked tree
-// (LEGION-111), a root whose label is off (LEGION-120), a root whose Dispatch chain reaches another
-// live root (LEGION-140), a member of a tree whose root waits on a person (LEGION-151), a member
-// under a shut design gate (LEGION-161), a child an unfinished Dispatch link holds (LEGION-171), an
-// issue past its review (LEGION-172, at_work),
-// an issue none of the others is true of (LEGION-174), a parent whose own children are still open
-// (LEGION-181), a sub-parent in awaiting_children on its open child (LEGION-186 over LEGION-187,
-// awaiting_children), a parent held before its retro for the child at work beneath it
-// (LEGION-195 over LEGION-196, children_before_retro), a root whose task was stopped in its
-// merge (LEGION-197, task_stopped) and a member of a tree whose root's request for new work waits
-// for its merge read (LEGION-199 under LEGION-198, root_merge_read; verifying's close_waits is
-// LEGION-307's, below). Its second part is a running tree, LEGION-300, whose members
-// stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
-// a child at the step of a role the issue's plan defines), accepting, retro, verifying (LEGION-307, a
-// merged child whose close waits for its checks) and held — and its third the phases rows, pull
-// requests and claims both views of the state
-// read: rows of several roles whose claims stand, a row whose claim is gone, claims no row names,
-// an architect, claims on issues the workflow does not record, and the daemon's own controller's
-// claim.
 func (r *observedRig) seedObserved(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
@@ -143,19 +105,10 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	heldParent.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
 	stoppedTask := observedIssue("LEGION-197", "LEGION-197", "", "needs_review", phase.Held)
 	stoppedTask.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
-	// The sub-parent holds the start of implementing while its child LEGION-187, which Dispatch
-	// shows at todo under it, is open: it stands in awaiting_children with the held start the
-	// phase requires (issues_children_wait_shape), holding no slot.
 	waitingParent := observedIssue("LEGION-186", "LEGION-185", "LEGION-185", "in_progress", phase.AwaitingChildren)
 	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Continue LEGION-186. Issue: LEGION-186. Phase: implementing.",
 		Reason: "a review asked for changes, while these Dispatch children of LEGION-186 were open: LEGION-187 (todo)", Since: releasedAt}
-	// A child at the step of a role the issue's plan defines: its task's plan, `implementer
-	// checker`, written waiting for its first act, which the seed moves to step 2 with the run the
-	// move into that step opens, so the issue's record reads the checker as its step's role.
 	atStep := observedIssue("LEGION-308", "LEGION-300", "LEGION-300", "in_progress", phase.Step)
-	// A root a person closed and then asked new work of: at done with the status todo, under the
-	// linger its close armed, its request waiting for the read of its earlier merge (the merge_read
-	// row the seed queues below, which the record reads as Issue.MergeReadWaits).
 	readingRoot := observedIssue("LEGION-198", "LEGION-198", "", "todo", phase.Done)
 	readingRoot.LingerUntil = &releasedAt
 	issues := []record.Issue{
@@ -190,8 +143,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		observedIssue("LEGION-303", "LEGION-300", "LEGION-300", "needs_review", phase.Reviewing),
 		observedIssue("LEGION-304", "LEGION-300", "LEGION-300", "needs_review", phase.Accepting),
 		observedIssue("LEGION-305", "LEGION-300", "LEGION-300", "in_progress", phase.Retro),
-		// A merged child whose close waits for the checks of its goal: verifying holds no slot,
-		// and Dispatch shows it at testing.
 		observedIssue("LEGION-307", "LEGION-300", "LEGION-300", "testing", phase.Verifying),
 		held,
 		atStep,
@@ -204,9 +155,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 7, At: opened}, EverOpened: true}
 	}
 	rows := []record.PhaseRow{
-		// LEGION-300's architect, implementer and planner rows name claims that stand; its tester
-		// row names a claim that is gone, so it shows nothing. The architect's entry is its row's;
-		// the implementer's, 4, is its run's (below).
 		{Issue: "LEGION-300", Role: claim.RoleArchitect, Claim: "legion-legion-legion-300-architect", Entry: 2},
 		{Issue: "LEGION-300", Role: claim.RoleImplementer, Claim: "legion-legion-legion-300-implementer", HandoffCommit: "c0ffee",
 			Pass: 2, BackwardMoves: map[string]int{"testing": 1}, HandoffRecord: "record-300", HandoffVersion: 3},
@@ -234,15 +182,11 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
-		// Each issue stands at its phase on the rows the daemon computes it from (seedIssueAt):
-		// atStep on the plan above, every other working phase on the default plan.
 		for _, issue := range issues {
 			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}
-		// The running tree's root's implementer stands on entry 4, raised on the run of its step, where a phase
-		// worker's entry is kept (recordtest.SeedEntry).
 		if _, err := recordtest.SeedEntry(ctx, tx, records, "LEGION-300", claim.RoleImplementer, record.RunEntry{Entry: 4}, opened); err != nil {
 			return err
 		}
@@ -265,8 +209,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 				return err
 			}
 		}
-		// The two roots that wait for their open child and for an unfinished link have given their
-		// slot back for that wait, as the admission pass leaves them (admit.releaseSlotsForWaits).
 		for _, key := range []string{"LEGION-170", "LEGION-180"} {
 			if err := records.ReleaseSlotForWait(ctx, tx, key, releasedAt); err != nil {
 				return err
@@ -322,7 +264,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		observedClaim(t, "LEGION-300", "LEGION-300", claim.RoleImplementer, supervise.StateWorking),
 		observedClaim(t, "LEGION-300", "LEGION-300", claim.RolePlanner, supervise.StateRetired),
 		observedClaim(t, "LEGION-301", "LEGION-300", claim.RolePlanner, supervise.StateLaunching),
-		// LEGION-302's tester and LEGION-190's architect stand with no phases row naming them.
 		observedClaim(t, "LEGION-302", "LEGION-300", claim.RoleTester, supervise.StateWorking),
 		observedClaim(t, "LEGION-303", "LEGION-300", claim.RoleImplementer, supervise.StateIdle),
 		observedClaim(t, "LEGION-303", "LEGION-300", claim.RoleReviewer, supervise.StateReady),
@@ -331,10 +272,8 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		observedClaim(t, "LEGION-175", "LEGION-170", claim.RoleImplementer, supervise.StateWorking),
 		observedClaim(t, "LEGION-175", "LEGION-170", claim.RolePlanner, supervise.StateFailed),
 		observedClaim(t, "LEGION-306", "LEGION-300", claim.RoleImplementer, supervise.StateSuspended),
-		// Two claims on issues the workflow does not record, an operator's spawns.
 		observedClaim(t, "LEGION-7", "LEGION-7", claim.RoleArchitect, supervise.StateLaunching),
 		observedClaim(t, "LEGION-8", "LEGION-8", claim.RoleImplementer, supervise.StateWorking),
-		// The daemon's own controller, which holds a claim on no issue.
 		{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 1, State: supervise.StateReady},
 	} {
 		if err := r.claims.PutClaim(ctx, c); err != nil {
@@ -346,8 +285,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	}
 }
 
-// readOnly runs read in a repeatable-read, read-only transaction of the rig's store, the snapshot
-// the state route reads in, and rolls it back.
 func (r *observedRig) readOnly(t *testing.T, read func(ctx context.Context, tx pgx.Tx)) {
 	t.Helper()
 	ctx := context.Background()
@@ -403,8 +340,6 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 			}
 		}
 
-		// Every key the seed records, a Dispatch issue the daemon does not record, and a key
-		// nothing names.
 		keys := append(slices.Clone(r.keys), "LEGION-900", "LEGION-404")
 		phases, err := r.scoped.AllPhases(ctx, tx, "LEGION")
 		if err != nil {
@@ -470,9 +405,6 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 	})
 }
 
-// listedPullRequest is pr as the state reads it, as JSON: without SettledHeads, which
-// PullRequestsOf loads none of and the state shows none of (HeadRun.Settled is never JSON), and
-// without the unexported mark of the read that made it, which JSON leaves out.
 func listedPullRequest(t *testing.T, pr record.PullRequest) string {
 	t.Helper()
 	pr.SettledHeads = nil
@@ -483,10 +415,6 @@ func listedPullRequest(t *testing.T, pr record.PullRequest) string {
 	return string(encoded)
 }
 
-// listedPhases is rows with only the columns AllPhases reads (record.Postgres.AllPhases): the
-// issue, the role, the claim, the handoff commit, the pass, the handoff record and its version,
-// the rounds, the counts of the moves back, the review decision, the entry and the step the row
-// runs, its task and its place.
 func listedPhases(rows []record.PhaseRow) []record.PhaseRow {
 	listed := make([]record.PhaseRow, len(rows))
 	for i, row := range rows {
@@ -588,7 +516,6 @@ func TestTheObservedViewIsTheFullStatesObservedPart(t *testing.T) {
 			treeless++
 		}
 	}
-	// The comparison is over every shape the view carries, so a view that dropped one is seen.
 	if architects < 3 || workers < 9 || slotted < 5 || waiting < 2 || unrecorded != 2 || treeless != 2 || len(observed.Admission.Waiting) == 0 || len(observed.Admission.Held) == 0 {
 		t.Fatalf("the full state holds %d architects, %d workers, %d slots, %d waits, %d unrecorded and %d tree-less issues, %d waiting and %d held: the seed shows too little to compare",
 			architects, workers, slotted, waiting, unrecorded, treeless, len(observed.Admission.Waiting), len(observed.Admission.Held))
@@ -628,7 +555,6 @@ func TestTheObservedViewIsOneSnapshot(t *testing.T) {
 		t.Fatalf("begin the state's snapshot: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// The snapshot is taken at the transaction's first statement, as the route's own is.
 	var listed int
 	if err := tx.QueryRow(ctx, `select count(*) from issues`).Scan(&listed); err != nil {
 		t.Fatalf("take the snapshot: %v", err)
@@ -661,7 +587,6 @@ func TestTheObservedViewIsOneSnapshot(t *testing.T) {
 	})
 }
 
-// sameJSON fails the test unless want and got encode to the same bytes.
 func sameJSON(t *testing.T, what string, want, got any) {
 	t.Helper()
 	wantJSON, err := json.Marshal(want)

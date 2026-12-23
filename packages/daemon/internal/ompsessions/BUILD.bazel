@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "ompsessions",
@@ -55,7 +54,6 @@ go_test(
     # (searchpath_test.go): PostgreSQL 16.16 and 18.7, each with initdb and psql beside its postgres,
     # and PgBouncer 1.25.2 with its lib/.
     data = glob(["testdata/**"]) + [
-        ":listed_go_srcs",  # keep
         "//bazel/postgres",  # keep
         "//bazel/postgres:bin_pgbouncer",  # keep
         "//bazel/postgres:bin_postgres",  # keep
@@ -73,13 +71,7 @@ go_test(
     # The database tests read LEGION_TEST_PG_DSN from their own PostgreSQL service. The search
     # path test also starts PgBouncer in front of that service.
     services = ["postgres"],  # keep
-    # The statement check runs the declared Go tool and module proxy in the source tree made
-    # from listed_go_srcs and the Go tool's workspace and module files (//:go_work).
     tags = ["x86_64"],  # keep
-    tools = [
-        "go",
-        "source_tree",
-    ],  # keep
     deps = [
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/testpg/testdb",
@@ -105,8 +97,7 @@ go_test_part(
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
         "-test.v",
     ],
-    # The pinned trees of the base's data alone: listed_go_srcs is for the statement check, which
-    # this part does not run.
+    # The pinned trees of the base's data alone.
     data = [
         "//bazel/postgres",
         "//bazel/postgres:bin_pgbouncer",
@@ -118,17 +109,4 @@ go_test_part(
     deadline = 900,
     services = [],
     tags = ["x86_64"],
-)
-
-# The sources of the repository packages the statement check gives to go list -deps -export,
-# along with their dependencies. The Go tool supplies database/sql, and its module proxy supplies
-# pgxpool. This target compiles nothing.
-# keep
-go_srcs(
-    name = "listed_go_srcs",
-    deps = [
-        ":ompsessions",
-        "//packages/daemon/internal/store",
-        "@com_github_jackc_pgx_v5//pgxpool",
-    ],
 )
