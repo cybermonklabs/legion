@@ -185,13 +185,15 @@ func actRowBindExactTS(
 // holds it in source, for a time the write derived rather than took from its clock, which no window
 // holds: a token's expires_at, 90 days after its mint where the mint names none (migration
 // 20261222114300_agent_token_expiry at B ccd91893 and H). It declares nothing where either row or
-// either answer holds none, as on W, whose token tables have no such column.
+// either answer holds none, as on W, whose token tables have no such column. The two row times
+// are the binding's expected values, so the copy of the answer a keyed write stores, holding the
+// same two times, binds to the same rows (timeBinding).
 func actRowBindOwnRowTS(built *identifierBuiltRequest, lRoot, rRoot any, path, source string, lt, rt *time.Time) {
 	if lt == nil || rt == nil || !actRowHasNonNullPath(lRoot, rRoot, path) {
 		return
 	}
 	lWant, rWant := *lt, *rt
-	built.TimestampPaths[path] = identifierTimestampBinding{SourceColumn: source, Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+	built.TimestampPaths[path] = identifierTimestampBinding{SourceColumn: source, LeftExpected: lWant, RightExpected: rWant, Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 		at := func(v any, want time.Time) bool {
 			s, ok := v.(string)
 			got, err := time.Parse(time.RFC3339Nano, s)
@@ -2507,4 +2509,49 @@ func TestActRowTokenListBindsEachTokenAsItsExchangeLeftIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestActRowStoredTokenExpiryBindsToEachSidesOwnRow holds the copy of a token answer that a keyed
+// write stores in request_keys to the binding of the answer's expires_at (actRowBindOwnRowTS): each
+// side's stored expiry, its own row's, binds in the stored JSON and in the stored bytes, and a
+// stored expiry another than its row's stays a difference.
+func TestActRowStoredTokenExpiryBindsToEachSidesOwnRow(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	lExpires, rExpires := start.Add(-2*time.Hour).AddDate(0, 0, 90), start.Add(-90*time.Minute).AddDate(0, 0, 90)
+	body := func(expires time.Time) []byte {
+		return []byte(fmt.Sprintf(`{"name":"renamed","expires_at":%q}`+"\n", expires.Format(time.RFC3339Nano)))
+	}
+	stored := func(b []byte) map[string][]r4TableRow {
+		return map[string][]r4TableRow{"request_keys": {{Key: "key=actrow-token-patch", Columns: map[string]any{
+			"operation": "added",
+			"after":     map[string]any{"response": identifierEffectPayload(b)},
+		}}}}
+	}
+	compare := func(t *testing.T, rStored time.Time) identifierComparisonResult {
+		t.Helper()
+		lBody, rBody := body(lExpires), body(rExpires)
+		lRoot, lErr := decodeStrictJSON(lBody)
+		rRoot, rErr := decodeStrictJSON(rBody)
+		if lErr != nil || rErr != nil {
+			t.Fatalf("decode the answers: %v %v", lErr, rErr)
+		}
+		built := identifierBuiltRequest{TimestampPaths: map[string]identifierTimestampBinding{}}
+		actRowBindOwnRowTS(&built, lRoot, rRoot, "$.expires_at", "agent_tokens.expires_at", &lExpires, &rExpires)
+		return actRowCompareEffects(actRowEffectAnswer(lBody, nil, lWin, stored(lBody), nil), actRowEffectAnswer(rBody, nil, rWin, stored(body(rStored)), nil), built, newIdentifierIDBinder())
+	}
+	const storedAt = ".after.response.json.expires_at"
+	res := compare(t, rExpires)
+	if !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+		return strings.HasSuffix(b.Path, storedAt) && b.Kind == "own-row-timestamp" && b.Source == "agent_tokens.expires_at"
+	}) {
+		t.Fatalf("each side's stored expiry, its own row's, must bind: %v %v", res.Differences, res.Bindings)
+	}
+	res = compare(t, rExpires.Add(time.Microsecond))
+	if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, storedAt+" ") }) {
+		t.Fatalf("a stored expiry another than its row's must stay a difference: %v", res.Differences)
+	}
+	t.Logf("must-fail control: %v", res.Differences)
 }
