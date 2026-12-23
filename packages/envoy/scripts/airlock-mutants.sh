@@ -1,116 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/airlock-mutants.sh
-#
-# Proves that the airlock's tests and the Lean proofs catch a defect, which is the whole claim
-# behind a model that is only as good as the test tying it to the Go functions, and behind a
-# proxy whose wire handling no model covers, and behind the NATS grants, layouts and verifier,
-# which no model covers either. Each file of internal/cipher/proxyrules/testdata/mutants,
-# of internal/cipher/proxy/testdata/mutants, of internal/cipher/policy/testdata/mutants and of
-# internal/cipher/requests/testdata/mutants, and each nats-*.patch of the testdata/mutants of a
-# package NATS_MUTANT_PACKAGES names, is one defect as a unified diff. For each, this script copies
-# packages/envoy to a directory under $TMPDIR (a fresh one, or for a nats-* mutant the fixed one
-# below), applies that one patch there with patch -p1, and requires the copy to fail:
-#
-#   - a Go mutant (go-*.patch) must fail the comparison fuzz test over the committed seed
-#     corpus, run as `go test -run FuzzAirlock ./internal/cipher/proxyrules/` with AIRLOCK_MODEL
-#     naming the model this checkout already built;
-#   - a model mutant (lean-*.patch) must fail `lake build` in the copy, because a proof no
-#     longer holds, or, when it still builds, fail that same comparison against the mutated
-#     model. The line says which of the two caught it, and for the build, the theorems of
-#     Airlock/Proofs.lean its errors are in. A build that fails in another file (the model or
-#     the program around it) is a mutant that does not build, and fails the run rather than
-#     counting as caught;
-#   - by default, a proxy mutant (proxy-*.patch, internal/cipher/proxy/testdata/mutants) must fail
-#     the tests its own header names, one `# must fail: <Test>` line each, in both runs of the
-#     package's TestMain: the run of an HTTP/1.1 client and the run of an h2-only one. It is
-#     caught only when every named test ran and failed in each of the two runs: a failure of any
-#     other test is not counted. A named test that passed or skipped in either run is a hole.
-#     A named test that did not run (a misspelt or removed name) or ended with no verdict is refused.
-#     For a run with no verdict, the line reports a deadline or kill, or says the binary ended
-#     before the test gave a verdict. A patch that names no test is refused. These are the
-#     defects of what the model does not cover: how a request on the wire, an HTTP/2 stream
-#     among them, reaches the decision, and what the proxy carries after it.
-#     If the defect affects only one protocol, add `# fails in: http/1.1` or `# fails in: h2`
-#     to the header and say why. The script then requires each named test to fail in that run
-#     and does not run the other protocol on the patched copy. The unpatched tests must still
-#     pass in both runs. The script refuses any other value, more than one `# fails in:` line,
-#     or a `# fails in:` line in a policy or requests mutant.
-#   - a policy mutant (policy-*.patch, internal/cipher/policy/testdata/mutants) is held to the same
-#     rule against ./internal/cipher/policy/, in one run: every test its `# must fail: <Test>`
-#     lines name must run and fail. These are defects of what the policy load fingerprints, which
-#     a live grant is held to at its release.
-#   - a requests mutant (requests-*.patch, internal/cipher/requests/testdata/mutants) is held to
-#     the same rule against ./internal/cipher/requests/, whose tests need the Postgres
-#     BROKER_TEST_DATABASE_URL names. Where it names none, the mutant is not run: its line says
-#     UNKNOWN, and the run exits 3, since a mutant nobody ran is neither caught nor missed and a
-#     check that reads this script must not take the run for a pass. --skip-database-mutants
-#     makes that a choice: each such mutant's line says SKIPPED, the run lists them at its end,
-#     and they alone no longer make it exit 3.
-#   - every proxy, policy and requests mutant's named tests are run first on an unpatched copy of
-#     the tree, in each run they are held to, and must pass there. One that fails there - a
-#     database that refuses connections, a test already broken on the head - would read as a
-#     catch once the mutant is applied, so the mutant is not run: its line says UNKNOWN ("its
-#     named tests fail without the mutant"), names each test and run that did not pass, and the
-#     run exits 3. A run in which no mutant ran at all exits 3 too.
-#   - each named test of a proxy, policy or requests mutant runs in a test binary run of its own,
-#     in each run it is held to, under a deadline of its own (-test.timeout, from
-#     AIRLOCK_MUTANT_RUN_TIMEOUT, 90s by default) and a kill a minute past it. A proxy run sets
-#     AIRLOCK_PROXY_TEST_PROTOCOL, so TestMain runs that one protocol alone. One go test of all the
-#     named tests would not do: a row whose wait gives up in the HTTP/1.1 run spends the deadline
-#     of every later named test, which then fails at once whatever the mutant does, and go test
-#     kills the binary in the h2 run before that run gives a verdict, so the catch would rest on
-#     the HTTP/1.1 run of the first named test alone.
-#   - a NATS mutant (nats-*.patch) names in its header each package whose tests must fail, one
-#     `# package: ./<dir>/` line each (a directory of packages/envoy, such as ./natsgrant/ or
-#     ./infra/core/), each followed by one `# must fail: <Test>` line per test of that package. A
-#     test may be a subtest, Test<Name>/<row> or Test<Name>/<group>/<row>, each level only letters,
-#     digits, _ and -, so -test.run takes its levels as written, each anchored; its verdict is the
-#     `--- FAIL: <full name>` line at any indent. Every line of the header, the lines before the
-#     unified diff, is one of those, but the first, which may be `# <name>: <the defect>`. A header
-#     that names no package, a package that names no test, a name two patches share or a line of
-#     another form is refused before anything runs, and the run exits 2. The mutant is caught only
-#     when every named test fails.
-#     Each named test first runs on the original, one unpatched copy of packages/envoy per run of
-#     this script at the fixed path $TMPDIR/airlock-mutants/original, so Go's build cache, keyed by
-#     a package's directory, serves its compiles from one run to the next. There each (package,
-#     test) runs once per run, under AIRLOCK_MUTANT_BASELINE_TIMEOUT (30m by default), and a pass
-#     prints `BASELINE: <package> <test> <seconds>`, the seconds the test's own verdict line gives.
-#     A baseline that fails, skips or gives no verdict leaves the mutant UNKNOWN. The patched copy
-#     is one more fixed path, $TMPDIR/airlock-mutants/copy, made again from the original for each
-#     mutant with the same tar: the script applies the patch there, builds each named package,
-#     runs each named test under a deadline of twice its baseline plus testwait's 30s, or
-#     AIRLOCK_MUTANT_RUN_TIMEOUT where that is longer, and prints it as
-#     `DEADLINE: <package> <test> <seconds>s`. It then reverses the patch with the tool that
-#     applied it and requires the copy to equal the original again, else the mutant fails. A named
-#     test that passes, skips or does not run on the patched copy is a hole; one that gives no
-#     verdict, or a package or calloutd that does not build, leaves the mutant UNKNOWN, never
-#     caught. A package under ./infra/ is built from the copy's infra module with GOWORK=off, whose
-#     replace of the envoy module names the copy's own packages/envoy. Before ./infra/core/'s test
-#     binary, whose live tests start calloutd, the script builds calloutd from that same tree into
-#     <tree>/.test-bin/calloutd, outside the test's deadline, and gives each of its test runs
-#     cmdtest's ENVOY_TEST_BINARIES manifest naming it, with TEST_SRCDIR at the tree, so no test
-#     builds a command itself and none starts a calloutd built from another tree. Two runs would
-#     share those two trees, and each one's exit removes them, so a run with a NATS mutant holds
-#     $TMPDIR/airlock-mutants.lock from before its first build to its exit; while another process
-#     holds it, the run exits 2 naming it, having built and removed nothing.
-#
-# A mutant nothing catches is a hole in the tests or in the proofs, and this script fails on
-# it. The patches are never applied to this repository: every one is applied inside the copy,
-# and the run ends with jj's or git's status of the repository to show it is untouched.
-#
-# Usage: packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [<name>...]
-#        with no name, every mutant of the four testdata/mutants directories and every
-#        nats-*.patch of a NATS_MUTANT_PACKAGES package's; a name is a patch's file name, with or
-#        without the .patch suffix (for example go-carries-value).
-#
-# Needs go, GNU patch or git (the patches are plain unified diffs, and `git apply -p1` applies
-# them where patch is not installed), coreutils timeout for the proxy, policy, requests and NATS
-# mutants, diff and flock for the NATS mutants, and, for the model mutants, lake from the Lean
-# toolchain this environment names (ELAN_HOME and PATH are taken as they are); a missing tool
-# exits 2. The Go mutants need the built model, and the proxy, policy, requests and NATS mutants
-# need none. One PASS:, FAIL:, UNKNOWN: or SKIPPED: line per mutant, beside the NATS mutants'
-# BASELINE: and DEADLINE: lines; the exit is 1 when any mutant was not caught, else 3 when any was
-# not run (UNKNOWN), else 0.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -122,10 +10,6 @@ PROXY_MUTANT_DIR="$ENVOY_DIR/internal/cipher/proxy/testdata/mutants"
 POLICY_MUTANT_DIR="$ENVOY_DIR/internal/cipher/policy/testdata/mutants"
 REQUESTS_MUTANT_DIR="$ENVOY_DIR/internal/cipher/requests/testdata/mutants"
 MODEL="$AIRLOCK_PKG_DIR/lean/.lake/build/bin/airlock-model"
-# The packages, each a directory of packages/envoy, whose testdata/mutants hold the nats-*.patch
-# mutants. airlock-mutants-apply.test.sh holds this list without infra/routes, where only
-# airlock-mutants.test.sh's fixture tree holds patches, and its Bazel data holds the all_files of
-# each package that holds a patch or a file one changes.
 NATS_MUTANT_PACKAGES=(
 	natsgrant
 	natslayout
@@ -139,13 +23,10 @@ NATS_MUTANT_PACKAGES=(
 	infra/barrierread
 	infra/routes
 )
-# A NATS mutant's two trees sit at fixed paths, so every build of one package reads the same
-# directory and Go's build cache serves it from one mutant, and one run, to the next.
 NATS_DIR="${TMPDIR:-/tmp}/airlock-mutants"
 ORIGINAL="$NATS_DIR/original"
 COPY="$NATS_DIR/copy"
 CALLOUTD_MANIFEST='{"command":"calloutd","binaries":[{"flags":[],"path":".test-bin/calloutd"}]}'
-# The tree whose calloutd run_named_test gives the test it runs, or empty for none.
 CALLOUTD_ROOT=""
 
 usage() {
@@ -240,10 +121,6 @@ if ! command -v patch >/dev/null 2>&1 && ! command -v git >/dev/null 2>&1; then
 	exit 2
 fi
 
-# duration_seconds prints the whole seconds of a deadline written in whole seconds (s) or minutes
-# (m), and answers 1 for another form or for one that testwait cannot use: testwait gives up 30s
-# before the test binary's deadline, so a deadline of 30s or less would make a wait give up as it
-# begins. The upper bound is the largest whole number of seconds Go's time.Duration can hold.
 duration_seconds() {
 	local seconds=0
 	if [[ "$1" =~ ^0*([0-9]+)([sm])$ && ${#BASH_REMATCH[1]} -le 10 ]]; then
@@ -258,8 +135,6 @@ duration_seconds() {
 	echo "$seconds"
 }
 
-# A row that gives up under the default run deadline fails 60s into its run. A NATS mutant's
-# baseline has a deadline of its own, since its unpatched run is what sizes the patched one.
 RUN_TIMEOUT="${AIRLOCK_MUTANT_RUN_TIMEOUT-90s}"
 if ! run_seconds="$(duration_seconds "$RUN_TIMEOUT")"; then
 	printf 'airlock-mutants: invalid AIRLOCK_MUTANT_RUN_TIMEOUT %q: use whole seconds (s) or minutes (m), greater than 30s and at most 9223372036s\n' "$RUN_TIMEOUT" >&2
@@ -271,10 +146,6 @@ if ! baseline_seconds="$(duration_seconds "$BASELINE_TIMEOUT")"; then
 	exit 2
 fi
 
-# apply_patch applies one mutant inside the copy, never in the repository. GNU patch is the
-# tool the patches are written for; git apply reads the same unified diff, and is what this
-# script uses where patch is not installed. patch keeps no .orig of a file the patch meets at an
-# offset, since a NATS mutant's copy must equal the unpatched tree once the patch is reversed.
 apply_patch() {
 	local copy="$1" patch_file="$2" log="$3"
 	if command -v patch >/dev/null 2>&1; then
@@ -284,7 +155,6 @@ apply_patch() {
 	fi
 }
 
-# reverse_patch takes one mutant back out of the copy, with the tool apply_patch chose.
 reverse_patch() {
 	local copy="$1" patch_file="$2" log="$3"
 	if command -v patch >/dev/null 2>&1; then
@@ -294,8 +164,6 @@ reverse_patch() {
 	fi
 }
 
-# nats_mutant_files prints each <name>.patch of a NATS_MUTANT_PACKAGES package's testdata/mutants,
-# one per line.
 nats_mutant_files() {
 	local dir
 	for dir in "${NATS_MUTANT_PACKAGES[@]}"; do
@@ -305,9 +173,6 @@ nats_mutant_files() {
 	done
 }
 
-# mutant_file is the patch a mutant's name names: a proxy-*, policy-* or requests-* mutant's under
-# that package's own testdata, a nats-* mutant's under the testdata of the NATS_MUTANT_PACKAGES
-# package that holds it, every other under the airlock's.
 mutant_file() {
 	case "$1" in
 	proxy-*) echo "$PROXY_MUTANT_DIR/$1.patch" ;;
@@ -318,8 +183,6 @@ mutant_file() {
 	esac
 }
 
-# The mutants to run: the names given, else every patch of the four testdata/mutants and every
-# nats-*.patch, in name order within each directory.
 mutants=()
 if [[ ${#names[@]} -gt 0 ]]; then
 	for name in "${names[@]}"; do
@@ -344,9 +207,6 @@ else
 	done
 fi
 
-# nats_plan prints each (package, test) the header of <name>'s patch <file> names, one
-# "<package> <test>" line each in the header's order, or says on stderr what is wrong with the
-# header and answers 1. Only the lines before the unified diff are the header.
 nats_plan() {
 	local name="$1" patch_file="$2" line value package="" packages=" " tests=0 number=0
 	while IFS= read -r line; do
@@ -408,8 +268,6 @@ nats_plan() {
 	fi
 }
 
-# database_mutant_unrun answers whether <name> is a mutant whose tests need the Postgres
-# BROKER_TEST_DATABASE_URL names, on a run where it names none.
 database_mutant_unrun() {
 	[[ "$1" == requests-* && -z "${BROKER_TEST_DATABASE_URL:-}" ]]
 }
@@ -458,8 +316,6 @@ if [[ "$needs_trees" == true ]] && ! command -v flock >/dev/null 2>&1; then
 	echo "airlock-mutants: flock is not on PATH, so no NATS mutant's trees can be held against another run" >&2
 	exit 2
 fi
-# Two runs would share the trees under NATS_DIR, and the EXIT trap below removes them, so the lock
-# is taken before that trap is set: a run refused here leaves the other run's trees as they are.
 if [[ "$needs_trees" == true ]]; then
 	exec {nats_lock}>"$NATS_DIR.lock"
 	if ! flock -n "$nats_lock"; then
@@ -477,10 +333,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# copy_envoy writes a copy of packages/envoy, or of the tree <from> names, into
-# <dest>/packages/envoy, laid out as in the repository so the patches' own a/packages/envoy/...
-# paths apply with patch -p1. A Go mutant takes no copy of the Lean build directory: it compares
-# against the model this checkout already built, and .lake is the biggest thing in the tree.
 copy_envoy() {
 	local dest="$1" with_lake="$2" from="${3:-$ENVOY_DIR}"
 	mkdir -p "$dest/packages"
@@ -492,36 +344,24 @@ copy_envoy() {
 	fi
 }
 
-# compare runs the comparison fuzz test over the seed corpus in <copy>, against <model>, and
-# answers 0 when the two sides disagreed, 1 when they agreed, 2 when the test did not run.
 compare() {
 	local copy="$1" model="$2" log="$3"
 	if (cd "$copy/packages/envoy" && GOWORK=off AIRLOCK_MODEL="$model" \
 		go test -count=1 -run FuzzAirlock ./internal/cipher/proxyrules/) >"$log" 2>&1; then
 		return 1
 	fi
-	# A non-zero exit is the mutant caught only when the comparison itself failed; a copy
-	# that does not build or a model that does not answer is a broken run, not a catch.
 	if grep -q -- '--- FAIL: FuzzAirlock' "$log"; then
 		return 0
 	fi
 	return 2
 }
 
-# failing_seed names the first corpus seed the comparison failed on, for the PASS: line, or the
-# fixed cases FuzzAirlock compares before its corpus when the failure came from one of those.
 failing_seed() {
 	local seed
 	seed="$(sed -n 's|^ *--- FAIL: FuzzAirlock/\([^ ]*\).*|\1|p' "$1" | head -n 1)"
 	echo "${seed:-none, but a fixed case before the corpus}"
 }
 
-# failed_proofs reads a failed `lake build` log of the copy's Lean project <lean dir> and sets
-# FAILED_THEOREMS to the theorem of Airlock/Proofs.lean each error is in, once each in the order
-# first named, read off the line the error names, and OUTSIDE to each error in another file. A
-# mutant is caught by the build only when a proof no longer holds: an error in the model or in
-# the program that runs it is a mutant that does not build, which would otherwise read as a
-# catch.
 failed_proofs() {
 	local lean_dir="$1" log="$2" file line theorem
 	FAILED_THEOREMS=""
@@ -540,34 +380,16 @@ failed_proofs() {
 	done < <(sed -n 's|^error: \([^:]*\):\([0-9][0-9]*\):.*|\1:\2|p' "$log")
 }
 
-# must_fail lists the tests a proxy, policy or requests mutant's header names, one
-# `# must fail: <Test>` line each.
 must_fail() {
 	sed -n 's|^# must fail: \(Test[A-Za-z0-9_]*\)[[:space:]]*$|\1|p' "$1"
 }
 
-# build_tests compiles one copy's test binary. The caller decides whether to cache it.
 build_tests() {
 	local copy="$1" package="$2" bin="$3" log="$4"
 	(cd "$copy/packages/envoy" && GOWORK=off go test -c -o "$bin" "$package") >"$log" 2>&1 || return 1
 	[[ -x "$bin" ]]
 }
 
-# run_named_test runs <test> alone in <bin>, from its package's own directory as go test runs a
-# test binary, under a deadline of <seconds> (the run's, when not given) and a kill a minute past
-# it, with AIRLOCK_PROXY_TEST_PROTOCOL set to <protocol>, or unset for none. A subtest runs by each
-# level of its name, anchored. Where CALLOUTD_ROOT names a tree, the run gets cmdtest's
-# ENVOY_TEST_BINARIES manifest of the calloutd built into it, with TEST_SRCDIR at that tree and no
-# TEST_WORKSPACE, which testcheckout would otherwise read as a Bazel runfiles tree. It sets RESULT
-# to what the test reported - failed, passed, skipped, no verdict (it began and gave none) or did
-# not run - read off the verdict line of its full name at any indent, as go test indents a
-# subtest's, and REASON to words that say why, where there are any: for no verdict, whether go
-# test's alarm or the guard's kill ended the run (the alarm's line in the log, or timeout's status
-# 124 or 137), or the binary ended on its own, with its exit status. The exit code alone cannot
-# tell a test that failed from a binary that timed out, crashed or never ran the test. A proxy run
-# whose one banner does not name <protocol> did not run as asked, so a TestMain that ignores the
-# variable cannot pass for a catch. DURATION is the whole seconds, rounded up, that the verdict
-# line of the top-level test gives, the time the binary's own deadline counts, or 0.
 run_named_test() {
 	local copy="$1" package="$2" bin="$3" log="$4" test="$5" protocol="$6" seconds="${7:-$run_seconds}"
 	local status=0 line
@@ -607,7 +429,6 @@ run_named_test() {
 		RESULT=skipped
 	elif grep -Fxq "=== RUN   $test" "$log"; then
 		RESULT="no verdict"
-		# GNU timeout returns 124 when its deadline expires or 137 after SIGKILL.
 		if grep -q '^panic: test timed out after' "$log" || [[ "$status" == 124 || "$status" == 137 ]]; then
 			REASON=": its deadline or a kill ended it"
 		else
@@ -618,11 +439,6 @@ run_named_test() {
 	fi
 }
 
-# check_named_tests runs each of <tests> in each run of RUNS (a protocol, or "" for a package
-# with one run) with run_named_test, and answers 0 when every run gave <expected>, 1 when one
-# gave another verdict (passed, failed or skipped), and 2 when one did not run or gave no verdict.
-# MISSED is set to each run that did not give <expected>, and MISSED_LOG to the log that says why:
-# the first run that did not run or gave no verdict, else the first that missed.
 check_named_tests() {
 	local copy="$1" package="$2" tests="$3" bin="$4" logs="$5" expected="$6"
 	local test protocol log run verdict=0
@@ -656,19 +472,12 @@ check_named_tests() {
 	return "$verdict"
 }
 
-# package_slug names a file of <package>: its directory, with dashes for its slashes.
 package_slug() {
 	local slug="${1#./}"
 	slug="${slug%/}"
 	echo "${slug//\//-}"
 }
 
-# nats_build builds <package>'s test binary <bin> from the tree under <root>, logging to <log>: a
-# package under ./infra/ from the tree's infra module, whose replace of the envoy module names the
-# tree's own packages/envoy, every other from packages/envoy, each with GOWORK=off so that no
-# go.work binds another tree. For ./infra/core/ it first builds calloutd from that same tree into
-# <root>/.test-bin, the binary run_named_test's manifest names. It answers 1 when calloutd did not
-# build and 2 when the test binary did not.
 nats_build() {
 	local root="$1" package="$2" bin="$3" log="$4" module="$1/packages/envoy" target="$2"
 	mkdir -p "$(dirname "$bin")"
@@ -688,15 +497,8 @@ nats_build() {
 	fi
 }
 
-# The baselines of this run, by "<package> <test>": BASE_RESULT is run_named_test's RESULT,
-# BASE_NOTE its REASON, BASE_SECONDS a pass's DURATION and BASE_LOG the log of one that did not
-# pass. BASE_BIN is each package's test binary built from the original, empty where a build failed,
-# BASE_BUILD_NOTE says which, and BASE_BUILD_LOG holds its output.
 declare -A BASE_RESULT=() BASE_NOTE=() BASE_SECONDS=() BASE_LOG=() BASE_BIN=() BASE_BUILD_NOTE=() BASE_BUILD_LOG=()
 
-# nats_baseline runs <test> of <package> on the original once per run of this script, under
-# AIRLOCK_MUTANT_BASELINE_TIMEOUT, and prints a pass's BASELINE: line before its log is removed;
-# every later mutant that names the same test reads the result it left.
 nats_baseline() {
 	local package="$1" test="$2" key="$1 $2" bin log status=0
 	if [[ -n "${BASE_RESULT[$key]+set}" ]]; then
@@ -738,10 +540,6 @@ nats_baseline() {
 	fi
 }
 
-# run_nats_mutant runs the NATS mutant <name>, whose patch is <file>, begun at <started> seconds,
-# and prints its line: first the baselines of the tests its header names, then those tests on the
-# patched copy, made again from the original, each under the deadline its baseline sizes. Last it
-# reverses the patch and holds the copy to the original.
 run_nats_mutant() {
 	local name="$1" patch_file="$2" started="$3"
 	local entries=() entry package test key bin log status base deadline detail line=""
@@ -810,7 +608,6 @@ run_nats_mutant() {
 		*) holes+="${holes:+, }$package $test ($RESULT$REASON)" ;;
 		esac
 	done
-	# Only the original's binaries are run again; each patched one is tens of MB.
 	rm -rf -- "$WORK_DIR/copy-bins"
 	if [[ -z "$line" ]]; then
 		if [[ -n "$holes" ]]; then
@@ -821,9 +618,6 @@ run_nats_mutant() {
 			line="PASS: $name — caught by each test it names: $caught ($((SECONDS - started))s)"
 		fi
 	fi
-	# The next mutant gets a copy made again, so this holds the patch to be the only difference
-	# between the two trees: a patch that does not reverse, or a build or test that wrote into the
-	# tree, fails the mutant whatever its tests said.
 	if ! reverse_patch "$COPY" "$patch_file" "$WORK_DIR/$name.reverse.log"; then
 		line="FAIL: $name — the patch does not reverse in the copy: $(head -n 3 "$WORK_DIR/$name.reverse.log" | tr '\n' ' ')"
 	elif ! diff -rq --no-dereference "$ORIGINAL/packages/envoy" "$COPY/packages/envoy" >"$WORK_DIR/$name.diff" 2>&1; then
@@ -836,7 +630,6 @@ run_nats_mutant() {
 	esac
 }
 
-# The original is frozen once per run, before any mutant, so every baseline reads one tree.
 if [[ "$needs_trees" == true ]]; then
 	rm -rf -- "$ORIGINAL" "$COPY"
 	copy_envoy "$ORIGINAL" false
@@ -855,8 +648,6 @@ for name in "${mutants[@]}"; do
 		continue
 	fi
 	if [[ "$name" == proxy-* || "$name" == policy-* || "$name" == requests-* ]]; then
-		# Read only the header before the unified diff. Keep whole lines, so even an empty
-		# value or two identical lines cannot look like a missing or valid directive.
 		fails_in="$(sed -n '/^--- /q; /^# fails in:/p' "$patch_file")"
 		if [[ -n "$fails_in" && "$name" != proxy-* ]]; then
 			echo "FAIL: $name — '# fails in:' is allowed only in proxy mutant headers"
@@ -877,7 +668,6 @@ for name in "${mutants[@]}"; do
 			continue
 			;;
 		esac
-		# A mutant whose tests cannot run here is set aside before anything is copied or applied.
 		if database_mutant_unrun "$name"; then
 			if [[ "$SKIP_DATABASE_MUTANTS" == true ]]; then
 				echo "SKIPPED: $name — --skip-database-mutants: its tests need the Postgres BROKER_TEST_DATABASE_URL names, and it names none"
@@ -888,8 +678,6 @@ for name in "${mutants[@]}"; do
 			fi
 			continue
 		fi
-		# RUNS is each run a named test is held to: the two protocols of the proxy package's
-		# TestMain, or the one run of a package whose TestMain runs its suite once.
 		RUNS=("")
 		case "$name" in
 		policy-*) package=./internal/cipher/policy/ ;;
@@ -912,7 +700,6 @@ for name in "${mutants[@]}"; do
 		package_name="${package%/}"
 		unpatched_bin="$unpatched/${package_name##*/}.test"
 		unpatched_build_log="$unpatched_bin.build.log"
-		# Cache the build log even on failure, so later mutants do not retry the build.
 		if [[ ! -f "$unpatched_build_log" ]]; then
 			build_tests "$unpatched" "$package" "$unpatched_bin" "$unpatched_build_log" || true
 		fi
@@ -969,7 +756,6 @@ for name in "${mutants[@]}"; do
 			failures=$((failures + 1))
 			;;
 		esac
-		# Only the unpatched binaries are run again; each mutant's own one is tens of MB.
 		rm -f -- "$bin"
 		continue
 	fi
@@ -1025,16 +811,10 @@ fi
 if [[ ${#unrun[@]} -gt 0 ]]; then
 	echo "UNKNOWN: ${#unrun[@]} mutant(s) not run, so neither caught nor missed: ${unrun[*]}; a requests-* mutant needs BROKER_TEST_DATABASE_URL to name a Postgres server that answers (or --skip-database-mutants to leave it out on purpose), a mutant whose named tests fail without it needs those tests fixed first, and a nats-* mutant whose patched copy did not build or gave no verdict needs that build fixed or a longer AIRLOCK_MUTANT_RUN_TIMEOUT"
 fi
-# A run that left every mutant out, by --skip-database-mutants or for any other reason, caught
-# nothing at all, which is no pass either.
 if [[ $ran -eq 0 ]]; then
 	echo "UNKNOWN: no mutant ran, so the run caught nothing"
 fi
 
-# Last, the assurance that this run changed nothing here: every patch was applied inside
-# WORK_DIR, or a NATS mutant's inside COPY, both of which the EXIT trap removes, and never in the
-# repository. jj's status where the checkout is a jj repository and git's where it is a git one,
-# such as a git worktree; neither decides the exit, which is the mutants' alone.
 patched_under="$WORK_DIR"
 if [[ "$needs_trees" == true ]]; then
 	patched_under="$WORK_DIR or $COPY"

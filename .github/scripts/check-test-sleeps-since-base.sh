@@ -59,7 +59,6 @@ envoy_packages=(
   internal/testnats/cmd/loopbackhost
   internal/testnats/cmd/natsd
   internal/testnats/hooktest
-  internal/testnats/hooktest/skiponly
   internal/topology
   internal/topology/realhub
   internal/weborigin
@@ -145,7 +144,7 @@ golangci="$scratch/golangci-lint"
 GOWORK=off GOFLAGS='' go -C "$pinned_module" build -o "$golangci" github.com/golangci/golangci-lint/v2/cmd/golangci-lint ||
   refuse "go build of golangci-lint from $pinned_module failed"
 
-# A package such as hooktest/skiponly has no Go file without odatrace. Giving it to golangci-lint
+# A package such as hooktest has no Go file without odatrace. Giving it to golangci-lint
 # under natslive would fail before analysis; the unread-file check requires another pass to load it.
 list() {
   local tags=$1 module=$2
