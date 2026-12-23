@@ -129,10 +129,11 @@ type Decision struct {
 	// Expires is when the user expires: when the credential it was issued for does, and for a
 	// session or the operator no later than ten minutes after the decision (sessionLife,
 	// operatorLife).
-	Expires             time.Time
-	daemon              bool
-	fixedDaemonProjects []string
-	scopedDaemonDeletes []string
+	Expires                    time.Time
+	daemon                     bool
+	fixedDaemonProjects        []string
+	fixedWakeRetirementProject string
+	scopedDaemonDeletes        []string
 }
 
 // The credential kinds a request is decided as, the kind label of the decision counter.
@@ -566,6 +567,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 					return Decision{}, refuse(labelHeldToProjects, "invalid daemon wake retirement project").because(err)
 				}
 				grant.Publish = append(grant.Publish, allows[:]...)
+				decision.fixedWakeRetirementProject = row.Project
 				decision.scopedDaemonDeletes = append(decision.scopedDaemonDeletes, allows[:]...)
 			}
 		}

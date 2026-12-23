@@ -56,6 +56,8 @@ func TestFixedWakeRetirementThroughTheHub(t *testing.T) {
 		{name: "plant wildcard in the expected deletes", mode: "fixed", mutation: "expected wildcard", rejects: true},
 		{name: "plant peer wake in the expected deletes", mode: "fixed", mutation: "expected peer", rejects: true},
 		{name: "plant own wake with multiple projects", mode: "fixed", mutation: "expected own", projects: []string{"ACME", "PEER"}, rejects: true},
+		{name: "plant a wake pair without eligibility", mutation: "expected pair", rejects: true},
+		{name: "plant a wake pair with the wrong issuer", mode: "fixed", issuer: "second", mutation: "expected pair", rejects: true},
 		{name: "omit the generation expectation and add cleanup", client: "legion-go-ACME-wake-project/0123456789abcdefghijkl", mutation: "missing generation check", rejects: true},
 		{name: "plant old cleanup allow on a generation", client: "legion-go-ACME-wake-project/0123456789abcdefghijkl", mutation: "generation cleanup", rejects: true},
 		{name: "drop alternate", mode: "fixed", mutation: "drop alternate", rejects: true},
@@ -126,6 +128,9 @@ func TestFixedWakeRetirementThroughTheHub(t *testing.T) {
 					d.Grant.Publish = append(d.Grant.Publish, deletePrefix+"*")
 				case "inject unscoped":
 					d.Grant.Publish = append(d.Grant.Publish, deletePrefix+own)
+				case "expected pair":
+					d.Grant.Publish = append(d.Grant.Publish, deletePrefix+own, deletePrefix+alternate)
+					d.scopedDaemonDeletes = append(d.scopedDaemonDeletes, deletePrefix+own, deletePrefix+alternate)
 				case "expected wildcard", "expected peer", "expected own":
 					name := "*"
 					if row.mutation == "expected peer" {

@@ -89,10 +89,13 @@ func DaemonWakeRetirementAllows(project string) ([2]string, error) {
 
 // CheckDaemonDeletes checks the final grant against the subjects it must contain.
 // Generation and unscoped connections have neither fixed projects nor expected deletes.
-func CheckDaemonDeletes(grant Permissions, fixedProjects, expected []string) error {
+func CheckDaemonDeletes(grant Permissions, fixedProjects []string, retirementProject string, expected []string) error {
 	var wake [2]string
-	if len(fixedProjects) == 1 {
-		wake = consumernames.DaemonProjectWakeNames(fixedProjects[0])
+	if retirementProject != "" {
+		if len(fixedProjects) != 1 || fixedProjects[0] != retirementProject {
+			return fmt.Errorf("the wake retirement project is outside the verified fixed grant")
+		}
+		wake = consumernames.DaemonProjectWakeNames(retirementProject)
 	}
 	var base, alternate bool
 	for _, subject := range expected {
@@ -114,7 +117,7 @@ func CheckDaemonDeletes(grant Permissions, fixedProjects, expected []string) err
 			return fmt.Errorf("the daemon grant lacks an expected consumer DELETE allow")
 		}
 	}
-	if base != alternate {
+	if retirementProject != "" && (!base || !alternate) {
 		return fmt.Errorf("the expected fixed wake retirement DELETEs must name both consumers")
 	}
 	for _, allow := range grant.Publish {

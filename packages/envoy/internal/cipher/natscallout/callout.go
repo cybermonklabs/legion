@@ -704,7 +704,7 @@ func admit(account string, req Request, decision Decision, refused *Refusal) (*j
 		return nil, refused
 	}
 	if decision.daemon {
-		if err := natsgrant.CheckDaemonDeletes(decision.Grant, decision.fixedDaemonProjects, decision.scopedDaemonDeletes); err != nil {
+		if err := natsgrant.CheckDaemonDeletes(decision.Grant, decision.fixedDaemonProjects, decision.fixedWakeRetirementProject, decision.scopedDaemonDeletes); err != nil {
 			return nil, refuse(labelHeldToProjects, "invalid daemon consumer DELETE grant").because(err)
 		}
 	}
