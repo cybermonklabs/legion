@@ -38,6 +38,7 @@ spec:
         ${LABEL_DOMAIN}/cpu-qos: guaranteed
       annotations:
         ${LABEL_DOMAIN}/omp-session-title: ${SESSION_TITLE}
+        # Worker cluster
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
