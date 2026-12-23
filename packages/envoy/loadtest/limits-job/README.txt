@@ -842,7 +842,8 @@ inputs and
 The tools are a pinned measuring commit (MEASURE, which meta.json records), replaced only when a
 base's schema refuses it; the producing run that replaces it adds
   --env "TOOLS_REPLACES=<the replaced tools commit> <why, with the refusal's error line>"
-which COPY-TOOLS prints and meta.json keeps as tools.replaces.
+which COPY-TOOLS prints and meta.json keeps as tools.replaces. --env "COPY_NOTE=<text>" keeps what the
+maker records beside the inputs (an input that is gone, say) as meta.json's note.
 To restore it, add --env "TEMPLATE_SNAPSHOT=<object> <generation> <sha256>" from the producing run's
 COPY-STORED line, with the same shapes, writes, links read and workload staged (the same bytes: in/
 objects are deleted at 7 days, so a later run stages them again).

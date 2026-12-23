@@ -44,6 +44,7 @@ control produce-needs-extensions $T copy.sh 's/fail "the image/say "the image/' 
 control lineage-carried $T copy.sh 's/(if .base.commit == \$base then \[\] else \[\$base\] end)/[]/' lineage
 control tools-replaces-why $T copy.sh 's/\^\[0-9a-f\]{40}\\ +\[\^\\ \]/^[0-9a-f]{40}/' tools_replaces
 control tools-replaces-meta $T copy.sh 's/replaces: (if \$replaces == "" then null/replaces: (if true then null/' tools_replaces
+control copy-note $T copy.sh 's/note: (if \$note == "" then null else \$note end)/note: null/' tools_replaces
 control restore-names-lineage $T copy.sh '/say "COPY-LINEAGE/d' restore_ok
 control upload-streams $T lib.sh 's/-T "\$1"/--data-binary @"$1"/' upload_stream
 control object-sha256 $T copy.sh '/\[ "\$got" = "\$want" \] || fail "the copy.s object/d' restore_damaged_byte restore_other_bytes

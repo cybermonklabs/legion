@@ -213,13 +213,14 @@ case_tools_replaces() {
   [ $? = 1 ] || { echo "$out"; echo "a replaced tools commit went without its reason"; return 1; }
   out=$(SNAPSHOT_TEMPLATE=1 TOOLS_REPLACES="$old $why" copy_mode_check 2>&1) || { echo "$out"; return 1; }
   want "$out" "COPY-TOOLS $MEASURE replaces $old: $why" || return 1
-  TOOLS_REPLACES="$old $why" fixture_copy replaced || return 1
+  TOOLS_REPLACES="$old $why" COPY_NOTE="run22's shapes.json is gone" fixture_copy replaced || return 1
   mkdir -p "$ROOT/x" && get_object "$OBJECT" "$GENERATION" "$ROOT/x.tar.zst" && zstd -q -dc "$ROOT/x.tar.zst" | tar -xf - -C "$ROOT/x" || return 1
   [ "$(jq -c '.tools | [.commit, .replaces]' "$ROOT/x/copy/meta.json")" = "[\"$MEASURE\",{\"commit\":\"$old\",\"why\":\"$why\"}]" ] ||
     { jq .tools "$ROOT/x/copy/meta.json"; return 1; }
+  [ "$(jq -r .note "$ROOT/x/copy/meta.json")" = "run22's shapes.json is gone" ] || { jq .note "$ROOT/x/copy/meta.json"; echo "the maker's note is not in meta.json"; return 1; }
   fixture_copy pinned && rm -rf "$ROOT/x" && mkdir -p "$ROOT/x" && get_object "$OBJECT" "$GENERATION" "$ROOT/x.tar.zst" &&
     zstd -q -dc "$ROOT/x.tar.zst" | tar -xf - -C "$ROOT/x" || return 1
-  [ "$(jq -c .tools.replaces "$ROOT/x/copy/meta.json")" = null ] || { jq .tools "$ROOT/x/copy/meta.json"; echo "a copy on the pinned tools names a replaced commit"; return 1; }
+  [ "$(jq -c '[.tools.replaces, .note]' "$ROOT/x/copy/meta.json")" = '[null,null]' ] || { jq '.tools, .note' "$ROOT/x/copy/meta.json"; echo "a copy on the pinned tools names a replaced commit or a note"; return 1; }
 }
 
 case_key_check_pass() {

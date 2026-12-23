@@ -462,7 +462,8 @@ copy_lineage() {
 # (SCRIPTS_COMMIT and the sha256 of the Job's file bundle); every staged input's sha256 and the
 # workload's; RNG_SEED; Postgres (copy_identity) and the image; the drain's evidence (the template
 # wait's initial and final READINESS lines, its seconds, the KEPT-SETTLED line); c-v1-same's message
-# and handoff ids; the clean stop (pg_controldata); the file store's summary; and the producing run.
+# and handoff ids; the clean stop (pg_controldata); the file store's summary; the producing run; and
+# COPY_NOTE, what the producing run's maker records beside its inputs (null without it).
 copy_meta() {
   local identity=$1 out=$2 evidence=$PHASE_DIR/block-window-readiness.txt initial final lineage
   lineage=$(copy_lineage) || fail "read the copy's lineage"
@@ -471,7 +472,7 @@ copy_meta() {
   jq -n \
     --arg base "$BASE" --arg base_sha "$(jq -r .dispatch_binary_sha256 "$BIN/dispatch-base.json")" \
     --arg newest "$(jq -r .newest_migration "$BIN/dispatch-base.json")" \
-    --arg tools "$MEASURE" --arg loadgen "$(sha256sum "$BIN/loadgen" | cut -d' ' -f1)" --arg replaces "${TOOLS_REPLACES:-}" \
+    --arg tools "$MEASURE" --arg loadgen "$(sha256sum "$BIN/loadgen" | cut -d' ' -f1)" --arg replaces "${TOOLS_REPLACES:-}" --arg note "${COPY_NOTE:-}" \
     --arg seed_tree "$(git -C "$SRC" rev-parse "$MEASURE:packages/envoy/internal/dispatch/cmd/seed-issue-shape" 2> /dev/null)" \
     --arg loadtest_tree "$(git -C "$SRC" rev-parse "$MEASURE:packages/envoy/loadtest" 2> /dev/null)" \
     --arg scripts "$SCRIPTS_COMMIT" --arg bundle "$(base64 -d <<< "${JOB_FILES_BUNDLE:-}" | sha256sum | cut -d' ' -f1)" \
@@ -501,7 +502,8 @@ copy_meta() {
                   system_identifier: control("Database system identifier"), data_checksums: control("Data page checksum version")},
      file_store: $files,
      physical_reading: ["copy/physical-source.txt", "copy/physical-source.jsonl"],
-     produced: {run_id: $run, pod: $pod, head: $head, at: $at}}' > "$out" || fail "write $out"
+     produced: {run_id: $run, pod: $pod, head: $head, at: $at},
+     note: (if $note == "" then null else $note end)}' > "$out" || fail "write $out"
 }
 
 # copy_produce: the producing run's copy, at the writes phase's end (the copy gate and the largest walk
