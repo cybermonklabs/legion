@@ -8,6 +8,7 @@ import Engine.Proofs.R9A.CurrentRunFrame
 import Engine.Proofs.R9ADelivery.FirstFence
 import Engine.Proofs.R9ADelivery.RegisteredWait
 import Engine.Proofs.R9ADelivery.AttemptVacancy
+import Engine.Proofs.R9ADelivery.ParentClock
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -120,14 +121,13 @@ theorem workDutyClockPersists (r : Runner Original) (n m : Nat) (key : Escalatio
 
 #print axioms workDutyClockPersists
 
-/-- A permitted wait retains the work clock. A matching answer uses
-the wake certificate, and recurring opportunities use the exact reader's
-delivery service, not an assumed response from the architect. -/
-theorem workWaitDeliveryDebt (r : Runner Original) (input : InputTrace) (boot : Boots r)
+private theorem waitDeliveryDebtOfClock (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (daemon : DaemonService r) (wake : WakeProgress r (project r input))
-    (n : Nat) (key : EscalationKey) (id : Nat) (opened : DutyOpen (r.state n) key (.work id)) :
-    WaitDeliveryDebt r (project r input) n key (.work id) := by
-  refine ⟨fun m later _ => workDutyClockPersists r n m key id opened later, ?_, ?_⟩
+    (n : Nat) (key : EscalationKey) (duty : DutyId)
+    (clock : ∀ m ≥ n, DutyOpen (r.state m) key duty →
+      DutyClock (r.state m) duty = DutyClock (r.state n) duty) :
+    WaitDeliveryDebt r (project r input) n key duty := by
+  refine ⟨clock, ?_, ?_⟩
   · intro m _ ask _ waiting answered
     rcases wake m key ask waiting answered with ended | service
     · exact Or.inl ended
@@ -135,7 +135,16 @@ theorem workWaitDeliveryDebt (r : Runner Original) (input : InputTrace) (boot : 
         obtain ⟨when, later, exactWake, _⟩ := service available
         exact ⟨when, later, exactWake⟩
   · intro m _ attempt recurring
-    exact R9A.recurringDeliveryOpportunitySettles r input boot daemon m key (.work id) attempt recurring
+    exact R9A.recurringDeliveryOpportunitySettles r input boot daemon m key duty attempt recurring
+
+/-- A permitted wait keeps the exact work clock and delegates only the
+outside answer. -/
+theorem workWaitDeliveryDebt (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (daemon : DaemonService r) (wake : WakeProgress r (project r input))
+    (n : Nat) (key : EscalationKey) (id : Nat) (opened : DutyOpen (r.state n) key (.work id)) :
+    WaitDeliveryDebt r (project r input) n key (.work id) :=
+  waitDeliveryDebtOfClock r input boot daemon wake n key (.work id)
+    (fun m later _ => workDutyClockPersists r n m key id opened later)
 
 #print axioms workWaitDeliveryDebt
 
@@ -263,32 +272,35 @@ theorem workDepartureUnderRegisteredWait (r : Runner Original) (input : InputTra
 
 #print axioms workDepartureUnderRegisteredWait
 
-/-- On an actual ordinary architect end in the current native run, a
-work duty either was delivered or retains the exact clock and is owed
-to a retry or held by its actual unanswered registration. -/
-theorem ordinaryWorkDepartureKeepsExactDebt (r : Runner Original) (input : InputTrace)
+/-- At the ordinary end of a native reader, a still-open duty is owed
+to a retry or held by the actual unanswered registration. -/
+theorem ordinaryNativeDepartureKeepsDebt (r : Runner Original) (input : InputTrace)
     (boot : Boots r) (daemon : DaemonService r) (wake : WakeProgress r (project r input))
-    {n m attempt id : Nat} {key : EscalationKey} (later : n ≤ m)
-    (opened : DutyOpen (r.state n) key (.work id))
+    {n m attempt : Nat} {key : EscalationKey} {duty : DutyId} (later : n ≤ m)
+    (clock : ∀ j ≥ n, DutyClock (r.state j) duty = DutyClock (r.state n) duty)
     (reader : (world (r.state m)).currentArchitect key attempt)
     (ended : (world (r.state (m + 1))).daemon.attempts attempt = some ⟨key, .architect, .ended⟩)
     (accountable : ∀ h, n ≤ h → h ≤ m → ActiveDeliveryReader (r.state h) key attempt)
     (current : (timed (r.state (m + 1))).current key)
     (held : (fleet (r.state (m + 1))).hasAdmittedSlot key)
     (native : RuleRunner.nativeDeciderOwns (r.state (m + 1)).native.drain (timed (r.state (m + 1))) key) :
-    DeliveryOutcome r (project r input) n key (.work id) ∨
-      DepartedDuty r (project r input) n key (.work id) attempt := by
+    DeliveryOutcome r (project r input) n key duty ∨
+      DepartedDuty r (project r input) n key duty attempt := by
   have gone : ¬ (world (r.state (m + 1))).currentArchitect key attempt := by
     intro still
     have impossible := congrArg Attempt.phase (Option.some.inj (ended.symm.trans still.2))
     cases impossible
   have vacant := exactArchitectEndLeavesVacancy r boot m key attempt reader ended
+  have after := Nat.le_trans later (Nat.le_succ m)
+  apply accountableDepartureKeepsDebt later reader gone accountable (clock (m + 1) after)
   rcases vacantNativeIssueOwesOrWaits r boot (m + 1) key current held native vacant with owes | ⟨ask, waiting, answer⟩
-  · exact accountableDepartureKeepsDebt later reader gone accountable
-      (workDutyClockPersists r n (m + 1) key id opened (by omega)) (Or.inl owes)
-  · exact workDepartureUnderRegisteredWait r input boot daemon wake later opened reader gone accountable waiting answer held
+  · exact Or.inl owes
+  · refine Or.inr (Or.inr ⟨ask, waiting, answer, held, ?_⟩)
+    apply waitDeliveryDebtOfClock r input boot daemon wake (m + 1) key duty
+    intro j atLeast _
+    exact (clock j (Nat.le_trans after atLeast)).trans (clock (m + 1) after).symm
 
-#print axioms ordinaryWorkDepartureKeepsExactDebt
+#print axioms ordinaryNativeDepartureKeepsDebt
 
 #print axioms deliveryOrFirstReaderCut
 

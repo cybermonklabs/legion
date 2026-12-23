@@ -68,7 +68,9 @@ private theorem nativeDutyAsks {s t : NativeDuties.State} {f g z z' p e}
     (prior : AuthoredAsks (NativeDrain.world f)) : AuthoredAsks (NativeDrain.world g) := by
   cases move <;> try exact prior
   case delivery => cases ‹NativeDuties.Duty› <;> exact prior
-  case finalized => exact terminalEvidenceAsks (by assumption) prior
+  case finalized =>
+    expose_names
+    exact terminalEvidenceAsks recorded prior
 
 private theorem observedAsks {s t : TimedFleet.State} {e} (move : AdmissionControls.DispatchObservation s e t)
     (prior : AuthoredAsks (NativeDrain.world s)) : AuthoredAsks (NativeDrain.world t) := by
