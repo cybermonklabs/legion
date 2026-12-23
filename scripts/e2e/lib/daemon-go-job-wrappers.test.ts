@@ -188,7 +188,10 @@ sys.exit(${exitCode})
       let stdinOpen = true;
       try {
         expect(
-          await settled("the first fixture progress line on stderr", readFixtureLog(child.stderr, true))
+          await settled(
+            "the first fixture progress line on stderr",
+            readFixtureLog(child.stderr, true)
+          )
         ).toBe("fixture build started\n");
         child.stdin.write("release fixture\n");
         child.stdin.end();
