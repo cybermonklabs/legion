@@ -22,6 +22,7 @@ import {
 } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { addRowWithAlignment, createTable } from "@milkdown/preset-gfm";
+import { offRuleAncestor } from "./content-shapes";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
 
 const ITEMS = [
@@ -48,10 +49,14 @@ export function slashQuery({ parent, parentOffset }: ResolvedPos): string | unde
   if (text.length === size && text.startsWith("/")) return text.slice(1);
 }
 
+/** The caret's empty paragraph or slash query where a table can stand in its place: not inside a
+ *  node off its own content rule (`offRuleAncestor`), whose broken rule the table's insertion
+ *  reads. */
 function paragraphForTable(state: EditorState) {
   const $head = caretParagraph(state);
   const table = state.schema.nodes.table;
-  if (!$head || !table || slashQuery($head) === undefined) return;
+  if (!$head || !table || slashQuery($head) === undefined || offRuleAncestor($head) !== undefined)
+    return;
   const depth = $head.depth - 1;
   const index = $head.index(depth);
   try {
