@@ -10,6 +10,7 @@ from bun_timeouts import (
     compare_sources,
     config_values,
     parse_sources,
+    registration_scope,
 )
 
 
@@ -76,6 +77,15 @@ class BunTimeoutTest(TestCase):
         imports = 'import {test as row} from "bun:test";'
         source = imports + "function f(row: Function) { row('unrelated', () => {}, external()); }"
         self.assertEqual(self.compare(imports, source), [])
+
+    def test_registration_scan_scope(self):
+        changed = {"web/list.test.ts", "docs/notes.md"}
+        self.assertIsNone(registration_scope(changed, introduced=False))
+        self.assertEqual(registration_scope(changed, introduced=True), {"web/list.test.ts"})
+        self.assertEqual(registration_scope({"docs/notes.md"}, introduced=True), set())
+        for launch in ("web/BUILD.bazel", "web/run.bzl", "web/bunfig.toml", "web/package.json", "bun.lock", "bazel/test-case-exceptions.tsv"):
+            with self.subTest(launch=launch):
+                self.assertIsNone(registration_scope({*changed, launch}, introduced=True))
 
 
 if __name__ == "__main__":

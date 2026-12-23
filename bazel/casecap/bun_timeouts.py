@@ -22,6 +22,25 @@ SOURCE = re.compile(r"\.[cm]?[jt]sx?$")
 CHECKER = Path(__file__).resolve().parent
 FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--"))
 VALUE_FLAGS = frozenset(("--timeout", "--preload", "-t", "--test-name-pattern", "--path-ignore-patterns", "--timings", "--parallel", "--parallel-delay", "--max-concurrency", "--shard", "--seed"))
+_CHECK_PATH = "bazel/casecap/bun_timeouts.py"
+_PARALLEL_PRELOAD = "packages/pi-legion/test-timeout-preload.ts"
+_LAUNCH_FILES = frozenset((
+    "BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel",
+    ".bazelrc", "bun.lock", "bunfig.toml", "package.json", "test-case-exceptions.tsv",
+))
+
+
+def registration_scope(changed, *, introduced):
+    """A changed launch can alter the inherited limits of unchanged sources."""
+    if not introduced or any(
+        path.endswith((".bzl", ".bazelrc"))
+        or path.rsplit("/", 1)[-1] in _LAUNCH_FILES
+        or path.startswith(("bazel/bun/", ".github/workflows/"))
+        or path in (_CHECK_PATH, _PARALLEL_PRELOAD, "bazel/casecap/bun-timeout-ast.cjs")
+        for path in changed
+    ):
+        return None
+    return {path for path in changed if SOURCE.search(path)}
 
 
 def command_words(command, manifest):
@@ -125,8 +144,8 @@ def source_candidates():
     return set(result.stdout.rstrip("\0").split("\0")) - {""}
 
 
-def syntax_inputs(old_files, head_files, old, head):
-    paths = set(old_files) | set(head_files)
+def syntax_inputs(old_files, old, head):
+    paths = old.keys() | head.keys()
     result, before, after = {}, {}, {}
     for path in paths:
         if not SOURCE.search(path):
@@ -325,7 +344,7 @@ def bootstrap_bounds(base):
     # The first comparison reads the measured native operands at the seed. A
     # later change compares literal syntax with literal syntax and ignores this file.
     existing = subprocess.check_output(
-        ["git", "ls-tree", base, "--", "bazel/casecap/bun_timeouts.py"], text=True,
+        ["git", "ls-tree", base, "--", _CHECK_PATH], text=True,
     )
     if existing:
         return {}
@@ -358,6 +377,7 @@ def site(call):
 def check(graph, scratch, base):
     """Called with the existing rule graph and the target-budget gate's trusted base."""
     try:
+        has_trusted_base = bool(base)
         if not base:
             # Local graphs without a CI comparison still enforce declarations against HEAD.
             if os.environ.get("GITHUB_ACTIONS") == "true":
@@ -365,10 +385,20 @@ def check(graph, scratch, base):
             base = "HEAD"
         head_files, old_files = tracked_files(), tracked_files(base)
         changed = set(subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, "--"], text=True).split("\0"))
-        relevant = source_candidates() | {path for path in changed if SOURCE.search(path)}
+        introduced = has_trusted_base and _CHECK_PATH in old_files
+        scope = registration_scope(changed, introduced=introduced)
+        if scope is not None and not scope:
+            print(f"Bun timeout ratchet: no launch inputs or registration sources changed from {base}")
+            return
+        manifests = {"package.json", "test-case-exceptions.tsv"}
+        if scope is None:
+            relevant = source_candidates() | {path for path in changed if SOURCE.search(path)}
+            manifests.update(("BUILD.bazel", "BUILD", "bunfig.toml"))
+        else:
+            relevant = scope | {_PARALLEL_PRELOAD}
         relevant.update(
             path for path in head_files | old_files
-            if PurePosixPath(path).name in ("BUILD.bazel", "BUILD", "package.json", "bunfig.toml", "test-case-exceptions.tsv")
+            if path.rsplit("/", 1)[-1] in manifests
         )
         head = {path: Path(path).read_text() for path in relevant & head_files if Path(path).is_file()}
         old = {path: text for path, text in head.items() if path in old_files and path not in changed}
@@ -388,20 +418,23 @@ def check(graph, scratch, base):
             if after > before:
                 problems.append(f"{target}: --timeout rose from {before} to {after} ms")
             held = graph.sources(graph.deps([target]))
-            members = {str(PurePosixPath(label[2:].replace(":", "/", 1))) for label in held}
+            members = {label[2:].replace(":", "/", 1).lstrip("/") for label in held}
             file_commands.append((target, directory, words, before_dir, before_words, before, after, members))
         for current, previous in ((dict(manifest_commands(head, enforce=True)), dict(manifest_commands(old, enforce=False))), (dict(config_values(head)), dict(config_values(old)))):
             for key in current.keys() | previous.keys():
                 after, before = current.get(key, DEFAULT_MS), previous.get(key, DEFAULT_MS)
                 if after > MAX_MS or (key in previous and after > before):
                     problems.append(f"{key}: Bun default rose from {before} to {after} ms or exceeds {MAX_MS} ms")
-        inputs, before_ids, after_ids = syntax_inputs(old_files, head_files, old, head)
-        if not inputs:
+        inputs, before_ids, after_ids = syntax_inputs(old_files, old, head)
+        if not inputs and scope is None:
             raise ValueError("no Bun registration source files found")
-        scanned = parse_sources(inputs, timeout_compiler())
+        scanned = parse_sources(inputs, timeout_compiler()) if inputs else {}
         caps = read_caps(head.get("bazel/test-case-exceptions.tsv", ""))
-        old_bounds = bootstrap_bounds(base)
-        for path, key in after_ids.items():
+        old_bounds = {} if introduced else bootstrap_bounds(base)
+        checked = after_ids if scope is None else {
+            path: key for path, key in after_ids.items() if path in scope
+        }
+        for path, key in checked.items():
             current = scanned[key]
             prior = scanned.get(before_ids.get(path), {"calls": [], "problems": []})
             apply_bootstrap_bounds(path, prior["calls"], old_bounds)
@@ -412,7 +445,7 @@ def check(graph, scratch, base):
                 if path not in members and target not in maps:
                     continue
                 if directory == "packages/pi-legion" and any(word.startswith("--parallel") for word in words):
-                    preload = f"{directory}/test-timeout-preload.ts"
+                    preload = _PARALLEL_PRELOAD
                     old_declarations = scanned.get(before_ids.get(preload), {}).get("calls", ())
                     new_declarations = scanned.get(after_ids.get(preload), {}).get("calls", ())
                     before = max([before, *(c.get("resolved") or before for c in old_declarations if c["kind"] == "default")])
@@ -430,7 +463,8 @@ def check(graph, scratch, base):
             compare_sources(path, prior["calls"], current["calls"], sorted(comparisons), caps, problems)
         if problems:
             raise ValueError("\n".join(sorted(set(problems))))
-        print(f"Bun timeout ratchet: compared {len(current_commands)} commands and {len(after_ids)} registration sources with {base}")
+        population = "registration sources" if scope is None else "changed registration sources"
+        print(f"Bun timeout ratchet: compared {len(current_commands)} commands and {len(checked)} {population} with {base}")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"::error::Bun timeout ratchet: {error}", file=sys.stderr)
         raise SystemExit(1) from error
