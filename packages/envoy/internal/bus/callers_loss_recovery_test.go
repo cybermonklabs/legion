@@ -3,8 +3,10 @@ package bus
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -356,6 +358,98 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 			client, hold := heldClient(t)
 			t.Cleanup(hold.Restore)
 			row.run(t, client, hold)
+		})
+	}
+}
+
+// cutBeforeSendAgain is a step's log handler that cuts hold, and waits for conn's RECONNECTING,
+// the first time the step logs that it sends a request again (sentAgain's WARN, which it logs
+// before its wait and its send again): the send again then meets the outage. cut reports whether
+// it has. The wait is the status event alone, registered before the cut: it runs on the step's
+// goroutine, where a test may not fail, and a row whose event never came gives up on the step's
+// answer instead.
+type cutBeforeSendAgain struct {
+	slog.Handler
+	once *sync.Once
+	cut  *atomic.Bool
+	hold *testnats.ReplyHold
+	conn *nats.Conn
+}
+
+func (h cutBeforeSendAgain) Handle(ctx context.Context, record slog.Record) error {
+	if strings.HasPrefix(record.Message, "envoy nats stream request unanswered; sending it again") {
+		h.once.Do(func() {
+			reconnecting := h.conn.StatusChanged(nats.RECONNECTING)
+			h.hold.Cut()
+			<-reconnecting
+			h.cut.Store(true)
+		})
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+func (h cutBeforeSendAgain) WithAttrs(attrs []slog.Attr) slog.Handler {
+	h.Handler = h.Handler.WithAttrs(attrs)
+	return h
+}
+
+func (h cutBeforeSendAgain) WithGroup(name string) slog.Handler {
+	h.Handler = h.Handler.WithGroup(name)
+	return h
+}
+
+// A keeper's read of the stream (keepStream) or of a bucket it raises (readBucketStream) that drew
+// no answer within its read limit is sent again once the client is connected again, when the
+// connection drops between that limit's end and the send again: it waits for the reconnect as it
+// does for a read the drop lost, rather than send into the outage, where nats.go refuses the send
+// (ErrReconnecting) and the keeper's pass ends on it. Each row reads with a first read limit of
+// 50 ms (firstReadLimitKey) while the hold withholds the read's reply, so the limit ends with the
+// connection up, and its logger cuts the hold as the step logs its send again
+// (cutBeforeSendAgain). The step must stay unanswered for outage while the hold refuses every
+// reconnect, and be answered once the hold is restored.
+//
+// The control: each row requires the cut to have come from the step's log line, so a step that
+// stopped logging its send again, or that sent nothing again, fails the row rather than pass it.
+func TestAKeepersReadSentAgainIntoAnOutageWaitsForTheReconnect(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_send_again_outage"
+	for _, row := range []struct {
+		name   string
+		prefix func(client *Client) string
+		step   func(ctx context.Context, logger *slog.Logger, client *Client) error
+	}{
+		{"keepStream", func(*Client) string { return streamInfoSubject }, func(ctx context.Context, logger *slog.Logger, client *Client) error {
+			cfg := *client.streamConfig
+			_, err := keepStream(ctx, logger, client.JS(), &cfg, serverDefaultsAnUnsetCap(client.Conn.ConnectedServerVersion()))
+			return err
+		}},
+		{"readBucketStream", func(*Client) string { return jsAPI("STREAM.INFO", "KV_"+bucket) }, func(ctx context.Context, logger *slog.Logger, client *Client) error {
+			_, err := readBucketStream(ctx, logger, client.JS(), bucket)
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, hold := heldClient(t)
+			t.Cleanup(hold.Restore)
+			if row.name == "readBucketStream" {
+				heldBucket(t, client, bucket)
+			}
+			var cut atomic.Bool
+			logger := slog.New(cutBeforeSendAgain{Handler: client.log().Handler(), once: &sync.Once{}, cut: &cut, hold: hold, conn: client.Connection()})
+			ctx := context.WithValue(testwait.Context(t), firstReadLimitKey{}, 50*time.Millisecond)
+			held := heldNow(hold, row.prefix(client))
+			answers := runHeld(func() error { return row.step(ctx, logger, client) })
+			awaitWithheld(t, "the step's read", held, noFlush, answers)
+			testwait.Quiet(t, "the answer of the step's read", answers, outage,
+				"a read sent again into the outage is refused (ErrReconnecting) and the step ends on it; the only later action, the restore, is what the step waits for")
+			if !cut.Load() {
+				t.Fatal("control: the step logged no send again within the outage, so the row never cut the connection between a read's limit and its send again")
+			}
+			hold.Restore()
+			if err := testwait.Receive(t, "the answer of the step's read once the connection was back", answers); err != nil {
+				t.Fatalf("the step whose read was sent again into the outage answered %v once the connection was back, want its read answered", err)
+			}
 		})
 	}
 }

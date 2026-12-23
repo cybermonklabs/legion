@@ -33,9 +33,13 @@ var ErrReconnecting = errors.New("NATS is reconnecting")
 // own. The text of nats.ErrReconnectBufExceeded is `nats: outbound buffer limit exceeded`, and a
 // reader of an answer or a log line reads that as a client that sent too much, where the bus is
 // only reconnecting. It unwraps to nats.go's error, so a caller that reads that error, such as
-// kvwatch's lostConnection or cistore's kvErrorLasts, reads it as nats.go's own.
+// kvwatch's lostConnection or cistore's kvErrorLasts, reads it as nats.go's own. conn is the
+// connection a JetStream request was refused on, when the place that named the refusal knows it
+// (namedOn), so a caller that sends the request again waits for that connection first
+// (awaitReconnect); nil elsewhere.
 type reconnectingSend struct {
 	refusal error
+	conn    *nats.Conn
 }
 
 func (e reconnectingSend) Error() string   { return "bus: " + ErrReconnecting.Error() }
@@ -344,7 +348,7 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 	if reconnecting, answered := readWithin(ctx, func() bool { return connecting(conn) }); answered && !reconnecting {
 		return Reconnecting(err)
 	}
-	return reconnectingSend{refusal: err}
+	return reconnectingSend{refusal: err, conn: conn}
 }
 
 func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
