@@ -197,7 +197,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
     ],
     data = _TEST_DATA + glob(["**/*.test.ts"]),
