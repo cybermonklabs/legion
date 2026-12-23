@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { BeforeEffects, stepBeforeEffects } from "../../__tests__/before-effects";
+import { corpusMarkdown } from "../../__tests__/content-shapes";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
@@ -1231,4 +1232,15 @@ test("a writer's editor hosts the reference picker under the description's row o
   const reader = described("Speedruns run again.", false);
   await reader.editor();
   expect(reader.pickers).toEqual([]);
+});
+
+/** A requirement holding a paragraph and then a list, and the word only its whole list holds. */
+const LISTED = corpusMarkdown("requirement", "paragraph-then-list");
+const LATE = "late-requirement-1";
+
+test("a reader's description holding a requirement with a list shows every word of the list", async () => {
+  const { editor } = described(LISTED, false);
+  const { box } = await editor();
+  expect(box.textContent).toContain(LATE);
+  expect(box.getAttribute("contenteditable")).toBe("false");
 });

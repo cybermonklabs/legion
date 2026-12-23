@@ -73,6 +73,10 @@ _STEP_PROJECTS = {
         "projects": ["chromium"],
         "runner": "package.json script e2e:embedder:run",
     },
+    "e2e_lists_rollback_previous": {
+        "projects": ["chromium"],
+        "runner": "package.json script e2e:multiprocess:run",
+    },
     "e2e_multiprocess": {
         "projects": ["chromium"],
         "runner": "package.json script e2e:multiprocess:run",
