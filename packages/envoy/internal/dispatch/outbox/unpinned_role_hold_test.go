@@ -28,7 +28,7 @@ import (
 // under no session at all (model.MentionSessionSQL), so the holder it is on its way to reads
 // mentionFailed and the forward goes. What names that holder is the attempt's own role, resolved
 // as the route's is (unpinnedRoleMentions, resolveUnpinnedRoleMentions), and both roads ask one
-// question of it (mentionHolds.live, destinations.leftToMention).
+// question of it (mentionHolds.live, destinations.leftTo).
 //
 // So the forward waits, for that attempt's own lease and no longer, and once the sender has
 // settled the attempt and pinned its session the copy goes under that mention's own key, which

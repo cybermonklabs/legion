@@ -378,7 +378,7 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 // once it was sent, published once it failed. A route moved to another string since carries no
 // create-time suppression of its own and is published to whatever the mention did - unless it
 // names the very session that mention's sender pinned on its attempt row, every copy bound for
-// whose own topic is left to that mention (destinations.addSession, destinations.leftToMention).
+// whose own topic is left to that mention (destinations.addSession, destinations.leftTo).
 func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1180,8 +1180,24 @@ func TestFallbackPassSettlesAnInvalidStoredSubjectWithoutSending(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := len(publisher.all())
+	atRecord := commitAtStatementContaining("update comment_fallback_copies c set")
+	deps.Store = storetest.TracedStore(t, database, atRecord)
+	atRecord.Arm(func() {
+		if _, err := database.Pool.Exec(ctx, `
+			update comment_fallback_copies set next_attempt_at = now() - interval '1 second'
+			where comment_id = $1 and destination = $2
+		`, commentID, invalid); err != nil {
+			t.Fatal(err)
+		}
+	})
 	out := bareOutbox(deps, holdingProcess(t, database))
 	out.publishFallbackCopies(ctx, unfenced{})
+	if !atRecord.Fired() || readHeldCopy(t, database, commentID, invalid).settled {
+		t.Fatal("the superseded claim did not prevent the first pass from settling the invalid copy")
+	}
+	if strings.Contains(logged.String(), `msg="dispatch outbox: invalid direct session fallback"`) {
+		t.Error("the pass warned for an invalid fallback it did not settle")
+	}
 	out.publishFallbackCopies(ctx, unfenced{})
 
 	if got := topicsOf(publisher.all()[before:]); !slices.Equal(got, []string{"notifications.agent.s1"}) {

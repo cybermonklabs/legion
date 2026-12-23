@@ -41,11 +41,16 @@ func run(pass *analysis.Pass) (any, error) {
 			if fn, ok := decl.(*ast.FuncDecl); ok {
 				allowance, remaining = allowedArgument(name, fn.Name.Name)
 			}
-			ast.Inspect(decl, func(node ast.Node) bool {
+			var visit func(ast.Node) bool
+			visit = func(node ast.Node) bool {
 				if call, ok := node.(*ast.CallExpr); ok && remaining > 0 &&
-					functionNamed(pass, call.Fun, contractsPath, "LegacyAgentSubject") &&
+					symbolNamed(pass, call.Fun, contractsPath, "LegacyAgentSubject") &&
 					len(call.Args) == 1 && selectorPath(call.Args[0]) == allowance {
 					remaining--
+					return false
+				}
+				if call, ok := node.(*ast.CallExpr); ok && readsAgentPrefix(pass, call) {
+					ast.Inspect(call.Args[0], visit)
 					return false
 				}
 				if buildsAgentSubject(pass, node) {
@@ -53,7 +58,8 @@ func run(pass *analysis.Pass) (any, error) {
 					return false
 				}
 				return true
-			})
+			}
+			ast.Inspect(decl, visit)
 		}
 	}
 	return nil, nil
@@ -87,7 +93,7 @@ func selectorPath(expr ast.Expr) string {
 	return ""
 }
 
-func functionNamed(pass *analysis.Pass, expr ast.Expr, pkg, name string) bool {
+func symbolNamed(pass *analysis.Pass, expr ast.Expr, pkg, name string) bool {
 	var id *ast.Ident
 	switch x := ast.Unparen(expr).(type) {
 	case *ast.Ident:
@@ -99,19 +105,19 @@ func functionNamed(pass *analysis.Pass, expr ast.Expr, pkg, name string) bool {
 	return obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == pkg && obj.Name() == name
 }
 
+func readsAgentPrefix(pass *analysis.Pass, call *ast.CallExpr) bool {
+	return len(call.Args) == 2 && symbolNamed(pass, call.Args[1], contractsPath, "AgentTopicPrefix") &&
+		(symbolNamed(pass, call.Fun, "strings", "CutPrefix") ||
+			symbolNamed(pass, call.Fun, "strings", "TrimPrefix") ||
+			symbolNamed(pass, call.Fun, "strings", "HasPrefix"))
+}
+
 func buildsAgentSubject(pass *analysis.Pass, node ast.Node) bool {
 	switch expr := node.(type) {
 	case *ast.Ident:
-		return functionNamed(pass, expr, contractsPath, "AgentSubject") ||
-			functionNamed(pass, expr, contractsPath, "LegacyAgentSubject")
-	case *ast.CallExpr:
-		if functionNamed(pass, expr.Fun, "fmt", "Sprintf") {
-			for _, arg := range expr.Args {
-				if constantStartsWithPrefix(pass, arg) {
-					return true
-				}
-			}
-		}
+		return symbolNamed(pass, expr, contractsPath, "AgentSubject") ||
+			symbolNamed(pass, expr, contractsPath, "LegacyAgentSubject") ||
+			symbolNamed(pass, expr, contractsPath, "AgentTopicPrefix")
 	case *ast.BinaryExpr:
 		return expr.Op == token.ADD && constantStartsWithPrefix(pass, expr.X)
 	case *ast.BasicLit:

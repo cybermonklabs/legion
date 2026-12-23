@@ -9,11 +9,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Ask followers: the sessions an ask's answer, edits, resolution, and replies reach
@@ -136,8 +136,8 @@ func followerPathSession(w http.ResponseWriter, r *http.Request, follow bool) (s
 		writeError(w, r, apicode.FollowerInput, "follower session id is required")
 		return "", false
 	}
-	if follow && !contracts.LiteralSubjectToken(sessionID) {
-		writeError(w, r, apicode.FollowerInput, "follower session id must not contain a dot, wildcard or whitespace")
+	if follow && !native.ValidSubjectToken(sessionID) {
+		writeError(w, r, apicode.FollowerInput, "follower session id must be one literal notification address token")
 		return "", false
 	}
 	return sessionID, true

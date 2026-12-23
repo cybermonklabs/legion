@@ -1678,7 +1678,7 @@ func TestAKeptCopyHandedToAHolderWhoseMentionLandedCarriesItsOwnMentionsKey(t *t
 	commentID := seedComment(t, rig.database, key, alice, body, nil)
 	// The route is the role itself and no mention of it, so the comment suppresses nothing and
 	// the role route is published: each mentioned session's own copy is left to the mention
-	// that delivered it (destinations.leftToMention), and the role no session holds is kept for.
+	// that delivered it (destinations.leftTo), and the role no session holds is kept for.
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(key), Type: "comment.created", Actor: alice,
 		Payload: model.CommentEventPayload{
@@ -2082,7 +2082,7 @@ func TestAForwardToALiveHolderWaitsForThatHoldersOwnMention(t *testing.T) {
 // that session: the event's role forward waits for that mention (roleCopyWaitsForAMention),
 // and the claimant copy of the same event, bound for the key that forward holds, is left to
 // that same mention, both reading the one comment's attempt rows (destinations.addSession,
-// destinations.leftToMention). The holder is sent nothing of the comment in that pass; the
+// destinations.leftTo). The holder is sent nothing of the comment in that pass; the
 // mention delivers it.
 //
 // No copy of the event may read that wait. Held by a blocker carrying its own event, the event
@@ -2282,7 +2282,7 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 // claimed - beside the mention its host had taken under
 // agent.<session>.<comment>:role:<role>:steer. The attempt rows name it either way, and they are
 // what the keying of those copies is read from already, so every copy of a new comment bound for
-// a session's own topic asks them (destinations.addSession, destinations.leftToMention).
+// a session's own topic asks them (destinations.addSession, destinations.leftTo).
 //
 // The rule is the whole of leftTo and not the attempt row's existence: a mention that failed
 // leaves the session its copy, under that mention's own key, which is the second case here. The

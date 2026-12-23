@@ -160,6 +160,12 @@ func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
 	for _, invalid := range []string{"TT.victim", "a*sterisk", "an>gle", "has space"} {
 		seedFollower(t, database, askID, invalid)
 	}
+	// Use SQL to model an older row without applying the follower writer's text cleanup.
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into ask_followers (ask_id, session_id) values ($1, 'has' || chr(1) || 'control')
+	`, askID); err != nil {
+		t.Fatal(err)
+	}
 	seedFollower(t, database, askID, "session-follower")
 	seedFollower(t, database, askID, "run-holds/example")
 	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "OTHER.victim"})
@@ -220,12 +226,12 @@ func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
 	if err := database.Pool.QueryRow(t.Context(), `select refused_destinations from events where id = $1`, event.ID).Scan(&refusals); err != nil {
 		t.Fatal(err)
 	}
-	if len(refusals) != 6 {
-		t.Errorf("recorded %d invalid destinations, want six: %v", len(refusals), refusals)
+	if len(refusals) != 7 {
+		t.Errorf("recorded %d invalid destinations, want seven: %v", len(refusals), refusals)
 	}
 	for _, subject := range []string{
 		"notifications.agent.AUTHOR.victim", "notifications.agent.OTHER.victim", "notifications.agent.TT.victim",
-		"notifications.agent.a*sterisk", "notifications.agent.an>gle", "notifications.agent.has space",
+		"notifications.agent.a*sterisk", "notifications.agent.an>gle", "notifications.agent.has space", "notifications.agent.has\x01control",
 	} {
 		if got := refusals[subject]; got != "session ID is not one literal NATS subject token" {
 			t.Errorf("refusal for %q = %q, want a token validation refusal", subject, got)

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -37,7 +38,7 @@ const (
 	documentTopicPrefix = dispatchTopicPrefix + "document."
 	// mentionPendingDelay is how long an event waits when a copy of it was held back for a
 	// mention whose send is still undecided - a session route's own copy
-	// (destinations.leftToMention), or a role route's copy, which waits on every mention of the
+	// (destinations.leftTo), or a role route's copy, which waits on every mention of the
 	// comment when it would be kept for a role nobody holds and on the holder's own mention when
 	// it would be forwarded (resolveRoleHolders): long enough for
 	// the handler that holds the send to settle it, short enough that the copy follows a failed
@@ -619,7 +620,7 @@ const (
 	backedOff outcomeState = "backed_off"
 	// blocked: the event reached what it could, and a destination of it waits on an earlier event
 	// of its owner that has not reached it, or a copy of it was held back for a mention still
-	// being sent - a mentioned session's own (destinations.leftToMention), or a role route's,
+	// being sent - a mentioned session's own (destinations.leftTo), or a role route's,
 	// which waits for the mention its own key comes from (resolveRoleHolders) - or both. It
 	// falls due when the earliest of its blockers does, and mentionPendingDelay after the record
 	// at the latest when a copy waits on a mention, with no attempt counted, and its sends then
@@ -1217,7 +1218,7 @@ func (d *destinations) addDestination(dest destination) {
 }
 
 // addSession adds sessionID's own subject, named by label and id, unless the comment's mention
-// attempts leave that session's copy to the mention (destinations.leftToMention). This is where
+// attempts leave that session's copy to the mention (destinations.leftTo). This is where
 // every copy of a new comment bound for a session's own topic asks that one rule - the session
 // route, the claimant, a primary document's or a thread's author, a follower - so a session the
 // attempts name is left to its mention whatever the payload's mentions say, which an unanswered
@@ -1241,7 +1242,7 @@ func (d *destinations) addSession(sessionID, label, id string) {
 // addWorkingSession adds the subject of a session the owner's own work names - the session its
 // route names and the session that claims it - as addSession does, except that its copy reads
 // whether an attempt of the comment that names no session yet, and whose role this read could
-// name no holder for, is live, beside its own attempts (destinations.leftToMention,
+// name no holder for, is live, beside its own attempts (destinations.leftTo,
 // unpinnedRoleMentions.liveUnnamed).
 //
 // While such an attempt is live their copies wait, in the event's list and marked, so that none
@@ -1272,7 +1273,7 @@ const invalidDirectSubject = "session ID is not one literal NATS subject token"
 
 func (d *destinations) addDirectSession(sessionID, label, id string, waitForLiveUnnamedMention bool) {
 	// A dot would put part of the ID in the subject's project slot.
-	if !contracts.LiteralSubjectToken(sessionID) {
+	if !native.ValidSubjectToken(sessionID) {
 		if d.directRefusals == nil {
 			d.directRefusals = make(map[string]struct{})
 		}
@@ -1280,7 +1281,7 @@ func (d *destinations) addDirectSession(sessionID, label, id string, waitForLive
 		return
 	}
 	subject := contracts.LegacyAgentSubject(sessionID)
-	hold := d.leftToMention(sessionID, subject, waitForLiveUnnamedMention)
+	hold := d.leftTo(d.mentions.holds(), sessionID, subject, waitForLiveUnnamedMention)
 	if hold == copyLeftToTheMention {
 		return
 	}

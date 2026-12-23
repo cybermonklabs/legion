@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"fmt"
+	"strings"
 
 	wire "github.com/sjawhar/envoy/internal/contracts"
 )
@@ -26,4 +27,24 @@ func literal(id string) string {
 
 func formatted(id string) string {
 	return fmt.Sprintf("%s%s", wire.AgentTopicPrefix, id) // want `^sessiontopics: build direct agent subjects through addDirectSession`
+}
+
+func printed(id string) string {
+	return fmt.Sprint(wire.AgentTopicPrefix, id) // want `^sessiontopics: build direct agent subjects through addDirectSession`
+}
+
+func joined(id string) string {
+	return strings.Join([]string{wire.AgentTopicPrefix, id}, "") // want `^sessiontopics: build direct agent subjects through addDirectSession`
+}
+
+func built(id string) string {
+	var b strings.Builder
+	b.WriteString(wire.AgentTopicPrefix) // want `^sessiontopics: build direct agent subjects through addDirectSession`
+	b.WriteString(id)
+	return b.String()
+}
+
+func readSubject(subject string) bool {
+	id, ok := strings.CutPrefix(subject, wire.AgentTopicPrefix)
+	return ok && strings.HasPrefix(subject, wire.AgentTopicPrefix) && strings.TrimPrefix(subject, wire.AgentTopicPrefix) == id
 }

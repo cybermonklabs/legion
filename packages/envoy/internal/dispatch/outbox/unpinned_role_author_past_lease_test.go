@@ -15,7 +15,7 @@ import (
 // the event while an attempt of that comment which names no session yet is past the lease the
 // outbox waits a send out for: its copy is held as a comment_fallback_copies row, the lapsed
 // attempt's state being every key's, and the pass that reads that row waits on while the send is
-// still owed (destinations.leftToMention, mentionHolds.state,
+// still owed (destinations.leftTo, mentionHolds.state,
 // unpinnedRoleMentions.resendingUnnamed, decideFallbackCopy).
 //
 // It is the other side of TestAnUnnamedRoleMentionPinnedToTheThreadAuthorShowsItTheCommentTwice,
@@ -30,7 +30,7 @@ import (
 // alone being the row's.
 //
 // A follower and a primary document's author are the same session to this rule, each reaching
-// addSession by a road of its own (destinations.leftToMention,
+// addSession by a road of its own (destinations.leftTo,
 // TestAnUnnamedRoleMentionPinnedToAFollowerShowsItTheCommentTwice).
 func TestAThreadAuthorsCopyWaitsForAnUnnamedMentionPastItsLease(t *testing.T) {
 	t.Parallel()

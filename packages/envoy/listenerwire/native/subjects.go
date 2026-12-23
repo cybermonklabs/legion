@@ -17,9 +17,7 @@ import (
 const legionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 // ValidSubjectToken reports whether token is one NATS subject token that names nothing but itself:
-// non-empty UTF-8 holding no '.', '*', '>', white space or control character. It is
-// natsgrant.SessionToken's rule plus valid UTF-8, restated because this package imports no other
-// Envoy package.
+// non-empty UTF-8 holding no '.', '*', '>', whitespace or control character.
 func ValidSubjectToken(token string) bool {
 	return token != "" && utf8.ValidString(token) && !strings.ContainsFunc(token, func(r rune) bool {
 		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)

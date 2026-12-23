@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -176,11 +177,9 @@ func SessionConsumerName(sessionID string) (string, bool) {
 	return sessionConsumerPrefix + sessionID, true
 }
 
-// consumerNameToken reports whether s can stand in a consumer's name as nats-server takes it: not
-// empty, with no '.', '*', '>', path separator or white space. SessionConsumerName checks a
-// session id by it, and Pull the consumer name a call answered.
+// A consumer name has stricter rules than a subject token: path separators are not allowed.
 func consumerNameToken(s string) bool {
-	return !strings.ContainsAny(s, `/\`) && contracts.LiteralSubjectToken(s)
+	return !strings.ContainsAny(s, `/\`) && native.ValidSubjectToken(s)
 }
 
 // sessionConsumerNameOf is SessionConsumerName(sessionID), or ErrNoSessionConsumerName for a session

@@ -81,8 +81,9 @@ are the union of two sets:
 - **Addressed.** These are the targets the comment did reach: every `notifications.agent.<id>`
   subject (target `session:<id>`) and every `notifications.role.<token>` subject (target
   `role:<token>`) in the `published_destinations` of the comment's `comment.created` event.
-  `trace.sql` shows invalid direct session addresses and permanent NATS failures in `refused_destinations`, with their reasons.
-  `comments.csv` still lists these targets as owed and not addressed; use `trace.sql` to see the refusal.
+  `trace.sql` shows invalid direct addresses rejected during destination selection and permanent NATS failures recorded on the event in `refused_destinations`.
+  `comments.csv` still lists these targets as owed and not addressed; use `trace.sql` to see the recorded reason.
+  If a queued fallback has an invalid address, the outbox settles that row without sending, and logs the refusal without changing the event's `refused_destinations`.
 
 "At the time" means when the outbox published the event: its `published_at`, or its `created_at`
 while it is unpublished. The outbox reads the route and the followers at that moment. The route and
