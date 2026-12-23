@@ -217,6 +217,8 @@ export const ATTEMPT_EVENTS = {
     "The host's clock moves past the bound of every Send handed over so far: each wait for a Send's bound ends.",
   "write-unanswered":
     "The host's write of the plain Send it was handed ends with no answer: the connection to the bridge ends before the bridge answers the line, or the mod's answer to the prompt is late and never comes; the host may still hold the Send.",
+  "write-not-taken":
+    "The released bridge writes the plain Send's line, and the step ends before Claude Code takes it: the bridge answers that Claude Code did not take the delivery, though the line may have been written and its row may still come.",
   "stop-save-fails":
     "The disk refuses every save of the session's turn file, and the person presses Stop: the save of the Stop's records fails, and goes again after a wait, as often as it takes, while the records stay in memory.",
   "saves-land":
@@ -1728,6 +1730,7 @@ export const ORDER_EVENTS = [
   "restart-within-bound",
   "clock",
   "write-unanswered",
+  "write-not-taken",
   "stop-save-fails",
   "saves-land",
   "restart-read-fails",
@@ -1792,6 +1795,7 @@ export const ORDER_DRIVERS = {
       "restart-within-bound",
       "clock",
       "write-unanswered",
+      "write-not-taken",
       "stop-save-fails",
       "saves-land",
       "restart-read-fails",
@@ -2912,6 +2916,12 @@ export function nextOrderSteps(
     });
     if (variant.mode === "mod-prompt" && state.restoredHanding === "none")
       candidates.push({ event: "request-not-sent", generation, occurrence: 1 });
+    if (variant.mode === "released")
+      candidates.push({
+        event: "write-not-taken",
+        generation,
+        occurrence: state.unansweredWrites + 1,
+      });
   }
   // A Stop's cover leaves the Send's write request open, so it may still go unsent.
   if (
@@ -3336,6 +3346,9 @@ export function advanceOrderState(
     case "clock":
       passBound(state, variant);
       break;
+    // The released bridge's not-taken answer, given after it may have written the line, tells as
+    // little as no answer.
+    case "write-not-taken":
     case "write-unanswered":
       // The plugin saves the record handed with its write unknown, and the frame that handed it
       // over fails, so no ACK of it reaches the broker.
@@ -3977,6 +3990,8 @@ const effects: Record<OrderEvent, string> = {
     "Pass the bound of every Send handed over: no frame hands a Send whose write may have run unseen over again, and it gets the cannot-tell reply.",
   "write-unanswered":
     "Save the record handed with its write unknown, and fail the frame that handed it over; hand the Send over again only within its bound, beside the mod only under the event id that handed it over, and past the bound post the cannot-tell reply.",
+  "write-not-taken":
+    "Read the released bridge's not-taken answer as no answer: save the record handed with its write unknown, fail the frame that handed it over, hand the Send over no second time, and past the bound post the cannot-tell reply.",
   "stop-save-fails":
     "Keep the Stop's records in memory, where every frame and pass reads them, while their save fails and goes again, and send the Stop's answer only once a save lands.",
   "saves-land": "Land the next save of the Stop's records, and send the Stop's answer then.",

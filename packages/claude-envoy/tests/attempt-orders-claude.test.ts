@@ -667,6 +667,34 @@ for (const [name, labels, observed] of [
   })
 }
 
+// In a pane whose released bridge writes each row under an id of its own, the bridge's answer that
+// Claude Code did not take a line it may already have written tells as little as no answer: the
+// record stays handed with its write unknown, a redelivered frame hands the Send over no second
+// time, and it gets the cannot-tell reply once the bound has passed. Control: the plugin's match
+// of the bridge's not-taken text one character off, so the answer reads as a plain refusal.
+test("in a pane whose released bridge writes each row under an id of its own, a Send whose line the bridge answered not taken after its write is handed over no second time, and gets the cannot-tell reply at its bound", async () => {
+  const variant = { kind: "plain", mode: "released" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "write-not-taken@0.1",
+    "redeliver@0.1",
+    "clock@0.1",
+  ])
+  const driver = await ClaudeOrderDriver.start(variant, directory)
+  const result = await runOrder(order, driver)
+  expect(result.observed).toMatchObject({
+    written: 0,
+    replyPosts: 1,
+    dispatch: { writeReceipt: "none", stored: "stop-error" },
+  })
+  expect(
+    driver.dispatch.posts.filter((post) => post.route === "reply").map(({ body: { reason } }) => reason),
+  ).toEqual(["transcript_unread"])
+  expect(driver.nativeInputs).toHaveLength(1)
+})
+
 for (const variant of CLAUDE_ORDER_VARIANTS) {
   test(`a Stop before any restarted frame withdraws the restored Send (${variant.kind}/${variant.mode})`, async () => {
     const order = labelledOrder({ host: "claude", ...variant }, [

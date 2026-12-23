@@ -1331,6 +1331,8 @@ export interface HostDriver {
   passBound?(): Promise<void>;
   /** End the host's write of the plain Send it was handed with no answer. A named event. */
   writeUnanswered?(): Promise<void>;
+  /** The released bridge answers the Send's line not taken after it may have written it. */
+  writeNotTaken?(): Promise<void>;
   /** Refuse every save of the session's state, then press Stop as `stop` does. A named event. */
   stopSaveFails?(): Promise<void>;
   /** Take the session's saves again, so the Stop's next save lands. A named event. */
@@ -1499,6 +1501,11 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
           if (driver.writeUnanswered === undefined)
             throw new Error("The host has no write that ends unanswered");
           await driver.writeUnanswered();
+          break;
+        case "write-not-taken":
+          if (driver.writeNotTaken === undefined)
+            throw new Error("The host has no not-taken answer after a write");
+          await driver.writeNotTaken();
           break;
         case "stop-save-fails":
           if (driver.stopSaveFails === undefined)
