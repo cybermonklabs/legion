@@ -6,7 +6,7 @@ It must fail the "reads each second, one answer lost" row in both arms:
 
 --- a/packages/envoy/internal/fanout/scan/scan.go
 +++ b/packages/envoy/internal/fanout/scan/scan.go
-@@ -320,7 +320,9 @@ func (a *Arm) Run(ctx context.Context) e
+@@ -467,8 +467,10 @@ func (a *Arm) Run(ctx context.Context) error {
  	if err != nil {
  		return fmt.Errorf("scan: open %s: %w", topology.FanoutLivenessBucket, err)
  	}
@@ -15,11 +15,12 @@ It must fail the "reads each second, one answer lost" row in both arms:
 +	// renewal interval, five seconds, not each second.
 +	every := cmp.Or(a.cfg.ContendEvery, store.LivenessEvery)
  	clk := a.cfg.clock()
+ 	next := clk.NewTimer(every)
+ 	defer next.Stop()
  	for {
- 		a.contend(ctx, liveness)
 --- a/packages/envoy/internal/fanout/router/arm.go
 +++ b/packages/envoy/internal/fanout/router/arm.go
-@@ -103,7 +103,9 @@ func (a *Arm) Run(ctx context.Context) e
+@@ -129,8 +129,10 @@ func (a *Arm) Run(ctx context.Context) error {
  	if err != nil {
  		return fmt.Errorf("router: open %s: %w", topology.FanoutLivenessBucket, err)
  	}
@@ -28,5 +29,6 @@ It must fail the "reads each second, one answer lost" row in both arms:
 +	// renewal interval, five seconds, not each second.
 +	every := cmp.Or(a.cfg.ContendEvery, store.LivenessEvery)
  	clk := a.cfg.clock()
+ 	next := clk.NewTimer(every)
+ 	defer next.Stop()
  	for {
- 		a.contend(ctx, liveness)

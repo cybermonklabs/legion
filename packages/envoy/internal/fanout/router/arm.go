@@ -132,14 +132,17 @@ func (a *Arm) Run(ctx context.Context) error {
 	}
 	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
 	clk := a.cfg.clock()
+	next := clk.NewTimer(every)
+	defer next.Stop()
 	for {
 		a.contend(ctx, liveness)
 		select {
 		case <-ctx.Done():
 			a.runs.Wait()
 			return nil
-		case <-clk.After(every):
+		case <-next.C():
 		}
+		next.Reset(every)
 	}
 }
 
