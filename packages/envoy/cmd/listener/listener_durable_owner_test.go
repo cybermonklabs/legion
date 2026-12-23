@@ -217,9 +217,8 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 // the listener then receives a message whole. A pause a day ahead, which nats-server keeps across
 // every update, is the listener's refusal of the durable (errListenerDurableRefused), an
 // ErrUnexpectedConsumer naming pause_until, and is neither published nor bound.
-//
-//nolint:paralleltest // it requires the adopted candidate's message within 3 s of the bind.
 func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
+	t.Parallel()
 	dayAhead := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339Nano)
 	for _, tc := range []struct {
 		name    string
@@ -270,14 +269,9 @@ func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *t
 				t.Fatalf("bind %s: %v", candidate, err)
 			}
 			t.Cleanup(func() { _ = sub.Unsubscribe() })
-			var whole bool
-			select {
-			case msg := <-received:
-				whole = string(msg.Data) == "the payload"
-			case <-time.After(3 * time.Second):
-			}
-			if !whole {
-				t.Fatalf("the listener bound over the adopted candidate %s received nothing whole within 3 s", candidate)
+			msg := testwait.Receive(t, "the adopted candidate's first message", received)
+			if string(msg.Data) != "the payload" {
+				t.Fatalf("the listener bound over the adopted candidate %s received %q; want the payload whole", candidate, msg.Data)
 			}
 			info, err := js.ConsumerInfo(bus.Stream, candidate)
 			if err != nil || info.Config.HeadersOnly {
