@@ -77,6 +77,7 @@ type checkMode uint8
 const (
 	waitingCheck checkMode = iota
 	admissionCheck
+	natsCheck
 )
 
 // logEvery is how often the gate logs the same thing about one person while it goes on: a person
@@ -198,7 +199,11 @@ func (g *Gate) checkUntil(ctx context.Context, person string, mode checkMode, pe
 	var answer projectaccess.PersonAnswer
 	var err error
 	if bound <= 0 {
-		answer, err = g.access.PersonWaitingForAsk(projectaccess.CachedOnly(ctx), person, g.clock, askTimeout)
+		if mode == natsCheck {
+			answer, err = g.access.PersonStartingAsk(ctx, person, g.clock, askTimeout)
+		} else {
+			answer, err = g.access.PersonWaitingForAsk(projectaccess.CachedOnly(ctx), person, g.clock, askTimeout)
+		}
 		if _, pending := err.(*projectaccess.PendingPersonAsk); !pending && errors.Is(err, projectaccess.ErrNotCached) {
 			err = errNoTimeToAsk
 		}

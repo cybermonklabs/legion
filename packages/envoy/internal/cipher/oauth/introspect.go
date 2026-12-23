@@ -249,7 +249,7 @@ func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection,
 	// A resource server can cache this answer. Let the in-flight question
 	// finish within its original ask budget before using the older saved answer.
 	if limitPendingHold {
-		return NATSHoldAnswer(answer, p.exchange.Hold.DecideWaitingForAsk(ctx, person))
+		return NATSHoldAnswer(answer, p.exchange.Hold.DecideForNATS(ctx, person))
 	}
 	return HoldAnswer(answer, p.exchange.Hold.Decide(ctx, person))
 }

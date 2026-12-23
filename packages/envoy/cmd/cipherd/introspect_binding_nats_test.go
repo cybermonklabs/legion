@@ -119,10 +119,13 @@ func TestTheCompiledBrokerBoundsProvisionalNATSSessions(t *testing.T) {
 		name  string
 		saved bool
 		held  bool
+		late  bool
 	}{
-		{"held reply with saved not held answer", true, true},
-		{"held reply with no saved answer", false, true},
-		{"not held reply allows automatic reconnect", true, false},
+		{name: "held reply with saved not held answer", saved: true, held: true},
+		{name: "held reply with no saved answer", held: true},
+		{name: "not held reply allows automatic reconnect", saved: true},
+		{name: "late token read with saved not held answer", saved: true, held: true, late: true},
+		{name: "late token read with no saved answer", held: true, late: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -190,31 +193,72 @@ func TestTheCompiledBrokerBoundsProvisionalNATSSessions(t *testing.T) {
 			}
 
 			disconnected, reconnected := make(chan time.Time, 2), make(chan struct{}, 2)
-			nc, err := nats.Connect(hubURL,
-				nats.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
-					signed, err := cipherclient.ConnectionProof(key, token, string(nonce))
-					return []byte(signed), err
-				}),
-				nats.Token(token), nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(100*time.Millisecond),
-				nats.DisconnectErrHandler(func(*nats.Conn, error) {
-					select {
-					case disconnected <- time.Now():
-					default:
+			dial := func() (*nats.Conn, error) {
+				return nats.Connect(hubURL,
+					nats.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
+						signed, err := cipherclient.ConnectionProof(key, token, string(nonce))
+						return []byte(signed), err
+					}),
+					nats.Token(token), nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(100*time.Millisecond),
+					nats.DisconnectErrHandler(func(*nats.Conn, error) {
+						select {
+						case disconnected <- time.Now():
+						default:
+						}
+					}),
+					nats.ReconnectHandler(func(*nats.Conn) {
+						select {
+						case reconnected <- struct{}{}:
+						default:
+						}
+					}))
+			}
+			type dialResult struct {
+				conn *nats.Conn
+				err  error
+			}
+			var result dialResult
+			if row.late {
+				tx, err := st.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				if _, err := tx.Exec(ctx, `lock table oauth_access_tokens in access exclusive mode`); err != nil {
+					t.Fatal(err)
+				}
+				dialed := make(chan dialResult, 1)
+				go func() {
+					conn, err := dial()
+					dialed <- dialResult{conn, err}
+				}()
+				testwait.Until(t, "compiled callout to spend its ask budget on the token read", func() (struct{}, bool) {
+					var ready bool
+					err := st.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where datname = current_database()
+						and wait_event_type = 'Lock' and query like 'select request, active from oauth_access_tokens%'
+						and clock_timestamp() - query_start >= interval '1.05 seconds')`).Scan(&ready)
+					if err != nil {
+						t.Fatal(err)
 					}
-				}),
-				nats.ReconnectHandler(func(*nats.Conn) {
-					select {
-					case reconnected <- struct{}{}:
-					default:
-					}
-				}))
+					return struct{}{}, ready
+				})
+				if err := tx.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				result = testwait.Receive(t, "the provisional CONNECT", (<-chan dialResult)(dialed))
+			} else {
+				result.conn, result.err = dial()
+			}
+			nc, err := result.conn, result.err
 			if err != nil {
 				t.Fatalf("the compiled callout refused the first CONNECT instead of granting a provisional session: %v", err)
 			}
 			t.Cleanup(nc.Close)
 			admitted := time.Now()
-			if at := testwait.Receive(t, "the broker to start a fresh hold check", asked); at.Sub(refresh) <= 55*time.Second {
-				t.Fatalf("the hold check began at R+%s, want it after R+55s", at.Sub(refresh))
+			if !row.late {
+				if at := testwait.Receive(t, "the broker to start a fresh hold check", asked); at.Sub(refresh) <= 55*time.Second {
+					t.Fatalf("the hold check began at R+%s, want it after R+55s", at.Sub(refresh))
+				}
 			}
 			cid, err := nc.GetClientID()
 			if err != nil {
@@ -227,6 +271,11 @@ func TestTheCompiledBrokerBoundsProvisionalNATSSessions(t *testing.T) {
 				}
 			case <-time.After(time.Until(admitted.Add(5 * time.Second))):
 				t.Fatalf("the compiled callout's connection was still open 5s after admission; flush: %v", nc.FlushTimeout(time.Second))
+			}
+			if row.late {
+				if at := testwait.Receive(t, "the late callout to start a fresh hold check", asked); at.Sub(refresh) <= 55*time.Second {
+					t.Fatalf("the hold check began at R+%s, want it after R+55s", at.Sub(refresh))
+				}
 			}
 			closed := readCompiledClosedNATSSession(t, hub, cid)
 			if elapsed := closed.Stop.Sub(admitted); closed.Reason != "Authentication Expired" || elapsed > 5*time.Second {

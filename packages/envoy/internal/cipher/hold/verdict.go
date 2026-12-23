@@ -66,12 +66,20 @@ func (g *Gate) Decide(ctx context.Context, person string) Verdict {
 	return Verdict{Kind: decode(err), Person: person, Until: until, Err: err}
 }
 
-// DecideWaitingForAsk lets NATS and an open call's watch use a timely
+// DecideWaitingForAsk lets an open call's watch use a timely
 // reply to a question already in flight. It waits no later than that question's
 // original ask deadline or the caller's deadline, whichever is earlier.
 func (g *Gate) DecideWaitingForAsk(ctx context.Context, person string) Verdict {
 	var pending time.Time
 	until, err := g.checkUntil(ctx, person, waitingCheck, &pending)
+	return Verdict{Kind: decode(err), Person: person, Until: until, PendingUntil: pending, Err: err}
+}
+
+// DecideForNATS starts a question even if the callout has no time to wait for
+// it. A saved or absent answer used in the meantime carries its pending cutoff.
+func (g *Gate) DecideForNATS(ctx context.Context, person string) Verdict {
+	var pending time.Time
+	until, err := g.checkUntil(ctx, person, natsCheck, &pending)
 	return Verdict{Kind: decode(err), Person: person, Until: until, PendingUntil: pending, Err: err}
 }
 

@@ -128,11 +128,16 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 		held    bool
 		outage  bool
 		noSaved bool
+		short   bool
+		joins   bool
 	}{
-		{"held answer refuses the reconnect", true, false, false},
-		{"not held answer allows the reconnect", false, false, false},
-		{"known outage keeps the normal lifetime", false, true, false},
-		{"no saved answer expires before the held reconnect", true, false, true},
+		{name: "held answer refuses the reconnect", held: true},
+		{name: "not held answer allows the reconnect"},
+		{name: "known outage keeps the normal lifetime", outage: true},
+		{name: "no saved answer expires before the held reconnect", held: true, noSaved: true},
+		{name: "no time to ask with a saved answer", held: true, short: true},
+		{name: "no time to ask without a saved answer", held: true, short: true, noSaved: true},
+		{name: "joining an older question keeps its original cutoff", held: true, joins: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			const person = "ada@example.com"
@@ -151,7 +156,11 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 						w.WriteHeader(http.StatusServiceUnavailable)
 						return
 					}
-					timer := time.NewTimer(2 * time.Second)
+					delay := 2 * time.Second
+					if row.joins {
+						delay = 2800 * time.Millisecond
+					}
+					timer := time.NewTimer(delay)
 					defer timer.Stop()
 					select {
 					case <-timer.C:
@@ -179,12 +188,19 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 			})
 			gate := hold.New(hold.Config{Access: client})
 			base := introspector(session)
+			var firstRead atomic.Bool
 			introspect := func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 				answer, err := base(ctx, token)
 				if err != nil {
 					return answer, err
 				}
-				return oauth.NATSHoldAnswer(answer, gate.DecideWaitingForAsk(ctx, answer.Person))
+				if row.short && firstRead.CompareAndSwap(false, true) {
+					// Model the token lookup spending all but the hold read reserve.
+					late, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+					defer cancel()
+					ctx = late
+				}
+				return oauth.NATSHoldAnswer(answer, gate.DecideForNATS(ctx, answer.Person))
 			}
 			type recorded struct {
 				at  time.Time
@@ -212,6 +228,15 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 			}
 			refresh := warm.Add(-56 * time.Second)
 			phase.Store(true)
+			var askBefore, askedAt time.Time
+			if row.joins {
+				askBefore = time.Now()
+				go gate.Decide(t.Context(), person)
+				askedAt = testwait.Receive(t, "Dispatch to receive the original question", started)
+				timer := time.NewTimer(time.Until(askedAt.Add(1500 * time.Millisecond)))
+				defer timer.Stop()
+				<-timer.C
+			}
 			disconnected, reconnected := make(chan time.Time, 2), make(chan struct{}, 2)
 			conn, err := nats.Connect(url,
 				nats.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
@@ -234,7 +259,21 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 			require.NoError(t, err, "the first CONNECT must succeed even while Dispatch answers")
 			t.Cleanup(conn.Close)
 			first := testwait.Receive(t, "the first NATS admission", decisions)
-			askedAt := testwait.Receive(t, "Dispatch to receive the post-expiry question", started)
+			if row.short {
+				require.LessOrEqual(t, first.d.Expires.Sub(first.at), 5*time.Second,
+					"a session with no time to ask must not get the normal lifetime")
+			}
+			if row.joins {
+				ceilSecond := func(t time.Time) time.Time {
+					return t.Add(time.Second - time.Nanosecond).Truncate(time.Second)
+				}
+				require.False(t, first.d.Expires.Before(ceilSecond(askBefore.Add(3*time.Second))))
+				require.False(t, first.d.Expires.After(ceilSecond(askedAt.Add(3*time.Second))),
+					"the joining session renewed the original ask deadline")
+				t.Logf("the joining session's JWT expired at the original question's cutoff: %s", first.d.Expires.Sub(askedAt))
+			} else {
+				askedAt = testwait.Receive(t, "Dispatch to receive the post-expiry question", started)
+			}
 			require.NoError(t, first.err)
 			require.Greater(t, first.at.Sub(refresh), 55*time.Second, "the admission must be past R+55s")
 			if row.outage {
