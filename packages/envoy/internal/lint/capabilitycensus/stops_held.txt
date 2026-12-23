@@ -3022,13 +3022,14 @@ walk api.judgedDisplayExact	caller the function literal #2 in api.displayTreeRea
 walk api.judgedDisplayExact	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.judgedDisplayExact	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 walk api.mentionSender.serve	api.artifactDeletedError 410 ARTIFACT_DELETED	1
-walk api.mentionSender.serve	api.claimedCommentDelivery.standDown writes comment_deliveries	1
+walk api.mentionSender.serve	api.claimedCommentDelivery.standDown writes unread	1
 walk api.mentionSender.serve	api.claimedCommentDelivery.take writes comment_deliveries	1
 walk api.mentionSender.serve	api.openCommentDeliveryAttempt writes comment_deliveries	1
 walk api.mentionSender.serve	api.ownerStatus 400 OWNER_INVALID	1
 walk api.mentionSender.serve	api.refuseMissingArtifact 404 ARTIFACT_NOT_FOUND	1
 walk api.mentionSender.serve	api.server.awaitMentionRoleHolder writes comment_deliveries	1
 walk api.mentionSender.serve	api.server.claimCommentDeliveryAttempt 409 POST_DELETED	1
+walk api.mentionSender.serve	api.server.claimCommentDeliveryAttempt writes unread	2
 walk api.mentionSender.serve	api.server.holdCommentDeliveryClaim writes comment_deliveries	1
 walk api.mentionSender.serve	api.server.recordCommentDeliveryResolution writes comment_deliveries	1
 walk api.mentionSender.serve	caller the function literal #1 in api.mentionSender.queueLocked	1
@@ -3043,7 +3044,7 @@ walk api.mentionSender.serve	store.argumentReleaser.TraceRelease writes unread	1
 walk api.mentionSender.serve	store.lockOwnersAt writes unread	4
 walk api.mentionSender.serve	texttrees.Table.storeTrees writes text_trees	1
 walk api.mentionSender.serve	the function literal #1 in api.server.completeCommentDelivery writes comment_deliveries	2
-walk api.mentionSender.serve	the function literal #1 in api.server.supersedeCommentDelivery writes comment_deliveries	2
+walk api.mentionSender.serve	the function literal #1 in api.server.supersedeCommentDelivery writes unread	2
 walk api.mentionSender.serve	the function literal #1 in store.ensureTextTreePartitionInTx writes unread	1
 walk api.mentionSender.serve	the function literal #1 in store.guardedDropTextTreePartition writes unread	3
 walk api.mentionSender.serve	the function literal #1 in store.withTextTreePartitionKey writes unread	1
@@ -3250,11 +3251,11 @@ walk api.server.readThroughPullRequests	delivery.endCommitPullReads writes commi
 walk api.server.readThroughPullRequests	delivery.leaveHeadsUnread writes pull_request_heads	1
 walk api.server.readThroughPullRequests	delivery.rekeyAndDropHead writes check_states_rekey_former_heads()	1
 walk api.server.readThroughPullRequests	delivery.rekeyAndDropHead writes pull_request_heads	1
-walk api.server.readThroughPullRequests	delivery.upsertHeadRow writes pull_request_heads	1
-walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes delivery_pull_requests	1
+walk api.server.readThroughPullRequests	delivery.upsertHeadRow writes unread	1
 walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes merge_bot_pull_request_claims	1
 walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes pull_request_heads	1
 walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes pull_request_link_reads	1
+walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes unread	1
 walk api.server.readThroughPullRequests	delivery.writeBranchCommit writes branch_commits	1
 walk api.server.readThroughPullRequests	delivery.writeHeadLifetime writes pull_request_former_heads	2
 walk api.server.readThroughPullRequests	delivery.writeHeadLifetime writes pull_request_heads	1

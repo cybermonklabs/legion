@@ -5,10 +5,14 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
@@ -99,27 +103,15 @@ const (
 	asOfAnswers = "asOfAnswers"
 )
 
-// The patterns write the space between two words of SQL as \s+, so this package's own source
-// folds to no statement a rule refuses; a statement's text has its whitespace collapsed.
-var (
-	// lockingFunctions are the functions a read-only transaction still runs that take or free a
-	// lock, notify, move a sequence or set the session: Postgres's advisory lock functions, the
-	// migrations' owner_lock, which takes them, pg_notify, nextval, setval and set_config. A
-	// statement the scanner reads as calling one reports (lockingFunction).
-	lockingFunctions = []string{
-		"nextval", "owner_lock", "pg_advisory_lock", "pg_advisory_lock_shared", "pg_advisory_unlock", "pg_advisory_unlock_all",
-		"pg_advisory_unlock_shared", "pg_advisory_xact_lock", "pg_advisory_xact_lock_shared", "pg_notify", "pg_try_advisory_lock",
-		"pg_try_advisory_lock_shared", "pg_try_advisory_xact_lock", "pg_try_advisory_xact_lock_shared", "set_config", "setval",
-	}
-	// writtenTable is the table each write of a statement writes.
-	writtenTable = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate(?:\s+table)?)\s+(?:only\s+)?([a-z_][a-z0-9_."]*)|\bupdate\s+(?:only\s+)?([a-z_][a-z0-9_."]*)(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
-	// insertedColumns, updatedColumns and conflictColumns read the columns a single-table write
-	// writes, as the trace test of package api reads them.
-	insertedColumns = regexp.MustCompile(`^insert\s+into\s+(?:public\.)?(\w+)(?:\s+as\s+\w+)?\s*\(([^)]*)\)`)
-	updatedColumns  = regexp.MustCompile(`^update\s+(?:public\.)?(\w+)(?:\s+as\s+\w+)?\s+set\s+(.*?)(?:\s+where\s+|\s+returning\s+|$)`)
-	conflictColumns = regexp.MustCompile(`\s+do\s+update\s+set\s+(.*?)(?:\s+where\s+|\s+returning\s+|$)`)
-	writingFunction = regexp.MustCompile(`\b(` + strings.Join(keyedwrite.WritingSQLFunctions, "|") + `)\s*\(`)
-)
+// lockingFunctions are the functions a read-only transaction still runs that take or free a lock,
+// notify, move a sequence or set the session: Postgres's advisory lock functions, the migrations'
+// owner_lock, which takes them, pg_notify, nextval, setval and set_config. A statement the scanner
+// reads as calling one reports (lockingFunction).
+var lockingFunctions = []string{
+	"nextval", "owner_lock", "pg_advisory_lock", "pg_advisory_lock_shared", "pg_advisory_unlock", "pg_advisory_unlock_all",
+	"pg_advisory_unlock_shared", "pg_advisory_xact_lock", "pg_advisory_xact_lock_shared", "pg_notify", "pg_try_advisory_lock",
+	"pg_try_advisory_lock_shared", "pg_try_advisory_xact_lock", "pg_try_advisory_xact_lock_shared", "set_config", "setval",
+}
 
 // statementMethods are the methods of a statement receiver the walk judges as statements, never
 // entering them: a receiver outside the module, an interface, or one of program.DatabaseReceivers.
@@ -277,7 +269,8 @@ const (
 	// none of those methods.
 	valueWalk
 	// tablesWalk is the walk of what a later call reads and of what a write sends before it
-	// (laterAtCall), which reads each statement's tables (statementTables) and reports nothing.
+	// (laterAtCall): it enters every stop, and keeps what the capability route's walk would report
+	// as a finding, which tablesOf reads with each statement's tables (statementTables).
 	tablesWalk
 )
 
@@ -335,13 +328,14 @@ type writesWalk struct {
 	// passes there.
 	valueMet map[string]bool
 	// handed is each method of a type of the module, "<type key>.<method>", the walk entered as one
-	// a call outside the module runs of a value it is handed (runHanded).
-	handed map[string]bool
-	// windowed is a function whose own body a tablesWalk walks only between from and to, and
-	// tables what that walk reads of each statement (statementTables).
+	// a call outside the module runs of a value it is handed (runHanded); forwards is each call
+	// outside the module a function makes that hands a parameter of that function, run again at
+	// each call of it the walk meets later (forward).
+	handed   map[string]bool
+	forwards map[*node][]forwardUse
+	// windowed is a function whose own body a tablesWalk walks only between from and to.
 	windowed *node
 	from, to token.Pos
-	tables   []statementTables
 }
 
 // writeTables is what every walk of the writes under one checker reads alike, built at its first
@@ -507,7 +501,7 @@ func (c *checker) newWritesWalk(r *run, table Census, mode walkMode) *writesWalk
 		reached: map[*node]bool{}, judged: map[*node]bool{}, sites: map[*node][]writeSite{},
 		items: map[string]int{}, resolved: map[int]bool{}, called: map[SiteKey]bool{}, builtMet: map[SiteKey]bool{},
 		gate: newTypeGate[heldCall](r), reach: r.walkFrom(""), uses: map[*node][]writeUse{}, ran: map[string]bool{}, scanned: map[string]sqlRead{},
-		valueMet: map[string]bool{}, handed: map[string]bool{},
+		valueMet: map[string]bool{}, handed: map[string]bool{}, forwards: map[*node][]forwardUse{},
 	}
 	if mode != routeWalk && r.layers != nil {
 		maps.Copy(w.gate.converted, r.layers.converted)
@@ -700,4 +694,157 @@ func compareSites(x, y SiteKey) int {
 		return c
 	}
 	return x.Ordinal - y.Ordinal
+}
+
+// sqlRelations is what Postgres's parser reads of the relations a statement's text writes and
+// reads (relationsOf). parsed is whether the parser reads the text. writes is each relation an
+// insert, an update, a delete, a merge or a truncate writes, as relationName names it, and each
+// writing SQL function the text calls ("<name>()"); unnamed is whether such a write names no
+// relation. reads is each relation the text names (a RangeVar), a write's own among them, less the
+// common table expressions it defines. table and columns are the one table a lone insert or update
+// that writes nothing else writes, and the columns it writes, sorted, as the trace test of package
+// api reads them; "" for any other text.
+type sqlRelations struct {
+	parsed, unnamed bool
+	writes, reads   []string
+	table           string
+	columns         []string
+}
+
+// relations is what Postgres's parser reads of text, a statement's collapsed text, once for each
+// text under the checker (relationsOf).
+func (w *writesWalk) relations(text string) sqlRelations {
+	if w.c.parsed == nil {
+		w.c.parsed = map[string]sqlRelations{}
+	}
+	read, ok := w.c.parsed[text]
+	if !ok {
+		read = relationsOf(text)
+		w.c.parsed[text] = read
+	}
+	return read
+}
+
+// relationsOf reads text with Postgres's parser, from its typed tree (sqlRelations).
+func relationsOf(text string) (read sqlRelations) {
+	if !utf8.ValidString(text) {
+		return sqlRelations{}
+	}
+	defer func() {
+		if recover() != nil {
+			read = sqlRelations{}
+		}
+	}()
+	tree, err := pgquery.Parse(text)
+	if err != nil {
+		return sqlRelations{}
+	}
+	read.parsed = true
+	var named, ctes []string
+	write := func(relation *pg_query.RangeVar) {
+		if relation.GetRelname() == "" {
+			read.unnamed = true
+		} else if name := relationName(relation); !slices.Contains(read.writes, name) {
+			read.writes = append(read.writes, name)
+		}
+	}
+	var visit func(message protoreflect.Message)
+	visit = func(message protoreflect.Message) {
+		switch x := message.Interface().(type) {
+		case *pg_query.RangeVar:
+			if name := relationName(x); !slices.Contains(named, name) {
+				named = append(named, name)
+			}
+		case *pg_query.CommonTableExpr:
+			ctes = append(ctes, x.GetCtename())
+		case *pg_query.InsertStmt:
+			write(x.GetRelation())
+		case *pg_query.UpdateStmt:
+			write(x.GetRelation())
+		case *pg_query.DeleteStmt:
+			write(x.GetRelation())
+		case *pg_query.MergeStmt:
+			write(x.GetRelation())
+		case *pg_query.TruncateStmt:
+			for _, relation := range x.GetRelations() {
+				write(relation.GetRangeVar())
+			}
+		case *pg_query.FuncCall:
+			names := x.GetFuncname()
+			if len(names) == 0 {
+				break
+			}
+			if call := names[len(names)-1].GetString_().GetSval(); slices.Contains(keyedwrite.WritingSQLFunctions, call) && !slices.Contains(read.writes, call+"()") {
+				read.writes = append(read.writes, call+"()")
+			}
+		}
+		message.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+			switch {
+			case field.IsList() && field.Message() != nil:
+				for index := range value.List().Len() {
+					visit(value.List().Get(index).Message())
+				}
+			case !field.IsMap() && field.Message() != nil:
+				visit(value.Message())
+			}
+			return true
+		})
+	}
+	visit(tree.ProtoReflect())
+	read.reads = slices.DeleteFunc(named, func(name string) bool { return slices.Contains(ctes, name) })
+	read.table, read.columns = loneWrite(tree, read)
+	return read
+}
+
+// relationName is relation's name as the census names a table: with its schema before it, but the
+// schema public.
+func relationName(relation *pg_query.RangeVar) string {
+	if schema := relation.GetSchemaname(); schema != "" && schema != "public" {
+		return schema + "." + relation.GetRelname()
+	}
+	return relation.GetRelname()
+}
+
+// loneWrite is the table read's one write writes and the columns it writes, sorted, where tree is
+// one insert, with the columns it lists and those its on conflict's update sets, or one update,
+// with those it sets; "" for any other tree.
+func loneWrite(tree *pg_query.ParseResult, read sqlRelations) (string, []string) {
+	if len(tree.GetStmts()) != 1 || read.unnamed || len(read.writes) != 1 {
+		return "", nil
+	}
+	statement := tree.GetStmts()[0].GetStmt()
+	var targets []*pg_query.Node
+	switch {
+	case statement.GetInsertStmt() != nil:
+		insert := statement.GetInsertStmt()
+		targets = append(slices.Clone(insert.GetCols()), insert.GetOnConflictClause().GetTargetList()...)
+	case statement.GetUpdateStmt() != nil:
+		targets = statement.GetUpdateStmt().GetTargetList()
+	default:
+		return "", nil
+	}
+	columns := make([]string, 0, len(targets))
+	for _, target := range targets {
+		columns = append(columns, target.GetResTarget().GetName())
+	}
+	slices.Sort(columns)
+	return read.writes[0], slices.Compact(columns)
+}
+
+// scannedWrite reports whether Postgres's scanner reads in text, whose parse the census cannot
+// read, a keyword of a statement that writes a table (writeKeywords, truncate); an update of a
+// locking clause or an on conflict among them, which it cannot tell apart without the parse.
+func scannedWrite(text string) (writes bool) {
+	defer func() {
+		if recover() != nil {
+			writes = false
+		}
+	}()
+	scanned, err := pgquery.Scan(text)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(scanned.GetTokens(), func(token *pg_query.ScanToken) bool {
+		return slices.Contains(writeKeywords, token.GetToken()) || token.GetToken() == pg_query.Token_TRUNCATE
+	})
 }

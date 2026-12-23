@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 // tablesMove is a move a write plans on the database, handed through a pointer.
@@ -226,6 +228,321 @@ func tablesTwoJudged(ctx context.Context, pool *pgxpool.Pool, key string) error 
 		}
 	}
 	held := tablesPlan(ctx, pool, move)
+	if held != nil {
+		return held
+	}
+	return nil
+}
+
+// tablesDocsProbe drops the plan's error, which the tree's census table leaves to tablesPlan
+// (Translation.Later).
+// corpus: judgecarry/later-call-held-over-a-docs-settlement
+func tablesDocsProbe(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) error {
+	equal, err := tablesRead(ctx, pool, move)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// tablesDocsWrite runs the probe of a closing move and settles the move's documents, which writes
+// the table its plan reads, then plans every move, as writeIssueAttempt settles a close's
+// documents (settleIssueBeforeClose).
+// corpus+: judgecarry/later-call-held-over-a-docs-settlement
+func tablesDocsWrite(ctx context.Context, pool *pgxpool.Pool, settlement *docs.Service, move *tablesMove) error {
+	if move.key == "closing" {
+		if err := tablesDocsProbe(ctx, pool, move); err != nil {
+			return err
+		}
+		settlement.SettleMove(ctx, move.key)
+	}
+	return tablesPlan(ctx, pool, move)
+}
+
+// tablesDocsJudged holds the plan's answer as heldJudged does, though the write's settlement of the
+// move's documents writes the table the plan reads between its probe and its plan.
+// corpus+: judgecarry/later-call-held-over-a-docs-settlement
+func tablesDocsJudged(ctx context.Context, pool *pgxpool.Pool, key string) error {
+	move := &tablesMove{key: key}
+	if key == "closing" {
+		if err := tablesDocsProbe(ctx, pool, move); err != nil {
+			return err
+		}
+	}
+	held := tablesPlan(ctx, pool, move)
+	if held != nil {
+		return held
+	}
+	return nil
+}
+
+// tablesPausedProbe drops the plan's error, which the tree's census table leaves to tablesPlan
+// (Translation.Later).
+// corpus: judgecarry/later-call-held-over-an-unread-call
+func tablesPausedProbe(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) error {
+	equal, err := tablesRead(ctx, pool, move)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// tablesPausedWrite runs the probe of a closing move and a call outside the module that no list of
+// the census table passes, then plans every move.
+// corpus+: judgecarry/later-call-held-over-an-unread-call
+func tablesPausedWrite(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) error {
+	if move.key == "closing" {
+		if err := tablesPausedProbe(ctx, pool, move); err != nil {
+			return err
+		}
+		time.Sleep(0)
+	}
+	return tablesPlan(ctx, pool, move)
+}
+
+// tablesPausedJudged holds the plan's answer as heldJudged does, though the write makes a call the
+// walk of the capability route's writes would report between its probe and its plan.
+// corpus+: judgecarry/later-call-held-over-an-unread-call
+func tablesPausedJudged(ctx context.Context, pool *pgxpool.Pool, key string) error {
+	move := &tablesMove{key: key}
+	if key == "closing" {
+		if err := tablesPausedProbe(ctx, pool, move); err != nil {
+			return err
+		}
+	}
+	held := tablesPlan(ctx, pool, move)
+	if held != nil {
+		return held
+	}
+	return nil
+}
+
+// tablesQuotedProbe drops the plan's error, which the tree's census table leaves to tablesPlan
+// (Translation.Later).
+// corpus: judgecarry/later-call-held-over-a-quoted-write
+func tablesQuotedProbe(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) error {
+	equal, err := tablesRead(ctx, pool, move)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// tablesQuotedWrite runs the probe of a closing move, inserts the move into the table its plan
+// reads, named in quotes, then plans every move.
+// corpus+: judgecarry/later-call-held-over-a-quoted-write
+func tablesQuotedWrite(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) error {
+	if move.key == "closing" {
+		if err := tablesQuotedProbe(ctx, pool, move); err != nil {
+			return err
+		}
+		if _, err := pool.Exec(ctx, `insert into "moves" (key) values ($1)`, move.key); err != nil {
+			return err
+		}
+	}
+	return tablesPlan(ctx, pool, move)
+}
+
+// tablesQuotedJudged holds the plan's answer as heldJudged does, though the write inserts into the
+// table the plan reads, named in quotes, between its probe and its plan.
+// corpus+: judgecarry/later-call-held-over-a-quoted-write
+func tablesQuotedJudged(ctx context.Context, pool *pgxpool.Pool, key string) error {
+	move := &tablesMove{key: key}
+	if key == "closing" {
+		if err := tablesQuotedProbe(ctx, pool, move); err != nil {
+			return err
+		}
+	}
+	held := tablesPlan(ctx, pool, move)
+	if held != nil {
+		return held
+	}
+	return nil
+}
+
+// tablesViewRead reads a move's place through moves_view, a view of the moves table that the
+// tree's census table names (Census.Views): a bad move is its error.
+func tablesViewRead(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) (bool, error) {
+	equal, err := laterPlan(move.key)
+	if err != nil {
+		return false, err
+	}
+	if _, err := pool.Exec(ctx, `select key from moves_view where key = $1`, move.key); err != nil {
+		return false, err
+	}
+	return equal, nil
+}
+
+// tablesViewPlan refuses a bad move through laterMapper, reading it through the view.
+func tablesViewPlan(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) error {
+	if _, err := tablesViewRead(ctx, pool, move); err != nil {
+		return laterMapper(err)
+	}
+	return nil
+}
+
+// tablesViewProbe drops the plan's error, which the tree's census table leaves to tablesViewPlan
+// (Translation.Later).
+// corpus: judgecarry/later-call-held-reading-a-view
+func tablesViewProbe(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) error {
+	equal, err := tablesViewRead(ctx, pool, move)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// tablesViewWrite runs the probe of a closing move, inserts the move into the table the view its
+// plan reads selects from, then plans every move.
+// corpus+: judgecarry/later-call-held-reading-a-view
+func tablesViewWrite(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) error {
+	if move.key == "closing" {
+		if err := tablesViewProbe(ctx, pool, move); err != nil {
+			return err
+		}
+		if _, err := pool.Exec(ctx, `insert into moves (key) values ($1)`, move.key); err != nil {
+			return err
+		}
+	}
+	return tablesViewPlan(ctx, pool, move)
+}
+
+// tablesViewJudged holds the plan's answer as heldJudged does, though the write inserts into the
+// table beneath the view the plan reads between its probe and its plan.
+// corpus+: judgecarry/later-call-held-reading-a-view
+func tablesViewJudged(ctx context.Context, pool *pgxpool.Pool, key string) error {
+	move := &tablesMove{key: key}
+	if key == "closing" {
+		if err := tablesViewProbe(ctx, pool, move); err != nil {
+			return err
+		}
+	}
+	held := tablesViewPlan(ctx, pool, move)
+	if held != nil {
+		return held
+	}
+	return nil
+}
+
+// tablesNeverProbe drops the plan's error, which the tree's census table leaves to tablesPlan
+// (Translation.Later), with a pin in its Holds of the code of tablesNeverAtCall from before an edit
+// that put its at-call behind a condition that never holds.
+// corpus: judgecarry/later-held-at-call-code-moved
+func tablesNeverProbe(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) error {
+	equal, err := tablesRead(ctx, pool, move)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// tablesNeverWrite runs the probe of a closing move and settles it with a statement the census
+// cannot read, then plans every move.
+// corpus+: judgecarry/later-held-at-call-code-moved
+func tablesNeverWrite(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) error {
+	if move.key == "closing" {
+		if err := tablesNeverProbe(ctx, pool, move); err != nil {
+			return err
+		}
+		tablesSettled(ctx, pool, "settle", move.key)
+	}
+	return tablesPlan(ctx, pool, move)
+}
+
+// tablesNeverAtCall would answer a move's plan at call time, as tablesAtCall does, but its at-call
+// sits behind a condition that never holds, so it answers none.
+// corpus+: judgecarry/later-held-at-call-code-moved
+func tablesNeverAtCall(move *tablesMove) *ruleAtCall {
+	if true || move.key == "" {
+		return nil
+	}
+	return ruleAtCallOf(apicode.IssueClaimed, "only the write plans the move", tablesPlan)
+}
+
+// tablesNeverJudged answers the plan at call time through tablesNeverAtCall right after the probe,
+// as tablesAtCallJudged does through tablesAtCall.
+// corpus+: judgecarry/later-held-at-call-code-moved
+func tablesNeverJudged(ctx context.Context, pool *pgxpool.Pool, key string) (*ruleAtCall, error) {
+	move := &tablesMove{key: key}
+	if key == "closing" {
+		if err := tablesNeverProbe(ctx, pool, move); err != nil {
+			return nil, err
+		}
+		if atCall := tablesNeverAtCall(move); atCall != nil {
+			return atCall, nil
+		}
+	}
+	if err := tablesPlan(ctx, pool, move); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// tablesNote is a note on a move whose GoString reads the moves table: a method fmt runs of a value
+// it formats with %#v.
+type tablesNote struct {
+	pool *pgxpool.Pool
+	key  string
+}
+
+// GoString reads the move the note is on.
+func (note tablesNote) GoString() string {
+	_, _ = note.pool.Exec(context.Background(), `select key from moves where key = $1`, note.key)
+	return note.key
+}
+
+// tablesCountedPlan refuses a bad move through laterMapper, and a move whose key is past its
+// length through errorf, which hands fmt.Sprintf the arguments it is handed: here the key and a
+// count, neither of which can hold a tablesNote, so the plan reads nothing.
+func tablesCountedPlan(move *tablesMove) error {
+	if _, err := laterPlan(move.key); err != nil {
+		return laterMapper(err)
+	}
+	if over := len(move.key) - 8; over > 0 {
+		return errorf(apicode.InvalidBody, "the move %s is %d past its length", move.key, over)
+	}
+	return nil
+}
+
+// tablesCountedProbe drops the plan's error, which the tree's census table leaves to
+// tablesCountedPlan (Translation.Later), with the code of the judge and the write that make both
+// calls pinned (Translation.Holds).
+// corpus: judgecarry/admitted-later-call-held-handing-its-arguments
+func tablesCountedProbe(move *tablesMove) error {
+	equal, err := laterPlan(move.key)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// tablesCountedWrite runs the probe of a closing move, inserts the move into the moves table, then
+// plans every move.
+// corpus+: judgecarry/admitted-later-call-held-handing-its-arguments
+func tablesCountedWrite(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) error {
+	if move.key == "closing" {
+		if err := tablesCountedProbe(move); err != nil {
+			return err
+		}
+		if _, err := pool.Exec(ctx, `insert into moves (key) values ($1)`, move.key); err != nil {
+			return err
+		}
+	}
+	return tablesCountedPlan(move)
+}
+
+// tablesCountedJudged holds the plan's answer as heldJudged does: the write's insert between its
+// probe and its plan writes nothing the plan reads, since what errorf hands fmt.Sprintf is only
+// what the plan hands errorf.
+// corpus+: judgecarry/admitted-later-call-held-handing-its-arguments
+func tablesCountedJudged(key string) error {
+	move := &tablesMove{key: key}
+	if key == "closing" {
+		if err := tablesCountedProbe(move); err != nil {
+			return err
+		}
+	}
+	held := tablesCountedPlan(move)
 	if held != nil {
 		return held
 	}

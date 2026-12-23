@@ -76,6 +76,9 @@ type corpusTable struct {
 	// callbacks are, by a function outside the module, the func parameter it hands a callback and
 	// the functions of the module a call of it runs.
 	callbacks map[string]corpusCallback
+	// views is each view of the tree, with each call of its query provenCall cannot prove
+	// (Census.Views), for a tree with no migrations to read them from.
+	views map[string][]string
 }
 
 // frameStatusAnswerers and frameNoRows are the entries of the frame gen.py writes into every
@@ -431,9 +434,30 @@ var corpusTables = map[string]corpusTable{
 				"next and holds to the write's position", later: "api.tablesPlan", code: "83abc33d36eaf598", holds: map[string]string{
 				"api.tablesTwoWrite": "2b47230d9f5f8d73"}},
 			{"api.tablesSettleProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the write " +
-				"makes after a statement the census cannot read, so the judge answers it at call time right after the probe and returns that at-call " +
-				"where the write plans", later: "api.tablesPlan", code: "dade7cca9cab6da7", holds: map[string]string{
-				"api.tablesAtCallJudged": "d62f8659b51b58cd", "api.tablesSettleWrite": "21ea02bd6350a669"}},
+				"makes after a statement the census cannot read, so the judge answers it at call time right after the probe through tablesAtCall, which " +
+				"answers it at-call for each move with a key, and returns that at-call where the write plans", later: "api.tablesPlan",
+				code: "dade7cca9cab6da7", holds: map[string]string{
+					"api.tablesAtCallJudged": "d62f8659b51b58cd", "api.tablesSettleWrite": "21ea02bd6350a669", "api.tablesAtCall": "051e57be91d960a1"}},
+			{"api.tablesDocsProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the judge runs " +
+				"next and holds to the write's position", later: "api.tablesPlan", code: "2b1883946742fa0c", holds: map[string]string{
+				"api.tablesDocsWrite": "70dd57621fc3a718"}},
+			{"api.tablesPausedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the judge runs " +
+				"next and holds to the write's position", later: "api.tablesPlan", code: "d994707d262be5ac", holds: map[string]string{
+				"api.tablesPausedWrite": "e3d1e2cb731ac82c"}},
+			{"api.tablesQuotedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the judge runs " +
+				"next and holds to the write's position", later: "api.tablesPlan", code: "e320f9f5777eb5d1", holds: map[string]string{
+				"api.tablesQuotedWrite": "e1f95baf106a86b6"}},
+			{"api.tablesViewProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesViewPlan, which the judge runs " +
+				"next and holds to the write's position", later: "api.tablesViewPlan", code: "7c58d00e561438cb", holds: map[string]string{
+				"api.tablesViewWrite": "f415f0188f25531e"}},
+			{"api.tablesNeverProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the write " +
+				"makes after a statement the census cannot read, so the judge answers it at call time right after the probe through tablesNeverAtCall, " +
+				"whose code, as its pin holds it, answers it at-call for each move with a key", later: "api.tablesPlan", code: "7b1dccc0d37edd07",
+				holds: map[string]string{
+					"api.tablesNeverJudged": "0f4fad24e31cf11b", "api.tablesNeverWrite": "515b6b4b881fec67", "api.tablesNeverAtCall": "0123456789abcdef"}},
+			{"api.tablesCountedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesCountedPlan, which the " +
+				"judge runs next and holds to the write's position", later: "api.tablesCountedPlan", code: "e1f507b0d7573bc5", holds: map[string]string{
+				"api.tablesCountedJudged": "f1a66b701c212798", "api.tablesCountedWrite": "1b31d0b919a62c06"}},
 			{"api.heldEarlyProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to laterPlanMove, which the judge runs next " +
 				"and holds to the write's position", later: "api.laterPlanMove", code: "f6ce27b54c453a94", holds: map[string]string{
 				"api.heldEarlyJudged": "54bde6d1d5d2bd0d"}},
@@ -460,7 +484,9 @@ var corpusTables = map[string]corpusTable{
 			{"api.server.judgeHeldAtCall", "ruleAtCallOf", 1}:    {"api.heldClaimRefusal"},
 			{"api.server.judgeDroppedAtCall", "ruleAtCallOf", 1}: {"api.droppedAnchorRefusal"},
 			{"api.tablesAtCall", "ruleAtCallOf", 1}:              {"api.laterMapper"},
+			{"api.tablesNeverAtCall", "ruleAtCallOf", 1}:         {"api.laterMapper"},
 		},
+		views: map[string][]string{"moves_view": nil},
 		sites: map[string]map[string]corpusCount{
 			"api.server.handleContexts": {"": {count: 2, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
 		},
@@ -474,6 +500,8 @@ var corpusTables = map[string]corpusTable{
 				reason: "the display tree is a cache the next read builds again: the store runs detached from the request, drops its failure, " +
 					"and the write answers on; its insert of display_trees skips a key already held, so no later insert meets it as 23505"},
 			"api.server.storeStepTree": {kind: corpusDrops,
+				reason: "the display tree is a cache the next read builds again: the store drops its failure, and the write answers on"},
+			"api.server.storeStepTreeQuoted": {kind: corpusDrops,
 				reason: "the display tree is a cache the next read builds again: the store drops its failure, and the write answers on"},
 			"api.server.runStepHook": {kind: corpusHolds,
 				reason: "a hook a deployment registers for a step's route answers no refusal of the write"},
@@ -513,6 +541,7 @@ var corpusTables = map[string]corpusTable{
 			{site: corpusSite{"api.server.touchAgentToken", "Exec", 1}, table: "agent_tokens", columns: []string{"last_used_at"}},
 			{site: corpusSite{"api.server.spendProof", "Exec", 1}, table: "dpop_proofs", columns: []string{"expires_at", "htu", "jti"}},
 			{site: corpusSite{"api.sendTokenWrite", "Exec", 1}, table: "agent_tokens", columns: []string{"last_used_at"}},
+			{site: corpusSite{"api.sendTokenLock", "Exec", 1}},
 		},
 		builtReads: map[corpusSite]BuiltRead{
 			{"api.readStepsHeld", "Exec", 1}:       {Code: "5038fc2ac5d9beff", Reason: "heldStepsStatement reads the keys of the table its caller names, a constant"},
