@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestARoleWakeNamesAKeptMessageOnlyAfterItsCopyIsStored holds that a kept role send raises one
-// wake report, after its copy is stored and marked kept: no report goes out while the keep is
-// under way, and none beside the kept one.
 func TestARoleWakeNamesAKeptMessageOnlyAfterItsCopyIsStored(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
@@ -80,8 +77,6 @@ func TestARoleWakeNamesAKeptMessageOnlyAfterItsCopyIsStored(t *testing.T) {
 	}
 }
 
-// roleWakeCounts reads the wake reports pending on wakes and answers how many are role reports of
-// role, and how many of those are marked kept.
 func roleWakeCounts(t *testing.T, conn *nats.Conn, wakes *nats.Subscription, role string) (kept, all int) {
 	t.Helper()
 	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {

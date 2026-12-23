@@ -19,12 +19,13 @@ import { z } from "zod";
 import {
   AssistantEntry,
   createLiveStopFixture,
-  STOP_LIMIT_MS,
   stopped,
   UserEntry,
 } from "../test/live-stop-omp-fixture";
 import { writeLongSession } from "../test/long-session";
 import { loopTimerExtension, overlaps } from "../test/loop-timer";
+
+const STOP_LIMIT_MS = 2_000;
 
 const { cleanup, extensionDirectory, openSession, skip } = createLiveStopFixture();
 

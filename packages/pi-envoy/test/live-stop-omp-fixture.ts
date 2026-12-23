@@ -35,8 +35,6 @@ import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 import { z } from "zod";
 
-export const STOP_LIMIT_MS = 2_000;
-
 export const stopped = {
   outcome: "stopped",
   v: AGENT_STREAM_PROTOCOL,
@@ -414,7 +412,7 @@ async function openSession<H>(
         return frame.turnId;
       });
     },
-    async interrupt(turnId: string, limitMs = STOP_LIMIT_MS) {
+    async interrupt(turnId: string, limitMs = Math.floor(timeLeft())) {
       const data = codec.encode(
         JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL })
       );

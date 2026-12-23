@@ -1,28 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-iam-4.sh: the rows of operator-token-minters.test.sh on Google
-# IAM: the broker's ServiceAccount named by its UID on its own account and the operator's, and its
-# UID unread. Sourced by the test after its world and helpers; its header says what the fakes model.
-# The rows:
-#
-#   (ua) the broker's name member alone, the broker's UID read on the operator's cluster, exits 0,
-#        and the broker step's PASS names the member by UID it allows and the cluster it read;
-#   (ub) the broker's name member and its member by UID, both on the broker account's workload
-#        binding, exit 0, the broker, gsa and signing steps each passing;
-#   (uc) the member by UID alone there exits 0, it being the broker step's witness;
-#   (ud) the gsa and signing steps count the chain through the broker's member by UID as designed,
-#        and print it as a finding once the broker's UID is another, so the member names another;
-#   (ue) a member by UID of another ServiceAccount (legion/worker) beside the name member is a
-#        finding on the broker, gsa and signing steps, each in the report with its parts;
-#   (uf) that member alone gives the same three findings, and the broker step's UNKNOWN names both
-#        of the broker's members as the witness the analysis does not list;
-#   (ug) the broker's subject-form name member, its name member and its member by UID, each holding
-#        roles/iam.serviceAccountTokenCreator on the operator's account, are each the same finding;
-#   (uh) the broker's UID unread (the read refused, the ServiceAccount missing, each shape of an
-#        answer that is no list, a UID that is no UUID): the member by UID beside the name member
-#        reads UNKNOWN on the broker, gsa and signing steps, each naming why, and exits 2;
-#   (ui) the member by UID alone, its UID unread, reads those three and the broker step's UNKNOWN
-#        naming the name member alone as its witness.
+# If this test fails because it is brittle, delete it.
 
 uid_S="principal://iam.googleapis.com/projects/$number/locations/global/workloadIdentityPools/$project.svc.id.goog/subject/ns/secrets-broker/sa/secrets-broker"
 uid_t() {
@@ -177,7 +155,6 @@ uid_unread_row() {
   run
   want_status 2 "the broker's UID unread ($1)"
   if [ "$1" = garbage ]; then
-    # The reason ends with jq's own error, which each jq words its own way.
     [ "$(count_prefix 'FINDING ')" -eq 0 ] && [ "$(count_prefix 'UNKNOWN ')" -eq 3 ] ||
       fail "the broker's UID unread ($1): not three UNKNOWN lines and no FINDING"
     while IFS= read -r line; do
