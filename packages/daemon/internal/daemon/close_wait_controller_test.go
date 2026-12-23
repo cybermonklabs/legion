@@ -204,14 +204,19 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			bringDue(m, string(record.OutboxKindCheckBound))
 			// The bound opens the last look at the stepped time, so its start row is due on the
 			// test clock and not yet on the outbox's wall clock.
+			// Require the recorded enqueue and the absence of its pending row in one snapshot.
+			// An empty outbox read before the bound commits does not mean the start ran.
 			testwait.Eventually(t, "the start row of "+m+"'s last look to run", func() bool {
 				bringDue(m, string(record.OutboxKindSupervise))
-				var starts int
-				if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
-				and (payload->>'checkLook')::int = 2`, m).Scan(&starts); err != nil {
+				var ran bool
+				if err := pool.QueryRow(ctx, `select count(*) <> 0 and count(pending.id) = 0
+					from outbox_written written
+					left join outbox pending on pending.id = written.id
+					where written.issue = $1 and written.kind = 'supervise'
+					and written.payload->>'op' = 'start' and (written.payload->>'checkLook')::int = 2`, m).Scan(&ran); err != nil {
 					t.Fatal(err)
 				}
-				return starts == 0 && readProductionCheck(t, pool, r.records, m).Looks == 2
+				return ran && readProductionCheck(t, pool, r.records, m).Looks == 2
 			})
 			_, lastID, _ := r.lookOf(checker, 2, stepRecordsWait)
 			endedAt := r.reportLook(checker, opened, 2, lastID, "pending", nil)
