@@ -350,9 +350,6 @@ func (d *tickDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return nil
 }
 func (d *tickDispatch) ReleaseClaim(context.Context, string) error { return nil }
-func (d *tickDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
-	return nil, nil
-}
 func (d *tickDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
 }

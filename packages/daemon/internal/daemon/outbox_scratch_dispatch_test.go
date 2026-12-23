@@ -73,10 +73,7 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 		t.Fatalf("outbox rows after recovery = %d, want finished row", remaining)
 	}
 
-	bodies, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
-	if err != nil {
-		t.Fatalf("read real Dispatch messages: %v", err)
-	}
+	bodies := storedDispatchMessageBodies(t, baseURL, issue)
 	markers := 0
 	for _, body := range bodies {
 		if strings.Contains(body, "<!-- legion-outbox:") {
@@ -132,10 +129,7 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 		t.Fatalf("outbox rows after recovery = %d, want the row posted and finished", remaining)
 	}
 
-	bodies, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
-	if err != nil {
-		t.Fatalf("read real Dispatch messages: %v", err)
-	}
+	bodies := storedDispatchMessageBodies(t, baseURL, issue)
 	if want := packet.Posted(id); len(bodies) != 1 || bodies[0] != want {
 		t.Fatalf("Dispatch messages = %d of %d characters, want the 40,000-character packet posted once, whole, under row %d's marker",
 			len(bodies), len(strings.Join(bodies, "")), id)
@@ -168,10 +162,7 @@ func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDis
 		t.Fatalf("run the outbox: %v", err)
 	}
 
-	bodies, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
-	if err != nil {
-		t.Fatalf("read real Dispatch messages: %v", err)
-	}
+	bodies := storedDispatchMessageBodies(t, baseURL, issue)
 	if len(bodies) != 0 {
 		t.Fatalf("Dispatch messages = %#v, want the refused post on no issue", bodies)
 	}
@@ -224,10 +215,7 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 		t.Fatalf("run the outbox: %v", err)
 	}
 
-	bodies, err := client.MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
-	if err != nil {
-		t.Fatalf("read real Dispatch messages: %v", err)
-	}
+	bodies := storedDispatchMessageBodies(t, baseURL, issue)
 	if len(bodies) != 0 {
 		t.Fatalf("Dispatch messages = %#v, want the refused reason on no issue", bodies)
 	}

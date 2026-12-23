@@ -40,24 +40,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a %s status write to %s carries a reason; only a done write or the workflow's own move does", value.Kind, value.Status)
 		}
 	case MessagePost:
-		// Each is a refusal Dispatch would make of the upload on every run, or a link that would
-		// name no document, so the row is refused before it is queued.
-		if artifact := value.Artifact; artifact != nil {
-			if !artifactSlug.MatchString(artifact.Name) {
-				return fmt.Errorf("a message's artifact is named %q, which is no Dispatch slug: runs of lowercase ASCII letters and digits, each two joined by one dash", artifact.Name)
-			}
-			if strings.TrimSpace(artifact.Content) == "" {
-				return fmt.Errorf("a message's artifact %s holds no content", artifact.Name)
-			}
-			if len(artifact.Content) > MaxMessageArtifactBytes {
-				return fmt.Errorf("a message's artifact %s holds %d bytes, more than the %d of one Dispatch document", artifact.Name, len(artifact.Content), MaxMessageArtifactBytes)
-			}
-		}
 		// The role is how the message is found again (Store.NameUndeliveredHookPrompt), and a
 		// message that names no prompt names nothing.
 		if prompts := value.HookPrompts; prompts != nil {
-			if prompts.Role == "" || len(prompts.Paragraphs) == 0 || value.Artifact != nil {
-				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt, and carries no artifact")
+			if prompts.Role == "" || len(prompts.Paragraphs) == 0 {
+				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt")
 			}
 		}
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:

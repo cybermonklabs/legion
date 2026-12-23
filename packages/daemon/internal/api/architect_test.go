@@ -571,9 +571,6 @@ func (r *statusRecorder) PostMessage(_ context.Context, key, _, _ string) error 
 	r.taken = append(r.taken, "PostMessage "+key)
 	return nil
 }
-func (r *statusRecorder) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
-	return nil, nil
-}
 
 // EventsAfter answers each event of key's log after seq, in order, as Dispatch encodes one, or
 // eventsErr where it is set.

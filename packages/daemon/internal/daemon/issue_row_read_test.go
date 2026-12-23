@@ -154,11 +154,10 @@ func TestTheBootCatchUpReadsARootsRowWhenItsDetailCannotBeRead(t *testing.T) {
 }
 
 // statusWriteCalls is the part of the outbox's fake that a status write calls besides its reads
-// of the issue: the write, and the post of its reason with the read that finds it already posted.
+// of the issue: the write and the keyed post of its reason.
 type statusWriteCalls interface {
 	SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error)
 	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
-	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
 }
 
 // statusOverHTTP is the Dispatch an outbox status write reads and writes: the daemon's own client
@@ -178,10 +177,6 @@ func (d *statusOverHTTP) SetStatusMarked(ctx context.Context, issue dispatch.Iss
 
 func (d *statusOverHTTP) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
 	return d.fake.PostMessage(ctx, key, body, idempotencyKey)
-}
-
-func (d *statusOverHTTP) MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error) {
-	return d.fake.MessageBodiesSince(ctx, key, since)
 }
 
 // An outbox status write reads its issue from the issue's row alone, before its write, after the

@@ -765,9 +765,8 @@ func (c *HTTPClient) Artifacts(ctx context.Context, key string) ([]Artifact, err
 // /api/v1/issues/{key}/artifacts, as the daemon's own session, and returns the slug Dispatch filed
 // it under, which a link to it names (dispatch://<key>/artifact/<slug>). The body holds only
 // fields Dispatch's JSON upload reads (its jsonArtifactUpload), since its decoder refuses any
-// other. It names no token, so it is meant as a first upload, and the outbox uploads only a name
-// the issue lists no document under (messageArtifact). Since legion-envoy-v32.36.1 Dispatch stores
-// an upload naming no token over a name the issue already holds, as it did before it began to ask
+// other. It names no token, so it is meant as a first upload. Dispatch stores an upload naming
+// no token over a name the issue already holds, as it did before it began to ask
 // for one, and counts it (envoy_dispatch_document_replacements_unguarded_total); a token behind
 // the live document is still refused 409 PRECONDITION_FAILED.
 func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content string) (string, error) {
@@ -1027,94 +1026,6 @@ func (e *EventLogError) Error() string { return e.Err.Error() }
 func (e *EventLogError) Unwrap() error { return e.Err }
 
 const eventPageLimit = 200
-
-// MessageBodiesSince reads newest-first issue events until the bounded outbox recovery window.
-// Message bodies are carried by message.created events, which hold at most the first part of a
-// long body (contracts.DispatchEventBodyMax) and say so with body_truncated; the whole of such a
-// body is read from GET /api/v1/issues/{key}/messages/{id}, since the outbox's marker closes a
-// body and the cut would drop it. A message its author deleted keeps its message.created event,
-// whose every read carries deleted_at and no body: it is no notice the outbox posted, so the read
-// passes over it, and any other event with no body is still refused.
-func (c *HTTPClient) MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error) {
-	before := int64(0)
-	bodies := []string{}
-	for {
-		query := url.Values{}
-		query.Set("order", "desc")
-		query.Set("limit", fmt.Sprint(eventPageLimit))
-		if before != 0 {
-			query.Set("before", fmt.Sprint(before))
-		}
-		var events []issueEventResponse
-		path := "/api/v1/issues/" + url.PathEscape(key) + "/events?" + query.Encode()
-		if err := c.request(ctx, http.MethodGet, path, nil, &events); err != nil {
-			return nil, err
-		}
-		if len(events) == 0 {
-			return bodies, nil
-		}
-		for _, event := range events {
-			if event.CreatedAt.Before(since) {
-				return bodies, nil
-			}
-			if event.Type != "message.created" {
-				continue
-			}
-			var message struct {
-				ID            string          `json:"id"`
-				Body          string          `json:"body"`
-				BodyTruncated bool            `json:"body_truncated"`
-				DeletedAt     json.RawMessage `json:"deleted_at"`
-			}
-			if err := json.Unmarshal(event.Payload, &message); err != nil {
-				return nil, fmt.Errorf("decode message.created event %d for %s: %w", event.Seq, key, err)
-			}
-			if len(message.DeletedAt) > 0 && string(message.DeletedAt) != "null" {
-				continue
-			}
-			if message.Body == "" {
-				return nil, fmt.Errorf("decode message.created event %d for %s: payload body is required", event.Seq, key)
-			}
-			body := message.Body
-			if message.BodyTruncated {
-				whole, err := c.messageBody(ctx, key, message.ID)
-				if err != nil {
-					return nil, err
-				}
-				body = whole
-			}
-			bodies = append(bodies, body)
-		}
-		if len(events) < eventPageLimit {
-			return bodies, nil
-		}
-		next := events[len(events)-1].Seq
-		if next <= 0 || next >= before && before != 0 {
-			return nil, fmt.Errorf("page issue events for %s: non-descending sequence %d", key, next)
-		}
-		before = next
-	}
-}
-
-// messageBody is the whole stored body of message id on issue key, read from
-// GET /api/v1/issues/{key}/messages/{id}, whose answer is the message with its deliveries and its
-// replies (the Dispatch server's messageRead). It is what an event carrying only the first part of
-// a long body points at.
-func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, error) {
-	var response struct {
-		Message struct {
-			Body string `json:"body"`
-		} `json:"message"`
-	}
-	path := "/api/v1/issues/" + url.PathEscape(key) + "/messages/" + url.PathEscape(id)
-	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
-		return "", fmt.Errorf("read Dispatch message %s of %s: %w", id, key, err)
-	}
-	if response.Message.Body == "" {
-		return "", fmt.Errorf("read Dispatch message %s of %s: the message carries no body", id, key)
-	}
-	return response.Message.Body, nil
-}
 
 // Approval reads GET /api/v1/artifacts/{id} and returns the document's derived approval state,
 // with Dispatch's hash-gate verdict on its latest version where it sends one, the issue carrying
