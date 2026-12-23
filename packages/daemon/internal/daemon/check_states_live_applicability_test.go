@@ -13,8 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -518,6 +520,44 @@ func (r *statesProof) appMergeOrder() {
 	}
 }
 
+func (r *statesProof) appAccept(issue *statesIssue, pulls ...*statesApplicablePull) {
+	ctx := r.t.Context()
+	cfg := config.Config{Project: r.cfg.Project, DispatchURL: r.dispatch.base, DispatchTokenBroker: true}
+	identity := sharedScratchBroker().withDaemonIdentity(nil)
+	transport, err := settledDispatch(ctx, cfg, func(name string) string {
+		value, _ := envValue(identity, name)
+		return value
+	}, quietLogger())
+	if err != nil {
+		r.fail("acceptance-fixture", "authenticate the daemon to scratch Dispatch: %v", err)
+	}
+	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	// The gate reads acceptance in the newest recorded plan generation. These independent
+	// pull requests have no shared owner-acceptance step.
+	const generation = 1
+	plan := dispatch.PlanWrite{
+		Generation: generation, Source: "default",
+		Tasks: []dispatch.PlanTask{{ID: "default", Steps: []string{"implementer"}}},
+	}
+	if err := client.PutPlan(ctx, issue.key, uuid.NewString(), plan); err != nil {
+		r.fail("acceptance-fixture", "write the plan of %s: %v", issue.key, err)
+	}
+	for _, pull := range pulls {
+		id, now, passed := uuid.NewString(), time.Now(), "passed"
+		write := dispatch.StepWrite{
+			Task: "default", Step: 1, Kind: "step", Role: "acceptance", Type: "review", Generation: generation,
+			StartedAt: &now, EndedAt: &now, Result: &passed,
+			StepPullRequest: &dispatch.StepPullRequest{Repo: pull.repo, Number: pull.pull.number},
+		}
+		if err := client.PutStep(ctx, issue.key, id, write); err != nil {
+			r.fail("acceptance-fixture", "write acceptance for %s#%d: %v", pull.repo, pull.pull.number, err)
+		}
+		if err := client.PutStepCommits(ctx, issue.key, id, write, dispatch.StepCommits{EndCommit: pull.pull.head}); err != nil {
+			r.fail("acceptance-fixture", "write accepted head for %s#%d: %v", pull.repo, pull.pull.number, err)
+		}
+	}
+}
+
 func (r *statesProof) appOneFunction() {
 	issue := r.issues["one-function"][0]
 	a, b := r.appPair(issue)
@@ -531,6 +571,7 @@ func (r *statesProof) appOneFunction() {
 	r.appRequireCompared(issue, "k6", a.pull.head)
 	r.appRequireCompared(issue, "k7", b.pull.head)
 	r.appRequireCompared(issue, "k1", c.pull.head)
+	r.appAccept(issue, a, b, c)
 	before := map[string]map[string]bool{a.repo: r.appGroupIDs(a.repo), b.repo: r.appGroupIDs(b.repo)}
 	aID := r.appResult(issue, "k6", "pass", a.pull.head)
 	bID := r.appResult(issue, "k7", "pass", b.pull.head)
@@ -578,6 +619,7 @@ func (r *statesProof) appUnnamedGates() {
 	defer r.appClose(d, false)
 	r.appRequireSet(issue, a, "k6")
 	r.appRequireSet(issue, b, "k7")
+	r.appAccept(issue, a, b, c, d)
 	before := map[string]map[string]bool{a.repo: r.appGroupIDs(a.repo), b.repo: r.appGroupIDs(b.repo)}
 	r.appResult(issue, "k6", "pass", a.pull.head)
 	r.appResult(issue, "k7", "pass", b.pull.head)
