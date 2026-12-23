@@ -99,13 +99,17 @@ def State.pending (s : State) (id : SessionId) (ticket : StartClock) : Prop :=
 def State.delegatedReleaseWait (s : State) : Prop :=
   ∃ episode actor, s.fleet.release = .active episode ∧ s.releaseActor = some actor
 
+def State.steplessKey (s : State) (key : EscalationKey) : Prop :=
+  ∃ row, s.fleet.engine.world.dispatch.issues key.issue = some row ∧
+    key = row.key key.issue ∧ row.stepless = true
+
 -- After the first completed release, the daemon drains eligible starts
 -- before pausing again. Attempts already sent or obsolete are not owed.
 def State.unsentStartOwed (s : State) : Prop :=
   (∃ id ticket, s.pending id ticket ∧ s.sent id = none ∧ s.current ticket.key) ∨
-  (∃ key, s.fleet.admission.wanted key ∧ ¬ LiveOrReplacing s.fleet.engine.world key ∧
+  (∃ key, s.steplessKey key ∧ s.fleet.admission.wanted key ∧ ¬ LiveOrReplacing s.fleet.engine.world key ∧
     ((s.fleet.engine.retries key).getD {}).nextAt ≤ s.now) ∨
-  (∃ key request work, s.current key ∧ s.fleet.hasAdmittedSlot key ∧
+  (∃ key request work, s.steplessKey key ∧ s.current key ∧ s.fleet.hasAdmittedSlot key ∧
     s.fleet.engine.world.dispatch.work key.issue request = some work ∧ request.runEpoch = key.epoch ∧
     s.fleet.engine.world.daemon.attempts work.worker = none)
 

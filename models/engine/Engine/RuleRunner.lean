@@ -27,6 +27,28 @@ structure SavedReady where
   stamp : OpaqueModeDrain.Effect
   arrival : Nat
 
+/-- This issue is owned by the stepless decider at this run and mode epoch.
+Process availability is a separate condition, not a test of who owes work. -/
+def nativeDeciderOwns (drain : NativeDrain.State) (f : TimedFleet.State) (key : EscalationKey) : Prop :=
+  ∃ row, (NativeDrain.world f).dispatch.issues key.issue = some row ∧
+    key = row.key key.issue ∧ row.stepless = true ∧
+    (drain.ledger f key.issue).phase = .active .a2 ∧
+    (drain.ledger f key.issue).epoch = row.modeEpoch
+
+/-- One exact committed request authorizes this worker ID in the current
+mode. This does not identify which request disposition an ID answers. -/
+def currentWorkerAuthorization (drain : NativeDrain.State) (f : TimedFleet.State)
+    (key : EscalationKey) (id : SessionId) : Prop :=
+  let w := NativeDrain.world f
+  let rows := drain.rows key.issue
+  ∃ req work, w.dispatch.work key.issue req = some work ∧ req.runEpoch = key.epoch ∧ work.worker = id ∧
+    ∃ row decisionId decision, w.dispatch.issues key.issue = some row ∧
+      w.agents.decisions decisionId = some decision ∧
+      decision.key = key ∧ decision.modeEpoch = row.modeEpoch ∧ decision.request = req ∧ decision.work = work ∧
+      w.dispatch.decided decisionId = some work ∧
+      rows.effects (.workDecision, decisionId) = some ⟨decisionId, .workDecision, .a2, row.modeEpoch⟩ ∧
+      rows.receipts (.workDecision, decisionId) = some row.modeEpoch
+
 structure ReleaseDebt where
   architect : Nat → EscalationKey → Prop := fun _ _ => False
   worker : Nat → EscalationKey → SessionId → Prop := fun _ _ _ => False
@@ -114,12 +136,12 @@ private def NativeState.captureReleaseDebt (s : NativeState) (before : TimedFlee
   | some _, .finishRelease episode =>
     { debt with
       architect := fun gap key => gap = episode ∧ before.fleet.release = .active episode ∧
-        before.fleet.admission.wanted key ∧ ¬ LiveOrReplacing before.fleet.engine.world key
+        before.fleet.admission.wanted key ∧ ¬ LiveOrReplacing before.fleet.engine.world key ∧
+        nativeDeciderOwns s.drain before key
       worker := fun gap key id => gap = episode ∧ before.fleet.release = .active episode ∧
         before.current key ∧ before.fleet.hasAdmittedSlot key ∧
         before.fleet.engine.world.daemon.attempts id = none ∧
-        ∃ req work, before.fleet.engine.world.dispatch.work key.issue req = some work ∧
-          req.runEpoch = key.epoch ∧ work.worker = id }
+        nativeDeciderOwns s.drain before key ∧ currentWorkerAuthorization s.drain before key id }
   | some _, .start key id =>
     { debt with issued := fun j => debt.issued j ∨
       j = id ∧ ∃ gap, before.fleet.release = .ready gap ∧ debt.architect gap key }
@@ -212,6 +234,7 @@ structure Rules where
   parent : ParentCapacityControls.Variant := .original
   replacesUnread : Bool := false
   dropsCrashedReady : Bool := false
+  authorsForeignStart : Bool := false
 
 /-- A planted fault makes dispatching an owed start depend on the protected head.
     The correct engine receives only the recorded start intent. -/
@@ -296,7 +319,13 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
     rules.allowsNormal s.native ∧
     match e with
     | .connected _ => False
-    | .start key _ | .worker key _ => rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key
+    | .start key _ =>
+      rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key ∧
+      (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true)
+    | .worker key id =>
+      rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key ∧
+      (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true) ∧
+      (currentWorkerAuthorization s.native.drain s.fleet key id ∨ rules.fleet = .startsUnrequestedWorker)
     | .send id =>
       rules.permitsCompetingStart s ∧
       ∀ attempt, s.fleet.fleet.engine.world.daemon.attempts id = some attempt →

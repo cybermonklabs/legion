@@ -2,6 +2,7 @@ import Engine.RuleRunner
 import Engine.SilentDeliveryControl
 import Engine.ReadyRecoveryControl
 import Engine.RetentionNudgeControl
+import Engine.WorkerAuthoringControl
 
 namespace Engine.V7.RuleRunner.TimingControls
 
@@ -357,12 +358,12 @@ theorem stopFeedTimingControl (merge : OpaqueMerge.State) :
 
 private theorem startAfterReadingEpoch (merge : OpaqueMerge.State) {rules : Rules} {f t : TimedFleet.State}
     {key : EscalationKey} {id : SessionId} (launch : TimedFleet.Step f .daemon (.start key id) t)
-    (fence : rules.permitsEpoch f key) :
+    (fence : rules.permitsEpoch f key) (decider : nativeDeciderOwns {} f key) :
     Step rules (wrap merge f) .daemon (.fleet (.start key id))
       { wrap merge f with fleet := t, native := (wrap merge f).native.captureFleet f (.start key id) t } :=
   .fleet _ (.native launch) (by simp [wrap, State.keepsModeAt]) rfl trivial
     (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule]))
-    ⟨trivial, by simp [Rules.permitsCompetingStart, wrap], fence⟩
+    ⟨trivial, by simp [Rules.permitsCompetingStart, wrap], fence, Or.inl decider⟩
     (NativeDrain.permitsBlankIntent (daemonKeepsModes launch))
 
 private theorem startUsesEpochGuard {s t : State} {rules : Rules} {key : EscalationKey} {id : SessionId}
@@ -370,8 +371,9 @@ private theorem startUsesEpochGuard {s t : State} {rules : Rules} {key : Escalat
     (step : Step rules s .daemon (.fleet (.start key id)) t) : rules.permitsEpoch s.fleet key := by
   cases step <;>
     (obtain ⟨next, allowed⟩ : ∃ next, rules.permitsNativeFleet s (.start key id) next := ⟨_, by assumption⟩
-     exact (show rules.allowsNormal s.native ∧ rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key from
-       by simpa only [Rules.permitsNativeFleet, configured] using allowed).2.2)
+     exact (show rules.allowsNormal s.native ∧ rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key ∧
+        (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true) from
+       by simpa only [Rules.permitsNativeFleet, configured] using allowed).2.2.1)
 
 /-- The native fork has no replay cursor or stop-feed input. Original
 execution ends the old attempt before starting; the selected fault starts
@@ -387,7 +389,7 @@ theorem configuredReadmissionRejectsLiveOldAttempt (merge : OpaqueMerge.State) :
       Step {} retired .daemon (.fleet (.start ⟨0, 1⟩ 8)) good ∧
       Step { gap := .countsActBeforeRetirement } fork .daemon (.fleet (.start ⟨0, 1⟩ 8)) bad ∧
       bad.fleet.fleet.engine.world.daemon.attempts 5 = some ⟨⟨0, 0⟩, .architect, .running⟩ := by
-  obtain ⟨seed, fleet, premature, advanced, trace, older, onlyOld, ⟨row, rowAt, epoch⟩, early, later⟩ :=
+  obtain ⟨seed, fleet, premature, advanced, trace, older, onlyOld, ⟨row, rowAt, epoch, stepless⟩, early, later⟩ :=
     TimedFleet.GapControls.nativeReadmissionWithoutFeed
   let attempt : Attempt := ⟨⟨0, 0⟩, .architect, .running⟩
   let retired := NativeTiming.retireOlder fleet 5 attempt
@@ -405,8 +407,15 @@ theorem configuredReadmissionRejectsLiveOldAttempt (merge : OpaqueMerge.State) :
       change (NativeTiming.retireOlder fleet 5 attempt).fleet.engine.world.daemon.attempts id = some a at known
       rw [frame] at known
       exact (exactId (onlyOld id a known).1).elim
-  have normal := startAfterReadingEpoch merge later clear
+  have decider (s : TimedFleet.State) (found : (NativeDrain.world s).dispatch.issues 0 = some row) :
+      nativeDeciderOwns {} s ⟨0, 1⟩ := by
+    refine ⟨row, found, ?_, stepless, ?_, ?_⟩
+    · simp [Issue.key, epoch]
+    · simp [NativeDrain.State.ledger, found, NativeDrain.issueMode, stepless]
+    · simp [NativeDrain.State.ledger, found]
+  have normal := startAfterReadingEpoch merge later clear (decider retired rowAt)
   have fault := startAfterReadingEpoch (rules := { gap := .countsActBeforeRetirement }) merge early (Or.inr rfl)
+    (decider fleet rowAt)
   have sameOld : premature.fleet.engine.world.daemon.attempts 5 = some attempt := by
     cases early
     cases ‹Fleet.Step _ _ _ _›
