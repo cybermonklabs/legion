@@ -53,7 +53,7 @@ theorem twoIssueRunnerDrain (merge : OpaqueMerge.State) :
   let b := afterDrain a 1 right
   let c := afterDrain b 1 transfer
   have dutyCovered : ({} : Rules).permitsNativeDutyDrain c 1 (.finishSwitch 1 1 .a1) := by
-    refine Or.inr (Or.inr ?_)
+    refine Or.inr (Or.inr ⟨?_, by intro _ _ missing; cases missing⟩)
     intro duty d present
     cases duty with
     | work id =>
@@ -534,7 +534,7 @@ private theorem handoverSwitches (merge : OpaqueMerge.State) :
   .drain (handoverFenced merge) rfl (.finishSwitch _ _ 0 { handoverIssue with modeEpoch := 1 } .a2 .a1 1
     rfl (by intro h; cases h) rfl rfl rfl (handoverCovers merge))
     (by intro _ h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
-    (Or.inr (Or.inr (by intro duty _ absent; cases duty <;> cases absent)))
+    (Or.inr (Or.inr ⟨by intro duty _ absent; cases duty <;> cases absent, by intro _ _ absent; cases absent⟩))
 
 private noncomputable def handoverReplied (merge : OpaqueMerge.State) : State :=
   let s := handoverSwitched merge
@@ -812,7 +812,7 @@ private theorem finishStep (merge : OpaqueMerge.State) :
   exact .mode (booted merge)
     (.finishSwitch (booted merge).mode .a2 .a1 1 (by intro h; cases h) rfl rfl (Or.inl opaqueCovered)) rfl
     ⟨_, rfl, rfl, rfl⟩ ⟨Or.inl ready, fun _ => ⟨rfl, rfl, rfl⟩⟩
-    (Or.inr (Or.inr (by intro duty _ absent; cases duty <;> cases absent)))
+    (Or.inr (Or.inr ⟨by intro duty _ absent; cases duty <;> cases absent, by intro _ _ absent; cases absent⟩))
 
 /-- A checked attached issue can fence, crash, recover, and finish coherently.
 The old native-only finish in the middle really can write an active phase:

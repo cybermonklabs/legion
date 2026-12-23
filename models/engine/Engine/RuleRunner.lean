@@ -430,9 +430,9 @@ noncomputable def Rules.afterDutyDrain (rules : Rules) (s : State) (i : IssueId)
     match phase, action with
     | .active old, some none => s.native.dutyDrain.fence s.fleet i old epoch
     | .draining old _, some (some target) =>
-      s.native.dutyDrain.conclude i old (epoch - 1) target epoch
+      s.native.dutyDrain.conclude s.fleet i old (epoch - 1) target epoch
     | .draining old _, some none =>
-      s.native.dutyDrain.conclude i old (epoch - 1) old (epoch + 1)
+      s.native.dutyDrain.conclude s.fleet i old (epoch - 1) old (epoch + 1)
     | _, _ => s.native.dutyDrain
 
 noncomputable def Rules.afterNativeDutyDrain (rules : Rules) (s : State) (i : IssueId)
@@ -460,7 +460,11 @@ def State.dutyDrainMayRecord (s : State) (i : IssueId) (epoch : Nat) (duty : Nat
   s.native.limits.isSome ∧ ledger.process ≠ .crashed ∧ ledger.epoch = epoch + 1 ∧
   s.native.dutyDrain.dispositions (i, epoch, duty) = none ∧
   ∃ target, ledger.phase = .draining .a2 target ∧
-    NativeDutyDrain.CanRecord s.native.dutyDrain s.fleet i .a2 epoch duty record
+    ((s.native.dutyDrain.proposals (i, epoch, duty) = none ∧
+      NativeDutyDrain.CanRecord s.native.dutyDrain s.fleet i .a2 epoch duty record) ∨
+     (∃ prior, s.native.dutyDrain.proposals (i, epoch, duty) = some prior ∧
+       prior.conclusion = .carry ∧ record.conclusion ≠ .carry ∧
+       s.native.dutyDrain.resolve s.fleet i epoch duty = some record))
 
 def State.nativeActiveReader (s : State) (key : EscalationKey) (id : SessionId) : Prop :=
   let epoch := (s.native.drain.ledger s.fleet key.issue).epoch

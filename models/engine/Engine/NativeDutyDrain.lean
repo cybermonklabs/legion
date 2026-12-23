@@ -25,11 +25,12 @@ def source (f : TimedFleet.State) : Duty → Option Debt
 
 noncomputable def eligible (f : TimedFleet.State) (issue : IssueId) (duty : Duty) : Option Debt := by
   classical
-  exact (source f duty).filter fun d => decide (d.key.issue = issue ∧ NativeDuties.Open f d.key duty)
+  exact (source f duty).filter fun d =>
+    decide (d.key.issue = issue ∧ f.current d.key ∧ NativeDuties.Open f d.key duty)
 
 theorem eligibleSource {f : TimedFleet.State} {issue : IssueId} {duty : Duty} {debt : Debt}
     (found : eligible f issue duty = some debt) :
-    source f duty = some debt ∧ debt.key.issue = issue ∧ NativeDuties.Open f debt.key duty := by
+    source f duty = some debt ∧ debt.key.issue = issue ∧ f.current debt.key ∧ NativeDuties.Open f debt.key duty := by
   classical
   unfold eligible at found
   cases stored : source f duty with
@@ -40,10 +41,10 @@ theorem eligibleSource {f : TimedFleet.State} {issue : IssueId} {duty : Duty} {d
 
 theorem eligibleOfSource {f : TimedFleet.State} {issue : IssueId} {duty : Duty} {debt : Debt}
     (stored : source f duty = some debt) (keys : debt.key.issue = issue)
-    (openDuty : NativeDuties.Open f debt.key duty) : eligible f issue duty = some debt := by
+    (current : f.current debt.key) (openDuty : NativeDuties.Open f debt.key duty) : eligible f issue duty = some debt := by
   unfold eligible
   rw [stored]
-  simp [keys, openDuty]
+  simp [keys, current, openDuty]
 
 inductive Conclusion where
   | handled | cancelled | carry
@@ -63,6 +64,7 @@ structure Successor where
 structure State where
   snapshots : Table Address Debt := fun _ => none
   readers : Table Address SessionId := fun _ => none
+  proposals : Table Address Disposition := fun _ => none
   dispositions : Table Address Disposition := fun _ => none
   inherited : Table Address (NativeDrain.Addr × Debt) := fun _ => none
   successors : Table Address Successor := fun _ => none
@@ -141,24 +143,81 @@ inductive CanRecord (s : State) (f : TimedFleet.State) (issue : IssueId) (old : 
       CanRecord s f issue old epoch duty ⟨current, .carry⟩
 
 def State.record (s : State) (issue : IssueId) (epoch : Nat) (duty : Duty) (disposition : Disposition) : State :=
-  { s with dispositions := put s.dispositions (issue, epoch, duty) (some disposition) }
+  let address := (issue, epoch, duty)
+  match disposition.conclusion with
+  | .carry => { s with proposals := put s.proposals address (some disposition) }
+  | .handled | .cancelled => { s with dispositions := put s.dispositions address (some disposition) }
 
-/-- The actual issue switch checks coverage and rechecks the carried source;
-a detached record is not an executable successor. -/
+/-- A carry is an intent until conclusion. If real handling or cancellation
+has since cleared the duty, the conclusion records that instead of installing
+a dead successor. Losing the source or changing mode is not clearance. -/
+noncomputable def State.resolve (s : State) (f : TimedFleet.State) (issue epoch : Nat) (duty : Duty) :
+    Option Disposition := by
+  classical
+  exact (s.dispositions (issue, epoch, duty)).orElse fun _ =>
+    (s.proposals (issue, epoch, duty)).bind fun proposed =>
+      if handled f duty then some { proposed with conclusion := .handled }
+      else if cancelled f duty proposed.debt then some { proposed with conclusion := .cancelled }
+      else match proposed.conclusion with
+        | .carry => ((eligible f issue duty).filter fun current => decide (sameClock proposed.debt current)).map
+            fun current => ⟨current, .carry⟩
+        | _ => none
+
+theorem State.resolveCarry {s : State} {f : TimedFleet.State} {i epoch : Nat} {duty : Duty} {debt : Debt}
+    (fresh : s.dispositions (i, epoch, duty) = none)
+    (proposal : s.proposals (i, epoch, duty) = some ⟨debt, .carry⟩)
+    (unhandled : ¬ handled f duty) (uncancelled : ¬ cancelled f duty debt)
+    (current : eligible f i duty = some debt) :
+    s.resolve f i epoch duty = some ⟨debt, .carry⟩ := by
+  have same : sameClock debt debt := ⟨rfl, rfl, rfl, fun _ eq => eq⟩
+  simp [State.resolve, fresh, proposal, unhandled, uncancelled, current, same]
+
+theorem State.resolveCancelled {s : State} {f : TimedFleet.State} {i epoch : Nat} {duty : Duty} {debt : Debt}
+    (fresh : s.dispositions (i, epoch, duty) = none)
+    (proposal : s.proposals (i, epoch, duty) = some ⟨debt, .carry⟩)
+    (unhandled : ¬ handled f duty) (cancelled : NativeDutyDrain.cancelled f duty debt) :
+    s.resolve f i epoch duty = some ⟨debt, .cancelled⟩ := by
+  simp [State.resolve, fresh, proposal, unhandled, cancelled]
+
+theorem State.resolveWithoutProposal {s : State} {f : TimedFleet.State} {i epoch : Nat} {duty : Duty}
+    (fresh : s.dispositions (i, epoch, duty) = none) (noProposal : s.proposals (i, epoch, duty) = none) :
+    s.resolve f i epoch duty = none := by simp [State.resolve, fresh, noProposal]
+
 def State.covered (s : State) (f : TimedFleet.State) (issue : IssueId) (old : Mode) (epoch : Nat) : Prop :=
-  ∀ duty debt, s.cut f issue old epoch duty = some debt →
-    ∃ record, s.dispositions (issue, epoch, duty) = some record ∧ CanRecord s f issue old epoch duty record
+  match old with
+  | .a1 => True
+  | .a2 =>
+    (∀ duty debt, s.cut f issue old epoch duty = some debt → (s.resolve f issue epoch duty).isSome) ∧
+    (∀ duty record, s.proposals (issue, epoch, duty) = some record → (s.resolve f issue epoch duty).isSome)
 
-noncomputable def State.conclude (s : State) (issue : IssueId) (old : Mode) (epoch : Nat)
+noncomputable def State.conclude (s : State) (f : TimedFleet.State) (issue : IssueId) (old : Mode) (epoch : Nat)
     (target : Mode) (installed : Nat) : State :=
   match old with
   | .a1 => s
-  | .a2 => { s with successors := fun (id, stamp, duty) =>
-      if id = issue ∧ stamp = epoch then
-        ((s.dispositions (id, stamp, duty)).bind fun d => match d.conclusion with
-          | .carry => some ⟨d.debt, target, installed⟩
-          | _ => none).orElse fun _ => s.successors (id, stamp, duty)
-      else s.successors (id, stamp, duty) }
+  | .a2 => { s with
+      dispositions := fun (id, stamp, duty) =>
+        if id = issue ∧ stamp = epoch then
+          (s.dispositions (id, stamp, duty)).orElse fun _ => s.resolve f id stamp duty
+        else s.dispositions (id, stamp, duty)
+      successors := fun (id, stamp, duty) =>
+        if id = issue ∧ stamp = epoch then
+          (s.successors (id, stamp, duty)).orElse fun _ =>
+            (s.resolve f id stamp duty).bind fun d => match d.conclusion with
+              | .carry => some ⟨d.debt, target, installed⟩
+              | _ => none
+        else s.successors (id, stamp, duty) }
+
+theorem State.concludesTypedDuty {s : State} {f : TimedFleet.State} {issue epoch installed : Nat}
+    {owner : Mode} {duty : Duty} {record : Disposition}
+    (noPrior : s.dispositions (issue, epoch, duty) = none)
+    (noSuccessor : s.successors (issue, epoch, duty) = none)
+    (resolution : s.resolve f issue epoch duty = some record) :
+    let t := s.conclude f issue .a2 epoch owner installed
+    t.dispositions (issue, epoch, duty) = some record ∧
+    t.successors (issue, epoch, duty) = match record.conclusion with
+      | .carry => some ⟨record.debt, owner, installed⟩
+      | _ => none := by
+  simp [State.conclude, noPrior, noSuccessor, resolution]
 
 theorem State.carriedClock {s : State} {f issue old epoch duty record}
     (valid : CanRecord s f issue old epoch duty record) (carry : record.conclusion = .carry) :
@@ -173,5 +232,9 @@ theorem State.carriedClock {s : State} {f issue old epoch duty record}
 #print axioms eligibleOfSource
 #print axioms State.inheritedExcluded
 #print axioms State.carriedClock
+#print axioms State.resolveCarry
+#print axioms State.resolveCancelled
+#print axioms State.resolveWithoutProposal
+#print axioms State.concludesTypedDuty
 
 end Engine.V7.NativeDutyDrain

@@ -6,6 +6,8 @@ open Engine.V6 OpaqueModeDrain
 
 private def key : EscalationKey := ⟨0, 0⟩
 private def row : Issue := { row := ⟨.in_progress, true, ⟨0, 0⟩⟩ }
+private def waitingParent : Issue := { row := ⟨.todo, true, ⟨0, 0⟩⟩ }
+private def parentKey : EscalationKey := ⟨1, 0⟩
 private def debt : NativeDutyDrain.Debt := ⟨key, 1, 14, some 6⟩
 private def owed : OwedRecord := ⟨key, 1, 14⟩
 private def duty : NativeDuties.Duty := .work 4
@@ -18,7 +20,8 @@ private def before (merge : OpaqueMerge.State) : State := {
   native := { limits := some {} }
   fleet := { now := 9, fleet := { engine := { world := {
     dispatch := {
-      issues := put (fun _ => none) 0 (some row)
+      issues := put (put (fun _ => none) 1 (some waitingParent)) 0 (some row)
+      parents := put (fun _ => none) 0 (some 1)
       obligations := put (fun _ => none) 4 (some owed) }
     daemon := { nudged := put (fun _ => none) 4 (some 6) } } } } } }
 
@@ -41,12 +44,12 @@ private theorem fences (rules : Rules) (merge : OpaqueMerge.State) :
 
 private theorem eligibleFenced (rules : Rules) (merge : OpaqueMerge.State) :
     NativeDutyDrain.eligible (fenced rules merge).fleet 0 duty = some debt :=
-  NativeDutyDrain.eligibleOfSource rfl rfl ⟨owed, rfl, rfl, rfl⟩
+  NativeDutyDrain.eligibleOfSource rfl rfl ⟨switchedRow, rfl, rfl, Or.inl rfl⟩ ⟨owed, rfl, rfl, rfl⟩
 
 private theorem snap (merge : OpaqueMerge.State) :
     (fenced {} merge).native.dutyDrain.snapshots address = some debt := by
   have sampled : NativeDutyDrain.eligible (before merge).fleet 0 duty = some debt :=
-    NativeDutyDrain.eligibleOfSource rfl rfl ⟨owed, rfl, rfl, rfl⟩
+    NativeDutyDrain.eligibleOfSource rfl rfl ⟨row, rfl, rfl, Or.inl rfl⟩ ⟨owed, rfl, rfl, rfl⟩
   change (NativeDutyDrain.eligible (before merge).fleet 0 duty).orElse (fun _ => none) = some debt
   rw [sampled] <;> rfl
 
@@ -68,7 +71,7 @@ private noncomputable def recorded (merge : OpaqueMerge.State) : State :=
 private theorem records (merge : OpaqueMerge.State) :
     Step {} (fenced {} merge) .dispatch (.dutyDrain 0 0 duty decision) (recorded merge) :=
   .dutyDrain _ 0 0 duty decision ⟨rfl, show Process.running ≠ .crashed by decide, rfl, rfl,
-    Mode.a1, rfl, canRecord merge⟩
+    Mode.a1, rfl, Or.inl ⟨rfl, canRecord merge⟩⟩
 
 private theorem onlyCutDuty (merge : OpaqueMerge.State) (picked : NativeDuties.Duty) (obligation : NativeDutyDrain.Debt)
     (found : (recorded merge).native.dutyDrain.cut (recorded merge).fleet 0 .a2 0 picked = some obligation) :
@@ -97,41 +100,77 @@ private theorem onlyCutDuty (merge : OpaqueMerge.State) (picked : NativeDuties.D
   rw [noSnapshot, noAfter] at found
   cases found
 
+private theorem resolvesCarry (merge : OpaqueMerge.State) :
+    (recorded merge).native.dutyDrain.resolve (recorded merge).fleet 0 0 duty = some decision := by
+  refine NativeDutyDrain.State.resolveCarry rfl rfl ?_ ?_ (eligibleFenced {} merge)
+  · intro decided
+    exact decided rfl
+  · intro cancelled
+    rcases cancelled with ⟨row', found, invalid⟩ | impossible
+    · have exactRow : switchedRow = row' := Option.some.inj found
+      subst row'
+      rcases invalid with changed | closed | ⟨_, stopped, _⟩
+      · exact changed rfl
+      · cases closed
+      · cases stopped
+    · exact impossible
+
+private theorem onlyProposal (merge : OpaqueMerge.State) (picked : NativeDuties.Duty)
+    (proposal : NativeDutyDrain.Disposition)
+    (found : (recorded merge).native.dutyDrain.proposals (0, 0, picked) = some proposal) : picked = duty := by
+  by_cases same : picked = duty
+  · exact same
+  · have different : (0, 0, picked) ≠ address := fun h =>
+      same (congrArg (fun a : NativeDutyDrain.Address => a.2.2) h)
+    change put (fun _ => none) address (some decision) (0, 0, picked) = some proposal at found
+    simp [put, different] at found
+
 private theorem covers (merge : OpaqueMerge.State) :
     (recorded merge).native.dutyDrain.covered (recorded merge).fleet 0 .a2 0 := by
-  intro picked obligation found
-  have same := onlyCutDuty merge picked obligation found
-  subst picked
-  exact ⟨decision, rfl, .carry debt debt (foundDebt merge) (eligibleFenced {} merge) ⟨rfl, rfl, rfl, fun _ h => h⟩⟩
+  have enabled : ((recorded merge).native.dutyDrain.resolve (recorded merge).fleet 0 0 duty).isSome := by
+    rw [resolvesCarry]
+    rfl
+  constructor
+  · intro picked obligation found
+    have same := onlyCutDuty merge picked obligation found
+    subst picked
+    exact enabled
+  · intro picked record found
+    by_cases same : picked = duty
+    · subst picked
+      exact enabled
+    · have different : (0, 0, picked) ≠ address := fun h => same (congrArg (fun a : NativeDutyDrain.Address => a.2.2) h)
+      change put (fun _ => none) address (some decision) (0, 0, picked) = some record at found
+      simp [put, different] at found
 
-private noncomputable def installed (rules : Rules) (s : State) : State :=
+private noncomputable def installed (rules : Rules) (s : State) (issue : Issue := switchedRow) : State :=
   let drain := s.native.drain.handoverGrants s.fleet 0 .a1 1
   let ctl : NativeDrain.Control := { phase := .active .a1, epoch := 1 }
   { s with
-    fleet := NativeDrain.reflect s.fleet 0 switchedRow .a1 1
+    fleet := NativeDrain.reflect s.fleet 0 issue .a1 1
     native := { s.native with
       drain := drain.setControl 0 ctl
-      dutyDrain := rules.afterNativeDutyDrain s 0 (NativeDrain.reflect s.fleet 0 switchedRow .a1 1)
+      dutyDrain := rules.afterNativeDutyDrain s 0 (NativeDrain.reflect s.fleet 0 issue .a1 1)
         (.finishSwitch 0 1 .a1) } }
 
-private theorem finish (rules : Rules) (s : State)
+private theorem finish (rules : Rules) (s : State) (issue : Issue)
     (attached : s.modeIssue = none) (untracked : s.gap = none)
-    (rowFound : (NativeDrain.world s.fleet).dispatch.issues 0 = some switchedRow)
+    (rowFound : (NativeDrain.world s.fleet).dispatch.issues 0 = some issue) (rowEpoch : issue.modeEpoch = 1)
     (live : (s.native.drain.ledger s.fleet 0).process ≠ .crashed)
     (phase : (s.native.drain.ledger s.fleet 0).phase = .draining .a2 .a1)
     (epoch : (s.native.drain.ledger s.fleet 0).epoch = 1)
     (empty : (s.native.drain.rows 0).effects = fun _ => none)
     (noHeld : ∀ id, ¬ NativeDrain.HeldPendingGrant s.fleet 0 id)
     (debts : rules.permitsNativeDutyDrain s 0 (.finishSwitch 0 1 .a1)) :
-    Step rules s .dispatch (.drain (.finishSwitch 0 1 .a1)) (installed rules s) := by
+    Step rules s .dispatch (.drain (.finishSwitch 0 1 .a1)) (installed rules s issue) := by
   let ledger := s.native.drain
   have covered : (ledger.ledger s.fleet 0).covered := by
     intro addr effect stored
     change (s.native.drain.rows 0).effects addr = some effect at stored
     rw [empty] at stored
     cases stored
-  have move := NativeDrain.Step.finishSwitch ledger s.fleet 0 switchedRow Mode.a2 Mode.a1 1
-    rowFound live phase epoch rfl (ledger.coveredAtSwitchOfNoneHeld _ _ _ covered noHeld)
+  have move := NativeDrain.Step.finishSwitch ledger s.fleet 0 issue Mode.a2 Mode.a1 1
+    rowFound live phase epoch rowEpoch (ledger.coveredAtSwitchOfNoneHeld _ _ _ covered noHeld)
   simpa only [installed, untracked, Option.map_none] using
     (Step.drain s rfl move (by simp [State.keepsMode, attached]) (Or.inr (Or.inr (by simp [attached]))) debts)
 
@@ -149,7 +188,7 @@ theorem dutyCutoverKeepsOriginalClock (merge : OpaqueMerge.State) :
     Step {} (fenced {} merge) .dispatch (.dutyDrain 0 0 duty decision) (recorded merge) ∧
     Step {} (recorded merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) (installed {} (recorded merge)) ∧
     (installed {} (recorded merge)).native.dutyDrain.successors address = some ⟨debt, .a1, 1⟩ := by
-  refine ⟨fences {} merge, ?_, records merge, ?_, rfl⟩
+  refine ⟨fences {} merge, ?_, records merge, ?_, ?_⟩
   · intro out early
     cases early
     have permitted : ({} : Rules).permitsNativeDutyDrain (fenced {} merge) 0 (.finishSwitch 0 1 .a1) := by
@@ -158,10 +197,14 @@ theorem dutyCutoverKeepsOriginalClock (merge : OpaqueMerge.State) :
     rcases permitted with unconfigured | missing | covered
     · cases unconfigured
     · cases missing
-    · obtain ⟨_, impossible, _⟩ := covered duty debt (foundDebt merge)
-      cases impossible
-  · exact finish {} (recorded merge) rfl rfl rfl (show Process.running ≠ .crashed by decide)
+    · have enabled := covered.1 duty debt (foundDebt merge)
+      have noneYet : (fenced {} merge).native.dutyDrain.resolve (fenced {} merge).fleet 0 0 duty = none :=
+        NativeDutyDrain.State.resolveWithoutProposal rfl rfl
+      rw [noneYet] at enabled
+      cases enabled
+  · exact finish {} (recorded merge) switchedRow rfl rfl rfl rfl (show Process.running ≠ .crashed by decide)
       rfl rfl rfl (noSlot _ rfl) (Or.inr (Or.inr (covers merge)))
+  · exact (NativeDutyDrain.State.concludesTypedDuty (owner := .a1) (installed := 1) rfl rfl (resolvesCarry merge)).2
 
 private def oldRule : Rules := { dropsDutyHandover := true }
 
@@ -173,7 +216,7 @@ theorem lostDutyWithoutTypedHandover (merge : OpaqueMerge.State) :
     (installed oldRule (fenced oldRule merge)).native.dutyDrain.successors address = none ∧
     (NativeDuties.world (installed oldRule (fenced oldRule merge)).fleet).dispatch.obligations 4 = some owed :=
   ⟨fences oldRule merge,
-    finish oldRule (fenced oldRule merge) rfl rfl rfl (show Process.running ≠ .crashed by decide)
+    finish oldRule (fenced oldRule merge) switchedRow rfl rfl rfl rfl (show Process.running ≠ .crashed by decide)
       rfl rfl rfl (noSlot _ rfl) (Or.inr (Or.inl rfl)), rfl, rfl⟩
 
 private def readerAt (s : State) (id epoch : Nat) : State :=
@@ -218,7 +261,7 @@ private theorem oldReaderFence (merge : OpaqueMerge.State) :
 
 private theorem oldReaderEligible (merge : OpaqueMerge.State) :
     NativeDutyDrain.eligible (readerAt (before merge) 8 0).fleet 0 duty = some debt := by
-  exact NativeDutyDrain.eligibleOfSource rfl rfl ⟨owed, rfl, rfl, rfl⟩
+  exact NativeDutyDrain.eligibleOfSource rfl rfl ⟨row, rfl, rfl, Or.inl rfl⟩ ⟨owed, rfl, rfl, rfl⟩
 
 private theorem oldReaderSnapshot (merge : OpaqueMerge.State) :
     (oldReaderFenced merge).native.dutyDrain.snapshots address = some debt := by
@@ -270,6 +313,10 @@ private theorem returns (merge : OpaqueMerge.State) :
     (by intro _ empty; cases empty) (Or.inr (Or.inr (by intro empty; cases empty)))
     (Or.inr (Or.inr (covers merge)))
 
+private theorem returnedSuccessor (merge : OpaqueMerge.State) :
+    (returned merge).native.dutyDrain.successors address = some ⟨debt, .a2, 2⟩ :=
+  (NativeDutyDrain.State.concludesTypedDuty (owner := .a2) (installed := 2) rfl rfl (resolvesCarry merge)).2
+
 /-- A stamped current reader in the successor epoch consumes the carried
 source under its original duty ID and clock. This fixture seeds the new
 reader; it does not claim to witness its launch. -/
@@ -283,7 +330,7 @@ theorem newReaderConsumesCarriedDuty (merge : OpaqueMerge.State) :
   let newRow := { row with modeEpoch := 2 }
   have allowed : s.nativeDutyReader key duty 9 :=
     Or.inl ⟨⟨newRow, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
-  exact ⟨returns merge, rfl, actualRead s 9 rfl ⟨owed, rfl, rfl, rfl⟩
+  exact ⟨returns merge, returnedSuccessor merge, actualRead s 9 rfl ⟨owed, rfl, rfl, rfl⟩
     ⟨newRow, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, trivial⟩ allowed, rfl, rfl⟩
 
 /-- Matching the run key does not make an old attempt a current-mode reader. -/
@@ -305,8 +352,138 @@ theorem staleReaderDoesNotConsumeCarriedDuty (merge : OpaqueMerge.State) :
     · obtain ⟨_, _, _, phase, _⟩ := draining
       cases phase
   exact ⟨.discardDutyInput stale duty 8 ⟨key, ⟨owed, rfl, rfl, rfl⟩,
-    ⟨newRow, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, trivial⟩, rfl, noReader⟩, rfl, rfl⟩
+    ⟨newRow, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, trivial⟩, rfl, noReader⟩, rfl, returnedSuccessor merge⟩
 
+private def stoppedChild : Issue := switchedRow.withStop key (.person 0)
+private def cancelledCarry : NativeDutyDrain.Disposition := ⟨debt, .cancelled⟩
+private def parentStop : TimedFleet.Event := .base (.admission (.stopWaiting 1))
+
+private noncomputable def stopped (merge : OpaqueMerge.State) : State :=
+  let s := recorded merge
+  let a := s.fleet.fleet.admission
+  let next := s.fleet.afterBase (.admission (.stopWaiting 1))
+    (s.fleet.fleet.applyAdmission { a with world := a.world.stopFamily parentKey waitingParent (.person 0) })
+  { s with fleet := next, native := s.native.captureFleet s.fleet parentStop next }
+
+private theorem stoppedAt (merge : OpaqueMerge.State) :
+    (NativeDuties.world (stopped merge).fleet).dispatch.issues 0 = some stoppedChild :=
+  (NativeDuties.world (recorded merge).fleet).stopFamilyCommitsChild parentKey waitingParent switchedRow (.person 0) 0
+    (by decide) rfl rfl (by decide)
+
+private theorem stopKeepsMode (w : World) (i : IssueId) (prior : Issue)
+    (parentFound : w.dispatch.issues 1 = some waitingParent) (known : w.dispatch.issues i = some prior) :
+    ∃ after, (w.stopFamily parentKey waitingParent (.person 0)).dispatch.issues i = some after ∧
+      after.modeEpoch = prior.modeEpoch ∧ after.stepless = prior.stepless := by
+  by_cases parent : i = 1
+  · subst i
+    have rowEq := Option.some.inj (known.symm.trans parentFound)
+    subst prior
+    exact ⟨waitingParent.withStop parentKey (.person 0), by simp [World.stopFamily, parentKey, put], rfl, rfl⟩
+  · have different : i ≠ parentKey.issue := parent
+    cases affected : w.stopDescendant parentKey.issue i
+    · exact ⟨prior, by simp [World.stopFamily, put, different, affected, known], rfl, rfl⟩
+    · by_cases done : prior.row.status = .done
+      · exact ⟨prior, by simp [World.stopFamily, put, different, affected, known, done], rfl, rfl⟩
+      · exact ⟨prior.withStop (prior.key i) (.person 0),
+          w.stopFamilyCommitsDescendant parentKey waitingParent prior (.person 0) i different
+            ((w.stopDescendant_exact _ _).mp affected) known done, rfl, rfl⟩
+
+private theorem stops (merge : OpaqueMerge.State) :
+    Step {} (recorded merge) .dispatch (.fleet parentStop) (stopped merge) := by
+  let s := recorded merge
+  have move : TimedFleet.Step s.fleet .dispatch parentStop (stopped merge).fleet :=
+    .base _ _ _ _ (.admission _ _ _ _ (.stopWaiting _ 1 waitingParent (.person 0) rfl rfl rfl)
+      trivial trivial) trivial trivial
+  refine .fleet s (.native move) (State.keepsModeAtOfKeepsMode (by intro _ absent; cases absent))
+    rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ ⟨?_, ?_, ?_⟩
+  · intro i x before
+    exact stopKeepsMode (NativeDuties.world s.fleet) i x rfl before
+  · rintro i ⟨kind, id⟩ effect impossible
+    cases kind <;> cases impossible
+  · rintro i ⟨kind, id⟩ impossible
+    cases kind <;> cases impossible
+
+private theorem stoppedResolution (merge : OpaqueMerge.State) :
+    (stopped merge).native.dutyDrain.resolve (stopped merge).fleet 0 0 duty = some cancelledCarry :=
+  NativeDutyDrain.State.resolveCancelled rfl rfl (fun written => written rfl)
+    (Or.inl ⟨stoppedChild, stoppedAt merge, Or.inr (Or.inr ⟨⟨key, .person 0, 1⟩, rfl, rfl⟩)⟩)
+
+private theorem stoppedNotEligible (merge : OpaqueMerge.State) (picked : NativeDuties.Duty) :
+    NativeDutyDrain.eligible (stopped merge).fleet 0 picked = none := by
+  cases found : NativeDutyDrain.eligible (stopped merge).fleet 0 picked with
+  | none => rfl
+  | some other =>
+    obtain ⟨source, _, current, _⟩ := NativeDutyDrain.eligibleSource found
+    cases picked with
+    | refusal _ => cases source
+    | parent _ => cases source
+    | work id =>
+      by_cases same : id = 4
+      · subst id
+        have exactDebt : debt = other := Option.some.inj source
+        subst other
+        obtain ⟨actual, rowFound, epoch, _⟩ := current
+        have equal := Option.some.inj ((stoppedAt merge).symm.trans rowFound)
+        subst actual
+        cases epoch
+      · change ((put (fun _ => none) 4 (some owed)) id).map _ = some other at source
+        simp [put, same] at source
+
+private theorem stoppedCoverage (merge : OpaqueMerge.State) :
+    (stopped merge).native.dutyDrain.covered (stopped merge).fleet 0 .a2 0 := by
+  have resolved : ((stopped merge).native.dutyDrain.resolve (stopped merge).fleet 0 0 duty).isSome := by
+    rw [stoppedResolution]
+    rfl
+  constructor
+  · intro picked d found
+    unfold NativeDutyDrain.State.cut at found
+    rw [stoppedNotEligible] at found
+    change ((recorded merge).native.dutyDrain.snapshots (0, 0, picked)).orElse (fun _ => none) = some d at found
+    have snapshot : (recorded merge).native.dutyDrain.snapshots (0, 0, picked) = some d := by
+      cases known : (recorded merge).native.dutyDrain.snapshots (0, 0, picked) with
+      | none => rw [known] at found; cases found
+      | some exactDebt => exact found
+    have earlier : (recorded merge).native.dutyDrain.cut (recorded merge).fleet 0 .a2 0 picked = some d := by
+      unfold NativeDutyDrain.State.cut
+      rw [snapshot] <;> rfl
+    have same := onlyCutDuty merge picked d earlier
+    subst picked
+    exact resolved
+  · intro picked rec found
+    have same := onlyProposal merge picked rec found
+    subst picked
+    exact resolved
+
+private noncomputable def finalizedStop (merge : OpaqueMerge.State) : State :=
+  let s := stopped merge
+  { s with native := { s.native with dutyDrain := s.native.dutyDrain.record 0 0 duty cancelledCarry } }
+
+/-- A waiting parent's authorized Dispatch stop cascades to the fenced
+child after the carry proposal. Both ordinary terminal cleanup and an
+actual switch can record cancellation; neither installs a successor. -/
+theorem proposedCarryStopsWithoutSuccessor (merge : OpaqueMerge.State) :
+    Step {} (fenced {} merge) .dispatch (.dutyDrain 0 0 duty decision) (recorded merge) ∧
+    (recorded merge).native.dutyDrain.dispositions address = none ∧
+    Step {} (recorded merge) .dispatch (.fleet parentStop) (stopped merge) ∧
+    (NativeDuties.world (stopped merge).fleet).dispatch.issues 0 = some stoppedChild ∧
+    stoppedChild.stopped = some ⟨key, .person 0, 1⟩ ∧
+    Step {} (stopped merge) .dispatch (.dutyDrain 0 0 duty cancelledCarry) (finalizedStop merge) ∧
+    (finalizedStop merge).native.dutyDrain.dispositions address = some cancelledCarry ∧
+    (finalizedStop merge).native.dutyDrain.successors address = none ∧
+    Step {} (stopped merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) (installed {} (stopped merge) stoppedChild) ∧
+    (installed {} (stopped merge) stoppedChild).native.dutyDrain.dispositions address = some cancelledCarry ∧
+    (installed {} (stopped merge) stoppedChild).native.dutyDrain.successors address = none := by
+  have finalize := NativeDutyDrain.State.concludesTypedDuty
+    (owner := .a1) (installed := 1) rfl rfl (stoppedResolution merge)
+  have cleanup : Step {} (stopped merge) .dispatch (.dutyDrain 0 0 duty cancelledCarry) (finalizedStop merge) :=
+    .dutyDrain _ 0 0 duty cancelledCarry ⟨rfl, show Process.running ≠ .crashed by decide, rfl, rfl, Mode.a1, rfl,
+      Or.inr ⟨decision, rfl, rfl, by decide, stoppedResolution merge⟩⟩
+  exact ⟨records merge, rfl, stops merge, stoppedAt merge, rfl, cleanup, rfl, rfl,
+    finish {} (stopped merge) stoppedChild rfl rfl (stoppedAt merge) rfl
+      (show Process.running ≠ .crashed by decide) rfl rfl rfl (noSlot _ rfl) (Or.inr (Or.inr (stoppedCoverage merge))),
+    finalize.1, finalize.2⟩
+
+#print axioms proposedCarryStopsWithoutSuccessor
 #print axioms staleReaderDoesNotConsumeCarriedDuty
 #print axioms passiveOldReaderKeepsDebt
 #print axioms newReaderConsumesCarriedDuty

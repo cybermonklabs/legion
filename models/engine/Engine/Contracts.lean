@@ -629,6 +629,11 @@ def DutyInstallAt {rules : Rules} (r : Runner rules) (issue old m : Nat)
      (owner = .a2 ∧ epoch = old + 2 ∧ (r.event m = .drain (.abortSwitch issue (old + 1)) ∨
       ((r.state m).modeIssue = some issue ∧ r.event m = .mode (.abortSwitch (old + 1))))))
 
+def DutyFinalAt {rules : Rules} (r : Runner rules) (m : Nat) (address : NativeDutyDrain.Address)
+    (final : NativeDutyDrain.Disposition) : Prop :=
+  (r.state m).native.dutyDrain.dispositions address = none ∧
+  (r.state (m + 1)).native.dutyDrain.dispositions address = some final
+
 /-- A fence is not itself a disposition. The exact row is first recorded
 during that drain and a carried source is installed by that drain's CAS. -/
 def DutyModeDispositionAt {rules : Rules} (r : Runner rules) (n : Nat)
@@ -637,15 +642,26 @@ def DutyModeDispositionAt {rules : Rules} (r : Runner rules) (n : Nat)
   ∃ m ≥ n, fence < m ∧ DutyDrainAt (r.state m) key.issue old ∧ ∃ record,
     r.event m = .dutyDrain key.issue old duty.native record ∧
     record.debt.key = key ∧ DutyClock (r.state n) duty = some (record.debt.since, record.debt.deadline) ∧
-    (r.state m).native.dutyDrain.dispositions (key.issue, old, duty.native) = none ∧
-    (r.state (m + 1)).native.dutyDrain.dispositions (key.issue, old, duty.native) = some record ∧
-    (record.conclusion = .carry → ∃ installed > m, ∃ owner epoch,
-      DutyInstallAt r key.issue old installed owner epoch ∧
-      (r.state (installed + 1)).native.dutyDrain.successors (key.issue, old, duty.native) =
-        some ⟨record.debt, owner, epoch⟩ ∧
-      NativeDutyDrain.source (timed (r.state (installed + 1))) duty.native = some record.debt ∧
-      ∃ row, (world (r.state (installed + 1))).dispatch.issues key.issue = some row ∧
-        row.key key.issue = key ∧ row.modeEpoch = epoch ∧ NativeDrain.issueMode row = owner)
+    let address : NativeDutyDrain.Address := (key.issue, old, duty.native)
+    ((record.conclusion ≠ .carry ∧ DutyFinalAt r m address record ∧
+      (r.state (m + 1)).native.dutyDrain.successors address = none) ∨
+     (record.conclusion = .carry ∧
+      (r.state m).native.dutyDrain.proposals address = none ∧
+      (r.state (m + 1)).native.dutyDrain.proposals address = some record ∧
+      ∃ settled > m, ∃ final, DutyFinalAt r settled address final ∧
+        final.debt.key = key ∧ final.debt.since = record.debt.since ∧ final.debt.deadline = record.debt.deadline ∧
+        (∀ stamp, record.debt.nudged = some stamp → final.debt.nudged = some stamp) ∧
+        ((final.conclusion ≠ .carry ∧ (r.state (settled + 1)).native.dutyDrain.successors address = none ∧
+          (∃ owner epoch, DutyInstallAt r key.issue old settled owner epoch) ∨
+          final.conclusion ≠ .carry ∧ DutyDrainAt (r.state settled) key.issue old ∧
+            r.event settled = .dutyDrain key.issue old duty.native final ∧
+            (r.state (settled + 1)).native.dutyDrain.successors address = none) ∨
+         (final.conclusion = .carry ∧ ∃ owner epoch,
+          DutyInstallAt r key.issue old settled owner epoch ∧
+          (r.state (settled + 1)).native.dutyDrain.successors address = some ⟨final.debt, owner, epoch⟩ ∧
+          NativeDutyDrain.source (timed (r.state (settled + 1))) duty.native = some final.debt ∧
+          ∃ row, (world (r.state (settled + 1))).dispatch.issues key.issue = some row ∧
+            row.key key.issue = key ∧ row.modeEpoch = epoch ∧ NativeDrain.issueMode row = owner))))
 
 def DutyModeDisposition {rules : Rules} (r : Runner rules) (n : Nat)
     (key : EscalationKey) (duty : DutyId) : Prop :=

@@ -125,14 +125,13 @@ private theorem roundTrip (merge : OpaqueMerge.State) :
     Step {} (returning merge) .dispatch (.drain (.finishSwitch 0 2 .a2)) (returned merge) := by
   refine ⟨fenceEdge issue .a2 .a1 rfl rfl rfl (by intro h; cases h) rfl rfl rfl (by decide), ?_,
     switchEdge { issue with modeEpoch := 1 } .a2 .a1 rfl rfl rfl (by intro h; cases h) rfl rfl
-      (noPendingGrant _ rfl) (oldEffectCovered _ rfl rfl) (Or.inr (Or.inr (by
-        intro duty d absent
-        cases duty <;> cases absent))),
+      (noPendingGrant _ rfl) (oldEffectCovered _ rfl rfl)
+      (Or.inr (Or.inr ⟨by intro duty _ absent; cases duty <;> cases absent, by intro _ _ absent; cases absent⟩)),
     fenceEdge { issue with modeEpoch := 1, stepless := false } .a1 .a2 rfl rfl rfl
       (by intro h; cases h) rfl rfl rfl (by decide),
     switchEdge { issue with modeEpoch := 2, stepless := false } .a1 .a2 rfl rfl rfl
       (by intro h; cases h) rfl rfl (noPendingGrant _ rfl) (oldEffectCovered _ rfl rfl)
-      (Or.inr (Or.inr (by intro _ _ absent; cases absent)))⟩
+      (Or.inr (Or.inr trivial))⟩
   let s := down merge
   have draining : NativeDrain.InDrain s.native.drain s.fleet 0 := by
     refine ⟨?_, Mode.a2, Mode.a1, rfl⟩
