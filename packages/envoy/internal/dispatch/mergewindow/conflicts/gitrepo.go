@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -21,30 +22,63 @@ import (
 )
 
 // maintainEvery is how many fetches, comparisons and forward-merge answers a repository runs
-// between two maintenance passes. Each fetch, and each blob a merge lacks, arrives from the
-// promisor remote as a pack of its own, so without a pass the volume and the pack count grow with
-// the worker's uptime. A pass rolls the small packs, those that came in since the packs above them
-// were written, into one while fetches and comparisons go on, and holds questions off only for its
-// third stage, when it moves the rolled packs aside, renames alone (maintain): the passes bound pack
-// growth. A pass keeps every kept result and deletes no loose object in the object store. The loose
-// objects that comparisons and forward-merge answers write into the shared object store live until
-// a comparison request moves the repository's base (enterBase), which moves them aside, and the
-// next pass deletes those. A pass falls wherever a base falls; 32768 bounds pack growth over uptime.
+// between two maintenance passes. Each fetch arrives from the promisor remote as a pack of its
+// own, and holds commits and trees the clone already has as well as new ones, so without a pass
+// the volume and the pack count grow with the worker's uptime. A pass rolls the small packs, those
+// that came in since the packs above them were written, into one while fetches and comparisons go
+// on, and holds questions off only for its third stage, when it moves the rolled packs aside,
+// renames alone (maintain). A question the answer cache holds is no work, so the count runs slow
+// while the comparisons write fast: on 2026-12-22 the pod dispatch-merge-window-749fbf46d-wh6vl
+// ran no cybermonklabs/legion pass in its 97 minutes. So the passes also fall where the store
+// check finds the comparison store, the trash or the packs over their bounds (storeOver,
+// clonePacksOver).
 var maintainEvery int64 = 32768
 
-// storeBudget is how many bytes of the volume a repository's comparison store and maintenanceTrash
-// may take.
+// storeBudget is how many bytes of the volume a repository's comparison store (comparisonStore) and
+// maintenanceTrash may take before a maintenance pass drops the store and deletes them all, base
+// move or none (maintain, dropStore). Each question the worker judges, each landing, staging and
+// forward-merge re-merge writes the trees, conflict blobs and squash commits of its merges into
+// the store, and the blobs its merges lack arrive there from the promisor remote. On 2026-12-22
+// (INFRA-7964) the worker's 20 GiB volume went from 8.7% at 20:22Z to 99.9% at 21:52Z, 4.4 to 7.9
+// GiB per 30 minutes, about 270 MiB a minute at most, while cybermonklabs/legion's base stayed at
+// one commit; on the next pod, the base move of 23:13:46Z moved the 71 minutes of loose objects
+// before it into maintenanceTrash, which held 11.2 GiB at 23:38Z, since no pass came to delete it,
+// beside 3.0 GB of packs. A replay of 910 of its questions put 1,355 KiB of loose objects and 846
+// KiB of lazily fetched blobs in the store per question and 299 KiB of fetched commits and trees in
+// the clone's own packs, so the store and trash take about 240 MiB a minute of that at most: 2 GiB
+// is about eight minutes of it, which makes a pass for the store no more often than that, and
+// holds a clone's store and trash to about 2 GiB and what arrives while a pass runs.
 var storeBudget int64 = 2 << 30
 
-// storePackLimit is how many packs a repository's comparison store may hold.
+// storePackLimit is how many packs the comparison store may hold before a maintenance pass drops
+// it, as over storeBudget. Each lazy fetch of the blobs a merge lacks is a pack of its own: the
+// legion clone of 2026-12-22 held 3,203 packs of 0.9 MiB each on average after 97 minutes, about
+// 33 a minute, and every git that looks for an object the clone lacks reads the index of each.
+// 1024 is about half an hour of them, and about 1 GiB beside the budget's 2.
 var storePackLimit = 1024
 
-// clonePackLimit is how many packs a clone's own objects may hold.
+// clonePackLimit is how many packs the clone's own objects may hold before the store check starts
+// a maintenance pass, which rolls the small ones into one (rollUp). Each fetch of a request's new
+// commits is a pack of its own; a pass leaves a few, the geometric progression of rollCount.
 var clonePackLimit = 256
 
-// storeCheckEvery is how many units of work a repository runs between two checks of its
-// comparison store, maintenanceTrash and packs.
+// storeCheckEvery is how many units of work (workedN) a repository runs between two checks of its
+// comparison store, maintenanceTrash and packs (storeOver, clonePacksOver), each of which reads the
+// size of every file in the store and trash. The worker answered 1,000 to 3,700 questions a minute
+// on 2026-12-22, so 1024 checks at most about every 20 seconds and at least about once a minute,
+// while the store grows by 240 MiB at most: little beside the budget.
 var storeCheckEvery int64 = 1024
+
+// comparisonStore is the clone's comparison store, an object directory beside its own objects that
+// every git of a comparison, a landing, a staging and a forward-merge answer writes into, with the
+// clone's objects as its alternate (execute): the trees, conflict blobs and squash commits of their
+// merges as loose objects, and the packs of the blobs those merges lack, which git fetches from the
+// promisor remote into it. So the clone's own objects are only what its fetches brought, and what
+// is derived from them is in the store: a base move moves its loose objects aside (moveBase), and a
+// pass that finds it or the trash over its bounds drops it whole (storeOver, dropStore). It is on the
+// clone's volume, so moving it into maintenanceTrash is a rename. git ignores a directory it does
+// not know in a bare repository, and create's RemoveAll of the clone takes it too.
+const comparisonStore = "comparison-objects"
 
 // landingCacheSize bounds how many kept landings a repository retains in memory until its base
 // moves (enterBase).
@@ -63,7 +97,8 @@ const renameCacheSize = 8192
 const blobHashCacheSize = 65536
 
 // conflictMergeCacheSize bounds the re-merge verdicts kept per repository. Each verdict
-// depends only on its merge commit and names no loose object, so base moves keep it.
+// depends only on its merge commit and names no object of the comparison store, so base moves keep
+// it.
 const conflictMergeCacheSize = 8192
 
 // maxHaveCommits bounds how many known-present commit SHAs a repository caches in memory.
@@ -79,9 +114,9 @@ const maxHaveCommits = 100_000
 const maintainTimeout = 30 * time.Minute
 
 // maintenanceTrash is the directory in a clone that holds the trash of each maintenance pass and
-// of each base move: on the clone's volume, so moving a pack file or a loose-object directory there
-// is a rename. git ignores a directory it does not know in a bare repository, and create's
-// RemoveAll of the clone takes it too.
+// of each base move: on the clone's volume, so moving a pack file or a comparison store there is a
+// rename. git ignores a directory it does not know in a bare repository, and create's RemoveAll of
+// the clone takes it too.
 const maintenanceTrash = "maintenance-trash"
 
 // repackPause is nil in production. A test sets it (export_test.go's PauseRepack) to stop each
@@ -122,11 +157,12 @@ var keepFetchedRefs = 1024
 // A repository is one owner/name's bare, blobless clone. fetch serializes fetches, a maintenance
 // pass's trash collection, ref pruning and pack listing, and a base move's renames, and is taken
 // before objects for the pass's third stage and for a base move, so no fetch runs while they move
-// files aside. objects lets comparisons read and write the shared object store together, and
-// gives a maintenance pass the store alone while it moves the rolled packs aside, and a base move
-// while it clears the kept results and moves the loose objects aside. base is the base whose
-// results the kept landings, step-2 merges, renames, change diffs and protected-head summaries
-// hold, nil before the first (enterBase). Comparisons borrow bare repositories from compPool under
+// files aside. objects lets comparisons read and write the comparison store together, and gives a
+// maintenance pass the clone alone while it moves the rolled packs aside, with the comparison
+// store where it or the trash is over its bounds (storeOver), and a base move while it clears the kept
+// results and moves the comparison store aside. base is the base whose results the kept landings,
+// step-2 merges, renames, change diffs and protected-head summaries hold, nil before the first
+// (enterBase). Comparisons borrow bare repositories from compPool under
 // scratch, so simultaneous questions cannot move each other's change, priority and landed names,
 // which also label conflict markers. maintaining is set while a pass runs, and maintenance counts
 // the running passes; maintainAt is the work count MaintainAfter placed the next pass at, 0 for
@@ -166,6 +202,11 @@ type repository struct {
 	format atomic.Pointer[string]
 }
 
+// store is the clone's comparison store (comparisonStore).
+func (r *repository) store() string {
+	return filepath.Join(r.dir, comparisonStore)
+}
+
 // objectFormat is the object format the repository's clone and comparisons are made in: the one
 // create recorded, else sha1.
 func (r *repository) objectFormat() string {
@@ -188,8 +229,10 @@ func objectFormatOf(sha string) string {
 	}
 }
 
-// A gitRunner runs git in dir. A shared runner's dir is a comparison repository, whose objects
-// are the clone's. via is how its remote calls reach the origin.
+// A gitRunner runs git in dir. A shared runner's git reads the clone's objects and writes into its
+// comparison store (repository.store), as do the promisor fetches of the blobs its merges lack:
+// its dir is a comparison repository, or the clone for a forward-merge answer. via is how its
+// remote calls reach the origin.
 type gitRunner struct {
 	repo      *repository
 	dir       string
@@ -384,8 +427,8 @@ func (h *handler) repository(repo string) (*repository, error) {
 	}
 	// dir is built from rel, which the check above holds equal to owner/name, so it is the same
 	// path. CodeQL's go/path-injection query takes rel as sanitized once filepath.IsLocal(rel)
-	// holds (its IsLocalCheck), and every path of the clone, the maintenance pass's trash and
-	// loose-object directories among them, is built from dir.
+	// holds (its IsLocalCheck), and every path of the clone, the maintenance pass's trash and the
+	// comparison store among them, is built from dir.
 	dir := filepath.Join(h.gitDir, rel)
 	r := &repository{
 		dir:              dir,
@@ -546,7 +589,8 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 // is kept, and the request fails at its fetch, as for a commit the origin lacks: the worker's API
 // takes a whole commit of either length from its caller, and one of the wrong length must not wipe
 // the clone's commits and kept results. The clone's remote lives in no file: every git call names
-// it (execute). Callers must hold r.fetch.
+// it (execute). It then makes the comparison store where the clone has none (ensureStore). Callers
+// must hold r.fetch.
 func (r *repository) create(ctx context.Context, named string) error {
 	for _, dir := range []string{r.home, r.scratch, filepath.Dir(r.dir)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -563,10 +607,12 @@ func (r *repository) create(ctx context.Context, named string) error {
 			r.format.Store(&kept)
 		}
 		if named == "" || named == r.objectFormat() {
-			return nil
+			return r.ensureStore()
 		}
-		if held, err := r.holdsObjects(ctx); err != nil || held {
+		if held, err := r.holdsObjects(ctx); err != nil {
 			return err
+		} else if held {
+			return r.ensureStore()
 		}
 		r.objects.Lock()
 		defer r.objects.Unlock()
@@ -609,10 +655,20 @@ func (r *repository) create(ctx context.Context, named string) error {
 		_ = os.RemoveAll(made)
 		return err
 	}
+	return r.ensureStore()
+}
+
+// ensureStore makes the clone's comparison store where it has none: in a new clone, and after a
+// pass dropped the store and could not make the next (dropStore).
+func (r *repository) ensureStore() error {
+	if err := os.MkdirAll(r.store(), 0o700); err != nil {
+		return fmt.Errorf("make the comparison store: %w", err)
+	}
 	return nil
 }
 
-// holdsObjects answers whether the clone holds an object, loose or packed (git count-objects).
+// holdsObjects answers whether the clone holds an object, loose or packed (git count-objects): one
+// its fetches brought, since what comparisons write is in the comparison store.
 func (r *repository) holdsObjects(ctx context.Context) (bool, error) {
 	out, err := (&gitRunner{repo: r, dir: r.dir}).local(ctx, "count-objects", "-v")
 	if err != nil {
@@ -627,26 +683,88 @@ func (r *repository) holdsObjects(ctx context.Context) (bool, error) {
 }
 
 // worked counts one fetch, comparison or forward-merge answer, and starts a maintenance pass after
-// every maintainEvery of them.
+// every maintainEvery of them, or where the store check finds the comparison store, the trash or
+// the clone's packs over their bounds.
 func (r *repository) worked(ctx context.Context) {
 	r.workedN(ctx, 1)
 }
 
 // workedN counts n worked operations and starts a maintenance pass when the counter reaches the
-// count MaintainAfter placed or, with none placed, crosses a multiple of maintainEvery.
+// count MaintainAfter placed or, with none placed, crosses a multiple of maintainEvery. Where it
+// starts none and the counter crosses a multiple of storeCheckEvery, it checks the comparison
+// store, maintenanceTrash and the clone's packs while no pass runs, and starts a pass where the
+// store or trash is over its bounds (storeOver), which then drops the store and deletes the trash
+// (maintain), or where the clone holds more than clonePackLimit packs (clonePacksOver), which the
+// pass rolls. Its callers hold no lock of r.
 func (r *repository) workedN(ctx context.Context, n int64) {
 	if n <= 0 {
 		return
 	}
 	after := r.work.Add(n)
 	if at := r.maintainAt.Load(); at > 0 {
-		if after < at || !r.maintainAt.CompareAndSwap(at, 0) {
+		if after >= at && r.maintainAt.CompareAndSwap(at, 0) {
+			r.startMaintenance(ctx)
 			return
 		}
-	} else if every := maintainEvery; every <= 0 || (after-n)/every == after/every {
+	} else if every := maintainEvery; every > 0 && (after-n)/every != after/every {
+		r.startMaintenance(ctx)
 		return
 	}
-	r.startMaintenance(ctx)
+	if every := storeCheckEvery; every > 0 && (after-n)/every != after/every && !r.maintaining.Load() && (r.storeOver() || r.clonePacksOver()) {
+		r.startMaintenance(ctx)
+	}
+}
+
+// errOverBudget stops storeOver's walk once it has counted more than storeBudget.
+var errOverBudget = errors.New("over the store budget")
+
+// storeOver answers whether the clone's comparison store holds more than storePackLimit packs, or
+// it and maintenanceTrash take more than storeBudget bytes of the volume: each file and directory
+// in them counts its size rounded up to whole 4 KiB blocks, as the volume's blocks hold them. It
+// stops once it has counted more than the budget; it takes no lock, and an entry it cannot read
+// counts nothing.
+func (r *repository) storeOver() bool {
+	if packCount(filepath.Join(r.store(), "pack")) > storePackLimit {
+		return true
+	}
+	used := int64(0)
+	for _, dir := range []string{comparisonStore, maintenanceTrash} {
+		err := filepath.WalkDir(filepath.Join(r.dir, dir), func(_ string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return nil
+			}
+			if used += (info.Size() + 4095) &^ 4095; used > storeBudget {
+				return errOverBudget
+			}
+			return nil
+		})
+		if errors.Is(err, errOverBudget) {
+			return true
+		}
+	}
+	return false
+}
+
+// clonePacksOver answers whether the clone's own objects hold more than clonePackLimit packs.
+func (r *repository) clonePacksOver() bool {
+	return packCount(filepath.Join(r.dir, "objects", "pack")) > clonePackLimit
+}
+
+// packCount answers how many packs the pack directory dir holds: its .pack files, none where it
+// cannot read dir.
+func packCount(dir string) int {
+	entries, _ := os.ReadDir(dir)
+	n := 0
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".pack") {
+			n++
+		}
+	}
+	return n
 }
 
 // startMaintenance starts a maintenance pass in a goroutine of its own, which r.maintenance
@@ -664,13 +782,13 @@ func (r *repository) startMaintenance(ctx context.Context) {
 		defer r.maintaining.Store(false)
 		maintainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), maintainTimeout)
 		defer cancel()
-		held, err := r.maintain(maintainCtx)
-		pass := MaintenancePass{Started: started, HeldSeconds: held.Seconds(), TotalSeconds: time.Since(started).Seconds()}
+		held, droppedStore, err := r.maintain(maintainCtx)
+		pass := MaintenancePass{Started: started, HeldSeconds: held.Seconds(), TotalSeconds: time.Since(started).Seconds(), DroppedStore: droppedStore}
 		if err != nil {
 			pass.Error = err.Error()
-			slog.Warn("merge window: a maintenance pass failed", "repository", r.dir, "error", err, "held_seconds", pass.HeldSeconds, "total_seconds", pass.TotalSeconds)
+			slog.Warn("merge window: a maintenance pass failed", "repository", r.dir, "error", err, "held_seconds", pass.HeldSeconds, "total_seconds", pass.TotalSeconds, "dropped_store", droppedStore)
 		} else {
-			slog.Info("merge window: maintenance pass", "repository", r.dir, "held_seconds", pass.HeldSeconds, "total_seconds", pass.TotalSeconds)
+			slog.Info("merge window: maintenance pass", "repository", r.dir, "held_seconds", pass.HeldSeconds, "total_seconds", pass.TotalSeconds, "dropped_store", droppedStore)
 		}
 		r.recordPass(pass)
 	})
@@ -679,13 +797,13 @@ func (r *repository) startMaintenance(ctx context.Context) {
 // enterBase readies r's kept results for a comparison request at base, once prepareAll has
 // fetched the request's commits and before anything lands or is judged; a forward-merge request
 // reads no kept result and does not call it (forwardAll). The kept landings, step-2 merges,
-// renames, change diffs and protected-head summaries hold the results of r.base, and name loose
-// objects the comparisons wrote. A request at that base keeps them, and so does a request at an
-// older base, one the recorded base descends from: its heads land again beside the newer base's
-// results, which the requests after it still use. Any other base, a newer one, the first r sees,
-// or one with no tie to the recorded base, as after a force-push, moves the base: no question
-// asks the old base's results again, since their keys carry the base, so the move clears them,
-// records base, and moves the loose objects aside for the next maintenance pass to delete
+// renames, change diffs and protected-head summaries hold the results of r.base, and name objects
+// the comparisons wrote into the comparison store. A request at that base keeps them, and so does
+// a request at an older base, one the recorded base descends from: its heads land again beside the
+// newer base's results, which the requests after it still use. Any other base, a newer one, the
+// first r sees, or one with no tie to the recorded base, as after a force-push, moves the base: no
+// question asks the old base's results again, since their keys carry the base, so the move clears
+// them, records base, and moves the comparison store aside for the next maintenance pass to delete
 // (moveBase). Stats lists each move.
 //
 // It moves nothing where precedes answers an error, as when ctx has ended or git fails, or where
@@ -763,14 +881,12 @@ func (r *repository) precedes(ctx context.Context, base, recorded string) (bool,
 // write lock, as a maintenance pass's third stage does, so no git process runs in the repository
 // meanwhile. Where another request moved the base while it waited for them, it does nothing and
 // answers moved false, and enterBase decides again from the base that request recorded. Else it
-// clears the kept landings, step-2 merges, renames, change diffs and protected-head summaries,
-// records base, and moves each loose-object directory of the clone into a new base- directory of
-// maintenanceTrash, or deletes it under the lock where it cannot move it or make that directory,
-// so no kept result names a moved loose object after. Kept blob hashes, known commits and
-// conflict-merge verdicts name packed or immutable objects, or no object at all, so they stay.
-// It deletes nothing else, and the next pass collects its trash (collectTrash).
-// It answers how long it held r.objects, from asking for its lock to
-// releasing it.
+// clears the kept results (clearKept), records base, and moves each loose-object directory of the
+// comparison store into a new base- directory of maintenanceTrash, or deletes it under the lock
+// where it cannot move it or make that directory, so no kept result names a moved loose object
+// after. It keeps the store's packs, the blobs its merges fetched, which the heads still asked
+// about read again. It deletes nothing else, and the next pass collects its trash (collectTrash).
+// It answers how long it held r.objects, from asking for its lock to releasing it.
 func (r *repository) moveBase(recorded, base string) (held time.Duration, moved bool, err error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
@@ -783,21 +899,10 @@ func (r *repository) moveBase(recorded, base string) (held time.Duration, moved 
 	if r.recordedBase() != recorded {
 		return 0, false, nil
 	}
-	r.landings.clear()
-	r.befores.clear()
-	r.renames.clear()
-	r.changeDiffs.clear()
-	r.protMeta.clear()
+	r.clearKept()
 	r.base.Store(&base)
-	objects := filepath.Join(r.dir, "objects")
-	entries, _ := os.ReadDir(objects)
-	var loose []string
-	for _, entry := range entries {
-		name := entry.Name()
-		if ok, _ := filepath.Match("[0-9a-f][0-9a-f]", name); ok {
-			loose = append(loose, name)
-		}
-	}
+	store := r.store()
+	loose := looseDirs(store)
 	if len(loose) == 0 {
 		return 0, true, nil
 	}
@@ -809,7 +914,7 @@ func (r *repository) moveBase(recorded, base string) (held time.Duration, moved 
 		}
 	}
 	for _, name := range loose {
-		dir := filepath.Join(objects, name)
+		dir := filepath.Join(store, name)
 		if trash != "" && os.Rename(dir, filepath.Join(trash, name)) == nil {
 			continue
 		}
@@ -818,6 +923,51 @@ func (r *repository) moveBase(recorded, base string) (held time.Duration, moved 
 		}
 	}
 	return 0, true, nil
+}
+
+// looseDirs answers the loose-object directories of the object directory objects, objects/<xx>
+// for two hex digits xx, none where it cannot read objects.
+func looseDirs(objects string) []string {
+	entries, _ := os.ReadDir(objects)
+	var loose []string
+	for _, entry := range entries {
+		if ok, _ := filepath.Match("[0-9a-f][0-9a-f]", entry.Name()); ok {
+			loose = append(loose, entry.Name())
+		}
+	}
+	return loose
+}
+
+// clearKept clears the kept landings, step-2 merges, renames, change diffs and protected-head
+// summaries, which name objects the comparisons wrote into the comparison store. Kept blob hashes,
+// known commits and conflict-merge verdicts name objects of the clone's own packs, or no object at
+// all, so they stay. Its caller holds r.objects's write lock, which every git that reads or writes
+// the store runs under with a read lock for as long as it uses a kept result, so a question after
+// it finds no kept result and lands again.
+func (r *repository) clearKept() {
+	r.landings.clear()
+	r.befores.clear()
+	r.renames.clear()
+	r.changeDiffs.clear()
+	r.protMeta.clear()
+}
+
+// dropStore clears the kept results (clearKept), moves the whole comparison store into trash, or
+// deletes it where trash is "" or it cannot move it there, and makes an empty one in its place
+// (ensureStore). Every object in the store is one a comparison, landing, staging or re-merge wrote,
+// which the next that needs it writes again, or a blob the promisor remote serves, which the next
+// merge that lacks it fetches again. Its caller holds r.fetch, which every fetch runs under, and
+// r.objects's write lock, so no git reads or writes the store while it moves it. Where it cannot
+// make the empty store, each question fails until a request's fetch makes it (create).
+func (r *repository) dropStore(trash string) error {
+	r.clearKept()
+	store := r.store()
+	if trash == "" || os.Rename(store, filepath.Join(trash, comparisonStore)) != nil {
+		if err := os.RemoveAll(store); err != nil {
+			return fmt.Errorf("delete the comparison store: %w", err)
+		}
+	}
+	return r.ensureStore()
 }
 
 func (r *repository) borrowComparison(ctx context.Context) (string, error) {
@@ -1068,16 +1218,17 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 // It also lists every conflict merge among From..To that base lacks, even when From is not an
 // ancestor or another new commit prevents carry: a merge of the base that has more than two
 // parents or cannot be re-merged cleanly to its recorded tree.
-// Re-merges can fetch blobs under token and write loose objects, which the next comparison's
-// base move sets aside (moveBase). The range reads only the requested base, not r's recorded
-// base, and the memo keeps each re-merge's verdict by merge SHA. Moving the recorded base
+// Re-merges can fetch blobs under token and write objects into the comparison store, which the
+// next comparison's base move drops (moveBase), or a pass that finds the store over its bounds
+// (dropStore). The range reads only the requested base, not r's recorded base, and the memo keeps
+// each re-merge's verdict by merge SHA. Moving the recorded base
 // invalidates neither, so forwardAll need not enterBase. A re-merge whose context ends answers
 // that error (execute), which the memo does not keep, so the next request re-merges it again.
 func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base string, pair ForwardMergePair) (ForwardMergeAnswer, error) {
 	defer r.worked(ctx)
 	r.objects.RLock()
 	defer r.objects.RUnlock()
-	g := gitRunner{repo: r, dir: r.dir, via: via}
+	g := gitRunner{repo: r, dir: r.dir, via: via, shared: true}
 	baseOnly, err := g.isAncestor(ctx, pair.From, pair.To)
 	if err != nil {
 		return ForwardMergeAnswer{}, err
@@ -1188,12 +1339,19 @@ func (g *gitRunner) addsBaseAncestry(ctx context.Context, added map[string]bool,
 // maintain rolls the clone's small promisor packs into one, keeps keepFetchedRefs fetched refs,
 // those of the latest fetches, and deletes what the repository's base moves and earlier passes
 // left in maintenanceTrash. The roll-up keeps every object of the packs it rolls, whether a ref
-// reaches it or not. A pass deletes no loose object in the object store, and keeps every kept
-// result, which names loose objects: only comparisons and the re-merges of forward-merge answers
-// write loose objects, since a fetch from a promisor remote always keeps its pack, and they live
-// until a comparison request moves the repository's base (enterBase), which moves them into
-// maintenanceTrash, where the next pass deletes them. It makes its own trash directory in
-// maintenanceTrash, then runs in four stages, and holds comparisons off in only the third:
+// reaches it or not. The clone's own objects are only what its fetches brought, since a fetch from
+// a promisor remote always keeps its pack: what comparisons, landings, stagings and the re-merges
+// of forward-merge answers write, and the blobs their merges fetch, go into the comparison store
+// (comparisonStore), whose loose objects the kept results name. Those live until a comparison
+// request moves the repository's base (enterBase), which moves them into maintenanceTrash, where
+// the next pass deletes them; the store's packs, the fetched blobs, stay. The whole store lives
+// until a pass finds, as it starts, that the store holds more than storePackLimit packs or it and
+// maintenanceTrash take more than storeBudget (storeOver): that pass drops the store and the kept
+// results in its third stage (dropStore), and deletes them in its fourth, so the store stays
+// bounded while the base stays still. A pass that finds them within their bounds keeps the store
+// and every kept result. It makes
+// its own trash directory in maintenanceTrash, then runs in four stages, and holds comparisons off
+// in only the third:
 //   - under the fetch lock alone, which a base move holds while it renames into maintenanceTrash,
 //     it moves into its trash directory, or deletes where it has none, every other entry of
 //     maintenanceTrash (collectTrash), prunes the fetched refs, packs the refs (since fetches
@@ -1204,16 +1362,20 @@ func (g *gitRunner) addsBaseAncestry(ctx context.Context, added map[string]bool,
 //     `git pack-objects --stdin-packs` and installs it, deleting nothing (writeRollUp);
 //   - under the fetch lock (taken first, so waiting for a fetch blocks no question) and then the
 //     store's write lock, with no git process running in the repository, it moves into its trash
-//     directory the rolled packs' files, the files of any pack with no .idx and no .keep, and
-//     git's temporary pack files (dropRolled);
+//     directory the rolled packs' files, the files of any pack with no .idx and no .keep, git's
+//     temporary pack files, and, over the store's bounds, the comparison store (dropRolled);
 //   - with no lock, it deletes its trash directory, which it also does when a stage fails.
+//
+// Where the first or second stage fails, the pass ends there, unless it found the stores over the
+// budget: then it still runs the third stage, rolling nothing, so a volume that a failed roll-up
+// finds full still frees the store.
 //
 // The order of its renames leaves a clone git reads wherever a pass stops: the new pack's .idx is
 // installed last, so until it is there git sees no new pack, and a rolled pack is moved aside only
 // in the third stage, its .idx first, after the new pack holding its objects is installed. git
 // does not read the files of a pack with no .idx, which a stopped pass leaves, or git's temporary
 // pack files (tmp_pack_, tmp_idx_, tmp_rev_), which a stopped pass or fetch leaves, and the next
-// pass's third stage moves both aside (packRemnants). A pass renames no loose-object directory.
+// pass's third stage moves both aside (packRemnants).
 //
 // A pass rolls the packs that came in since the last pass and, where those hold more than half
 // the objects of the next larger pack, that pack too, and so on up (rollCount), leaving the packs
@@ -1223,15 +1385,14 @@ func (g *gitRunner) addsBaseAncestry(ctx context.Context, added map[string]bool,
 // repack` (git maintenance's incremental-repack) both write the rolled promisor packs' objects
 // into a pack with no .promisor, so once the rolled packs are gone `git fsck --connectivity-only`
 // finds trees that link to blobs the clone lacks and may not fetch; `git repack -a` writes every
-// promisor object again whatever --keep-pack keeps; and `git repack -d` also runs prune-packed,
-// whose rmdir of an empty objects/<xx> races a comparison or a forward-merge answer creating a
-// loose object in it.
+// promisor object again whatever --keep-pack keeps.
 //
 // It answers how long the third stage held the store, from asking for its lock to releasing it:
-// how long the pass held the questions off.
-func (r *repository) maintain(ctx context.Context) (held time.Duration, err error) {
-	// Without a trash directory, dropRolled deletes the rolled packs under the lock instead, and
-	// collectTrash deletes the entries of maintenanceTrash in place.
+// how long the pass held the questions off; and whether it dropped the comparison store.
+func (r *repository) maintain(ctx context.Context) (held time.Duration, droppedStore bool, err error) {
+	droppedStore = r.storeOver()
+	// Without a trash directory, dropRolled deletes the rolled packs and the comparison store
+	// under the lock instead, and collectTrash deletes the entries of maintenanceTrash in place.
 	trashes := filepath.Join(r.dir, maintenanceTrash)
 	trash := ""
 	if os.MkdirAll(trashes, 0o700) == nil {
@@ -1243,18 +1404,19 @@ func (r *repository) maintain(ctx context.Context) (held time.Duration, err erro
 		defer func() { err = errors.Join(err, os.RemoveAll(trash)) }()
 	}
 	g := gitRunner{repo: r, dir: r.dir}
+	var rolled []listedPack
 	packs, err := r.pruneFetchedRefs(ctx, g, trash)
-	if err != nil {
-		return 0, err
+	if err == nil {
+		if pause := repackPause; pause != nil {
+			pause()
+		}
+		rolled, err = r.writeRollUp(ctx, g, trashes, packs)
 	}
-	if pause := repackPause; pause != nil {
-		pause()
+	if err != nil && !droppedStore {
+		return 0, false, err
 	}
-	rolled, err := r.writeRollUp(ctx, g, trashes, packs)
-	if err != nil {
-		return 0, err
-	}
-	return r.dropRolled(trash, rolled)
+	held, dropErr := r.dropRolled(trash, rolled, droppedStore)
+	return held, droppedStore, errors.Join(err, dropErr)
 }
 
 // writeRollUp is a maintenance pass's second stage, which holds no lock. It writes the objects of
@@ -1369,7 +1531,8 @@ func (r *repository) pruneFetchedRefs(ctx context.Context, g gitRunner, trash st
 
 // collectTrash moves into trash, a maintenance pass's own trash directory in maintenanceTrash,
 // every other entry there: the base- directories of the base moves since the last pass, which
-// hold the loose objects they moved aside (moveBase), and what a pass that stopped before deleting
+// hold the loose objects of the comparison store they moved aside (moveBase), and what a pass that
+// stopped before deleting
 // its trash left. With trash "", as where the pass could make no trash directory (a full volume),
 // it deletes each entry in place, as dropRolled deletes the rolled packs, so the space they hold
 // frees and a later pass can make its trash directory again. Its caller holds r.fetch, which a
@@ -1409,11 +1572,13 @@ func (r *repository) collectTrash(trash string) error {
 // r.objects's write lock, so no git process runs in the repository meanwhile: neither a fetch nor
 // a comparison or lazy promisor fetch reads what it moves or writes a pack that has no .idx yet.
 // Packs the pass did not roll, those added during its second stage among them, stay. Where it
-// cannot move a pack's file, or trash is "", it deletes it under the lock. It moves no loose
-// object and clears no kept result: each object of a pack it moves is in the pack the pass
-// installed, and the loose objects stay until the base moves (enterBase). It answers how long it
-// held r.objects, from asking for its lock to releasing it.
-func (r *repository) dropRolled(trash string, rolled []listedPack) (time.Duration, error) {
+// cannot move a pack's file, or trash is "", it deletes it under the lock. Each object of a pack it
+// moves is in the pack the pass installed. With store, which the pass sets where it found the
+// comparison store or trash over their bounds (storeOver), it then drops the kept results and
+// moves the comparison store into trash (dropStore); without, it keeps the store and every kept
+// result, which stay until the base moves (enterBase) or a later pass finds them over the bounds. It
+// answers how long it held r.objects, from asking for its lock to releasing it.
+func (r *repository) dropRolled(trash string, rolled []listedPack, store bool) (time.Duration, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
 	asked := time.Now()
@@ -1439,6 +1604,9 @@ func (r *repository) dropRolled(trash string, rolled []listedPack) (time.Duratio
 	err = errors.Join(err, listErr)
 	for _, path := range remnants {
 		err = errors.Join(err, discardPackFile(path, trash))
+	}
+	if store {
+		err = errors.Join(err, r.dropStore(trash))
 	}
 	r.objects.Unlock()
 	return time.Since(asked), err
@@ -1480,7 +1648,7 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 	cmd.WaitDelay = gitWaitDelay
 	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + g.repo.home, "XDG_CONFIG_HOME=" + g.repo.home, "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C", "GIT_AUTHOR_NAME=CI test", "GIT_AUTHOR_EMAIL=ci-test@example.com", "GIT_COMMITTER_NAME=CI test", "GIT_COMMITTER_EMAIL=ci-test@example.com", "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
 	if g.shared {
-		env = append(env, "GIT_OBJECT_DIRECTORY="+filepath.Join(g.repo.dir, "objects"))
+		env = append(env, "GIT_OBJECT_DIRECTORY="+g.repo.store(), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(g.repo.dir, "objects"))
 	}
 	var auth string
 	if withRemote && g.via.token != "" {

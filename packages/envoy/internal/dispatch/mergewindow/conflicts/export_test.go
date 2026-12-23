@@ -230,21 +230,6 @@ func CollectTrashInPlace(t testing.TB, h http.Handler, repo string) error {
 	return r.collectTrash("")
 }
 
-// HoldObjectStore acquires the object-store read lock for repo on h (the same lock a running
-// comparison holds) and returns an idempotent release function, also registered with t.Cleanup.
-func HoldObjectStore(t testing.TB, h http.Handler, repo string) func() {
-	t.Helper()
-	r, err := heldRepository(h, repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.objects.RLock()
-	var once sync.Once
-	release := func() { once.Do(r.objects.RUnlock) }
-	t.Cleanup(release)
-	return release
-}
-
 // HoldFetch acquires the fetch lock of repo on h (the lock a fetch and a maintenance pass's first
 // stage hold) and returns an idempotent release function, also registered with t.Cleanup.
 func HoldFetch(t testing.TB, h http.Handler, repo string) func() {
@@ -289,8 +274,9 @@ func BeforeMisses(h http.Handler) int64 {
 }
 
 // KeptLandingChange answers the change commit of the landing of (base, below, head) that the
-// repository repo of h keeps, a loose object the landing wrote, and false where it keeps no such
-// landing or the landing names no commit. It counts no miss and moves no entry of the cache.
+// repository repo of h keeps, an object the landing wrote into the comparison store, and false
+// where it keeps no such landing or the landing names no commit. It counts no miss and moves no
+// entry of the cache.
 func KeptLandingChange(t testing.TB, h http.Handler, repo, base, below, head string) (string, bool) {
 	t.Helper()
 	r, err := heldRepository(h, repo)

@@ -295,17 +295,19 @@ func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 
 // TestWorkerMaintenanceKeepsWhatItFetched runs the worker with maintenance off, then on, then with
 // the origin gone, each time with a new handler, whose first request moves the base and so moves
-// aside the loose objects the comparisons before it wrote. The passes delete what that base move
-// and a stopped pass left in the trash, delete none of the loose objects the comparisons wrote
-// since, and leave only promisor packs; and a worker with an empty cache, whose first request
-// moves those loose objects aside too, still answers every question from the packs the passes
-// kept.
+// aside the comparison store the comparisons before it wrote into. The passes delete what that
+// base move and a stopped pass left in the trash, delete none of the loose objects the comparisons
+// wrote into the store since, and leave only promisor packs; and a worker with an empty cache,
+// whose first request moves that store aside too, still answers every question from the packs the
+// passes kept.
 //
 //nolint:paralleltest // it sets the package variable maintainEvery (conflicts.SetMaintainEvery).
 func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	gitDir := t.TempDir()
-	objects := filepath.Join(gitDir, "o", "r", "objects")
+	clone := filepath.Join(gitDir, "o", "r")
+	objects := filepath.Join(clone, "objects")
+	store := filepath.Join(clone, "comparison-objects")
 	// A plain conflict, a stale Protected (step 3) and a rename (step 3's second try).
 	req := conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
 		{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")},
@@ -338,7 +340,7 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 		}
 		if lastPass {
 			conflicts.WaitMaintenance(h)
-			kept = looseObjects(t, objects)
+			kept = looseObjects(t, store)
 			f, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: req.Base, Pairs: []conflicts.ForwardMergePair{{From: req.Base, To: req.Base}}})
 			if err != nil {
 				t.Fatal(err)
@@ -355,8 +357,8 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	}
 	conflicts.SetMaintainEvery(t, 1<<62)
 	want := ask(false)
-	if n := count(t, objects, "[0-9a-f][0-9a-f]/*"); n == 0 {
-		t.Fatal("the comparisons wrote no loose object, so this test cannot see a base move take them")
+	if n := count(t, store, "[0-9a-f][0-9a-f]/*"); n == 0 {
+		t.Fatal("the comparisons wrote no loose object into the comparison store, so this test cannot see a base move take them")
 	}
 	// What a pass that stopped before deleting its trash leaves.
 	trashes := filepath.Join(gitDir, "o", "r", "maintenance-trash")
@@ -374,8 +376,8 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	if len(kept) == 0 {
 		t.Fatal("the comparisons with maintenance on left no loose object, so this test cannot see the last pass keep them")
 	}
-	if got := looseObjects(t, objects); !slices.Equal(got, kept) {
-		t.Fatalf("%d loose objects after the last pass, want the %d before it: a pass deletes none", len(got), len(kept))
+	if got := looseObjects(t, store); !slices.Equal(got, kept) {
+		t.Fatalf("%d loose objects in the comparison store after the last pass, want the %d before it: a pass within the budget deletes none", len(got), len(kept))
 	}
 	if packs, promisors := count(t, objects, "pack/*.pack"), count(t, objects, "pack/*.promisor"); packs == 0 || promisors != packs {
 		t.Fatalf("%d packs and %d promisor marks after a maintenance pass, want only promisor packs", packs, promisors)
@@ -1470,8 +1472,9 @@ func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 		}
 	}
 
-	// Loose objects and kept landings, which the pass keeps.
+	// Loose objects and kept landings, which the pass keeps, and two small packs for it to roll.
 	askBoth(conflicts.Question{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}, conflicts.Question{Head: o.SHA("m_moved"), Protected: o.SHA("p12")})
+	fetchSmallPacks(t, o, changedClient, base, 2)
 	if err := conflicts.MaintainAfter(changed, "o/r", 1); err != nil {
 		t.Fatal(err)
 	}
@@ -1599,113 +1602,12 @@ func TestMaintainAfterPlacesOnePass(t *testing.T) {
 	}
 }
 
-// TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun pins the race between a lock-free
-// maintenance repack and a concurrent comparison writing a loose object: git's create_tmpfile
-// creates an empty objects/<xx> fanout directory before opening tmp_obj_XXXXXX inside it, so a
-// repack that runs prune-packed (rmdir) without holding the object store's write lock removes
-// that directory under the comparison and makes git merge-tree fail with
-// "unable to create temporary file: No such file or directory". A forward-merge answer on p14
-// before the pass fetches a second small pack, so the pass has packs to roll up.
-//
-//nolint:paralleltest // it sets the package variables maintainEvery and repackPause.
-func TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun(t *testing.T) {
-	conflicts.SetMaintainEvery(t, 1<<62)
-	o := mergewindowtest.NewOrigin(t)
-	base := o.SHA("main")
-	gitDir := t.TempDir()
-	h := conflicts.NewHandler(gitDir, o.URL(), 2)
-	t.Cleanup(func() { conflicts.WaitMaintenance(h) })
-	server := httptest.NewServer(h)
-	t.Cleanup(server.Close)
-	client := conflicts.NewClient(server.URL, server.Client())
-	reached, releaseRepack := conflicts.PauseRepack(t)
-
-	res, err := client.Conflicts(t.Context(), conflicts.Request{
-		Repo:      "o/r",
-		Base:      base,
-		Questions: []conflicts.Question{{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Answers[0].Verdict == conflicts.VerdictError {
-		t.Fatalf("setup question failed: %+v", res.Answers[0])
-	}
-	fetched, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
-		Repo:  "o/r",
-		Base:  base,
-		Pairs: []conflicts.ForwardMergePair{{From: o.SHA("p14"), To: o.SHA("p14")}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fetched.Answers[0].Error != "" {
-		t.Fatalf("forward-merge answer that fetches a second small pack: %+v", fetched.Answers[0])
-	}
-
-	objectsDir := filepath.Join(gitDir, "o", "r", "objects")
-	var emptyDir string
-	for b := range 256 {
-		cand := filepath.Join(objectsDir, fmt.Sprintf("%02x", b))
-		if _, err := os.Stat(cand); errors.Is(err, fs.ErrNotExist) {
-			emptyDir = cand
-			break
-		}
-	}
-	if emptyDir == "" {
-		t.Fatal("every objects/<xx> fanout directory already exists before test setup")
-	}
-
-	if err := conflicts.MaintainAfter(h, "o/r", 1); err != nil {
-		t.Fatal(err)
-	}
-	f, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
-		Repo:  "o/r",
-		Base:  base,
-		Pairs: []conflicts.ForwardMergePair{{From: base, To: base}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f.Answers[0].Error != "" {
-		t.Fatalf("forward-merge answer that starts the pass: %+v", f.Answers[0])
-	}
-	testwait.Receive(t, "maintenance pass reaching its repack", reached)
-
-	releaseStore := conflicts.HoldObjectStore(t, h, "o/r")
-	if err := os.Mkdir(emptyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	releaseRepack()
-
-	testwait.Until(t, "lock-free roll-up finishing while a comparison holds the object-store read lock", func() (int64, bool) {
-		st, ok := conflicts.Stats(h, "o/r")
-		if !ok {
-			return 0, false
-		}
-		calls := st.Git["pack-objects"].Calls
-		return calls, calls >= 1
-	})
-
-	if _, err := os.Stat(emptyDir); err != nil {
-		releaseStore()
-		t.Fatalf("lock-free repack removed empty loose-object directory %s while a comparison held the object-store read lock: %v", filepath.Base(emptyDir), err)
-	}
-	releaseStore()
-	conflicts.WaitMaintenance(h)
-
-	st, ok := conflicts.Stats(h, "o/r")
-	if !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error != "" {
-		t.Fatalf("maintenance stats after pass = %+v (ok=%v), want 1 pass with no error", st.Maintenance, ok)
-	}
-}
-
 // TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks checks that a maintenance pass on a
 // clone with several fetched packs writes one new promisor pack, removes every pack it rolled up
 // of those listed before its roll-up and keeps the others' files, preserves a pack added by a
-// fetch while the pass was paused before its roll-up, deletes no loose object, and still answers
-// every question from the maintained clone alone (origin moved away), whose first request moves
-// the loose objects aside, identically to NewUnchangedHandler.
+// fetch while the pass was paused before its roll-up, deletes no loose object of the comparison
+// store, and still answers every question from the maintained clone and store alone (origin moved
+// away), whose first request moves the loose objects aside, identically to NewUnchangedHandler.
 //
 //nolint:paralleltest // it sets the package variables maintainEvery and repackPause.
 func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
@@ -1725,6 +1627,7 @@ func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 
 	objectsDir := filepath.Join(gitDir, "o", "r", "objects")
 	packDir := filepath.Join(objectsDir, "pack")
+	store := filepath.Join(gitDir, "o", "r", "comparison-objects")
 
 	ask := func(client *conflicts.Client, qs ...conflicts.Question) []conflicts.Answer {
 		t.Helper()
@@ -1746,9 +1649,10 @@ func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 	q4 := conflicts.Question{Head: o.SHA("m_apart"), Protected: o.SHA("p12")}
 	allQuestions := []conflicts.Question{q1, q2, q3, q4}
 
-	// Two separate fetches before maintenance so the clone holds several packs.
+	// Separate fetches before maintenance so the clone holds several packs.
 	ask(changedClient, q1)
 	ask(changedClient, q2)
+	fetchSmallPacks(t, o, changedClient, base, 2)
 	oldPacks := clonePacks(t, packDir)
 	checkPromisors(t, packDir, oldPacks)
 	rolled := rolledPacks(oldPacks)
@@ -1779,9 +1683,9 @@ func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 	if len(added) == 0 {
 		t.Fatal("fetch while paused before the roll-up added no new pack")
 	}
-	loose := looseObjects(t, objectsDir)
+	loose := looseObjects(t, store)
 	if len(loose) == 0 {
-		t.Fatal("the comparisons left no loose object, so this test cannot see the pass keep them")
+		t.Fatal("the comparisons left no loose object in the comparison store, so this test cannot see the pass keep them")
 	}
 
 	releaseRepack()
@@ -1791,8 +1695,8 @@ func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 	if !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error != "" {
 		t.Fatalf("maintenance stats = %+v (ok=%v), want 1 pass with no error", st.Maintenance, ok)
 	}
-	if got := looseObjects(t, objectsDir); !slices.Equal(got, loose) {
-		t.Fatalf("%d loose objects after the maintenance pass, want the %d before it: a pass deletes none", len(got), len(loose))
+	if got := looseObjects(t, store); !slices.Equal(got, loose) {
+		t.Fatalf("%d loose objects in the comparison store after the maintenance pass, want the %d before it: a pass within the budget deletes none", len(got), len(loose))
 	}
 
 	afterPacks := clonePacks(t, packDir)
@@ -1905,6 +1809,25 @@ func count(t *testing.T, dir, pattern string) int {
 		t.Fatal(err)
 	}
 	return len(matches)
+}
+
+// fetchSmallPacks commits n files on base, one commit each, and has client fetch each commit in a
+// forward-merge request of its own, so the clone holds a small pack of similar size for each,
+// which a maintenance pass rolls: the blobs the comparisons' merges fetch go into the comparison
+// store, so the clone's own packs are only what its fetches brought.
+func fetchSmallPacks(t *testing.T, o *mergewindowtest.Origin, client *conflicts.Client, base string, n int) {
+	t.Helper()
+	work := o.Clone(t)
+	for i := range n {
+		sha := o.Commit(t, work, base, fmt.Sprintf("small pack %d", i), map[string]string{fmt.Sprintf("small/%d.txt", i): fmt.Sprintf("small %d\n", i)})
+		f, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: base, Pairs: []conflicts.ForwardMergePair{{From: sha, To: sha}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Answers[0].Error != "" {
+			t.Fatalf("the forward-merge answer that fetches small pack %d: %+v", i, f.Answers[0])
+		}
+	}
 }
 
 // looseObjects answers the names of the loose objects in the object directory objects, sorted.
