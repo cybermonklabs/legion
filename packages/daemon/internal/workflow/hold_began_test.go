@@ -19,10 +19,7 @@ import (
 // keeps the existing hold's start time.
 func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 	t.Parallel()
-	// later is a moment after stepClock, the clock of the engines below, where a case reads two.
 	later := stepClock.Add(time.Hour)
-	// heldSince fails unless key stands held for reason with its hold begun at want; why is the
-	// step the test reads it after.
 	heldSince := func(t *testing.T, pool *pgxpool.Pool, key string, reason record.HoldReason, want time.Time, why string) {
 		t.Helper()
 		held := storedIssue(t, pool, key)
@@ -31,8 +28,6 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 				key, why, held.Phase, held.Hold, reason, want.Format(time.RFC3339))
 		}
 	}
-	// implementing is LEGION-208 walking `implementer tester reviewer`, standing in implementing
-	// at step 1, and the engine that moved it there.
 	implementing := func(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 		t.Helper()
 		pool := migratedPool(t)
@@ -42,14 +37,12 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		return pool, engine, root
 	}
-	// stop is the owner's stop_task of root's task a.
 	stop := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 		t.Helper()
 		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
 	}
-	// implementerFailed seeds a failed-claim hold from implementing at the engine's clock.
 	implementerFailed := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 		t.Helper()
 		heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")

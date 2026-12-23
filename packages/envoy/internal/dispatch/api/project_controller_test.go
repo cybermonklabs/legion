@@ -172,13 +172,11 @@ func (rig *controllerAPIRig) readController(t *testing.T, project string) contro
 	return decodeBody[controllerAPIRecord](t, read)
 }
 
-// controllerChanges counts the project.controller_changed events of project.
 func (rig *controllerAPIRig) controllerChanges(t *testing.T, project string) int64 {
 	t.Helper()
 	return countRows(t, rig.database, `select count(*) from events where project_key = $1 and type = 'project.controller_changed'`, project)
 }
 
-// storedControllerWrittenAt is the written_at of project's binding as project_controllers holds it.
 func (rig *controllerAPIRig) storedControllerWrittenAt(t *testing.T, project string) *time.Time {
 	t.Helper()
 	var writtenAt *time.Time
@@ -276,8 +274,6 @@ func TestProjectControllerGrantsP0ToProvenSession(t *testing.T) {
 				turnedOn := rig.asPerson(t, http.MethodPut, "/api/v1/projects/"+brokerTestProject+"/proven-sessions", nil)
 				requireTaken(t, "turn on proven sessions", turnedOn, http.StatusOK)
 			}
-			// The parent deliberately belongs to another public project. Authorization is for
-			// the issue written, not the issue it inherits from.
 			parent := rig.issue(t, otherControllerProject, "P0 source in another project", map[string]any{"priority": 0})
 			t.Run("publish", func(t *testing.T) {
 				published := rig.publish(t, brokerTestProject, new(brokerTestSession), 1)
@@ -344,6 +340,7 @@ func (rig *controllerAPIRig) requireRefusedP0Cases(t *testing.T, cases []control
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	t.Parallel()
 	listener := newRoleRouteListener(t)
@@ -360,7 +357,6 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	rig.saySession("architect", project, "architect-session")
 	rig.saySession("envoy-claim", project, "envoy-role-session")
 	listener.claim("legion-brk-controller", "envoy-role-session", true)
-	// Same session ID as the controller, but a credential scoped to the other project.
 	rig.saySession("wrong-project", otherControllerProject, brokerTestSession)
 	rig.saySession("without-legion-status", project, "legion-daemon:"+project)
 
@@ -403,7 +399,6 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 		t.Fatalf("publication event = %+v, quiet=%t, want a quiet project change to %s", event, quiet, brokerTestSession)
 	}
 
-	// P's daemon later makes this same revisioned publication to replace the controller.
 	for _, refused := range []struct {
 		name, token string
 	}{
@@ -486,25 +481,20 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 		requireControllerP0Event(t, rig, child, "issue.created", "architect-session", "")
 	})
 
-	// A controller from the parent's project cannot use that role to file in another.
 	t.Run("parent-project-does-not-authorize-the-child", func(t *testing.T) {
 		body := controllerIssueBody(otherControllerProject, "Child in the wrong project", map[string]any{"parent": parent.Key})
 		rig.requireRefusedP0Cases(t, []controllerP0Case{{name: "implicit-child", body: body}}, sendAs("controller"))
 	})
 
-	// The refusals left these exact targets clean. Accept the same writes while S is registered.
 	t.Run("registered-controller", func(t *testing.T) {
 		rig.requireAllowedP0Cases(t, cases, "controller", brokerTestSession)
 	})
 
-	// Retry on equivalent untouched issues. New create titles keep the absence checks independent.
 	retryCases := makeCases(" (retry)")
 	afterReplace := rig.publishRevision(t, project, new(replacement), replacementRevision)
 	requireControllerRecord(t, afterReplace, new(replacement), afterReplace.WrittenAt, new(replacementRevision))
 	requireControllerRecord(t, rig.publishRevision(t, project, new(brokerTestSession), 1), new(replacement), afterReplace.WrittenAt, new(replacementRevision))
 	requireControllerRecord(t, rig.publishRevision(t, project, nil, 0), new(replacement), afterReplace.WrittenAt, new(replacementRevision))
-	// Revision 3 carried an intermediate binding. The same-session publication at 4 must
-	// advance the watermark even though the session, write time, and event log stay unchanged.
 	requireControllerRecord(t, rig.publishRevision(t, project, new(replacement), 4), new(replacement), afterReplace.WrittenAt, new(int64(4)))
 	requireControllerRecord(t, rig.publishRevision(t, project, new(brokerTestSession), 3), new(replacement), afterReplace.WrittenAt, new(int64(4)))
 	missingRevision = rig.send(t, "daemon-"+project, http.MethodPut, path, map[string]any{"session": brokerTestSession})
@@ -517,7 +507,6 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 
 	t.Run("private-project", func(t *testing.T) {
 		private := &privateProjectRig{brokerTokenRig: rig.brokerTokenRig, caller: rig.caller}
-		// Install the private fixture on its standard project and keep a controller there.
 		made := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": privateTestProject, "name": "Private project"})
 		requireTaken(t, "create private test project", made, http.StatusCreated)
 		daemon := liveDaemonToken(rig.caller.jkt)
@@ -587,8 +576,6 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	t.Run("revision-survives-manual-clear-and-revocation", func(t *testing.T) {
 		clearedAt := rig.readController(t, project).WrittenAt
 		requireControllerRecord(t, rig.publishRevision(t, project, new(brokerTestSession), 3), nil, clearedAt, new(int64(4)))
-		// A boot resends the daemon's unchanged snapshot. An equal revision can restore it,
-		// but it cannot write a different session.
 		requireControllerRecord(t, rig.publishRevision(t, project, new(brokerTestSession), 4), nil, clearedAt, new(int64(4)))
 		requireControllerRecord(t, rig.publishRevision(t, project, nil, 4), nil, clearedAt, new(int64(4)))
 		restored := rig.publishRevision(t, project, new(replacement), 4)
@@ -654,7 +641,6 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 		}
 	}
 	brokerToken := func(token string) clearRequest { return brokerTokenOn(token, path) }
-	// bearer sends a credential that proves no session, so the body names the session it acts for.
 	bearer := func(token string, actor map[string]any) clearRequest {
 		return func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
 			t.Helper()
@@ -694,9 +680,8 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 	}
 
 	for _, cleared := range []struct {
-		name string
-		send clearRequest
-		// revised is whether the clear is the daemon's own, which advances the revision.
+		name    string
+		send    clearRequest
 		revised bool
 	}{
 		{name: "the project's daemon", revised: true, send: func(t *testing.T, _ map[string]any) *httptest.ResponseRecorder {

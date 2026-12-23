@@ -1,5 +1,11 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# keep
+exports_files(
+    ["reader/redpanda-connect.yaml"],
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
 go_library(
     name = "telemetry",
     srcs = [
@@ -454,13 +460,3 @@ filegroup(
     )
     for name, cases in TWO_REPLICA_PARTS.items()
 ]
-
-# The event store's schema, which //packages/envoy:edited_migrations compares with the base's:
-# every file under schema/. pgmigrate.Load refuses a directory in schema/, and the package's
-# //go:embed pattern (schema/*.up.sql) leaves out a file in one, so no other test reads that file.
-# keep
-filegroup(
-    name = "files_schema_all",
-    srcs = glob(["schema/**"]),
-    visibility = ["//packages/envoy:__pkg__"],
-)

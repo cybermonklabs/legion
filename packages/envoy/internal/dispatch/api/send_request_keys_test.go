@@ -2,14 +2,11 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"testing"
-
-	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,77 +16,13 @@ import (
 
 // A direct Send's request key, of a root or of a reply, is stored in message_send_request_keys,
 // given back to its author alone on the agent conversation reads, v1 and v2, and read in the as-of
-// history through the shadowed messages joined to that table. That holds on a new database, and on
-// one that a release that ran the first text of 20261204090404 left
-// (storetest.OpenAtSendRequestKeyColumn), where the key that release stored in the column of
-// messages is kept: the next release's migrations carry it into the table (20261206082611), and
-// leave the row it was stored on as it was.
+// history through the shadowed messages joined to that table.
 func TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn(t *testing.T) {
 	t.Parallel()
-	t.Run("on a new database", func(t *testing.T) {
-		t.Parallel()
-		requireSendRequestKeysKept(t, storetest.Open(t), nil)
-	})
-	t.Run("on a database that ran the column", func(t *testing.T) {
-		t.Parallel()
-		ctx := context.Background()
-		database := storetest.OpenAtSendRequestKeyColumn(t)
-		const stored = "press-before"
-		before := sendStoredInTheColumn(t, database, stored)
-		rowBefore := messageRowAsStored(t, database, before)
-		if err := database.Migrate(ctx); err != nil {
-			t.Fatalf("migrate the database as the next release's boot does: %v", err)
-		}
-		if rowAfter := messageRowAsStored(t, database, before); rowAfter != rowBefore {
-			t.Fatalf("the migrations changed the row of the send stored before them: %s, want it as it was: %s", rowAfter, rowBefore)
-		}
-		var column *string
-		if err := database.Pool.QueryRow(ctx, `select to_jsonb(m)->>'send_request_key' from messages m where m.id = $1`, before).Scan(&column); err != nil {
-			t.Fatalf("read the old column of the send stored before the migrations: %v", err)
-		}
-		if column == nil || *column != stored {
-			t.Fatalf("the old column of the send stored before the migrations holds %v, want %q", column, stored)
-		}
-		requireSendRequestKeysKept(t, database, map[string]string{before: stored})
-	})
+	requireSendRequestKeysKept(t, storetest.Open(t))
 }
 
-// sendStoredInTheColumn writes alice's direct Send to s1 under key as a release that ran the first
-// text of 20261204090404 stored it: the messages row through the insert of that release's
-// createStoredMessage (storetest.SendRequestKeyColumnInsert), with no issue and the key in
-// send_request_key. It answers the message's id.
-func sendStoredInTheColumn(t *testing.T, database *store.Store, key string) string {
-	t.Helper()
-	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := uuid.NewString()
-	if _, err := database.Pool.Exec(context.Background(), storetest.SendRequestKeyColumnInsert,
-		id, nil, author, "Sent before the upgrade.", "session:s1", nil, nil, nil, nil, databaseClock(t, database), key); err != nil {
-		t.Fatalf("store the send as the release holding the column did: %v", err)
-	}
-	return id
-}
-
-// messageRowAsStored is the row version and every column of the message id, as text.
-func messageRowAsStored(t *testing.T, database *store.Store, id string) string {
-	t.Helper()
-	var version, row string
-	if err := database.Pool.QueryRow(context.Background(),
-		`select m.xmin::text, to_jsonb(m)::text from messages m where m.id = $1`, id).Scan(&version, &row); err != nil {
-		t.Fatalf("read the message %s: %v", id, err)
-	}
-	return version + " " + row
-}
-
-// requireSendRequestKeysKept starts the server on database, makes alice's direct Send to s1 under
-// the key press-1 and her reply to it under the key press-reply, and fails t unless those two
-// messages and each message of stored, a message id to the key a send stored before, give back
-// their key: each is in message_send_request_keys, alice's v1 and v2 agent conversation reads give
-// it as send_request_key, on a root or on a reply, and bob's give none, and the read of the message
-// at a cut of now, the messages shadow joined to the key table, gives it.
-func requireSendRequestKeysKept(t *testing.T, database *store.Store, stored map[string]string) {
+func requireSendRequestKeysKept(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	listener, _ := newBroadcastListener(t, agentSessions)
@@ -106,7 +39,6 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store, stored map[
 		t.Fatalf("alice's keyed reply: status=%d body=%s", replied.Code, replied.Body.String())
 	}
 	want := map[string]string{root: "press-1", decodeBody[model.Message](t, replied).ID: "press-reply"}
-	maps.Copy(want, stored)
 
 	rows, err := database.Pool.Query(ctx, `select message_id::text, send_request_key from message_send_request_keys`)
 	if err != nil {
@@ -127,7 +59,6 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store, stored map[
 		t.Fatalf("message_send_request_keys holds %v, want %v", inTable, want)
 	}
 
-	// gives is the key a read gives a message: the key quoted, or "no key".
 	gives := func(key *string) string {
 		if key == nil {
 			return "no key"

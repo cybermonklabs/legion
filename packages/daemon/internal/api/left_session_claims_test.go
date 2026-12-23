@@ -14,18 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The tests of this file are this package's half of dispatch://INFRA-3144. Each route of this
-// package whose forget leaves a claim's session behind has the claim write that leaves it queue
-// the release of the Dispatch claim that session holds (store.Store.ReleaseLeftSessionClaims).
-
-// leftRelease is one claim_release row the outbox holds: the issue it is keyed by and the session
-// its payload names.
 type leftRelease struct {
 	issue, session string
 }
 
-// queuedLeftReleases is each claim_release row the harness's store holds, in id order, each
-// payload decoded as the claim lane decodes it (record.DecodeOutboxPayload).
 func queuedLeftReleases(t *testing.T, h *harness) []leftRelease {
 	t.Helper()
 	rows, err := h.store.Pool().Query(h.ctx, `select id, kind, issue, payload from outbox where kind = $1 order by id`,
@@ -58,18 +50,11 @@ func queuedLeftReleases(t *testing.T, h *harness) []leftRelease {
 	return released
 }
 
-// releaseTold is one issue the harness's store told its wake, with the number of that issue's
-// claim_release rows another connection read at that moment.
 type releaseTold struct {
 	issue   string
 	visible int
 }
 
-// releasingLeftSessions turns the harness's store's switch on, as the daemon turns it on beside its
-// publication of role holders (internal/daemon's daemon.go): from here on, a claim write that
-// leaves a session behind queues that session's release. It answers each issue the store has told
-// its wake so far, with what another connection read of that issue's rows at each telling: a row
-// queued in the write's own transaction is there once that transaction has committed.
 func releasingLeftSessions(t *testing.T, h *harness) func() []releaseTold {
 	t.Helper()
 	var mu sync.Mutex
@@ -91,8 +76,6 @@ func releasingLeftSessions(t *testing.T, h *harness) func() []releaseTold {
 	}
 }
 
-// operatorOn is one `legion claims <action>` of token's claim (the route below
-// /legion/v1/operator/claims/<token>), which must answer one of want.
 func operatorOn(t *testing.T, h *harness, token claim.Token, action string, body any, want ...int) {
 	t.Helper()
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/"+action, body)
@@ -101,9 +84,6 @@ func operatorOn(t *testing.T, h *harness, token claim.Token, action string, body
 	}
 }
 
-// controllerOn is one request of the controller's agent door at route on issue's role, under a
-// controller grant the operator's bearer minted (POST /legion/v1/grants, controllerGrant), as
-// `legion` mints the grant its controller's calls carry. It must answer one of want.
 func controllerOn(t *testing.T, h *harness, route, issue string, role claim.Role, want ...int) {
 	t.Helper()
 	recorder := h.request(http.MethodPost, route, ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: issue, Role: string(role)}, nil)
@@ -112,8 +92,6 @@ func controllerOn(t *testing.T, h *harness, route, issue string, role claim.Role
 	}
 }
 
-// failedController is the project's controller failed for a provider error that cannot clear,
-// recording its session. Its claim is on no issue.
 func failedController(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token := claim.ControllerToken(testProject)
@@ -127,9 +105,6 @@ func failedController(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
-// wantLeftBehind holds token's stored claim, once its machine has settled what the route set
-// going, to have left session behind: it records another session or none, and session as the one
-// it abandoned. A route that left nothing behind would prove nothing of the release.
 func wantLeftBehind(t *testing.T, h *harness, token claim.Token, session string) {
 	t.Helper()
 	settled(h, token)
@@ -139,9 +114,6 @@ func wantLeftBehind(t *testing.T, h *harness, token claim.Token, session string)
 	}
 }
 
-// leftSessionRoute is one route of this package whose forget leaves the session of a claim on an
-// issue behind: leave sets the claim up on a session of its own, takes the route, and answers the
-// claim, its issue and the session the route left.
 type leftSessionRoute struct {
 	name  string
 	leave func(t *testing.T, h *harness) (token claim.Token, issue, session string)
@@ -178,9 +150,6 @@ var leftSessionRoutes = []leftSessionRoute{
 	}},
 }
 
-// leftControllerRoutes is each route of leftSessionRoutes that reaches the project controller's
-// claim, which is on no issue: take takes it on token, the failed controller. The operator's
-// retry, in either form, does not reach it: its keeper retries it (supervise's askedRetry).
 var leftControllerRoutes = []struct {
 	name string
 	take func(t *testing.T, h *harness, token claim.Token)

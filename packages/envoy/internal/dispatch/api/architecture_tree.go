@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// getArchitectureTree answers the project's component model — every source's components
-// together — with the work attached to it: each source's sync bookkeeping, every component with
-// its source repository, counts and issue rows, and the issues no component counts —
-// unassigned, declared not architectural, or linked only to retired components. 404
-// SOURCE_NOT_FOUND when the project has no architecture source.
 func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -47,9 +42,6 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// Each component's prose and each Not architectural row's reason are registered with the
-	// request's reader as the answer is shaped below: the trees are the table's rows where it
-	// holds them, and the read stores what it did not.
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	issues, err := loadTreeIssues(r.Context(), pool, project)
 	if err != nil {
@@ -115,8 +107,6 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 		notArchitectural[index].ArchitectureTreeNone = row
 		reader.text(&notArchitectural[index].ReasonTree, row.Reason)
 	}
-	// The trees are filled before the answer is written, and the store of what the table did
-	// not hold runs on a goroutine of its own, beside the rest of the request.
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, architectureTreeRead{
 		ArchitectureTree: tree,
@@ -126,19 +116,11 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// architectureTreeNoneRead is one issue of the Not architectural list with the tree of the reason
-// it gives for touching no component: the reason is markdown its writer typed in a box that
-// carries the reference picker (`architecture-reason`), so the dashboard draws it through the
-// renderer, from this tree.
 type architectureTreeNoneRead struct {
 	model.ArchitectureTreeNone
 	ReasonTree displaymodel.DisplayTree `json:"reason_tree,omitempty"`
 }
 
-// loadTreeComponents reads the project's current model — every source's components — in id
-// order, each component with its source repository, its dependencies in target order (each
-// target's id in DependsOn, and with the edge's kind, null where the row holds none, in
-// Dependencies) and an empty issue list.
 func loadTreeComponents(ctx context.Context, q queryer, project string) ([]*model.ArchitectureTreeComponent, map[string]*model.ArchitectureTreeComponent, error) {
 	rows, err := q.Query(ctx, `
 		select c.id, s.repo, c.title, c.parent, c.external, c.paths, c.prose,
@@ -176,16 +158,11 @@ func loadTreeComponents(ctx context.Context, q queryer, project string) ([]*mode
 	return components, byID, rows.Err()
 }
 
-// treeIssue is one project issue with its effective attachment, in the project list's order.
 type treeIssue struct {
 	model.ArchitectureTreeIssue
 	Components model.IssueComponents
 }
 
-// treeIssuesQuery is the architecture tree's read of a project's issues with their components and
-// the priority each resolves to with its source (refs.IssuePriorityTerms), both walks climbing
-// from the project's issues once for the whole read. The text is built once, at start, for the
-// reason issueRowStatement gives.
 var treeIssuesQuery = `
 		with recursive subjects as (select i.key from issues i where i.project_key = $1),
 		` + issueComponentsTerms + `,
@@ -200,8 +177,6 @@ var treeIssuesQuery = `
 		order by ` + issueStatusCase + `, i.rank asc, i.created_at asc
 	`
 
-// loadTreeIssues reads every issue of the project — icebox and closed included — with its
-// effective attachment resolved, in the issue list's order (lifecycle status, then rank).
 func loadTreeIssues(ctx context.Context, q queryer, project string) ([]treeIssue, error) {
 	rows, err := q.Query(ctx, treeIssuesQuery, project)
 	if err != nil {
@@ -226,15 +201,6 @@ func loadTreeIssues(ctx context.Context, q queryer, project string) ([]treeIssue
 	return issues, rows.Err()
 }
 
-// attachTreeIssues joins every issue's effective set to the component containment closure
-// (transitive over components.parent, capped at parentDepthCap like the parent walks) and appends each
-// issue once to every component it counts for, in the issues' order. When an issue qualifies
-// several ways the strongest wins: direct (its own row names the component) over inherited (the
-// row of an ancestor in its own project does) over contained (its set names a component this one
-// contains; via is that component). Retired ids match no component and count for nothing. The
-// owner walk climbs only to parents of the project, as issueComponentsTerms does, so an issue
-// under an issue of another project takes no attachment from it: component ids belong to one
-// project's model.
 func attachTreeIssues(ctx context.Context, q queryer, project string, issues []treeIssue, byID map[string]*model.ArchitectureTreeComponent) error {
 	rows, err := q.Query(ctx, `
 		with recursive chain as (

@@ -32,10 +32,6 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 		from artifacts a where a.session_id = $1 returning id::text`, conversationSession).Scan(&ask); err != nil {
 		t.Fatalf("store the conversation file's ask: %v", err)
 	}
-	// No route creates posts on these legacy files. Give the seeded rows the
-	// creation events and text versions a historical statement reads. The text
-	// table requires a project key; the unscoped, filtered arm must use the post's
-	// actual owner rather than this fixture key.
 	seedExec(t, database, "legacy posts' creation events and versions", `
 		with comment_event as (
 			insert into events (artifact_id, seq, type, actor, payload, notify)

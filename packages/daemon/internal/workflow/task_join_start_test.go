@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// joinRowsOf is each task_branch row of the outbox of key, oldest first, as `<task> at <generation>`.
 func joinRowsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select (payload->>'task') || ' at ' || (payload->>'generation') from outbox
@@ -33,10 +32,6 @@ func joinRowsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return named
 }
 
-// joinEnds applies the end of task's join on its stored branch, needs, attempt and source heads,
-// with no conflict, as the executor of its task_branch row applies it. In attestation mode its
-// head is the fixture's task pull request head, or head-<task> before that pull request exists.
-// The fact is applied raw (applyFactsRaw), so the end of one join does not end another.
 func joinEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
@@ -66,10 +61,6 @@ func joinEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string
 	joinFactSpent(t, "the end of the join of task "+task, applyFactsRaw(t, pool, engine)(id, joined))
 }
 
-// joinsEnd applies the end of the join of each task of key whose step waits for its join (joinEnds),
-// in task id order, skipping any task whose start is held by its issue's wait on open Dispatch
-// children (record.StartHeldByChildren), as the outbox applies the end of each join it ran: what a
-// test whose act starts tasks on branches of their own reads once those joins ended.
 func joinsEnd(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
@@ -99,9 +90,6 @@ func joinsEnd(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	}
 }
 
-// joinsEndAll is joinsEnd for each issue of the store that holds a running task whose step waits
-// for its join, in key order: what a test that applies a fact of any issue reads once the joins the
-// fact queued ended (applyFacts).
 func joinsEndAll(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select distinct t.issue from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
@@ -118,8 +106,6 @@ func joinsEndAll(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	}
 }
 
-// roleBlock is the plan_task block of task id as a version gives it: "Do <id>." with text added,
-// one step of role whose agent key is id, and needs.
 func roleBlock(id, role, text string, needs ...string) plan.Task {
 	return plan.Task{ID: id, Text: "Do " + id + "." + text, Needs: needs, Steps: []plan.Step{{Role: role, Key: id}}}
 }
@@ -181,8 +167,6 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 	})
 	t.Run("a start again waits for its join, and its step is told why and moves back", func(t *testing.T) {
 		t.Parallel()
-		// z, needing a, c and x and never started, is each version's one task that no task needs,
-		// as intake requires (record.HoldPlanSinks).
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
@@ -196,8 +180,6 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 		stopTasks(t, pool, root.Key, root.Generation, "c")
 
-		// c's own tester attests it, so the version's change of c's text is no change of a task no
-		// step attests (plan.UnattestedSince).
 		mustTake(t, "version 2", applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
 			roleBlock("a", "reviewer", ""), keyed(t, "c", " Again.", []string{"implementer:c", "tester:c"}, "x"), roleBlock("x", "tester", ""),
 			roleBlock("z", "reviewer", "", "a", "c", "x"))))

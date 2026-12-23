@@ -31,12 +31,10 @@ func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 	}
 	settlePendingDocuments(t, w.database, w.served)
 	kept := blockAskID(t, w.handler, w.issue, "kept")
-	// The settlement indexed the block as an open ask of the spec that holds its question.
 	if ask := readBlockAsk(t, w.handler, kept); ask.Question != "Ship the astrolabe?" ||
 		ask.State != "open" || ask.BlockArtifact == nil || ask.BlockArtifact.ID != w.spec {
 		t.Fatalf("indexed ask = %#v", ask)
 	}
-	// Alice's inbox holds the ask.
 	testwait.Until(t, `alice's inbox to list ask block "kept" on `+w.spec+` (the inbox's ask blocks)`, func() ([]string, bool) {
 		inbox := dispatchRequest(t, w.handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 		if inbox.Code != http.StatusOK {
@@ -66,7 +64,6 @@ func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 	}
 	awaitDatabasePast(t, w.database, cut.Time())
 
-	// An open ask's block is not deleted (R5 of INFRA-1520): the question is closed first.
 	if resolved := sessionRequest(t, w.handler, http.MethodPost, "/api/v1/asks/"+kept+"/resolve", map[string]any{
 		"kind": "retracted", "reason": "asked elsewhere", "actor": sessionActor(),
 	}); resolved.Code != http.StatusOK {

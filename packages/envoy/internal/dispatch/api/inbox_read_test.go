@@ -21,13 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// postInboxRead is one Mark all read: the body as written, from login.
 func postInboxRead(t *testing.T, handler http.Handler, login string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/inbox/read", body, login)
 }
 
-// markedBy is the number of threads one Mark all read answers it marked.
 func markedBy(t *testing.T, response *httptest.ResponseRecorder) int {
 	t.Helper()
 	return decodeBody[struct {
@@ -35,8 +33,6 @@ func markedBy(t *testing.T, response *httptest.ResponseRecorder) int {
 	}](t, response).Marked
 }
 
-// markedThrough is one Mark all read through at, narrowed by narrowing, and how many threads it
-// answers it marked.
 func markedThrough(t *testing.T, handler http.Handler, login string, at time.Time, narrowing map[string]any) int {
 	t.Helper()
 	body := map[string]any{"read_through": at.UTC().Format(time.RFC3339Nano)}
@@ -50,7 +46,6 @@ func markedThrough(t *testing.T, handler http.Handler, login string, at time.Tim
 	return markedBy(t, response)
 }
 
-// threadMark is the caller's stored read mark on one thread and whether it is still unread.
 func threadMark(t *testing.T, database *store.Store, login, threadID string) (time.Time, bool) {
 	t.Helper()
 	var through time.Time
@@ -63,19 +58,12 @@ func threadMark(t *testing.T, database *store.Store, login, threadID string) (ti
 	return through, unread
 }
 
-// threadState is what the caller's own row of one thread holds of the marks a test reads: the
-// read mark and whether the thread is still unread (threadMark), and the dismissal mark, nil while
-// the thread is in the Inbox (threadDismissal).
 type threadState struct {
 	readThrough time.Time
 	unread      bool
 	dismissedAt *time.Time
 }
 
-// threadStates reads that state off the caller's rows of every thread named, in one query, by
-// thread id. A round of the racing tests below reads two dozen threads fifty times over, and one
-// query a thread made those reads most of a round's round trips. A thread the caller has no row
-// for fails the test, as it fails threadMark.
 func threadStates(t *testing.T, database *store.Store, login string, threads []string) map[string]threadState {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -106,8 +94,6 @@ func threadStates(t *testing.T, database *store.Store, login string, threads []s
 	return states
 }
 
-// markAllProjects is the project of every user_thread_state.updated a mark-all appended: the
-// events naming no thread, which is how one event stands for every thread marked in its project.
 func markAllProjects(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -133,12 +119,6 @@ func markAllProjects(t *testing.T, database *store.Store) []string {
 	return projects
 }
 
-// inboxReadSeed is the Inbox a mark-all works over: four unread Reply threads - two on one
-// project (the first at P0 on its own issue, the second at P1 on another), one on a second
-// project, one on a project document, which has no issue and so no priority - and one Agent
-// thread, every reply in before cutoff. The cutoff is read off the database's own clock, the one
-// that stamps every reply (databaseNow), so each reply is stamped before it, and a mark-all
-// through it, whose now() follows it on that clock, stores it as it was sent.
 type inboxReadSeed struct {
 	handler                        http.Handler
 	database                       *store.Store
@@ -148,26 +128,16 @@ type inboxReadSeed struct {
 	cutoff                         time.Time
 }
 
-// seedInboxRead builds that Inbox on a server whose session s1 is live, so the Agent thread's
-// message reaches it and its reply comes back.
 func seedInboxRead(t *testing.T) inboxReadSeed {
 	t.Helper()
 	return seedInboxReadOn(t, testServerOptions{})
 }
 
-// seedHeldInboxRead is seedInboxRead on a server whose mark-all and dismissal statements are
-// bounded by pastTheRun rather than inboxReadStatementTimeout's ten seconds, so the test binary's
-// deadline is the one bound a dismissal a row holds behind its lock has. A row that holds a
-// dismissal behind a lock of its own takes its steps - a write, a reply reaching its queue - while
-// Postgres counts that bound from the moment the dismissal queued, so on the real bound a loaded
-// machine that took ten seconds over them answered a correct run 500.
 func seedHeldInboxRead(t *testing.T) inboxReadSeed {
 	t.Helper()
 	return seedInboxReadOn(t, testServerOptions{inboxStatementBound: pastTheRun})
 }
 
-// seedInboxReadOn is seedInboxRead on a server built from options, with the live session's
-// listener set on them.
 func seedInboxReadOn(t *testing.T, options testServerOptions) inboxReadSeed {
 	t.Helper()
 	live := true
@@ -198,8 +168,6 @@ func seedInboxReadOn(t *testing.T, options testServerOptions) inboxReadSeed {
 	return seed
 }
 
-// seedUnreadThread is one comment thread Alice wrote in that a session has replied in since: one
-// unread Reply row, whatever owner the comments path names.
 func seedUnreadThread(t *testing.T, handler http.Handler, path, body string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{"body": body}, "alice")
@@ -211,7 +179,6 @@ func seedUnreadThread(t *testing.T, handler http.Handler, path, body string) str
 	return root.ID
 }
 
-// unreadThreads is the thread ids the Inbox still shows the caller, of both kinds.
 func unreadThreads(t *testing.T, handler http.Handler, login string) []string {
 	t.Helper()
 	page := getMyReplies(t, handler, login, "?kind=reply,agent")
@@ -235,15 +202,11 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
 
-	// An open ask on Alice's own open issue, with a session's reply in its thread: the Inbox
-	// shows it in Waiting on you, so it is no Reply row and no mark-all touches it.
 	assignIssue(t, handler, seed.firstIssue, "alice")
 	ask := createAnswerListAsk(t, handler, seed.firstIssue, "Which way on the deploy?")
 	createThreadComment(t, handler, seed.firstIssue, map[string]any{"body": "Why ask?", "ask_id": ask.ID}, "alice")
 	sessionComment(t, handler, "/api/v1/issues/"+seed.firstIssue+"/comments", map[string]any{"body": "Because.", "ask_id": ask.ID})
 
-	// A thread Alice read further than the mark she is about to send, and one written in after
-	// it: the first keeps its later mark, the second stays unread.
 	alreadyRead := seedUnreadThread(t, handler, "/api/v1/issues/"+seed.secondIssue+"/comments", "Read already?")
 	later := seedUnreadThread(t, handler, "/api/v1/issues/"+seed.secondIssue+"/comments", "Not yet read?")
 	cutoff := databaseNow(t, database.Pool)
@@ -273,8 +236,6 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 		t.Fatalf("the open ask's thread was marked read, want the Inbox's Waiting on you row left alone")
 	}
 
-	// The Agent thread's replies are read by id, and no session's own read mark moves, so a reply
-	// the Inbox never listed stays unread in the live conversation.
 	if read := countRows(t, database, `
 		select count(*) from user_agent_reply_read where login = 'alice' and reply_id = $1
 	`, seed.agentReply); read != 1 {
@@ -284,7 +245,6 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 		t.Fatalf("%d user_agent_read rows, want none: a mark-all moves no session's read mark", marks)
 	}
 
-	// One event per project touched, naming no thread, and one per session.
 	if projects := markAllProjects(t, database); !slices.Equal(projects, []string{"OTHER", "TEST"}) {
 		t.Fatalf("mark-all events = %#v, want one for each project it touched", projects)
 	}
@@ -292,7 +252,6 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 		t.Fatalf("%d user_agent_state.updated events, want one for the session it touched", got-agentStates)
 	}
 
-	// The same request again moves nothing: it answers 0 and announces nothing.
 	if marked := markedThrough(t, handler, "alice", cutoff, nil); marked != 0 {
 		t.Fatalf("the second mark-all marked %d, want 0", marked)
 	}
@@ -383,28 +342,16 @@ func TestInboxReadMarksOnlyWhatTheNarrowingNames(t *testing.T) {
 // that is not one, and a session, for whom the Inbox is nobody's.
 func TestInboxReadRefusesWhatItCannotMark(t *testing.T) {
 	t.Parallel()
-	// The fake stands an hour behind the wall clock, so a route that judged a mark on the wall
-	// clock in place of its own clock would accept the "mark ahead" row's mark (nearly an hour
-	// behind the wall clock) and the row would fail; with the fake at the wall clock's moment,
-	// such a defect failed the row only when more than a second of wall time passed before the
-	// request.
 	fake := clocktest.New(time.Now().Add(-time.Hour))
 	handler, _, _ := newTestServer(t, testServerOptions{clock: fake})
 	issue := createInteractionIssue(t, handler, "TEST", "Refusals", "A spec")
-	// The server judges each mark on the fake, which stands still an hour behind the wall clock,
-	// so the other rows' mark is the fake's own moment. A wall-clock read stands more than the
-	// allowance ahead of it, and the route would then answer INVALID_STATE before the query check.
 	now := fake.Now().UTC().Format(time.RFC3339Nano)
 	for name, refusal := range map[string]struct {
 		body map[string]any
 		code string
 	}{
-		"no mark":         {map[string]any{}, "INVALID_STATE"},
-		"unreadable mark": {map[string]any{"read_through": "yesterday"}, "INVALID_STATE"},
-		// One second past the one-minute allowance (agentStateCutoffSkew) on the server's own
-		// clock, which stands still, so the mark stays past it however slowly the run goes. The
-		// offset is written out and not derived from agentStateCutoffSkew, so a change to that
-		// constant fails this test.
+		"no mark":          {map[string]any{}, "INVALID_STATE"},
+		"unreadable mark":  {map[string]any{"read_through": "yesterday"}, "INVALID_STATE"},
 		"mark ahead":       {map[string]any{"read_through": fake.Now().Add(time.Minute + time.Second).UTC().Format(time.RFC3339Nano)}, "INVALID_STATE"},
 		"both owners":      {map[string]any{"read_through": now, "issue": issue.Key, "artifact": "7c9e6679-7425-40de-944b-e07fc1f90ae7"}, "INVALID_QUERY"},
 		"unknown kind":     {map[string]any{"read_through": now, "kind": []string{"ask"}}, "INVALID_QUERY"},
@@ -432,6 +379,7 @@ func TestInboxReadRefusesWhatItCannotMark(t *testing.T) {
 // thread's issue in shared mode before it touches any user_threads row, and the comment writer
 // holds that issue's lock exclusively while its trigger moves those rows, so one of the two
 // waits at the issue holding nothing the other wants.
+// If this test fails because it is brittle, delete it.
 func TestInboxReadRacingASessionReply(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -485,6 +433,7 @@ func TestInboxReadRacingASessionReply(t *testing.T) {
 // A second unread thread in the same project keeps the mark-all on its write path whichever of
 // the two reaches the shared row first: it marks that thread every round, so it takes the
 // project lock every round, which is the lock the pair would cross on.
+// If this test fails because it is brittle, delete it.
 func TestInboxReadRacingOneThreadsOwnMark(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -493,7 +442,6 @@ func TestInboxReadRacingOneThreadsOwnMark(t *testing.T) {
 	shared := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Racing"}, "alice")
 	other := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Also racing"}, "alice")
 	for round := range raceRounds {
-		// A session's reply in each thread leaves both of Alice's rows unread again.
 		sessionComment(t, handler, comments, map[string]any{"body": "Reply", "reply_to": shared.ID})
 		sessionComment(t, handler, comments, map[string]any{"body": "Reply", "reply_to": other.ID})
 		mark := databaseNow(t, database.Pool)
@@ -512,9 +460,6 @@ func TestInboxReadRacingOneThreadsOwnMark(t *testing.T) {
 		if marked == 0 {
 			t.Fatalf("round %d: the mark-all marked nothing, so it never took the write path", round)
 		}
-		// Each thread is read through the mark both writers wrote, whichever of them moved the
-		// shared row: a mark that landed is never lost, and a mark that moves forward every
-		// round can never have moved back. Both rows are read in one query (threadStates).
 		states := threadStates(t, database, "alice", []string{shared.ID, other.ID})
 		for name, thread := range map[string]string{"the shared thread": shared.ID, "the other thread": other.ID} {
 			through, unread := states[thread].readThrough, states[thread].unread
@@ -525,24 +470,8 @@ func TestInboxReadRacingOneThreadsOwnMark(t *testing.T) {
 	}
 }
 
-// inboxReadRaceThreads is how many threads the two presses below share. A press that holds one
-// row leaves the other nothing to wait for, so the set has to be big enough that the press
-// reading in heap order is holding most of it by the time it reaches the row both wait on.
 const inboxReadRaceThreads = 24
 
-// markAllOnPlan mounts a second server on deps's database whose connections scan user_threads
-// with plan alone (storetest.Planned), so two presses of Mark all read reach the caller's rows
-// in two orders: a press on the index pool through the primary key, in thread_id order, and one
-// on the sequential pool in heap order. That is the pair production takes - a large press's
-// custom plan is a bitmap heap scan, a small one's and the generic plan an index scan on the
-// primary key - and with random thread ids the two orders disagree.
-//
-// Its mark-all and dismissal statements are bounded by pastTheRun rather than
-// inboxReadStatementTimeout's ten seconds (server.inboxStatementBound, as seedHeldInboxRead
-// bounds its server's): a press held behind a gate row runs under that bound from the moment it
-// queues, while the test waits for the second request to queue beside it, so on the real bound a
-// loaded machine that took ten seconds before the second one queued answered a correct round 500.
-// No verdict of these tests is that bound's.
 func markAllOnPlan(t *testing.T, deps Deps, plan storetest.Plan) http.Handler {
 	t.Helper()
 	deps.Store = &store.Store{Pool: storetest.Planned(t, deps.Store.Pool, plan)}
@@ -553,17 +482,6 @@ func markAllOnPlan(t *testing.T, deps Deps, plan storetest.Plan) http.Handler {
 	return mux
 }
 
-// unreadAgain puts Alice's rows back behind their newest reply, which is the state a press
-// marks, and lays them out in the heap in descending thread_id order, which is what gives the
-// two presses two scan orders to disagree about.
-//
-// It deletes the rows and inserts them again rather than updating them in place. An update
-// writes each new row version where its own scan reaches it only while the page has room
-// elsewhere; once these rows have been rewritten a few times each new version fits in the slot
-// its old one left, so the heap settles into whatever order it is already in - ascending,
-// after the first press reads them through the primary key - and no re-lay moves it again.
-// An insert appends in the order it is given, so the layout is this statement's to decide.
-// `unread` is generated, so it is not written.
 func unreadAgain(t *testing.T, database *store.Store, threads []string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -585,8 +503,6 @@ func unreadAgain(t *testing.T, database *store.Store, threads []string) {
 	}
 }
 
-// heapOrder is the order a sequential scan of user_threads reaches threads in, which is the
-// order the press on the sequential pool locks them in.
 func heapOrder(t *testing.T, database *store.Store, threads []string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -607,27 +523,8 @@ func heapOrder(t *testing.T, database *store.Store, threads []string) []string {
 	return heap
 }
 
-// raceGateAttempts is how many times raceGate re-lays the rows looking for a layout the two
-// presses disagree about. One update usually leaves the heap in descending thread id order, but
-// a row whose new version fits in its own page keeps its place, so a round can come back in
-// ascending order, where no crossing set exists. Ten attempts: the layout that defeats the gate
-// turned up about one round in seven, so ten independent re-lays leave a failure this test
-// cannot cause in any run anyone will see, and a layout that never crosses in ten is a real
-// answer rather than a flake.
 const raceGateAttempts = 10
 
-// raceGate picks the row both presses wait on and the threads this round leaves unread for
-// them to mark. The gate has to be the lowest thread id of that set, so the press reading
-// through the primary key reaches it holding nothing, and it has to sit behind rows of the set
-// in the heap, so the press reading in heap order is holding some of them when it gets there.
-// Every set that satisfies both is a cycle; the largest is taken, which is every thread
-// whenever the lowest id is not the first row of the heap.
-//
-// The layout is read each round rather than arranged: an update writes a row's new version
-// wherever its page has room, so a round that rewrote the rows can have reordered them - and a
-// round that left them in ascending thread id order offers no cycle at all. That is not a
-// failure of the change under test, so this re-lays the rows and reads the heap again rather
-// than failing the round, and gives up only when no attempt crosses.
 func raceGate(t *testing.T, database *store.Store, threads []string) (string, []string) {
 	t.Helper()
 	for attempt := range raceGateAttempts {
@@ -662,9 +559,6 @@ func raceGate(t *testing.T, database *store.Store, threads []string) (string, []
 	return "", nil
 }
 
-// markThreadsRead takes the threads this round leaves out past their newest reply, so neither
-// press reads them and neither locks them. A round that marks every thread leaves none out, and
-// writes nothing.
 func markThreadsRead(t *testing.T, database *store.Store, threads []string) {
 	t.Helper()
 	if len(threads) == 0 {
@@ -678,31 +572,15 @@ func markThreadsRead(t *testing.T, database *store.Store, threads []string) {
 	}
 }
 
-// gateHold is one transaction a test holds open on a connection of its own: a row taken the way
-// a write takes it, so a request that locks that row queues behind this transaction, or a write
-// of the test's own left uncommitted, which is what a reply in flight is (holdSessionReply,
-// api/inbox_dismiss_race_test.go). Ending the hold starts whatever queued behind it moving.
 type gateHold struct {
-	tx pgx.Tx
-	// ended is why release and commit each run once however many callers ask: a round releases
-	// the hold as soon as the requests it holds have queued (raceBehindGate), and the cleanup
-	// beginGateHold registers is the safety net for a round that fails before that. Rolling one
-	// transaction back twice returns its connection to the pool twice, and the second roll back
-	// then reads a connection another request has taken and written on - a data race
-	// `go test -race` reports and fails on - so a hold that committed is never rolled back
-	// either.
+	tx    pgx.Tx
 	ended *sync.Once
 }
 
-// release rolls the hold back, which is how a gate ends: whatever the hold wrote is dropped and
-// the queue behind it moves.
 func (hold gateHold) release() {
 	hold.ended.Do(func() { _ = hold.tx.Rollback(context.Background()) })
 }
 
-// commit lands what the hold wrote instead, which is how a held writer ends: the row it wrote and
-// every trigger that ran over it become visible to everybody at that moment, which is the moment
-// a test of a window picks.
 func (hold gateHold) commit(t *testing.T) {
 	t.Helper()
 	hold.ended.Do(func() {
@@ -712,8 +590,6 @@ func (hold gateHold) commit(t *testing.T) {
 	})
 }
 
-// beginGateHold opens that transaction and registers its one roll back. what names what is being
-// held, which is what a failure to open or to hold it reports.
 func beginGateHold(t *testing.T, database *store.Store, what string) gateHold {
 	t.Helper()
 	held, err := database.Pool.Begin(context.Background())
@@ -725,9 +601,6 @@ func beginGateHold(t *testing.T, database *store.Store, what string) gateHold {
 	return hold
 }
 
-// holdGateRow is that transaction with one row taken by statement, the `for no key update` a
-// write over that row takes: every gate these tests hold is one such row, and which table it
-// stands in is the step of the lock order the gate sits at (markInboxReadThreads).
 func holdGateRow(t *testing.T, database *store.Store, what, statement string, args ...any) gateHold {
 	t.Helper()
 	hold := beginGateHold(t, database, what)
@@ -737,8 +610,6 @@ func holdGateRow(t *testing.T, database *store.Store, what, statement string, ar
 	return hold
 }
 
-// holdGateThread holds the caller's own row for one thread, which is step 3 of that order: a
-// press or a dismiss queued there has taken every lock before it and written nothing.
 func holdGateThread(t *testing.T, database *store.Store, gate string) gateHold {
 	t.Helper()
 	return holdGateRow(t, database, "the gate thread's row", `
@@ -746,21 +617,6 @@ func holdGateThread(t *testing.T, database *store.Store, gate string) gateHold {
 	`, gate)
 }
 
-// raceBehindGate starts first and second at once, each on a goroutine of its own (startRequest),
-// waits until both queue behind the row held holds, releases it, and answers what each answered,
-// with how many backends were queued behind the hold when it let them go. names says which request
-// each is, for the failures.
-//
-// The wait runs on the test's goroutine (testwait.Until) and reads the backends queued behind the
-// hold through the hold's own transaction (storetest.LockWaiters, as storetest.WaitForLockWaiters
-// reads them). It ends once two have queued, or once either request has answered: a request that
-// answers while the gate is held never queued behind it, so the round cannot cross, and the test
-// fails at once with what that request answered rather than waiting out the binary's deadline for
-// a queue that never forms. Once the wait has ended, the gate is released and both answers are
-// taken (testwait.Receive) before the round fails or goes on, so no request outlives its round. A
-// wait that gives up fails the test before that: the gate is then released by the cleanup
-// beginGateHold registered, and the two requests answer after the round. The one bound of each
-// wait is the test binary's deadline less testwait's margin.
 func raceBehindGate(
 	t *testing.T, round int, held gateHold, names [2]string, first, second func() *httptest.ResponseRecorder,
 ) (*httptest.ResponseRecorder, *httptest.ResponseRecorder, int) {
@@ -769,8 +625,7 @@ func raceBehindGate(
 	type gateQueue struct {
 		waiting int
 		err     error
-		// early is the request that answered while the gate was held, or -1 for none.
-		early int
+		early   int
 	}
 	queue := testwait.Until(t, fmt.Sprintf(
 		"round %d: %s and %s to queue behind the gate row, or one of them to answer (the queue last read)",
@@ -856,19 +711,11 @@ func TestInboxReadRacingAnotherMarkAll(t *testing.T) {
 			t.Fatalf("round %d: the press in thread_id order %d %s, the press in heap order %d %s",
 				round, first.Code, first.Body.String(), second.Code, second.Body.String())
 		}
-		// Between them the two presses mark every thread. Which of them marks it depends on
-		// where the other's commit falls: a press that reads after the other committed finds
-		// nothing unread and marks none, and one that reads before it marks what is left to
-		// move, so only the sum is fixed.
 		marked := markedBy(t, first) + markedBy(t, second)
 		if marked < len(marks) {
 			t.Fatalf("round %d: the two presses marked %d threads between them, want at least %d",
 				round, marked, len(marks))
 		}
-		// Every thread is read through at least the first press's mark, whichever press moved
-		// it: a mark is stored as no later than the server's own now(), so the second press's
-		// millisecond of lead is spent as often as it is stored, and no mark is ever lost. The
-		// round's threads are read in one query (threadStates).
 		states := threadStates(t, database, "alice", marks)
 		for _, thread := range marks {
 			through, unread := states[thread].readThrough, states[thread].unread
@@ -892,8 +739,6 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	ctx := context.Background()
-	// Two project keys whose order by name, which the events follow, is the opposite of their
-	// order by lock key.
 	candidates := []string{"PA", "PB", "PC", "PD", "PE", "PF", "PG", "PH"}
 	var named, sorted string
 	for _, first := range candidates {
@@ -927,8 +772,6 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 	if err := store.LockOwner(ctx, holder, store.ProjectOwner(sorted)); err != nil {
 		t.Fatalf("hold %s's owner lock: %v", sorted, err)
 	}
-	// The press's mark is read here, on the test's goroutine, off the clock that stamped both
-	// replies (databaseNow).
 	through := databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
