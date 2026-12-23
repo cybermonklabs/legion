@@ -282,6 +282,33 @@ func TestAReadWhoseStatementsWereDeallocatedReadsThroughTheTransactionThatPrepar
 	}
 }
 
+// A read on a connection whose session the store reset since its first read (the reset after a
+// session key, here WithClickHouseMigrationKey's) draws no error from PostgreSQL: the reset drops
+// the connection's prepared statements and pgx's list of them, and the connection's mark with them
+// (store.SessionMarkPrefix), so the read prepares its statements again in its transaction rather
+// than send a batch naming statements the reset dropped. The read after it is one round trip.
+func TestAReadAfterItsConnectionsSessionWasResetDrawsNoErrorAndThenReadsInOneRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	key := storedTreeKey(t, database, "A text whose tree the session reset test reads.")
+	counted, watch := tripCountedStore(t, database)
+	reader := New(counted.Pool)
+	if stored, err := reader.ReadKeys(ctx, []Key{key}); err != nil || len(stored) != 1 {
+		t.Fatalf("the connection's first read = %d trees, %v; want the one stored", len(stored), err)
+	}
+	if err := counted.WithClickHouseMigrationKey(ctx, func(context.Context) error { return nil }); err != nil {
+		t.Fatalf("hold and give back a session key, whose release resets the connection's session: %v", err)
+	}
+	before := watch.errors.Load()
+	if stored, err := reader.ReadKeys(ctx, []Key{key}); err != nil || len(stored) != 1 {
+		t.Fatalf("the read after the session reset = %d trees, %v; want the one stored", len(stored), err)
+	}
+	if drawn := watch.errors.Load() - before; drawn != 0 {
+		t.Fatalf("the read after the session reset drew %d errors from PostgreSQL, want none", drawn)
+	}
+	readInOneTrip(t, reader, watch, key, "after the read that prepared the names again")
+}
+
 // A read of stored trees whose batch a failover cuts reads again, in the transaction that prepares
 // its statements, on the connection the pool opens in place of the cut one. The batch here waits
 // for a held text_trees as its statement binds, its backend is terminated, as a failover ends each
