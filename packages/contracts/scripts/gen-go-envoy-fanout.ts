@@ -175,7 +175,9 @@ function renderShapeTable(name: string, shape: FanoutShape): string {
   const head: string[] = [];
   if (shape.maxBytes !== undefined) head.push(`maxBytes: ${shape.maxBytes}`);
   if (shape.together !== undefined) {
-    const groups = shape.together.map((group) => `{${group.map((name) => JSON.stringify(name)).join(", ")}}`);
+    const groups = shape.together.map(
+      (group) => `{${group.map((name) => JSON.stringify(name)).join(", ")}}`
+    );
     head.push(`together: [][]string{${groups.join(", ")}}`);
   }
   if (shape.heldWhen !== undefined) {
