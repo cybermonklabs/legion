@@ -35,6 +35,12 @@ structure AuthoredDecision where
   work : V3.WorkRequest
   deriving DecidableEq, Repr
 
+
+/-- Dispatch's rejection envelope for a decision that never entered the sender outbox. -/
+structure WorkRejection where
+  transport : Nat
+  decision : AuthoredDecision
+  deriving DecidableEq, Repr
 structure OwedRecord where
   key : EscalationKey
   since : Nat
@@ -93,6 +99,7 @@ structure Dispatch where
   acceptedLate : Table Nat AuthoredReport := fun _ => none
   creationOrdinals : Table IssueId Nat := fun _ => none
   nextCreationOrdinal : Nat := 0
+  workRejections : Table Nat WorkRejection := fun _ => none
 
 def Dispatch.createIssue (s : Dispatch) (i : IssueId) (parent : Option IssueId) (row : V3.IssueRow) : Dispatch :=
   { s with
@@ -235,6 +242,29 @@ def World.decisionMayCommit (s : World) (d : AuthoredDecision) (x : Issue) : Pro
   d.key = x.key d.key.issue ∧ d.actor = x.custody.architect ∧
     x.stepless = true ∧ d.modeEpoch = x.modeEpoch ∧ s.currentArchitect d.key d.architectAttempt
 
+/-- An accepted work row claims its worker address across all issues. Work
+rows are durable, so ending the associated attempt does not free the ID. -/
+def World.workerIdUnclaimed (s : World) (id : SessionId) : Prop :=
+  ∀ issue request work, s.dispatch.work issue request = some work → work.worker ≠ id
+
+/-- This guard is for the first application of an authored decision. An
+exact completed replay uses its recorded result instead. -/
+def World.canClaimWorker (s : World) (d : AuthoredDecision) : Prop :=
+  s.dispatch.work d.key.issue d.request = none ∧
+    s.daemon.attempts d.work.worker = none ∧ s.workerIdUnclaimed d.work.worker
+
+/-- The author had to be live when writing the durable decision. Dispatch does
+not require that same process to remain live when it consumes the record. -/
+def World.workDecisionMayApply (s : World) (id : Nat) (d : AuthoredDecision) (x : Issue) : Prop :=
+  d.key = x.key d.key.issue ∧ d.actor = x.custody.architect ∧ x.stepless = true ∧
+    d.modeEpoch = x.modeEpoch ∧ x.active ∧ s.dispatch.workRejections id = none ∧ s.canClaimWorker d
+
+def World.workDecisionInvalid (s : World) (d : AuthoredDecision) (x : Issue) : Prop :=
+  d.request.report ≠ d.work.report ∨ d.request.runEpoch ≠ d.key.epoch ∨
+    d.actor ≠ x.custody.architect ∨ d.modeEpoch ≠ x.modeEpoch ∨
+    (∃ other, s.daemon.architectAuthority d.key = some other ∧ other ≠ d.architectAttempt) ∨
+    ¬ s.canClaimWorker d
+
 def World.openPersonWait (s : World) (key : EscalationKey) : Prop :=
   ∃ id ask, s.daemon.personWaits key.issue = some id ∧
     s.dispatch.personAsks id = some ask ∧ ask.key = key ∧ s.dispatch.personAnswers id = none
@@ -245,14 +275,14 @@ inductive Fact where
   | slot | attempt | acceptedWait | clock | deadlockNotice | replacementNotice | runtimeOutbox
   | workerTicket | workerDispatch
   | authoredReport | workDecision | waitDeclaration | rankProposal
-  | decisionRecord | nudge
+  | decisionRecord | workRejection | nudge
   | personAsk | personAnswer | personWait | personAskIntent | personWaitIntent
   | lateReportApproval | architectAuthority
   | creationOrder
   deriving DecidableEq, Repr
 
 def Fact.owner : Fact → Part
-  | .issue | .parent | .committedRank | .reportRecord | .obligation | .workRecord | .decisionRecord
+  | .issue | .parent | .committedRank | .reportRecord | .obligation | .workRecord | .decisionRecord | .workRejection
   | .personAsk | .personAnswer | .lateReportApproval | .creationOrder => .dispatch
   | .slot | .attempt | .acceptedWait | .clock | .deadlockNotice | .replacementNotice | .runtimeOutbox | .nudge
   | .personWait | .architectAuthority | .workerTicket | .workerDispatch => .daemon
@@ -277,6 +307,7 @@ def Fact.Value : Fact → Type
   | .workerDispatch => List WorkerTurn
   | .workDecision => Table Nat AuthoredDecision
   | .decisionRecord => Table Nat V3.WorkRequest
+  | .workRejection => Table Nat WorkRejection
   | .nudge => Table Nat Nat
   | .personAsk | .personAskIntent => Table Nat PersonAsk
   | .personAnswer => Table Nat Unit
@@ -306,6 +337,7 @@ def World.read (s : World) : (f : Fact) → f.Value
   | .workerDispatch => s.daemon.workerOutbox
   | .workDecision => s.agents.decisions
   | .decisionRecord => s.dispatch.decided
+  | .workRejection => s.dispatch.workRejections
   | .nudge => s.daemon.nudged
   | .personAsk => s.dispatch.personAsks
   | .personAnswer => s.dispatch.personAnswers
@@ -334,7 +366,7 @@ inductive Event where
   | lateReportApproved (id : Nat) | modeFenced (issue : IssueId)
   | reparented (child : IssueId)
   | resumed (issue : IssueId)
-  | workCommitted (issue : IssueId) (id : V3.RequestKey)
+  | workCommitted (obligation : Nat) (decision : AuthoredDecision)
   | waitDeclared (issue : IssueId) | waitAccepted (issue : IssueId)
   | intent (issue : IssueId) (attempt : SessionId)
   | sendStart (attempt : SessionId) | receiveRunning (attempt : SessionId)
@@ -429,11 +461,11 @@ inductive Move : World → Part → Event → World → Prop where
       (owed : OwedRecord) (x : Issue) (record : V3.WorkRecord)
       (obligation : s.dispatch.obligations id = some owed) (answers : owed.key = d.key)
       (current : s.dispatch.issues owed.key.issue = some x)
-      (decision : s.agents.decisions id = some d) (authority : s.decisionMayCommit d x)
+      (decision : s.agents.decisions id = some d) (authority : s.workDecisionMayApply id d x)
       (uncommitted : s.dispatch.decided id = none)
       (check : V3.writeWork x.row ((s.daemon.architectAuthority d.key).getD (d.architectAttempt + 1))
         d.architectAttempt d.request d.work (s.dispatch.work owed.key.issue) = some record) :
-      Move s .dispatch (.workCommitted owed.key.issue d.request) { s with dispatch := { s.dispatch with
+      Move s .dispatch (.workCommitted id d) { s with dispatch := { s.dispatch with
         work := fun i => if i = owed.key.issue then record else s.dispatch.work i
         decided := put s.dispatch.decided id (some d.work) } }
   | declareWait (s : World) (w : WaitDeclaration)

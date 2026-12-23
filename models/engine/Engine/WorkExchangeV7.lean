@@ -5,12 +5,12 @@ namespace Engine.V7
 open Engine.V6
 
 inductive DispatchDuty where
-  | deliver (id : Nat) | commit (issue : IssueId) (key : V3.RequestKey)
+  | deliver (id : Nat) | commit (obligation : Nat) (decision : AuthoredDecision)
   deriving DecidableEq, Repr
 
 def DispatchDuty.effect : DispatchDuty → EngineDuty
   | .deliver id => .deliverReport id
-  | .commit issue key => .commitWork issue key
+  | .commit id decision => .commitWork id decision
 
 inductive WorkReply where
   | committed | preconditionFailed
@@ -23,7 +23,43 @@ structure WorkState where
 
 inductive WorkAction where
   | engine (action : Action) | external | enqueue (id : Nat) (duty : DispatchDuty) | answer (id : Nat)
+  | rejectDecision (obligation transport : Nat)
   deriving DecidableEq, Repr
+
+/-- Dispatch may reject the durable authored decision directly only before an
+ordinary work request exists. The sender's outbox remains untouched. -/
+def WorkState.mayRejectDecision (s : WorkState) (obligation : Nat) (d : AuthoredDecision) : Prop :=
+  let w := s.engine.world
+  (∃ owed row, w.dispatch.obligations obligation = some owed ∧ owed.key = d.key ∧
+    w.dispatch.issues d.key.issue = some row ∧ d.key = row.key d.key.issue ∧ row.active ∧
+    row.stepless = true ∧ w.workDecisionInvalid d row) ∧
+    w.agents.decisions obligation = some d ∧ w.dispatch.decided obligation = none ∧
+    w.dispatch.workRejections obligation = none ∧
+    ∀ transport, s.requests transport ≠ some (.commit obligation d)
+
+def WorkState.rejectDecision (s : WorkState) (obligation transport : Nat) (d : AuthoredDecision) : WorkState :=
+  let w := s.engine.world
+  { s with
+    engine := { s.engine with world := { w with dispatch := { w.dispatch with
+      workRejections := put w.dispatch.workRejections obligation (some ⟨transport, d⟩) } } }
+    replies := put s.replies transport (some .preconditionFailed) }
+
+def WorkState.refuse (s : WorkState) (transport : Nat) (duty : DispatchDuty) : WorkState :=
+  let w := s.engine.world
+  let rejections := w.dispatch.workRejections
+  let next := match duty with
+    | .deliver _ => rejections
+    | .commit id d =>
+      if w.agents.decisions id = some d ∧ rejections id = none then
+        put rejections id (some ⟨transport, d⟩)
+      else rejections
+  { s with
+    engine := { s.engine with world := { w with dispatch := { w.dispatch with workRejections := next } } }
+    replies := put s.replies transport (some .preconditionFailed) }
+
+def WorkState.uniqueDecisionTransport (s : WorkState) : DispatchDuty → Prop
+  | .deliver _ => True
+  | .commit id d => ∀ transport, s.requests transport ≠ some (.commit id d)
 
 -- Request ID is a durable sender identity. A transport retry cannot overwrite
 -- the request, consume the first answer, or manufacture a new action.
@@ -33,7 +69,9 @@ inductive WorkStep : WorkState → Part → WorkAction → WorkState → Prop wh
   | external (s : WorkState) (p : Part) (next : State) :
       WorkStep s p .external { s with engine := next }
   | enqueue (s : WorkState) (id : Nat) (duty : DispatchDuty)
-      (ready : duty.effect.ready s.engine.world) (unused : s.requests id = none) :
+      (ready : duty.effect.ready s.engine.world) (unused : s.requests id = none)
+      (unanswered : s.replies id = none := by rfl)
+      (unique : s.uniqueDecisionTransport duty := by trivial) :
       WorkStep s .daemon (.enqueue id duty) { s with requests := put s.requests id (some duty) }
   | execute (s : WorkState) (id : Nat) (duty : DispatchDuty) (after : World)
       (sent : s.requests id = some duty) (pending : s.replies id = none)
@@ -47,7 +85,11 @@ inductive WorkStep : WorkState → Part → WorkAction → WorkState → Prop wh
   | refuse (s : WorkState) (id : Nat) (duty : DispatchDuty)
       (sent : s.requests id = some duty) (pending : s.replies id = none)
       (notReady : ¬ duty.effect.ready s.engine.world) (notCommitted : ¬ duty.effect.completed s.engine.world) :
-      WorkStep s .dispatch (.answer id) { s with replies := put s.replies id (some .preconditionFailed) }
+      WorkStep s .dispatch (.answer id) (s.refuse id duty)
+  | rejectDecision (s : WorkState) (obligation transport : Nat) (d : AuthoredDecision)
+      (invalid : s.mayRejectDecision obligation d)
+      (fresh : s.requests transport = none) (pending : s.replies transport = none) :
+      WorkStep s .dispatch (.rejectDecision obligation transport) (s.rejectDecision obligation transport d)
 
 structure WorkRun where
   state : Nat → WorkState
@@ -62,7 +104,7 @@ def WorkRun.dispatchAvailable (run : WorkRun) : Prop :=
 private theorem requestSticks {s t : WorkState} {p : Part} {e : WorkAction} {id : Nat} {duty : DispatchDuty}
     (step : WorkStep s p e t) (sent : s.requests id = some duty) : t.requests id = some duty := by
   cases step <;> try exact sent
-  case enqueue other d ready fresh =>
+  case enqueue other d ready fresh _ _ =>
     by_cases same : id = other
     · subst other
       rw [fresh] at sent
@@ -86,9 +128,41 @@ theorem durableWorkRequestIsReadyForAnswer (s : WorkState) (id : Nat) (duty : Di
       exact ⟨_, .execute s id duty t sent pending commit⟩
     · exact ⟨_, .refuse s id duty sent pending ready done⟩
 
+/-- An unanswered colliding request takes the ordinary refusal edge. The
+handler records its own envelope and does not alter the accepted work. -/
+theorem collidingWorkIsRefused (s : WorkState) (transport obligation : Nat) (d : AuthoredDecision)
+    (sent : s.requests transport = some (.commit obligation d)) (pending : s.replies transport = none)
+    (authored : s.engine.world.agents.decisions obligation = some d)
+    (notCommitted : s.engine.world.dispatch.decided obligation = none)
+    (notRejected : s.engine.world.dispatch.workRejections obligation = none)
+    (collision : ¬ s.engine.world.canClaimWorker d) :
+    let t := s.refuse transport (.commit obligation d)
+    WorkStep s .dispatch (.answer transport) t ∧
+      t.engine.world.dispatch.workRejections obligation = some ⟨transport, d⟩ ∧
+      t.replies transport = some .preconditionFailed ∧ t.engine.world.dispatch.work = s.engine.world.dispatch.work := by
+  have notReady : ¬ (DispatchDuty.commit obligation d).effect.ready s.engine.world := by
+    rintro ⟨_, _, _, _, _, _, _, ⟨_, _, _, _, _, _, claim⟩, _, _⟩
+    exact collision claim
+  have notDone : ¬ (DispatchDuty.commit obligation d).effect.completed s.engine.world := by
+    intro done
+    cases notCommitted.symm.trans done.2
+  refine ⟨.refuse _ _ _ sent pending notReady notDone, ?_, ?_, rfl⟩
+  · simp [WorkState.refuse, authored, notRejected, put]
+  · simp [WorkState.refuse, put]
+
+/-- A completed exact request replays without taking another claim. -/
+theorem completedWorkReplaysWithoutClaim (s : WorkState) (transport obligation : Nat) (d : AuthoredDecision)
+    (sent : s.requests transport = some (.commit obligation d)) (pending : s.replies transport = none)
+    (completed : (DispatchDuty.commit obligation d).effect.completed s.engine.world) :
+    WorkStep s .dispatch (.answer transport) { s with replies := put s.replies transport (some .committed) } :=
+  .replay _ _ _ sent pending completed
+
+#print axioms collidingWorkIsRefused
+#print axioms completedWorkReplaysWithoutClaim
+
 private theorem answerRegistersReply {s t : WorkState} {p : Part} {id : Nat}
     (step : WorkStep s p (.answer id) t) : ∃ reply, t.replies id = some reply := by
-  cases step <;> simp [put]
+  cases step <;> simp [WorkState.refuse, put]
 
 /-- Each registered report/commit has a ready handler on every unanswered tick.
     Dispatch availability schedules that handler. Valid requests really commit;
