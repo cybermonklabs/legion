@@ -561,9 +561,9 @@ minute that was not stored.
 
 The daemon publishes on its own NATS connection, the one its intake uses, through JetStream, and
 never through the listener's HTTP route, which refuses the github_rate subjects. The grant the
-NATS auth service gives a `daemon/-/*` entry of `BROKER_NATS_SERVICES` publishes
-`notifications.envoy.github_rate.>`, those three forms, and no other notification subject, and
-receives the stream's acknowledgements on `_INBOX.>`. Each pass first reads ClickHouse's durable
+NATS auth service gives a `daemon/-/*` or `daemon/-/-` entry of `BROKER_NATS_SERVICES` publishes
+`notifications.envoy.github_rate.>`, those three forms, and no other notification subject. The
+stream acknowledges the publish on the daemon's reply inbox. Each pass first reads ClickHouse's durable
 `clickhouse-notifications` (the grant's consumer info on `ENVOY_NOTIFICATIONS`). Until a filter
 covers `notifications.envoy.github_rate.>`, it buffers each minute's message in memory, then
 publishes the buffered messages with their original read times and sequence numbers when the
@@ -1467,8 +1467,9 @@ What each part is for:
   ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
   Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, for at most 3600 seconds, and list
-  the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`. The
-  daemon reads the file again at each connect. The key outranks the variable
+  the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`, or under
+  `daemon/-/-` with `scoped_nats_intake: true` to give it only its project's wake subjects and durable consumer names.
+  The daemon reads the file again at each connect. The key outranks the variable
   `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed
   (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
   the start, naming both; the agents' seed stays allowed beside it. The daemon waits out a refusal

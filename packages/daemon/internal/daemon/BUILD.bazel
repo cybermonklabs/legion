@@ -100,6 +100,7 @@ go_library(
         "//packages/envoy/githubrateevents",
         "//packages/envoy/httpoutage",
         "//packages/envoy/natsconn",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/pgdsn",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",

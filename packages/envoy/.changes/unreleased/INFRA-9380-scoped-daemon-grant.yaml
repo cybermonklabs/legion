@@ -1,0 +1,5 @@
+kind: Added
+body: A broker entry `daemon/-/-` limits the daemon's wake subjects and durable consumers to its token-exchange projects and gives the daemon an account-specific reply inbox. A `daemon/-/*` entry keeps its existing grant.
+time: 2026-12-23T09:36:49Z
+custom:
+  Issue: INFRA-9380

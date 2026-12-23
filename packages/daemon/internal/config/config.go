@@ -421,7 +421,8 @@ type Config struct {
 	// empty string included: only an absent key or one with no value is the default. The listener
 	// reads its own choice from ENVOY_CONSUMER_NAMES; the daemon reads its settings from this file
 	// alone, and never that variable.
-	ConsumerNames consumernames.Mode
+	ConsumerNames    consumernames.Mode
+	ScopedNATSIntake bool
 	// Hooks is `hooks`: the deployment's own prompts, each put in front of named roles every
 	// Every moves back of the moves it selects. DefaultHooks() while the file names no key, and
 	// empty where it writes `hooks: []`, which runs none. A `prompt_file` is resolved against
@@ -639,6 +640,7 @@ type fileConfig struct {
 	PodUpdateRoundsPerMinute *int
 	Controller               *string
 	ConsumerNames            *string
+	ScopedNATSIntake         *bool
 	ControllerP0             *bool
 	Capabilities             *Capabilities
 	Durations                map[string]int
@@ -1857,6 +1859,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	}
 	if err := resolveConsumerNames(file, &cfg); err != nil {
 		return Config{}, err
+	}
+	if file.ScopedNATSIntake != nil {
+		cfg.ScopedNATSIntake = *file.ScopedNATSIntake
 	}
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
 		return Config{}, err

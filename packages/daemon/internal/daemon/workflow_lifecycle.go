@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -76,6 +77,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
 		RankWatch: w.admission.RankWatch,
 		Names:     cfg.ConsumerNames,
+		Scoped:    cfg.ScopedNATSIntake,
 		Connect: func(_ context.Context, name string) (*nats.Conn, error) {
 			// A generation's connection name ends in the daemon's build token, as the daemon's own
 			// does (natsauth.ConnectionName); its watchdog names it by intake's name.
@@ -141,7 +143,10 @@ func (w *workflowRuntime) dial(cfg config.Config, nc natsConnection, name string
 	}
 	options := []nats.Option{natsauth.LogEvents(w.log), natsauth.ReconnectForever()}
 	if nc.credential.Source() == natsauth.SourceServiceToken {
-		file, setting, _ := nc.credential.ServiceToken()
+		file, setting, account := nc.credential.ServiceToken()
+		if cfg.ScopedNATSIntake {
+			options = append(options, nats.CustomInboxPrefix(natsgrant.InboxPrefix(account)))
+		}
 		return natsauth.ConnectService(cfg.NatsURLs, file, setting, name, options...)
 	}
 	return natsauth.Connect(cfg.NatsURLs, nc.seed, name, options...)

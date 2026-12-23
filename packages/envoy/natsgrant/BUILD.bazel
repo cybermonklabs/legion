@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "natsgrant",
     srcs = [
+        "daemon.go",
         "grants.go",
         "intake.go",
         "lanes.go",
@@ -18,6 +19,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -29,6 +31,7 @@ go_test(
     srcs = [
         "ci_lane_grant_test.go",
         "clickhouse_test.go",
+        "daemon_scope_live_test.go",
         "dispatch_ci_grant_test.go",
         "dispatch_runner_events_grant_test.go",
         "edge_selection_test.go",
@@ -59,11 +62,13 @@ go_test(
     # Under --config=natslive its live tests start NATS containers through testcontainers.
     deps = [
         "//packages/envoy/consumernames",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

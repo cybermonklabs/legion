@@ -1,0 +1,5 @@
+kind: Added
+body: Set `scoped_nats_intake: true` with a broker `daemon/-/-` entry. The daemon keeps its durable positions while switching to the scoped consumer calls and reads JetStream replies on its own account's inbox.
+time: 2026-12-23T09:36:49Z
+custom:
+  Issue: INFRA-9380

@@ -25,6 +25,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -54,6 +55,8 @@ type Deps struct {
 	// names: its account, the name of the issuer that signed it, and when the token was issued and
 	// expires.
 	ServiceToken func(ctx context.Context, raw string) (identity.Caller, error)
+	// DaemonProjects is the token exchange's project list for a verified service account.
+	DaemonProjects func(account string) ([]string, bool)
 	// Now is the wall clock for proofs, token and hold expiries, operator lifetime and the
 	// issueless allowance. It is time.Now unless a test replaces it.
 	Now func() time.Time
@@ -110,6 +113,8 @@ type Request struct {
 	// User and Password are the CONNECT's user and password: a service's profile user and
 	// platform identity token, or natscred.ClickHouseUser and ClickHouse's user JWT.
 	User, Password string
+	// ClientName selects the physical consumer on a fresh daemon generation's connection.
+	ClientName string
 	// Host is the client's address, for the log.
 	Host string
 }
@@ -538,6 +543,22 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	}
 	if entry.Kind == config.NATSOperator {
 		return decideOperator(ctx, deps, *entry, caller.Expiry)
+	}
+	if entry.Kind == config.NATSDaemon && !entry.AllProjects && deps.DaemonProjects != nil {
+		projects, ok := deps.DaemonProjects(caller.Account.Address)
+		if !ok || len(projects) == 0 {
+			return Decision{}, refuse(labelHeldToProjects, "daemon account has no exchange projects")
+		}
+		var grant natsgrant.Permissions
+		if strings.HasPrefix(req.ClientName, "legion-go-") && strings.Contains(req.ClientName, "/") {
+			grant, err = natsgrant.DaemonGenerationGrant(projects, caller.Account.Address, req.ClientName)
+		} else {
+			grant, err = natsgrant.WithinProjects(natsgrant.Daemon(), projects, caller.Account.Address)
+		}
+		if err != nil {
+			return Decision{}, refuse(labelHeldToProjects, "daemon account's exchange projects cannot scope its grant").because(err)
+		}
+		return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry})
 	}
 	grant, err := scopeGrant(*entry, serviceGrant(*entry))
 	if err != nil {

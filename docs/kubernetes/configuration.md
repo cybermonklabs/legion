@@ -646,7 +646,22 @@ The daemon's own NATS connection can present the daemon's projected ServiceAccou
 `nats_daemon_service_token_file` (relative to `legion.yaml`'s directory), else `NATS_DAEMON_SERVICE_TOKEN_FILE` in the daemon's environment (its path taken as given), names the token's file, and every connect then presents user `service` with that token as its password.
 Mount it into the daemon's pod as a projected ServiceAccount token whose `audience` is the broker's `BROKER_NATS_K8S_AUDIENCE`, with an `expirationSeconds` of at most 3600:
 the auth service refuses a token that lives longer than an hour from its issue (`longestServiceToken`, `packages/envoy/internal/cipher/natscallout/decide.go`: a token login's hour, beside a minute of clock skew).
-The broker lists the daemon's ServiceAccount under a `daemon/-/*` entry of `BROKER_NATS_SERVICES` (`daemon/-/*=system:serviceaccount:<namespace>:<name>`), which the auth service answers with the daemon's whole grant, the subjects above.
+With `daemon/-/*=system:serviceaccount:<namespace>:<name>` in `BROKER_NATS_SERVICES`, the broker gives the daemon its full grant.
+For a project-scoped grant, use `daemon/-/-=system:serviceaccount:<namespace>:<name>` and set `scoped_nats_intake: true` in the daemon's `legion.yaml`.
+The broker takes the projects from the account's token-exchange entry, the same entry that scopes its Dispatch token.
+Keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon release. Once it runs with the new calls, switch the broker entry to `-` and restart the daemon to replace its existing grants.
+
+Before each opt-in, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --project <KEY> <first-scoped-release-commit>` to check the image pin.
+Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
+Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>`, using scratch-only credentials and the scoped broker entry.
+Give the scratch notification stream both wake subjects, enable direct reads, and provision the candidate's project consumer with a scratch boundary before running the proof.
+The proof verifies the running build and reply inbox, stores a wake for each project, waits for the candidate to acknowledge its own wake, and checks that the hub refuses the foreign read and reply subscription.
+As the control, run a release without the scoped calls on the same grant in a fresh scratch instance. It must fail before the proof reports a pass.
+
+The narrower grant keeps the shared wake during the wake rollout, and gives the daemon access to the public and private project wake subjects of its own project, not another project's wake subjects.
+It still reads metadata on `ENVOY_NOTIFICATIONS`, which can disclose the stream's subject names, and publishes GitHub rate telemetry.
+Before turning private project intake on, move every daemon sharing the account off the `*` grant.
+A daemon still on `*` can read other clients' replies through `_INBOX.>`. The listener family retains that access until its account is separate.
 No mode is held against the file, since the kubelet mounts a projected token 0644 unless its volume says otherwise.
 The daemon reads the file at boot, for the account its token names, and again at every connect and reconnect, so a reconnect presents the token the kubelet wrote last.
 The token is refused beside any setting of the daemon's own seed (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE` or `NATS_DAEMON_NKEY_SEED`, a variable set but empty included) before any seed is read, the pane seed's file included, naming the setting that wins on each side:

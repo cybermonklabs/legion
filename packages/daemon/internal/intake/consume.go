@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/subjectforms"
 
@@ -308,6 +309,8 @@ type ConsumerSpec struct {
 	// physical name at each creation behind the selection record of intake_consumers
 	// (durable_names.go). Any other value is refused.
 	Names consumernames.Mode
+	// Scoped uses the wire calls permitted by the project's broker grant.
+	Scoped bool
 	// Connect opens a NATS connection named name, as the daemon's own connection is opened (its
 	// URLs, its user and its reconnect policy). On fresh names every call on a physical consumer
 	// name goes on a connection of that name's own, named GenerationConnection(physical), which
@@ -378,13 +381,16 @@ type Consumers struct {
 	maxAge time.Duration
 	// created is when the notification stream was made, the first part of a stream position
 	// (StreamPoint).
-	created    time.Time
-	remade     *remadeFailures
-	sweepEvery time.Duration
+	created     time.Time
+	remade      *remadeFailures
+	sweepEvery  time.Duration
+	scopedReads scopedReads
 
-	mu    sync.Mutex
-	repos []ghrepo.Repository
-	links *linkIndex
+	mu           sync.Mutex
+	repos        []ghrepo.Repository
+	links        *linkIndex
+	rankProjects []string
+	githubTopics []string
 }
 
 // consumerNaming is how Consumers reaches its three durables, each named by its fixed name, which
@@ -471,6 +477,9 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, maxAge: stream.CachedInfo().Config.MaxAge,
 		created: stream.CachedInfo().Created, remade: remade, sweepEvery: failureSweepEvery,
 		repos: slices.Clone(spec.Repositories), links: newLinkIndex(spec.Renames), names: names}
+	if spec.Scoped {
+		consumers.githubTopics = githubConsumerConfig(spec, spec.Repositories).FilterSubjects
+	}
 	opened := false
 	defer func() {
 		if !opened {
@@ -478,11 +487,19 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		}
 	}()
 
-	consumers.dispatch, err = consumers.open(ctx, dispatchConsumerConfig(spec, nil))
+	dispatch := dispatchConsumerConfig(spec, nil)
+	if spec.Scoped {
+		dispatch.FilterSubject, dispatch.FilterSubjects = natsgrant.DaemonDispatchFilter, nil
+	}
+	consumers.dispatch, err = consumers.open(ctx, dispatch)
 	if err != nil {
 		return nil, fmt.Errorf("open the Dispatch durable consumer: %w", err)
 	}
-	consumers.github, err = consumers.open(ctx, githubConsumerConfig(spec, spec.Repositories))
+	github := githubConsumerConfig(spec, spec.Repositories)
+	if spec.Scoped {
+		github.FilterSubject, github.FilterSubjects = natsgrant.DaemonGitHubFilter, nil
+	}
+	consumers.github, err = consumers.open(ctx, github)
 	if err != nil {
 		return nil, fmt.Errorf("open the GitHub durable consumer: %w", err)
 	}
@@ -515,7 +532,7 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 			return nil, nil, err
 		}
 	}
-	stream, err := js.Stream(ctx, notificationStream)
+	stream, err := readNotificationStream(ctx, js)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open %s: %w", notificationStream, err)
 	}
@@ -535,6 +552,11 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 		return nil, nil, err
 	}
 	return stream, names, nil
+}
+
+// Keep this lookup unfiltered: the daemon needs stream metadata, not a subject survey.
+func readNotificationStream(ctx context.Context, js jetstream.JetStream) (jetstream.Stream, error) {
+	return js.Stream(ctx, notificationStream)
 }
 
 // Close closes the connections Consumers opened of its own: on fresh names, each generation's
@@ -634,6 +656,10 @@ func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) erro
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.spec.Scoped {
+		c.rankProjects = slices.Clone(projects)
+		return nil
+	}
 	dispatch, err := c.open(ctx, dispatchConsumerConfig(c.spec, projects))
 	if err != nil {
 		return fmt.Errorf("update the Dispatch durable consumer's rank projects: %w", err)
@@ -673,6 +699,11 @@ func (c *Consumers) SetRepositories(ctx context.Context, repositories []ghrepo.R
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.spec.Scoped {
+		c.repos = slices.Clone(repositories)
+		c.githubTopics = githubConsumerConfig(c.spec, repositories).FilterSubjects
+		return nil
+	}
 	github, err := c.open(ctx, githubConsumerConfig(c.spec, repositories))
 	if err != nil {
 		return fmt.Errorf("update the GitHub durable consumer's repositories: %w", err)
@@ -743,7 +774,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 	if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
 		return nil, err
 	}
-	fresh, err := js.Stream(ctx, notificationStream)
+	fresh, err := readNotificationStream(ctx, js)
 	if err != nil {
 		return nil, fmt.Errorf("read %s info: %w", notificationStream, err)
 	}
@@ -787,7 +818,7 @@ func (spec ConsumerSpec) toldOfGap(durable string) {
 // raced (the race detector's find in the daemon's boot-listing test). A fresh handle shares
 // nothing with another read.
 func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
-	stream, err := c.js.Stream(ctx, notificationStream)
+	stream, err := readNotificationStream(ctx, c.js)
 	if err != nil {
 		return 0, fmt.Errorf("read notification stream info: %w", err)
 	}
@@ -829,7 +860,7 @@ func (c *Consumers) DispatchPosition(ctx context.Context) (DispatchConsumerPosit
 		return DispatchConsumerPosition{}, err
 	}
 	if unconfirmed != nil {
-		c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so its idle is its own count alone, which can miss a message the server stored and has not counted yet; the read's bound passed, on a loaded NATS server or because the daemon's NATS user lacks $JS.API.STREAM.MSG.GET."+notificationStream,
+		c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so its idle is its own count alone, which can miss a message the server stored and has not counted yet"+c.positionReadDetail(),
 			"consumer", dispatchConsumerName(c.spec.Project), "error", unconfirmed)
 	}
 	return position, nil
@@ -844,10 +875,17 @@ func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosi
 	}
 	if unconfirmed != nil {
 		position.Idle = false
-		c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so a reconcile reads the consumer as not idle and holds the keys its listing shows behind their log; the read's bound passed, on a loaded NATS server or because the daemon's NATS user lacks $JS.API.STREAM.MSG.GET."+notificationStream,
+		c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so a reconcile reads the consumer as not idle and holds the keys its listing shows behind their log"+c.positionReadDetail(),
 			"consumer", dispatchConsumerName(c.spec.Project), "error", unconfirmed)
 	}
 	return position, nil
+}
+
+func (c *Consumers) positionReadDetail() string {
+	if c.spec.Scoped {
+		return ""
+	}
+	return "; the read's bound passed, on a loaded NATS server or because the daemon's NATS user lacks $JS.API.STREAM.MSG.GET." + notificationStream
 }
 
 // GitHubCatchUp is the GitHub consumer's reading against a position of the notification stream
@@ -883,7 +921,7 @@ func (c *Consumers) GitHubCaughtUp(ctx context.Context, through int64) (GitHubCa
 	if position.Reached(through) {
 		return GitHubCatchUp{CaughtUp: true, Waiting: waiting}, nil
 	}
-	read, cancel := context.WithTimeout(ctx, consumerOldestBound)
+	read, cancel := context.WithTimeout(ctx, c.storedReadBound())
 	defer cancel()
 	first, err := c.firstStoredAfter(read, info, info.AckFloor.Stream)
 	if err != nil {
@@ -908,7 +946,7 @@ func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (p
 	if !position.Idle {
 		return position, waiting, info, nil, nil
 	}
-	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
+	read, cancel := c.spec.Clock.WithTimeout(ctx, c.storedReadBound())
 	defer cancel()
 	stored, err := c.firstStoredAfter(read, info, info.Delivered.Stream)
 	if err != nil {
@@ -921,6 +959,13 @@ func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (p
 	return position, waiting, info, nil, nil
 }
 
+func (c *Consumers) storedReadBound() time.Duration {
+	if c.spec.Scoped {
+		return scopedProbeReadBound
+	}
+	return consumerOldestBound
+}
+
 // Clock is the time Consumers reads, and the clock Lag's reads and the Dispatch position's store
 // read are bounded on (ConsumerSpec.Clock): a narrowing of clock.Clock.
 type Clock interface {
@@ -929,9 +974,8 @@ type Clock interface {
 }
 
 const (
-	// consumerLagBound bounds one consumer's Lag read: the state route waits on it, so a NATS server
-	// that does not answer costs a state read two seconds and an unavailable line, not the
-	// request's life.
+	// The legacy lag read spends up to this bound on the consumer and its stored message.
+	// A scoped probe gets the same budget for consumer info, plus its own expiry-aware read.
 	consumerLagBound = 2 * time.Second
 	// consumerOldestBound bounds the read of one consumer's oldest waiting message, all its
 	// STREAM.MSG.GET together, from when the consumer's info answered. A NATS server that refuses a
@@ -1025,10 +1069,10 @@ func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
 	return lags
 }
 
-// lagOf reads one consumer's lag (Lag) within consumerLagBound, its oldest waiting message within
-// consumerOldestBound of the info's answer.
+// lagOf reads a consumer's info and then bounds its oldest-message read separately.
+// The scoped client can wait for its prior probe to expire within that read.
 func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) ConsumerLag {
-	ctx, cancel := c.spec.Clock.WithTimeout(ctx, consumerLagBound)
+	ctx, cancel := c.spec.Clock.WithTimeout(ctx, consumerLagBound-consumerOldestBound+c.storedReadBound())
 	defer cancel()
 	handled := progress.lastHandled()
 	lag := ConsumerLag{Name: progress.name, LastHandledAt: handled}
@@ -1047,7 +1091,7 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 		since = progress.opened
 	}
 	lag.Stalled = now.Sub(since) >= consumerStallAfter
-	read, cancelRead := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
+	read, cancelRead := c.spec.Clock.WithTimeout(ctx, c.storedReadBound())
 	defer cancelRead()
 	oldest, err := c.oldestWaiting(read, info)
 	if err != nil {
@@ -1080,6 +1124,9 @@ func (c *Consumers) oldestWaiting(ctx context.Context, info *jetstream.ConsumerI
 // answered do, and they are cancelled. Otherwise the answer is the first of every filter's, and a
 // read that failed is the error, since the message it did not give could be the first.
 func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
+	if c.spec.Scoped {
+		return c.scopedReads.firstStoredAfter(ctx, c.js, info, after)
+	}
 	filters := slices.Clone(info.Config.FilterSubjects)
 	if info.Config.FilterSubject != "" {
 		filters = append(filters, info.Config.FilterSubject)
@@ -1183,7 +1230,16 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 			metadata = nil
 		}
 		lag.observe(message, metadata)
-		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
+		repositories, wanted := c.deliveryScope(message.Subject())
+		if !wanted {
+			if err := message.Ack(); err != nil {
+				c.spec.Logger.Warn("intake: acknowledge a message outside the configured interests", "consumer", progress.name, "error", err)
+				return
+			}
+			progress.handle(c.spec.Clock.Now())
+			return
+		}
+		run := consumerRun{spec: c.spec, repositories: repositories, links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
 			remade: c.remade, refused: refused, applied: applied}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Clock.Now())
@@ -1202,6 +1258,42 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 			return nil
 		}
 		return fmt.Errorf("durable consumer %s stopped unexpectedly", consumer.CachedInfo().Name)
+	}
+}
+
+// The broker can authorize one filter per create. Apply the old, finer interests
+// before decode on that one filter, including watched workflows outside served repositories.
+func (c *Consumers) deliveryScope(subject string) ([]ghrepo.Repository, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.spec.Scoped {
+		switch {
+		case strings.HasPrefix(subject, githubSubjectPrefix):
+			return c.repos, slices.ContainsFunc(c.githubTopics, func(filter string) bool { return filterMatches(filter, subject) })
+		case strings.HasPrefix(subject, projectTopicPrefix):
+			project := projectOfSubject(subject)
+			return c.repos, project == c.spec.Project || slices.Contains(c.rankProjects, project)
+		case strings.HasPrefix(subject, strings.TrimSuffix(natsgrant.DaemonDispatchFilter, ">")):
+			return c.repos, strings.HasPrefix(subject, subjectforms.IssueTopicPrefix)
+		}
+	}
+	return c.repos, true
+}
+
+func filterMatches(filter, subject string) bool {
+	for {
+		pattern, rest, moreFilter := strings.Cut(filter, ".")
+		token, remaining, moreSubject := strings.Cut(subject, ".")
+		if pattern == ">" {
+			return token != ""
+		}
+		if pattern != token && pattern != "*" || moreFilter != moreSubject {
+			return false
+		}
+		if !moreFilter {
+			return true
+		}
+		filter, subject = rest, remaining
 	}
 }
 

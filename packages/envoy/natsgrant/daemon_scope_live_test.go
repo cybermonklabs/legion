@@ -1,0 +1,220 @@
+package natsgrant_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	nats "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/githubrateevents"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:example:daemon-acme"
+	const create = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."
+	const get = "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
+	const info = "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"
+	const foreign = "private.PEER.notifications.legion.peer.wake"
+	const foreignInbox = "_INBOX.other.daemon"
+	const rateSubject = "notifications.envoy.github_rate._none.legion-daemon"
+	const rateFilter = "notifications.envoy.github_rate.>"
+	for _, layout := range []string{"global", "CLIENTS", "serving-without-JetStream"} {
+		t.Run(layout, func(t *testing.T) {
+			t.Parallel()
+			scopedSeed, scopedKey := testnats.User(t)
+			legacySeed, legacyKey := testnats.User(t)
+			adminSeed, adminKey := testnats.User(t)
+			peerSeed, peerKey := testnats.User(t)
+			noRateSeed, noRateKey := testnats.User(t)
+			scoped, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"ACME"}, account)
+			require.NoError(t, err)
+			legacy := natsgrant.Daemon()
+			noRate := scoped
+			noRate.Publish = slices.DeleteFunc(slices.Clone(scoped.Publish), func(entry string) bool { return entry == rateFilter })
+			user := func(key string, grant natsgrant.Permissions) string {
+				quote := func(subjects []string) string {
+					var quoted []string
+					for _, subject := range subjects {
+						quoted = append(quoted, fmt.Sprintf("%q", subject))
+					}
+					return "[" + strings.Join(quoted, ",") + "]"
+				}
+				return fmt.Sprintf(`{nkey: %q, permissions: {publish: %s, subscribe: %s}}`, key, quote(grant.Publish), quote(grant.Subscribe))
+			}
+			open := natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}
+			clients := strings.Join([]string{user(scopedKey, scoped), user(legacyKey, legacy), user(peerKey, open), user(noRateKey, noRate)}, ",")
+			admin := user(adminKey, open)
+			config := "authorization: {users: [" + clients + "," + admin + "]}"
+			if layout == "CLIENTS" {
+				config = "accounts: {CLIENTS: {jetstream: enabled, users: [" + clients + "," + admin + "]}}"
+			}
+			if layout == "serving-without-JetStream" {
+				// The import is deliberately wider than the serving layout's literal imports.
+				// Refusals here must come from the grant, not from an absent import.
+				config = "accounts: {STORE: {jetstream: enabled, users: [" + admin + `], exports: [
+					{service: '$JS.API.>', response_type: stream}, {service: '$JS.ACK.>'}, {service: 'notifications.envoy.github_rate.>'}]},
+					DAEMON: {jetstream: disabled, users: [` + clients + `], imports: [
+					{service: {account: STORE, subject: '$JS.API.>'}}, {service: {account: STORE, subject: '$JS.ACK.>'}},
+					{service: {account: STORE, subject: 'notifications.envoy.github_rate.>'}}]}}`
+			}
+			dir := t.TempDir()
+			file := filepath.Join(dir, "nats.conf")
+			require.NoError(t, os.WriteFile(file, []byte(config), 0600))
+			opts, err := natsserver.ProcessConfigFile(file)
+			require.NoError(t, err)
+			opts.Host, opts.Port, opts.JetStream, opts.StoreDir, opts.NoSigs = "127.0.0.1", -1, true, filepath.Join(dir, "js"), true
+			server, err := natsserver.NewServer(opts)
+			require.NoError(t, err)
+			go server.Start()
+			t.Cleanup(func() { server.Shutdown(); server.WaitForShutdown() })
+			require.True(t, server.ReadyForConnections(10*time.Second))
+			connect := func(seed string, options ...nats.Option) (*nats.Conn, <-chan error) {
+				t.Helper()
+				errs := make(chan error, 16)
+				c, err := testnats.AwaitConnectSeed(t, server.ClientURL(), seed, append(options, nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+					errs <- err
+				}))...)
+				require.NoError(t, err)
+				t.Cleanup(c.Close)
+				return c, errs
+			}
+			ctx := testnats.Context(t)
+			store, _ := connect(adminSeed)
+			js, err := jetstream.New(store)
+			require.NoError(t, err)
+			stream, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: bus.Stream,
+				Subjects: []string{"notifications.>", "private.*.notifications.legion.*.wake"}, AllowDirect: true})
+			require.NoError(t, err)
+			_, err = js.CreateStream(ctx, jetstream.StreamConfig{Name: "OTHER", Subjects: []string{"other.>"}})
+			require.NoError(t, err)
+			_, err = js.Publish(ctx, foreign, []byte("foreign wake body"))
+			require.NoError(t, err)
+
+			conn, denied := connect(scopedSeed, nats.CustomInboxPrefix(natsgrant.InboxPrefix(account)))
+			legacyConn, _ := connect(legacySeed)
+			peer, _ := connect(peerSeed)
+			refused := func(subject string) {
+				t.Helper()
+				select {
+				case err := <-denied:
+					require.ErrorIs(t, err, nats.ErrPermissionViolation)
+					require.Contains(t, err.Error(), subject)
+				case <-time.After(5 * time.Second):
+					t.Fatalf("no broker refusal for %s", subject)
+				}
+				t.Logf("refused %s", subject)
+			}
+			got, err := conn.RequestWithContext(ctx, info, nil)
+			require.NoError(t, err)
+			require.Contains(t, string(got.Data), `"name":"ENVOY_NOTIFICATIONS"`)
+			publish := func(c *nats.Conn, subject, body string) {
+				t.Helper()
+				require.NoError(t, c.Publish(subject, []byte(body)))
+				require.NoError(t, c.FlushWithContext(ctx))
+			}
+			legacySub, err := legacyConn.SubscribeSync(foreignInbox)
+			require.NoError(t, err)
+			require.NoError(t, legacyConn.FlushWithContext(ctx))
+			publish(peer, foreignInbox, "another client's reply")
+			msg, err := legacySub.NextMsgWithContext(ctx)
+			require.NoError(t, err)
+			require.Equal(t, "another client's reply", string(msg.Data))
+			got, err = legacyConn.RequestWithContext(ctx, get, []byte(`{"seq":1}`))
+			require.NoError(t, err)
+			require.Contains(t, string(got.Data), foreign)
+			oldJS, err := jetstream.New(legacyConn)
+			require.NoError(t, err)
+			_, err = oldJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-PEER-wake-project", FilterSubject: foreign, AckPolicy: jetstream.AckExplicitPolicy})
+			require.NoError(t, err)
+			direct := "$JS.API.DIRECT.GET.ENVOY_NOTIFICATIONS."
+			got, err = peer.RequestWithContext(ctx, direct+foreign, nil)
+			require.NoError(t, err)
+			require.Equal(t, "foreign wake body", string(got.Data))
+			got, err = peer.RequestWithContext(ctx, "$JS.API.STREAM.INFO.OTHER", nil)
+			require.NoError(t, err)
+			require.Contains(t, string(got.Data), `"name":"OTHER"`)
+			t.Log("legacy control created the peer consumer, read its wake by sequence and received its reply")
+
+			foreignCreate := create + "legion-go-ACME-wake-project." + foreign
+			const peerDurable = "ENVOY_NOTIFICATIONS.legion-go-PEER-wake-project"
+			for _, subject := range []string{foreignCreate, create + "legion-go-PEER-wake-project." + foreign,
+				get, direct + foreign, direct + "notifications.legion.peer.wake", "$JS.API.STREAM.INFO.OTHER", foreign,
+				"$JS.API.CONSUMER.INFO." + peerDurable, "$JS.API.CONSUMER.MSG.NEXT." + peerDurable,
+				"$JS.API.CONSUMER.DELETE." + peerDurable, "$JS.ACK." + peerDurable + ".1.1.1.1.0",
+				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+				"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-notifications"} {
+				publish(conn, subject, "{}")
+				refused(subject)
+			}
+			_, err = conn.SubscribeSync(foreignInbox)
+			require.NoError(t, err)
+			require.NoError(t, conn.FlushWithContext(ctx))
+			refused(foreignInbox)
+			ownJS, err := jetstream.New(conn)
+			require.NoError(t, err)
+			const own = "private.ACME.notifications.legion.acme.wake"
+			// A permitted create's body must not change the filter authorized by its subject.
+			for _, filter := range []string{
+				`"filter_subject":"` + foreign + `"`,
+				`"filter_subject":"` + own + `","filter_subjects":["` + foreign + `"]`,
+			} {
+				body := `{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"legion-go-ACME-wake-project","ack_policy":"explicit",` + filter + `}}`
+				got, err := conn.RequestWithContext(ctx, create+"legion-go-ACME-wake-project."+own, []byte(body))
+				require.NoError(t, err)
+				var answer struct{ Error *jetstream.APIError }
+				require.NoError(t, json.Unmarshal(got.Data, &answer))
+				require.NotNil(t, answer.Error, "JetStream must reject a different filter in the body")
+			}
+			consumer, err := ownJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-wake-project", FilterSubject: own, AckPolicy: jetstream.AckExplicitPolicy})
+			require.NoError(t, err)
+			_, err = js.Publish(ctx, own, []byte("own wake body"))
+			require.NoError(t, err)
+			m, err := consumer.Next(jetstream.FetchMaxWait(10 * time.Second))
+			require.NoError(t, err)
+			require.Equal(t, "own wake body", string(m.Data()))
+			require.NoError(t, m.DoubleAck(ctx))
+			got, err = conn.RequestWithContext(ctx, direct+own, nil)
+			require.NoError(t, err)
+			require.Equal(t, "own wake body", string(got.Data))
+			got, err = conn.RequestWithContext(ctx, direct+own, []byte(`{"seq":1}`))
+			require.NoError(t, err)
+			require.True(t, strings.HasPrefix(got.Header.Get("Status"), "4"), "sequence reads must not work on subject-bound direct get: %s", got.Data)
+
+			_, err = js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
+				Durable: "clickhouse-notifications", FilterSubject: rateFilter, AckPolicy: jetstream.AckExplicitPolicy,
+			})
+			require.NoError(t, err)
+			withoutRate, rateDenied := connect(noRateSeed, nats.CustomInboxPrefix(natsgrant.InboxPrefix(account)))
+			publish(withoutRate, rateSubject, "without the rate grant")
+			err = testwait.Receive(t, "the broker refusal of the rate publish without a rate grant", rateDenied)
+			require.ErrorIs(t, err, nats.ErrPermissionViolation)
+			require.Contains(t, err.Error(), rateSubject)
+			_, err = stream.GetLastMsgForSubject(ctx, rateSubject)
+			require.ErrorIs(t, err, jetstream.ErrMsgNotFound)
+			require.NoError(t, githubrateevents.DurableReads(ownJS)(ctx))
+			envelope := listenerwire.Envelope{Topic: rateSubject, SourceEventID: "scoped-daemon-rate"}
+			require.NoError(t, githubrateevents.JetStreamPublish(ownJS)(ctx, envelope))
+			stored, err := stream.GetLastMsgForSubject(ctx, rateSubject)
+			require.NoError(t, err)
+			var rate listenerwire.Envelope
+			require.NoError(t, json.Unmarshal(stored.Data, &rate))
+			require.Equal(t, envelope, rate)
+			t.Log("rate publish was refused without the lane, and stored and acknowledged with the scoped grant")
+		})
+	}
+}

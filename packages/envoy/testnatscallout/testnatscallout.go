@@ -179,6 +179,18 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 // Option changes the auth service Start runs.
 type Option func(testing.TB, *natscallout.Deps)
 
+// DaemonProjects supplies the exchange's project list for a test account.
+func DaemonProjects(account string, projects ...string) Option {
+	return func(_ testing.TB, deps *natscallout.Deps) {
+		deps.DaemonProjects = func(caller string) ([]string, bool) {
+			if caller != account {
+				return nil, false
+			}
+			return slices.Clone(projects), true
+		}
+	}
+}
+
 // Held sets the NATS writer hold: the service reads the hold's row as holding held, a row signed
 // with an ed25519 key Start makes for the hub and verified against its public half, as the broker
 // reads and verifies its Postgres row (natscallout.NewHoldView). The operator entry is then

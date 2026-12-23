@@ -58,3 +58,15 @@ func TestAnUnknownConsumerNamingModeIsRefused(t *testing.T) {
 		})
 	}
 }
+
+func TestScopedNATSIntakeIsOptIn(t *testing.T) {
+	for _, row := range []struct {
+		yaml string
+		want bool
+	}{{"", false}, {"scoped_nats_intake: false\n", false}, {"scoped_nats_intake: true\n", true}} {
+		cfg, err := Load(writeConfigFile(t, minimalFile+row.yaml), envMap(nil))
+		if err != nil || cfg.ScopedNATSIntake != row.want {
+			t.Fatalf("scoped NATS intake with %q = %v, %v; want %v", row.yaml, cfg.ScopedNATSIntake, err, row.want)
+		}
+	}
+}
