@@ -1968,12 +1968,17 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         )
       })
     }
-    const postRefusal = (records: RecordTurnState, post: () => Promise<unknown>): Promise<void> =>
+    const postRefusal = (
+      records: RecordTurnState,
+      reply: string,
+      post: () => Promise<unknown>,
+    ): Promise<void> =>
       actOnAttempt(key, async () => {
         if (answeredByStop(key)) return
         await replyRecorded(
           key,
           delivery.id,
+          reply,
           async () => {
             await post()
             return "posted"
@@ -2228,7 +2233,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           }
           await state.oweRefusal(key)
           const message = error.message
-          await postRefusal(state, () => postErrorReply(delivery, message))
+          await postRefusal(state, message, () => postErrorReply(delivery, message))
           return "refused"
         }
         if (dropped !== undefined) {
@@ -2254,7 +2259,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                   const body = typedInputReply(turn.body, { error: reason })
                   if (body === undefined) return
                   void writes.track(
-                    postRefusal(state, () => postHeld(delivery, { body })).catch(
+                    postRefusal(state, body, () => postHeld(delivery, { body })).catch(
                       (error: unknown) => {
                         warn(replyWarning(delivery.id, error))
                       },
@@ -2594,19 +2599,26 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     }
   }
 
-  const unrecordedReplies = new Set<string>()
+  // The kind of the reply that posted to each attempt whose record of it did not save: the
+  // cannot-tell reply, or an answer that settles the Send. That reply is recorded again with no
+  // second post, also where a pass owes the same answer in other words, as an owed refusal; only an
+  // answer that replaces an unrecorded cannot-tell reply posts.
+  const unrecordedReplies = new Map<string, "cannot-tell" | "answer">()
   const cannotTellPosts = new Map<string, Promise<void>>()
 
   const replyRecorded = async (
     key: string,
     messageId: string,
+    reply: string,
     post: () => Promise<"posted" | "settled" | "stopped">,
     record: () => Promise<void>,
   ): Promise<void> => {
-    if (!unrecordedReplies.has(key)) {
+    const kind = reply === NATIVE_WRITE_UNKNOWN_REPLY ? "cannot-tell" : "answer"
+    const unrecorded = unrecordedReplies.get(key)
+    if (unrecorded === undefined || (unrecorded === "cannot-tell" && kind === "answer")) {
       const outcome = await post()
       if (outcome === "stopped") return
-      if (outcome === "posted") unrecordedReplies.add(key)
+      if (outcome === "posted") unrecordedReplies.set(key, kind)
     }
     try {
       await record()
@@ -2642,6 +2654,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     return replyRecorded(
       key,
       target.id,
+      error,
       async () => {
         await postErrorReply(target, error, reason)
         return "posted"
@@ -2680,6 +2693,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       await replyRecorded(
         key,
         messageId,
+        STOP_WITHDREW_SEND,
         async () => {
           const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
           if (dispatch === undefined || options.sessionId() !== actorId) return "stopped"
@@ -3142,6 +3156,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     await replyRecorded(
       key,
       target.id,
+      reply === "transcript_unread" ? NATIVE_WRITE_UNKNOWN_REPLY : GIVEN_UP_REPLIES[reply],
       async () => {
         const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
         if (dispatch === undefined || options.sessionId() !== actorId) return "stopped"

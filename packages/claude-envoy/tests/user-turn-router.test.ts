@@ -6554,6 +6554,46 @@ test.each(NOTHING_WRITTEN)(
   },
 )
 
+test("in a terminal session, a Send a Stop covered whose cannot-tell reply posted at its bound, though its record of that reply did not save, gets the never-took reply posted over it once when the mod then refuses its row", async () => {
+  const key = `${MESSAGE}#1`
+  let clock = 1_000_000
+  const write = openWrite()
+  const live = await sameWordsSession([() => write.promise], { now: () => clock })
+  const channel = stopChannel(live.session)
+  const answerPosted = live.session.state.answerPosted
+  live.session.state.answerPosted = async (each, posted) => {
+    if (posted.state === "cannot-tell") throw new Error("the turn file cannot be written")
+    return answerPosted(each, posted)
+  }
+  try {
+    const sending = live.send(MESSAGE).catch(() => "rejected")
+    await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([])).toEqual([])
+    clock += UNKNOWN_SEND_BOUND_MS
+    for (let pass = 0; pass < 2; pass++) {
+      await live.session.recover()
+      await live.session.router.idle()
+    }
+    expect(live.session.replies.map(({ error }) => error)).toEqual([NATIVE_WRITE_UNKNOWN_REPLY])
+    expect(live.session.state.record(key)).toMatchObject({ state: "cannot-tell", posted: false })
+    write.resolve(REFUSES_THE_ROW)
+    await sending
+    await live.session.router.idle()
+    expect(live.session.replies.map(({ error }) => error)).toEqual([
+      NATIVE_WRITE_UNKNOWN_REPLY,
+      NATIVE_WRITE_REFUSED_REPLY,
+    ])
+    expect(live.session.state.record(key)).toMatchObject({ state: "refused", posted: true })
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(live.session.replies).toHaveLength(2)
+  } finally {
+    await live.session.close()
+  }
+})
+
 async function stoppingSession(write: PendingAnswer, directory?: string) {
   let channel: ChannelDeliveryPath | undefined
   const live = await sameWordsSession([write.answer], {
