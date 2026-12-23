@@ -240,9 +240,6 @@ func queueStatusChangeStep(
 }
 
 // replayStatusChange answers a repeat of a keyed status change from its recovery point: a call
-// whose point carries the mark, or one that answered a success beside its point. It projects
-// the stored issue fields for the current caller without running another step or fence.
-// A finished point with no issue is a fault of the server's own.
 func (s *server) replayStatusChange(w http.ResponseWriter, r *http.Request, point statusChangeRecovery, _ []byte) {
 	if point.Issue == nil {
 		s.writeStatusChangeRefusal(w, r, errors.New("the recovery point of a finished status change holds no answer's issue"), point.Changed)

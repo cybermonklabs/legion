@@ -1100,8 +1100,6 @@ const searchIssueAboveItsDocument = 1e-9
 // a kind with no named-key arm still binds every parameter it is sent.
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
 	count := searchParam(p.count) + `::bigint`
-	// A fused comment had to match the lexical read; its own windows cannot produce a hit.
-	// Re-testing its indexed text here would miscount a match made on projected text.
 	if missing.Has(searchBM25CountIndex) {
 		count = `(select count(*) from fused f
     where f.kind = 'comment' or exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + searchBM25Counted(projects, kinds, p) + `))`

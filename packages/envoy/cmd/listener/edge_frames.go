@@ -48,8 +48,6 @@ const withheldPrototypeKey = "prototype_key"
 // frame under that the edge cannot place in a project: no payload, or a payload the session's
 // plugin reads as no event (dispatchFrameEvent, contracts.DispatchPayloadIsEvent), an event that
 // names no project and no issue and is no person's message in the session's own conversation
-// (dispatchDirectMessage), or an event whose owner or child cannot be placed in a project
-// (dispatchEventProjects). The log line names the subject and reason, never the frame's content.
 const withheldDispatchProjectUnread = "dispatch_project_unread"
 
 // frameKeyWithheld is the verdict on a frame whose read of a field the edge judges by answered err
@@ -128,8 +126,6 @@ func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} 
 // frame with a top-level "__proto__" key is withheld too, on every branch: the plugin reads that
 // key's fields as the envelope's own (errPrototypeFrameKey). A Dispatch frame (source "dispatch")
 // is never a task-subagent frame. On other subjects it is withheld unless its payload is an
-// event the session's plugin shows (contracts.DispatchPayloadIsEvent) only of projects the token lists
-// (dispatchFrameWithheld, dispatchEventProjects), or a person's message in the session's own
 // conversation on its own agent subject (dispatchDirectMessage); one the edge cannot place in a
 // project is withheld under dispatch_project_unread.
 //
@@ -373,17 +369,12 @@ func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
 
 // dispatchFrameWithheld is the edge's verdict on a Dispatch frame (an envelope whose exact "source"
 // key holds "dispatch", as the plugin tells one, packages/envoy-client/src/delivery.ts) and true
-// when it withholds it: under withheldProjectNotHeld when an owner or child project it carries
-// (dispatchFrameEvent, dispatchEventProjects) is not one of projects, under
 // withheldDispatchProjectUnread when the edge cannot place the event in a project and it is no
 // person's message to the session on its own agent subject (dispatchDirectMessage), and under
 // ambiguous_key or prototype_key when the source, the payload or a field of the event is a key
-// readers disagree on. It answers false for any other source, for a Dispatch frame of only
-// projects it holds, and for such a direct message, each of which the rest of the rule then judges; the
 // verdict beside false is a drop, so a caller that ignores the bool withholds the frame. Every edge
 // token is an outside token, restricted to the projects it lists, and edgeFrameVerdict runs at the
 // edge alone (sessionRelays.edgeWithholds, relaySocket.forward); a listener that is no edge one
-// reads a Dispatch frame's event projects with the same readers for the private rule alone
 // (privateFrameProjects).
 func dispatchFrameWithheld(data []byte, sessionID string, projects []string, subject string) (frameVerdict, bool) {
 	source, _, err := exactFrameField(data, "source")
@@ -521,8 +512,6 @@ func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery
 	return event, delivery, nil
 }
 
-// dispatchEventProjects places both the owner and the issue a parent-owned event describes.
-// The topic identifies only the owner. An unplaceable event has an empty owner and named true.
 func dispatchEventProjects(event map[string]json.RawMessage) (owner, embedded string, named bool, err error) {
 	owner, issueKey := jsonText(event["project"]), jsonText(event["issue_key"])
 	if issueKey != "" {
@@ -563,7 +552,6 @@ var (
 )
 
 // dispatchDirectMessage reports whether event, the event of a targeted Dispatch payload whose
-// delivery is delivery and that names no project and no issue (dispatchEventProjects), is a direct
 // message to sessionID: a person's message in the session's own conversation (POST
 // /api/v1/agents/{session_id}/messages, the dashboard's conversation send, a broadcast's copy to
 // the session), which belongs to no issue. Such a message is the session's own, as a send to it

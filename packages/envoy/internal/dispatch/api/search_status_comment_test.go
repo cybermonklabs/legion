@@ -29,7 +29,6 @@ func TestStatusCommentSearchAtACutUsesVisibleText(t *testing.T) {
 	safeHorizon(t, rig.served)
 	cut := databaseCut(t, rig.database)
 	fillTextVersionsPast(t, rig.database, cut)
-	// The current body cannot stand in for the version that matched at the cut.
 	if _, err := rig.database.Pool.Exec(t.Context(), `update comments set body = 'Replacement wording' where id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
@@ -158,8 +157,6 @@ func TestStatusCommentSearchRanksVisibleTextWithAndWithoutCountIndex(t *testing.
 		t.Run(form.name, func(t *testing.T) {
 			p := parameters
 			p.missingIndexes = form.missing
-			// "moved" occurs in both raw bodies, but they tie only on the projected text.
-			// "issue" occurs in neither raw body; it must match and count the replacements.
 			for _, term := range []string{"moved", "issue", "moved -triage", "triage"} {
 				p.text = term
 				response, err := rig.served.runKeywordSearch(t.Context(), p, searchStatementBound)

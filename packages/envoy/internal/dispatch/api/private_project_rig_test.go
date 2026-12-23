@@ -58,8 +58,6 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 	for i, path := range paths {
 		t.Run(path, func(t *testing.T) {
 			assertChild(t, rig.asPerson(t, http.MethodGet, path, nil))
-			// Losing access does not advance the parent's sequence. A 304 here would
-			// tell the client to reuse the formerly public payload.
 			request := rig.caller.presenting(t, http.MethodGet, path, scopedToken, nil)
 			request.Header.Set("If-None-Match", tags[i])
 			conditional := rig.serve(request)

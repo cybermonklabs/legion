@@ -2043,8 +2043,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  // The check's results always change. Refresh the recording issue's results too when the
-  // event names that issue: a reader who cannot see it receives no recording issue key.
   if (event.type === "result.recorded" || event.type === "result.retracted") {
     targets.push({ exact: true, queryKey: ["issue", key, "results"] });
     if (event.payload.issue && event.payload.issue !== key) {

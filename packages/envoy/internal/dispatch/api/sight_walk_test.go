@@ -305,8 +305,6 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 }
 
 // sightKnownLeaks names, for each row, the fields of its answer that still name HIDDEN's rows to a
-// viewer that does not see HIDDEN. The walk fails on a leak the list does not name and on a
-// listed field that no longer leaks.
 var sightKnownLeaks = map[string][]string{
 	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
 	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},

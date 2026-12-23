@@ -214,7 +214,6 @@ func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 	hidden := rig.issue(t, privateTestProject, "Private issue named in the comment", nil)
 	prefix := "Dispatch reopened " + visible + " because "
 	suffix := " with " + hidden
-	// The excerpt ends at the last digit of the second issue key.
 	var cuts []string
 	for _, filler := range []string{"r", "s"} {
 		cut := prefix + strings.Repeat(filler, 480-len(prefix)-len(suffix)) + suffix

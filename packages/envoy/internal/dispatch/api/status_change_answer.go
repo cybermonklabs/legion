@@ -35,11 +35,7 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 	projectIssueKeyFields(ctx, s.deps.Store.Pool, fields...)
 }
 
-// writeStatusChangeRefusal answers err as every other route answers it (writeAuthenticationError,
-// which answers every error that is not an identity's as writeHandlerError does), with changed
-// beside the refusal: the entries of the steps that committed before it, [] when changed is nil.
 // It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
-// layer's gets changed [] (addChangedToRefusals).
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
 	s.projectStatusChangeKeys(r.Context(), nil, changed)
 	if changed == nil {
@@ -56,7 +52,6 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	s.writeAuthenticationError(refused, r, err)
 	var body errorBody
 	if decodeErr := json.Unmarshal(refused.body.Bytes(), &body); decodeErr != nil {
-		// A server fault: writeHandlerError answers it 500 {code, error}, so it recurses once.
 		s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the refusal of a status change: %w", decodeErr), changed)
 		return
 	}
@@ -65,12 +60,6 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 }
 
 // refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides
-// itself, err, answered as writeStatusChangeRefusal answers one, with changed the entries recovery
-// holds, and [] where recovery is nil. A KEY_IN_FLIGHT answered before the repeat's body is judged
-// (answerDrainedRepeat's Expect: 100-continue and drain-error answers) names the running request's
-// point whatever the repeat's body; elsewhere a point is passed only once the digest matched.
-// recovery is nil where the layer read none, where the row is another request's (KEY_REUSED), and
-// where it is past its window.
 func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
 	var point statusChangeRecovery
 	if recovery != nil {

@@ -15,7 +15,6 @@ func searchStatusCommentAuthorSQL(author string) string {
 		store.QuoteLiteral(contracts.DispatchStatusCommentActor) + `) is true)`
 }
 
-// Match projectSeen's all-project shortcut, including a deployment with no private projects.
 func searchStatusProjectFilterSQL(viewer string) string {
 	return `(not (` + access.ViewerFlag(viewer, "all") + ` or (` +
 		access.ViewerFlag(viewer, "open") + ` and not ` + access.ViewerFlag(viewer, "private") + `)))`
@@ -26,8 +25,6 @@ func searchStatusCommentBodySQL(body, author, viewer string) string {
 		` then ` + searchStatusProjectedBodySQL(body, viewer) + ` else ` + body + ` end)`
 }
 
-// SQL must apply the shared legacy grammar before PostgreSQL can match, rank or count the text.
-// Only a generated comment under a viewer with project restrictions reaches this expression.
 func searchStatusProjectedBodySQL(body, viewer string) string {
 	literal := store.QuoteLiteral
 	keyPattern := strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + `-[0-9]+`
@@ -47,7 +44,6 @@ func searchStatusProjectedBodySQL(body, viewer string) string {
 	intro := `line.text`
 	var joins strings.Builder
 	for index, phrase := range contracts.DispatchStatusCommentIntroPhrases() {
-		// The shared parser examines only the first occurrence of each phrase on the line.
 		n := index + 1
 		fmt.Fprintf(&joins, `
     cross join lateral (select strpos(%[1]s, %[2]s) as at) phrase%[3]d
@@ -80,7 +76,6 @@ func searchStatusCommentVectorSQL(body string) string {
 	return `public.search_vector('', public.search_text(` + body + `))`
 }
 
-// Historical text comes from the selected version, but a comment's author does not change.
 func searchStatusStoredAuthorSQL(id string) string {
 	return `(select c.author from public.comments c where c.id = ` + store.CanonicalUUID(id) + `)`
 }
@@ -96,8 +91,6 @@ func searchBM25NewestCommentVector(viewer string) string {
       else s.search end)`
 }
 
-// Keep the ordinary ranked index scan intact. A projection can add a match or change its score,
-// so the indexed raw candidates cannot bound the generated comments' own scan.
 func searchBM25RankProjectedComments(projects searchProjectScope, p searchBM25Params, index string) string {
 	return `(select '` + searchListKeyword + `' as list, 'comment' as kind, candidate.id, candidate.written_at,
           ` + searchBM25TextScoreOf("normalized.text", index) + ` as first, null::float8 as second
@@ -107,8 +100,6 @@ func searchBM25RankProjectedComments(projects searchProjectScope, p searchBM25Pa
   limit ` + strconv.Itoa(contracts.SearchKindDepth) + `)`
 }
 
-// Only the system author's metadata passes the inner scan; ordinary bodies are never parsed
-// here. OFFSET 0 keeps projection after the candidate and owner filters.
 func searchBM25ProjectedComments(projects searchProjectScope, p searchBM25Params, gate string) string {
 	viewer := searchParam(p.viewer)
 	author := searchParam(p.author)

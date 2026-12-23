@@ -305,7 +305,6 @@ func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) b
 	}
 	if generatedBody != nil && seesStatusProject != nil {
 		if _, changed := contracts.RedactDispatchStatusComment(*generatedBody, seesStatusProject); changed {
-			// The quote or excerpt can start or end inside the hidden step.
 			block.Text, quote, occurrence = "", nil, nil
 		}
 	}

@@ -4160,8 +4160,6 @@ func EventBody(body string) (string, bool) {
 // embedded so the JSON stays flat, which is the shape every consumer reads.
 type CommentEventPayload struct {
 	Comment
-	// ReplyBlockProjects carries the generated source's project keys for a reply to a comment
-	// block. An empty list proves the source adds no project restriction. An older event lacks it.
 	ReplyBlockProjects *[]string `json:"reply_block_projects,omitempty"`
 	// BodyTruncated is that Body is the first part of the comment's body and not all of it
 	// (EventBody). A reader that needs the rest reads GET /api/v1/comments/{id} or GET

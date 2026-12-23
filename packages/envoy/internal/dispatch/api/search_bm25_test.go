@@ -1168,8 +1168,6 @@ func throughSearchItemsSearch(tree searchPlanTree, at int) bool {
 	return false
 }
 
-// The generated-status leg starts from the system author's comments. Its only search_items read
-// is a lookup of the indexed row by both primary-key columns.
 func isStatusCommentItemRead(read searchItemsRead) bool {
 	return read.Alias == "status_item" && read.Index == "search_items_pkey" &&
 		(read.Type == "Index Scan" || read.Type == "Index Only Scan") &&
@@ -1191,8 +1189,6 @@ func isStatusCommentItemRead(read searchItemsRead) bool {
 // query that writes a condition reads the rows that hold the condition's words through the words
 // function (searchConditionWordsFunction), which no node of the read's own plan reads search_items
 // for, and each kind its own of them by ctid, at most one Tid Scan in that kind's CTE
-// (searchBM25ConditionFirst); a query that writes none plans those CTEs as reading nothing.
-// The generated-status leg reads only a comment's own search_items row by its key. There is
 // no other read of the table: on the narrow path the index over every kind's text lends its
 // statistics to the read's order and is scanned by none, and the newest items a query of conditions
 // alone reads are no read of a query with words.
@@ -1341,8 +1337,6 @@ func requirePresentSearchReads(t testing.TB, ctx context.Context, database *stor
 	}
 }
 
-// The ordinary count still needs the GIN index even when the generated-status leg has its own
-// keyed reads.
 func requireCountReadsTheGINIndex(t testing.TB, name string, tree searchPlanTree) {
 	t.Helper()
 	gin := false

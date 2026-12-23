@@ -170,7 +170,6 @@ func redactIssueEventList(payload map[string]json.RawMessage, field string, hidd
 	if len(kept) == len(values) {
 		return false
 	}
-	// These elements were already decoded as JSON, so encoding the slice cannot fail.
 	payload[field], _ = json.Marshal(kept)
 	return true
 }

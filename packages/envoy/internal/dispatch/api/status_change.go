@@ -728,7 +728,6 @@ func (move statusChangeMove) line(named string) string {
 		return fmt.Sprintf("- %s removed from %s (`%s`)", key, named, move.Option)
 	}
 	if key != move.Key {
-		// The comment is shared by readers of the parent, not necessarily of the child.
 		return fmt.Sprintf("- %s moved (`%s`)", key, move.Option)
 	}
 	return fmt.Sprintf("- %s moved from `%s` to `%s` (`%s`)", move.Key, move.From, move.To, move.Option)

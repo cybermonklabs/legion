@@ -13,7 +13,6 @@ func visibleIssueKeyColumn(key, viewerParam string) string {
 	return "case when not " + issueKeyHiddenSQL(key, viewerParam) + " then " + key + " end"
 }
 
-// Project relationships after either listing has selected its page, without changing its order or total.
 func projectIssueSummaries(ctx context.Context, q store.Queryer, issues []displaymodel.IssueSummary) error {
 	if !viewerHidesRows(ctx) {
 		return nil
@@ -47,7 +46,6 @@ func projectIssueSummaries(ctx context.Context, q store.Queryer, issues []displa
 	return nil
 }
 
-// Project the response, not the issue used to build a stored event or recovery point.
 func projectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issue) {
 	projectIssueKeyFields(ctx, q, &issue.Parent, &issue.PriorityFrom)
 }
@@ -67,8 +65,6 @@ func projectIssueKeyFields(ctx context.Context, q store.Queryer, fields ...**str
 	}
 	hidden, err := hiddenIssueKeys(ctx, q, keys)
 	if err != nil {
-		// The write can already have committed. Report its outcome without disclosing
-		// addresses whose access could not be checked.
 		slog.WarnContext(ctx, "dispatch: omit unverified issue relationships from a write reply", "route", routeName(ctx), "error", err)
 	}
 	for _, field := range fields {
