@@ -21,13 +21,16 @@ type SessionAttempt struct {
 	ID, Issue, Role, AgentKey, RequestID, RuntimeHandle, Claim, SessionID, State, Cause string
 	Revision, RunEpoch, ModeEpoch                                                       int64
 	LaunchGeneration                                                                    uint64
+	KeyedLossGeneration                                                                 *uint64
+	KeyedLossRecorded                                                                   bool
 	IntentAt                                                                            time.Time
 	ReceiptAt, EndedAt, CancelDueAt, CompletedAt                                        *time.Time
 }
 
 const sessionAttemptColumns = `attempt_id::text, issue_key, revision, run_epoch, mode_epoch,
 	role, agent_key, coalesce(request_id::text, ''), runtime_handle, claim_token, launch_generation,
-	session_id, state, cause, intent_at, receipt_at, ended_at, cancel_due_at, completed_at`
+	session_id, state, cause, intent_at, receipt_at, ended_at, cancel_due_at, completed_at,
+	keyed_loss_generation, keyed_loss_recorded`
 
 const liveSessionAttempt = `state in ('wanted', 'starting', 'running', 'waiting')`
 
@@ -35,7 +38,8 @@ func readSessionAttempt(row pgx.Row) (SessionAttempt, bool, error) {
 	var a SessionAttempt
 	err := row.Scan(&a.ID, &a.Issue, &a.Revision, &a.RunEpoch, &a.ModeEpoch, &a.Role, &a.AgentKey,
 		&a.RequestID, &a.RuntimeHandle, &a.Claim, &a.LaunchGeneration, &a.SessionID, &a.State,
-		&a.Cause, &a.IntentAt, &a.ReceiptAt, &a.EndedAt, &a.CancelDueAt, &a.CompletedAt)
+		&a.Cause, &a.IntentAt, &a.ReceiptAt, &a.EndedAt, &a.CancelDueAt, &a.CompletedAt,
+		&a.KeyedLossGeneration, &a.KeyedLossRecorded)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SessionAttempt{}, false, nil
 	}
@@ -74,10 +78,12 @@ func ReadSessionAttempt(ctx context.Context, tx pgx.Tx, id string) (SessionAttem
 // without changing the attempt or its reserved session. Receipt checks still require an exact generation.
 func StartSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation uint64, session string) (SessionAttempt, bool, error) {
 	return readSessionAttempt(tx.QueryRow(ctx, `update session_attempts set state = 'starting',
-		launch_generation = $2, session_id = $3 where attempt_id = $1 and cancel_due_at is null
+		launch_generation = $2, session_id = $3,
+		keyed_loss_generation = case when cause = $4 then coalesce(keyed_loss_generation, $2) else keyed_loss_generation end
+		where attempt_id = $1 and cancel_due_at is null
 		and (state = 'wanted' or (state = 'starting' and receipt_at is null
 		  and launch_generation <= $2 and session_id = $3))
-		returning `+sessionAttemptColumns, id, generation, session))
+		returning `+sessionAttemptColumns, id, generation, session, SessionKeyLost))
 }
 
 func RunSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation uint64, session string, at time.Time) (SessionAttempt, bool, error) {
@@ -90,6 +96,15 @@ func RunSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation uin
 func FinishSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation uint64, state, cause string, at time.Time) (SessionAttempt, bool, error) {
 	return readSessionAttempt(tx.QueryRow(ctx, `update session_attempts set state = $3, cause = $4, ended_at = $5
 		where attempt_id = $1 and launch_generation = $2 and `+liveSessionAttempt+` returning `+sessionAttemptColumns, id, generation, state, cause, at))
+}
+
+func KeepEngineSessionFactRevision(ctx context.Context, tx pgx.Tx, requestID, attemptID string, observedRevision int64) (int64, error) {
+	var revision int64
+	err := tx.QueryRow(ctx, `insert into engine_session_fact_revisions (request_id, attempt_id, expected_revision)
+		values ($1, $2, $3)
+		on conflict (request_id) do update set expected_revision = engine_session_fact_revisions.expected_revision
+		returning expected_revision`, requestID, attemptID, observedRevision).Scan(&revision)
+	return revision, err
 }
 
 type EngineFirstTurn struct {

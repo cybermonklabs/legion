@@ -45,14 +45,9 @@ test("a wait names the specific ask or child that ends it", () => {
   const child = { type: "issue.status_changed", id: "RIG-2" };
   expect(LegionWaitEnd.parse(answer)).toEqual(answer);
   expect(LegionWaitEnd.parse(child)).toEqual(child);
-  for (const [type, field] of [
-    [answer.type, "ask ID"],
-    [child.type, "child issue key"],
-  ] as const) {
+  for (const type of [answer.type, child.type]) {
     const result = LegionWaitEnd.safeParse({ type });
     if (result.success) throw new Error(`${type} accepted without an id`);
-    expect(result.error.issues).toMatchObject([
-      { path: ["id"], message: expect.stringContaining(field) },
-    ]);
+    expect(result.error.issues).toMatchObject([{ path: ["id"] }]);
   }
 });

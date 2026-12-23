@@ -1,13 +1,15 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -34,21 +36,55 @@ func attachEngineFactSink(t *testing.T, w *workflowRuntime, issue string) (<-cha
 	facts := make(chan engineevent.EngineSessionFactRequest, 16)
 	turns := make(chan engineTurnMessage, 16)
 	path := "/api/v2/issues/" + issue
+	var ledgerMu sync.Mutex
+	lastSeq := int64(10)
+	type writtenFact struct {
+		body     string
+		revision int64
+	}
+	written := make(map[string]writtenFact)
 	s := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Content-Type", "application/json")
-		decoder := json.NewDecoder(r.Body)
-		decoder.DisallowUnknownFields()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == path:
-			fmt.Fprintf(rw, `{"key":%q,"project":"TEST","status":"in_progress","last_seq":10}`, issue)
+			ledgerMu.Lock()
+			defer ledgerMu.Unlock()
+			fmt.Fprintf(rw, `{"key":%q,"project":"TEST","status":"in_progress","last_seq":%d}`, issue, lastSeq)
 		case r.Method == http.MethodPost && r.URL.Path == path+"/session-facts":
+			body, err := io.ReadAll(r.Body)
+			decoder := json.NewDecoder(bytes.NewReader(body))
+			decoder.DisallowUnknownFields()
+			var fields map[string]json.RawMessage
 			var fact engineevent.EngineSessionFactRequest
-			if err := decoder.Decode(&fact); err != nil {
-				http.Error(rw, err.Error(), http.StatusBadRequest)
+			if err != nil || decoder.Decode(&fact) != nil || json.Unmarshal(body, &fields) != nil {
+				http.Error(rw, "invalid session fact JSON", http.StatusBadRequest)
 				return
 			}
-			facts <- fact
-			fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":10,"result":null}`, fact.RequestID)
+			for _, key := range []string{"authority_epoch", "request_id_of_session", "session_id", "agent_key", "obligation"} {
+				if _, exists := fields[key]; !exists {
+					http.Error(rw, "missing "+key, http.StatusBadRequest)
+					return
+				}
+			}
+			if string(fields["authority_epoch"]) != "null" || string(fields["obligation"]) != "null" {
+				http.Error(rw, "unexpected architect authority or obligation in the ordinary session fact", http.StatusBadRequest)
+				return
+			}
+			ledgerMu.Lock()
+			defer ledgerMu.Unlock()
+			previous, found := written[fact.RequestID]
+			if found && previous.body != string(body) {
+				rw.WriteHeader(http.StatusForbidden)
+				fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"refused","reason":"writer_not_permitted","current_revision":%d,"result":null}`, fact.RequestID, lastSeq)
+				return
+			}
+			if !found {
+				lastSeq += 2
+				previous = writtenFact{body: string(body), revision: lastSeq}
+				written[fact.RequestID] = previous
+				facts <- fact
+			}
+			fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":%d,"result":null}`, fact.RequestID, previous.revision)
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var turn engineTurnMessage
 			if err := json.NewDecoder(r.Body).Decode(&turn); err != nil {
@@ -77,13 +113,13 @@ func (engineTestSpecs) EngineSpawnSpec(_ context.Context, _ supervise.Claim, sta
 
 type engineReceiptInterposer struct {
 	dispatch.Client
-	beforeReturn func()
+	afterCommit func(engineevent.EngineSessionFactRequest) error
 }
 
 func (d engineReceiptInterposer) PostEngineSessionFact(ctx context.Context, issue string, fact engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
 	answer, err := d.Client.(engineSessionFactWriter).PostEngineSessionFact(ctx, issue, fact)
-	if err == nil {
-		d.beforeReturn()
+	if err == nil && answer.Answer == "committed" {
+		err = d.afterCommit(fact)
 	}
 	return answer, err
 }
@@ -121,7 +157,10 @@ func TestEngineReceiptAcceptsWhileCancellationIsPending(t *testing.T) {
 			if when == "before_write" {
 				cancel()
 			} else {
-				w.dispatch = engineReceiptInterposer{Client: w.dispatch, beforeReturn: cancel}
+				w.dispatch = engineReceiptInterposer{Client: w.dispatch, afterCommit: func(engineevent.EngineSessionFactRequest) error {
+					cancel()
+					return nil
+				}}
 			}
 			if err := w.recordEngineReceipt(ctx, c); err != nil || len(facts) != 1 {
 				t.Fatalf("pending cancellation refused the take: error %v, wrote %d session facts", err, len(facts))
@@ -154,51 +193,18 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	facts := make(chan engineevent.EngineSessionFactRequest, 4)
-	var withholdReceiptReply atomic.Bool
-	withholdReceiptReply.Store(true)
-	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		rw.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == "GET" && r.URL.Path == "/api/v2/issues/"+issue:
-			fmt.Fprintf(rw, `{"key":%q,"project":"TEST","status":"in_progress","last_seq":10}`, issue)
-		case r.Method == "POST" && r.URL.Path == "/api/v2/issues/"+issue+"/session-facts":
-			var body json.RawMessage
-			var fields map[string]json.RawMessage
-			var fact engineevent.EngineSessionFactRequest
-			if json.NewDecoder(r.Body).Decode(&body) != nil || json.Unmarshal(body, &fields) != nil || json.Unmarshal(body, &fact) != nil {
-				http.Error(rw, "invalid session fact JSON", http.StatusBadRequest)
-				return
+	facts, _ := attachEngineFactSink(t, w, issue)
+	lostReply := errors.New("Dispatch committed the running receipt but lost its answer")
+	var receiptPosts []engineevent.EngineSessionFactRequest
+	w.dispatch = engineReceiptInterposer{Client: w.dispatch, afterCommit: func(fact engineevent.EngineSessionFactRequest) error {
+		if fact.State == "running" {
+			receiptPosts = append(receiptPosts, fact)
+			if len(receiptPosts) == 1 {
+				return lostReply
 			}
-			for _, key := range []string{"authority_epoch", "request_id_of_session", "session_id", "agent_key", "obligation"} {
-				if _, exists := fields[key]; !exists {
-					http.Error(rw, "missing "+key, http.StatusBadRequest)
-					return
-				}
-			}
-			if string(fields["authority_epoch"]) != "null" || string(fields["obligation"]) != "null" {
-				http.Error(rw, "unexpected architect authority or obligation in the ordinary session fact", http.StatusBadRequest)
-				return
-			}
-			switch fact.State {
-			case "starting", "running", "waiting":
-				if fact.Cause != fact.State {
-					http.Error(rw, "cause must match the ordinary session state", http.StatusBadRequest)
-					return
-				}
-			}
-			facts <- fact
-			if fact.State == "running" && withholdReceiptReply.Swap(false) {
-				rw.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":10,"result":null}`, fact.RequestID)
-		default:
-			http.NotFound(rw, r)
 		}
-	}))
-	defer server.Close()
-	w.dispatch = dispatch.New(server.URL, 1, nil)
+		return nil
+	}}
 	start, err := w.prepareEngineLaunch(ctx, c)
 	if err != nil || start.AttemptID != wanted.ID || start.SessionID == "" {
 		t.Fatalf("prepared attempt: %+v, error %v", start, err)
@@ -217,13 +223,16 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 		t.Fatalf("unrelated session recorded a receipt: err %v, facts %d", err, len(facts))
 	}
 	c.Session = start.SessionID
-	if err := w.recordEngineReceipt(ctx, c); err == nil {
-		t.Fatal("a lost Dispatch running reply was accepted as a ready receipt")
+	if err := w.recordEngineReceipt(ctx, c); !errors.Is(err, lostReply) {
+		t.Fatalf("the committed receipt's lost response did not reach the caller: %v", err)
 	}
 	if len(facts) != 1 {
 		t.Fatalf("the missing running reply followed %d posts, want one", len(facts))
 	}
 	pending := <-facts
+	if pending.ExpectedRevision != starting.ExpectedRevision+2 {
+		t.Fatalf("first running receipt did not use the newer Dispatch revision: starting %d, running %d", starting.ExpectedRevision, pending.ExpectedRevision)
+	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		got, found, err := record.ReadSessionAttempt(ctx, tx, wanted.ID)
 		if err == nil && (!found || got.State != record.SessionStarting || got.ReceiptAt != nil) {
@@ -236,16 +245,16 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	if err := w.recordEngineReceipt(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	if len(facts) != 1 {
-		t.Fatalf("receipt wrote %d facts, want one running fact", len(facts))
+	if len(facts) != 0 || len(receiptPosts) != 2 {
+		t.Fatalf("running receipt replay: %d new facts and %d posts", len(facts), len(receiptPosts))
 	}
-	running := <-facts
-	if running.State != "running" || running.SessionID == nil || *running.SessionID != start.SessionID ||
+	running := receiptPosts[1]
+	if running.State != "running" || running.Cause != "running" || running.SessionID == nil || *running.SessionID != start.SessionID ||
 		running.AgentKey == nil || *running.AgentKey != "fresh:"+wanted.ID || running.RequestID == starting.RequestID {
 		t.Fatalf("running fact did not identify the same attempt and a fresh agent: %+v", running)
 	}
-	if running.RequestID != pending.RequestID {
-		t.Fatalf("retry of the receipt changed its request ID from %s to %s", pending.RequestID, running.RequestID)
+	if running.RequestID != pending.RequestID || running.ExpectedRevision != pending.ExpectedRevision {
+		t.Fatalf("the receipt retry did not retain its identity and revision: first %+v, retry %+v", pending, running)
 	}
 	if err := w.recordEngineEnd(ctx, c, record.SessionEnded, "voluntary"); err != nil {
 		t.Fatal(err)
@@ -308,6 +317,12 @@ func TestA2ArchitectLaunchBeforeStatusDelivery(t *testing.T) {
 }
 
 func TestA2AgentKeyLostStartsFresh(t *testing.T) {
+	t.Run("acknowledged", func(t *testing.T) { testA2AgentKeyLostStartsFresh(t, false) })
+	t.Run("lost_answer", func(t *testing.T) { testA2AgentKeyLostStartsFresh(t, true) })
+}
+
+func testA2AgentKeyLostStartsFresh(t *testing.T, loseAnswer bool) {
+	t.Helper()
 	w, _, requested := newEngineRequestFixture(t)
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
 	c := supervise.Claim{Token: "legion-test-test-215-implementer", Project: "test", Tree: requested.IssueKey,
@@ -336,30 +351,53 @@ func TestA2AgentKeyLostStartsFresh(t *testing.T) {
 		t.Fatalf("the ordinary reservation collapsed across generations: %+v", reserved)
 	}
 	c.Session, c.SessionLost = "", supervise.SessionLossGone
+	lostReply := errors.New("Dispatch committed the keyed loss but lost its answer")
+	client := w.dispatch
+	if loseAnswer {
+		w.dispatch = engineReceiptInterposer{Client: client, afterCommit: func(fact engineevent.EngineSessionFactRequest) error {
+			if fact.Cause == record.SessionKeyLost {
+				return lostReply
+			}
+			return nil
+		}}
+	}
 	fresh, err := w.prepareEngineLaunch(ctx, c)
-	if err != nil || fresh.SessionID == "" || fresh.SessionID == prior.SessionID || fresh.AttemptID != prior.AttemptID || len(facts) != 1 {
-		t.Fatalf("a missing keyed session did not reserve a fresh session for the same attempt: prior %+v, fresh %+v, facts %d, error %v", prior, fresh, len(facts), err)
+	if loseAnswer {
+		if !errors.Is(err, lostReply) {
+			t.Fatalf("expected a lost answer after committing the loss notice, got %v", err)
+		}
+		w = &workflowRuntime{pool: w.pool, dispatch: client, dispatchProject: w.dispatchProject}
+	} else if err != nil || fresh.SessionID == "" || fresh.SessionID == prior.SessionID || fresh.AttemptID != prior.AttemptID {
+		t.Fatalf("a missing keyed session did not reserve a fresh session for the same attempt: prior %+v, fresh %+v, error %v", prior, fresh, err)
+	}
+	if len(facts) != 1 {
+		t.Fatalf("losing the keyed session committed %d facts, want one loss notice", len(facts))
 	}
 	lost := <-facts
 	if lost.State != "starting" || lost.Cause != "keyed_session_lost" ||
 		lost.RequestIDOfSession == nil || *lost.RequestIDOfSession != requested.Payload.RequestID ||
-		lost.SessionAttempt != prior.AttemptID || lost.SessionID == nil || *lost.SessionID != fresh.SessionID ||
-		lost.AgentKey == nil || *lost.AgentKey != "builder" || lost.RequestID == original.RequestID {
+		lost.SessionAttempt != prior.AttemptID || lost.SessionID == nil || *lost.SessionID == "" || *lost.SessionID == prior.SessionID ||
+		(!loseAnswer && *lost.SessionID != fresh.SessionID) ||
+		lost.AgentKey == nil || *lost.AgentKey != "builder" || lost.RequestID == reserved.RequestID {
 		t.Fatalf("wrong keyed-session loss fact: %+v", lost)
 	}
 	c.Generation++
 	next, err := w.prepareEngineLaunch(ctx, c)
-	if err != nil || next != fresh || len(facts) != 1 {
-		t.Fatalf("retry did not preserve the replacement: %+v, facts %d, error %v", next, len(facts), err)
+	if err != nil || next.SessionID != *lost.SessionID || next.AttemptID != prior.AttemptID || len(facts) != 1 {
+		t.Fatalf("retry did not reserve the replacement: %+v, new facts %d, error %v", next, len(facts), err)
 	}
-	if retried := <-facts; retried.RequestID != lost.RequestID {
-		t.Fatalf("retry recorded a second notice for the same lost session: %s then %s", lost.RequestID, retried.RequestID)
+	if retried := <-facts; retried.State != "starting" || retried.Cause != "starting" ||
+		retried.RequestID == lost.RequestID || retried.SessionID == nil || *retried.SessionID != next.SessionID {
+		t.Fatalf("retry did not commit a plain new reservation: %+v", retried)
+	}
+	if repeated, err := w.prepareEngineLaunch(ctx, c); err != nil || repeated != next || len(facts) != 0 {
+		t.Fatalf("repeating the new generation did not replay its plain reservation: %+v, new facts %d, error %v", repeated, len(facts), err)
 	}
 	c.Session = prior.SessionID
 	if err := w.recordEngineReceipt(ctx, c); !errors.Is(err, claim.SameAgentRefusal) || len(facts) != 0 {
 		t.Fatalf("old session took the replacement's work: facts %d, error %v", len(facts), err)
 	}
-	c.Session = fresh.SessionID
+	c.Session = next.SessionID
 	if err := w.recordEngineReceipt(ctx, c); err != nil {
 		t.Fatal(err)
 	}

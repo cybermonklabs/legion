@@ -68,10 +68,16 @@ func RouteEngineStart(ctx context.Context, tx pgx.Tx, id, claim, cause string) (
 }
 
 func ReplaceLostEngineSession(ctx context.Context, tx pgx.Tx, id string, generation uint64, session string) (SessionAttempt, bool, error) {
-	return readSessionAttempt(tx.QueryRow(ctx, `update session_attempts set session_id = $3, cause = $4
+	return readSessionAttempt(tx.QueryRow(ctx, `update session_attempts set session_id = $3, cause = $4, keyed_loss_generation = $2
 		where attempt_id = $1 and state = 'starting' and receipt_at is null and launch_generation = $2
 		and cancel_due_at is null and cause <> $4 returning `+sessionAttemptColumns,
 		id, generation, session, SessionKeyLost))
+}
+
+func MarkEngineKeyedLossRecorded(ctx context.Context, tx pgx.Tx, attemptID string, generation uint64) error {
+	_, err := tx.Exec(ctx, `update session_attempts set keyed_loss_recorded = true
+		where attempt_id = $1 and keyed_loss_generation = $2 and not keyed_loss_recorded`, attemptID, generation)
+	return err
 }
 
 func MarkEngineReportCompleted(ctx context.Context, tx pgx.Tx, issue, requestID, attemptID string, runEpoch, modeEpoch int64, at time.Time) error {

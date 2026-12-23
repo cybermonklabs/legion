@@ -1,6 +1,7 @@
 kind: Added
 body: >-
   A2 requests can resume a conversation by agent key in the current run and mode. The first turn names the new request.
+  A retry can still start the replacement worker after a keyed conversation is lost, without recording a second loss notice.
   A credited report ends the worker after its turn. Older clients can still declare a deadline-only A2 wait.
   Cancellation waits for the reason's delivery receipt or a short grace period. A slow launch does not block other workers' waits or cancellation.
 time: 2026-12-23T13:24:42Z

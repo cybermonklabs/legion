@@ -112,14 +112,23 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 	if attempt.ID == "" {
 		return start, nil
 	}
-	var factErr error
-	if attempt.Cause == record.SessionKeyLost {
-		factErr = w.postEngineSessionFact(ctx, attempt, record.SessionStarting, record.SessionKeyLost)
-	} else {
-		factErr = w.postEngineSessionFact(ctx, attempt, record.SessionStarting, "starting")
+	lossGeneration := attempt.KeyedLossGeneration
+	if lossGeneration != nil && !attempt.KeyedLossRecorded {
+		notice := attempt
+		notice.LaunchGeneration = *lossGeneration
+		if err := w.postEngineSessionFact(ctx, notice, record.SessionStarting, record.SessionKeyLost, record.SessionKeyLost); err != nil {
+			return start, err
+		}
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.MarkEngineKeyedLossRecorded(ctx, tx, attempt.ID, *lossGeneration)
+		}); err != nil {
+			return start, err
+		}
 	}
-	if factErr != nil {
-		return start, factErr
+	if lossGeneration == nil || *lossGeneration != attempt.LaunchGeneration {
+		if err := w.postEngineSessionFact(ctx, attempt, record.SessionStarting, "starting"); err != nil {
+			return start, err
+		}
 	}
 	return runtime.SessionStart{Issue: attempt.Issue, Role: attempt.Role, RequestID: attempt.RequestID,
 		AttemptID: attempt.ID, SessionID: attempt.SessionID, RunEpoch: attempt.RunEpoch, Mode: "a2", ModeEpoch: attempt.ModeEpoch,
@@ -195,19 +204,21 @@ func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt rec
 	if err != nil {
 		return err
 	}
-	var identity string
-	if state == record.SessionStarting && cause == record.SessionKeyLost {
-		identity = attempt.ID + ":" + state + ":" + cause
-	} else {
-		identity = attempt.ID + ":" + strconv.FormatUint(attempt.LaunchGeneration, 10) + ":" + state
-		for _, key := range eventKey {
-			identity += ":" + key
-		}
+	identity := attempt.ID + ":" + strconv.FormatUint(attempt.LaunchGeneration, 10) + ":" + state
+	for _, key := range eventKey {
+		identity += ":" + key
 	}
 	request := engineevent.EngineSessionFactRequest{
 		RequestID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(identity)).String(),
-		RunEpoch:  attempt.RunEpoch, ModeEpoch: attempt.ModeEpoch, ExpectedRevision: issue.LastSeq,
+		RunEpoch:  attempt.RunEpoch, ModeEpoch: attempt.ModeEpoch,
 		AuthorityEpoch: json.RawMessage("null"), SessionAttempt: attempt.ID, Role: attempt.Role, State: state, Cause: cause,
+	}
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		request.ExpectedRevision, err = record.KeepEngineSessionFactRevision(ctx, tx, request.RequestID, attempt.ID, issue.LastSeq)
+		return err
+	}); err != nil {
+		return err
 	}
 	if attempt.RequestID != "" {
 		request.RequestIDOfSession = &attempt.RequestID
