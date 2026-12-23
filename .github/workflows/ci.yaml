@@ -209,6 +209,10 @@ jobs:
           CI_LEG_FRESH: ${{ inputs.fresh }}
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/ci-targets/select.sh
+      - name: Stage the base files used by sandboxed tests
+        run: |
+          python3 bazel/stage-change-base.py --fetch-missing-blobs \
+            "$(<"$RUNNER_TEMP/ci-targets/base.txt")" "$RUNNER_TEMP/ci-targets/change-base"
       # overwrite: a re-run of targets replaces the earlier attempt's artifact, which
       # upload-artifact would otherwise refuse.
       - name: Keep the selection for the legs and ci-ok
@@ -505,6 +509,9 @@ jobs:
         with:
           name: ci-targets
           path: ${{ runner.temp }}/ci-targets
+      - &change-base-snapshots
+        name: Give Bazel the staged change base
+        run: printf 'LEGION_BASE_SNAPSHOTS=%s/ci-targets/change-base\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       # The leg's part, read before any restore: empty=true where it holds no test and its entry
       # says no docker, which skips every restore, install and setup below, and the Go caches it
       # needs.
@@ -813,6 +820,7 @@ jobs:
       - *held
       - *history
       - *selection
+      - *change-base-snapshots
       - *restores
       - *setup-go
       # go-daemon, then go-envoy-test, for the tests that run the host go, before setup-bazel and
@@ -987,6 +995,7 @@ jobs:
       - *held
       - *history
       - *selection
+      - *change-base-snapshots
       - *restores
       - *setup-bun
       - *setup-bazel

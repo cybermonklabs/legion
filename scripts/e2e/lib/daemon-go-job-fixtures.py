@@ -151,21 +151,25 @@ def step_env(step, paths, root, notices, daemon_helper):
     return b"".join(f"{key}={value}\0".encode() for key, value in env.items())
 
 
-def migration_build_env(ref, notices):
+def migration_build_env(ref, notices, snapshot_dir):
     env = os.environ.copy()
-    if not ref or env.get("LEGION_BASE_SHA"):
-        return env
+    if ref and not env.get("LEGION_BASE_SHA") and "CI_COMPARISON_KIND" not in env:
+        base = subprocess.run(["git", "merge-base", ref, "refs/remotes/origin/main"],
+                              stdout=subprocess.PIPE, text=True, check=False)
+        if base.returncode == 0 and (commit := base.stdout.strip()) and commit != ref:
+            env["LEGION_BASE_SHA"] = commit
+        else:
+            env["CI_COMPARISON_KIND"] = "none"
+            if base.returncode != 0:
+                notices.append("The Job could not find a change base in the tested checkout's history.")
 
-
-    base = subprocess.run(["git", "merge-base", ref, "refs/remotes/origin/main"],
-                          stdout=subprocess.PIPE, text=True, check=False)
-    if base.returncode == 0 and (commit := base.stdout.strip()) and commit != ref:
-        env.pop("CI_COMPARISON_KIND", None)
-        env["LEGION_BASE_SHA"] = commit
-    else:
-        env["CI_COMPARISON_KIND"] = "none"
-        if base.returncode != 0:
-            notices.append("The Job could not find a change base in the tested checkout's history.")
+    stage = Path("bazel/stage-change-base.py")
+    if env.get("LEGION_BASE_SHA") and not env.get("LEGION_BASE_SNAPSHOTS") and stage.is_file():
+        # Use the tested checkout's producer and declarations, not the job driver's revision.
+        subprocess.run([sys.executable, stage, "--fetch-missing-blobs",
+                        "--repository", "dispatch_migrations_base",
+                        env["LEGION_BASE_SHA"], snapshot_dir], check=True)
+        env["LEGION_BASE_SNAPSHOTS"] = str(snapshot_dir)
     return env
 
 
@@ -195,7 +199,7 @@ def prepare(directory, config, daemon_helper):
         bindings = step_bindings(groups, catalogs, notices)
         targets = sorted({label for step in bindings for labels in step.values() for label in labels})
         if targets:
-            env = migration_build_env(config.get("ref"), notices) if any(
+            env = migration_build_env(config.get("ref"), notices, directory / "change-base") if any(
                 "DISPATCH_MIGRATION_BASE_STATE" in step for step in bindings) else None
             paths, root = build_outputs(bazel, ["--config=race"] if config.get("race") else [], targets, env)
     except QueryFailed as error:
