@@ -2,6 +2,7 @@ import Engine.Proofs.R12b.ParentFork
 import Engine.Proofs.R12b.ReplayHistory
 import Engine.Proofs.FairContinuation.Prefix
 import Engine.Proofs.R12b.SettledClock
+import Engine.Proofs.R12b.AttemptEnd
 
 namespace Engine.V7.Proofs.R12b.ParentTrace
 
@@ -533,6 +534,23 @@ theorem oneSlotReadsIdleChoice (merge : OpaqueMerge.State) (v : ParentCapacityCo
     Or.inl ⟨⟨parent, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
   exact ⟨.dutyInput _ (.deliver delivery) (by intro _ impossible; cases impossible) (s.intakeOfReader _ _ _ reader),
     rfl, rfl, (oneSlotOpensIdleChoice merge v).2.2.1, rfl⟩
+
+def afterIdleReaderEnd (merge : OpaqueMerge.State) : RuleRunner.State :=
+  AttemptEnd.state (readIdleChoice merge) 3 ⟨key, .architect, .running⟩
+
+/-- Ending the reader after its delivery changes neither the child wait
+nor the unpaid child duty. -/
+theorem oneSlotEndsIdleReader (merge : OpaqueMerge.State) :
+    RuleRunner.Step (rules .dropsOverdueChildDuty) (readIdleChoice merge) .daemon
+      (.fleet (AttemptEnd.label 3)) (afterIdleReaderEnd merge) ∧
+    (world (afterIdleReaderEnd merge)).daemon.attempts 3 = some ⟨key, .architect, .ended⟩ ∧
+    duty.current (world (afterIdleReaderEnd merge)) ∧ (fleet (afterIdleReaderEnd merge)).engine.owed duty = none := by
+  have kept : (rules .dropsOverdueChildDuty).parent.keeps (AttemptEnd.label 3) := Or.inr (fun impossible => impossible)
+  exact ⟨AttemptEnd.step rfl rfl rfl rfl rfl kept, rfl,
+    (oneSlotReadsIdleChoice merge .dropsOverdueChildDuty).2.2.2.1, rfl⟩
+
+#print axioms afterIdleReaderEnd
+#print axioms oneSlotEndsIdleReader
 
 #print axioms readIdleChoice
 #print axioms oneSlotReadsIdleChoice

@@ -1,4 +1,6 @@
 import Engine.Proofs.R12b.EarlyAnswerHistory
+import Engine.Proofs.R12b.AttemptEnd
+import Engine.Proofs.R12b.PrefixSplice
 
 namespace Engine.V7.Proofs.R12b.EarlyAnswerTrace
 
@@ -98,5 +100,39 @@ theorem authoredWakeComparisonPrefix (merge : OpaqueMerge.State) :
 
 #print axioms authoredWakeComparisonPrefix
 #print axioms wakePrefixComparison
+
+private def firstArchitect : Attempt := ⟨⟨0, 0⟩, .architect, .running⟩
+
+def wakeAfterEnd (merge : OpaqueMerge.State) (drops : Bool) : RuleRunner.State :=
+  AttemptEnd.state (wakeCut merge drops) 3 firstArchitect
+
+private def endSuffix (merge : OpaqueMerge.State) (drops : Bool) : Prefix (rules drops) 1 where
+  state n := if n = 0 then wakeCut merge drops else wakeAfterEnd merge drops
+  sender _ := {}
+  owner _ := .daemon
+  event _ := .fleet (AttemptEnd.label 3)
+  senderEvent _ := none
+  valid n before := by
+    have first : n = 0 := by omega
+    subst n
+    cases drops <;> exact ⟨AttemptEnd.step rfl rfl rfl rfl rfl (Or.inl rfl), rfl, Or.inr (Or.inl trivial)⟩
+
+/-- Both runs can end the live architect at the same sample, without an
+issue stop, after the distinguishing wake. Later readers must come from a
+new launch and Ready; the exited reader is no longer a recurrent offer. -/
+def wakeEndPrefix (merge : OpaqueMerge.State) (drops : Bool) : Prefix (rules drops) 15 :=
+  appendPrefix (wakePrefix merge drops) (endSuffix merge drops)
+    (wakePrefixEnds merge drops).1.symm (wakePrefixEnds merge drops).2.symm
+
+theorem wakeAfterEndFrame (merge : OpaqueMerge.State) (drops : Bool) :
+    (world (wakeAfterEnd merge drops)).daemon.attempts 3 = some ⟨⟨0, 0⟩, .architect, .ended⟩ ∧
+    (world (wakeAfterEnd merge drops)).dispatch = (world (wakeCut merge drops)).dispatch ∧
+    (world (wakeAfterEnd merge drops)).daemon.personWaits = (world (wakeCut merge drops)).daemon.personWaits := by
+  obtain ⟨dispatch, wait, _, ended⟩ := AttemptEnd.replacesAttemptOnly (wakeCut merge drops) 3 firstArchitect
+  exact ⟨ended, dispatch, wait⟩
+
+#print axioms wakeAfterEnd
+#print axioms wakeEndPrefix
+#print axioms wakeAfterEndFrame
 
 end Engine.V7.Proofs.R12b.EarlyAnswerTrace
