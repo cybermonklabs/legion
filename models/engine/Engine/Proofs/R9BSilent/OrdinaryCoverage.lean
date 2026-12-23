@@ -51,6 +51,12 @@ theorem admittedDrainGetsOrdinaryCoverage (r : Runner Original) (boot : Boots r)
     (slot : ∀ m ≥ fence+1, (fleet (r.state m)).hasAdmittedSlot key)
     (noExit : ∀ m ≥ fence+1, ¬ Outbox.DrainExitLabel (r.state m) (r.event m) key.issue)
     (mode : ∀ m ≥ fence+1, (r.state m).keepsMode (timed (r.state m)))
+    (sentSettles : ∀ id effect, ((r.state fence).native.drain.rows key.issue).effects (.start, id) = some effect →
+      ∃ ready ≥ fence+1, ∀ m ≥ ready, ∀ stamp,
+        ((r.state m).native.drain.rows key.issue).receipts (.start, id) = some stamp →
+        (r.state m).native.drain.mayCompleteStart (timed (r.state m)) key.issue effect stamp)
+    (executionSettles : ∀ id effect, ((r.state fence).native.drain.rows key.issue).effects (.executionGrant, id) = some effect →
+      ∃ ready ≥ fence+1, ∀ m ≥ ready, NativeDrain.NoLiveStart (timed (r.state m)) key.issue (.executionGrant, id))
     (workers : ∃ k ≥ fence+1, ∀ m ≥ k, (r.state m).native.drain.workerCovered (timed (r.state m)) key.issue) :
     ∃ k ≥ fence+1, ∀ m ≥ k,
       (r.state m).native.drain.coveredAtSwitch (timed (r.state m)) key.issue (epoch + 1) := by
@@ -85,10 +91,25 @@ theorem admittedDrainGetsOrdinaryCoverage (r : Runner Original) (boot : Boots r)
           rw [exactAddr]
           exact workingDrainSettlesStart r boot dispatch daemon limits config fence key.issue epoch addr.2
             old target effect fenced stays mode (fun m later => exactAddr ▸ every m later) (typed.address.trans exactAddr) stale
-        · exact Outbox.ordinaryDrainEventuallyDisposes r boot dispatch limits config (fence+1) key.issue epoch
-            old target addr effect stale stays (every _ (Nat.le_refl _))
-            (fun _ _ impossible => (start impossible).elim)
-            (fun m later _ _ => noHeldGrantWithAdmittedSlot r boot m key (slot m later) addr.2) mode
+            (sentSettles addr.2 effect (exactAddr ▸ stored))
+        · have mayComplete (m stamp : Nat) : (r.state m).native.drain.mayCompleteStart (timed (r.state m))
+              key.issue effect stamp := by
+            intro startKind
+            exact (start ((congrArg Prod.fst typed.address).symm.trans startKind)).elim
+          have permitted : ∃ ready ≥ fence+1, ∀ m ≥ ready,
+              NativeDrain.NoLiveStart (timed (r.state m)) key.issue addr := by
+            by_cases grant : addr.1 = .executionGrant
+            · have exactAddr : addr = (.executionGrant, addr.2) := Prod.ext grant rfl
+              rw [exactAddr]
+              exact executionSettles addr.2 effect (exactAddr ▸ stored)
+            · exact ⟨fence+1, Nat.le_refl _, fun _ _ bad => (bad.elim start grant).elim⟩
+          obtain ⟨ready, after, noLive⟩ := permitted
+          obtain ⟨k, later, disposed⟩ := Outbox.ordinaryDrainEventuallyDisposes r boot dispatch limits config ready
+            key.issue epoch old target addr effect stale (fun m afterReady => stays m (Nat.le_trans after afterReady))
+            (every ready after) (fun m _ stamp _ => mayComplete m stamp) noLive
+            (fun m afterReady _ _ => noHeldGrantWithAdmittedSlot r boot m key (slot m (Nat.le_trans after afterReady)) addr.2)
+            (fun m afterReady => mode m (Nat.le_trans after afterReady))
+          exact ⟨k, Nat.le_trans after later, disposed⟩
       obtain ⟨k, later, settled⟩ := result
       exact ⟨k, later, fun m after => Or.inl (settled m after)⟩
 

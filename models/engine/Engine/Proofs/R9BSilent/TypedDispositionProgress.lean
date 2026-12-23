@@ -47,7 +47,7 @@ private theorem finalDispositionFrame {s t : RuleRunner.State} {p e} (move : Rul
       cases identified
       cases successor <;> cases stamp : source.nudge <;>
         simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit,
-          NativeDutyDrain.State.seedWorkerNudge, stamp] <;> split <;> exact prior
+          NativeDutyDrain.State.seedWorkerNudge, stamp] <;> first | exact prior | (split <;> exact prior)
   case dutyDrain =>
     expose_names
     have noPrior := allowed.2.2.2.1

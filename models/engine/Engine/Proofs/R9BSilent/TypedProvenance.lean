@@ -20,7 +20,10 @@ private theorem fenceKeepsTypedOrigin (s : NativeDutyDrain.State) (f : TimedFlee
     by_cases same : i = owner ∧ scope = epoch
     · cases saved : s.legacyWorkerCuts (i, scope, duty) with
       | none => rfl
-      | some row => simp [NativeDutyDrain.State.fence, same, saved] at legacy
+      | some row =>
+        obtain ⟨a, b⟩ := same
+        subst i scope
+        simp [NativeDutyDrain.State.fence, saved] at legacy
     · simpa [NativeDutyDrain.State.fence, same] using legacy
   | a2 =>
     intro i scope duty missing legacy
@@ -45,8 +48,14 @@ private theorem concludeKeepsTypedOrigin (s : NativeDutyDrain.State) (f : TimedF
       have unresolved := NativeDutyDrain.State.resolveWithoutProposal (f := f) noFinal noProposal
       simp [NativeDutyDrain.State.conclude, noProposal, noFinal, noSuccessor, unresolved]
     | a1 =>
-      cases duty <;> simp [NativeDutyDrain.State.conclude, noProposal, noFinal, noSuccessor] <;>
-        change ((s.legacyWorkerCuts (owner, epoch, .work _)).bind _) = none ∧ _ <;> simp [legacy]
+      cases duty with
+      | work id =>
+        simp [NativeDutyDrain.State.conclude, noProposal, noFinal, noSuccessor]
+        change ((s.legacyWorkerCuts (owner, epoch, .work id)).bind _) = none ∧ _
+        simp [legacy]
+      | refusal _ | parent _ =>
+        simp [NativeDutyDrain.State.conclude, noProposal, noFinal, noSuccessor]
+        exact ⟨rfl, by intro _ impossible; cases impossible⟩
   · simp [NativeDutyDrain.State.conclude, same, noProposal, noFinal, noSuccessor]
 
 private theorem installedKeepsTypedOrigin (s t : NativeDutyDrain.State) (f : TimedFleet.State)
@@ -120,7 +129,7 @@ private theorem nativeFrame {s t : RuleRunner.State} {p event}
       cases identified
       cases successor <;> cases stamp : source.nudge <;>
         simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit,
-          NativeDutyDrain.State.seedWorkerNudge, stamp] <;> split <;> exact before
+          NativeDutyDrain.State.seedWorkerNudge, stamp] <;> first | exact before | (split <;> exact before)
   case dutyDrain => exact recordKeepsTypedOrigin (frozen _ _) (by assumption) before
   case gap =>
     unfold RuleRunner.NativeState.captureGap
@@ -169,7 +178,9 @@ private theorem otherConclusionKeepsSuccessor (s : RuleRunner.State) (owner issu
     | active old => cases old <;> cases conclusion <;> first | rfl | (rename_i a; cases a <;> rfl)
     | draining old target =>
       cases old <;> cases conclusion <;> try rfl
-      all_goals rename_i a; cases a <;> simp [NativeDutyDrain.State.conclude, other]
+      all_goals
+        rename_i a
+        cases a <;> simp [NativeDutyDrain.State.installWorkerNudges, NativeDutyDrain.State.conclude, other]
 
 private theorem withoutConclusionKeepsSuccessor {s t : RuleRunner.State} {p event}
     (move : RuleRunner.Step Original s p event t) (query epoch : Nat) (duty : NativeDuties.Duty)
@@ -182,8 +193,8 @@ private theorem withoutConclusionKeepsSuccessor {s t : RuleRunner.State} {p even
     case fence =>
       cases move
       expose_names
-      cases old <;> simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain,
-        NativeDutyDrain.State.fence, active]
+      cases old <;> simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain, active] <;>
+        split <;> rfl
     case finishSwitch generation target =>
       have other : query ≠ issue := fun same =>
         noExit (Or.inr (Or.inr ⟨same.symm ▸ bound, Or.inl ⟨generation, target, rfl⟩⟩))
@@ -199,8 +210,8 @@ private theorem withoutConclusionKeepsSuccessor {s t : RuleRunner.State} {p even
       cases move
       expose_names
       cases identified
-      cases old <;> simp [RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain,
-        NativeDutyDrain.State.fence, active]
+      cases old <;> simp [RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain, active] <;>
+        split <;> rfl
     case finishSwitch owner generation target =>
       cases identified
       have other : query ≠ issue := fun same =>

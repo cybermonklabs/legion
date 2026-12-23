@@ -81,6 +81,14 @@ theorem admittedDrainEventuallyConcludes (r : Runner Original) (boot : Boots r) 
     (mode : ∀ m ≥ fence+1, (r.state m).keepsMode (timed (r.state m)))
     (notReplaced : ∀ m ≥ fence+1, (∀ j, fence+1 ≤ j → j < m → ¬ Outbox.DrainExitLabel (r.state j) (r.event j) key.issue) →
       ¬ IssueReplaced r m key)
+    (sentSettles : (∀ m ≥ fence+1, ¬ Outbox.DrainExitLabel (r.state m) (r.event m) key.issue) →
+      ∀ id effect, ((r.state fence).native.drain.rows key.issue).effects (.start, id) = some effect →
+        ∃ ready ≥ fence+1, ∀ m ≥ ready, ∀ stamp,
+          ((r.state m).native.drain.rows key.issue).receipts (.start, id) = some stamp →
+          (r.state m).native.drain.mayCompleteStart (timed (r.state m)) key.issue effect stamp)
+    (executionSettles : (∀ m ≥ fence+1, ¬ Outbox.DrainExitLabel (r.state m) (r.event m) key.issue) →
+      ∀ id effect, ((r.state fence).native.drain.rows key.issue).effects (.executionGrant, id) = some effect →
+        ∃ ready ≥ fence+1, ∀ m ≥ ready, NativeDrain.NoLiveStart (timed (r.state m)) key.issue (.executionGrant, id))
     (workers : (∀ m ≥ fence+1, ¬ Outbox.DrainExitLabel (r.state m) (r.event m) key.issue) →
       ∃ k ≥ fence+1, ∀ m ≥ k, (r.state m).native.drain.workerCovered (timed (r.state m)) key.issue)
     (typed : (∀ m ≥ fence+1, ¬ Outbox.DrainExitLabel (r.state m) (r.event m) key.issue) →
@@ -110,7 +118,8 @@ theorem admittedDrainEventuallyConcludes (r : Runner Original) (boot : Boots r) 
       fence (epoch+1) key .a2 .a1 fenced (fun after found => by
         have eq := Option.some.inj (found.symm.trans seen)
         subst after
-        rw [rowEpoch]) window (fun m later => (sameRun m later).2.2.2) noExit mode (workers noExit)
+        rw [rowEpoch]) window (fun m later => (sameRun m later).2.2.2) noExit mode
+      (sentSettles noExit) (executionSettles noExit) (workers noExit)
     obtain ⟨typedAt, typedLower, typedCovered⟩ := typedDrainGetsFiniteCoverage r boot service.2.1 limits config
       fence key.issue epoch row seen rowEpoch activeBefore stamped fenced window mode
       (typed noExit)

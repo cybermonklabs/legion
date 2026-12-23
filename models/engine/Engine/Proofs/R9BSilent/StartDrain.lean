@@ -70,6 +70,8 @@ private theorem liveOpenStartIsUnsent {r : Runner Original} (boot : Boots r) (li
     (live : NativeDrain.InDrain (r.state m).native.drain (timed (r.state m)) issue)
     (currentEpoch : ((r.state m).native.drain.ledger (timed (r.state m)) issue).epoch = epoch)
     (opened : NativeDrain.Open (r.state m).native.drain issue (.start, id) effect)
+    (settled : ∀ stamp, ((r.state m).native.drain.rows issue).receipts (.start, id) = some stamp →
+      (r.state m).native.drain.mayCompleteStart (timed (r.state m)) issue effect stamp)
     (quiet : (r.state m).native.pendingInput = none) (mode : (r.state m).keepsMode (timed (r.state m)))
     (unavailable : ¬ Offered r m .dispatch (NativeDispositionSelects issue epoch (.start, id) effect)) :
     NativeDrain.Uncommitted (r.state m).native.drain issue (.start, id) effect ∧
@@ -81,7 +83,7 @@ private theorem liveOpenStartIsUnsent {r : Runner Original} (boot : Boots r) (li
     | some stamp =>
       have same := Outbox.receiptReadsQueuedEpoch r boot limits configured m issue (.start, id) effect stamp opened.1 receipt
       obtain ⟨after, step, priority, selects, _⟩ := R9.drainReceiptDispositionEnabled (r.state m) issue epoch stamp
-        (.start, id) effect live opened receipt (same.symm ▸ stale) currentEpoch quiet mode
+        (.start, id) effect live opened receipt (same.symm ▸ stale) (settled stamp receipt) currentEpoch quiet mode
       exact (unavailable ⟨_, after, selects, original.symm ▸ step, original.symm ▸ priority⟩).elim
   refine ⟨⟨opened, unreceived⟩, ?_⟩
   by_cases hasPending : ∃ ticket, (timed (r.state m)).pending id ticket ∧ ticket.key.issue = issue
@@ -110,9 +112,13 @@ theorem workingDrainSettlesStart (r : Runner Original) (boot : Boots r) (dispatc
       ((r.state m).native.drain.ledger (timed (r.state m)) issue).epoch = epoch)
     (mode : ∀ m ≥ fence+1, (r.state m).keepsMode (timed (r.state m)))
     (queued : ∀ m ≥ fence+1, ((r.state m).native.drain.rows issue).effects (.start, id) = some effect)
-    (typed : NativeDrain.address effect = (.start, id)) (stale : effect.epoch < epoch) :
+    (typed : NativeDrain.address effect = (.start, id)) (stale : effect.epoch < epoch)
+    (sentSettles : ∃ ready ≥ fence+1, ∀ m ≥ ready, ∀ stamp,
+      ((r.state m).native.drain.rows issue).receipts (.start, id) = some stamp →
+      (r.state m).native.drain.mayCompleteStart (timed (r.state m)) issue effect stamp) :
     ∃ k ≥ fence+1, ∀ m ≥ k, ∃ outcome, ((r.state m).native.drain.rows issue).dispositions (.start, id) = some outcome := by
   let begin := fence + 1
+  obtain ⟨ready, fromReady, complete⟩ := sentSettles
   by_cases done : ∃ k ≥ begin, ∃ d, ((r.state k).native.drain.rows issue).dispositions (.start, id) = some d
   · obtain ⟨k, after, d, saved⟩ := done
     exact ⟨k, after, fun m later => ⟨d, Outbox.nativeDispositionPersists r k issue (.start, id) d saved m later⟩⟩
@@ -139,21 +145,22 @@ theorem workingDrainSettlesStart (r : Runner Original) (boot : Boots r) (dispatc
       intro m after _ selected
       have actual := (r.nativeStepAt m _ selected (by intro _ impossible; cases impossible)).drainEffect
       exact done ⟨m+1, Nat.le_trans after (Nat.le_succ m), .cancelled, actual.cancelledStartExactly.2.2.2.2.2.2⟩)
-    let start := max a b
+    let start := max (max a b) ready
     have eventually (k : Nat) (after : start ≤ k) : ∃ m ≥ k, ∃ ticket,
         NativeDrain.InDrain (r.state m).native.drain (timed (r.state m)) issue ∧
         NativeDrain.Uncommitted (r.state m).native.drain issue (.start, id) effect ∧
         (timed (r.state m)).pending id ticket ∧ ticket.key.issue = issue ∧ (timed (r.state m)).sent id = none ∧
         (r.state m).native.pendingInput = none := by
-      have inDrain : begin ≤ k := Nat.le_trans fromA (Nat.le_trans (Nat.le_max_left a b) after)
+      have inDrain : begin ≤ k := by dsimp [start] at after; omega
       obtain ⟨m, later, quiet, process⟩ := Outbox.quietLiveIssueRecurs r boot dispatchService limits config k issue
         (fun j more => mode j (Nat.le_trans inDrain more))
       have past := Nat.le_trans inDrain later
       have live : NativeDrain.InDrain (r.state m).native.drain (timed (r.state m)) issue :=
         ⟨process, old, target, (stays m past).1⟩
       obtain ⟨uncommitted, ticket, pending, scope, unsent⟩ := liveOpenStartIsUnsent boot limits (config 0)
-        m issue id epoch effect stale live (stays m past).2 (stillOpen m past) quiet (mode m past)
-        (absentA m (by omega))
+        m issue id epoch effect stale live (stays m past).2 (stillOpen m past)
+        (complete m (by dsimp [start] at after; omega)) quiet (mode m past)
+        (absentA m (by dsimp [start] at after; omega))
       exact ⟨m, later, ticket, live, uncommitted, pending, scope, unsent, quiet⟩
     have offerCancel (m : Nat) (past : start ≤ m) (ticket : StartClock)
         (live : NativeDrain.InDrain (r.state m).native.drain (timed (r.state m)) issue)
@@ -165,7 +172,7 @@ theorem workingDrainSettlesStart (r : Runner Original) (boot : Boots r) (dispatc
       have original : r.policy m = Original := by simp [Runner.policy]
       have write := NativeDrain.Step.cancelStart _ _ issue id effect ticket live opened
         ((stays m after).2.symm ▸ authorized) pending scope unsent
-      apply absentB m (by omega)
+      apply absentB m (by dsimp [start] at past; omega)
       unfold Offered
       rw [original]
       exact ⟨_, _, rfl, .drain _ rfl write (mode m after) (Or.inr (Or.inl rfl)),
