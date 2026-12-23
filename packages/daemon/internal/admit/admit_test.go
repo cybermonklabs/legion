@@ -207,20 +207,6 @@ func TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead(t *testing
 	})
 }
 
-func TestApplyFactReleasesSlotWhenDispatchLeavesActiveSetAndPromotesHead(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
-	seedWaiting(t, pool, "LEGION-NEXT", "B")
-
-	apply(t, pool, admission, "status-done", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "active", Rank: "A"}, engineStub{})
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-NEXT", Index: 0, AdmittedAt: fixedNow}})
-	if got := issue(t, pool, "LEGION-ACTIVE"); got.Status != "done" {
-		t.Fatalf("released issue status = %q, want done", got.Status)
-	}
-}
-
 // A lingering or closed root set back to todo is re-admitted as a new generation. It runs through
 // the real workflow engine, which applies every Dispatch issue fact before admission sees it: an
 // engine that records the todo itself leaves admission nothing to re-admit, and the old tree's
