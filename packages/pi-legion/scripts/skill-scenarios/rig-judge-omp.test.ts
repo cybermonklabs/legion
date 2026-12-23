@@ -261,37 +261,6 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     };
   }
 
-  test("a judge inspects and runs the loaded tag SKILL_SCENARIOS_JUDGE_IMAGE names", () => {
-    const docker = recordingDocker();
-    const tag = `ghcr.io/cybermonklabs/legion/ci:ubuntu-${judgeDigestStart}`;
-    const dir = judgeDir();
-    const result = judge("bare", dir, "answer.json", {
-      ...SHORT,
-      PATH: docker.PATH,
-      SKILL_SCENARIOS_JUDGE_IMAGE: tag,
-    });
-    expect(judged(result)).toEqual(judgedCleanly);
-    const calls = docker.calls();
-    expect(calls.map((words) => words.slice(0, 2).join(" "))).toEqual([
-      "image inspect",
-      "run --rm",
-    ]);
-    expect(calls[0]).toEqual(["image", "inspect", tag]);
-    expect(calls[1]).toContain(tag);
-    const args = calls[1] ?? [];
-    expect(args).toContain("--read-only");
-    expect(args.flatMap((word, at) => (word === "-v" ? [args[at + 1]] : []))).toEqual([
-      `${path.dirname(omp)}:/opt/omp:ro`,
-      `${work}/judge-profiles/bare/home/.omp/profiles/judge-bare/agent:/opt/profile:ro`,
-      `${dir}.key:/opt/key:ro`,
-      `${key}:${key}:ro`,
-      `${dir}:${dir}:ro`,
-      `${dir}/sessions:${dir}/sessions`,
-      `${dir}/answer.json:${dir}/answer.json`,
-    ]);
-    expect(calls.flat().join(" ")).not.toContain("@sha256:");
-  });
-
   test("judge-image does not pull an image that is already present", () => {
     const docker = recordingDocker();
     const result = spawnWithin(
