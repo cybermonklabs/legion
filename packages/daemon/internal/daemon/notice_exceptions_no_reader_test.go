@@ -299,8 +299,10 @@ func TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded(t *testing.T) {
 // earlier listener's report that the forward of the row's first publish failed (its 200 or its
 // finish lost, so the row ran again) can land after the run and before the row's finish commits.
 // That re-hold finds the logical notice not ended, queues a copy and clears the record; the finish
-// then ends the logical notice, which deletes the copy. The record must still say how the notice
-// ended: a record with no outcome and no row queued is a notice nothing will ever end.
+// then ends the logical notice, which deletes no row, so the copy waits for its own run. The record
+// must still say how the notice ended, and the copy's own run must publish nothing and end, so that
+// no row and no queued record are left: a record with no outcome and no row queued is a notice
+// nothing will ever end.
 func TestALocalEndOfANoticeOfAPodNoPathCanReadKeepsItsOutcomeAcrossAReportBeforeItsFinish(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -319,6 +321,7 @@ func TestALocalEndOfANoticeOfAPodNoPathCanReadKeepsItsOutcomeAcrossAReportBefore
 		}
 		return nil
 	}
+	ended := "not delivered: its architect legion-legion-legion-1-architect will not hold its role again: its claim has failed, retired, or is not supervised"
 
 	if err := rig.runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the architect's row: %v", err)
@@ -326,15 +329,33 @@ func TestALocalEndOfANoticeOfAPodNoPathCanReadKeepsItsOutcomeAcrossAReportBefore
 	if !reported || reholdErr != nil {
 		t.Fatalf("the report before the finish ran: %t, rehold = %v; want it run once, with no error", reported, reholdErr)
 	}
+	if copies := rig.copies(t); copies != 1 {
+		t.Fatalf("%d copies of the architect's notice queued after its finish, want the report's one: the logical end deletes no row", copies)
+	}
+	var due time.Time
+	if err := rig.pool.QueryRow(ctx, `select next_at from outbox where kind = 'notice' and (payload->>'resend_of')::bigint = $1`,
+		rig.row).Scan(&due); err != nil {
+		t.Fatalf("read when the copy is due: %v", err)
+	}
+	if due.After(rig.clock) {
+		t.Fatalf("the copy waits until %v after its notice's end at %v, want it due: the end makes the notice's rows due", due, rig.clock)
+	}
+	rig.wantOutcome(t, "after the finish", ended, time.Time{})
+	attempts, _ := publisher.snapshot()
+
+	if err := rig.runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the copy: %v", err)
+	}
+	if again, _ := publisher.snapshot(); again != attempts {
+		t.Fatalf("the copy of an ended notice published %d times, want none", again-attempts)
+	}
 	if copies := rig.copies(t); copies != 0 {
-		t.Fatalf("%d copies of the architect's notice queued after its finish, want none: the finish ends the logical notice", copies)
+		t.Fatalf("%d copies of the architect's notice queued after the copy's own run, want none", copies)
 	}
 	if left := rig.observed(t).Architect; left.Queued {
-		t.Fatalf("the architect's record after its finish = %+v, want no row queued", left)
+		t.Fatalf("the architect's record after the copy's run = %+v, want no row queued", left)
 	}
-	rig.wantOutcome(t, "after the finish",
-		"not delivered: its architect legion-legion-legion-1-architect will not hold its role again: its claim has failed, retired, or is not supervised",
-		time.Time{})
+	rig.wantOutcome(t, "after the copy's own run", ended, time.Time{})
 }
 
 // The message bus stream's refusal is a far side's text, and the architect's notice of a pod no
