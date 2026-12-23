@@ -198,7 +198,12 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 			if lines := r.linesOf(supervise.WakeRanMessage, owed); len(lines) == 0 || lines[len(lines)-1]["paced"] != true {
 				t.Fatalf("the owed spawn's launch after the resume wrote %v, want a wake line that says paced", lines)
 			}
-			time.Sleep(time.Second)
+			// The resume posted its events to every machine before it resumed the owed spawn, whose
+			// launch has reached the runtime, and the pacing's turns run on the rig's clock, which
+			// stands still now: once both machines have handled every event posted to them and
+			// ended the work those started, no launch of either is left to come.
+			r.settled(owed)
+			r.settled(idle)
 			if got := len(r.rt.launchesOf(owed)) - owedBefore; got != 1 {
 				t.Fatalf("the spawn owed a launch was launched %d times after the resume, want once", got)
 			}
@@ -289,11 +294,20 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			// One minute of paced starts takes P's last worker past the old round bound.
 			const others, left = 8, 30 * time.Second
-			r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = others + 10 })
+			// No check here reads a controller tick: every issue is admitted at the seed. So past the
+			// rig's first tick, the controller's tick, which reads from Dispatch the children of each
+			// issue (observeWaitedOn), does not run each second beside the pacing's turns; facts still
+			// run their admission passes.
+			r := newPauseDaemonRig(t, func(cfg *config.Config) {
+				cfg.AdmissionCap = others + 10
+				cfg.ControllerWakeInterval = time.Hour
+			})
 			// The update rounds' sweep runs beside the machines (overrides.orphanSweep), reading the
-			// test clock at each pass. Each pass asks the fake runtime of every pod, which records each
-			// call, so a second keeps that record small.
-			r.o.orphanSweep = time.Second
+			// test clock at each pass, and each check of the round's bound waits for whole passes of
+			// it (awaitFullSweep), so its period is what each such check waits. Each pass asks the
+			// fake runtime of every pod, which records each call: a quarter of a second keeps that
+			// record small and each check's wait short.
+			r.o.orphanSweep = 250 * time.Millisecond
 			P := r.issue(1)
 			worker := func(issue string) claim.Token { return r.token(issue, claim.RoleImplementer) }
 			pausedAt := r.clock.Now().UTC()
@@ -510,6 +524,7 @@ func TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake(
 		values ($1, $2, 1, 'implementer', $3)`, r.project, issue, r.clock.Now().UTC().Add(-2*time.Hour)); err != nil {
 		t.Fatalf("record a release of %s's pod: %v", issue, err)
 	}
+	trace := r.traced()
 	r.boot()
 
 	pause := r.pauseProject()
@@ -517,7 +532,10 @@ func TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake(
 	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: "The checks of your head settled."})
 	// The listener takes the message once the row runs, and keeps it for the stopped role.
 	r.envoy.hold(worker)
-	time.Sleep(time.Second)
+	// The row was written behind the daemon, so only the outbox's sweep wakes its lane, and the
+	// lane's list leaves out a row the pause holds: a publish of it during the pause would have
+	// been made by a pass of the lane begun after the write.
+	r.awaitLanePass(trace, issue, record.OutboxKindRoleMessage)
 	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
 		t.Fatalf("the role message was published %d times while the project was paused, want it held", len(sent))
 	}
@@ -586,7 +604,13 @@ func TestAHeldRoleMessageForARoleAnOperatorSuspendedDuringThePauseEndsUndelivere
 	testwait.Eventually(t, "the held role message for the role the operator suspended to end after the resume", func() bool {
 		return r.count(`select count(*) from outbox where id = $1`, message) == 0
 	})
-	time.Sleep(time.Second)
+	// The row's run ended it undelivered and took no wake (outbox.roleMessage): a launch could still
+	// come only from a start of the role or from the implementer's machine, which has handled every
+	// event posted to it.
+	if starts := r.startRows(issue, claim.RoleImplementer); len(starts) != 0 {
+		t.Fatalf("the held role message's end left the starts %v of %s's implementer, want none", starts, issue)
+	}
+	r.settled(worker)
 
 	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
 		t.Fatalf("the role message was taken %d times for a role the operator suspended, want none", len(sent))
@@ -733,9 +757,13 @@ func TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectA
 		state := r.claim(token).State
 		return state == supervise.StateReady || state == supervise.StateWorking || state == supervise.StateIdle
 	})
-	// The ready's fact is applied after the machine records the ready, in a transaction of its
-	// own; two seconds is ample for it, and what this test reads is the absence of its rows.
-	time.Sleep(2 * time.Second)
+	// The ready's fact is applied after the machine records the ready, in a transaction of its own
+	// (workflowRuntime.applyTerminal) that writes its processed_events row with every row it
+	// queues or deletes: once that row is there, so is all the ready did to the outbox.
+	readyFact := terminalEventID(relaunched, supervise.StateReady)
+	testwait.Eventually(t, "the relaunched spawn's ready fact "+readyFact+" applied", func() bool {
+		return r.count(`select count(*) from processed_events where source = 'supervise' and event_id = $1`, readyFact) == 1
+	})
 
 	after := rowsOf()
 	if _, kept := after[theirs]; !kept {
@@ -920,9 +948,11 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 	before := r.outboxRows(issue)
 	r.pauseProject()
 	r.awaitState(token, supervise.StateSuspended, "the pause stops the ready spawn")
-	// The stop's claim write, which changes no holder and so queues no publication, is committed
-	// before the claim reads suspended; a second of settling is for nothing else.
-	time.Sleep(time.Second)
+	// The stop's claim write, which changes no holder and so queues no publication, commits with
+	// any row it queues (store's putClaim) before the claim reads suspended in the store
+	// (awaitState); the spawn's machine has then handled every event posted to it and ended the work
+	// those started, so no later write of its claim is left to come.
+	r.settled(token)
 
 	if n, lease := holderRows(); n != 1 || lease != theirLease {
 		t.Errorf("after the pause's stop of the spawn the role_holders_publish rows keyed %s = %d with lease %q, want the other project's daemon's one row with its lease %q",
