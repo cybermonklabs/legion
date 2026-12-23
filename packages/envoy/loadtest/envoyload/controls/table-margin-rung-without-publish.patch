@@ -1,0 +1,17 @@
+Control table-margin-rung-without-publish of the fan-out table's margin rows: each rung is read
+without its sender latency, the answer times of the harness's publishes answered in its window,
+so the rows lose a raw value the ladder recorded.
+It must fail the sender-latency and streams row of TestTheFanoutTableReadsEachMarginRung:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachMarginRung$/^each_rung.s_sender_latency' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -581,6 +581,8 @@
+ 		Rung0OfferedCopiesPerS: m.Rungs[0].AllOfferedCopiesPerS / count, Rung0StoredCopiesPerS: m.Rungs[0].AllStoredCopiesPerS / count,
+ 		Rungs: []FanoutTableMarginRung{}, Stop: m.Stop, Correctness: m.Correctness, NoMargin: []string{}}
+ 	for _, rung := range m.Rungs {
++		// Control table-margin-rung-without-publish: each rung is read without its window's sender latency.
++		rung.Publish = nil
+ 		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, SustainedCopiesPerS: min(rung.StoredCopiesPerS, rung.OfferedCopiesPerS),
+ 			SustainedBytesPerS: min(rung.StoredBytesPerS, rung.OfferedBytesPerS)})
+ 	}

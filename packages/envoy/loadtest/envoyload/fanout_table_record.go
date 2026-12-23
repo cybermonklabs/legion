@@ -517,9 +517,12 @@ func (l fanoutMadeLedger) EligibleRecipients(msg StoredMessage) EligibleResult {
 // partition its copies (fanoutMadeMarginRungs) and the mailboxes store them, each spread evenly
 // over the window; each later rung's added sources are those that bring partition 0's offered
 // copies up from rung 0's. It has no connection to any stream, so the ladder's own read of each
-// stream as a window ends fails, and no rung keeps it. Each rung's window measures, on replicas and
-// every NATS server, rise with the rung; the drain after the last rung finishes 40 seconds after
-// it, and the ladder's correctness then holds no failed delivery.
+// stream as a window ends fails, and each rung keeps a made read in its place: ENVOY_CONTROL holds
+// 40 messages and 2 more each rung, ENVOY_MAILBOXES the 90,000 before rung 0 and every copy stored
+// in each window up to its own, and ENVOY_NOTIFICATIONS the 48,000 before rung 0 and every source
+// published in them. Each rung's sender latency answers its window's sources, and its window
+// measures, on replicas and every NATS server, rise with the rung; the drain after the last rung
+// finishes 40 seconds after it, and the ladder's correctness then holds no failed delivery.
 func fanoutMadeMargin(arm string, rampEnd time.Time, replicas []string) (*MarginRecord, error) {
 	spec, err := marginParams(fanoutMadeMarginParams)
 	if err != nil {
@@ -570,9 +573,19 @@ func fanoutMadeMargin(arm string, rampEnd time.Time, replicas []string) (*Margin
 		}
 	}
 	samples := int(spec.Window / (10 * time.Second))
+	var stored, published uint64
 	for k := range l.record.Rungs {
 		r, made, rise := &l.record.Rungs[k], fanoutMadeMarginRungs[k], float64(k)
-		r.FanoutStreams = nil
+		sources := (made.offered + fanoutMadeMarginOtherOffered) / fanoutMadeMarginContexts
+		stored, published = stored+made.stored+fanoutMadeMarginOtherStored, published+sources
+		r.FanoutStreams = map[string]FanoutStreamRead{}
+		for stream, held := range map[string]struct{ messages, size uint64 }{
+			topology.ControlStream: {40 + 2*uint64(k), 380}, native.MailboxStream: {90000 + stored, 1800}, bus.Stream: {48000 + published, 1200},
+		} {
+			r.FanoutStreams[stream] = FanoutStreamRead{Bytes: new(held.messages * held.size), Messages: new(held.messages), MaxBytes: new(int64(1e9)), ReadAt: r.To}
+		}
+		r.Publish = &AnswerSummary{LatencySummary: LatencySummary{Count: int(sources), P50MS: new(4 + rise), P99MS: new(16 + 6*rise), MaxMS: new(36 + 20*rise)},
+			ByStatus: map[string]int{answerPubAck: int(sources)}}
 		r.AddedSources = int(made.offered-fanoutMadeMarginRungs[0].offered) / fanoutMadeMarginContexts
 		deliveries := int(made.offered + fanoutMadeMarginOtherOffered)
 		r.CopyLag = &LatencySummary{Count: deliveries, P50MS: new(60 + 20*rise), P99MS: new(450 + 150*rise), MaxMS: new(1700 + 500*rise)}

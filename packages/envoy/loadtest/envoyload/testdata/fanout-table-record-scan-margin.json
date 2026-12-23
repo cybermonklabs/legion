@@ -1820,6 +1820,35 @@
             "DIRECT.GET": 80000,
             "STREAM.INFO": 40000
           }
+        },
+        "publish": {
+          "count": 800,
+          "p50_ms": 4,
+          "p99_ms": 16,
+          "max_ms": 36,
+          "by_status": {
+            "pub_ack": 800
+          }
+        },
+        "fanout_streams": {
+          "ENVOY_CONTROL": {
+            "bytes": 15200,
+            "messages": 40,
+            "max_bytes": 1000000000,
+            "read_at": "2026-12-21T12:10:00Z"
+          },
+          "ENVOY_MAILBOXES": {
+            "bytes": 170467200,
+            "messages": 94704,
+            "max_bytes": 1000000000,
+            "read_at": "2026-12-21T12:10:00Z"
+          },
+          "ENVOY_NOTIFICATIONS": {
+            "bytes": 58560000,
+            "messages": 48800,
+            "max_bytes": 1000000000,
+            "read_at": "2026-12-21T12:10:00Z"
+          }
         }
       },
       {
@@ -1923,6 +1952,35 @@
           "by_family": {
             "DIRECT.GET": 100000,
             "STREAM.INFO": 50000
+          }
+        },
+        "publish": {
+          "count": 1000,
+          "p50_ms": 5,
+          "p99_ms": 22,
+          "max_ms": 56,
+          "by_status": {
+            "pub_ack": 1000
+          }
+        },
+        "fanout_streams": {
+          "ENVOY_CONTROL": {
+            "bytes": 15960,
+            "messages": 42,
+            "max_bytes": 1000000000,
+            "read_at": "2026-12-21T12:13:00Z"
+          },
+          "ENVOY_MAILBOXES": {
+            "bytes": 180943200,
+            "messages": 100524,
+            "max_bytes": 1000000000,
+            "read_at": "2026-12-21T12:13:00Z"
+          },
+          "ENVOY_NOTIFICATIONS": {
+            "bytes": 59760000,
+            "messages": 49800,
+            "max_bytes": 1000000000,
+            "read_at": "2026-12-21T12:13:00Z"
           }
         }
       },
@@ -2028,6 +2086,35 @@
             "DIRECT.GET": 120000,
             "STREAM.INFO": 60000
           }
+        },
+        "publish": {
+          "count": 1125,
+          "p50_ms": 6,
+          "p99_ms": 28,
+          "max_ms": 76,
+          "by_status": {
+            "pub_ack": 1125
+          }
+        },
+        "fanout_streams": {
+          "ENVOY_CONTROL": {
+            "bytes": 16720,
+            "messages": 44,
+            "max_bytes": 1000000000,
+            "read_at": "2026-12-21T12:16:00Z"
+          },
+          "ENVOY_MAILBOXES": {
+            "bytes": 193039200,
+            "messages": 107244,
+            "max_bytes": 1000000000,
+            "read_at": "2026-12-21T12:16:00Z"
+          },
+          "ENVOY_NOTIFICATIONS": {
+            "bytes": 61110000,
+            "messages": 50925,
+            "max_bytes": 1000000000,
+            "read_at": "2026-12-21T12:16:00Z"
+          }
         }
       },
       {
@@ -2132,6 +2219,35 @@
             "DIRECT.GET": 140000,
             "STREAM.INFO": 70000
           }
+        },
+        "publish": {
+          "count": 1280,
+          "p50_ms": 7,
+          "p99_ms": 34,
+          "max_ms": 96,
+          "by_status": {
+            "pub_ack": 1280
+          }
+        },
+        "fanout_streams": {
+          "ENVOY_CONTROL": {
+            "bytes": 17480,
+            "messages": 46,
+            "max_bytes": 1000000000,
+            "read_at": "2026-12-21T12:19:00Z"
+          },
+          "ENVOY_MAILBOXES": {
+            "bytes": 206431200,
+            "messages": 114684,
+            "max_bytes": 1000000000,
+            "read_at": "2026-12-21T12:19:00Z"
+          },
+          "ENVOY_NOTIFICATIONS": {
+            "bytes": 62646000,
+            "messages": 52205,
+            "max_bytes": 1000000000,
+            "read_at": "2026-12-21T12:19:00Z"
+          }
         }
       },
       {
@@ -2235,6 +2351,35 @@
           "by_family": {
             "DIRECT.GET": 160000,
             "STREAM.INFO": 80000
+          }
+        },
+        "publish": {
+          "count": 1476,
+          "p50_ms": 8,
+          "p99_ms": 40,
+          "max_ms": 116,
+          "by_status": {
+            "pub_ack": 1476
+          }
+        },
+        "fanout_streams": {
+          "ENVOY_CONTROL": {
+            "bytes": 18240,
+            "messages": 48,
+            "max_bytes": 1000000000,
+            "read_at": "2026-12-21T12:22:00Z"
+          },
+          "ENVOY_MAILBOXES": {
+            "bytes": 220147200,
+            "messages": 122304,
+            "max_bytes": 1000000000,
+            "read_at": "2026-12-21T12:22:00Z"
+          },
+          "ENVOY_NOTIFICATIONS": {
+            "bytes": 64417200,
+            "messages": 53681,
+            "max_bytes": 1000000000,
+            "read_at": "2026-12-21T12:22:00Z"
           }
         }
       }

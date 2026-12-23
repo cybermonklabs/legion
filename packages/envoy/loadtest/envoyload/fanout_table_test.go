@@ -819,6 +819,27 @@ func TestTheFanoutTableReadsEachMarginRung(t *testing.T) {
 			}
 		}
 	})
+	t.Run("each rung's sender latency and fan-out's streams as the ladder read them", func(t *testing.T) {
+		t.Parallel()
+		m := fanoutMade(t, margin)
+		got, recorded := fanoutMarginRowOf(t, m), fanoutRecordedRungs(t, m)
+		for i, r := range got.Rungs {
+			if r.Publish == nil || len(r.FanoutStreams) != len(fanoutStreams) || !bytes.Equal(workloadRaw(r.Publish), workloadRaw(recorded[i].Publish)) ||
+				!bytes.Equal(workloadRaw(r.FanoutStreams), workloadRaw(recorded[i].FanoutStreams)) {
+				t.Errorf("rung %d reads sender latency %s and streams %s, want the ladder's %s and %s, a read of each stream fan-out writes",
+					i, workloadRaw(r.Publish), workloadRaw(r.FanoutStreams), workloadRaw(recorded[i].Publish), workloadRaw(recorded[i].FanoutStreams))
+			}
+		}
+		// Rung 2's window answers its 1,125 sources' publishes, and as it ends at 12:16:00
+		// ENVOY_MAILBOXES holds the 17,244 copies rungs 0 to 2 stored beside the 90,000 before them.
+		r := got.Rungs[2]
+		publish := AnswerSummary{LatencySummary: LatencySummary{Count: 1125, P50MS: new(6.0), P99MS: new(28.0), MaxMS: new(76.0)}, ByStatus: map[string]int{answerPubAck: 1125}}
+		mailboxes := FanoutStreamRead{Bytes: new(uint64(107244 * 1800)), Messages: new(uint64(107244)), MaxBytes: new(int64(1e9)), ReadAt: fanoutAt(16, 0)}
+		if !bytes.Equal(workloadRaw(r.Publish), workloadRaw(publish)) || !bytes.Equal(workloadRaw(r.FanoutStreams[native.MailboxStream]), workloadRaw(mailboxes)) {
+			t.Errorf("rung 2 reads sender latency %s and ENVOY_MAILBOXES %s, want %s and %s",
+				workloadRaw(r.Publish), workloadRaw(r.FanoutStreams[native.MailboxStream]), workloadRaw(publish), workloadRaw(mailboxes))
+		}
+	})
 	t.Run("a window that stores an earlier rung's backlog sustains only what it offered", func(t *testing.T) {
 		t.Parallel()
 		// Rung 2's window stores 31.5 copies a second, rung 1's backlog among them, of the 31.25 it
