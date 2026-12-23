@@ -706,7 +706,9 @@ func TestAConversationFileAndItsCopiesKeepExplicitParties(t *testing.T) {
 		`update artifact_versions set project_key = null, parties = null
 			where artifact_id in (select id from artifacts where session_id = 'ses_explicit')`,
 		`update artifact_version_counts set project_key = null, parties = null
-			where artifact_id in (select id from artifacts where session_id = 'ses_explicit')`)
+			where artifact_id in (select id from artifacts where session_id = 'ses_explicit')`,
+		// The first run completed these fills. Restart only the three populations dirtied here.
+		`delete from key_fills where table_name in ('artifacts', 'artifact_versions', 'artifact_version_counts')`)
 	if err := FillKeys(ctx, database, keyTestLog); err != nil {
 		t.Fatalf("fill the placed files: %v", err)
 	}

@@ -9,8 +9,8 @@ body: |-
   `parties`, and block references also store their target's project. A `before insert` trigger on
   each table keys every new row, this release's and the one before's alike; the key fill keys the
   rows stored before the migration, documents first. The keys follow later writes: a session
-  placed in a project or tied to a person after its files were written, with the suggestions whose
-  source is on those files; a citation of a document, an issue or a component written before it;
+  placed in a project after its files were written, with the suggestions whose source is on those
+  files; a citation of a document, an issue or a component written before it;
   and a document renamed, removed or written again under a removed one's id. A citation written
   beside its target's write waits for it, or it for the citation, on a lock of the target's name,
   so neither commits a stale target. A one-time pass of the fill mends the suggestions that went

@@ -2,8 +2,8 @@
 -- for a document of no project.
 --
 -- An issue's or a project's document takes its project_key as its subject_project; a conversation
--- file takes its session's project, else owner session:<id> and parties that session and each
--- person session_owners ties it to (dispatch_keys_of_artifact, 20261218184331). The key trigger
+-- file takes its session's project, else owner session:<id> and parties that session and any
+-- explicit parties stored on the file (dispatch_keys_of_artifact, 20261218184331). The key trigger
 -- artifacts_keys sets them on each insert, and on an update of session_id, issue_key or
 -- project_key, so every row written from this migration on, by this release or the one before, is
 -- keyed by its own insert; store.FillKeys keys the rows stored before it. project_key,
