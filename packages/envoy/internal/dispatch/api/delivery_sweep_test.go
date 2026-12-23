@@ -1352,11 +1352,13 @@ func stallingSweepListener(t *testing.T) (*httptest.Server, *broadcastListener, 
 	return listener, sends, started, letGo
 }
 
-// A pass starts the owed side questions' sends before its settle rounds and settles while they
-// run: each side question lapses at the end of its wait (sideQuestionWait), and settle rounds can
-// last up to the cutoff. The settle round here waits on its issue's owner lock, which the test
-// holds; the sends start all the same, and the round settles while the listener still holds
-// them.
+// A pass clears the side questions whose wait ended and starts the owed side questions' sends
+// before its mention settle rounds, and settles while the sends run: each side question lapses at
+// the end of its wait (sideQuestionWait) and a lapsed one reads unanswered until it is cleared,
+// while the mention rounds can last up to the cutoff. One side question more than the workers
+// waits for a worker to free, and the pass does not wait with it. The mention round here waits on
+// its issue's owner lock, which the test holds; the lapsed side question is cleared and the sends
+// start all the same, and the round settles while the listener still holds the sends.
 func TestAResumePassSendsTheOwedSideQuestionsBeforeItSettles(t *testing.T) {
 	t.Parallel()
 	listener, sends, started, release := stallingSweepListener(t)
@@ -1368,7 +1370,8 @@ func TestAResumePassSendsTheOwedSideQuestionsBeforeItSettles(t *testing.T) {
 	issue := createTestIssue(t, handler, "FIRST", "Side questions before the settle rounds")
 	unsendable := rig.strandMentions(issue, 3, "10 minutes", false)
 	document := createProjectDocument(t, handler, "FIRST", "Glossary", "# Glossary\n\nA word.\n").ID
-	ids := rig.strandSideQuestions(document, deliverySweepWorkers, "30 seconds")
+	ids := rig.strandSideQuestions(document, deliverySweepWorkers+1, "30 seconds")
+	lapsed := rig.strandSideQuestions(document, 1, fmt.Sprintf("%d seconds", int((sideQuestionWait+time.Second).Seconds())))[0]
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -1383,6 +1386,11 @@ func TestAResumePassSendsTheOwedSideQuestionsBeforeItSettles(t *testing.T) {
 	for range deliverySweepWorkers {
 		testwait.Receive(t, "each side question's send to start while the settle round waits on the owner lock", started)
 	}
+	testwait.Until(t, "the lapsed side question to be cleared while the mention round waits on the owner lock", func() (int, bool) {
+		cleared := rig.count(`select count(*) from definitions
+			where id = $1::uuid and not question_owed and writer is null and agent_question is null`, lapsed)
+		return cleared, cleared == 1
+	})
 	if settled := rig.count(`select count(*) from comment_deliveries where state <> 'pending'`); settled != 0 {
 		t.Fatalf("settled attempts while the owner lock is held: %d, want 0", settled)
 	}

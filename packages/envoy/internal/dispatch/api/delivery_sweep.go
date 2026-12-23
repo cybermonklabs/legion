@@ -149,49 +149,52 @@ var (
 // settleOwedDeliveries is one pass of the delivery sweep. It sends no delivery attempt: the
 // attempts that can be sent are the outbox relay's, the intent its write committed or, for one an
 // older build left with no intent, the intent the relay's intent pass adopts it with
-// (adoptOldBuildAttempts in internal/dispatch/outbox). It first reads the side questions still
-// owed (owedSideQuestions) and starts their sends (sendOwedSideQuestions), then, while those
-// sends run, settles every owed attempt nothing can send, every attempt a later attempt of its
-// mention superseded and every owed side question nothing sends any more
-// (settleLapsedSideQuestions), until the cutoff. The sends go first because each side question
-// lapses at the end of its wait (sideQuestionWait), and a pass's settle rounds can last up to its
-// cutoff. The pass returns once every send it started has settled. Only a read, or the update
-// that settles side questions, fails the pass; a send the listener refuses clears its side
-// question, an attempt it could not settle is logged and left to the next pass, and a settlement
-// the cutoff interrupts rolls back and leaves its attempt to a later pass.
+// (adoptOldBuildAttempts in internal/dispatch/outbox). It first clears every owed side question
+// nothing sends any more (settleLapsedSideQuestions), then reads the side questions still owed
+// (owedSideQuestions) and hands them to its send workers (sendOwedSideQuestions), and, while those
+// sends run, settles every owed attempt nothing can send and every attempt a later attempt of its
+// mention superseded, until the cutoff. The side questions go first because each lapses at the
+// end of its wait (sideQuestionWait) and a lapsed one reads unanswered until it is cleared, while
+// the mention rounds can last up to the cutoff. The pass returns once every send it started has
+// settled. Only a read, or the update that settles side questions, fails the pass; a send the
+// listener refuses clears its side question, an attempt it could not settle is logged and left to
+// the next pass, and a settlement the cutoff interrupts rolls back and leaves its attempt to a
+// later pass.
 func (s *server) settleOwedDeliveries(ctx context.Context) error {
 	if s.deps.Envoy == nil || sweepStopped(ctx) {
 		return nil
 	}
 	s.detached.Begin(1)
 	defer s.detached.Done()
+	if err := s.settleLapsedSideQuestions(ctx); err != nil {
+		return sweepPassError(ctx, err)
+	}
 	owed, err := s.owedSideQuestions(ctx)
 	if err != nil {
 		return sweepPassError(ctx, err)
 	}
 	sent := s.sendOwedSideQuestions(ctx, owed)
-	err = s.settleUnsendable(ctx)
+	err = s.settleUnsendableMentions(ctx)
 	sent()
 	return err
 }
 
-// settleUnsendable runs the pass's three settle passes in order, each until the cutoff: the owed
-// attempts nothing can send, the attempts a later attempt of their mention superseded, and the
-// side questions whose wait ended or that an answer reached.
-func (s *server) settleUnsendable(ctx context.Context) error {
+// settleUnsendableMentions runs the pass's two mention settle passes in order, each until the
+// cutoff: the owed attempts nothing can send, then the attempts a later attempt of their mention
+// superseded.
+func (s *server) settleUnsendableMentions(ctx context.Context) error {
 	if err := s.settleUndeliverable(ctx); err != nil {
 		return sweepPassError(ctx, err)
 	}
-	if err := s.settleSupersededMentions(ctx); err != nil {
-		return sweepPassError(ctx, err)
-	}
-	return sweepPassError(ctx, s.settleLapsedSideQuestions(ctx))
+	return sweepPassError(ctx, s.settleSupersededMentions(ctx))
 }
 
 // sendOwedSideQuestions starts the sends of the owed side questions (resumeSideQuestion),
-// deliverySweepWorkers at a time, and returns a wait for every one it started. It hands out no
-// send once the pass reaches its cutoff, and a worker starts none it was handed after the cutoff,
-// so the side questions left are the next pass's. A send that started runs on a context the
+// deliverySweepWorkers at a time, and returns a wait for every one it started. It returns at once:
+// a goroutine of its own hands the side questions to the workers as each frees, so the pass never
+// waits for a worker before its mention rounds. It hands out no send once the pass reaches its
+// cutoff, and a worker starts none it was handed after the cutoff, so the side questions left are
+// the next pass's. A send that started runs on a context the
 // pass's own cancellation and cutoff do not reach, and its record of how the send ended runs on
 // the server's lifetime (settleSideQuestion, recordSideQuestionNotSent), so a pass that stops lets
 // the sends it started finish.
