@@ -126,9 +126,6 @@ if [ -n "$patch" ]; then
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch" || refuse 'patch does not apply to the ref'
 fi
 daemon_module=''
-if daemon_mod=$(GIT_INDEX_FILE="$work/tree.index" git -C "$root" show ':packages/daemon/go.mod' 2>/dev/null); then
-  daemon_module=$(awk '$1 == "module" {gsub(/(^"|"$)/, "", $2); print $2; exit}' <<<"$daemon_mod")
-fi
 step_json='[]'
 for step in "${steps[@]}"; do
   [[ $step != *$'\n'* && $step != *$'\r'* && $step == *:*:* && ${step//[^:]/} == '::' ]] || refuse "invalid step: $step"
@@ -159,10 +156,17 @@ for step in "${steps[@]}"; do
     case "$name" in
       .|..|./*|../*) package_dir=$(realpath -ms --relative-to="$root" -- "$root/$dir/$name") ;;
       /*) package_dir=$(realpath -ms --relative-to=/scratch/src -- "$name") ;;
-      *) package_dir=''
+      */cmd/legion|*/cmd/legion/)
+        package_dir=''
+        if [ ! -e "$work/daemon.go.mod" ] &&
+          GIT_INDEX_FILE="$work/tree.index" git -C "$root" show ':packages/daemon/go.mod' >"$work/daemon.go.mod" 2>/dev/null; then
+          daemon_module=$(GOWORK=off GOTOOLCHAIN=local go mod edit -json "$work/daemon.go.mod" |
+            jq -er '.Module.Path') || refuse 'cannot read the module path of packages/daemon/go.mod in the tested tree'
+        fi
         if [[ -n $daemon_module && ${name%/} = "$daemon_module/cmd/legion" ]]; then
           package_dir=packages/daemon/cmd/legion
         fi ;;
+      *) package_dir='' ;;
     esac
     [[ $package_dir != packages/daemon/cmd/legion ]] || legion_fixtures=true
     package_dirs+=("${package_dir:-$dir/${name%/}}")

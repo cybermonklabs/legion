@@ -139,8 +139,9 @@ The values are stored in the Job specification, the bucket's input `config.json`
 The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_PREPUSH_STRACE`, `LEGION_TEST_NATS_IMAGE_HELPER` and every variable starting with `LEGION_TEST_FIXTURE_`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
-A custom image for a `cmd/legion` step must provide Bazel for the tested checkout's `.bazelversion`.
-The default image uses its preinstalled Bazel rather than downloading Bazel itself.
+A custom image for a `cmd/legion` step must provide Bazel or Bazelisk for the tested checkout's `.bazelversion`.
+On an image with Bazelisk, the Job uses the preinstalled cache only if it has an entry for that Bazel version and the worker's architecture.
+Otherwise Bazelisk downloads Bazel into the Job's writable scratch home.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
 `--deadline` sets the Job deadline in seconds (default `7200`).
 The client waits at most the Job deadline plus `LEGION_DAEMON_GO_JOB_WAIT_SLACK` seconds, including queue time.

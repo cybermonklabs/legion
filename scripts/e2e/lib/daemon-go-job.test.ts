@@ -4274,7 +4274,10 @@ test("a package named with a trailing slash or as . routes its pg_stat tests, an
 
 test("the client selects CLI fixtures for normalized package paths and imports", () => {
   const dir = scratch();
-  const repo = checkout(dir, { "packages/daemon/cmd/legion/BUILD.bazel": "# no pg_stat tests\n" });
+  const repo = checkout(dir, {
+    "packages/daemon/cmd/legion/BUILD.bazel": "# no pg_stat tests\n",
+    "packages/daemon/go.mod": 'module "example.test/daem\\u006fn"\r\n\r\ngo 1.24\r\n',
+  });
   const bin = join(dir, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
@@ -5806,6 +5809,46 @@ test("the runner reports an empty CLI fixture inventory without building", () =>
   expect(result.stderr.toString()).toContain("declares no LEGION_TEST_FIXTURE_ variables");
   expect(existsSync(join(repo, "builds"))).toBe(false);
   expect(existsSync(join(remote, "verdict.tsv"))).toBe(true);
+});
+
+test.each([
+  ["matching", "8.9.0", "image"],
+  ["other architecture", "8.9.1", ""],
+  ["uncached", "9.1.0", ""],
+])("the resolver uses the image cache only on a match (%s)", (_, version, expected) => {
+  requireHostTools("python3");
+  const dir = scratch();
+  const cache = join(dir, "image-bazelisk");
+  const metadata = join(cache, "downloads/metadata/bazelbuild");
+  const arch = process.arch === "arm64" ? "arm64" : "x86_64";
+  const otherArch = arch === "arm64" ? "x86_64" : "arm64";
+  mkdirSync(metadata, { recursive: true });
+  writeFileSync(join(metadata, `bazel-8.9.0-linux-${arch}`), "a".repeat(64));
+  writeFileSync(join(metadata, `bazel-8.9.1-linux-${otherArch}`), "b".repeat(64));
+  writeFileSync(join(dir, ".bazelversion"), `${version}\n`);
+  const tool = join(dirname(stagedRunner(dir)), "scripts/e2e/lib/daemon-go-job-fixtures.py");
+  const result = Bun.spawnSync(
+    [
+      "python3",
+      "-c",
+      `import os, runpy, sys
+from pathlib import Path
+
+cache = Path(sys.argv[2])
+build = runpy.run_path(sys.argv[1])["build_fixtures"]
+build.__globals__["Path"] = lambda path: cache if path == "/opt/bazelisk" else Path(path)
+build.__globals__["fixture_bindings"] = dict
+os.environ.pop("BAZELISK_HOME", None)
+build(False)
+home = os.environ.get("BAZELISK_HOME", "")
+print("image" if home in (str(cache), "/opt/bazelisk") else home)`,
+      tool,
+      cache,
+    ],
+    { cwd: dir, stdout: "pipe", stderr: "pipe" }
+  );
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(result.stdout.toString().trim()).toBe(expected);
 });
 
 test.each([

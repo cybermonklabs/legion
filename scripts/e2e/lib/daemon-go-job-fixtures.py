@@ -46,9 +46,17 @@ def fixture_bindings():
 
 
 def build_fixtures(race):
-    # The Job uses a scratch HOME, not the worker image's home with its Bazelisk config.
-    if Path("/opt/bazelisk").is_dir():
-        os.environ.setdefault("BAZELISK_HOME", "/opt/bazelisk")
+    # Other Bazel versions need the writable scratch home, not the image's read-only cache.
+    home = Path("/opt/bazelisk")
+    version_file = Path(".bazelversion")
+    if version_file.is_file():
+        version = version_file.read_text().strip()
+        machine = os.uname().machine
+        arch = {"aarch64": "arm64", "amd64": "x86_64"}.get(machine, machine)
+        if version and "/" not in version:
+            metadata = home / "downloads/metadata/bazelbuild" / f"bazel-{version}-linux-{arch}"
+            if metadata.is_file():
+                os.environ.setdefault("BAZELISK_HOME", str(home))
     bindings = fixture_bindings()
     if not bindings:
         print(f"{TARGET} declares no {PREFIX} variables", file=sys.stderr)
