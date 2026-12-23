@@ -12,8 +12,7 @@
     "notifications.envoy.deadletter.>",
     "notifications.envoy.agentinput.cut",
     "notifications.envoy.catchup.visibility",
-    "notifications.envoy.retire.>",
-    "notifications.envoy.brokerwake.>"
+    "notifications.envoy.retire.>"
   ],
   "builders": [
     {
@@ -450,10 +449,6 @@
       "args": [""]
     },
     {
-      "fn": "brokerWakeSubject",
-      "args": ["*"]
-    },
-    {
       "fn": "noticeSubject",
       "args": ["infra", "ses_a"]
     },
@@ -464,6 +459,10 @@
     {
       "fn": "noticeSubject",
       "args": ["INFRA", "ses.a"]
+    },
+    {
+      "fn": "brokerWakeSubject",
+      "args": ["*"]
     },
     {
       "fn": "noticeSubject",

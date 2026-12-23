@@ -364,7 +364,7 @@ func TestNativeSubjectVectors(t *testing.T) {
 // project, repository or number is not of its form, and one of a sibling form, the merge-state
 // copy's superseded spelling among them. The rows are the shared parser vectors, whose merge-state
 // rows the TypeScript parseMergeStateSubject runs too.
-func TestEachDirectMailFormParsesItsBuildersSubjectsAndNoOther(t *testing.T) {
+func TestEachPerSessionSubjectParserAnswersTheSharedParserVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
 		Parsers []struct {
@@ -392,16 +392,6 @@ func TestEachDirectMailFormParsesItsBuildersSubjectsAndNoOther(t *testing.T) {
 			t.Errorf("%s(%q) = %q, %t; want %q, %t", row.Fn, row.Subject, got, ok, row.Want, row.Want != nil)
 		}
 	}
-}
-
-func brokerWake(subject string) ([]string, bool) {
-	sid, ok := native.ParseBrokerWakeSubject(subject)
-	return []string{sid}, ok
-}
-
-func notice(subject string) ([]string, bool) {
-	project, sid, ok := native.ParseNoticeSubject(subject)
-	return []string{project, sid}, ok
 }
 
 func mergeState(subject string) ([]string, bool) {

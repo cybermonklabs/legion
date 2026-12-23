@@ -145,6 +145,8 @@ const builders: Record<string, (args: Args) => string> = {
   authorityIndexSubject: () => ENVOY_AUTHORITY_INDEX_SUBJECT,
   agentInputCutSubject: () => AGENT_INPUT_CUT_SUBJECT,
   catchupVisibilitySubject: () => ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+  brokerWakeSubject: (a) => brokerWakeSubject(text(a, 0)),
+  noticeSubject: (a) => noticeSubject(text(a, 0), text(a, 1)),
   presenceKeySubject: (a) => presenceKeySubject(text(a, 0), text(a, 1)),
   legacyPositionKeySubject: (a) => legacyPositionKeySubject(text(a, 0)),
   nativePositionKeySubject: (a) => nativePositionKeySubject(text(a, 0), text(a, 1)),
@@ -152,8 +154,6 @@ const builders: Record<string, (args: Args) => string> = {
   predecessorProgressKeySubject: (a) =>
     predecessorProgressKeySubject(text(a, 0), text(a, 1), text(a, 2)),
   agentInputSubject: (a) => agentInputSubject(text(a, 0), text(a, 1), text(a, 2)),
-  brokerWakeSubject: (a) => brokerWakeSubject(text(a, 0)),
-  noticeSubject: (a) => noticeSubject(text(a, 0), text(a, 1)),
   mergeStateSubject: (a) => mergeStateSubject(text(a, 0), text(a, 1), text(a, 2), text(a, 3)),
   dispatchAgentSubject: (a) => dispatchAgentSubject(text(a, 0), text(a, 1)),
 };

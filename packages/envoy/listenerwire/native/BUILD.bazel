@@ -19,6 +19,7 @@ go_library(
         "gap.go",
         "header.go",
         "json.go",
+        "lane_message_id.go",
         "position.go",
         "presence.go",
         "receipt.go",
@@ -46,11 +47,13 @@ go_test(
         "envelope_vectors_test.go",
         "fanout_marker_vectors_test.go",
         "frames_vectors_test.go",
+        "lane_message_id_vectors_test.go",
         "position_vectors_test.go",
         "presence_vectors_test.go",
         "receipts_vectors_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
+        "subjects_parse_test.go",
         "subjects_vectors_test.go",
         "transfer_roundtrip_test.go",
         "transfer_vectors_test.go",
@@ -65,6 +68,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/envelope.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
         "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/lane-message-id.json",  # keep
         "//packages/contracts:fixtures/envoy-native/position.json",  # keep
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
         "//packages/contracts:fixtures/envoy-native/publisher-source.json",  # keep

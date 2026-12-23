@@ -193,6 +193,9 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
     family: `${ENVOY_NOTICE_PREFIX}>`,
     read: (rest) => ({ project: rest.length >= 2 ? projectOfToken(rest[0]) : NO_PROJECT }),
   },
+  // The secrets broker's wake of one session (`ENVOY_BROKER_WAKE_PREFIX`), which names a session
+  // and no project.
+  { family: `${ENVOY_BROKER_WAKE_PREFIX}>`, read: none },
   // Where a deleted session consumer stopped, which names a session and no project.
   { family: "notifications.envoy.resume.>", read: none },
   // A role a session took from another, named by its claim's key before the previous holder and
@@ -221,7 +224,6 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: AGENT_INPUT_CUT_SUBJECT, read: none },
   { family: ENVOY_CATCHUP_VISIBILITY_SUBJECT, read: none },
   { family: `${ENVOY_RETIRE_PREFIX}>`, read: none },
-  { family: `${ENVOY_BROKER_WAKE_PREFIX}>`, read: none },
   { family: `$KV.${ENVOY_TRANSFERS_BUCKET}.>`, read: none },
 ];
 

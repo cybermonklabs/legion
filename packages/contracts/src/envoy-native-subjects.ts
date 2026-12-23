@@ -578,7 +578,6 @@ export function envoyNativeFamilies(): string[] {
     AGENT_INPUT_CUT_SUBJECT,
     ENVOY_CATCHUP_VISIBILITY_SUBJECT,
     `${ENVOY_RETIRE_PREFIX}>`,
-    `${ENVOY_BROKER_WAKE_PREFIX}>`,
   ];
 }
 

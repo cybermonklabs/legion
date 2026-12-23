@@ -317,7 +317,6 @@ func Families() []string {
 		AgentInputCutSubject,
 		CatchupVisibilitySubject,
 		RetirePrefix + ">",
-		BrokerWakePrefix + ">",
 	}
 }
 

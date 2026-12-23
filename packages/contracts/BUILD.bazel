@@ -511,6 +511,7 @@ exports_files(
         "fixtures/envoy-native/digest.json",
         "fixtures/envoy-native/frames.json",
         "fixtures/envoy-native/inherited-read.json",
+        "fixtures/envoy-native/lane-message-id.json",
         "fixtures/envoy-native/position.json",
         "fixtures/envoy-native/presence.json",
         "fixtures/envoy-native/publisher-source.json",
