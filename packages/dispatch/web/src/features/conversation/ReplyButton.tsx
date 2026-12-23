@@ -4,10 +4,12 @@ import { linkHoverText, linkText } from "../../theme/shell-classes";
 
 export function ReplyButton({
   className = "",
+  comment,
   disabled = false,
   onClick,
 }: {
   className?: string;
+  comment?: string;
   disabled?: boolean;
   onClick: () => void;
 }): ReactNode {
@@ -15,6 +17,7 @@ export function ReplyButton({
     <button
       aria-label="Reply"
       className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8 md:min-w-8 ${linkText} ${linkHoverText} ${className}`}
+      data-comment-reply={comment}
       disabled={disabled}
       onClick={onClick}
       title="Reply"

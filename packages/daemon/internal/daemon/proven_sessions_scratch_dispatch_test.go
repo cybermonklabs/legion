@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// provenSessionsRun is one run of the proof that a project's proven sessions reach from the
-// daemon's role-holder publication to Dispatch's judgment of a managing architect: the walk's rig
-// over one Legion root, whose architect the boot registered, on a Dispatch whose parent-status rule
-// holds the run's project, and whether the project's proven-sessions setting is on. forged is a
-// session the daemon never gave a role. say prints what each check drove and read.
 type provenSessionsRun struct {
 	*stepRecordsRig
 	on        bool
@@ -32,22 +27,14 @@ type provenSessionsRun struct {
 	say       func(format string, args ...any)
 }
 
-// provenSessionsCheck is one check of the proof, named as scripts/e2e/proven-sessions.sh and its
-// page name it. run answers why the check fails, or nil.
 type provenSessionsCheck struct {
 	name           string
 	run            func() error
 	takenInControl bool
 }
 
-// errTaken is a check's failure where Dispatch took the forged write it must refuse: the one
-// failure the control's run must show, which its verdicts tell from every other.
 var errTaken = errors.New("Dispatch took the forged write")
 
-// newProvenSessionsRun sets the run up on proof and scratch, with the project's proven-sessions
-// setting on where on is set and off otherwise. Dispatch judges who writes a child's status only in
-// the projects its parent-status rule lists, so the rig starts Dispatch again with the run's
-// project listed before the daemon boots.
 func newProvenSessionsRun(t *testing.T, proof liveProof, scratch *scratchDispatch, on bool, say func(string, ...any)) *provenSessionsRun {
 	t.Helper()
 	p := &provenSessionsRun{on: on, say: say}
@@ -66,7 +53,6 @@ func newProvenSessionsRun(t *testing.T, proof liveProof, scratch *scratchDispatc
 	return p
 }
 
-// checks is the proof's checks in the order they run. Each runs whatever the one before answered.
 func (p *provenSessionsRun) checks() []provenSessionsCheck {
 	return []provenSessionsCheck{
 		{"proven-sessions-setting", p.setting, false},
@@ -78,7 +64,6 @@ func (p *provenSessionsRun) checks() []provenSessionsCheck {
 	}
 }
 
-// judge lets each caller log its own observations without deciding which failures belong to the control.
 func (p *provenSessionsRun) judge(observe func(provenSessionsCheck) error) error {
 	var unexpected []error
 	for _, check := range p.checks() {
@@ -94,8 +79,6 @@ func (p *provenSessionsRun) judge(observe func(provenSessionsCheck) error) error
 	return errors.Join(unexpected...)
 }
 
-// provenSessionsEvent is one event of an issue's Dispatch event log, its actor with the proven mark
-// Dispatch sets where the credential proved the actor's session.
 type provenSessionsEvent struct {
 	Seq   int64  `json:"seq"`
 	Type  string `json:"type"`
@@ -107,7 +90,6 @@ type provenSessionsEvent struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
-// setting reads the project's proven-sessions setting back from Dispatch's project list.
 func (p *provenSessionsRun) setting() error {
 	var projects []struct {
 		Key            string `json:"key"`
@@ -128,8 +110,6 @@ func (p *provenSessionsRun) setting() error {
 	return fmt.Errorf("GET /api/v1/projects lists no project %s", p.cfg.Project)
 }
 
-// daemonPublication waits for the daemon's publication of the root's role holders that names the
-// architect's session, and requires its event to name the daemon's own session, proven.
 func (p *provenSessionsRun) daemonPublication() error {
 	daemon := dispatch.DaemonSession(p.cfg.Project)
 	var published *provenSessionsEvent
@@ -165,8 +145,6 @@ func (p *provenSessionsRun) daemonPublication() error {
 	return nil
 }
 
-// architectTodo has the root's architect, on a broker token that proves its session, set a new
-// child of the root to todo, and requires Dispatch to take it and to record the architect, proven.
 func (p *provenSessionsRun) architectTodo() error {
 	child, err := p.child("Harbor crane inspection")
 	if err != nil {
@@ -194,10 +172,6 @@ func (p *provenSessionsRun) architectTodo() error {
 	return fmt.Errorf("%s's event log holds no event of its todo", child)
 }
 
-// forgedRoleHolders publishes the root's role holders with the forged session among its architects
-// on the shared token, named as the daemon's session, which proves no session, and requires
-// Dispatch to refuse it 403 ROLE_HOLDER_NOT_PROVEN and to store no forged holder. It fails with
-// errTaken where Dispatch answered 200 and stored the forged architect.
 func (p *provenSessionsRun) forgedRoleHolders() error {
 	holders, err := p.roleHolders(p.key)
 	if err != nil {
@@ -224,9 +198,6 @@ func (p *provenSessionsRun) forgedRoleHolders() error {
 		status, answerNote(answer), p.forged, storedForged)
 }
 
-// forgedArchitectTodo has the forged session, on a broker token that proves it, set a new child of
-// the root to todo, and requires Dispatch to refuse it 403 STATUS_WRITE_NOT_PERMITTED and to leave
-// the child as it was.
 func (p *provenSessionsRun) forgedArchitectTodo() error {
 	child, err := p.child("Glacier survey notes")
 	if err != nil {
@@ -237,9 +208,6 @@ func (p *provenSessionsRun) forgedArchitectTodo() error {
 	})
 }
 
-// namedArchitectTodo has the shared token name the root's real architect in its body and set a new
-// child of the root to todo, and requires Dispatch to refuse it 403 STATUS_WRITE_NOT_PERMITTED: a
-// name proves no session, whatever the project's setting.
 func (p *provenSessionsRun) namedArchitectTodo() error {
 	child, err := p.child("Orchard irrigation plan")
 	if err != nil {
@@ -252,9 +220,6 @@ func (p *provenSessionsRun) namedArchitectTodo() error {
 	})
 }
 
-// refusedTodo sends write, who's todo on child, and requires Dispatch to refuse it 403
-// STATUS_WRITE_NOT_PERMITTED, with child still in triage and its event log unchanged. It fails with
-// errTaken where Dispatch answered 200 and child stands todo.
 func (p *provenSessionsRun) refusedTodo(child, who string, write func() (int, []byte)) error {
 	before, err := p.events(child)
 	if err != nil {
@@ -282,8 +247,6 @@ func (p *provenSessionsRun) refusedTodo(child, who string, write func() (int, []
 		who, child, status, answerNote(answer), child, issue.Status, len(after), len(before), child)
 }
 
-// child creates an issue titled title under the root as the run's person, in triage, and answers
-// its key.
 func (p *provenSessionsRun) child(title string) (string, error) {
 	status, answer := p.dispatchRequest(http.MethodPost, "/api/v1/issues", map[string]any{"project": p.cfg.Project, "title": title, "parent": p.key},
 		"X-Dispatch-User", "step-records")
@@ -298,14 +261,12 @@ func (p *provenSessionsRun) child(title string) (string, error) {
 	return created.Key, nil
 }
 
-// events is key's whole Dispatch event log, oldest first, as the run's person reads it.
 func (p *provenSessionsRun) events(key string) ([]provenSessionsEvent, error) {
 	var events []provenSessionsEvent
 	err := p.personRead("/api/v1/issues/"+key+"/events", &events)
 	return events, err
 }
 
-// roleHolders is key's role-holder set by session, as the run's person reads it.
 func (p *provenSessionsRun) roleHolders(key string) ([]dispatch.RoleHolder, error) {
 	var set struct {
 		Holders []dispatch.RoleHolder `json:"holders"`
@@ -314,9 +275,6 @@ func (p *provenSessionsRun) roleHolders(key string) ([]dispatch.RoleHolder, erro
 	return set.Holders, err
 }
 
-// provenAs sends body to Dispatch on a token the package's broker mints for session, naming the
-// run's project, as a Legion pod's exchange mints its role's token, under DPoP with a proof of a key
-// of the call's own, and answers the status and the body.
 func (p *provenSessionsRun) provenAs(session, method, path string, body any) (int, []byte) {
 	t := p.t
 	t.Helper()
@@ -331,7 +289,6 @@ func (p *provenSessionsRun) provenAs(session, method, path string, body any) (in
 	})
 }
 
-// refusalCode is the code of a Dispatch refusal's body, "" for a body that names none.
 func refusalCode(answer []byte) string {
 	var refusal struct {
 		Code string `json:"code"`
@@ -340,7 +297,6 @@ func refusalCode(answer []byte) string {
 	return refusal.Code
 }
 
-// answerNote is answer as a check's note and failure print it: its first 300 bytes, on one line.
 func answerNote(answer []byte) string {
 	if len(answer) > 300 {
 		return string(answer[:300]) + "…"

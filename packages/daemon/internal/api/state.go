@@ -39,135 +39,30 @@ const Unrecorded = stateevent.Unrecorded
 
 // State is the daemon's own facts, and nothing another system owns (spec: State and store).
 type State struct {
-	Daemon DaemonInfo `json:"daemon"`
-	// Contract is the contract this body was built at and the contract the shaping served the
-	// caller (ContractView): the two numbers the serving-down's own log line names (shaping.go's
-	// stateFor). Absent from a body served to a caller below the contract that added it;
-	// written on every other body, the operator's `legion state --json` among them, which is
-	// served whole and says by this which contract it was built at.
-	Contract            *ContractView        `json:"contract,omitempty"`
-	Admission           Admission            `json:"admission"`
-	Issues              map[string]Issue     `json:"issues"`
-	PendingStatusWrites []PendingStatusWrite `json:"pendingStatusWrites"`
-	// HeldOutboxRows is every due lifecycle outbox row held behind its issue's running lifecycle
-	// row (record.Store.HeldRows), in the order the store lists them: next_at, then id. Never null;
-	// empty while every due lifecycle row runs (contract 28).
-	HeldOutboxRows []HeldOutboxRow `json:"heldOutboxRows"`
-	// StrandedClaims is every claim nothing will wake (workflow.Stranded), by issue and then
-	// role: the trees that will not move again until someone acts. Never null; empty while every
-	// claim is running or waits on something that will wake it.
-	StrandedClaims []StrandedClaim `json:"strandedClaims"`
-	// WakesWaiting is every wake the daemon's pacing holds until its turn
-	// (worker_wakes_per_minute), in claim order: the wave a restart, a re-admission or a
-	// stale-plugin refresh raised, as far as it has not gone out. It is the two places a wake
-	// waits read as one list — the launches and refresh relaunches the machines hold
-	// (supervise.ClaimView.WakeWaiting) and the catch-ups waiting on their outbox rows
-	// (WakesWaitingOf, PacedWakes). A launch held out of the pacing for its claim's failed
-	// launches (`launch-held`) is no such wake and is not listed: it takes no turn, and only its
-	// claim's view names it (ClaimView.Wake). Never null; empty while nothing waits, which is
-	// every moment outside a wave. With `daemon.startedAt` and ClaimsToRefresh it is what says
-	// whether a wave is still running.
-	WakesWaiting []WakeWaiting `json:"wakesWaiting"`
-	// ClaimsToRefresh is how many claims the stale-plugin lane still has to relaunch onto this
-	// daemon's plugin: a claim with a recorded session, whose process holds a capability, whose
-	// recorded plugin contract is not DaemonAPIVersion, that is in no pod update round, and whose
-	// launch installs a plugin — the set the daemon's own pass walks
-	// (daemon's refreshStalePlugins). Always a number, never null, and 0 when the lane has
-	// nothing left, which is every moment outside a wave (contract 73).
-	//
-	// It is what `wakesWaiting` alone cannot say. The lane holds at most one minute of the
-	// pacing at a time (supervise.RefreshGate), so the wakes waiting are what it has admitted,
-	// never what it has left; a reader of the 2026-11-10 wave counted 395 live processes on the
-	// old contract against about 600 of the lane's wakes and nothing in the body reconciled the
-	// two (dispatch://INFRA-2712 R4).
-	//
-	// A daemon that can relaunch onto no plugin at all is in the count like any other: the
-	// number stands at what that lane cannot act on, beside the Error line such a daemon writes
-	// for each of those claims (supervise.NoPluginSourceMessage).
-	ClaimsToRefresh int `json:"claimsToRefresh"`
-	// Paused is the project's open pause while the project is paused (dispatch://INFRA-3759,
-	// decision 25): who paused, since when and why, the claims whose stop it still waits on, and
-	// every row it holds (PausedView, PauseStateTx). Absent while the project runs, and from a body
-	// served a caller below pauseContract (shaping.go's withoutPause).
-	Paused *PausedView `json:"paused,omitempty"`
-	// LastPause is the project's newest ended pause while the project runs, with who ended it and
-	// when; absent while the project is paused, before any pause has ended, and from a body served
-	// a caller below pauseContract.
-	LastPause *PauseView `json:"lastPause,omitempty"`
-	// ControllerLocator is the project's controller, absent until a session registers as it: with
-	// the capability `legion controller start` fetched, or, under `controller: daemon`, with the boot
-	// token of the daemon's own controller launch.
-	ControllerLocator *ControllerLocator `json:"controllerLocator,omitempty"`
-	// AgentSecretsLogin is the daemon's own agent-secrets token login
-	// (runtime.kubernetes.agent_secrets), absent when the deployment configures
-	// no broker.
-	AgentSecretsLogin *AgentSecretsLoginView `json:"agentSecretsLogin,omitempty"`
-	// DispatchCredential is the daemon's own Dispatch credential under dispatch_token_broker and
-	// the two counts a deployment reads before it removes dispatch_token_transition_file
-	// (DispatchCredentialView), absent when the setting is off (contract 275).
-	DispatchCredential *DispatchCredentialView `json:"dispatchCredential,omitempty"`
-	// Capabilities is the deployment's capability report (capabilities.Deployment.Report), one row
-	// per capability in the table's order: what the worker image was probed for, what the live
-	// sessions' reports prove (present), fail (open) or have not reported yet (unchecked), what a
-	// cited issue withholds, and what the deployment's own configuration closes, decides or leaves open
-	// — each open deployment row with the legion.yaml line that records a decision. Never null; a
-	// gap is reported here, never refused (contract 16).
-	Capabilities []CapabilityState `json:"capabilities"`
-	// Repositories is the repositories the project's live records name, each with what GitHub and
-	// Dispatch answered of it and its cache, the ones of them Dispatch's webhook App is not known to
-	// be installed on, and the caches of repositories no live record names (RepositoriesView). Never
-	// null: a daemon with no workflow reports none.
-	Repositories RepositoriesView `json:"repositories"`
-	// Settings is the daemon's resolved legion.yaml with every credential, credential source and
-	// credential file path left out, keyed as the file is (SettingsOf). Required, never null
-	// inside: every collection in it is emitted non-nil (contract 35).
-	Settings Settings `json:"settings"`
-	// Consumers is the lag of the daemon's durable consumers (ConsumerLagView), read from
-	// NATS at the request after the state's transaction commits, so no NATS read holds the
-	// snapshot open. Never null: a daemon with no workflow has none (contract 43).
-	Consumers []ConsumerLagView `json:"consumers"`
-	// LowestPluginContract is the lowest plugin contract among the claims of the project whose
-	// locator names a pod and that record one — the claims that hold a process, which are the
-	// ones a plugin reads this daemon's answers from (api's lowestPluginContract). Absent where
-	// no such claim exists, which is a project with nothing running.
-	//
-	// It is the number that says which shapes the serving-down must still cover, and the one to
-	// read before the floor this daemon shapes an answer from (ServingFloor) is raised: no claim
-	// holding a process reads below it. A claim that is suspended, failed or retired gave its
-	// locator up with its process and lowers it by nothing, however old the plugin it last
-	// recorded (contract 193).
-	LowestPluginContract *int `json:"lowestPluginContract,omitempty"`
-	// IntakeGiveUps is the intake's open give-ups: the messages it gave up on that no replay or
-	// discard has closed, counted per consumer with the newest stream sequence among each
-	// consumer's (the `throughSeq` a bulk replay or discard of them all names), and the newest of
-	// them listed (IntakeGiveUpsView). Always written, its lists empty rather than null; a daemon
-	// with no workflow has none, and a body served a caller below intakeGiveUpsContract carries no
-	// such key (shaping.go's withoutIntakeGiveUps, contract 228).
-	IntakeGiveUps IntakeGiveUpsView `json:"intakeGiveUps"`
-	// ProjectRelease is the newest project release of the project (a
-	// released daemon still serves its API, and `legion state --json` shows the release and its
-	// result): its record's id, times and bound, who ended it, and its result as the release last
-	// recorded it, the same body its own `GET /legion/v1/operator/project/release` answers.
-	// Absent while no release of the project was ever recorded, and from a body served a caller
-	// below the project release entry's number (entryNumber(projectReleaseContract), shaping.go's
-	// withoutProjectRelease).
-	ProjectRelease *ProjectReleaseResponse `json:"projectRelease,omitempty"`
-	// wakesWaitingHidden is set on the copy the state route serves a caller whose plugin is older
-	// than the contract that added WakesWaiting (api's withoutWakesWaiting, below shaping.go's
-	// wakesWaitingContract): that reader knows no `wakesWaiting` and refuses the key as surely
-	// when it is empty as when it names a wake, so MarshalJSON leaves the key off that one body
-	// rather than writing it empty, as Admission.treesHidden does for `trees`.
-	wakesWaitingHidden bool
-	// claimsToRefreshHidden is the same for ClaimsToRefresh, set on the copy the route serves a
-	// caller below shaping.go's claimsToRefreshContract (api's withoutClaimsToRefresh): the count
-	// is written on every other body, 0 included, and a strict reader before that contract
-	// refuses the key when it is zero as surely as when it names a number, so MarshalJSON
-	// leaves it off that one body. The two flags compose on one body: a caller below
-	// wakesWaitingContract is below this contract too, and is served neither key.
+	Daemon                DaemonInfo              `json:"daemon"`
+	Contract              *ContractView           `json:"contract,omitempty"`
+	Admission             Admission               `json:"admission"`
+	Issues                map[string]Issue        `json:"issues"`
+	PendingStatusWrites   []PendingStatusWrite    `json:"pendingStatusWrites"`
+	HeldOutboxRows        []HeldOutboxRow         `json:"heldOutboxRows"`
+	StrandedClaims        []StrandedClaim         `json:"strandedClaims"`
+	WakesWaiting          []WakeWaiting           `json:"wakesWaiting"`
+	ClaimsToRefresh       int                     `json:"claimsToRefresh"`
+	Paused                *PausedView             `json:"paused,omitempty"`
+	LastPause             *PauseView              `json:"lastPause,omitempty"`
+	ControllerLocator     *ControllerLocator      `json:"controllerLocator,omitempty"`
+	AgentSecretsLogin     *AgentSecretsLoginView  `json:"agentSecretsLogin,omitempty"`
+	DispatchCredential    *DispatchCredentialView `json:"dispatchCredential,omitempty"`
+	Capabilities          []CapabilityState       `json:"capabilities"`
+	Repositories          RepositoriesView        `json:"repositories"`
+	Settings              Settings                `json:"settings"`
+	Consumers             []ConsumerLagView       `json:"consumers"`
+	LowestPluginContract  *int                    `json:"lowestPluginContract,omitempty"`
+	IntakeGiveUps         IntakeGiveUpsView       `json:"intakeGiveUps"`
+	ProjectRelease        *ProjectReleaseResponse `json:"projectRelease,omitempty"`
+	wakesWaitingHidden    bool
 	claimsToRefreshHidden bool
-	// intakeGiveUpsHidden is the same for IntakeGiveUps, set on the copy the route serves a caller
-	// below shaping.go's intakeGiveUpsContract (api's withoutIntakeGiveUps).
-	intakeGiveUpsHidden bool
+	intakeGiveUpsHidden   bool
 }
 
 // ClaimsToRefreshField is the name ClaimsToRefresh carries on the wire, read from here by the
@@ -343,8 +238,6 @@ func (r LiveRepositoryView) NotInstalled() string {
 	return appauth.NotInstalledOn(missing, r.servedName())
 }
 
-// servedName is the name r is served under: ServedAs where the rename rule serves it under the
-// other name of its configured pair, else Repo.
 func (r LiveRepositoryView) servedName() string { return cmp.Or(r.ServedAs, r.Repo) }
 
 // AppInstallationsView is each role App's installation on one repository, which is what decides
@@ -399,8 +292,6 @@ func (r RepositoriesView) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// repositoriesAt152 is the repositories block as contract 152 wrote it, which a plugin of that
-// contract, or of one before it, requires whole: every list sorted and never null.
 type repositoriesAt152 struct {
 	Owners            []string                 `json:"owners"`
 	Mapped            []servedRepositoryAt152  `json:"mapped"`
@@ -409,10 +300,6 @@ type repositoriesAt152 struct {
 	Caches            []CacheView              `json:"caches"`
 }
 
-// servedRepositoryAt152 is an entry of contract 152's `mapped`: a repository both role Apps are
-// installed on, under the name it is served under, with `default`, which that contract's schema
-// requires and which the daemon no longer knows, so it is false on every entry, and Apps, absent
-// only on a block served a caller below repositoryAppsContract (at152).
 type servedRepositoryAt152 struct {
 	Repo    string                `json:"repo"`
 	Default bool                  `json:"default"`
@@ -420,8 +307,6 @@ type servedRepositoryAt152 struct {
 	Cache   *CacheView            `json:"cache,omitempty"`
 }
 
-// refusedRepositoryAt152 is an entry of contract 152's `refused`: a repository a role App is not
-// known to be installed on, with why, and Apps where GitHub answered both reads.
 type refusedRepositoryAt152 struct {
 	Repo   string                `json:"repo"`
 	Reason string                `json:"reason"`
@@ -437,17 +322,8 @@ type WebhookAppGapView struct {
 	Reason string `json:"reason"`
 }
 
-// notAnsweredAt152 is the reason contract 152's `refused` gives a repository GitHub has neither
-// refused nor answered both role Apps' installation reads of yet.
 const notAnsweredAt152 = "GitHub has not answered for it yet"
 
-// at152 is r in contract 152's shape, written from r's entries alone: owners, the lowercased
-// owner of the name each entry both role Apps are installed on is served under, once each and
-// sorted; mapped, each of those entries under that name, with its Apps and its cache and a false
-// `default`, sorted by that name; refused, each other entry under its own name, with its Apps
-// where GitHub answered both reads and why — its ReadError, the Apps not installed on it
-// (NotInstalled), or GitHub's answer not come yet; and withoutWebhookApp and caches, as r holds
-// them. On a block whose appsHidden is set, no entry of mapped or refused carries `apps`.
 func (r RepositoriesView) at152() repositoriesAt152 {
 	block := repositoriesAt152{
 		Owners: []string{}, Mapped: []servedRepositoryAt152{}, Refused: []refusedRepositoryAt152{},
@@ -517,13 +393,11 @@ func CapabilityStatesOf(report []capabilities.State) []CapabilityState {
 // names that session as the controller role's holder within the liveness window
 // (`controller.Prober`).
 type ControllerLocator struct {
-	Runtime      string    `json:"runtime"`
-	External     bool      `json:"external"`
-	SessionID    string    `json:"sessionId"`
-	RegisteredAt time.Time `json:"registeredAt"`
-	// PluginContract is the contract the registered session's plugin declared, 0 when none
-	// recorded, always emitted.
-	PluginContract int `json:"pluginContract"`
+	Runtime        string    `json:"runtime"`
+	External       bool      `json:"external"`
+	SessionID      string    `json:"sessionId"`
+	RegisteredAt   time.Time `json:"registeredAt"`
+	PluginContract int       `json:"pluginContract"`
 }
 
 // ControllerLocatorOf is record as the state shows it under the runtime runtimeName names: the
@@ -647,30 +521,9 @@ type DaemonInfo struct {
 	Boots         int       `json:"boots"`
 	FirstBootAt   time.Time `json:"firstBootAt"`
 	StartedAt     time.Time `json:"startedAt"`
-	// StateSeq is the sequence of the newest state event the project's daemon committed
-	// (record.Store.StatePublication, state_publication.last_seq), read in the same
-	// repeatable-read snapshot as the rest of the body: every state event at or below it is in
-	// this body and every event above it is not, so a reader of the state events starts after this
-	// body at StateSeq + 1, with nothing lost and nothing applied twice. The route's source sets it
-	// on every body, 0 while the project has no state row; it is a pointer so that the one body
-	// without it is the one stateSeqContract's narrowing serves a caller below that entry's number
-	// (withoutStateSeq), not a 0 a reader would take for a sequence.
-	StateSeq *int64 `json:"stateSeq,omitempty"`
-	// StateID is the id of the store the state events are counted in (state_publication.store_id),
-	// read in the same read as StateSeq: the commit trigger makes it at the project's first state
-	// row and nothing changes it after, and every state message carries it, so a reader that took
-	// this body as its starting point applies only messages whose `stateId` is this one. It is
-	// empty, and left off the wire, while the project has no state row, and stateSeqContract's
-	// narrowing leaves it off with StateSeq.
-	StateID string `json:"stateId,omitempty"`
-	// StateRun is the id of the daemon run that serves this body, minted once at the process's
-	// start, which is the `run` every state message that run publishes carries. A reader that took
-	// this body as its starting point takes it as the run of that starting point: a boot event of
-	// this run at or below StateSeq is one the body already holds, not a daemon whose sequence went
-	// back. Only a daemon whose state events are on (one with a workflow) serves it; it is empty,
-	// and left off the wire, from any other, and stateSeqContract's narrowing leaves it off with
-	// StateSeq.
-	StateRun string `json:"stateRun,omitempty"`
+	StateSeq      *int64    `json:"stateSeq,omitempty"`
+	StateID       string    `json:"stateId,omitempty"`
+	StateRun      string    `json:"stateRun,omitempty"`
 }
 
 // ContractView is the mark of the serving-down: the contract this body was built at and the
@@ -699,85 +552,18 @@ type ContractView struct {
 // Admission is the issue cap and the issues under it, in Dispatch rank order. Concurrency is
 // capped on issues, never on workers, so there is no worker queue here.
 type Admission struct {
-	Cap int `json:"cap"`
-	// P0Holders is how many of the issues holding a slot admission treats as P0 (record.HoldersOf,
-	// record.Issue.StartsNow): Dispatch resolves them to P0 (own or inherited), or with an older
-	// Dispatch release that sends no `resolved_priority` their own priority is P0. They start and
-	// hold their slot outside the cap, so the cap counts the other holders of `active` alone (R10
-	// of dispatch://INFRA-3199). Every body at p0BoundContract carries it, 0 included; a body
-	// served a caller below that contract leaves it out (shaping.go's withoutP0Start).
-	P0Holders *int `json:"p0Holders,omitempty"`
-	// P0Bound is the P0 bound in force, legion.yaml's and the live value that stands, with who set
-	// it and when (P0BoundView, P0BoundStateTx). Every body the daemon's state route serves at
-	// p0BoundContract carries it; a body served a caller below that contract leaves it out.
-	P0Bound *P0BoundView `json:"p0Bound,omitempty"`
-	// Active is every issue holding an admission slot, a child as much as a root. The cap counts
-	// the issues the daemon has started rather than the trees (dispatch://INFRA-980), so one tree
-	// with three slot holders has three entries here. A slot holder can be at work, held or
-	// waiting on a person. In accepting, retro and merging an issue keeps a slot only with a live
-	// approval binding (record.SlotRule.KeepsSlotAt). An issue at work in those phases without
-	// that binding is in neither `active` nor `waiting`. Neither is an issue in verifying, whose
-	// merge out of merging ended its binding and which keeps no slot, nor one that is done or out
-	// of the workflow.
-	// A step after accepting that requires a slot waits for one if the issue does not already hold
-	// one.
-	// An issue released to wait on another issue holds no slot while it waits
-	// (record.Issue.ReleasedForWaitAt, admit.releaseSlotsForWaits). It stands in `waiting` and
-	// `blocked`, unlike a parked issue, which stands in none of the three lists. Not every wait
-	// releases a slot. In particular, under the daemon's rule a wait in accepting, retro or
-	// merging gives no slot back (blockers.waitsOf).
-	Active []string `json:"active"`
-	// Waiting is the admission line. Dispatch's decision orders the bands and the new starts
-	// in each band. Within a band, returned work comes first, oldest first. Without a current
-	// decision the list shows the waiting members but gives no admission order. It includes roots
-	// and children, for the same reason `active` does. An owed start in it holds no row
-	// and waits for one, as does an issue released for what it waits
-	// on; an issue in it that holds a row already (the kinds record.LineEntry.Holds names)
-	// stands in both lists until the pass that promotes it, which takes no second row.
-	Waiting []string `json:"waiting"`
-	// Trees is the root of every live tree the daemon judges (record.TreeLive), sorted by key: a
-	// tree whose lifecycle stands open under the workflow and does not linger, one whose root
-	// waits in the line, and one whose root waits on a person. A slot is no longer one per tree,
-	// so a live tree can hold no slot at all — a root still waiting in the line for its tree to
-	// be opened holds none, and neither does a child of it — and `active` alone no longer tells
-	// a reader such as the controller which trees run. Never null; empty when no tree is live.
-	Trees []string `json:"trees,omitzero"`
-	// Blocked is every issue Legion waits on a Dispatch issue nobody has finished for
-	// (INFRA-225), by issue key: a waiting root admission skips, a child the workflow holds at
-	// `admitted`, and an issue the daemon has started that gave its slot back for the wait,
-	// together in one list, each with what it still waits on. A blocked issue the line carries
-	// is in Waiting too. Never null; empty when nothing waits on a link.
-	Blocked []BlockedIssue `json:"blocked"`
-	// Held is every issue the daemon's record holds in the workflow that stands in neither
-	// `active` nor `waiting`: the work the daemon runs nothing of and queues nowhere, each row
-	// carrying the one word for why (record.HeldReason) and the issues that hold it, sorted by
-	// issue key. It is the other half of the three lists above — a reader that has `active`,
-	// `waiting` and this one has every issue of the workflow and what each is doing — so the
-	// list names no issue `active` or `waiting` names. `heldBy` is absent where no issue holds
-	// the one that waits: a root whose Legion label is off, a task that was stopped
-	// (`task_stopped`), an issue none of the other words is true of, or an issue in accepting, retro or merging
-	// under `at_work`, which no other issue holds (record.HeldAtWork says which issues read it).
-	// Never null; empty when every issue of the workflow runs or waits in the line.
-	Held []HeldIssue `json:"held,omitzero"`
-	// Rank is the last decision read from Dispatch and why it cannot be used, if it cannot.
-	Rank *AdmissionRankView `json:"rank,omitempty"`
-	// Slots is what the slots in use are spent on (SlotsReading): the holders counted by what
-	// each is doing (record.HolderState), the two readings of started work that waits without a
-	// slot, the holders that rank below the first issue that waits for one, and the sentence
-	// `legion state` prints for it as the first line after its admission count. The controller's
-	// tick notice carries the same reading (record.Notice.Slots). Absent where the daemon read
-	// none.
-	Slots *SlotsReading `json:"slots,omitempty"`
-	// treesHidden is set on the copy the state route serves a caller whose plugin is older than
-	// the contract that added Trees (api's withoutTrees, below shaping.go's treeContract): that
-	// reader knows no `trees` and refuses the key as surely when it is empty as when it names a
-	// tree, so MarshalJSON leaves the key off that one body rather than writing it empty.
+	Cap         int                `json:"cap"`
+	P0Holders   *int               `json:"p0Holders,omitempty"`
+	P0Bound     *P0BoundView       `json:"p0Bound,omitempty"`
+	Active      []string           `json:"active"`
+	Waiting     []string           `json:"waiting"`
+	Trees       []string           `json:"trees,omitzero"`
+	Blocked     []BlockedIssue     `json:"blocked"`
+	Held        []HeldIssue        `json:"held,omitzero"`
+	Rank        *AdmissionRankView `json:"rank,omitempty"`
+	Slots       *SlotsReading      `json:"slots,omitempty"`
 	treesHidden bool
-	// heldHidden is the same for Held: it is set on the copy served a caller whose plugin is
-	// older than the contract that added the list (api's withoutHeld, below shaping.go's
-	// heldContract), whose reader refuses `held` emptied as surely as filled, so MarshalJSON
-	// leaves that key off too.
-	heldHidden bool
+	heldHidden  bool
 }
 
 // AdmissionRankView is the same rank object the admission pass publishes.
@@ -845,379 +631,66 @@ func AdmissionOf(block record.AdmissionBlock) Admission {
 }
 
 type Issue struct {
-	Key        string      `json:"key"`
-	Generation uint64      `json:"generation"`
-	Phase      phase.Phase `json:"phase"`
-	// StepRole is the role that works the issue's running step where the issue stands at step or
-	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the issue's plan,
-	// which no phase names, so the phase alone does not say who works the issue.
-	// Absent at every other phase, whose role is Legion's own step's there: each running task's
-	// TaskView.PhaseEntryRole names it.
-	StepRole string `json:"stepRole,omitempty"`
-	// Status is the status the daemon means the issue to have and writes to Dispatch
-	// (record.Issue.Status). It is not the status Dispatch shows: that is
-	// record.Issue.DispatchStatus, which this state does not carry. The two differ while a status
-	// write is queued, and go on differing where one was lost until the status repair puts it
-	// back, so a reader who wants the status Dispatch shows must read Dispatch.
-	Status string `json:"status"`
-	// Tree is the key of the root of the issue's tree, which equals Key on a root. Since a child
-	// holds a slot of its own, neither `admission.active` nor `admission.waiting` says any more
-	// which tree an issue belongs to, and a reader needs it to tell a child from a root and to
-	// find the members of a tree that lingers. Absent on an issue the workflow does not record
-	// (an operator's claim, Unrecorded), which stands in no tree.
-	Tree string `json:"tree,omitempty"`
-	// Rank is the issue's Dispatch board rank (record.Issue.Rank) and RootRank its tree root's.
-	// Absent where the record holds no rank, and on an issue the workflow does not record.
-	Rank     string `json:"rank,omitempty"`
-	RootRank string `json:"rootRank,omitempty"`
-	// TreeRuns is whether the tree this root roots is running under the workflow, as the daemon's
-	// own rule answers it (record.TreeRuns): its lifecycle stands open under the workflow, the
-	// root does not linger, and the root does not wait in the line for that tree to be opened
-	// (record.QueuedRoot). It is on every root the record holds of this daemon's project and on
-	// no other issue, since no other field of the record decides it in every case: a root a
-	// re-admission left at todo waiting for a slot runs nothing whatever its architect's claim
-	// reads, and a root a person answered runs while it waits in the line for its resume
-	// (dispatch://INFRA-3320, R4). A pointer, so a tree that does not run writes `false`. It is
-	// absent from the body the route serves a caller below gateBasisContract (api's stateFor,
-	// withoutGateBasis).
-	TreeRuns *bool `json:"treeRuns,omitempty"`
-	// Repo is the repository (owner/name) the issue targets and DefaultBranch that repository's
-	// default branch, both taken when the daemon first recorded the issue and kept after, except
-	// that a correction of the issue's repository moves both (RepoBefore below) and the daemon's
-	// one-time rename pass writes a `repository_renames` pair's `to` over Repo.
-	// Both are absent on an issue the workflow does not record (an operator's claim, Unrecorded).
-	Repo          string `json:"repo,omitempty"`
-	DefaultBranch string `json:"defaultBranch,omitempty"`
-	// RepoBefore is the repository the record held before the newest correction of the issue's
-	// repository (record.Issue.RepoCorrection's Before), absent for an issue no correction has
-	// reached. The issue's branch and its pull request are on it, and Repo is the repository the
-	// issue works now.
-	RepoBefore string `json:"repoBefore,omitempty"`
-	// RepoCorrectedAt is the moment the daemon applied that correction
-	// (record.Issue.RepoCorrection's At), absent with RepoBefore: the two are one value of the
-	// record, and a reader takes work saved before it as work of the repository the issue left.
-	RepoCorrectedAt *time.Time `json:"repoCorrectedAt,omitempty"`
-	// RepoChangePending is a repository Dispatch has named that the daemon has not applied to the
-	// record (record.Issue.RepoChange's Pending), absent while nothing waits: Repo still names the
-	// repository the issue works until the daemon applies it.
-	RepoChangePending string `json:"repoChangePending,omitempty"`
-	// RepoChangeReason is why the daemon has not applied that change yet
-	// (record.Issue.RepoChange's Reason), absent with RepoChangePending. It is what tells a reader
-	// of a record that still names the old repository why it does.
-	RepoChangeReason string `json:"repoChangeReason,omitempty"`
-	// HoldReason is why a held issue is held, when its hold has one: `escalated` once its architect
-	// sent it to the controller (record.HoldEscalated), `task-stopped` once its owner stopped the task
-	// it ran (record.HoldTaskStopped), `children` while a parent whose task's last step is not
-	// the owner's acceptance waits, before its retro, for the issues beneath it, the roots that rest
-	// on its approval or its open Dispatch children (record.HoldForChildren), and `plan-sinks` while
-	// its plan of two or more tasks records no needs (record.HoldPlanSinks). A hold of any but
-	// the first is no architect's to retry or escalate: a later version of the plan
-	// starts a stopped task again and ends a plan-sinks hold, and a parent's retro starts once none
-	// of those holds it. A caller below the contract a reason arrived at is served no reason for it
-	// (withoutUnadmittedHoldReason).
-	// Absent otherwise, and absent while the issue's tree lingers or is closed: the record keeps the
-	// reason, and the view shows it again once the tree is re-admitted.
-	HoldReason string `json:"holdReason,omitempty"`
-	// HeldFrom is the phase the hold took the issue out of (record.Hold.From), and absent for an
-	// issue that is not held and for a hold whose origin the record does not know: a hold an
-	// earlier release left with no phase, which the step-run upgrade keeps unknown
-	// (record.PlanTask.HoldOriginUnknown) rather than naming a phase for it. Unlike HoldReason it is
-	// shown whatever the issue's tree is doing: the reason is a decision someone must act on, which a
-	// lingering tree has none of, while the phase is a fact of the record that costs one word, so a
-	// reader of this body is held to the simple rule that every issue at `phase: held` names the
-	// phase that stopped wherever the record knows it.
-	HeldFrom string `json:"heldFrom,omitempty"`
-	// LingerUntil is when the linger of a tree whose work finished runs out
-	// (record.Issue.LingerUntil), and is absent for every issue that is not a lingering root:
-	// only a root carries a linger, and a re-admission or a request on the root clears it. It is
-	// what keeps HoldReason's own suppression honest — a held issue of a lingering tree is served
-	// no reason, so without this key an absent reason reads either as a hold nobody has given a
-	// reason or as a tree that lingers, and a reader of the two cannot tell which. The
-	// controller's texts turn on that difference.
-	LingerUntil *time.Time `json:"lingerUntil,omitempty"`
-	// Ancestry is the keys of a labelled root's Dispatch parent chain, from its parent upward
-	// (record.Issue.Ancestry), and is absent for every issue the record holds none for — a root
-	// that ran as a tree of its own, and every member of a tree. It is what a root held under an
-	// unreleased child of a live tree is held by: that root waits for no slot while any live root
-	// stands on its chain, and until now the chain reached no surface at all, so the wait had no
-	// reading on this wire.
-	Ancestry  []string   `json:"ancestry,omitempty"`
-	Architect *ClaimView `json:"architect,omitempty"`
-	// Priority is the issue's own Dispatch priority (record.Issue.Priority): its number, 0 for P0
-	// to 3 for P3, or null for an issue with none. It is the issue's own and never an inherited
-	// priority: Dispatch's resolved priority is in ResolvedPriority, and the priority that placed
-	// a member of the line is in WaitingLine.Priority. It is set on every issue the workflow
-	// records, and absent on an issue it does not record (an operator's claim, Unrecorded) and
-	// from every issue of the body served a caller below priorityContract (shaping.go's
-	// withoutPriority).
-	Priority *PriorityView `json:"priority,omitempty"`
-	// ResolvedPriority is the priority Dispatch resolves the issue to (record.Issue.Resolved, J1 of
-	// dispatch://INFRA-5793), the one admission reads: its number, 0 for P0 to 3 for P3, or null
-	// for none. It is absent where Dispatch sent no `resolved_priority`, as a release before
-	// INFRA-5793 sends none, and then admission reads the issue's own priority alone. PriorityFrom
-	// is the key of the issue it comes from (`priority_from`), absent where it is the issue's own or
-	// none. A body served a caller below the P0 start's entry (p0BoundContract) carries neither
-	// (withoutResolvedPriority).
-	ResolvedPriority *PriorityView `json:"resolvedPriority,omitempty"`
-	PriorityFrom     string        `json:"priorityFrom,omitempty"`
-	// Workers is keyed by the role that holds the claim; the vocabulary of a claim belongs to
-	// `internal/claim`, which the runtime, the worker stream, and the supervisor all speak
-	// without importing this package.
-	Workers map[claim.Role]PhaseView `json:"workers"`
-	// Claims lists each claim of the issue by its token, with its current role and state.
-	// Older callers continue to receive the role-keyed Workers and Architect views.
-	Claims map[claim.Token]IssueClaimView `json:"claims,omitempty"`
-	// PullRequest is the task's own pull request, the issue's merge, the own pull request of the
-	// task that merges (record.Store.PullRequestsOf), open or merged, with the decision of its own
-	// review round, and where the issue has none, the newest open pull request of the issue's set
-	// (PullRequests): the one GitHub changed last (record.PullRequest.ChangedAfter: the later
-	// HeadUpdatedAt, a pull request with none the oldest), then the higher number. Every caller is
-	// served it so, a caller below the contract entry that added PullRequests among them, which
-	// reads it as the issue's one pull request. Absent where the record holds neither.
-	PullRequest *PullRequestView `json:"pullRequest,omitempty"`
-	// PullRequests is each pull request of the issue's set (record.Store.PullRequestSetsOf,
-	// dispatch://INFRA-5910 D2): each pull request on the branch of its plan's task, its own and
-	// each other, and each pull request the issue links, in any repository, in the order of their
-	// repositories, compared without case, and numbers. Absent where the set holds none. A caller
-	// below the contract entry that added it (pullRequestsContract) is served no `pullRequests` and
-	// reads PullRequest alone (withoutPullRequests).
-	PullRequests []SetPullRequestView `json:"pullRequests,omitempty"`
-	DesignGate   *GateView            `json:"designGate,omitempty"`
-	// GatedSteps is the tree's design gate as this issue stands in it: one entry for each step
-	// the tree is gated on (record.TreeSteps), in the order the deployment gates them with a
-	// criteria row the root's architect registered beside a deployment that gates spec and not
-	// criteria after them (contract 55). It is absent, as the gate itself is, for an issue that
-	// is not its tree's root, for a deployment that gates no step and for an issue the workflow
-	// does not record, so the wire never carries an empty list. DesignGate is unchanged beside it:
-	// it is the spec step's row, which every reader that asks one question of one gate still takes.
-	// A caller below gateBasisContract is served no GatedSteps on an issue any step of which reads
-	// `open_on_basis` or `pending_on_basis`, since no word such a caller knows is true of that step
-	// (api's shapeIssue: the band withoutGateBasis and the value strip
-	// withoutUnadmittedStepStatuses).
-	GatedSteps []GatedStepView `json:"gatedSteps,omitempty"`
-	Slot       *SlotView       `json:"slot,omitempty"`
-	// WaitingLine is where this issue stands in `admission.waiting` (contract 58). It is present
-	// only for an issue that list names, a slot holder whose work came back among them, and
-	// absent for every other issue.
-	WaitingLine *WaitingLineView `json:"waitingLine,omitempty"`
-	// Why is the one rendered answer for an issue that is not working now (WhyView). It sits
-	// here beside `waitingLine` and never inside it, because an issue whose claim has stopped
-	// can stand in the line or outside it — such a member carries this key and its
-	// `waitingLine` both, and reads `claim_stopped`, the state that wins where both hold
-	// (projection's whyStates) — and it is the same answer for every issue that carries one.
-	// The projection decides each issue's state and renders its sentence; an issue that is
-	// working, and one the record does not hold in the workflow, carries no such key.
-	Why *WhyView `json:"why,omitempty"`
-	// WaitingOn is present only while the root is in awaiting_person: what it waits on from a
-	// person, when the wait began and, once a person answered, when and by what act.
-	WaitingOn *WaitingOnView `json:"waitingOn,omitempty"`
-	// Check is the newest open production check, absent when no check is open.
-	Check *CheckView `json:"check,omitempty"`
-	// ProductionChecks lists all open checks, oldest first.
-	ProductionChecks []CheckView `json:"productionChecks,omitempty"`
-	// MergeWait is what the issue's review round waits on from GitHub, present only while it waits
-	// on GitHub's merge state for the head of a pull request and absent for every other round
-	// (MergeWaitView): for an issue with plan rows, the wait of its merging task on that task's own
-	// pull request (TaskView.MergeWait); for an issue with none, that of the newest open pull
-	// request of its set, else of its merge.
-	MergeWait *MergeWaitView `json:"mergeWait,omitempty"`
-	// MemoryGroup is the memory group of the issue's tree, read off the assignment of the
-	// experiment named `memory`, whichever spelling declared it (config.Project.ExperimentsDeclared),
-	// and only where that row records a draw: `memory` for a tree whose roles run with the
-	// project's memory overlays and instructions, and `none` for one that runs without them —
-	// the control arm `none` as much as the empty arm an experiment at mode off draws, which the
-	// memory draw before contract 141 wrote as the word `none`. MemoryDrawMode is the mode in
-	// force at that draw (config.ExperimentMode's words) and MemoryDrawnAt the instant of it.
-	// All three are absent together for an issue no `memory` answer applies to — a tree first
-	// opened before the setting existed, or one the draw never reached — and for one whose only
-	// `memory` answer records no draw, which is a hand-over settling a unit at no arm: that tree
-	// answered none of the three before contract 141 and answers none of them now, so a reader
-	// counting the trees a group reached counts the same trees it did. The draw is made once, for
-	// the unit, and every issue of a tree shows its tree's: an issue's memory group is its tree's
-	// (contract 49). They are the one experiment's answer spelled out for the readers that knew
-	// it before any experiment was declared; Assignments below carries that row, and the settled
-	// row these three leave out.
-	MemoryGroup    string     `json:"memoryGroup,omitempty"`
-	MemoryDrawMode string     `json:"memoryDrawMode,omitempty"`
-	MemoryDrawnAt  *time.Time `json:"memoryDrawnAt,omitempty"`
-	// PhaseEntry is the number of the phase entry the role of the issue's current phase stands on,
-	// the entry the start of that role's open run raised (record.Run.Entry; the role is
-	// record.Issue.RunWorkerAt's at that phase: the role of its running step's open run, at step
-	// the role of the running step, StepRole), or, for the architect, which runs no step, the entry
-	// of its own phases row, and GivenEntry the
-	// entry of the last task that role's claim was queued (supervise.Claim.GivenEntry). The daemon
-	// sends the entry's own work to a role whose given number is below the entry its row names, on
-	// every admission pass and on a sweep of its own each minute (workflow.OwedEntry, admit's
-	// resumeSlottedWorkers), so a reader tells a role holding the work its row names from one the
-	// daemon has still to reach.
-	//
-	// A root carries them as a child does: the architect works admitted, the phase a root's own
-	// architect works, so the two numbers there are the architect's as they are the implementer's
-	// in implementing. Both are absent together for a phase no role works —
-	// awaiting_person, awaiting_children, done and held — where no run is read and a difference
-	// written for one would never close. GivenEntry alone is absent where it is 0, which is a role
-	// the daemon holds no claim row of — the start is what creates the claim — and one whose claim
-	// has been queued no task carrying an entry; PhaseEntry alone is absent where it is 0, a role
-	// that works no open run there and a role no entry was raised for. They are keys of the
-	// issue and not of PhaseView because a phases row exists for a role whose claim row does not,
-	// where PhaseView.Claim is a required value no reader parses empty.
-	PhaseEntry int64 `json:"phaseEntry,omitempty"`
-	GivenEntry int64 `json:"givenEntry,omitempty"`
-	// PhaseEntryRole is the role PhaseEntry and GivenEntry are of (contract 20261214073354), where
-	// that pair is no task's: the architect at admitted, where no step runs. On an issue whose plan
-	// serves its Tasks, each running task carries its own pair and role (TaskView.PhaseEntry), since
-	// several tasks of one issue stand at several steps; wherever a step runs at the issue's phase
-	// this is absent there, and the pair is the first running step's, kept for a caller that reads
-	// one worker per issue. Absent too for a phase no role works and for a caller below that
-	// contract. Where present, either number is absent where it is 0.
-	PhaseEntryRole claim.Role `json:"phaseEntryRole,omitempty"`
-	// EntryQueuedAt is when a task of an entry was first queued to a claim, and EntryConfirmedAt
-	// is when a turn of that claim's worker first confirmed one (the turn the task's prompt
-	// started). They are the two halves of the handshake between the daemon and the role it hands
-	// work to, beside the two numbers above, which say which work it is: a reader sees that the
-	// entry's task was queued and whether a worker took it.
-	//
-	// Both are read from the claim's own record of the handshake of the last entry it was queued
-	// a task of (supervise.Claim.Handshake), which outlasts the task: the delivery is retired when
-	// the turn that confirmed it ends, and the two times stay. A tree's own root carries its
-	// architect's handshake whatever phase it stands in — admitted, awaiting_person, accepting,
-	// and each phase a phase role works, where the two numbers above are that role's and the two
-	// times are still the architect's. Any other issue carries the handshake of the claim of the
-	// role of its current phase, and none in a phase no role works. Both are absent where no entry
-	// was queued to that claim in the issue's current generation: a role the daemon holds no claim
-	// row of, a re-admitted root whose new architect entry is not queued yet, and one of the
-	// release before this one, whose migration gives the claim the two numbers and no handshake.
-	// EntryConfirmedAt alone is absent while no turn of its worker has confirmed a task of the
-	// entry, which is the root whose architect took nothing.
-	EntryQueuedAt    *time.Time `json:"entryQueuedAt,omitempty"`
-	EntryConfirmedAt *time.Time `json:"entryConfirmedAt,omitempty"`
-	// ArchitectStalls is, for a tree's own root, every arm of the daemon's architect-stalled
-	// reading that holds for that root's architect at this read, in the order the controller is
-	// told them: `took-nothing`, `claim-unreachable` and `slow-before-gate`
-	// (record.ArchitectStallArm). It is the reading the admission pass wakes the controller from
-	// (admit.Admission.ArchitectStallArms, the same reads and the same three predicates), made in
-	// this state's own snapshot, and it carries an arm whether or not the controller was told of
-	// it: the daemon tells each arm once per run and only while a controller is registered. It is
-	// absent for a root no arm holds for and for every issue that is not a tree's root.
-	// `legion state`'s plain line prints it and reads no arm of its own. It arrived with the two
-	// times above (contract 146), and a caller below that contract is served the issues without
-	// all three (shapeIssue, withoutEntryTimes).
-	ArchitectStalls []record.ArchitectStallArm `json:"architectStalls,omitempty"`
-	// TreeMovedAt is when the daemon last saw anything of this issue's tree move and QuietHours
-	// is how long that tree has been still at this read, in hours (contract 111). The two are one
-	// measure read at one instant (record.TreeQuiet, through projection's quietTrees), so every
-	// issue of one tree carries the same pair, including an issue in accepting, retro or merging
-	// with no slot bound by the effective review approval of its head, and a done child recorded
-	// under a live tree. What has stopped is the tree, not the issue a reader happens to hold.
-	// Both are absent together for an issue whose tree is not live — one whose tree has left
-	// the workflow, and one the workflow does not record — since there is no tree of the
-	// deployment's to measure, and both are absent from the body the route serves a caller
-	// below quietTimeContract
-	// (shaping.go's stateFor, withoutQuietTime). A tree the record shows no movement for at
-	// all is measured from the zero time, as the measure defines it, and a Go duration saturates
-	// there, so such a tree reads as quiet for 2562047.788 hours — the largest span a duration
-	// holds, 292 years. That is the pair saying the tree has never moved, not a fault: the
-	// alternative, leaving the keys off, would read as a tree nobody measures at all.
-	TreeMovedAt *time.Time `json:"treeMovedAt,omitempty"`
-	QuietHours  *float64   `json:"quietHours,omitempty"`
-	// Assignments is every experiment answer that applies to the issue (record.Assignment): the
-	// arm its tree was drawn into for an experiment whose unit is the tree, and the arm the issue
-	// itself was drawn into for one whose unit is the issue, in the order the project's file
-	// declares the experiments (config.Project.ExperimentsDeclared): the `memory` block's
-	// experiment first, unless `experiments.memory` declares it instead, then the experiments
-	// `settings.projects.<KEY>.experiments` names, in its order, then any experiment the file no
-	// longer names, in the order of their names (contract 141). Absent for an issue no experiment
-	// holds an answer for, so the wire never carries an empty list, and absent from every issue of
-	// the body the route serves a caller below 141 (shapeIssue, withoutAssignments).
-	Assignments []AssignmentView `json:"assignments,omitempty"`
-	// PodHold is the standing hold of the issue's pod: why the idle rule keeps that pod running
-	// past the idle period, from when, until which pass, and what holds it (PodHoldView). It is
-	// the streak of store's pod_holds that no pass has ended, read in the response's snapshot
-	// (store.StandingPodHoldsTx for state, store.StandingPodHoldTx for a record). Absent for an
-	// issue whose pod no hold stands on: a pod the rule has not held, one it released, and one
-	// whose streak a later pass ended. Absent from every
-	// issue of the body the route serves a caller below podHoldContract (shapeIssue,
-	// withoutPodHold).
-	PodHold *PodHoldView `json:"podHold,omitempty"`
-	// CloseWait is what the issue's close waits for (CloseWaitView): present for an issue in
-	// verifying, and for one in retro or merging, or held from either, that holds a reported
-	// defect (report_defect). It is the issue's stored wait, which close-wait.md renders
-	// (record.StoredWait), read in this state's own snapshot. Absent from every issue of the body
-	// served a caller below the verifying entry (withoutCloseWait).
-	CloseWait *CloseWaitView `json:"closeWait,omitempty"`
-	// BranchRefused is the refusal for good of the issue's branch row at the generation it stands
-	// in now (BranchRefusedView): the create or the move of its branch was refused in a way a retry
-	// meets again, so the row ended rather than retried. Absent while no such refusal stands, and
-	// from every issue of the body served a caller below the branch-refused entry
-	// (withoutBranchRefused).
-	BranchRefused *BranchRefusedView `json:"branchRefused,omitempty"`
-	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
-	// holder's claim (record.Issue.ClaimLeft): absent where the record holds none, since a release
-	// that takes the claim, or that finds none, clears it, and absent on an issue the workflow does
-	// not record. It is how a role reads why a claim stays without the daemon's log. Absent from
-	// every issue of the body the route serves a caller below claimLeftContract (shapeIssue,
-	// withoutClaimLeft).
-	ClaimLeft *ClaimLeftView `json:"claimLeft,omitempty"`
-	// CompletionPhase is the phase a completion by the claim the caller of the issue record names
-	// (`GET /legion/v1/issues/{key}/record?claim=<token>`) is of: the completion route's rule
-	// (selectCompletion), the phase of the stored run that claim runs, or last ran, at the issue's
-	// generation, else for an architect claim the phase its task stands in (completionStanding),
-	// read in the record's own snapshot (recordState). It describes the completion and grants no
-	// right to complete it. Only that route writes it, and only for a stored claim of the issue in
-	// this daemon's project on an issue's role for which the rule selects a phase: none is guessed
-	// for another claim with no such run or for a claim of no task of the plan. So it is absent
-	// from every issue of the state and from a record whose caller names no such claim. The
-	// `legion` tool's
-	// handoff_complete reads it to find the handoff record it reports
-	// (packages/pi-shared/src/handoff-record.ts, findHandoffReport). Absent from every issue of the
-	// body the route serves a caller below completionPhaseContract (shapeIssue,
-	// withoutCompletionMetadata).
-	CompletionPhase phase.Phase `json:"completionPhase,omitempty"`
-	// CompletionRetroReport says whether the named stored claim serves a no-phase retro
-	// (selectCompletion, servedRetroRun). A retained marker can remain true after its report.
-	// The retained-entry fallback, without a marker, becomes false when the retro closes.
-	// False explicitly describes a valid claim serving none. Absence is not a proven false:
-	// there is no matching recorded issue/claim, or the reader predates completionPhaseContract.
-	// No run number or report authority is exposed. The claim and retro share CompletionPhase's
-	// snapshot. Global and unclaimed records omit it (shapeIssue, withoutCompletionMetadata). The
-	// `legion` tool's handoff_complete reads it before it asks for a phase
-	// (packages/pi-shared/src/legion-phase-ops.ts, completeHandoff).
-	CompletionRetroReport *bool `json:"completionRetroReport,omitempty"`
-	// Waits are the standing declarations, each naming its exact stored run and claim.
-	Waits []*WaitView `json:"waits,omitempty"`
-	// SubmittedReviews are the reviews the daemon submitted as the review App for a claim of the
-	// issue that GitHub took (SubmittedReviewView, record.SubmittedReview), newest first: whose each
-	// is, at which head and entry. It is what says an approval of the review App is the reviewer's
-	// own, a side pull request's included; nothing a review's body says does. Absent where the
-	// issue has none, and from every issue of the body served a caller below the review-submission
-	// entry (withoutSubmittedReviews).
-	SubmittedReviews []SubmittedReviewView `json:"submittedReviews,omitempty"`
-	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
-	// the slot of the start's claim or before the issue's plan named the role of its step; the start
-	// gives its claim another role in a slot whose launcher was built before the credential wait; or the
-	// pod refused the launch of the start's claim. Each is named by its role and the token of the
-	// claim it acts on (StartWaitView, record.SuperviseRequest.ClaimOf), one for each role and claim in the order
-	// their starts were queued (record.Store.StartsWaitingForPodSince). A role whose claim exists
-	// already, a resume's or a retry's, is under `workers` too. Absent where none waits, and absent
-	// from every issue of the body the route serves a caller below startWaitsForPodContract
-	// (shapeIssue, withoutStartWaitsForPod). A caller below startWaitTokenContract is served the role
-	// of each start, each role once (withoutStartWaitTokens).
-	StartWaitsForPod []StartWaitView `json:"startWaitsForPod,omitempty"`
-	// startWaitsHidden is set on the copy the state route serves a caller below startWaitsForPodContract
-	// (withoutStartWaitsForPod), whose reader knows no `startWaitsForPod`: MarshalJSON leaves the key
-	// off. The list stays, so the band of startWaitTokenContract, which rewrites it in the shape of the
-	// contracts between, finds the same list and writes its own line whichever of the two runs first.
-	startWaitsHidden bool
-	// Tasks is the current plan's tasks in task ID order. An issue without plan rows omits it.
-	Tasks []TaskView `json:"tasks,omitempty"`
-	// PodReleaseRecords is the record of each pod of the issue that no path could read
-	// (PodReleaseRecordsView): each observation of such a pod with the record of its two notices,
-	// and each confirmation a person gave that the pod's workspace may go, newest first, read in this
-	// state's own snapshot (store.WorkspaceReleaseRecordsOfProjectTx). The records outlive the
-	// decline and the pod. Absent for an issue that holds none, and from every issue of the body the
-	// route serves a caller below workspaceReleaseConfirmationContract (shapeIssue,
-	// withoutPodReleaseRecords).
-	PodReleaseRecords *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
+	Key                   string                         `json:"key"`
+	Generation            uint64                         `json:"generation"`
+	Phase                 phase.Phase                    `json:"phase"`
+	StepRole              string                         `json:"stepRole,omitempty"`
+	Status                string                         `json:"status"`
+	Tree                  string                         `json:"tree,omitempty"`
+	Rank                  string                         `json:"rank,omitempty"`
+	RootRank              string                         `json:"rootRank,omitempty"`
+	TreeRuns              *bool                          `json:"treeRuns,omitempty"`
+	Repo                  string                         `json:"repo,omitempty"`
+	DefaultBranch         string                         `json:"defaultBranch,omitempty"`
+	RepoBefore            string                         `json:"repoBefore,omitempty"`
+	RepoCorrectedAt       *time.Time                     `json:"repoCorrectedAt,omitempty"`
+	RepoChangePending     string                         `json:"repoChangePending,omitempty"`
+	RepoChangeReason      string                         `json:"repoChangeReason,omitempty"`
+	HoldReason            string                         `json:"holdReason,omitempty"`
+	HeldFrom              string                         `json:"heldFrom,omitempty"`
+	LingerUntil           *time.Time                     `json:"lingerUntil,omitempty"`
+	Ancestry              []string                       `json:"ancestry,omitempty"`
+	Architect             *ClaimView                     `json:"architect,omitempty"`
+	Priority              *PriorityView                  `json:"priority,omitempty"`
+	ResolvedPriority      *PriorityView                  `json:"resolvedPriority,omitempty"`
+	PriorityFrom          string                         `json:"priorityFrom,omitempty"`
+	Workers               map[claim.Role]PhaseView       `json:"workers"`
+	Claims                map[claim.Token]IssueClaimView `json:"claims,omitempty"`
+	PullRequest           *PullRequestView               `json:"pullRequest,omitempty"`
+	PullRequests          []SetPullRequestView           `json:"pullRequests,omitempty"`
+	DesignGate            *GateView                      `json:"designGate,omitempty"`
+	GatedSteps            []GatedStepView                `json:"gatedSteps,omitempty"`
+	Slot                  *SlotView                      `json:"slot,omitempty"`
+	WaitingLine           *WaitingLineView               `json:"waitingLine,omitempty"`
+	Why                   *WhyView                       `json:"why,omitempty"`
+	WaitingOn             *WaitingOnView                 `json:"waitingOn,omitempty"`
+	Check                 *CheckView                     `json:"check,omitempty"`
+	ProductionChecks      []CheckView                    `json:"productionChecks,omitempty"`
+	MergeWait             *MergeWaitView                 `json:"mergeWait,omitempty"`
+	MemoryGroup           string                         `json:"memoryGroup,omitempty"`
+	MemoryDrawMode        string                         `json:"memoryDrawMode,omitempty"`
+	MemoryDrawnAt         *time.Time                     `json:"memoryDrawnAt,omitempty"`
+	PhaseEntry            int64                          `json:"phaseEntry,omitempty"`
+	GivenEntry            int64                          `json:"givenEntry,omitempty"`
+	PhaseEntryRole        claim.Role                     `json:"phaseEntryRole,omitempty"`
+	EntryQueuedAt         *time.Time                     `json:"entryQueuedAt,omitempty"`
+	EntryConfirmedAt      *time.Time                     `json:"entryConfirmedAt,omitempty"`
+	ArchitectStalls       []record.ArchitectStallArm     `json:"architectStalls,omitempty"`
+	TreeMovedAt           *time.Time                     `json:"treeMovedAt,omitempty"`
+	QuietHours            *float64                       `json:"quietHours,omitempty"`
+	Assignments           []AssignmentView               `json:"assignments,omitempty"`
+	PodHold               *PodHoldView                   `json:"podHold,omitempty"`
+	CloseWait             *CloseWaitView                 `json:"closeWait,omitempty"`
+	BranchRefused         *BranchRefusedView             `json:"branchRefused,omitempty"`
+	ClaimLeft             *ClaimLeftView                 `json:"claimLeft,omitempty"`
+	CompletionPhase       phase.Phase                    `json:"completionPhase,omitempty"`
+	CompletionRetroReport *bool                          `json:"completionRetroReport,omitempty"`
+	Waits                 []*WaitView                    `json:"waits,omitempty"`
+	SubmittedReviews      []SubmittedReviewView          `json:"submittedReviews,omitempty"`
+	StartWaitsForPod      []StartWaitView                `json:"startWaitsForPod,omitempty"`
+	startWaitsHidden      bool
+	Tasks                 []TaskView             `json:"tasks,omitempty"`
+	PodReleaseRecords     *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
 }
 
 // TaskView is where a task stands, what its current step waits for, and its own pull request and
@@ -1277,10 +750,7 @@ type AgentStepView struct {
 
 // TaskCountsView holds a task's passes through its steps.
 type TaskCountsView struct {
-	Pass int `json:"pass"`
-	// roundsShown is set on the copy the state route serves a caller below the contract that
-	// removed `rounds` from this view (api's withRounds, below noRoundCountContract), whose reader
-	// knows the key; the stand-in is what it reads there (roundsStandIn).
+	Pass        int `json:"pass"`
 	roundsShown bool
 }
 
@@ -1322,8 +792,6 @@ type PodHoldView struct {
 	Detail  string    `json:"detail,omitempty"`
 }
 
-// podHoldDetailChars is how many characters of a hold's detail the state shows: enough to name
-// every kind a session reports, and a bound on what one row adds to a body every issue carries.
 const podHoldDetailChars = 200
 
 // PodHoldViewOf is hold as the state shows it, its detail cut to its first podHoldDetailChars
@@ -1540,111 +1008,31 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 // begun a turn, or made a call the daemon's stream saw — carries that step too (StepView), and a
 // claim the daemon holds a failure record for carries why it failed (ClaimFailureView).
 type ClaimView struct {
-	Session      string                `json:"session"`
-	State        string                `json:"state"`
-	Locator      *runtime.Locator      `json:"locator,omitempty"`
-	Capabilities *CapabilityReportView `json:"capabilities,omitempty"`
-	// ServingGeneration is the issue generation of the last confirmed delivery this claim
-	// retired — the run it goes on working until a delivery of another run replaces it
-	// (supervise.Claim.ServingGeneration) — and is absent for a claim that has retired no
-	// confirmed task of a run. It is what says whether the work a claim serves is of this
-	// generation: a reader holding it against the issue's own `generation` sees a worker still
-	// turning over a run its issue has left, which nothing else on this wire says.
-	ServingGeneration uint64 `json:"servingGeneration,omitempty"`
-	// PluginContract is the contract the claim's current registration declared, 0 when none
-	// recorded, always emitted.
-	PluginContract int `json:"pluginContract"`
-	// UpdateRound is the update round the claim is in, and absent when none is open: the pod's
-	// drift round (`pod:<pod uid>`), which every claim of that pod shares, and which is the one
-	// round this daemon opens. A claim's own plugin round (`plugin:<daemon contract>`) is an
-	// earlier daemon's: the stale-plugin lane asks its worker nothing and opens no round, and a
-	// boot takes every claim out of one it finds (daemon's endPluginRounds), so the key carries
-	// such a round only in the moments before that boot pass reaches it. Once its worker has
-	// answered, the process holding
-	// this claim is waiting to be replaced and the daemon holds the claim's next task. UpdateHead
-	// is the commit the worker reported as the head of its issue branch at origin when it answered
-	// the round, and is absent until it answers and for a worker that reported none (a planner
-	// before its first push). It is the worker's word, which nothing verifies. UpdateReasons is
-	// what the round was opened for, as the daemon found the drift, and is absent while no round
-	// is open: the worker answering a round is told to act on it, so the seat that answers reads
-	// why its pod is being replaced rather than the task's word for it alone.
-	UpdateRound   string `json:"updateRound,omitempty"`
-	UpdateHead    string `json:"updateHead,omitempty"`
-	UpdateReasons string `json:"updateReasons,omitempty"`
-	// UpdateState is where the round above stands on this claim, as UpdateStateOf reads the
-	// claim's own update columns: `none`, `open`, `asked` or `answered` (contract 193). A
-	// reader takes it rather than spelling the same reading out of `updateRound` and
-	// `updateHead`, which tell a worker that answered with no head from one nobody asked.
-	UpdateState UpdateState `json:"updateState,omitempty"`
-	// LastTurnStart and LastTurnEnd are when the claim's agent last began a turn and last ended
-	// one, each absent until that happens: a claim that has worked since this release records
-	// them, and one that last ran before it records neither. They are what says whether a worker
-	// is still making progress — a working claim whose turn began hours ago is wedged, and an idle
-	// one that last ended a turn yesterday has been told nothing since.
-	LastTurnStart *time.Time `json:"lastTurnStart,omitempty"`
-	LastTurnEnd   *time.Time `json:"lastTurnEnd,omitempty"`
-	// LastDeathCause is why the claim's process was last found gone, LastStartFailure why its last
-	// start did not produce a running agent — a launcher that refused it, a failed init container,
-	// a pod that never became ready — and LastReady when its agent last said it could be prompted.
-	// Each is absent until it happens. The two causes are separate because they answer separate
-	// questions. LastDeathAt and LastStartFailureAt are when the daemon recorded the cause beside
-	// each (causeTimesContract), set and cleared only with it, as supervise.Claim.LastDeathAt
-	// states; each is absent beside a cause an earlier release recorded, which wrote no time,
-	// except after a rollback (the migration's header, 20261124073512_claim_cause_times).
-	// LastDeathAt dates the death: a LastDeathAt before LastReady is a death the agent running now
-	// has survived. The claim drops its start failure, with its time, when its agent says it is
-	// ready (supervise.Claim.LastStartFailure says which older claims can still hold one from
-	// before).
-	LastDeathCause     string     `json:"lastDeathCause,omitempty"`
-	LastDeathAt        *time.Time `json:"lastDeathAt,omitempty"`
-	LastStartFailure   string     `json:"lastStartFailure,omitempty"`
-	LastStartFailureAt *time.Time `json:"lastStartFailureAt,omitempty"`
-	LastReady          *time.Time `json:"lastReady,omitempty"`
-	// ProviderErrorRun is how many turns of this claim ended in a provider error in a row
-	// (supervise.Claim.ProviderErrorRun), and is absent for a claim whose last turn ended with
-	// none. It bounds nothing — a limit here would fail every claim of a project at once in a
-	// provider outage (dispatch://INFRA-956's R2). At a run of six the daemon sends the
-	// provider-errors notice once (internal/daemon's providerErrorRunReached says to whom), so this
-	// key is the only surface that shows the count before or after that notice.
-	ProviderErrorRun int `json:"providerErrorRun,omitempty"`
-	// PendingTask is the task the claim holds, reduced to what a reader of this surface decides
-	// on and never carrying its text (PendingTaskView); absent for a claim holding none.
-	PendingTask *PendingTaskView `json:"pendingTask,omitempty"`
-	// Step is what the daemon last saw this claim's agent do (supervise.StepRecord), and is
-	// absent for a claim whose agent has neither begun a turn nor made a call the daemon saw.
-	Step *StepView `json:"step,omitempty"`
-	// Wake is the wake the daemon's pacing holds for this claim — the same wake the state names
-	// under `wakesWaiting`, beside the claim it will wake — or the launch the daemon holds out of
-	// the pacing because the claim's launches failed launch_failure_limit times within the hour,
-	// kind `launch-held`, which no row of `wakesWaiting` names; absent where neither waits
-	// (WakeView). A claim that was never asked and carries a waiting launch is read here as the
-	// claim of a process the daemon has still to start.
-	Wake *WakeView `json:"wake,omitempty"`
-	// Failure is why the claim failed, and is absent for a claim the daemon holds no cause and
-	// sentence for (ClaimFailureView, FailureViewOf). PendingCause beside it is what failed the
-	// process whose relaunch is now in flight (supervise.Claim.PendingCause), and is absent for a
-	// claim relaunching after no failure: a claim that died and whose relaunch the runtime then
-	// refused fails under the cause of the death rather than under the refusal, so the cause of
-	// the death whose relaunch is in flight is what an architect deciding a retry or an
-	// escalation reads while that relaunch is still going on and `failure` is empty.
-	Failure      *ClaimFailureView      `json:"failure,omitempty"`
-	PendingCause supervise.FailureCause `json:"pendingCause,omitempty"`
-	// LeakCheckCause is the sentence the claim's latest launch try was refused with because the
-	// shared public leak check could not be installed in the role's pod
-	// (supervise.Claim.LeakCheckCause), and is absent when that try started its process or failed
-	// for another reason. It sits beside `failure` rather than in it: a claim that runs out of
-	// launches on it fails with `failure.detail` `launch failures ran out: <the error>` and the
-	// cause word the launch chooses, and this key says which check refused it, from the first
-	// refused try on.
-	LeakCheckCause string `json:"leakCheckCause,omitempty"`
-	// LaunchProfile is the role profile the claim's latest launch ran, `legacy` or `rebuilt`, as
-	// the claim_launches row of the highest generation that holds one names it
-	// (supervise.Claim.LaunchProfile), and absent where that row names none, a launch of the
-	// release before the profile, or the claim has no launch recorded. It is the launch's, written
-	// when the launch was recorded, never inferred at the read, so a reader places a
-	// session on the role catalog it was started on, the root architect's and the controller's
-	// among them, whose runs no step record covers.
-	LaunchProfile string `json:"launchProfile,omitempty"`
+	Session            string                 `json:"session"`
+	State              string                 `json:"state"`
+	Locator            *runtime.Locator       `json:"locator,omitempty"`
+	Capabilities       *CapabilityReportView  `json:"capabilities,omitempty"`
+	ServingGeneration  uint64                 `json:"servingGeneration,omitempty"`
+	PluginContract     int                    `json:"pluginContract"`
+	UpdateRound        string                 `json:"updateRound,omitempty"`
+	UpdateHead         string                 `json:"updateHead,omitempty"`
+	UpdateReasons      string                 `json:"updateReasons,omitempty"`
+	UpdateState        UpdateState            `json:"updateState,omitempty"`
+	LastTurnStart      *time.Time             `json:"lastTurnStart,omitempty"`
+	LastTurnEnd        *time.Time             `json:"lastTurnEnd,omitempty"`
+	LastDeathCause     string                 `json:"lastDeathCause,omitempty"`
+	LastDeathAt        *time.Time             `json:"lastDeathAt,omitempty"`
+	LastStartFailure   string                 `json:"lastStartFailure,omitempty"`
+	LastStartFailureAt *time.Time             `json:"lastStartFailureAt,omitempty"`
+	LastReady          *time.Time             `json:"lastReady,omitempty"`
+	ProviderErrorRun   int                    `json:"providerErrorRun,omitempty"`
+	PendingTask        *PendingTaskView       `json:"pendingTask,omitempty"`
+	Step               *StepView              `json:"step,omitempty"`
+	Wake               *WakeView              `json:"wake,omitempty"`
+	Failure            *ClaimFailureView      `json:"failure,omitempty"`
+	PendingCause       supervise.FailureCause `json:"pendingCause,omitempty"`
+	LeakCheckCause     string                 `json:"leakCheckCause,omitempty"`
+	LaunchProfile      string                 `json:"launchProfile,omitempty"`
 }
 
 // ClaimFailureView is the failure record a claim carries as a claim view shows it: Cause is the
@@ -1731,24 +1119,18 @@ func PendingTaskViewOf(d *supervise.Delivery) *PendingTaskView {
 // caller sets it beside this.
 func ClaimViewOf(c supervise.Claim) ClaimView {
 	return ClaimView{
-		Session:           c.Session,
-		State:             string(c.State),
-		Locator:           c.Locator,
-		ServingGeneration: c.ServingGeneration,
-		PluginContract:    c.PluginContract,
-		UpdateRound:       c.UpdateRound,
-		UpdateHead:        c.UpdateHead,
-		UpdateReasons:     c.UpdateReasons,
-		ProviderErrorRun:  c.ProviderErrorRun,
-		LaunchProfile:     c.LaunchProfile,
-		PendingTask:       PendingTaskViewOf(c.Pending),
-		// What the daemon last saw this claim's agent do, which the stall backstop and an
-		// operator read alike; nil for a claim whose agent has not stepped (StepViewOf).
-		Step: StepViewOf(c.Step),
-		// When the agent last began and last ended a turn, when it last said it could be
-		// prompted, and when each cause was recorded, each absent until it happens: they are what
-		// tells a worker still making progress from one wedged in a turn, and a LastDeathAt before
-		// the ready is a death the running agent survived.
+		Session:            c.Session,
+		State:              string(c.State),
+		Locator:            c.Locator,
+		ServingGeneration:  c.ServingGeneration,
+		PluginContract:     c.PluginContract,
+		UpdateRound:        c.UpdateRound,
+		UpdateHead:         c.UpdateHead,
+		UpdateReasons:      c.UpdateReasons,
+		ProviderErrorRun:   c.ProviderErrorRun,
+		LaunchProfile:      c.LaunchProfile,
+		PendingTask:        PendingTaskViewOf(c.Pending),
+		Step:               StepViewOf(c.Step),
 		LastTurnStart:      instant(c.LastTurnStart),
 		LastTurnEnd:        instant(c.LastTurnEnd),
 		LastReady:          instant(c.LastReady),
@@ -1756,13 +1138,9 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		LastDeathAt:        instant(c.LastDeathAt),
 		LastStartFailure:   c.LastStartFailure,
 		LastStartFailureAt: instant(c.LastStartFailureAt),
-		// Why the claim failed, for as long as the daemon holds a record of it: a claim an
-		// operator retired after it failed carries the record still, since nothing but the launch
-		// that runs it again clears it (FailureViewOf). It is keyed on the stored record rather
-		// than on the claim's state for exactly that reason.
-		Failure:        FailureViewOf(c),
-		PendingCause:   c.PendingCause,
-		LeakCheckCause: c.LeakCheckCause,
+		Failure:            FailureViewOf(c),
+		PendingCause:       c.PendingCause,
+		LeakCheckCause:     c.LeakCheckCause,
 	}
 }
 
@@ -1893,25 +1271,9 @@ type PhaseView struct {
 	HandoffCommit string             `json:"handoffCommit,omitempty"`
 	HandoffRecord *HandoffRecordView `json:"handoffRecord,omitempty"`
 	Pass          int                `json:"pass"`
-	// BackwardMoves is how many times the issue's work has gone back by each kind of move, keyed
-	// "<from>-<to>" as phase.MovePairs() writes the pairs: "testing-implementing",
-	// "reviewing-implementing", "merging-implementing" and the rest. It is absent, and never
-	// `{}`, for an issue that has had no move back, so a reader tells an issue that carries no
-	// counts at all from one whose counts the daemon holds. Pass counts every move back, where no
-	// pair counts a move made at a conflicting head, since nobody sent the work back. The counts
-	// start empty at the migration that added them and are never filled in from the past, so an
-	// issue already in flight reads counts that add up to less than its `pass`.
-	BackwardMoves map[string]int `json:"backwardMoves,omitempty"`
-	// passHidden is set on the copy the state route serves a caller below the contract that added
-	// Pass (api's withoutStateMachineFields, below shaping.go's stateMachineContract): that reader
-	// knows no `pass` and refuses the whole body for it, so MarshalJSON leaves the key off that
-	// one body rather than writing it as 0, which the key being no `omitempty` field would
-	// otherwise write.
-	passHidden bool
-	// roundsShown is set on the copy the state route serves a caller below the contract that
-	// removed `rounds` from this view (api's withRounds, below noRoundCountContract), whose reader
-	// knows the key; the stand-in is what it reads there (roundsStandIn).
-	roundsShown bool
+	BackwardMoves map[string]int     `json:"backwardMoves,omitempty"`
+	passHidden    bool
+	roundsShown   bool
 }
 
 // MarshalJSON leaves `pass` off the one body whose reader knows no such key, and writes it on
@@ -1979,26 +1341,12 @@ type HandoffRecordView struct {
 // (dispatch://INFRA-714/spec R1), and GitHub's own merge state is what says whether a check the
 // repository requires holds the head.
 type PullRequestView struct {
-	// Repo is the repository (owner/name) the pull request is in: the issue's own for a pull
-	// request on its task's branch, and any repository for a pull request the issue links
-	// (dispatch://INFRA-5910 D2). A correction of the issue's repository moves the issue's record
-	// alone (Issue.RepoBefore), so a pull request opened before it keeps the repository it was
-	// opened on; one still open there is in neither the issue's set nor its merge, so no view
-	// serves it, the daemon applies no GitHub event of it to the issue any more, and the issue's
-	// next task names it (daemon's addressingFragment).
-	Repo           string `json:"repo"`
-	Number         int    `json:"number"`
-	Head           string `json:"head"`
-	State          string `json:"state"`
-	MergeState     string `json:"mergeState,omitempty"`
-	ReviewDecision string `json:"reviewDecision,omitempty"`
-	// fixAttemptsShown is set on the copy the state route serves a caller below the contract
-	// that removed `fixAttempts` from this view (api's withFixAttempts, below shaping.go's
-	// fixAttemptsContract): that reader parses the pull request strictly and refuses the whole
-	// body for want of the key, so MarshalJSON writes the stand-in on that one body and no
-	// other. It is a flag of the view's own and the stand-in is a constant, as
-	// CheckView.roleHidden is a flag and no value: one body in a hundred carries the key, and
-	// the value it carries is the same on every one of them.
+	Repo             string `json:"repo"`
+	Number           int    `json:"number"`
+	Head             string `json:"head"`
+	State            string `json:"state"`
+	MergeState       string `json:"mergeState,omitempty"`
+	ReviewDecision   string `json:"reviewDecision,omitempty"`
 	fixAttemptsShown bool
 }
 
@@ -2135,7 +1483,6 @@ type GatedStepBasis struct {
 	AskID      string     `json:"askId,omitempty"`
 }
 
-// gatedStepBasisOf is basis as a step's entry names it.
 func gatedStepBasisOf(basis record.GateBasis) *GatedStepBasis {
 	view := &GatedStepBasis{Issue: basis.Issue, ArtifactID: basis.ArtifactID, Version: basis.Version, Approver: basis.Approver,
 		ApprovedAt: instant(basis.Approval.At)}
@@ -2232,42 +1579,20 @@ const MergeWaitField = "mergeWait"
 // arrive in empties them from a view it still serves Place and Length on, which must leave no
 // field of theirs on the wire.
 type WaitingLineView struct {
-	Place      int    `json:"place"`
-	Length     int    `json:"length"`
-	Part       string `json:"part,omitempty"`
-	Kind       string `json:"kind,omitempty"`
-	PartPlace  int    `json:"partPlace,omitempty"`
-	PartLength int    `json:"partLength,omitempty"`
-	// HoldsSlot says the member already holds one of the cap's slots (record.LineEntry.Holds),
-	// so its promotion takes no second one. It is a pointer because `false` is one of the two
-	// values this field carries and the strip above is written over the same omitempty: a plain
-	// bool would be absent for every member that holds no slot, which is a fact the view must
-	// state, and would be written as `false` on the emptied view that strip serves, where no
-	// field of this contract is to appear at all.
-	HoldsSlot *bool      `json:"holdsSlot,omitempty"`
-	Since     *time.Time `json:"since,omitempty"`
-	OwnRank   string     `json:"ownRank,omitempty"`
-	RootKey   string     `json:"rootKey,omitempty"`
-	// Priority is the decision band's priority, P0 through P3 or null for the band with none.
-	// It is absent under board rank alone and for a member no decision ranks.
-	Priority *PriorityView `json:"priority,omitempty"`
-	// Reason is the rendered sentence of this member's wait, the one answer a person reads: what
-	// put it in the line and when, where it stands in its own part, and what that place means
-	// for the slot it waits for. A member the last decision does not rank is told it waits for
-	// the next decision, and where no decision ranks the line, why nothing starts from it.
-	// Where Dispatch serves no delivery-rank route (record.LineFacts.RankFallback), the reason
-	// tells every member that the line takes the order before the reader release. It says what
-	// that order is. It gives no place in the member's part. It also tells a member that holds its
-	// slot, or one that still waits on another issue (record.LineEntry.Waits) or on its worker's
-	// declared wait (record.LineEntry.WaitingOn), what it waits for (projection's fallbackLineReason).
-	Reason string `json:"reason,omitempty"`
-	// WaitingOn is what the member's worker declared it waits on, for a member of kind
-	// `waiting_on_issue` whose slot that declared wait gave back (record.LineEntry.WaitingOn),
-	// and absent for every other member, so a program tells a worker's wait from a wait on an
-	// issue, which the kind's word names alone (declaredWaitLineContract).
-	WaitingOn string `json:"waitingOn,omitempty"`
+	Place      int           `json:"place"`
+	Length     int           `json:"length"`
+	Part       string        `json:"part,omitempty"`
+	Kind       string        `json:"kind,omitempty"`
+	PartPlace  int           `json:"partPlace,omitempty"`
+	PartLength int           `json:"partLength,omitempty"`
+	HoldsSlot  *bool         `json:"holdsSlot,omitempty"`
+	Since      *time.Time    `json:"since,omitempty"`
+	OwnRank    string        `json:"ownRank,omitempty"`
+	RootKey    string        `json:"rootKey,omitempty"`
+	Priority   *PriorityView `json:"priority,omitempty"`
+	Reason     string        `json:"reason,omitempty"`
+	WaitingOn  string        `json:"waitingOn,omitempty"`
 
-	// LegacyRootRank is the tree root's board place for pre-delivery-rank callers only.
 	LegacyRootRank string `json:"-"`
 	showRootRank   bool
 }
@@ -2345,11 +1670,7 @@ type CheckView struct {
 	LastWake    *CheckWakeView `json:"lastWake,omitempty"`
 	NextWakeAt  time.Time      `json:"nextWakeAt"`
 	Last        bool           `json:"last"`
-	// roleHidden is set on the copy the state route serves a caller below the contract that added
-	// Role (api's withoutCheckRole, below shaping.go's checkRoleContract): that reader knows no
-	// `role` and refuses the whole body for it, so MarshalJSON leaves the key off that one body
-	// rather than writing it empty.
-	roleHidden bool
+	roleHidden  bool
 }
 
 // MarshalJSON leaves `role` off the one body whose reader knows no such key, and writes it on
@@ -2397,41 +1718,13 @@ type CheckWakeView struct {
 // days while GitHub holds the head on a state the issue may not advance on: the merge state alone
 // is on the pull request's view, but not when it was read, nor what the round's own wait is.
 type MergeWaitView struct {
-	// WaitsOn is the head the round waits on, the pull request's current head: the head the
-	// approval stands on, and the head GitHub's answer is about.
-	WaitsOn string `json:"waitsOn"`
-	// MergeState is the merge state the record holds for that head
-	// (record.PullRequest.MergeState), in GitHub's own spelling — `blocked`, `behind`, `draft`,
-	// `dirty`, `unknown`. It is absent while the record holds no state for this head: beside no
-	// StateReadAt the record holds no read of this head, and beside a StateReadAt it holds a read
-	// whose answer carried no state (record.PullRequest.StateReadAt says when each is the case).
-	MergeState string `json:"mergeState,omitempty"`
-	// StateReadAt is record.PullRequest.StateReadAt, the moment GitHub's last answer about this
-	// head was in hand, a confirming answer included; that field's doc says who stamps it, what
-	// clears it and what its zero means. It is absent rather than zero when the record holds none,
-	// so a reader never takes a read at the zero instant for a time; absent beside a recorded
-	// MergeState, the record holds a state with no read time.
-	StateReadAt *time.Time `json:"stateReadAt,omitempty"`
-	// HeadUpdatedAt is the record's HeadUpdatedAt, the newest `updated_at` GitHub gave among the
-	// pull request's lifecycle observations: a reopen at the same head moves it, and a push whose
-	// event carried no clock does not raise it. Absent when it is zero.
+	WaitsOn       string     `json:"waitsOn"`
+	MergeState    string     `json:"mergeState,omitempty"`
+	StateReadAt   *time.Time `json:"stateReadAt,omitempty"`
 	HeadUpdatedAt *time.Time `json:"headUpdatedAt,omitempty"`
-	// CheckRuns counts the fence's runs stamped with the current head
-	// (record.PullRequest.CheckRuns, record.AttemptRun.Head): the runs a CI settlement has applied
-	// for this head. The listener settles a head only once every check it has seen there is
-	// terminal, so the count is 0 until CI on the head has settled, and 0 is no evidence of what
-	// GitHub holds: a head whose CI is still running, a head GitHub ran no check on, and a head
-	// whose runs all concluded with their settlement not yet arrived all read 0, so a reader reads
-	// the head's runs and their status on GitHub before acting on it. It is written whatever its
-	// value, so 0 is that reading and not a gap.
-	CheckRuns int `json:"checkRuns"`
-	// ToldHead and ToldState are the reviewer's record.ReviewDecision.ToldStuckHead and
-	// ToldStuckState, the marks workflow's tellStuckMergeState leaves once the architect and the
-	// reviewer have been told of this round. They name the head and state the reviewer's decision
-	// last records as told, whatever the record holds of the merge state and the read time now,
-	// and a later answer may have moved past them; they are empty when that decision records none.
-	ToldHead  string `json:"toldHead,omitempty"`
-	ToldState string `json:"toldState,omitempty"`
+	CheckRuns     int        `json:"checkRuns"`
+	ToldHead      string     `json:"toldHead,omitempty"`
+	ToldState     string     `json:"toldState,omitempty"`
 }
 
 // PendingStatusWrite is a Dispatch-status effect the outbox has not finished, due now or backing off
@@ -2513,7 +1806,6 @@ func (s Suspenders) Of(c StrandedClaim) string {
 	return s[strandedKey(c.Issue, c.Role)]
 }
 
-// strandedKey names one claim of a tree in both lookups: an issue runs one claim of a role.
 func strandedKey(issue string, role claim.Role) string {
 	return issue + " " + string(role)
 }
@@ -2773,12 +2065,6 @@ type ObservedWorker struct {
 	Claim ObservedClaim `json:"claim"`
 }
 
-// observedOf is state's observed view, issue for issue: each member Dispatch observes, as the full
-// view serves it, and the full view's daemon block, settings and admission block, the last but for
-// its slots reading (Admission.Slots), which only the full view serves. It is the one reading of
-// which members of the full view the observed view carries: the route serves the observed view
-// through it (shaping.go's observedFor), and the observed view's golden is written through it
-// (TestObservedStateGolden).
 func observedOf(state State) ObservedState {
 	admission := state.Admission
 	admission.Slots = nil

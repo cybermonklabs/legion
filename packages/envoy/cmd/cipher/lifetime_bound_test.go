@@ -1,5 +1,3 @@
-// lifetime_bound_test.go drives a GRANT_REQUIRES_LIFETIME refusal, with and without the bound a
-// broker names in max_lifetime_seconds, to this client's error.
 package main
 
 import (

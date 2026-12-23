@@ -3,8 +3,10 @@ import { createContext, useContext, useMemo } from "react";
 
 import { askHandOnRequest, type WriteMethod } from "../../api/client";
 import { inboxQuery, myAsksKey, whoAmIQuery } from "../../api/queries";
+import { useReadBound } from "../../api/read-bound";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import type { KeptNote } from "../writes/KeptWriteNotice";
 import {
   type KeptSurfaceWrite,
@@ -59,9 +61,43 @@ interface HandOnPress extends AskPress {
 
 const HAND_ON_METHOD: WriteMethod = "PUT";
 
+/**
+ * What every hand-on is written with, by a card's own write (`useAskHandOn`) and by an Inbox's
+ * (`useAskHandOnWrites`) alike, over `PUT /api/v1/asks/{id}/asked-of`. The new person lands on
+ * every inbox cache at once, so the row leaves the list it was in and joins theirs on the press,
+ * rolls back if the server refuses, and every read carrying the ask - the Inbox and its owner's
+ * lists (`invalidateOwnerReads`), the ask's own thread, and the reader's ask counts (`myAsksKey`,
+ * which count whom it waits on) - refetches once the hand-on settles.
+ *
+ * What is patched is what the server will answer with: `waiting_on_person`, which is the person
+ * named either way, and the three stored fields behind it - `asked_of`, empty when the ask was
+ * handed to the assignee of its own issue, since an empty field means the ask follows that
+ * issue again; `asked_of_by`, the reader; and `asked_of_at`, now. The reader is taken from the
+ * `/auth/whoami` read the shell already holds rather than read again: it is in the cache before
+ * any card can be pressed, and a hand-on made without it leaves the pair unnamed until the
+ * refetch answers.
+ *
+ * Each press carries the ask it hands on: a Retry runs the newest render's `request` and
+ * callbacks with the press's own values (`useKeyedWrite`), and a host may draw one card for one
+ * ask after another, so a Retry hands the stopped press's ask to the person picked for it, and
+ * what it patches and reads again are that ask's, whichever ask the card is drawn for by then.
+ *
+ * The hand-on is made from its request alone, so the store keeps it from the press, and the
+ * ask's (`hand-on:<ask id>`): after a reload that ended it without Dispatch's verdict, the control
+ * drawn for the ask says it was not sent, or that Dispatch has not confirmed it, with Retry and
+ * Discard (`kept`), and Pending changes names the same write too, with no alert of its own.
+ *
+ * A landed hand-on stays out until those reads answer, with the press it began under kept live
+ * (`holdThrough`, `useReadBound`).
+ */
 function handOnWrite(
-  queryClient: QueryClient
-): KeyedWriteOptions<unknown, HandOnPress, [QueryKey, InboxRow[] | undefined][]> {
+  queryClient: QueryClient,
+  holdThrough: (read: Promise<unknown>, press: WritePress) => Promise<void>
+): KeyedWriteOptions<
+  unknown,
+  HandOnPress,
+  { focusPress: WritePress; previous: [QueryKey, InboxRow[] | undefined][] }
+> {
   const inboxKey = inboxQuery().queryKey;
   return {
     holds: (press) => ({ endsOn: askWritten(press.ask.id, ["ask.asked_of"]), keys: [inboxKey] }),
@@ -69,6 +105,7 @@ function handOnWrite(
     label: ({ askedOf }) => `Ask handed to ${askedOf}`,
     made: HAND_ON_STOPPED_WORDS.made,
     onMutate: async (press) => {
+      const focusPress = pressOfWrite();
       await queryClient.cancelQueries({ queryKey: inboxKey });
       const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
       const by = queryClient.getQueryData(whoAmIQuery().queryKey)?.login ?? null;
@@ -86,17 +123,18 @@ function handOnWrite(
             : row
         )
       );
-      return previous;
+      return { focusPress, previous };
     },
-    onError: (_error, _press, previous) => {
-      for (const [key, data] of previous ?? []) {
+    onError: (_error, _press, context) => {
+      for (const [key, data] of context?.previous ?? []) {
         queryClient.setQueryData(key, data);
       }
     },
-    onSettled: (_data, _error, press) => {
-      invalidateOwnerReads(queryClient, press.ask);
+    onSettled: (_data, error, press, context) => {
+      const ownerRead = invalidateOwnerReads(queryClient, press.ask);
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      if (error === null) return holdThrough(ownerRead, context?.focusPress ?? null);
     },
     request: (press) => askHandOnRequest(press.ask.id, press.askedOf),
     subject: (press) => handOnSubject(press.ask.id),
@@ -105,8 +143,9 @@ function handOnWrite(
 }
 
 export function useAskHandOn(ask: Ask, drawn = true): AskHandOnWrite {
+  const [, holdThrough] = useReadBound(["asks", ask.issue_key]);
   const mutation = useKeyedWrite({
-    ...handOnWrite(useQueryClient()),
+    ...handOnWrite(useQueryClient(), holdThrough),
     drawnFor: drawn ? handOnSubject(ask.id) : undefined,
   });
   return {
@@ -126,13 +165,17 @@ export type AskHandOnShown = Omit<AskHandOnWrite, "kept">;
 export interface AskHandOnWrites {
   readonly live: ReadonlySet<string>;
   readonly out: ReadonlySet<string>;
+  /** The press the reader made the newest hand-on of `askId` under (`pressOfWrite`), out, landed
+   *  or failed; null where none is held (`AskPressState.madeUnder`). */
+  readonly pressOf: (askId: string) => WritePress;
   readonly of: (ask: Ask) => AskHandOnShown;
   readonly owns: (key: string) => boolean;
   readonly retries: AskRetryRefusals;
 }
 
 export function useAskHandOnWrites(): AskHandOnWrites {
-  const writes = useAskWrites(pressAsk, handOnWrite(useQueryClient()));
+  const [, holdThrough] = useReadBound(inboxQuery().queryKey);
+  const writes = useAskWrites(pressAsk, handOnWrite(useQueryClient(), holdThrough));
   return useMemo(
     () => ({
       live: writes.live,
@@ -155,6 +198,7 @@ export function useAskHandOnWrites(): AskHandOnWrites {
       },
       out: writes.out,
       owns: writes.owns,
+      pressOf: (askId: string) => writes.newest.get(askId)?.madeUnder ?? null,
       retries: writes.retries,
     }),
     [writes]

@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// toldNotice is one notice row a failure wrote: its outbox kind, the notice's own kind, the
-// failure it carries and its reason. inReason, on a wanted row, says the row carries no failure
-// record and names the death in its reason instead.
 type toldNotice struct {
 	outbox, kind string
 	failure      *record.NoticeFailure
@@ -131,9 +128,6 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 	}
 }
 
-// plainCauseNotices are the notice rows of a claim's failure the outbox holds, the holds and the
-// worker-dieds, in the order they were written, each decoded as the daemon's executor decodes it.
-// A root architect's ready writes a catch-up beside them, which is no notice of the failure.
 func plainCauseNotices(t *testing.T, pool *store.Pool) []toldNotice {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), "select id, kind, issue, payload from outbox where kind in ($1, $2) order by id",
