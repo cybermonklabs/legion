@@ -499,14 +499,14 @@ func TestClaimOverdueConfirmationTakesEachDueRowOnceLongestDueFirst(t *testing.T
 	var claimed []string
 	before := databaseNow(t, database.Pool)
 	for {
-		email, ok, err := people.ClaimOverdueConfirmation(ctx, time.Hour)
+		claim, ok, err := people.ClaimOverdueConfirmation(ctx, time.Hour)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !ok {
 			break
 		}
-		claimed = append(claimed, email)
+		claimed = append(claimed, claim.Email)
 		if len(claimed) > 10 {
 			t.Fatalf("the claims never ran out: %v", claimed)
 		}
@@ -533,8 +533,8 @@ func TestClaimOverdueConfirmationTakesEachDueRowOnceLongestDueFirst(t *testing.T
 		t.Fatal(err)
 	}
 	beside := answersBesideTheHolder(t, database, func() overdueClaim {
-		email, ok, err := people.ClaimOverdueConfirmation(ctx, time.Hour)
-		return overdueClaim{email, ok, err}
+		claim, ok, err := people.ClaimOverdueConfirmation(ctx, time.Hour)
+		return overdueClaim{claim.Email, ok, err}
 	})
 	if beside.err != nil || !beside.ok || beside.email != "two-hours@example.com" {
 		t.Fatalf("a claim while another holds the longest due row = %+v; want two-hours@example.com, the row it does not hold", beside)
@@ -553,13 +553,13 @@ func TestClaimOverdueConfirmationTakesEachDueRowOnceLongestDueFirst(t *testing.T
 	var claimers sync.WaitGroup
 	for range len(due) + 1 {
 		claimers.Go(func() {
-			email, ok, err := people.ClaimOverdueConfirmation(ctx, time.Hour)
+			claim, ok, err := people.ClaimOverdueConfirmation(ctx, time.Hour)
 			if err != nil {
 				t.Error(err)
 				return
 			}
 			if ok {
-				results <- email
+				results <- claim.Email
 			}
 		})
 	}
@@ -571,6 +571,35 @@ func TestClaimOverdueConfirmationTakesEachDueRowOnceLongestDueFirst(t *testing.T
 			t.Fatalf("two concurrent claimers took %s", email)
 		}
 		seen[email] = true
+	}
+}
+
+func TestReleaseOverdueConfirmationDoesNotUndoANewerClaim(t *testing.T) {
+	t.Parallel()
+	requirePeopleDatabase(t)
+	ctx := t.Context()
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
+	const email = "overdue@example.com"
+	signInSubject(t, people, email, "subject-overdue", "refresh", "example.com", nil)
+	ageConfirmation(t, database, email, 3*time.Hour)
+	first, ok, err := people.ClaimOverdueConfirmation(ctx, time.Hour)
+	if err != nil || !ok {
+		t.Fatalf("take the first claim: ok=%t, error=%v", ok, err)
+	}
+	// Time passes and another pass takes the same row.
+	if _, err := database.Pool.Exec(ctx, `update people set confirm_tried_at = now() - interval '2 hours' where email = $1`, email); err != nil {
+		t.Fatal(err)
+	}
+	newer, ok, err := people.ClaimOverdueConfirmation(ctx, time.Hour)
+	if err != nil || !ok || !newer.TriedAt.After(first.TriedAt) {
+		t.Fatalf("take the newer claim: first=%v, newer=%v, ok=%t, error=%v", first.TriedAt, newer.TriedAt, ok, err)
+	}
+	if err := people.ReleaseOverdueConfirmation(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if got := readPeopleRow(t, database, email).ConfirmTriedAt; got == nil || !got.Equal(newer.TriedAt) {
+		t.Fatalf("releasing the older claim changed the newer attempt from %v to %v", newer.TriedAt, got)
 	}
 }
 

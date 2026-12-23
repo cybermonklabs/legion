@@ -42,9 +42,11 @@ type PassPeople interface {
 	// sign-in its claim read.
 	ForgetSignedOut(ctx context.Context, email string, signedOutAt, signedInAt time.Time) (bool, error)
 	// ClaimOverdueConfirmation takes the row with a stored refresh token due longest, due meaning
-	// the later of its confirmation and its last attempt is older than age; ok is false when no row
-	// is due.
-	ClaimOverdueConfirmation(ctx context.Context, age time.Duration) (email string, ok bool, err error)
+	// the later of its confirmation and its last attempt is older than age. It dates an
+	// attempt to reserve the row. ok is false when no row is due.
+	ClaimOverdueConfirmation(ctx context.Context, age time.Duration) (claim auth.ConfirmationClaim, ok bool, err error)
+	// ReleaseOverdueConfirmation restores the prior attempt if this claim is still current.
+	ReleaseOverdueConfirmation(ctx context.Context, claim auth.ConfirmationClaim) error
 }
 
 // MembershipPass checks the people no request checks: a person whose credentials are idle, or who
@@ -155,7 +157,7 @@ func (p MembershipPass) confirmDue(ctx context.Context, c clock.Clock, counts *P
 	defer stop()
 	mayStart := func() bool { return beforeStart.Err() == nil && c.Now().Before(cutoff) }
 	for claimed < passRows && mayStart() {
-		email, ok, err := p.People.ClaimOverdueConfirmation(beforeStart, MembershipMaxAge)
+		claim, ok, err := p.People.ClaimOverdueConfirmation(beforeStart, MembershipMaxAge)
 		if err != nil {
 			slog.Warn("dispatch: the membership pass could not take a person due for confirmation", "error", err)
 			return claimed
@@ -164,10 +166,18 @@ func (p MembershipPass) confirmDue(ctx context.Context, c clock.Clock, counts *P
 			return claimed
 		}
 		claimed++
-		if !mayStart() {
-			return claimed
+		if mayStart() {
+			_, err = p.Membership.confirm(ctx, beforeStart, claim.Email, mayStart)
+		} else {
+			err = errConfirmationStartWindow
 		}
-		switch _, err := p.Membership.confirm(ctx, beforeStart, email, mayStart); {
+		switch {
+		case errors.Is(err, errConfirmationStartWindow):
+			// Use the pass's remaining budget, not the start window that just ended.
+			if err := p.People.ReleaseOverdueConfirmation(ctx, claim); err != nil {
+				slog.Warn("dispatch: the membership pass could not release an unused confirmation claim", "email", claim.Email, "error", err)
+			}
+			return claimed
 		case err == nil:
 			counts.Confirmed++
 		case errors.Is(err, ErrEndedHeld):
@@ -181,7 +191,7 @@ func (p MembershipPass) confirmDue(ctx context.Context, c clock.Clock, counts *P
 			// Google not reached, a token that does not open and an end each log a line of their
 			// own, and a token gone since the claim needs none.
 			if !errors.Is(err, ErrSignInUnavailable) && !errors.Is(err, ErrNoIdentity) {
-				slog.Warn("dispatch: the membership pass could not confirm a person", "email", email, "error", err)
+				slog.Warn("dispatch: the membership pass could not confirm a person", "email", claim.Email, "error", err)
 			}
 		}
 	}

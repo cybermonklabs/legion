@@ -72,8 +72,12 @@ func (delayedPassClaims) ForgetSignedOut(context.Context, string, time.Time, tim
 	return false, errors.New("the late claim must not forget a token")
 }
 
-func (p delayedPassClaims) ClaimOverdueConfirmation(ctx context.Context, _ time.Duration) (string, bool, error) {
-	return "ada@example.com", p.due != nil && p.due(ctx), nil
+func (p delayedPassClaims) ClaimOverdueConfirmation(ctx context.Context, _ time.Duration) (auth.ConfirmationClaim, bool, error) {
+	return auth.ConfirmationClaim{Email: "ada@example.com"}, p.due != nil && p.due(ctx), nil
+}
+
+func (delayedPassClaims) ReleaseOverdueConfirmation(context.Context, auth.ConfirmationClaim) error {
+	return nil
 }
 
 type delayedConfirmationRead struct {
@@ -143,6 +147,9 @@ func TestMembershipPassBoundsTheFirstConfirmationRead(t *testing.T) {
 	pass := MembershipPass{Clock: c, People: delayedPassClaims{due: func(context.Context) bool { return true }},
 		Membership: &Membership{People: people, Clock: c}}
 	pass.Run(t.Context())
+	if reads != 1 {
+		t.Errorf("the pass made %d membership reads, want exactly one initial read", reads)
+	}
 	if took := c.Now().Sub(start); took > 50*time.Second {
 		t.Errorf("the pass took %s, want at most 50s", took)
 	}

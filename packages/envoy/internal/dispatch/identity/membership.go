@@ -83,18 +83,21 @@ func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, 
 	return m.confirm(ctx, ctx, email, nil)
 }
 
+// errConfirmationStartWindow means a pass did not start or join a refresh.
+var errConfirmationStartWindow = errors.New("the membership pass's refresh start window ended")
+
 // confirm bounds the initial read and the start of a pass's refresh separately
 // from the refresh itself. A request has no separate start window.
 func (m *Membership) confirm(ctx, beforeStart context.Context, email string, mayStart func() bool) (time.Duration, error) {
 	membership, found, err := m.People.Membership(beforeStart, email)
-	if err != nil {
-		return 0, err
-	}
-	if found && m.fresh(membership) {
+	if err == nil && found && m.fresh(membership) {
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
 	if mayStart != nil && !mayStart() {
-		return 0, context.DeadlineExceeded
+		return 0, errConfirmationStartWindow
+	}
+	if err != nil {
+		return 0, err
 	}
 	flight := m.flight(ctx, email)
 	var result singleflight.Result

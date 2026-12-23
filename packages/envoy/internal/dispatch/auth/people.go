@@ -45,6 +45,14 @@ type PersonMembership struct {
 	ReadAt time.Time
 }
 
+// ConfirmationClaim records the stamp a membership pass wrote to reserve a
+// refresh, and what it replaced in case the pass cannot start that refresh.
+type ConfirmationClaim struct {
+	Email        string
+	TriedAt      time.Time
+	PriorTriedAt *time.Time
+}
+
 // EndMode is what EndSubject does besides ending the address's browser sessions.
 type EndMode int
 

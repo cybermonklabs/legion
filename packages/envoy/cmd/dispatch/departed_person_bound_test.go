@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -247,12 +248,12 @@ type boundPassPeople struct {
 	afterEmpty func(context.Context)
 }
 
-func (p *boundPassPeople) ClaimOverdueConfirmation(ctx context.Context, age time.Duration) (string, bool, error) {
-	email, ok, err := p.PassPeople.ClaimOverdueConfirmation(ctx, age)
+func (p *boundPassPeople) ClaimOverdueConfirmation(ctx context.Context, age time.Duration) (auth.ConfirmationClaim, bool, error) {
+	claim, ok, err := p.PassPeople.ClaimOverdueConfirmation(ctx, age)
 	if err == nil {
 		if ok {
 			select {
-			case p.claimed <- boundClaim{email: email, at: time.Now()}:
+			case p.claimed <- boundClaim{email: claim.Email, at: time.Now()}:
 			case <-ctx.Done():
 			}
 		} else if p.afterEmpty != nil {
@@ -260,7 +261,7 @@ func (p *boundPassPeople) ClaimOverdueConfirmation(ctx context.Context, age time
 			p.afterEmpty = nil
 		}
 	}
-	return email, ok, err
+	return claim, ok, err
 }
 
 // The issuer calls Sleep at the token endpoint, before replying even to a refused refresh.

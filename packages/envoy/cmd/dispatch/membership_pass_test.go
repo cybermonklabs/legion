@@ -227,11 +227,72 @@ func TestMembershipPassBoundsEachRun(t *testing.T) {
 	}
 }
 
+type firstPassConfirmationRead struct {
+	*peoplestore.PgPeopleStore
+	once  sync.Once
+	after func()
+}
+
+func (p *firstPassConfirmationRead) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
+	membership, found, err := p.PgPeopleStore.Membership(ctx, email)
+	p.once.Do(p.after)
+	return membership, found, err
+}
+
+func TestMembershipPassRetriesAClaimWhoseRefreshDidNotStart(t *testing.T) {
+	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		t.Fatal("DISPATCH_TEST_DATABASE_URL is unset")
+	}
+	database := storetest.Open(t)
+	pool := database.Pool
+	ctx := t.Context()
+	const person = "late-claim@example.com"
+	people := peoplestore.NewPgPeopleStore(pool, auth.SingleSigningKey(membershipPassSigningKey), nil)
+	if _, err := people.SignInSubject(ctx, person, googleSubject(person), passRefreshToken(person), "", "example.com", nil); err != nil {
+		t.Fatal(err)
+	}
+	passExec(t, pool, "make the confirmation due with a previous attempt", `
+		update people set confirmed_at = clock_timestamp() - interval '1 hour 1 second',
+		                  confirm_tried_at = clock_timestamp() - interval '2 hours'
+		where email = $1`, person)
+	previous := readPassRow(t, pool, person).ConfirmTriedAt
+	start := time.Now()
+	fake := clocktest.New(start)
+	read := &firstPassConfirmationRead{PgPeopleStore: people, after: func() {
+		got := readPassRow(t, pool, person).ConfirmTriedAt
+		if got == nil || previous == nil || !got.After(*previous) {
+			t.Errorf("the first read's real claim did not date the attempt: previous %v, actual %v", previous, got)
+		}
+		fake.Advance(20 * time.Second)
+	}}
+	google := &passRefresher{clock: fake, reply: oidc.ErrGrantRefused}
+	pass := identity.MembershipPass{People: people, Clock: fake, Membership: &identity.Membership{
+		People: read, Sessions: peoplestore.NewPgSessionStore(pool), SignIn: google,
+		Rule: identity.DomainRule{Domain: "example.com"}, Clock: fake,
+	}}
+	pass.Run(ctx)
+	if asked := google.takeAsked(); len(asked) != 0 || fake.Now().Sub(start) != 20*time.Second {
+		t.Fatalf("the first pass took %s and asked Google about %v, want its read to use the 20s window and no refresh", fake.Now().Sub(start), asked)
+	}
+	first := readPassRow(t, pool, person)
+	fake.Set(start.Add(time.Minute))
+	next := pass.Run(ctx)
+	if asked := google.takeAsked(); !slices.Equal(asked, []string{person}) || next.Held != 1 || !readPassRow(t, pool, person).held() {
+		t.Fatalf("the next pass at +%s asked Google about %v, reported %+v; want %s held after a refresh",
+			fake.Now().Sub(start), asked, next, person)
+	}
+	if !reflect.DeepEqual(first.ConfirmTriedAt, previous) {
+		t.Fatalf("the pass that did not start a refresh dated the attempt at %v; want the previous %v restored", first.ConfirmTriedAt, previous)
+	}
+	t.Logf("the next pass refreshed and held %s at +%s, after the first pass released its unused claim", person, fake.Now().Sub(start))
+}
+
 type passTokenReadAtCutoff struct {
 	store.Queryer
-	clock   *clocktest.Fake
-	started bool
-	bounded bool
+	clock         *clocktest.Fake
+	started       bool
+	bounded       bool
+	returnsAnswer bool
 }
 
 type passTokenReadRow func(...any) error
@@ -243,16 +304,22 @@ func (q *passTokenReadAtCutoff) QueryRow(ctx context.Context, _ string, _ ...any
 		q.started = true
 		q.clock.Advance(10 * time.Second)
 		q.bounded = errors.Is(ctx.Err(), context.DeadlineExceeded)
-		if !q.bounded {
-			q.clock.Advance(41 * time.Second)
+		if !q.returnsAnswer && ctx.Err() != nil {
+			return ctx.Err()
 		}
-		// A database answer may arrive just as its context ends.
+		// The other row gets a database answer just as its context ends.
 		*dest[0].(*bool) = false
 		return nil
 	})
 }
 
 func TestMembershipPassBoundsThePersonalTokenReadBeforeAskingTheBroker(t *testing.T) {
+	t.Run("the read context ends at ten seconds", func(t *testing.T) { checkPassTokenReadAtCutoff(t, false) })
+	t.Run("an answer at the cutoff starts no broker ask", func(t *testing.T) { checkPassTokenReadAtCutoff(t, true) })
+}
+
+func checkPassTokenReadAtCutoff(t *testing.T, returnsAnswer bool) {
+	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatal("DISPATCH_TEST_DATABASE_URL is unset")
 	}
@@ -272,21 +339,24 @@ func TestMembershipPassBoundsThePersonalTokenReadBeforeAskingTheBroker(t *testin
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer broker.Close()
-	read := &passTokenReadAtCutoff{Queryer: database.Pool, clock: fake}
+	read := &passTokenReadAtCutoff{Queryer: database.Pool, clock: fake, returnsAnswer: returnsAnswer}
 	client := dispatchcipher.New(broker.URL, writeFile(t, "pass-account-token", "account-token\n"))
 	pass := identity.MembershipPass{
 		Clock: fake, People: people, Membership: &identity.Membership{People: people},
 		Outliving: dispatchcipher.PassOutlivingAsk(read, client),
 	}
 	pass.Run(ctx)
-	if !read.started || !read.bounded {
-		t.Errorf("the pass's token read started=%t, bounded by the 10s cutoff=%t, want both true", read.started, read.bounded)
+	if !read.started {
+		t.Fatal("the pass did not read the person's tokens")
 	}
-	if n := calls.Load(); n != 0 {
-		t.Errorf("a personal-token read crossed the cutoff and started %d broker asks, want none", n)
+	if !returnsAnswer && !read.bounded {
+		t.Error("the token read's context was still live at the 10s cutoff")
 	}
-	if took := fake.Now().Sub(start); took > 50*time.Second {
-		t.Errorf("the pass took %s after a stalled token read, want at most 50s", took)
+	if returnsAnswer && calls.Load() != 0 {
+		t.Errorf("the token answer at the cutoff started %d broker asks, want none", calls.Load())
+	}
+	if took := fake.Now().Sub(start); took != 10*time.Second {
+		t.Errorf("the pass took %s, want 10s", took)
 	}
 }
 
@@ -524,6 +594,7 @@ func passRefreshToken(email string) string { return "refresh-" + email }
 // clock's time on calls and answers nothing until the refresh's own bound ends it.
 type passRefresher struct {
 	clock  *clocktest.Fake
+	reply  error
 	silent atomic.Bool
 	calls  chan passRefresh
 
@@ -551,6 +622,9 @@ func (r *passRefresher) Refresh(ctx context.Context, refreshToken string) (oidc.
 	r.asked = append(r.asked, email)
 	r.mu.Unlock()
 	if !r.silent.Load() {
+		if r.reply != nil {
+			return oidc.Session{}, r.reply
+		}
 		return oidc.Session{}, errors.New("Google answered 503")
 	}
 	r.calls <- passRefresh{email: email, at: r.clock.Now()}

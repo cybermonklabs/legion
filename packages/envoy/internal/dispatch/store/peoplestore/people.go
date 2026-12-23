@@ -489,28 +489,43 @@ func (s *PgPeopleStore) ForgetAfterSignOut(ctx context.Context, email string, si
 
 // ClaimOverdueConfirmation claims the row with a stored refresh token that is due longest, due
 // meaning the later of its confirmation and its last attempt (confirm_tried_at) is older than age,
-// and dates its attempt at the database's now(), answering its address. It skips a row another
-// transaction holds, so two claimers never take one row, and ok is false when no row is due.
-func (s *PgPeopleStore) ClaimOverdueConfirmation(ctx context.Context, age time.Duration) (string, bool, error) {
-	var email string
+// and dates its attempt at the database's now(). It skips a row another transaction holds,
+// so two claimers never take one row. The claim carries both stamps for a guarded release.
+func (s *PgPeopleStore) ClaimOverdueConfirmation(ctx context.Context, age time.Duration) (auth.ConfirmationClaim, bool, error) {
+	var claim auth.ConfirmationClaim
 	err := s.pool.QueryRow(ctx, `
-		update people set confirm_tried_at = now()
-		where email = (
-			select email from people
+		with due as (
+			select email, confirm_tried_at from people
 			where refresh_token is not null
 			  and greatest(confirmed_at, confirm_tried_at) < now() - $1::bigint * interval '1 microsecond'
 			order by greatest(confirmed_at, confirm_tried_at), email
 			limit 1
-			for update skip locked)
-		returning email
-	`, age.Microseconds()).Scan(&email)
+			for update skip locked
+		)
+		update people set confirm_tried_at = now()
+		from due where people.email = due.email
+		returning people.email, people.confirm_tried_at, due.confirm_tried_at
+	`, age.Microseconds()).Scan(&claim.Email, &claim.TriedAt, &claim.PriorTriedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return auth.ConfirmationClaim{}, false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("claim a membership due for confirmation: %w", err)
+		return auth.ConfirmationClaim{}, false, fmt.Errorf("claim a membership due for confirmation: %w", err)
 	}
-	return email, true, nil
+	return claim, true, nil
+}
+
+// ReleaseOverdueConfirmation restores the last attempt only if the unused claim
+// still owns the current stamp. It never clears a newer attempt.
+func (s *PgPeopleStore) ReleaseOverdueConfirmation(ctx context.Context, claim auth.ConfirmationClaim) error {
+	_, err := s.pool.Exec(ctx, `
+		update people set confirm_tried_at = $3
+		where email = $1 and confirm_tried_at = $2
+	`, claim.Email, claim.TriedAt, claim.PriorTriedAt)
+	if err != nil {
+		return fmt.Errorf("release an unused confirmation claim: %w", err)
+	}
+	return nil
 }
 
 // ClaimSignedOutHolder claims a signed-out row with a stored refresh token whose last check of
