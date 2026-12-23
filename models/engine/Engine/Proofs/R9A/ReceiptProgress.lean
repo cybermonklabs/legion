@@ -1,4 +1,5 @@
 import Engine.Proofs.R9A.AccountableReceipt
+import Engine.Proofs.R9.QuietSample
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
@@ -121,6 +122,29 @@ theorem recurringDeliveryOpportunitySettles (r : Runner Original) (input : Input
   intro k later
   obtain ⟨m, after, present⟩ := recurs k later
   exact ⟨m, after, opportunityEnabled r boot m key duty attempt present⟩
+
+/-- A duty with a continuously available, accountable reader cannot wait
+forever for intake. An earlier urgent input consumes at most one sample. -/
+theorem continuousAccountableReaderGetsDuty (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (daemon : DaemonService r) (limits : Limits)
+    (configured : (r.state 0).native.limits = some limits)
+    (n : Nat) (key : EscalationKey) (duty : DutyId) (attempt : SessionId)
+    (remains : ∀ m ≥ n, DutyExecutable (r.state m) key duty ∧
+      (world (r.state m)).currentArchitect key attempt ∧
+      NativeDuties.Intake (r.state m).native.duties (timed (r.state m)) duty.native attempt ∧
+      ActiveDeliveryReader (r.state m) key attempt) :
+    DeliveryOutcome r (project r input) n key duty := by
+  apply recurringDeliveryOpportunitySettles r input boot daemon n key duty attempt
+  intro k later
+  obtain ⟨m, after, quiet⟩ := Proofs.R9.nextQuietSample r limits k
+    (fun j => (r.configurationIsImmutable j).trans configured)
+  obtain ⟨owed, live, fresh, reader⟩ := remains m (Nat.le_trans later after)
+  refine ⟨m, after, owed, live, fresh, reader, Or.inr (Or.inl ?_)⟩
+  have original : r.policy m = Original := by simp [Runner.policy]
+  rw [original]
+  simp [RuleRunner.Rules.allowsNormal, quiet]
+
+#print axioms continuousAccountableReaderGetsDuty
 
 /-- A reachable issue row implies any attached mode view is coherent. -/
 theorem existingIssueKeepsMode (r : Runner Original) (boot : Boots r) (n issue : Nat) (row : Issue)
