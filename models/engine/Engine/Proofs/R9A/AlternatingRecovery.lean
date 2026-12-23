@@ -3363,16 +3363,13 @@ private theorem repairReleaseDebt (s : RuleRunner.State) (e : GapControls.Event)
     (repair : e = .disconnect ∨ ∃ mark, e = .reconnect mark) :
     (s.native.captureGap s.fleet e next).releaseDebt = s.native.releaseDebt := by
   rcases repair with rfl | ⟨_, rfl⟩ <;>
-    cases cfg : s.native.limits <;> rfl
+    cases cfg : s.native.limits <;>
+    simp only [RuleRunner.NativeState.captureGap, cfg, RuleRunner.NativeState.afterFleet]
 
 private theorem tickReleaseDebt (s : RuleRunner.State) (cursor : GapControls.Cursor) :
     (tickedState s cursor).native.releaseDebt = s.native.releaseDebt := by
-  change (s.native.captureGap s.fleet (.fleet .tick) _).releaseDebt = _
-  cases cfg : s.native.limits with
-  | none => simp only [RuleRunner.NativeState.captureGap, cfg]
-  | some _ =>
-    simp only [RuleRunner.NativeState.captureGap, cfg, RuleRunner.NativeState.captureFleet,
-      RuleRunner.NativeState.captureReleaseDebtTick]
+  change (s.native.captureFleet s.fleet .tick _).releaseDebt = _
+  simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.captureReleaseDebtTick]
 
 private theorem phaseReleaseDebt (w : OfflineWindow) (p : Nat) :
     (phaseState w p).native.releaseDebt = w.state.native.releaseDebt := by
@@ -3389,34 +3386,46 @@ private theorem phaseReleaseDebt (w : OfflineWindow) (p : Nat) :
   · exact tick
   · exact lost
 
-private theorem retryTailTimedFrames (merge : OpaqueMerge.State) (n : Nat) :
-    let t := (retryTail merge).state n
-    let seed := retryIntentCut merge
-    t.fleet.starts = seed.fleet.starts ∧ t.fleet.sent = seed.fleet.sent ∧ t.fleet.results = seed.fleet.results ∧
-      t.native.releaseDebt = seed.native.releaseDebt := by
-  let Frame (s : RuleRunner.State) : Prop :=
-    s.fleet.starts = (retryIntentCut merge).fleet.starts ∧ s.fleet.sent = (retryIntentCut merge).fleet.sent ∧
-      s.fleet.results = (retryIntentCut merge).fleet.results ∧ s.native.releaseDebt = (retryIntentCut merge).native.releaseDebt
-  have phaseFrame (w : OfflineWindow) (p : Nat) (before : Frame w.state) : Frame (phaseState w p) := by
-    have files := congrArg QuietFiles.starts (phaseFiles w p)
-    change (phaseState w p).fleet.starts = w.state.fleet.starts at files
-    refine ⟨files.trans before.1, ?_, ?_, ?_⟩
-    · rcases p with _ | _ | _ | _ | _ <;> exact before.2.1
-    · rcases p with _ | _ | _ | _ | _ <;> exact before.2.2.1
-    · exact (phaseReleaseDebt w p).trans before.2.2.2
-  have windows (k : Nat) : Frame (retryWindows merge k).state := by
+private theorem retryTailFrame {α : Type} (merge : OpaqueMerge.State) (n : Nat)
+    (read : RuleRunner.State → α)
+    (frame : ∀ w p, read (phaseState w p) = read w.state) :
+    read ((retryTail merge).state n) = read (retryWindows merge 0).state := by
+  have windows (k : Nat) : read (retryWindows merge k).state = read (retryWindows merge 0).state := by
     induction k with
-    | zero =>
-      exact ⟨rfl, rfl, rfl, repairReleaseDebt (retryIntentCut merge) _ _ (Or.inl rfl)⟩
-    | succ k ih => exact phaseFrame _ 4 ih
-  exact phaseFrame _ _ (windows _)
+    | zero => rfl
+    | succ k ih => exact (frame (retryWindows merge k) 4).trans ih
+  exact (frame (retryWindows merge (n/5)) (n%5)).trans (windows _)
+
+private theorem retryTailStarts (merge : OpaqueMerge.State) (n : Nat) :
+    ((retryTail merge).state n).fleet.starts = (retryIntentCut merge).fleet.starts :=
+  retryTailFrame merge n (fun s => s.fleet.starts)
+    (fun w p => congrArg QuietFiles.starts (phaseFiles w p))
+
+private theorem retryTailSent (merge : OpaqueMerge.State) (n : Nat) :
+    ((retryTail merge).state n).fleet.sent = (retryIntentCut merge).fleet.sent := by
+  apply retryTailFrame merge n (fun s => s.fleet.sent)
+  intro w p
+  rcases p with _ | _ | _ | _ | _ <;> rfl
+
+private theorem retryTailResults (merge : OpaqueMerge.State) (n : Nat) :
+    ((retryTail merge).state n).fleet.results = (retryIntentCut merge).fleet.results := by
+  apply retryTailFrame merge n (fun s => s.fleet.results)
+  intro w p
+  rcases p with _ | _ | _ | _ | _ <;> rfl
+
+private theorem retryTailDebt (merge : OpaqueMerge.State) (n : Nat) :
+    ((retryTail merge).state n).native.releaseDebt = (retryIntentCut merge).native.releaseDebt := by
+  have kept := retryTailFrame merge n (fun s => s.native.releaseDebt) phaseReleaseDebt
+  have initial : (retryWindows merge 0).state.native.releaseDebt = (retryIntentCut merge).native.releaseDebt := by
+    change (disconnected (retryIntentCut merge) (grantCursor merge)).native.releaseDebt = _
+    exact repairReleaseDebt (retryIntentCut merge) .disconnect _ (Or.inl rfl)
+  exact kept.trans initial
 
 theorem retryTailPendingExact (merge : OpaqueMerge.State) (n : Nat) :
     PendingStart ((retryTail merge).state n) 4 ⟨root, .architect, 3⟩ := by
-  obtain ⟨starts, sent, results, _⟩ := retryTailTimedFrames merge n
-  have start := congrFun starts 4
-  have noSend := congrFun sent 4
-  have noResult := congrFun results 4
+  have start := congrFun (retryTailStarts merge n) 4
+  have noSend := congrFun (retryTailSent merge n) 4
+  have noResult := congrFun (retryTailResults merge n) 4
   refine ⟨start, noSend, noResult, ?_⟩
   change (fleet ((retryTail merge).state n)).engine.world.daemon.attempts 4 = _
   rw [retryTailFleetFrame]
@@ -3474,7 +3483,7 @@ private theorem authoredRetryWriteAt (merge : OpaqueMerge.State) (n : Nat) (tick
   · have empty : (timed ((authoredRetryRun merge).state (n+1))).starts 4 = none := by
       rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
       all_goals first | omega | rfl
-    exact Option.noConfusion (empty.symm.trans written.2.1)
+    cases empty.symm.trans written.2.1
   · by_cases after : 18 ≤ n
     · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
       have blank := written.1
@@ -3536,7 +3545,8 @@ theorem authoredRetryLacksExactSendAvailability (merge : OpaqueMerge.State) :
         rcases phase with _ | _ | _ | _ | _ <;> cases cancelled
   refine ⟨available, ?_⟩
   intro joint
-  obtain ⟨m, after, _, connected, live⟩ := joint 18 (fun k late => ⟨k, le_rfl, available k late⟩) 18 le_rfl
+  obtain ⟨m, after, _, connected, live⟩ :=
+    joint 18 (fun k late => ⟨k, Nat.le_refl _, available k late⟩) 18 (Nat.le_refl _)
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
   rw [authoredRetryAtTail] at connected live
   exact phaseNoOverlap (retryWindows merge (k/5)) (k%5) ⟨connected, live⟩
@@ -3680,7 +3690,8 @@ theorem retryTailNoRunning (merge : OpaqueMerge.State) (n id : Nat) (attempt : A
 
 theorem retryTailPendingId (merge : OpaqueMerge.State) (n id : Nat) (ticket : StartClock)
     (pending : ((retryTail merge).state n).fleet.pending id ticket) : id = 4 := by
-  obtain ⟨starts, _, results, _⟩ := retryTailTimedFrames merge n
+  have starts := retryTailStarts merge n
+  have results := retryTailResults merge n
   by_cases retry : id = 4
   · exact retry
   · by_cases old : id = 3
@@ -3695,8 +3706,7 @@ theorem retryTailPendingId (merge : OpaqueMerge.State) (n id : Nat) (ticket : St
 
 theorem retryTailProtected (merge : OpaqueMerge.State) (n : Nat) :
     ((retryTail merge).state n).native.releaseDebt.issued 4 := by
-  obtain ⟨_, _, _, debt⟩ := retryTailTimedFrames merge n
-  rw [debt]
+  rw [retryTailDebt]
   exact retryIntentProtected merge
 
 theorem retryTailHasGap (merge : OpaqueMerge.State) (n : Nat) :
@@ -3989,6 +3999,19 @@ private theorem retryTailCurrentEpoch (merge : OpaqueMerge.State) (n id : Nat) (
   rw [sameKey]
   rfl
 
+private theorem quietChoiceFrame {s t : RuleRunner.State} (same : quietFiles s = quietFiles t) :
+    s.native.choice = t.native.choice :=
+  congrArg QuietFiles.choice same
+
+private theorem retryTailNoCandidate (merge : OpaqueMerge.State) (n : Nat) (key : EscalationKey) (owed : Nat)
+    (found : ((retryTail merge).state n).native.choice.candidate key owed) : False := by
+  rw [quietChoiceFrame (retryTailFiles merge n)] at found
+  exact releasedHasNoCandidate merge key owed found
+
+private theorem retryWorkerReaderAbsent (merge : OpaqueMerge.State) (n id : Nat) (key : EscalationKey)
+    (known : (world ((retryTail merge).state n)).daemon.attempts id = some ⟨key, .worker, .running⟩) : False :=
+  (retryTailNoRunning merge n id _ known).2 rfl
+
 theorem retryTailNativeServices (merge : OpaqueMerge.State)
     (timedService : ∀ {p selects}, (∀ label, selects label →
       ∃ e, timedEvent label = some e ∧
@@ -4035,24 +4058,21 @@ theorem retryTailNativeServices (merge : OpaqueMerge.State)
   | choice key =>
     apply retryAbsentService merge
     rintro n _ _ ⟨owed, rfl⟩ move
-    have frame := congrArg QuietFiles.choice (retryTailFiles merge n)
-    change ((retryTail merge).state n).native.choice = (retryIntentCut merge).native.choice at frame
+    have noCandidate := retryTailNoCandidate merge n key owed
     cases move
-    have found : ((retryTail merge).state n).native.choice.candidate key owed := by assumption
-    rw [frame] at found
-    exact releasedHasNoCandidate merge key owed found
+    exact noCandidate (by assumption)
   | workerDue id since | workerExhaust id =>
     apply retryAbsentService merge
     rintro n _ _ rfl move
     cases move
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
-    exact (retryTailNoRunning merge n id _ (by assumption)).2 rfl
+    exact retryWorkerReaderAbsent merge n id _ (by assumption)
   | workerSource id since =>
     apply retryAbsentService merge
     rintro n _ _ ⟨owed, rfl⟩ move
     cases move
     cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
-    exact (retryTailNoRunning merge n id _ (by assumption)).2 rfl
+    exact retryWorkerReaderAbsent merge n id _ (by assumption)
   | retire id =>
     apply retryAbsentService merge
     rintro n _ _ rfl move

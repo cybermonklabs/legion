@@ -349,10 +349,11 @@ private theorem retryTailNoTimeout (merge : OpaqueMerge.State) (n : Nat) {p t}
   cases move
   expose_names
   have guard : Original.permitsNativeGap ((retryTail merge).state n) (.fleet (.timeout 4)) _ := by assumption
-  have reduced : ((retryTail merge).state n).fleet.sent 4 = some () ∧
+  have reduced : Original.allowsNormal ((retryTail merge).state n).native ∧
+      ((retryTail merge).state n).fleet.sent 4 = some () ∧
       ¬ ((retryTail merge).state n).protectedReady 4 := by
     simpa only [RuleRunner.Rules.permitsNativeGap, cfg, RuleRunner.Rules.permitsNativeFleet] using guard
-  have sent := reduced.1
+  have sent := reduced.2.1
   cases pending.2.1.symm.trans sent
 
 private theorem retryTailNoRetire (merge : OpaqueMerge.State) (n : Nat) {p t}
