@@ -8,31 +8,21 @@
 //
 // # One bound per dial
 //
-// nats.go bounds no two steps of a dial together (nats.go v1.55.0): it resolves a server's host
-// with net.LookupHost, which takes no deadline, unless SkipHostLookup is set (createConn,
-// nats.go:2508); it splits its Dialer's Timeout over the addresses it resolved (nats.go:2526); and
-// it sets a fresh deadline of its Timeout, on the wall clock, on each server's handshake
-// (processConnectInit, nats.go:2944). So a dial over two servers whose hosts resolve to two
-// addresses each can take a lookup with no end, then its Timeout again for each server.
+// nats.go resolves a server's host with net.LookupHost, which takes no deadline, unless
+// SkipHostLookup is set. It divides its default dialer's Timeout over the resolved addresses,
+// then sets a fresh wall-clock deadline for each server's NATS or websocket handshake.
+// No one deadline covers the lookup, addresses and handshakes together.
 //
-// A dial here is one nats.Connect whose CustomDialer is this package's (createConn uses it in
-// place of its own dialer, nats.go:2522), with SkipHostLookup set, so that nats.go hands it the
-// host and port a URL names and it resolves the host through Options.Resolver itself. The dial's
-// bound is a context armed on Options.Clock as the dial starts: every lookup and every address's
-// dial runs under it, and when it ends Connect closes every socket the dial handed nats.go, which
-// ends a handshake nats.go reads under its connection lock, and returns ErrBound at once. A
-// lookup or dial that ignores its context, and the nats.Connect still running when the dial was
-// abandoned, end on their own goroutine: a connection made after the abandonment is closed, never
-// returned. nats.go's Timeout is set to the plan's DialBound, so its own deadline on a handshake
-// never comes before the bound does, and the bound is never that deadline: a test that drives a
-// clocktest.Fake sees the dial end at the move that reaches the bound, and not before.
+// With SkipHostLookup set, nats.go hands this package's CustomDialer the URL's host and port.
+// Every lookup and address's dial runs under one context armed on Options.Clock. During the
+// handshake, the socket ignores nats.go's wall-clock deadlines: the context's end closes every
+// socket the dial handed nats.go, interrupts the handshake and returns ErrBound.
+// A lookup or dial that ignores its context can outlive Connect, so a connection it returns
+// after abandonment is closed rather than handed to nats.go.
 //
-// A server that closes the connection during its handshake, after its INFO and before its PONG
-// among other moments, fails it with the read's error at once, and nats.go moves on to the next
-// server in the same dial (connect, nats.go:3007): nothing waits for the bound. nats.go dials a
-// host's addresses until one accepts the TCP connection, then handshakes on that one alone, and so
-// does this package's dialer: a handshake that fails moves the dial on to the next server, not to
-// that host's next address.
+// A server's early close still interrupts the handshake immediately. nats.go then tries the next
+// server, not the next resolved address of the same host. When a later server succeeds, only
+// its socket remains open; nats.go does not close sockets whose websocket handshake failed.
 //
 // # The pass
 //
@@ -50,9 +40,9 @@
 // ErrBound's own words for a dial that passed its bound. No part of a URL prints, since a URL can
 // carry a credential and its host can be a piece of one (natsconn.ConnectionClass). The failure
 // stays beneath the words for errors.Is and errors.As (natsconn.ConnectionError). nats.go reports a
-// dial whose every server refused the TCP connection as nats.ErrNoServers alone (connect,
-// nats.go:3031-3041), so the pass joins it with the last error this package's dialer saw, the
-// refusal, which names the class and decides that dialling again can cure it.
+// dial whose every server refused the TCP connection as nats.ErrNoServers alone (connect), so the
+// pass joins it with the last error this package's dialer saw, the refusal, which names the class
+// and decides that dialling again can cure it.
 //
 // # Reconnects
 //
@@ -60,9 +50,10 @@
 // nats.NoReconnect sets it, before the caller's options apply, so a connection that loses its
 // server closes, and its owner recovers on its own period. A caller option that sets
 // nats.Options.AllowReconnect has nats.go reconnect it instead (nats.go has no stock option that
-// sets it, and a nats.Option is a func(*nats.Options) error); each reconnect then dials through
-// this package's dialer under a DialBound of its own on the clock, and nats.go bounds its
-// handshake by its Timeout, DialBound.
+// sets it, and a nats.Option is a func(*nats.Options) error); each reconnect then runs its lookup,
+// TCP dial, TLS, websocket and NATS handshake through this package's dialer under one DialBound of
+// its own on Options.Clock, ignoring nats.go's wall-clock handshake deadlines just as on the
+// initial dial.
 package natsdial
 
 import (
@@ -140,7 +131,8 @@ type Options struct {
 	// NATS are the caller's options for the connection, applied after nats.NoReconnect and before
 	// the options a dial's bound needs, which replace what they set: the dialer
 	// (nats.SetCustomDialer; a caller's own dialer goes in Dialer), nats.SkipHostLookup, the
-	// servers, RetryOnFailedConnect off, and nats.Timeout, set to the plan's DialBound.
+	// servers, RetryOnFailedConnect off, and nats.Timeout, set to the plan's DialBound (handshake
+	// sockets ignore nats.go's wall-clock deadlines and enforce the bound on Options.Clock).
 	NATS []nats.Option
 }
 
@@ -243,14 +235,12 @@ func (p *pass) dial(ctx context.Context, bound time.Duration) (*nats.Conn, error
 	options.CustomDialer = a
 	done := make(chan connected, 1)
 	go func() {
-		conn, err := options.Connect()
+		conn, err := a.connect(options)
 		done <- connected{conn: conn, err: err}
 	}()
 	select {
 	case result := <-done:
 		if result.err != nil {
-			// A socket nats.go dropped without closing it (a websocket handshake that failed
-			// leaves one) closes here too.
 			a.abandon()
 			return nil, a.explained(result.err)
 		}

@@ -255,20 +255,14 @@ func (s *Session) settle(on sendOn, publicationID, instance string, outcome list
 	return true, answer.Result.Refunded
 }
 
-// settleOutcome is what a settle says of a publish that answered stored and err: stored for a
-// copy this publish stored; duplicate for a copy an earlier attempt of the same send stored,
-// whose reservation that attempt settled already, so the charge this attempt took goes back;
-// not_captured for a subject the stream does not capture; uncertain for a publish that may have
-// stored the copy, an acknowledgement that did not come or an earlier attempt still in process;
-// and refused for every other failure, each of which stored nothing: a refusal before or at the
-// server, a stream's error answer, a publish no copy of the stream took, or a connection that
-// could not send.
+// A duplicate is this sender's own resend: its earlier settle may never have reached catch-up,
+// so refunding the reused reservation could erase the publication's only charge.
 func settleOutcome(stored publish.Stored, err error) listenerwire.CatchupSettleOutcome {
 	var refused *publish.Refused
 	var outage *publish.Outage
 	switch {
 	case err == nil && stored.Result == publish.ResultDuplicate:
-		return listenerwire.CatchupSettleDuplicate
+		return listenerwire.CatchupSettleUncertain
 	case err == nil:
 		return listenerwire.CatchupSettleStored
 	case errors.As(err, &refused) && refused.Reason == publish.ReasonUncaptured:

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -32,9 +33,8 @@ const (
 	// bounds are zero.
 	DefaultBufferFrames = 1024
 	DefaultBufferBytes  = 64 << 20
-	// DefaultReadBound and DefaultClockSkew are the catch-up service's D and S defaults.
+	// DefaultReadBound is the catch-up service's D default.
 	DefaultReadBound = 5 * time.Minute
-	DefaultClockSkew = 5 * time.Minute
 	// DefaultRoleAnswer is Periods.RoleAnswer when it is zero.
 	DefaultRoleAnswer = 10 * time.Second
 	// DefaultRolePageFrames and DefaultRolePageBytes are the bounds of each page of an ordered role
@@ -174,7 +174,7 @@ type RetentionRule struct {
 	// ReadBound is D, the longest read. Zero is DefaultReadBound.
 	ReadBound time.Duration
 	// ClockSkew is S, the skew between the service's clock and every NATS server's. Zero is
-	// DefaultClockSkew.
+	// contracts.ClockSkewBound.
 	ClockSkew time.Duration
 }
 
@@ -305,12 +305,13 @@ type contextState struct {
 	// position, held until the tail check it started answers.
 	challenge  *challenge
 	pairMarker *entry
-	// answeredNew says the host answered new for the context in this run, and creating that a
-	// registration acknowledging a key with no value went in this run, over which catch-up stores
-	// the creation record alone before its commit. A commit answer ends neither: a restore after a
-	// landed commit leaves a lost mark at the head, never a bare creation record.
-	answeredNew bool
-	creating    bool
+	// answeredNew says the host answered new for the context in this run, and acknowledged that the
+	// library sent an acknowledged registration after that answer. Together with a challenge over
+	// the creation record's bytes, they show that record is the library's own. A commit answer ends
+	// neither: a restore after a landed commit leaves a lost mark at the head, never a bare creation
+	// record.
+	answeredNew  bool
+	acknowledged bool
 }
 
 // challenge is a challenge the context took and what it owes for it: the binding as the challenge
@@ -330,6 +331,7 @@ type challenge struct {
 	asking  uint64
 	askHold bool
 	report  *item
+	overlap bool
 	acked   bool
 }
 
@@ -393,6 +395,7 @@ type registration struct {
 	change       string
 	id           string
 	pending      bool
+	retryAt      time.Time
 	failed       error
 	acknowledges *native.ContextBinding
 }
@@ -600,7 +603,7 @@ func retentionWithDefaults(r RetentionRule) (RetentionRule, error) {
 	}
 	r.Mailbox = cmp.Or(r.Mailbox, mailboxRetention)
 	r.ReadBound = cmp.Or(r.ReadBound, DefaultReadBound)
-	r.ClockSkew = cmp.Or(r.ClockSkew, DefaultClockSkew)
+	r.ClockSkew = cmp.Or(r.ClockSkew, contracts.ClockSkewBound)
 	return r, nil
 }
 
@@ -736,6 +739,8 @@ func (m *Machine) Step(in Input) []Effect {
 		m.positionWritten(c, in.Write)
 	case PositionWriteFailed:
 		m.positionWriteFailed(c, now, in.Write)
+	case positionFound:
+		m.reconcilePosition(c, in)
 	case RoleHeld:
 		m.roleHeld(c, in.Role)
 	case RoleCatchupAnswer:

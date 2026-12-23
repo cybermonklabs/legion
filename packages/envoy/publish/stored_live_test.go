@@ -5,9 +5,11 @@ package publish_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,10 +62,12 @@ const (
 // checks and the test's reads connect with no credential; the daemon's user holds daemonGrant
 // alone. ctx is the test's own bound, testnats.Context, under which every call of a test is made.
 type rig struct {
-	cluster *testnats.Cluster
-	seed    string
-	admin   jetstream.JetStream
-	ctx     context.Context
+	cluster   *testnats.Cluster
+	seed      string
+	adminKey  string
+	daemonKey string
+	admin     jetstream.JetStream
+	ctx       context.Context
 }
 
 // daemonGrant is the daemon's grant as the store account renders it for its publishes: Daemon(),
@@ -119,7 +123,7 @@ func startRigWith(t *testing.T, grant natsgrant.Permissions) *rig {
 	t.Cleanup(conn.Close)
 	admin, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	require.NoError(t, err)
-	return &rig{cluster: cluster, seed: daemonSeed, admin: admin, ctx: testnats.Context(t)}
+	return &rig{cluster: cluster, seed: daemonSeed, adminKey: adminKey, daemonKey: daemonKey, admin: admin, ctx: testnats.Context(t)}
 }
 
 // narrowedDaemonGrant is daemonGrant less the two reads of the notification stream the daemon's
@@ -489,6 +493,83 @@ func TestASubjectOutsideTheGrantIsRefusedAtTheServersPermissionsViolation(t *tes
 	})
 }
 
+func TestRow14ADelayedPermissionDenialDoesNotRefuseALaterPublishAfterAGrantChange(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	subject := contracts.LegionStateSubject(otherToken)
+	r.createStream(t, nil, subject)
+	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+	blocked := make(chan struct{})
+	released := make(chan struct{})
+	processed := make(chan struct{}, 2)
+	release := sync.OnceFunc(func() { close(released) })
+	t.Cleanup(release)
+	const sentinel = "permission.block.dispatcher"
+	conn := r.daemonAt(t, proxy.URL(), natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+		if strings.Contains(err.Error(), sentinel) {
+			close(blocked)
+			<-released
+		}
+		processed <- struct{}{}
+	}))
+	require.NoError(t, conn.Publish(sentinel, nil))
+	testwait.Receive(t, "the caller's error handler blocking the callback dispatcher", blocked)
+	p, fake := publisher(t, conn)
+	first := newRow(t, subject, "denied-before-grant")
+	firstResult := make(chan error, 1)
+	go func() {
+		_, err := first.stored(r.ctx, p)
+		firstResult <- err
+	}()
+	testwait.Until(t, "the denied publish's error parsed behind the caller's blocked callback", func() (error, bool) {
+		err := conn.LastError()
+		return err, err != nil && strings.Contains(err.Error(), subject)
+	})
+	fake.Advance(publish.DefaultAcknowledgementWait)
+	requireOutage(t, testwait.Receive(t, "the expired first publish", firstResult), publish.ReasonNoAcknowledgement)
+	require.Zero(t, r.messages(t))
+
+	grant := daemonGrant()
+	grant.Publish = append(slices.Clone(grant.Publish), subject)
+	everything := natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}
+	config := fmt.Sprintf("authorization {\n  users = [\n    %s\n    %s\n  ]\n}\nno_auth_user: %q\n",
+		userEntry(r.adminKey, everything), userEntry(r.daemonKey, grant), r.adminKey)
+	require.NoError(t, r.cluster.ReloadMember(t, 0, config))
+	require.NoError(t, conn.FlushWithContext(r.ctx))
+	second := newRow(t, subject, "allowed-after-grant")
+	stream, err := r.admin.Stream(r.ctx, bus.Stream)
+	require.NoError(t, err)
+	sequence := stream.CachedInfo().State.LastSeq + 1
+	ack := proxy.WithholdPublishAck(bus.Stream, sequence)
+	type result struct {
+		stored publish.Stored
+		err    error
+	}
+	secondResult := make(chan result, 1)
+	go func() {
+		stored, err := second.stored(r.ctx, p)
+		secondResult <- result{stored: stored, err: err}
+	}()
+	testwait.Receive(t, "the granted second publish's stored acknowledgement", ack.Held())
+	release()
+	testwait.Receive(t, "the original sentinel callback", processed)
+	testwait.Receive(t, "the expired first publish's permission callback", processed)
+	ack.Release()
+	got := testwait.Receive(t, "the granted second publish", secondResult)
+	var refused *publish.Refused
+	if errors.As(got.err, &refused) {
+		t.Errorf("the first publish's denial permanently refused the second: %v", got.err)
+	}
+	held, err := stream.GetLastMsgForSubject(r.ctx, subject)
+	require.NoError(t, err)
+	require.Equal(t, second.id, publish.PublicationID(held.Header.Get(jetstream.MsgIDHeader)))
+	require.Equal(t, uint64(1), r.messages(t))
+	require.NoError(t, got.err, "the granted second publish must receive its own stored answer")
+	require.Equal(t, publish.ResultStored, got.stored.Result)
+	require.Equal(t, held.Sequence, got.stored.Sequence)
+	require.Empty(t, processed, "each original error reaches the caller once")
+}
+
 // A publish to the state lane or the agent-input family of a stream configured without them draws
 // "no responders", and the read of the stream's configuration confirms the stream does not capture
 // the subject: a refusal, with nothing stored. Each lane is a subtest, the family's instruction
@@ -677,44 +758,33 @@ func (r *rig) holdWithoutLeader(t *testing.T, subject string) (kept int, stopped
 	return kept, stopped
 }
 
-// The stream stores a row's publish whose acknowledgement member n1 holds back from the daemon's
-// connection, which stays connected: the publish ends at its acknowledgement wait, on the fake, as
-// an outage, and the retry of the same id once the acknowledgements pass again answers duplicate
-// with the sequence of the copy the first publish stored, the stream keeping that one copy. Each
-// lane is a subtest, the agent-input family's instruction and control one after the other
-// (libs-v-send-dial). It catches a Publisher whose wait does not run on its clock, one that reads a
-// lost acknowledgement as a refusal, which would drop a row the stream holds, and one whose retry
-// takes a new id and stores a second copy.
 func TestALostAcknowledgementIsAnOutageAndTheRetryKeepsOneCopy(t *testing.T) {
 	t.Parallel()
 	onEachLane(t, func(t *testing.T, l lane) {
 		r := startRig(t)
 		subjects := l.subjects(t, token)
 		r.createStream(t, nil, subjects...)
-		p, fake := publisher(t, r.daemon(t, 0))
-
-		thaw := r.cluster.Servers[0].FreezeReplies(t)
-		t.Cleanup(thaw)
+		proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+		p, fake := publisher(t, r.daemonAt(t, proxy.URL()))
 		var rows []row
 		for _, subject := range subjects {
 			row := newRow(t, subject, keyOf("INFRA:lost-acknowledgement", subject))
 			rows = append(rows, row)
+			stream, err := r.admin.Stream(r.ctx, bus.Stream)
+			require.NoError(t, err)
+			ack := proxy.WithholdPublishAck(bus.Stream, stream.CachedInfo().State.LastSeq+1)
 			answered := make(chan error, 1)
 			go func() {
 				_, err := row.stored(r.ctx, p)
 				answered <- err
 			}()
-			fake.AwaitArmed(t, "the publish's acknowledgement wait", 1)
-			testwait.Until(t, "the stream to store the publish to "+subject+" whose acknowledgement member n1 holds", func() (uint64, bool) {
-				held := r.messages(t)
-				return held, held == uint64(len(rows))
-			})
+			testwait.Receive(t, "the stored publish's acknowledgement held", ack.Held())
 			fake.Advance(publish.DefaultAcknowledgementWait)
-			err := testwait.Receive(t, "the publish to "+subject+" to end at its acknowledgement wait", answered)
+			err = testwait.Receive(t, "the publish to "+subject+" to end at its acknowledgement wait", answered)
 			requireOutage(t, err, publish.ReasonNoAcknowledgement)
+			ack.Release()
 		}
 
-		thaw()
 		stream, err := r.admin.Stream(r.ctx, bus.Stream)
 		require.NoError(t, err)
 		for _, row := range rows {

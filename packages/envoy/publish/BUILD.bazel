@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "publish",
     srcs = [
+        "coordinator.go",
         "id.go",
         "publish.go",
     ],
@@ -24,13 +25,19 @@ go_library(
 
 go_test(
     name = "publish_test",
-    srcs = ["stored_live_test.go"],
+    srcs = [
+        "coordinator_live_test.go",
+        "correlation_live_test.go",
+        "frontier_live_test.go",
+        "snapshot_live_test.go",
+        "stored_live_test.go",
+    ],
     deadline = 600,  # keep
+    embed = [":publish"],
     # Every test file of the package is //go:build natslive, so the target is the natslive build of
     # them (go_test's tagged): without the tag it holds no test.
     tagged = "natslive",  # keep
     deps = [
-        ":publish",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock/clocktest",

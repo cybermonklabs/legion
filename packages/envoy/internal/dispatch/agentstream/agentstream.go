@@ -84,11 +84,6 @@ var ErrNoResponder = errors.New("agent stream: no responder on the session's con
 // ErrNoAnswer means the send or reply deadline passed without an answer.
 var ErrNoAnswer = errors.New("agent stream: no interrupt answer before the deadline")
 
-// ValidTurnID applies the same nonempty code-point limit as the session's wire parser.
-func ValidTurnID(turnID string) bool {
-	return turnID != "" && utf8.RuneCountInString(turnID) <= contracts.AgentStreamTurnIDChars
-}
-
 type StopOutcome string
 
 const (

@@ -343,15 +343,26 @@ func withheldTold(t *testing.T, r *liveRig, total uint64) []hostWithheld {
 func TestGoVWithheldCase1WithheldItemsAreReceiptedAsGapsAndCountedOnce(t *testing.T) {
 	t.Parallel()
 	r, c, tap := withheldStart(t)
-	first, hidden, hiddenToo, last := r.store(1), r.store(2), r.store(3), r.store(4)
+	host := r.durableHost()
+	first, hidden, hiddenToo, last := r.store(10), r.store(11), r.store(12), r.store(13)
 	c.withhold(nil, hidden, hiddenToo)
-	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), tap.on)
+	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+		tap.on(cfg)
+		cfg.Host = host.run(nil)
+	})
 	c.view(t, s, "the read past the last copy", func(v nativeclient.ContextView) bool { return v.MailboxSeq >= last && !v.Reading })
 	if reads := c.reads.all(); len(reads) != 1 || !slices.Equal(reads[0].frames, []uint64{first, hidden, hiddenToo, last}) {
 		t.Fatalf("the stand-in served %+v, want one read of the four frames", reads)
 	}
 	if got := copiesShown(t, r.host.calls.all()); !slices.Equal(got, []uint64{first, last}) {
 		t.Fatalf("the host was shown copies %v, want %d and %d", got, first, last)
+	}
+	applied := map[string]int{}
+	for _, message := range host.shown.all() {
+		applied[message.event]++
+	}
+	if !maps.Equal(applied, map[string]int{"live-event-10": 1, "live-event-13": 1}) {
+		t.Fatalf("the durable host applied %v, want copies 10 and 13 once each", applied)
 	}
 	if told := withheldTold(t, r, 2); !slices.Equal(told, []hostWithheld{{session: liveSession, context: r.ctx, count: 2}}) {
 		t.Fatalf("the host was told %+v, want one call of 2 withheld copies of the context", told)

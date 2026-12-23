@@ -3,14 +3,20 @@
 package nativeclient_test
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,6 +78,7 @@ type liveRig struct {
 	counts   *recorded[nativeclient.Count]
 	// conns is each connection a session of the rig opened, for flushed.
 	conns *recorded[*nats.Conn]
+	rules *liveRules
 	// registration is the sequence of the context's registration record position stored.
 	registration uint64
 }
@@ -133,7 +140,7 @@ func newLiveRigForToken(t *testing.T, token native.TokenAnswer, service bool, se
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &liveRig{
+	r := &liveRig{
 		t:        t,
 		cluster:  cluster,
 		writer:   catchuptest.NewWriter(t, cluster),
@@ -145,6 +152,8 @@ func newLiveRigForToken(t *testing.T, token native.TokenAnswer, service bool, se
 		counts:   &recorded[nativeclient.Count]{},
 		conns:    &recorded[*nats.Conn]{},
 	}
+	r.rules = newLiveRules(r)
+	return r
 }
 
 // liveRepublish is store, and for ENVOY_MAILBOXES store with the RePublish fan-out's stream has:
@@ -283,7 +292,7 @@ func (r *liveRig) startWith(servers []string, name string, configure func(*nativ
 		Activated:       true,
 		Servers:         servers,
 		Plan:            natsdial.Plan{DialBound: 10 * time.Second, PassBudget: 30 * time.Second, RedialWait: time.Second},
-		NATS:            append(user.Options(r.t), nats.Name(name), nats.ConnectHandler(r.conns.add)),
+		NATS:            append(user.Options(r.t), nats.Name(name)),
 		Clock:           nativeclient.AdaptClock(r.clock),
 		Host:            r.host,
 		Presence:        native.Presence{ClientInstanceID: liveInstance, Plugin: "nativeclient-live", PluginVersion: "1"},
@@ -295,7 +304,9 @@ func (r *liveRig) startWith(servers []string, name string, configure func(*nativ
 	if configure != nil {
 		configure(&cfg)
 	}
+	run := r.rules.prepare(&cfg)
 	s, err := nativeclient.Start(testwait.Context(r.t), cfg)
+	run.started(s)
 	if err != nil {
 		r.t.Fatalf("start the session: %v", err)
 	}
@@ -372,6 +383,9 @@ func (r *liveRig) unregisteredWhileTheReportIsHeld(s *nativeclient.Session, tap 
 type wireEvent struct {
 	sent bool
 	wireMessage
+	run   int
+	conn  int64
+	order uint64
 }
 
 // wireOrder is every message the tapped connections carried, either way, in the order the tap took
@@ -381,24 +395,24 @@ func wireOrder(all []carried) []wireEvent {
 		conn int64
 		sent bool
 	}
-	type stream struct {
-		data []byte
-		read int
-	}
-	streams := map[way]*stream{}
+	streams := map[way][]byte{}
 	var events []wireEvent
 	for _, c := range all {
-		s := streams[way{c.conn, c.sent}]
-		if s == nil {
-			s = &stream{}
-			streams[way{c.conn, c.sent}] = s
+		key := way{c.conn, c.sent}
+		data := append(streams[key], c.data...)
+		for {
+			op, ok := wholeOperation(data)
+			if !ok {
+				break
+			}
+			if op.message {
+				for _, msg := range readMessages(data[:op.size]) {
+					events = append(events, wireEvent{sent: c.sent, wireMessage: msg, run: c.run, conn: c.conn, order: c.order})
+				}
+			}
+			data = data[op.size:]
 		}
-		s.data = append(s.data, c.data...)
-		messages := readMessages(s.data)
-		for _, m := range messages[s.read:] {
-			events = append(events, wireEvent{sent: c.sent, wireMessage: m})
-		}
-		s.read = len(messages)
+		streams[key] = data
 	}
 	return events
 }
@@ -1052,6 +1066,7 @@ func TestLibsVSendDialTheEndRetiresThreeContextsAtOnce(t *testing.T) {
 			t.Fatalf("context %s's retirement went at %v, not before the first answer at %v", rt.Context, rt.SentAt, firstAnswer)
 		}
 	}
+	r.connectionsClosed()
 	if n := publishedOf(proxy.TakeSubjects(t), serviceSubject(t, listenerwire.CatchupVerbRegister, r.ctx)); n != 0 {
 		t.Fatalf("the session registered its first context %d times", n)
 	}
@@ -1201,6 +1216,7 @@ func TestLibsVSendDialNoRegistrationDuringTheEndAfterRetiredAndUnknownTailAnswer
 			r.view(s, "the "+string(code)+" tail answer taken", func(v nativeclient.ContextView) bool { return !v.Registered })
 			retire.Release()
 			report := endedWell(t, testwait.Receive(t, "the session's end", reports))
+			r.connectionsClosed()
 			if len(report.Retirements) != 1 {
 				t.Fatalf("the end reported %+v, want the context's answer", report.Retirements)
 			}
@@ -1345,6 +1361,7 @@ func endWithAPendingReconnect(t *testing.T) {
 	if _, err := s.View(testwait.Context(t)); err == nil {
 		t.Fatal("the ended session still answers View")
 	}
+	r.connectionsClosed()
 }
 
 // refusalCounted waits for the first count of a refusal of context ctx's among the counts from
@@ -1359,4 +1376,1062 @@ func (r *liveRig) refusalCounted(ctx string, from int) nativeclient.Count {
 		}
 		return nativeclient.Count{}, false
 	})
+}
+
+type liveRules struct {
+	r       *liveRig
+	tap     *wireTap
+	order   atomic.Uint64
+	mu      sync.Mutex
+	runs    []*liveRuleRun
+	events  *recorded[liveHostEvent]
+	initial map[int]string
+}
+
+type liveHostEvent struct {
+	Order           uint64                   `json:"order"`
+	Run             int                      `json:"run"`
+	Call            uint64                   `json:"call,omitempty"`
+	Kind            string                   `json:"kind"`
+	Session         string                   `json:"session,omitempty"`
+	Context         string                   `json:"context,omitempty"`
+	Receiver        string                   `json:"receiver,omitempty"`
+	Stream          string                   `json:"stream,omitempty"`
+	Connection      int64                    `json:"connection,omitempty"`
+	RoleLiveAndPage bool                     `json:"role_live_and_page,omitempty"`
+	Traversal       string                   `json:"traversal,omitempty"`
+	RoleHold        *nativeclient.HeldRole   `json:"role_hold,omitempty"`
+	Seen            *time.Time               `json:"generation_seen,omitempty"`
+	New             bool                     `json:"new,omitempty"`
+	Gap             *nativeclient.Gap        `json:"gap,omitempty"`
+	Copy            *nativeclient.Copy       `json:"copy,omitempty"`
+	Count           uint64                   `json:"count,omitempty"`
+	Outcome         nativeclient.HostOutcome `json:"outcome,omitempty"`
+	Expired         bool                     `json:"expired,omitempty"`
+	Error           string                   `json:"error,omitempty"`
+}
+
+type liveRuleRun struct {
+	rules        *liveRules
+	id           int
+	session      string
+	ready        chan struct{}
+	s            *nativeclient.Session
+	conns        *recorded[*nats.Conn]
+	mu           sync.Mutex
+	ambiguous    map[uint64][]liveFrameIdentity
+	wireMu       sync.Mutex
+	wireBuffers  map[wireDirection][]byte
+	wireContexts map[int64]string
+	wireFrames   map[liveFrameIdentity]liveFrameSource
+	wireCopies   map[liveCopyKey][]liveFrameIdentity
+}
+
+func newLiveRules(r *liveRig) *liveRules {
+	g := &liveRules{r: r, tap: newWireTap(), events: &recorded[liveHostEvent]{}, initial: map[int]string{}}
+	r.t.Cleanup(g.check)
+	return g
+}
+
+func (g *liveRules) prepare(cfg *nativeclient.SessionConfig) *liveRuleRun {
+	g.mu.Lock()
+	run := &liveRuleRun{rules: g, id: len(g.runs) + 1, session: cfg.Session, ready: make(chan struct{}), conns: &recorded[*nats.Conn]{}, ambiguous: map[uint64][]liveFrameIdentity{}}
+	run.wireBuffers = map[wireDirection][]byte{}
+	run.wireContexts = map[int64]string{}
+	run.wireFrames = map[liveFrameIdentity]liveFrameSource{}
+	run.wireCopies = map[liveCopyKey][]liveFrameIdentity{}
+	g.initial[run.id], _ = cfg.Token.ContextID(cfg.Session)
+	for _, held := range cfg.Roles {
+		run.event(liveHostEvent{Kind: "role_hold", Context: g.initial[run.id], RoleHold: &held})
+	}
+	g.runs = append(g.runs, run)
+	g.mu.Unlock()
+	cfg.Dialer = liveRuleDialer{run: run, inner: cfg.Dialer}
+	cfg.NATS = append(cfg.NATS, func(o *nats.Options) error {
+		previous := o.ConnectedCB
+		o.ConnectedCB = func(c *nats.Conn) {
+			run.conns.add(c)
+			g.r.conns.add(c)
+			if previous != nil {
+				previous(c)
+			}
+		}
+		return nil
+	})
+	cfg.Host = &liveRuleHost{Host: cfg.Host, run: run}
+	return run
+}
+
+func (r *liveRuleRun) started(s *nativeclient.Session) {
+	r.s = s
+	close(r.ready)
+}
+
+func (r *liveRuleRun) event(e liveHostEvent) uint64 {
+	e.Order, e.Run = r.rules.order.Add(1), r.id
+	if e.Copy != nil {
+		c := *e.Copy
+		c.Envelope = listenerwire.Envelope{EventID: c.Envelope.EventID}
+		e.Copy = &c
+	}
+	if e.Session == "" {
+		e.Session = r.session
+	}
+	r.rules.events.add(e)
+	return e.Order
+}
+
+type liveRuleDialer struct {
+	run   *liveRuleRun
+	inner natsdial.Dialer
+}
+
+func (d liveRuleDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	inner := d.inner
+	if inner == nil {
+		inner = &net.Dialer{}
+	}
+	conn, err := inner.DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	return &liveRuleConn{Conn: conn, run: d.run, id: d.run.rules.tap.conns.Add(1)}, nil
+}
+
+type liveRuleConn struct {
+	net.Conn
+	run *liveRuleRun
+	id  int64
+}
+
+func (c *liveRuleConn) record(b []byte, sent bool) {
+	c.run.wireMu.Lock()
+	defer c.run.wireMu.Unlock()
+	g := c.run.rules
+	order := g.order.Add(1)
+	g.tap.carried.add(carried{conn: c.id, sent: sent, data: slices.Clone(b), run: c.run.id, order: order})
+	c.run.indexWire(c.id, sent, order, b)
+}
+
+func (c *liveRuleConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 {
+		c.record(b[:n], false)
+	}
+	return n, err
+}
+
+func (c *liveRuleConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if n > 0 {
+		c.record(b[:n], true)
+	}
+	return n, err
+}
+
+type liveRuleHost struct {
+	nativeclient.Host
+	run *liveRuleRun
+}
+
+func (h *liveRuleHost) Handle(ctx context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, error) {
+	source, candidates := h.run.copySource(c)
+	source.Kind, source.Copy = "handle", &c
+	call := h.run.event(source)
+	if candidates != nil {
+		h.run.mu.Lock()
+		h.run.ambiguous[call] = candidates
+		h.run.mu.Unlock()
+	}
+	outcome, err := h.Host.Handle(context.WithValue(ctx, liveHandleScopeKey{}, &liveHandleScope{run: h.run, call: call}), c)
+	e := source
+	e.Kind, e.Call, e.Outcome = "handled", call, outcome
+	if err != nil {
+		e.Error = err.Error()
+	}
+	h.run.event(e)
+	return outcome, err
+}
+
+func (h *liveRuleHost) ReportGap(ctx context.Context, gap nativeclient.Gap) (nativeclient.HostOutcome, error) {
+	receiver := h.run.gapSource(gap).Receiver
+	call := h.run.event(liveHostEvent{Kind: "report", Context: gap.Context, Receiver: receiver, Gap: &gap})
+	outcome, err := h.Host.ReportGap(ctx, gap)
+	h.run.checkHeld(gap.Context, gap.RecordKey)
+	e := liveHostEvent{Kind: "reported", Call: call, Context: gap.Context, Receiver: receiver, Gap: &gap, Outcome: outcome, Expired: ctx.Err() != nil}
+	if err != nil {
+		e.Error = err.Error()
+	}
+	h.run.event(e)
+	return outcome, err
+}
+
+func (h *liveRuleHost) ContextIsNew(ctx context.Context, session, cid string, seen *time.Time) (bool, error) {
+	h.run.event(liveHostEvent{Kind: "question", Session: session, Context: cid, Seen: seen})
+	isNew, err := h.Host.ContextIsNew(ctx, session, cid, seen)
+	h.run.checkHeld(cid, "")
+	e := liveHostEvent{Kind: "answered", Session: session, Context: cid, Seen: seen, New: isNew, Expired: ctx.Err() != nil}
+	if err != nil {
+		e.Error = err.Error()
+	}
+	h.run.event(e)
+	return isNew, err
+}
+
+func (h *liveRuleHost) WithheldCopies(ctx context.Context, session, cid string, count uint64) error {
+	h.run.event(liveHostEvent{Kind: "withheld", Session: session, Context: cid, Count: count})
+	return h.Host.WithheldCopies(ctx, session, cid, count)
+}
+
+func (r *liveRuleRun) flush(ctx context.Context) error {
+	flushContext, cancel := context.WithCancel(testwait.Context(r.rules.r.t))
+	stop := context.AfterFunc(ctx, cancel)
+	defer func() { stop(); cancel() }()
+	ctx = flushContext
+	select {
+	case <-r.ready:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if r.s != nil {
+		if _, err := r.s.Views(ctx); err != nil && !errors.Is(err, nativeclient.ErrClosed) {
+			return err
+		}
+	}
+	if len(r.conns.all()) == 0 {
+		return errors.New("the held host answer has no recorded NATS connection to flush")
+	}
+	for _, c := range r.conns.all() {
+		if !c.IsClosed() {
+			if err := c.FlushWithContext(ctx); err != nil && !errors.Is(err, nats.ErrConnectionClosed) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (r *liveRuleRun) checkHeld(cid, key string) {
+	if err := r.flush(testwait.Context(r.rules.r.t)); err != nil {
+		r.rules.r.t.Errorf("flush before releasing host answer: %v", err)
+		return
+	}
+	r.rules.checkHeld(r.id, cid, key)
+}
+
+type liveChallenge struct {
+	wireEvent
+	context string
+	key     string
+	answer  native.ContextChallenge
+}
+
+type liveAcknowledgment struct {
+	wireEvent
+	context string
+	change  string
+	binding native.ContextBinding
+}
+
+func (g *liveRules) protocol() ([]liveChallenge, []liveAcknowledgment) {
+	var challenges []liveChallenge
+	var acks []liveAcknowledgment
+	for _, e := range wireOrder(g.tap.carried.all()) {
+		if !e.sent {
+			ch, err := native.DecodeContextChallenge(e.body)
+			if err != nil {
+				tail, tailErr := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](e.body)
+				if tailErr != nil || tail.Challenge == nil {
+					continue
+				}
+				ch = *tail.Challenge
+			}
+			key, err := native.GapChallengeRecordKey(ch.Challenge)
+			if err != nil {
+				continue
+			}
+			parts := strings.Split(e.subject, ".")
+			if len(parts) < 2 {
+				continue
+			}
+			challenges = append(challenges, liveChallenge{wireEvent: e, context: parts[len(parts)-2], key: key, answer: ch})
+			continue
+		}
+		parts := strings.Split(e.subject, ".")
+		if len(parts) < 2 || !strings.Contains(e.subject, ".register.") {
+			continue
+		}
+		cid := parts[len(parts)-1]
+		if req, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest](e.body); err == nil && req.Acknowledges != nil {
+			acks = append(acks, liveAcknowledgment{wireEvent: e, context: cid, change: req.Change, binding: *req.Acknowledges})
+		} else if manifest, err := native.DecodeContextManifest(e.body); err == nil && manifest.Acknowledges != nil {
+			acks = append(acks, liveAcknowledgment{wireEvent: e, context: cid, change: manifest.Change, binding: *manifest.Acknowledges})
+		}
+	}
+	return challenges, acks
+}
+
+func hostSucceeded(e liveHostEvent) bool {
+	return e.Error == "" && !e.Expired && (e.Outcome == nativeclient.HostApplied || e.Outcome == nativeclient.HostAlreadyApplied)
+}
+
+func (g *liveRules) reportedBefore(ch liveChallenge, before uint64) bool {
+	for _, e := range g.events.all() {
+		if e.Run == ch.run && e.Kind == "reported" && e.Context == ch.context && e.Order < before && hostSucceeded(e) && g.reportMatches(ch, e.Gap.RecordKey) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *liveRules) newBefore(ch liveChallenge, before uint64) bool {
+	for _, e := range g.events.all() {
+		if e.Run == ch.run && e.Kind == "answered" && e.Context == ch.context && e.Order > g.firstStateOrder(ch) && e.Order < before && e.Error == "" && !e.Expired && e.New {
+			return true
+		}
+	}
+	return false
+}
+
+var liveMissingStates = func() [2]string {
+	creation, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextCreation{Create: true})
+	if err != nil {
+		panic(err)
+	}
+	empty, created := sha256.Sum256(nil), sha256.Sum256(creation)
+	return [2]string{hex.EncodeToString(empty[:]), hex.EncodeToString(created[:])}
+}()
+
+func missingChallenge(ch liveChallenge) bool {
+	return ch.answer.Challenge.Reason == native.ContextChallengeUnknown && slices.Contains(liveMissingStates[:], ch.answer.Challenge.State)
+}
+
+func (g *liveRules) ownCreation(ch liveChallenge, acks []liveAcknowledgment) bool {
+	if ch.answer.Challenge.State != liveMissingStates[1] {
+		return false
+	}
+	for _, e := range g.events.all() {
+		if e.Run != ch.run || e.Kind != "answered" || e.Context != ch.context || !e.New || e.Error != "" || e.Expired || e.Order >= ch.order {
+			continue
+		}
+		if slices.ContainsFunc(acks, func(a liveAcknowledgment) bool {
+			return a.run == ch.run && a.context == ch.context && a.order > e.Order && a.order < ch.order
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *liveRules) checkHeld(run int, cid, key string) {
+	challenges, acks := g.protocol()
+	for _, ch := range challenges {
+		if ch.run != run || ch.context != cid || key != "" && ch.key != key {
+			continue
+		}
+		for _, ack := range acks {
+			if ack.run == run && ack.context == cid && ack.order > ch.order && sameLiveState(ack.binding, ch.answer.Challenge) && !g.reportedBefore(ch, ack.order) && !g.newBefore(ch, ack.order) && !g.ownCreation(ch, acks) {
+				g.r.t.Errorf("G1: context %s sent acknowledged registration %s before its host succeeded for %s", cid, ack.change, ch.key)
+			}
+		}
+	}
+}
+
+func (g *liveRules) check() {
+	challenges, acks := g.protocol()
+	events := g.enrichedEvents()
+	g.checkOverlap(events)
+	for _, ch := range challenges {
+		for _, ack := range acks {
+			if ack.run != ch.run || ack.context != ch.context || ack.order <= ch.order || !sameLiveState(ack.binding, ch.answer.Challenge) {
+				continue
+			}
+			if missingChallenge(ch) && !g.ownCreation(ch, acks) {
+				asked := slices.ContainsFunc(events, func(e liveHostEvent) bool {
+					return e.Run == ch.run && e.Kind == "question" && e.Context == ch.context && e.Order > g.firstStateOrder(ch) && e.Order < ack.order &&
+						(e.Seen == nil && ch.answer.GenerationSeen.IsZero() || e.Seen != nil && e.Seen.Equal(ch.answer.GenerationSeen))
+				})
+				if !asked {
+					g.r.t.Errorf("G2: context %s acknowledged missing-head challenge %s without asking first with generation_seen %v", ch.context, ch.key, ch.answer.GenerationSeen)
+				}
+			}
+			if !g.reportedBefore(ch, ack.order) && !g.newBefore(ch, ack.order) && !g.ownCreation(ch, acks) {
+				g.r.t.Errorf("G1: context %s registered before its host succeeded for challenge %s", ch.context, ch.key)
+			}
+			if g.reportedBefore(ch, ack.order) {
+				g.recordRule("G1", "reported", ch.run, ch.context, ch.key)
+			}
+			if !g.reportedBefore(ch, ack.order) && !g.newBefore(ch, ack.order) && !g.ownCreation(ch, acks) {
+				g.r.t.Errorf("G4: context %s acknowledged challenge %s without its report or a permitted exception", ch.context, ch.key)
+			}
+			if g.selfRetiredBefore(ch) && !g.reportedBefore(ch, ack.order) {
+				g.r.t.Errorf("G3: returned context %s acknowledged %s without reporting its self-retirement", ch.context, ch.key)
+			}
+			if g.selfRetiredBefore(ch) {
+				g.recordRule("G3", "self_retired", ch.run, ch.context, ch.key)
+			}
+			break
+		}
+	}
+	type copyKey struct {
+		run                                          int
+		receiver, mailbox, stream, digest, traversal string
+		seq                                          uint64
+	}
+	handled := map[copyKey]bool{}
+	for _, e := range events {
+		if e.Copy == nil || e.Copy.Replay != "" {
+			continue
+		}
+		key := copyKey{e.Run, e.Receiver, e.Copy.MailboxSubject, e.Stream, e.Copy.PublicationDigest, e.Traversal, e.Copy.MailboxSeq}
+		switch e.Kind {
+		case "handle":
+			if len(e.Copy.PublicationDigest) != 64 || strings.Trim(e.Copy.PublicationDigest, "0123456789abcdef") != "" {
+				g.r.t.Errorf("G5: Handle copy %s:%d has invalid publication digest %q", e.Copy.MailboxSubject, e.Copy.MailboxSeq, e.Copy.PublicationDigest)
+			}
+			if handled[key] {
+				g.r.t.Errorf("G5: Handle received %s:%d publication %s twice in run %d for receiver %s", e.Copy.MailboxSubject, e.Copy.MailboxSeq, e.Copy.PublicationDigest, e.Run, e.Receiver)
+			}
+		case "handled":
+			if hostSucceeded(e) {
+				handled[key] = true
+			}
+		}
+	}
+	for _, ch := range challenges {
+		if !g.ownCreation(ch, acks) {
+			continue
+		}
+		for _, e := range events {
+			if e.Run == ch.run && e.Order > ch.order && e.Context == ch.context &&
+				(e.Kind == "question" || e.Kind == "report" && e.Gap.RecordKey == ch.key) {
+				g.r.t.Errorf("G4: the library's own creation record for %s got a %s", ch.context, e.Kind)
+				break
+			}
+		}
+	}
+	for _, e := range events {
+		if e.Kind == "report" && e.Gap.RecordKey != "" {
+			known := slices.ContainsFunc(challenges, func(ch liveChallenge) bool {
+				return ch.run == e.Run && ch.context == e.Context && ch.key == e.Gap.RecordKey
+			})
+			for _, frame := range wireOrder(g.tap.carried.all()) {
+				if frame.sent || frame.run != e.Run {
+					continue
+				}
+				header := nats.Header(headerLines(frame.header))
+				if header.Get(native.HeaderGapContext) != e.Context {
+					continue
+				}
+				key, err := native.GapLossRecordKey(header.Get(native.HeaderGapLoss))
+				known = known || err == nil && key == e.Gap.RecordKey
+			}
+			if !known {
+				g.r.t.Errorf("G4: report of context %s used record key %s from no received challenge or loss marker", e.Context, e.Gap.RecordKey)
+			}
+		}
+		if e.Kind == "question" {
+			branch := "start"
+			if e.Context != g.initial[e.Run] {
+				branch = "scope_successor"
+			}
+			g.recordRule("G2", branch, e.Run, e.Context, "")
+		}
+		if e.Kind == "handle" {
+			branch := "session"
+			if strings.HasPrefix(e.Copy.MailboxSubject, native.RoleMailboxPrefix) {
+				branch = "role"
+			}
+			g.recordRule("G5", branch, e.Run, e.Receiver, e.Copy.PublicationDigest)
+			if branch == "role" && e.RoleLiveAndPage {
+				g.recordRule("G5", "role_live_and_page", e.Run, e.Receiver, e.Copy.PublicationDigest)
+			}
+		}
+	}
+	for _, ch := range challenges {
+		branch := "reported"
+		switch {
+		case g.ownCreation(ch, acks):
+			branch = "own_creation"
+		case g.newBefore(ch, ^uint64(0)):
+			branch = "new"
+		case ch.answer.Challenge.State == liveMissingStates[1]:
+			branch = "other_creation"
+		}
+		g.recordRule("G4", branch, ch.run, ch.context, ch.key)
+	}
+	for _, ch := range challenges {
+		b, err := json.Marshal(struct {
+			Test        string                `json:"test"`
+			Kind        string                `json:"kind"`
+			Run         int                   `json:"run"`
+			Context     string                `json:"context"`
+			Key         string                `json:"key"`
+			Binding     native.ContextBinding `json:"binding"`
+			SelfRetired bool                  `json:"self_retired"`
+		}{g.r.t.Name(), "challenge", ch.run, ch.context, ch.key, ch.answer.Challenge, g.selfRetiredBefore(ch)})
+		if err == nil {
+			g.r.t.Logf("GLOBAL_PROTOCOL %s", b)
+		}
+	}
+	for _, ack := range acks {
+		b, err := json.Marshal(struct {
+			Test    string                `json:"test"`
+			Kind    string                `json:"kind"`
+			Run     int                   `json:"run"`
+			Context string                `json:"context"`
+			Binding native.ContextBinding `json:"binding"`
+		}{g.r.t.Name(), "acknowledgment", ack.run, ack.context, ack.binding})
+		if err == nil {
+			g.r.t.Logf("GLOBAL_PROTOCOL %s", b)
+		}
+	}
+	for _, e := range events {
+		b, err := json.Marshal(struct {
+			Test  string        `json:"test"`
+			Event liveHostEvent `json:"event"`
+		}{g.r.t.Name(), e})
+		if err != nil {
+			g.r.t.Errorf("record the host event: %v", err)
+			continue
+		}
+		g.r.t.Logf("GLOBAL_TRACE %s", b)
+	}
+}
+
+func (r *liveRig) connectionsClosed() {
+	r.t.Helper()
+	if len(r.conns.all()) == 0 {
+		r.t.Error("EndSession has no recorded NATS connections to check")
+	}
+	for i, conn := range r.conns.all() {
+		if !conn.IsClosed() {
+			r.t.Errorf("EndSession left NATS connection %d open", i+1)
+		}
+	}
+}
+
+func sameLiveState(a, b native.ContextBinding) bool {
+	a.At, b.At = time.Time{}, time.Time{}
+	return reflect.DeepEqual(a, b)
+}
+
+func (g *liveRules) reportMatches(ch liveChallenge, key string) bool {
+	challenges, _ := g.protocol()
+	return slices.ContainsFunc(challenges, func(other liveChallenge) bool {
+		return other.run == ch.run && other.key == key && sameLiveState(ch.answer.Challenge, other.answer.Challenge)
+	})
+}
+
+func (g *liveRules) selfRetiredBefore(ch liveChallenge) bool {
+	for _, e := range wireOrder(g.tap.carried.all()) {
+		if !e.sent || e.order >= ch.order || !strings.HasSuffix(e.subject, "."+ch.context) || !strings.Contains(e.subject, ".retire.") {
+			continue
+		}
+		req, err := listenerwire.DecodeCatchup[listenerwire.CatchupRetireRequest](e.body)
+		if err != nil {
+			continue
+		}
+		for _, answer := range wireOrder(g.tap.carried.all()) {
+			if answer.sent || answer.subject != e.reply || answer.order >= ch.order {
+				continue
+			}
+			if commit, err := native.DecodeContextCommitAnswer(answer.body); err == nil && commit.Change == req.Change {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type liveHandleScopeKey struct{}
+
+type liveHandleScope struct {
+	run  *liveRuleRun
+	call uint64
+}
+
+func withLiveUnfollowRecovery(ctx context.Context, call func() error) error {
+	scope, _ := ctx.Value(liveHandleScopeKey{}).(*liveHandleScope)
+	if scope == nil {
+		return call()
+	}
+	scope.run.event(liveHostEvent{Kind: "unfollowing", Call: scope.call})
+	defer scope.run.event(liveHostEvent{Kind: "unfollowed", Call: scope.call})
+	return call()
+}
+
+func (g *liveRules) recordRule(rule, branch string, run int, cid, key string) {
+	b, err := json.Marshal(struct {
+		Test    string `json:"test"`
+		Rule    string `json:"rule"`
+		Branch  string `json:"branch"`
+		Run     int    `json:"run"`
+		Context string `json:"context,omitempty"`
+		Key     string `json:"key,omitempty"`
+	}{g.r.t.Name(), rule, branch, run, cid, key})
+	if err != nil {
+		g.r.t.Errorf("record %s event: %v", rule, err)
+		return
+	}
+	g.r.t.Logf("GLOBAL_RULE %s", b)
+}
+
+func (g *liveRules) enrichedEvents() []liveHostEvent {
+	events := g.events.all()
+	slices.SortFunc(events, func(a, b liveHostEvent) int {
+		if a.Order < b.Order {
+			return -1
+		}
+		if a.Order > b.Order {
+			return 1
+		}
+		return 0
+	})
+	wire := wireOrder(g.tap.carried.all())
+	g.resolveHandles(events, wire)
+	connections := map[int64]*liveRuleRun{}
+	both := map[liveFrameIdentity]liveFrameSource{}
+	for _, run := range g.runs {
+		run.wireMu.Lock()
+		for conn := range run.wireContexts {
+			connections[conn] = run
+		}
+		for key, source := range run.wireFrames {
+			both[key] = source
+		}
+		run.wireMu.Unlock()
+	}
+	registrations := map[string]string{}
+	roles := map[string]string{}
+	calls := map[uint64]string{}
+	at := 0
+	for i := range events {
+		e := &events[i]
+		if e.RoleHold != nil {
+			for project := range e.RoleHold.Claim.Projects {
+				if mailbox, err := native.RoleMailboxSubject(project, e.RoleHold.Role); err == nil {
+					roles[fmt.Sprintf("%d/%s/%s", e.Run, e.Context, mailbox)] = fmt.Sprintf("%d/%d", e.RoleHold.Claim.HolderGeneration, e.RoleHold.Claim.HolderEpoch)
+				}
+			}
+		}
+		for at < len(wire) && wire[at].order < e.Order {
+			msg := wire[at]
+			at++
+			if !msg.sent || !strings.HasPrefix(msg.subject, "$KV."+native.PositionsBucket+".") {
+				continue
+			}
+			if p, err := native.DecodeNativePosition(msg.body); err == nil {
+				if run := connections[msg.conn]; run != nil {
+					cid := run.wireContexts[msg.conn]
+					registrations[fmt.Sprintf("%d/%s", msg.run, cid)] = fmt.Sprintf("%s/%d", p.RegistrationStream, p.RegistrationSeq)
+				}
+			}
+		}
+		if e.Copy == nil {
+			continue
+		}
+		if e.Kind == "handled" {
+			e.Traversal = calls[e.Call]
+		} else {
+			e.Traversal = registrations[fmt.Sprintf("%d/%s", e.Run, e.Receiver)]
+			if strings.HasPrefix(e.Copy.MailboxSubject, native.RoleMailboxPrefix) {
+				e.Traversal = roles[fmt.Sprintf("%d/%s/%s", e.Run, e.Receiver, e.Copy.MailboxSubject)]
+			}
+			calls[e.Order] = e.Traversal
+		}
+		key := liveFrameIdentity{e.Connection, e.Receiver, e.Copy.MailboxSubject, e.Stream, e.Copy.PublicationDigest, e.Copy.MailboxSeq}
+		source := both[key]
+		e.RoleLiveAndPage = source.live && source.page
+	}
+	return events
+}
+
+func (g *liveRules) firstStateOrder(ch liveChallenge) uint64 {
+	first := ch.order
+	challenges, _ := g.protocol()
+	for _, other := range challenges {
+		if other.run == ch.run && other.context == ch.context && sameLiveState(other.answer.Challenge, ch.answer.Challenge) && other.order < first {
+			first = other.order
+		}
+	}
+	return first
+}
+
+func (r *liveRig) holdRole(s *nativeclient.Session, cid, role string, raw []byte) error {
+	claim, err := listenerwire.DecodeRoleClaimAnswer(raw)
+	if err != nil {
+		return err
+	}
+	r.rules.mu.Lock()
+	for _, run := range r.rules.runs {
+		if run.s == s {
+			held := nativeclient.HeldRole{Role: role, Claim: claim}
+			run.event(liveHostEvent{Kind: "role_hold", Context: cid, RoleHold: &held})
+			break
+		}
+	}
+	r.rules.mu.Unlock()
+	return s.HoldRole(testwait.Context(r.t), cid, role, raw)
+}
+
+type wireDirection struct {
+	conn int64
+	sent bool
+}
+
+type liveFrameIdentity struct {
+	conn                              int64
+	receiver, mailbox, stream, digest string
+	seq                               uint64
+}
+
+type liveCopyKey struct {
+	mailbox, digest string
+	seq             uint64
+}
+
+type liveFrameSource struct {
+	order      uint64
+	live, page bool
+	accepted   bool
+	gapKey     string
+}
+
+func liveReceiver(subject, session string) string {
+	for _, prefix := range []string{native.SessionLivePrefix, native.SessionInboxPrefix} {
+		if rest, ok := strings.CutPrefix(subject, prefix+session+"."); ok {
+			cid, _, _ := strings.Cut(rest, ".")
+			if len(cid) == 64 {
+				return cid
+			}
+		}
+	}
+	return ""
+}
+
+func (r *liveRuleRun) indexWire(conn int64, sent bool, order uint64, data []byte) {
+	way := wireDirection{conn, sent}
+	buffer := append(r.wireBuffers[way], data...)
+	for {
+		op, ok := wholeOperation(buffer)
+		if !ok {
+			break
+		}
+		if sent && len(op.fields) > 1 && op.fields[0] == "SUB" {
+			if cid := liveReceiver(op.fields[1], r.session); cid != "" {
+				r.wireContexts[conn] = cid
+			}
+		}
+		if op.message {
+			for _, msg := range readMessages(buffer[:op.size]) {
+				if cid := liveReceiver(msg.subject, r.session); cid != "" {
+					r.wireContexts[conn] = cid
+				}
+				if sent {
+					continue
+				}
+				h := nats.Header(headerLines(msg.header))
+				seq, ok := native.ParseSequence(h.Get(native.HeaderNatsSequence))
+				if !ok || h.Get(native.HeaderNatsSubject) == "" {
+					continue
+				}
+				key := liveFrameIdentity{conn, r.wireContexts[conn], h.Get(native.HeaderNatsSubject), h.Get(native.HeaderMailboxStreamID), h.Get(native.HeaderPublicationDigest), seq}
+				source := r.wireFrames[key]
+				if _, err := native.DecodeFrame(headerLines(msg.header), msg.body); err == nil && !source.accepted {
+					source.accepted = true
+					copyKey := liveCopyKey{key.mailbox, key.digest, key.seq}
+					r.wireCopies[copyKey] = append(r.wireCopies[copyKey], key)
+					if key.digest != "" {
+						copyKey.digest = ""
+						r.wireCopies[copyKey] = append(r.wireCopies[copyKey], key)
+					}
+				}
+				source.order = order
+				source.live = source.live || h.Get(native.HeaderFrame) == native.FrameKindRole
+				source.page = source.page || h.Get(native.HeaderFrame) == native.FrameKindCatchup
+				if loss := h.Get(native.HeaderGapLoss); loss != "" {
+					source.gapKey, _ = native.GapLossRecordKey(loss)
+				}
+				r.wireFrames[key] = source
+			}
+		}
+		buffer = buffer[op.size:]
+	}
+	r.wireBuffers[way] = buffer
+}
+
+func (r *liveRuleRun) copySource(c nativeclient.Copy) (liveHostEvent, []liveFrameIdentity) {
+	r.wireMu.Lock()
+	defer r.wireMu.Unlock()
+	candidates := slices.Clone(r.wireCopies[liveCopyKey{c.MailboxSubject, c.PublicationDigest, c.MailboxSeq}])
+	if len(candidates) == 0 || slices.ContainsFunc(candidates, func(k liveFrameIdentity) bool { return k.receiver == "" }) {
+		r.rules.r.t.Errorf("host attribution: copy %s:%d digest %q has candidates %+v", c.MailboxSubject, c.MailboxSeq, c.PublicationDigest, candidates)
+		return liveHostEvent{}, nil
+	}
+	if len(candidates) > 1 {
+		return liveHostEvent{}, candidates
+	}
+	return liveHostEvent{Receiver: candidates[0].receiver, Stream: candidates[0].stream, Connection: candidates[0].conn}, nil
+}
+
+// resolveHandles settles each Handle call that more than one received frame could have fed by
+// the library's own later evidence of handling: the receipt of a role copy, the position write
+// of a session copy. Several contexts can receive one physical copy during a scope change, and
+// a restore can bring one sequence and digest under two stream identities.
+func (g *liveRules) resolveHandles(events []liveHostEvent, wire []wireEvent) {
+	type callKey struct {
+		run  int
+		call uint64
+	}
+	returned := map[callKey]uint64{}
+	copies := map[callKey]nativeclient.Copy{}
+	for _, e := range events {
+		switch e.Kind {
+		case "handle":
+			copies[callKey{e.Run, e.Order}] = *e.Copy
+		case "handled":
+			returned[callKey{e.Run, e.Call}] = e.Order
+		}
+	}
+	resolved := map[callKey]liveHostEvent{}
+	for _, run := range g.runs {
+		run.mu.Lock()
+		ambiguous := map[uint64][]liveFrameIdentity{}
+		for call, candidates := range run.ambiguous {
+			ambiguous[call] = candidates
+		}
+		run.mu.Unlock()
+		for call, candidates := range ambiguous {
+			key := callKey{run.id, call}
+			c := copies[key]
+			after, ok := returned[key]
+			var source liveHostEvent
+			writes := "the call never returned"
+			if ok {
+				source, writes, ok = run.resolveCopy(c, candidates, after, wire)
+			}
+			if !ok {
+				g.r.t.Errorf("host attribution: copy %s:%d digest %q has candidates %+v and no later receipt or position write that names exactly one of them; first position writes after the call: %s", c.MailboxSubject, c.MailboxSeq, c.PublicationDigest, candidates, writes)
+				continue
+			}
+			resolved[key] = source
+		}
+	}
+	for i := range events {
+		e := &events[i]
+		call := e.Order
+		switch e.Kind {
+		case "handle":
+		case "handled":
+			call = e.Call
+		default:
+			continue
+		}
+		if s, ok := resolved[callKey{e.Run, call}]; ok {
+			e.Receiver, e.Stream, e.Connection = s.Receiver, s.Stream, s.Connection
+		}
+	}
+}
+
+// resolveCopy finds the library's own evidence of which candidate it handled. A session context
+// moves mailbox_seq only for a copy on its own mailbox subject and read_seq, its merged-view
+// cursor, for every handled copy (machine_handling.go, position.go), so a copy of another
+// context's mailbox is named by read_seq.
+func (r *liveRuleRun) resolveCopy(c nativeclient.Copy, candidates []liveFrameIdentity, after uint64, wire []wireEvent) (liveHostEvent, string, bool) {
+	role := strings.HasPrefix(c.MailboxSubject, native.RoleMailboxPrefix)
+	keys := map[string]string{}
+	for _, k := range candidates {
+		if subject, err := native.NativePositionKeySubject(r.session, k.receiver); err == nil {
+			keys[subject] = k.receiver
+		}
+	}
+	first := map[string]string{}
+	for _, msg := range wire {
+		if !msg.sent || msg.run != r.id || msg.order <= after {
+			continue
+		}
+		var match []liveFrameIdentity
+		if role {
+			req, err := native.DecodeRoleReceiptRequest(msg.body)
+			if err != nil || req.ReceiptSeq != c.MailboxSeq {
+				continue
+			}
+			if mailbox, err := req.MailboxSubject(); err != nil || mailbox != c.MailboxSubject {
+				continue
+			}
+			for _, k := range candidates {
+				if k.conn == msg.conn {
+					match = append(match, k)
+				}
+			}
+			if len(match) == 0 {
+				return liveHostEvent{}, fmt.Sprintf("receipt %d on connection %d", req.ReceiptSeq, msg.conn), false
+			}
+		} else {
+			cid, ok := keys[msg.subject]
+			if !ok {
+				continue
+			}
+			p, err := native.DecodeNativePosition(msg.body)
+			if err != nil {
+				continue
+			}
+			if _, seen := first[cid]; !seen {
+				first[cid] = fmt.Sprintf("{key %s mailbox_subject %s mailbox_seq %d read_seq %d stream %s}", msg.subject, p.MailboxSubject, p.MailboxSeq, p.ReadSeq, p.MailboxStreamID)
+			}
+			own := p.MailboxSubject == c.MailboxSubject && p.MailboxSeq == c.MailboxSeq
+			merged := p.MailboxSubject != c.MailboxSubject && p.ReadSeq == c.MailboxSeq
+			if !own && !merged {
+				continue
+			}
+			for _, k := range candidates {
+				if k.receiver == cid && k.stream == p.MailboxStreamID {
+					match = append(match, k)
+				}
+			}
+			if len(match) == 0 {
+				continue
+			}
+		}
+		chosen := match[0]
+		for _, k := range match[1:] {
+			if k.receiver != chosen.receiver || k.stream != chosen.stream {
+				return liveHostEvent{}, fmt.Sprintf("%+v", match), false
+			}
+			if k.conn != chosen.conn {
+				chosen.conn = 0
+			}
+		}
+		return liveHostEvent{Receiver: chosen.receiver, Stream: chosen.stream, Connection: chosen.conn}, "", true
+	}
+	if role {
+		return liveHostEvent{}, "no receipt of that sequence", false
+	}
+	var writes []string
+	for _, k := range candidates {
+		write, ok := first[k.receiver]
+		if !ok {
+			write = "none"
+		}
+		writes = append(writes, k.receiver+": "+write)
+	}
+	return liveHostEvent{}, strings.Join(writes, "; "), false
+}
+
+// checkOverlap holds the Host contract of one Handle or ReportGap at a time for each receiving
+// context and each role mailbox, except a ReportGap inside the UnfollowInEachContext a Handle
+// makes, which the library serves while that Handle waits.
+func (g *liveRules) checkOverlap(events []liveHostEvent) {
+	type callKey struct {
+		run  int
+		call uint64
+	}
+	type interval struct {
+		kind, key  string
+		run        int
+		start, end uint64
+	}
+	ends := map[callKey]uint64{}
+	for _, e := range events {
+		if e.Kind == "handled" || e.Kind == "reported" {
+			ends[callKey{e.Run, e.Call}] = e.Order
+		}
+	}
+	end := func(run int, call uint64) uint64 {
+		if order, ok := ends[callKey{run, call}]; ok {
+			return order
+		}
+		return ^uint64(0)
+	}
+	var calls []interval
+	unfollowing := map[callKey][]interval{}
+	open := map[callKey]uint64{}
+	for _, e := range events {
+		switch e.Kind {
+		case "handle":
+			if e.Receiver != "" || strings.HasPrefix(e.Copy.MailboxSubject, native.RoleMailboxPrefix) {
+				calls = append(calls, interval{"Handle", liveHostScope(e.Receiver, e.Copy.MailboxSubject), e.Run, e.Order, end(e.Run, e.Order)})
+			}
+		case "report":
+			if e.Receiver != "" || strings.HasPrefix(e.Gap.MailboxSubject, native.RoleMailboxPrefix) {
+				calls = append(calls, interval{"ReportGap", liveHostScope(e.Receiver, e.Gap.MailboxSubject), e.Run, e.Order, end(e.Run, e.Order)})
+			}
+		case "unfollowing":
+			open[callKey{e.Run, e.Call}] = e.Order
+		case "unfollowed":
+			k := callKey{e.Run, e.Call}
+			unfollowing[k] = append(unfollowing[k], interval{start: open[k], end: e.Order})
+			delete(open, k)
+		}
+	}
+	for k, start := range open {
+		unfollowing[k] = append(unfollowing[k], interval{start: start, end: ^uint64(0)})
+	}
+	for i, a := range calls {
+		for _, b := range calls[i+1:] {
+			if a.run != b.run || a.key != b.key || b.start >= a.end {
+				continue
+			}
+			inside := a.kind == "Handle" && b.kind == "ReportGap" && slices.ContainsFunc(unfollowing[callKey{a.run, a.start}], func(u interval) bool {
+				return u.start < b.start && b.end < u.end
+			})
+			if !inside {
+				g.r.t.Errorf("host overlap: %s at %d and %s at %d of %s overlap", a.kind, a.start, b.kind, b.start, a.key)
+			}
+		}
+	}
+}
+
+func (r *liveRuleRun) gapSource(gap nativeclient.Gap) liveHostEvent {
+	r.wireMu.Lock()
+	defer r.wireMu.Unlock()
+	contexts := map[string]bool{}
+	var candidates []liveFrameIdentity
+	for key, source := range r.wireFrames {
+		if !source.accepted {
+			continue
+		}
+		matches := gap.RecordKey != "" && source.gapKey == gap.RecordKey
+		if gap.RecordKey == "" {
+			matches = (gap.MailboxSubject == "" || gap.MailboxSubject == key.mailbox) &&
+				(gap.MailboxStreamID == "" || gap.MailboxStreamID == key.stream) &&
+				(gap.MailboxSeq == 0 || gap.MailboxSeq == key.seq) &&
+				(gap.FirstSeq == 0 || gap.FirstSeq == key.seq)
+		}
+		if matches {
+			contexts[key.receiver] = true
+			candidates = append(candidates, key)
+		}
+	}
+	if len(contexts) == 1 {
+		for cid := range contexts {
+			return liveHostEvent{Receiver: cid, Stream: gap.MailboxStreamID}
+		}
+	}
+	if len(contexts) > 1 {
+		r.rules.r.t.Errorf("host attribution: gap %s of %s has candidates %+v", gap.Kind, gap.MailboxSubject, candidates)
+		return liveHostEvent{}
+	}
+	if gap.Context != "" {
+		return liveHostEvent{Receiver: gap.Context}
+	}
+	contexts = map[string]bool{}
+	for _, cid := range r.wireContexts {
+		contexts[cid] = true
+	}
+	if len(contexts) == 1 {
+		for cid := range contexts {
+			return liveHostEvent{Receiver: cid}
+		}
+	}
+	r.rules.r.t.Errorf("host attribution: gap %s of %s has no receiving context", gap.Kind, gap.MailboxSubject)
+	return liveHostEvent{}
+}
+
+func liveHostScope(receiver, mailbox string) string {
+	if strings.HasPrefix(mailbox, native.RoleMailboxPrefix) {
+		return mailbox
+	}
+	return receiver
 }

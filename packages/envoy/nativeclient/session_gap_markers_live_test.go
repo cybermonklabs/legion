@@ -25,42 +25,28 @@ import (
 // session_withheld_live_test.go); cases 2 and 3 run a Session with the scripted stand-in and host
 // (session_standin_script_live_test.go).
 
-// sessionMachine is one Machine of the live session's contexts, which the test drives as a Session
-// drives its own, one input at a time on the test's goroutine. Each context has a connection of its
-// own as the session's user, whose inbox prefix is the context's reply prefix, and its live subject
-// comes on that connection. On the wire, each tail check and catch-up read goes out on that
-// connection to the stand-in, which serves the context's subjects (mailboxCatchup.serve) and
-// answers each tail check registered at the context's pair, and the answer is taken as the
-// contracts decode it, after the read's frames; each position write is a compare-and-set of the
-// context's key in the positions bucket on that connection, on the revision its last write stored.
-// Off the wire, the stand-in answers each tail check and serves each read in process, and each
-// position write is confirmed unstored. A follow goes nowhere, so it waits unanswered. The host
-// stand-in answers each copy applied and keeps one record of each gap report by its record key,
-// answering already_applied for a key its record holds. No timer fires: the machine's clock holds.
-// A Session serves one context at a time, so a library that serves several contexts of the session
-// at once is this machine.
+// sessionMachine is one Machine of the live session's contexts, which the test drives one input at a
+// time on the test's goroutine. Each context has a connection of its own as the session's user,
+// whose inbox prefix is the context's reply prefix; its tail checks and catch-up reads go to the
+// stand-in on that connection, and its position writes are compare-and-sets of its key in the
+// positions bucket. The host stand-in answers each copy applied and keeps one record of each gap
+// report by its record key. A Session serves one context at a time, so a library that serves
+// several contexts of the session at once is this machine.
 type sessionMachine struct {
-	t       *testing.T
-	catchup *mailboxCatchup
-	m       *nativeclient.Machine
-	now     time.Time
-	pairs   map[string]native.ContextRetirementPair
-	// wire says each request and position write crosses NATS; conns is each context's connection,
-	// and revisions the revision of each context's position key its last write stored.
-	wire      bool
+	t         *testing.T
+	catchup   *mailboxCatchup
+	m         *nativeclient.Machine
+	now       time.Time
+	pairs     map[string]native.ContextRetirementPair
 	conns     map[string]*nats.Conn
 	revisions map[string]uint64
-	// lives is each context's live subject, contextOf the context of each, and order the contexts
-	// in the order the machine was made with them.
 	lives     map[string]string
 	contextOf map[string]string
 	order     []string
 	msgs      chan *nats.Msg
 	queue     []nativeclient.Input
-	// record is the host's record of gap reports by record key, each the first report under it;
-	// reports is every report the host was given, with the context that gave it.
-	record  map[string]nativeclient.Gap
-	reports []machineReport
+	record    map[string]nativeclient.Gap
+	reports   []machineReport
 }
 
 // machineReport is one gap report the host was given, and the context that gave it.
@@ -88,10 +74,9 @@ func servedContext(t *testing.T, r *liveRig, cid string, token native.TokenAnswe
 }
 
 // startSessionMachine connects each of contexts on a connection of its own, subscribed to the
-// context's live subject, and makes their machine, whose subscriptions connect confirms. On the
-// wire the stand-in serves each context, and each context's position is stored in the positions
-// bucket.
-func startSessionMachine(t *testing.T, r *liveRig, catchup *mailboxCatchup, wire bool, contexts ...nativeclient.ContextConfig) *sessionMachine {
+// context's live subject, has the stand-in serve it and stores its position, and makes their
+// machine, whose subscriptions connect confirms.
+func startSessionMachine(t *testing.T, r *liveRig, catchup *mailboxCatchup, contexts ...nativeclient.ContextConfig) *sessionMachine {
 	t.Helper()
 	m, err := nativeclient.NewMachine(nativeclient.Config{
 		Session:      liveSession,
@@ -105,7 +90,7 @@ func startSessionMachine(t *testing.T, r *liveRig, catchup *mailboxCatchup, wire
 	}
 	sm := &sessionMachine{
 		t: t, catchup: catchup, m: m, now: time.Now().UTC(), pairs: map[string]native.ContextRetirementPair{},
-		wire: wire, conns: map[string]*nats.Conn{}, revisions: map[string]uint64{},
+		conns: map[string]*nats.Conn{}, revisions: map[string]uint64{},
 		lives: map[string]string{}, contextOf: map[string]string{},
 		msgs: make(chan *nats.Msg, 1024), record: map[string]nativeclient.Gap{},
 	}
@@ -125,10 +110,8 @@ func startSessionMachine(t *testing.T, r *liveRig, catchup *mailboxCatchup, wire
 		sm.lives[cc.ID], sm.contextOf[live] = live, cc.ID
 		sm.order = append(sm.order, cc.ID)
 		sm.pairs[cc.ID] = native.ContextRetirementPair{Seq: cc.Position.RegistrationSeq, Stream: cc.Position.RegistrationStream}
-		if wire {
-			catchup.serve(t, cc.ID, sm.pairs[cc.ID])
-			sm.revisions[cc.ID] = r.writer.Position(liveSession, cc.ID, *cc.Position)
-		}
+		catchup.serve(t, cc.ID, sm.pairs[cc.ID])
+		sm.revisions[cc.ID] = r.writer.Position(liveSession, cc.ID, *cc.Position)
 	}
 	for _, live := range sm.lives {
 		r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, live)
@@ -178,13 +161,11 @@ func (sm *sessionMachine) apply(e nativeclient.Effect) {
 		sm.reports = append(sm.reports, machineReport{reader: e.Context, gap: e.Gap})
 		sm.queue = append(sm.queue, nativeclient.HostAnswer{Now: sm.now, Context: e.Context, Ticket: e.Ticket, Outcome: outcome})
 	case nativeclient.WritePosition:
-		if sm.wire {
-			revision, err := positions.UpdateNative(testwait.Context(t), sm.conns[e.Context], e.Position, sm.revisions[e.Context])
-			if err != nil {
-				t.Fatalf("store context %s's position write %d: %v", e.Context, e.Write, err)
-			}
-			sm.revisions[e.Context] = revision
+		revision, err := positions.UpdateNative(testwait.Context(t), sm.conns[e.Context], e.Position, sm.revisions[e.Context])
+		if err != nil {
+			t.Fatalf("store context %s's position write %d: %v", e.Context, e.Write, err)
 		}
+		sm.revisions[e.Context] = revision
 		sm.queue = append(sm.queue, nativeclient.PositionWritten{Now: sm.now, Context: e.Context, Write: e.Write})
 	case nativeclient.SendFollow, nativeclient.Arm, nativeclient.Disarm, nativeclient.Count:
 	default:
@@ -212,20 +193,10 @@ func askStandIn[Req, Ans listenerwire.CatchupWireType](sm *sessionMachine, cid s
 	return answer
 }
 
-// tail is the answer of tail check e: on the wire the stand-in's over NATS, off it the stand-in's
-// in process.
 func (sm *sessionMachine) tail(e nativeclient.SendTail) nativeclient.TailAnswer {
 	t := sm.t
 	t.Helper()
-	var answer listenerwire.CatchupTailAnswer
-	if sm.wire {
-		answer = askStandIn[listenerwire.CatchupTailRequest, listenerwire.CatchupTailAnswer](sm, e.Context, listenerwire.CatchupVerbTail, e.Request)
-	} else {
-		var err error
-		if answer, err = sm.catchup.tailAnswer(testwait.Context(t), e.Request.RequestID, sm.pairs[e.Context]); err != nil {
-			t.Fatal(err)
-		}
-	}
+	answer := askStandIn[listenerwire.CatchupTailRequest, listenerwire.CatchupTailAnswer](sm, e.Context, listenerwire.CatchupVerbTail, e.Request)
 	in := nativeclient.TailAnswer{Now: sm.now, Context: e.Context, Answer: answer}
 	if answer.Result != nil {
 		in.RestoredThrough = answer.Result.RestoredThrough
@@ -233,34 +204,11 @@ func (sm *sessionMachine) tail(e nativeclient.SendTail) nativeclient.TailAnswer 
 	return in
 }
 
-// serveRead has read e served on its context's live subject, takes each live message until the
-// read's last frame, and queues the read's answer after them: on the wire the stand-in sends the
-// frames before it answers the request over NATS, and off it the stand-in reads in process and the
-// test sends its frames.
 func (sm *sessionMachine) serveRead(e nativeclient.SendCatchup) {
 	t := sm.t
 	t.Helper()
 	live := sm.lives[e.Context]
-	var answer listenerwire.CatchupCatchupAnswer
-	if sm.wire {
-		answer = askStandIn[listenerwire.CatchupCatchupRequest, listenerwire.CatchupCatchupAnswer](sm, e.Context, listenerwire.CatchupVerbCatchup, e.Request)
-	} else {
-		ctx := testwait.Context(t)
-		var frames []*nats.Msg
-		var err error
-		if frames, answer, err = sm.catchup.read(ctx, e.Context, e.Request); err != nil {
-			t.Fatal(err)
-		}
-		for _, f := range frames {
-			f.Subject = live
-			if err := sm.catchup.frames.PublishMsg(f); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := sm.catchup.frames.FlushWithContext(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
+	answer := askStandIn[listenerwire.CatchupCatchupRequest, listenerwire.CatchupCatchupAnswer](sm, e.Context, listenerwire.CatchupVerbCatchup, e.Request)
 	if res := answer.Result; res != nil && res.LastFrameSeq > cursorOf(e.Request) {
 		last := []string{native.FormatSequence(res.LastFrameSeq)}
 		for {
@@ -340,20 +288,10 @@ var pendingIssueHints = []nativeclient.IssueState{{Kind: "issue", Project: "INFR
 // point, whose first run sends a read of its own mailbox.
 func TestGoVGapMarkersCase1EveryCopyOfOneLossGivesTheHostOneRecord(t *testing.T) {
 	t.Parallel()
-	gapMarkersCase1(t, true)
+	gapMarkersCase1(t)
 }
 
-// The machine's own run of go-v-gap-markers case 1 (gapMarkersCase1), with each tail check and
-// catch-up read answered in process and each position write confirmed unstored (sessionMachine off
-// the wire).
-func TestEveryCopyOfOneLossGivesTheHostOneRecordWithTheMachinesRequestsAnsweredInProcess(t *testing.T) {
-	t.Parallel()
-	gapMarkersCase1(t, false)
-}
-
-// gapMarkersCase1 runs the three runs of go-v-gap-markers case 1 on a sessionMachine, on the wire
-// when wire is true.
-func gapMarkersCase1(t *testing.T, wire bool) {
+func gapMarkersCase1(t *testing.T) {
 	for _, run := range []string{"merged reads", "live subjects", "named context served"} {
 		t.Run(run, func(t *testing.T) {
 			t.Parallel()
@@ -383,7 +321,7 @@ func gapMarkersCase1(t *testing.T, wire bool) {
 				stored = append(stored, storeLossMarker(t, r, a, named, loss, ""), storeLossMarker(t, r, b, named, loss, ""), storeLossMarker(t, r, a, named, loss, id.New()))
 				last[a], last[b] = stored[2], stored[2]
 			}
-			sm := startSessionMachine(t, r, newMailboxCatchup(t, r), wire, contexts...)
+			sm := startSessionMachine(t, r, newMailboxCatchup(t, r), contexts...)
 			for ticket, cid := range []string{a, b} {
 				sm.step(nativeclient.ChangeTopics{Now: sm.now, Context: cid, Ticket: uint64(ticket + 1), Verb: listenerwire.CatchupVerbFollow, Topics: []string{pendingIssue}})
 			}

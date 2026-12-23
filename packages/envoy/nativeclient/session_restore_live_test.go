@@ -166,7 +166,9 @@ type durableHost struct {
 	answers   *recorded[hostAnswer]
 	// begun says whether the host's record holds a begun registration of a context: the rig's
 	// own record of it (fakeHost.begin).
-	begun func(ctx string) bool
+	begun     func(ctx string) bool
+	questions *recorded[hostQuestion]
+	withheld  *recorded[hostWithheld]
 }
 
 // shownMessage is a message the host showed its agent: its publication digest, its original
@@ -185,7 +187,7 @@ type hostAnswer struct {
 // durableHost is a host for the rig's sessions whose clock stands at the wall clock's moment now
 // until the test moves it.
 func (r *liveRig) durableHost() *durableHost {
-	return &durableHost{clock: clocktest.New(time.Now()), record: newDurableRecord(), shown: &recorded[shownMessage]{}, shownGaps: &recorded[nativeclient.Gap]{}, calls: r.host.calls, answers: &recorded[hostAnswer]{}, begun: r.host.isBegun}
+	return &durableHost{clock: clocktest.New(time.Now()), record: newDurableRecord(), shown: &recorded[shownMessage]{}, shownGaps: &recorded[nativeclient.Gap]{}, calls: r.host.calls, answers: &recorded[hostAnswer]{}, begun: r.host.isBegun, questions: r.host.questions, withheld: r.host.withheld}
 }
 
 // run is one run of the host process over the host's record: the Host of one session's start,
@@ -269,7 +271,11 @@ func (s *standIn) handle(ctx context.Context, c nativeclient.Copy) (nativeclient
 func (s *standIn) ReportGap(_ context.Context, g nativeclient.Gap) (nativeclient.HostOutcome, error) {
 	s.host.calls.add(hostCall{gap: &g})
 	outcome := nativeclient.HostApplied
-	if g.RoleGap != nil && s.record.recordGap(liveSession, g.RoleGap.Digest, func() { s.host.shownGaps.add(g) }) {
+	key := g.RecordKey
+	if g.RoleGap != nil {
+		key = g.RoleGap.Digest
+	}
+	if key != "" && s.record.recordGap(liveSession, key, func() { s.host.shownGaps.add(g) }) {
 		outcome = nativeclient.HostAlreadyApplied
 	}
 	s.host.answers.add(hostAnswer{call: hostCall{gap: &g}, outcome: outcome})
@@ -283,11 +289,14 @@ func (s *standIn) WaitsForNewerReader(_ context.Context, c nativeclient.NewerFor
 
 // ContextIsNew answers new for a context whose registration the host's record never began, and
 // known for one it began.
-func (s *standIn) ContextIsNew(_ context.Context, _, cid string, _ *time.Time) (bool, error) {
-	return !s.host.begun(cid), nil
+func (s *standIn) ContextIsNew(_ context.Context, session, cid string, seen *time.Time) (bool, error) {
+	isNew := !s.host.begun(cid)
+	s.host.questions.add(hostQuestion{session: session, context: cid, seen: seen, isNew: isNew})
+	return isNew, nil
 }
 
-func (s *standIn) WithheldCopies(context.Context, string, string, uint64) error {
+func (s *standIn) WithheldCopies(_ context.Context, session, cid string, count uint64) error {
+	s.host.withheld.add(hostWithheld{session: session, context: cid, count: count})
 	return nil
 }
 
@@ -708,6 +717,13 @@ func TestLibsVRestoreMoveANewContextsCopyOfAHandledPublicationIsARepeat(t *testi
 	awaitReceipts(t, tap, moved, false, receiptLine(again, native.OutcomeRepeat, 1))
 	r.positionOf(moved, "the new context's repeat, durable", func(p native.NativePosition) bool { return p.MailboxSeq == again && p.Repeats == 1 })
 	host.shownOnce(t, P)
+	questions := r.host.questions.all()
+	if len(questions) != 1 || questions[0].context != moved || !questions[0].isNew {
+		t.Fatalf("the moved context's questions %+v, want one answered new for %s", questions, moved)
+	}
+	if gaps := r.contextGaps(); len(gaps) != 0 {
+		t.Fatalf("the proved-new context got gaps %+v, want none", gaps)
+	}
 }
 
 // libs-v-restore-move-go, "distinct publication" (libs-v-restore-move: "distinct publications of
@@ -1280,6 +1296,7 @@ func runMarkerlessRestore(t *testing.T, keptMarker, unavailable bool) {
 	if n := len(sentOn(tap.carried.all(), tailSubject)) - tailsBefore; n != 1 {
 		t.Fatalf("the new stream's frames started %d tail reads before an answer, want one", n)
 	}
+	beforeRetry := r.clock.Armed()
 	hold.Release()
 	_, _, prefix := r.subjects()
 	if unavailable {
@@ -1300,26 +1317,21 @@ func runMarkerlessRestore(t *testing.T, keptMarker, unavailable bool) {
 			t.Fatalf("metadata read answered %+v, want unavailable only", refused)
 		}
 		retry := time.Duration(*refused.Refusal.RetryAfterMs) * time.Millisecond
-		now := r.clock.Now()
-		newWrites := func() int {
-			n := 0
-			for _, p := range positionsWritten(t, tap.carried.all()[base:], r.ctx) {
-				if p.MailboxStreamID == identity {
-					n++
-				}
-			}
-			return n
+		writes := func() int {
+			return len(positionsWritten(t, tap.carried.all()[base:], r.ctx))
 		}
 		testwait.Until(t, "the refused tail processed", func() (struct{}, bool) {
-			armed := slices.ContainsFunc(r.clock.Armed(), func(at time.Time) bool { return at.After(now) && !at.After(now.Add(retry)) })
-			return struct{}{}, armed || len(r.host.calls.all()) > 4 || newWrites() > 0
+			armed := slices.ContainsFunc(r.clock.Armed(), func(at time.Time) bool {
+				return !slices.Contains(beforeRetry, at) && !at.After(r.clock.Now().Add(retry))
+			})
+			return struct{}{}, armed || len(r.host.calls.all()) > 4 || writes() > 0
 		})
 		v, err := s.View(testwait.Context(t))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if v.Held != oldIdentity || v.MailboxStreamID != oldIdentity || v.MailboxSeq != old.MailboxSeq || v.ReadSeq != old.ReadSeq || len(r.host.calls.all()) != 4 || newWrites() != 0 {
-			t.Fatalf("unavailable established identity, wrote position, activated or delivered: view %+v, host %q, %d new-identity writes", v, shown(r.host.calls.all()), newWrites())
+		if v.Held != oldIdentity || v.MailboxStreamID != oldIdentity || v.MailboxSeq != old.MailboxSeq || v.ReadSeq != old.ReadSeq || len(r.host.calls.all()) != 4 || writes() != 0 {
+			t.Fatalf("unavailable established identity, wrote position, activated or delivered: view %+v, host %q, %d position writes", v, shown(r.host.calls.all()), writes())
 		}
 		r.writer.RestoreMailboxes(recovery)
 	}

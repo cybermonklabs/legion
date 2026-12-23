@@ -24,9 +24,10 @@
 // mailbox, stream identity and attempt-chain acceptance. Each attempt reports its own gap once.
 // Registration markers activate only when their source sequence and native.RegistrationStream of
 // their source identity match the registration pair returned by the service.
-// Session preserves a tail result's restored_through, including zero. After a stream replacement,
-// markers at or below a named boundary cannot activate. Without a recorded restore boundary, the
-// registration marker in force activates the context. An unavailable tail establishes no identity.
+// Session preserves a tail result's restored_through, including zero, at a stream replacement and
+// an unactivated restart under that same identity. Markers at or below the boundary cannot
+// activate. Without a recorded boundary, the registration marker in force activates the context.
+// An unavailable tail establishes no identity.
 // Gap.ReloadableIssueState names current Dispatch issue state from the context's applied follows.
 // It is a reload hint, not recovered mail; a role mailbox's gap has no such state.
 //
@@ -37,8 +38,9 @@
 // creation record that catch-up stored for the context's own acknowledged registration, after the
 // host answered new for that context in this run, takes no second question and no report: the
 // machine registers again at once, acknowledging it under a new change id. A context_unknown marker
-// is reported keyed by its loss. A withheld item is passed with outcome gap, and the host is told
-// how many a read held once that read ends (Host.WithheldCopies). A copy whose envelope's source
+// is reported keyed by its loss. A withheld item is passed with outcome gap. Host.WithheldCopies
+// gets each request's count when that request ends or is cut, including a newer-format wait,
+// disconnect or session end; it needs no later request. A copy whose envelope's source
 // native.PublisherSourceAllowed refuses on its Envoy-Origin-Subject is refused permanently as
 // forged_source.
 //
@@ -67,12 +69,16 @@
 // one-token subjects of the context's reply prefix. One goroutine owns the machine: every message,
 // answer, timer and host answer becomes an Input stamped on the session's Clock, and the effects
 // run in order, a request going out on a reply token of its own, whose reply the session takes
-// only as the answer that request expects. Start reads its context's position by the exact-key
-// direct get and confirms it at the stream's leader, a scope change's new context starts at
-// revision 0, and every position write is a compare-and-set on the revision the session holds
-// (positions.UpdateNative); the session writes its presence each period, dials again after a lost
-// connection on its own period, moves to a new context's scope (ChangeScope), and ends the session
-// by retiring every context at once (EndSession) or suspends it with every context registered.
+// only as the answer that request expects. Start and ChangeScope read the context's exact position
+// key and confirm a stored record at the stream's leader. A return to an earlier scope recovers
+// that surviving key through its registration pair and mailbox identity, not a fresh position.
+// A first write after an absent read reconciles a conflicting stored record before it retries.
+// Every position write is conditional on the revision held (positions.UpdateNative). The session
+// writes presence and redials lost connections on its own periods, moves scope (ChangeScope), and
+// ends by retiring every context at once (EndSession) or suspends with every context registered.
+// Agent-stream request replies stay deduplicated while connections overlap and until the last
+// link drains deliveries received before every older link closed. The recent-request cache is
+// separate from that lifetime; its size cannot evict replies an overlapping connection may hold.
 //
 // A context's follows and unfollows (Follow, Unfollow) go one at a time in the order called, each
 // context apart from the others, under one change id of 128 random bits that every attempt keeps.
@@ -91,15 +97,19 @@
 // follows it holds, and sends the change again, and where the tail answers that the context is
 // registered it sends the change again with no gap. At the session's end every pending change ends
 // with ErrEnding, and a retirement's refusal is final. UnfollowInEachContext drops one topic from
-// every context the session holds, the call a host makes when it handles subscription.removed.
+// every context the session holds, including inside Handle for subscription.removed. Its recovery
+// ReportGap may run during that Handle when called with Handle's context or a derived one. No
+// other Handle or ReportGap of that context may overlap; ContextIsNew keeps its own contract.
 //
 // A session's own sends (Send) go into ENVOY_NOTIFICATIONS on the current context's connection
 // under a publication id of 128 random bits that every retry of the send keeps (NewPublicationID),
 // with package publish's answers for each acknowledgement. An agent's send is reserved with the
 // catch-up service's sender budget first and settled by its answer under the reservation's
 // instance; one whose reservation goes unanswered, or is answered unavailable as a sender's empty
-// budget is, publishes nothing and may go again under the same id after the wait it names. An
-// envelope that does not validate, one with a blank payload_summary and so no text to read among
+// budget is, publishes nothing and may go again under the same id after the wait it names.
+// A duplicate answer to this sender's own resend settles uncertain and keeps its one reservation
+// charge, since the earlier settle may not have arrived; the send still returns ResultDuplicate.
+// An envelope that does not validate, one with a blank payload_summary and so no text to read among
 // them, and a body past the source admission limit are refused before anything is sent; a one-line
 // envelope, whose payload_summary is its whole text and which carries no payload, goes.
 //

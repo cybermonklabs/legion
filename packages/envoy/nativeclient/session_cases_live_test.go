@@ -66,9 +66,11 @@ func newWireTap() *wireTap { return &wireTap{carried: &recorded[carried]{}} }
 // carried is one read or write of a tapped connection: the connection, whether the session sent
 // it, and its bytes.
 type carried struct {
-	conn int64
-	sent bool
-	data []byte
+	conn  int64
+	sent  bool
+	data  []byte
+	run   int
+	order uint64
 }
 
 func (w *wireTap) DialContext(ctx context.Context, network, address string) (net.Conn, error) {

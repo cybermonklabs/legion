@@ -53,6 +53,9 @@ func (m *Machine) pump(c *contextState, now time.Time) {
 // newer-format copy still takes its notices: a gap the machine learned, a registration answer.
 func (m *Machine) next(c *contextState, now time.Time) bool {
 	if c.formatWaiting {
+		if c.attempt != nil && c.attempt.closed {
+			m.tellWithheld(c)
+		}
 		if c.idle() && len(c.notices) > 0 {
 			m.takeNotice(c, now)
 			return true
@@ -283,7 +286,7 @@ func (m *Machine) tellWithheld(c *contextState) {
 // redeliver gives the host again the copy or gap it answered wait or error for, under a new ticket.
 func (m *Machine) redeliver(c *contextState) {
 	it := c.item
-	if it == nil || !c.hostWaiting {
+	if it == nil || !c.hostWaiting || c.challenge != nil && c.challenge.overlap {
 		return
 	}
 	c.hostWaiting = false
@@ -362,6 +365,20 @@ func (c *contextState) activatesAt(f *native.Frame) bool {
 // gap passes with outcome gap; a replay's copy passes nothing. wait and error move nothing, and the
 // same item goes to the host again after Periods.Retry.
 func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outcome HostOutcome) {
+	if ch := c.challenge; ch != nil && ch.overlap && ch.report != nil && ch.report.ticket == ticket {
+		ch.report = nil
+		ch.overlap = false
+		if outcome == HostApplied || outcome == HostAlreadyApplied {
+			m.acknowledge(c, now)
+		} else {
+			ch.askHold = true
+			m.arm(c, TimerQuestion, now.Add(m.periods.Retry))
+		}
+		if c.hostWaiting && !m.isArmed(c, TimerHost) {
+			m.redeliver(c)
+		}
+		return
+	}
 	if mb := c.roleItemOf(ticket); mb != nil {
 		m.roleHostAnswer(c, mb, now, outcome)
 		return
@@ -493,5 +510,40 @@ func (m *Machine) duplicate(c *contextState, now time.Time) {
 	c.pos.Repeats++
 	if c.writing == nil && !m.isArmed(c, TimerRepeats) {
 		m.arm(c, TimerRepeats, now.Add(repeatsFlush))
+	}
+}
+
+// A first-write conflict takes the stored record as a confirmed start. Only a registration
+// already in force may replace its pair, and another mailbox identity goes through a fresh tail.
+func (m *Machine) reconcilePosition(c *contextState, in positionFound) {
+	if c.writing == nil || c.writing.id != in.Write {
+		m.count(c, CountStaleAnswer, "position")
+		return
+	}
+	inForce := c.pos
+	stored := in.Position
+	if stored.MailboxSubject != c.mailbox || !native.ValidStreamID(stored.MailboxStreamID) {
+		m.positionWriteFailed(c, in.Now, in.Write)
+		return
+	}
+	c.writing = nil
+	c.writeHold, c.writeQueued = false, false
+	m.disarm(c, TimerWrite)
+	c.pos, c.written = stored, stored
+	c.act = activation{floor: stored.MailboxSeq}
+	if stored.MailboxStreamID != inForce.MailboxStreamID {
+		if c.registered {
+			c.pos.RegistrationSeq, c.pos.RegistrationStream = inForce.RegistrationSeq, inForce.RegistrationStream
+		}
+		c.held = ""
+		if c.tail == nil {
+			m.sendTail(c, in.Now, tailIdentity)
+		}
+		return
+	}
+	if c.registered && (stored.RegistrationSeq != inForce.RegistrationSeq || stored.RegistrationStream != inForce.RegistrationStream) {
+		m.takePair(c, native.ContextRetirementPair{Seq: inForce.RegistrationSeq, Stream: inForce.RegistrationStream}, inForce.MailboxStreamID, inForce.AccountedSeq, inForce.AccountedAt)
+	} else if in.Activated {
+		c.act = activation{known: true}
 	}
 }

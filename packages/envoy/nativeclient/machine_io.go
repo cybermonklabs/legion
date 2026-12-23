@@ -126,6 +126,17 @@ type PositionWriteFailed struct {
 	Write   uint64
 }
 
+type positionFound struct {
+	Now       time.Time
+	Context   string
+	Write     uint64
+	Position  native.NativePosition
+	Activated bool
+}
+
+func (in positionFound) contextID() string { return in.Context }
+func (in positionFound) when() time.Time   { return in.Now }
+
 // RoleCatchupAnswer is the answer to a SendRoleCatchup request, which comes after the read's last
 // frame, as native.DecodeRoleCatchupAnswer took it against the request it names.
 type RoleCatchupAnswer struct {
@@ -188,11 +199,12 @@ type RetirementAnswer struct {
 // time in the order they came; the follows the host holds take a change only once catch-up commits
 // it, and every later registration of the context sends them. A TopicsChanged naming Ticket ends it.
 type ChangeTopics struct {
-	Now     time.Time
-	Context string
-	Ticket  uint64
-	Verb    listenerwire.CatchupVerb
-	Topics  []string
+	Now          time.Time
+	Context      string
+	Ticket       uint64
+	Verb         listenerwire.CatchupVerb
+	Topics       []string
+	handleTicket uint64
 }
 
 // FollowAnswer is the answer to a SendFollow request.
@@ -231,10 +243,10 @@ type ContextPartStored struct {
 // durable; To reads its merged view until read_seq reaches its activation point; From retires on
 // its own connection, and a Close of that connection follows the retirement's final answer. To
 // reads without waiting for From's retirement, so a failed one blocks nothing, and From retires
-// only once To's registration is in force, so no mail reaches neither. To is a new context: it
-// names no position, no activation and no role, and starts mailbox_seq and read_seq at 0 with no
-// earlier context's source_seq. The driver subscribes To's live subject and confirms it with
-// Subscribed.
+// only once To's registration is in force, so no mail reaches neither. The driver supplies To's
+// confirmed surviving Position when its key exists, including a return to an earlier scope.
+// A context with no key starts at zero. To names no activation or role; its driver confirms its
+// live subscription with Subscribed.
 type ChangeScope struct {
 	Now  time.Time
 	From string

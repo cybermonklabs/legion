@@ -303,13 +303,14 @@ func (m *Machine) register(c *contextState, now time.Time) {
 		}
 	}
 	g := c.reg
-	if g.failed != nil {
+	if g.failed != nil || now.Before(g.retryAt) {
 		return
 	}
 	g.pending = false
 	if !c.subscribed {
 		return
 	}
+	g.retryAt = time.Time{}
 	change, ok := m.changeID(c, g.change)
 	if !ok {
 		m.arm(c, TimerRegistration, now.Add(m.periods.Retry))
@@ -327,9 +328,7 @@ func (m *Machine) register(c *contextState, now time.Time) {
 	if g.acknowledges != nil {
 		b := *g.acknowledges
 		req.Acknowledges = &b
-		if b.State == emptyState {
-			c.creating = true
-		}
+		c.acknowledged = c.acknowledged || c.answeredNew
 	}
 	m.emit(SendRegistration{Context: c.id, Request: req})
 	m.arm(c, TimerRegistration, now.Add(m.periods.CatchupAnswer))
@@ -380,7 +379,8 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans Registr
 	if ref != nil || r == nil {
 		// transfer_pending and unavailable ask for the same registration again after their
 		// interval, with no gap and no delivery.
-		m.arm(c, TimerRegistration, now.Add(m.refusalWait(c, ref)))
+		g.retryAt = now.Add(m.refusalWait(c, ref))
+		m.arm(c, TimerRegistration, g.retryAt)
 		return
 	}
 	c.reg = nil
@@ -474,9 +474,9 @@ var emptyState, creationState = func() (string, string) {
 // binding replaces it. Any other challenge is the context's from now on, owing its question or its
 // report, and the registration in progress, which no challenged state takes, ends. One over the
 // creation record alone owes neither where the host answered new for the context in this run and
-// that record can be the one its own acknowledged registration stored (creating): a commit refused
-// after that store leaves the record standing, nothing was delivered under the context, and the
-// host, which began the registration at its new, would answer known.
+// the library sent an acknowledged registration after it: a commit refused after catch-up stored
+// that record leaves it standing, nothing was delivered under the context, and the host, which
+// began the registration at its new, would answer known.
 func (m *Machine) challenged(c *contextState, got native.ContextChallenge, acknowledged bool) bool {
 	key, err := native.GapChallengeRecordKey(got.Challenge)
 	if err != nil {
@@ -506,7 +506,7 @@ func (m *Machine) challenged(c *contextState, got native.ContextChallenge, ackno
 		seen:    got.GenerationSeen,
 		key:     key,
 		missing: creation || b.Reason == native.ContextChallengeUnknown && b.State == emptyState,
-		own:     creation && c.creating && c.answeredNew,
+		own:     creation && c.acknowledged && c.answeredNew,
 	}
 	return true
 }
@@ -541,9 +541,9 @@ func (m *Machine) endRead(c *contextState) {
 // registration marker waits for. Over the creation record of the context's own acknowledged
 // registration it sends the registration that acknowledges the binding at once (challenged). Over
 // any other missing head the host is asked first, with the challenge's generation_seen as it came;
-// over any other state, or once the host answers known, the host is given one report, which waits
-// until nothing else is with it, as every gap does: context_retired from the retirement's pair or
-// context_unknown with no position, naming the context and keyed by the record key of the binding
+// over any other state, or once the host answers known, the host is given one report:
+// context_retired from the retirement's pair or context_unknown with no position. Only the Handle
+// whose unfollow needs this recovery may overlap that report. It names the context and record key
 // as the machine decoded it, with the reload hints of the follows the host holds. A context a
 // scope change stops recovers only for its retirement, and nothing recovers at the session's end.
 func (m *Machine) recover(c *contextState, now time.Time) {
@@ -575,15 +575,32 @@ func (m *Machine) recover(c *contextState, now time.Time) {
 		m.emit(ask)
 		return
 	}
-	if !c.idle() || len(c.notices) > 0 {
+	overlap := false
+	if c.item != nil && c.item.copy != nil && !c.hostWaiting {
+		for _, change := range c.changes {
+			if change.verb == listenerwire.CatchupVerbUnfollow && change.handleTicket == c.item.ticket {
+				overlap = true
+				break
+			}
+		}
+	}
+	if (!c.idle() && !overlap) || len(c.notices) > 0 {
 		return
 	}
 	g := Gap{Kind: GapContextUnknown, Context: c.id, RecordKey: ch.key, MailboxStreamID: c.pos.MailboxStreamID}
 	if r := ch.binding.Retirement; ch.binding.Reason == native.ContextChallengeRetired && r != nil {
 		g.Kind, g.RetirementSeq, g.RetirementStream = GapContextRetired, r.Seq, r.Stream
 	}
-	m.reportGap(c, g, nil)
-	ch.report = c.item
+	if overlap {
+		g.ReloadableIssueState = m.reloadHints(c, &g)
+		c.tickets++
+		ch.report = &item{ticket: c.tickets, gap: &g}
+		ch.overlap = true
+		m.emit(ReportGap{Context: c.id, Ticket: c.tickets, Gap: g})
+	} else {
+		m.reportGap(c, g, nil)
+		ch.report = c.item
+	}
 }
 
 // questionAnswered takes the host's answer to the question over a missing head: new, which the
@@ -613,7 +630,7 @@ func (m *Machine) questionAnswered(c *contextState, now time.Time, ans ContextIs
 // hostAnswer took off the context's item: wait and error leave it the item, given again later.
 func (m *Machine) challengeReported(c *contextState, now time.Time) {
 	ch := c.challenge
-	if ch == nil || ch.report == nil || c.item == ch.report {
+	if ch == nil || ch.report == nil || ch.overlap || c.item == ch.report {
 		return
 	}
 	ch.report = nil

@@ -385,13 +385,6 @@ func TestAReservationWithNoAnswerOrARefusalPublishesNothing(t *testing.T) {
 	}
 }
 
-// Each answer of the stream settles the outcome it means, and the send returns that answer
-// unchanged: stored and duplicate as themselves, an uncaptured subject not_captured, every other
-// refusal and every outage that stored nothing refused, and a lost acknowledgement or an earlier
-// attempt still in process uncertain. A settle the service refuses is counted, and the send keeps
-// its answer. Catches: a lost acknowledgement settled as a refusal, which refunds a message the
-// stream may hold, an ungranted publish settled as uncertain, which charges a message nothing
-// stored, and a send that hides the stream's answer behind its settle's.
 func TestEachStoreAnswerSettlesTheOutcomeItMeans(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, nil, nil)
@@ -402,7 +395,7 @@ func TestEachStoreAnswerSettlesTheOutcomeItMeans(t *testing.T) {
 		want   listenerwire.CatchupSettleOutcome
 	}{
 		{publish.Stored{Result: publish.ResultStored, Sequence: 4}, nil, listenerwire.CatchupSettleStored},
-		{publish.Stored{Result: publish.ResultDuplicate, Sequence: 4}, nil, listenerwire.CatchupSettleDuplicate},
+		{publish.Stored{Result: publish.ResultDuplicate, Sequence: 4}, nil, listenerwire.CatchupSettleUncertain},
 		{publish.Stored{}, &publish.Refused{Reason: publish.ReasonUncaptured, Err: cause}, listenerwire.CatchupSettleNotCaptured},
 		{publish.Stored{}, &publish.Refused{Reason: publish.ReasonOutsideGrant, Err: cause}, listenerwire.CatchupSettleRefused},
 		{publish.Stored{}, &publish.Refused{Reason: publish.ReasonTooLarge, Err: cause}, listenerwire.CatchupSettleRefused},

@@ -40,14 +40,11 @@ import (
 // nats.go: the session dials again after its ReconnectPeriod, subscribes again and tells the
 // machine, which reads its tail again.
 //
-// Before it subscribes, Start reads its context's position by the exact-key direct get
-// (readPosition) and confirms it at the stream's leader by writing the same value again by a
-// compare-and-set on the revision it read; a refusal there means another revision is newer, and
-// it reads again. A scope change's new context starts at revision 0, the revision of a key that
-// holds nothing. Every later position write is a compare-and-set on the revision the session holds
-// (positions.UpdateNative), and a refusal there reads the key again too. A write whose answer is
-// lost reads the key by its direct get and goes again on the revision its first attempt named
-// (writePosition).
+// Start and ChangeScope read the context's position by its exact-key direct get and confirm a
+// stored record at the stream's leader with a compare-and-set of that value. An absent direct get
+// is unconfirmed until the first write succeeds; a conflict takes and reconciles the stored
+// position before retrying. Later writes keep their revision-only conflict retry. A write whose
+// answer is lost goes again conditional on its first revision, so a landed write takes one revision.
 
 // The defaults of a SessionConfig's own periods.
 const (
@@ -132,9 +129,10 @@ func (c moduleClock) AfterFunc(d time.Duration, f func()) ClockTimer {
 }
 
 // Host is the session's host: the agent host whose durable record holds each message and gap it
-// was shown. Each method is called on a goroutine of its own, at most one Handle or ReportGap at a
-// time for the context and one for each role mailbox it holds, and must return once ctx ends, which
-// it does when the session closes.
+// was shown. Each method is called on a goroutine of its own. At most one Handle or ReportGap runs
+// at a time for a context or each role mailbox, except that ReportGap may run during the Handle
+// whose UnfollowInEachContext needs that context's recovery. No other Handle or ReportGap overlaps.
+// Each call must return once ctx ends, which it does when the session closes.
 type Host interface {
 	// Handle shows the host one copy, keyed by the receiving session and c.PublicationDigest.
 	// HostApplied only once the host's durable record holds the message, HostAlreadyApplied when
@@ -313,13 +311,17 @@ type contextLink struct {
 	// link is the connection, nil while there is none, of generation gen; lost is the newest
 	// generation whose loss its link reported, dialing says a dial pass is under way, and
 	// reconnect is the timer of the next.
-	link      link
-	gen       uint64
-	lost      uint64
-	dialing   bool
-	reconnect ClockTimer
+	link           link
+	gen            uint64
+	lost           uint64
+	dialing        bool
+	reconnect      ClockTimer
+	controlBarrier *nats.Msg
+	controlEpoch   uint64
 	// revision is the revision of the context's position key the session holds.
-	revision uint64
+	revision       uint64
+	unconfirmed    bool
+	startActivated bool
 	// pending is each request in flight by its reply token, and slots the token of each slot's.
 	pending map[string]*pendingRequest
 	slots   map[slot]string
@@ -352,13 +354,15 @@ func start(ctx context.Context, cfg SessionConfig, clk Clock, dial dialFunc) (*S
 		s.abandon()
 		return nil, err
 	}
-	read, err := s.confirmPosition(ctx, c, l)
+	read, err := s.confirmPosition(ctx, c, l, false)
 	if err != nil {
 		l.Close()
 		s.abandon()
 		return nil, err
 	}
 	c.revision = read.Revision
+	c.unconfirmed = read.Position == nil
+	c.startActivated = cfg.Activated
 	s.m, err = NewMachine(Config{
 		Session: s.sid,
 		Contexts: []ContextConfig{{
@@ -380,6 +384,7 @@ func start(ctx context.Context, cfg SessionConfig, clk Clock, dial dialFunc) (*S
 		NewChangeID:  s.newChangeID,
 	})
 	if err == nil {
+		s.controls.begin(c)
 		err = s.subscribe(ctx, c, l)
 	}
 	if err != nil {
@@ -481,11 +486,9 @@ func (s *Session) abandon() {
 	close(s.finished)
 }
 
-// confirmPosition reads context c's position on l and confirms it at the leader: a position is
-// written again, the same value, by a compare-and-set on the revision read, and a refusal there
-// reads again. A key that holds none needs no confirmation: the context's first write is a create
-// at the revision read, which the leader refuses as well while a newer revision stands.
-func (s *Session) confirmPosition(ctx context.Context, c *contextLink, l link) (positionRead, error) {
+// A direct get may lag the leader. Rewriting its value conditionally confirms it; an absent read
+// cannot be confirmed this way, so its first-write conflict must reconcile the record it finds.
+func (s *Session) confirmPosition(ctx context.Context, c *contextLink, l link, running bool) (positionRead, error) {
 	for {
 		rctx, cancel := clock.WithShownTimeout(s.clock, ctx, s.storeAnswer)
 		read, err := l.ReadPosition(rctx)
@@ -500,7 +503,12 @@ func (s *Session) confirmPosition(ctx context.Context, c *contextLink, l link) (
 			read.Revision = stored
 			return read, nil
 		case errors.Is(err, jetstream.ErrKeyRevisionMismatch):
-			s.count(c.id, CountPositionConflict, fmt.Sprintf("revision %d", read.Revision))
+			count := func() { s.count(c.id, CountPositionConflict, fmt.Sprintf("revision %d", read.Revision)) }
+			if running {
+				s.post(count)
+			} else {
+				count()
+			}
 			if ctx.Err() != nil {
 				return read, ctx.Err()
 			}
@@ -595,12 +603,24 @@ func (s *Session) ChangeScope(ctx context.Context, token native.TokenAnswer, top
 	if err != nil {
 		return "", err
 	}
-	if err := s.subscribe(ctx, c, l); err != nil {
+	read, err := s.confirmPosition(ctx, c, l, true)
+	if err != nil {
 		l.Close()
 		return "", err
 	}
+	c.revision = read.Revision
+	c.unconfirmed = read.Position == nil
+	if _, err := onLoop(s, s.ctx, func() struct{} { s.controls.begin(c); return struct{}{} }); err != nil {
+		l.Close()
+		return "", err
+	}
+	if err := s.subscribe(ctx, c, l); err != nil {
+		l.Close()
+		s.post(func() { s.endControls(c) })
+		return "", err
+	}
 	moved := make(chan error, 1)
-	s.adopt(l, func() { moved <- s.changeScope(c, l, token, topics) })
+	s.adopt(l, func() { moved <- s.changeScope(c, l, token, topics, read.Position) })
 	select {
 	case err := <-moved:
 		if err != nil {
@@ -616,7 +636,7 @@ func (s *Session) ChangeScope(ctx context.Context, token native.TokenAnswer, top
 
 // changeScope hands the machine the scope change to context c, whose connection l is subscribed,
 // and takes c's connection once the machine holds c.
-func (s *Session) changeScope(c *contextLink, l link, token native.TokenAnswer, topics []string) error {
+func (s *Session) changeScope(c *contextLink, l link, token native.TokenAnswer, topics []string, position *native.NativePosition) error {
 	var why string
 	switch {
 	case s.ending:
@@ -631,12 +651,14 @@ func (s *Session) changeScope(c *contextLink, l link, token native.TokenAnswer, 
 			ReadOnly: token.ReadOnly,
 			Projects: token.Projects,
 			Topics:   topics,
+			Position: position,
 		}})
 		if s.m.contexts[c.id] == nil {
 			why = "the machine took no scope change to it (an invalid_scope_change count says why)"
 		}
 	}
 	if why != "" {
+		s.endControls(c)
 		l.Close()
 		return fmt.Errorf("nativeclient: no scope change to context %s: %s", c.id, why)
 	}
@@ -878,20 +900,28 @@ func (s *Session) closeContext(cid string) {
 	if c.link != nil {
 		c.link.Close()
 	}
+	s.endControls(c)
 	delete(s.contexts, cid)
+}
+
+type handleCallKey struct{}
+
+type handleCall struct {
+	context string
+	ticket  uint64
 }
 
 // deliver gives the host the copy of e.
 func (s *Session) deliver(e Deliver) {
 	s.tasks.Go(func() {
-		outcome, err := s.host.Handle(s.ctx, e.Copy)
+		ctx := context.WithValue(s.ctx, handleCallKey{}, handleCall{context: e.Context, ticket: e.Ticket})
+		outcome, err := s.host.Handle(ctx, e.Copy)
 		s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err) })
 	})
 }
 
-// reportGap shows the host the gap of e. A challenge's report, which names a record key, waits
-// HostAnswer at most for its answer: the host's call has its ctx ended then, and its answer is no
-// success unless the host's record took the gap before it returned.
+// reportGap bounds a keyed report's answer. A result after its deadline is no answer even when the
+// host stored the gap: its retry uses the same record key and can answer already-applied.
 func (s *Session) reportGap(e ReportGap) {
 	s.tasks.Go(func() {
 		ctx, cancel := s.ctx, context.CancelFunc(func() {})
@@ -899,18 +929,22 @@ func (s *Session) reportGap(e ReportGap) {
 			ctx, cancel = clock.WithShownTimeout(s.clock, s.ctx, s.hostAnswer)
 		}
 		outcome, err := s.host.ReportGap(ctx, e.Gap)
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
 		cancel()
 		s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err) })
 	})
 }
 
-// askContextIsNew asks the host the question of e, whose answer waits HostAnswer at most: a call
-// that has not returned by then has its ctx ended, and a host that returns then with an error gives
-// no answer.
+// askContextIsNew takes neither answer after its deadline, even when the host returns no error.
 func (s *Session) askContextIsNew(e AskContextIsNew) {
 	s.tasks.Go(func() {
 		ctx, cancel := clock.WithShownTimeout(s.clock, s.ctx, s.hostAnswer)
 		isNew, err := s.host.ContextIsNew(ctx, s.sid, e.Context, e.GenerationSeen)
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
 		cancel()
 		s.post(func() {
 			s.step(ContextIsNewAnswer{Now: s.now(), Context: e.Context, Ticket: e.Ticket, New: isNew, Err: err})
@@ -949,7 +983,7 @@ func (s *Session) writePosition(e WritePosition) {
 		s.step(PositionWriteFailed{Now: s.now(), Context: e.Context, Write: e.Write})
 		return
 	}
-	l, revision := c.link, c.revision
+	l, revision, unconfirmed := c.link, c.revision, c.unconfirmed
 	s.tasks.Go(func() {
 		stored, err := s.storePosition(l, e.Position, revision)
 		var read positionRead
@@ -964,6 +998,9 @@ func (s *Session) writePosition(e WritePosition) {
 		conflict := errors.Is(err, jetstream.ErrKeyRevisionMismatch)
 		if conflict && !held {
 			read, readErr = s.loadPosition(l)
+			if unconfirmed && readErr == nil && !read.holds(e.Position) {
+				read, readErr = s.confirmPosition(s.ctx, c, l, true)
+			}
 		}
 		s.post(func() {
 			c := s.contexts[e.Context]
@@ -973,12 +1010,18 @@ func (s *Session) writePosition(e WritePosition) {
 			switch {
 			case err == nil:
 				c.revision = stored
+				c.unconfirmed = false
 				s.step(PositionWritten{Now: s.now(), Context: e.Context, Write: e.Write})
 				return
 			case conflict:
 				s.count(e.Context, CountPositionConflict, fmt.Sprintf("revision %d", revision))
 				if readErr == nil {
 					c.revision = read.Revision
+					if c.unconfirmed && read.Position != nil {
+						c.unconfirmed = false
+						s.step(positionFound{Now: s.now(), Context: e.Context, Write: e.Write, Position: *read.Position, Activated: c.startActivated})
+						return
+					}
 					if read.holds(e.Position) {
 						s.step(PositionWritten{Now: s.now(), Context: e.Context, Write: e.Write})
 						return
@@ -1038,6 +1081,12 @@ func (s *Session) message(c *contextLink, gen uint64, msg *nats.Msg) {
 	if s.contexts[c.id] != c || c.gen != gen || c.link == nil {
 		return
 	}
+	if msg == c.controlBarrier {
+		s.controls.drained(c, c.controlEpoch)
+		c.controlBarrier = nil
+		s.drainControls()
+		return
+	}
 	switch {
 	case msg.Subject == c.live:
 		s.step(LiveMessage{Now: s.now(), Context: c.id, Header: msg.Header, Data: msg.Data})
@@ -1058,6 +1107,9 @@ func (s *Session) linkUp(c *contextLink, gen uint64, l link) {
 	if s.contexts[c.id] != c || gen != c.gen || c.lost >= gen {
 		// Closed, replaced, or lost before the loop took it.
 		l.Close()
+		if gen == c.gen {
+			s.endControls(c)
+		}
 		if s.contexts[c.id] == c && gen == c.gen {
 			s.scheduleReconnect(c)
 		}
@@ -1070,6 +1122,7 @@ func (s *Session) linkUp(c *contextLink, gen uint64, l link) {
 			return s.post(func() { s.message(c, gen, msg) })
 		})
 	})
+	s.drainControls()
 	if !s.ending {
 		s.writePresence()
 	}
@@ -1083,6 +1136,7 @@ func (s *Session) linkLost(c *contextLink, gen uint64) {
 		return
 	}
 	c.link.Close()
+	s.endControls(c)
 	c.link = nil
 	c.endRequests()
 	s.step(Disconnected{Now: s.now(), Context: c.id})
@@ -1112,6 +1166,7 @@ func (s *Session) redial(c *contextLink) {
 	c.dialing = true
 	c.gen++
 	gen := c.gen
+	s.controls.begin(c)
 	s.tasks.Go(func() {
 		l, err := s.dial(s.ctx, c.id, s.linkEvents(c, gen))
 		if err == nil {
@@ -1121,7 +1176,11 @@ func (s *Session) redial(c *contextLink) {
 		}
 		if err != nil {
 			s.post(func() {
+				if gen != c.gen {
+					return
+				}
 				c.dialing = false
+				s.endControls(c)
 				s.count(c.id, CountReconnectFailed, err.Error())
 				if s.contexts[c.id] == c {
 					s.scheduleReconnect(c)
@@ -1130,7 +1189,9 @@ func (s *Session) redial(c *contextLink) {
 			return
 		}
 		s.adopt(l, func() {
-			c.dialing = false
+			if gen == c.gen {
+				c.dialing = false
+			}
 			s.linkUp(c, gen, l)
 		})
 	})

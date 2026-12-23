@@ -39,10 +39,15 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `nativeclient`: the public native Go session library.
   Its `Machine` takes inputs and emits effects without I/O; `Session` runs those effects on each context's NATS connection and calls the host for durable handling.
+  A host may call `UnfollowInEachContext` from `Handle`, so the recovery's required `ReportGap` may run during that `Handle`; no other `Handle` or `ReportGap` of the context overlaps.
+  `ContextIsNew` and the other host methods keep their independent contracts.
   `modelreplay/nativeclient` drives the same machine with the delivery-promise model's traces.
 
 - `natsdial` bounds connection attempts across DNS, addresses and the NATS handshake on the caller's clock.
   `publish` stores the daemon's state and agent-input publications under stable publication ids; `nativeclient` uses its `SessionSender` after reserving a session's sender budget.
+  Publishers on one connection share subject-local ordering and immutable permission-error snapshots, because a NATS permission error identifies a subject, not a publication.
+  The first publisher owns the connection's error handler; external handlers are installed before construction, and every publish to an actively managed subject goes through the coordinator.
+  A bounded Flush/PONG frontier before the first call and after an uncertain call separates earlier errors from the next call without waiting for the asynchronous callbacks to run.
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views and writes counts from a replay of the default branch, not its patches.
 

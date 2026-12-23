@@ -4,7 +4,6 @@ package nativeclient_test
 
 import (
 	"encoding/json"
-	"errors"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -23,13 +22,10 @@ import (
 // read on the real catch-up service, as a live frame of its own mailbox. The test stores the
 // vector's stored headers in the context's mailbox, with the stream's identity as their
 // Envoy-Mailbox-Stream-Id, and ENVOY_MAILBOXES' RePublish adds the rest of the vector's header
-// block. The session's frame acceptance refuses the frame invalid_header, drops it and counts it:
-// no position and no buffered frame reaches it, and the host gets no copy, gap or withheld count.
-// The session's count names the reason alone, so the header comes from the library's frame
-// decoder, which the acceptance runs first, on the frame as it crossed the session's wire: it
-// refuses it invalid_header on Envoy-Marker, as the vector does. Catches: a library that takes the
-// marker kind refusal as a marker it handles, and passes it, or that gives the host a copy, a gap
-// or a withheld count from it.
+// block. The session's frame acceptance refuses the frame for the vector's reason, drops it and
+// counts it: no position and no buffered frame reaches it, and the host gets no copy, gap or
+// withheld count. Catches: a library that takes the marker kind refusal as a marker it handles, and
+// passes it, or that gives the host a copy, a gap or a withheld count from it.
 func TestGoVControlUnfollowRefusalCase3ALiveRefusalMarkerIsRefusedAndDropped(t *testing.T) {
 	t.Parallel()
 	const name = "a republished marker of kind refusal, a kind no reader takes"
@@ -84,9 +80,13 @@ func TestGoVControlUnfollowRefusalCase3ALiveRefusalMarkerIsRefusedAndDropped(t *
 		t.Fatalf("the marker's frame was counted %+v, want context %s's frame refused for the vector's reason %s", count, r.ctx, refused.Reason)
 	}
 	dropped(t, r, s, seq)
-	_, err := native.DecodeFrame(header, delivered.body)
-	if fe := (*native.FrameError)(nil); !errors.As(err, &fe) || *fe != (native.FrameError{Reason: refused.Reason, Header: refused.Header}) {
-		t.Fatalf("the library's frame decoder refuses the delivered frame as %v, want the vector's %s on %s", err, refused.Reason, refused.Header)
+	// The session calls its host on goroutines of their own, and Close waits for each of them, so a
+	// call that the refused frame caused has reached the host once Close returns.
+	if err := s.Close(); err != nil {
+		t.Fatalf("close the session: %v", err)
+	}
+	if calls, told := r.host.calls.all(), r.host.withheld.all(); len(calls) != 0 || len(told) != 0 {
+		t.Fatalf("by the session's close the host was shown %+v and told %+v, want nothing from the marker %d", calls, told, seq)
 	}
 }
 

@@ -244,6 +244,7 @@ func TestGoVRolePagesCase1ABacklogOfThreePagesIsReadPageByPagePastEveryDiscarded
 		t.Fatalf("the pages' last_seq were %v, want 110, 230, 282, 307 and 307", last)
 	}
 	r.wantShown(slices.Concat(copyLines(11, 110), []string{"gap retention (110,130]"}, copyLines(131, 307))...)
+	r.wantRepeats()
 	if got := r.overflows(); !slices.Equal(got, []string{"reserve", "reserve", "reserve", "reserve", "reserve", "reserve", "reserve"}) {
 		t.Fatalf("the session discarded %q, want the 7 live frames past the reserve during the third page", got)
 	}
@@ -334,6 +335,7 @@ func TestGoVRolePagesCase1AReadALiveFrameStartsEndsOncePastEveryDiscardedLiveFra
 		t.Fatalf("the pages' last_seq were %v, want 110, 230, 282 and 307", last)
 	}
 	r.wantShown(slices.Concat(copyLines(11, 110), []string{"gap retention (110,130]"}, copyLines(131, 307))...)
+	r.wantRepeats()
 	if got := r.overflows(); !slices.Equal(got, []string{"reserve", "reserve", "reserve", "reserve", "reserve", "reserve", "reserve"}) {
 		t.Fatalf("the session discarded %q, want the 7 live frames past the reserve during the third page", got)
 	}

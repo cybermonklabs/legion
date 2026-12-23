@@ -3,6 +3,7 @@
 package natsdial
 
 import (
+	"bufio"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -11,10 +12,16 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A pass dials again only after a failure a later dial can cure: its bound, a lookup's failure, a
@@ -56,4 +63,160 @@ func TestOnlyAFailureADialCanCureIsDialledAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+type reconnectRaceDialer struct {
+	dials   int
+	client  net.Conn
+	second  net.Conn
+	reached chan context.Context
+	release <-chan struct{}
+}
+
+func (d *reconnectRaceDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	d.dials++
+	if d.dials == 1 {
+		return d.client, nil
+	}
+	if d.reached != nil {
+		d.reached <- ctx
+	}
+	if d.release != nil {
+		<-d.release
+	}
+	if d.second != nil {
+		return d.second, nil
+	}
+	var dialer net.Dialer
+	return dialer.DialContext(ctx, network, address)
+}
+
+type readSignalConn struct {
+	net.Conn
+	once    sync.Once
+	reading chan struct{}
+}
+
+func (c *readSignalConn) Read(p []byte) (int, error) {
+	c.once.Do(func() { close(c.reading) })
+	return c.Conn.Read(p)
+}
+
+func serveInitialHandshake(server net.Conn) {
+	_, _ = io.WriteString(server, "INFO {\"server_id\":\"RACE\",\"version\":\"2.15.4\",\"proto\":1,\"max_payload\":1048576}\r\n")
+	reader := bufio.NewReader(server)
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+		if line == "PING\r\n" {
+			break
+		}
+	}
+	_, _ = io.WriteString(server, "PONG\r\n")
+	_, _ = io.Copy(io.Discard, server)
+}
+
+func TestConnectedCallbackForceReconnectKeepsTheDialInFlightBounded(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
+	t.Run("dial in flight across initial cleanup", func(t *testing.T) {
+		t.Parallel()
+		_, url := testnats.StartConfig(t, "", nil, true)
+		fake := clocktest.New(t0)
+		base, cancel := fake.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		dialRelease := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(dialRelease) }) }
+		defer release()
+		client, server := net.Pipe()
+		t.Cleanup(func() { _ = server.Close() })
+		first := make(chan struct{}, 1)
+		dialer := &reconnectRaceDialer{client: client, reached: make(chan context.Context, 1), release: dialRelease}
+		a := &attempt{ctx: base, clock: fake, bound: time.Minute, resolver: net.DefaultResolver, dialer: dialer}
+		opts := nats.GetDefaultOptions()
+		opts.Servers = []string{url}
+		opts.NoRandomize = true
+		opts.SkipHostLookup = true
+		opts.CustomDialer = a
+		opts.ReconnectWait = time.Hour
+		opts.ReconnectJitter, opts.ReconnectJitterTLS = 0, 0
+		opts.ConnectedCB = func(conn *nats.Conn) {
+			first <- struct{}{}
+			_ = conn.ForceReconnect()
+		}
+		go serveInitialHandshake(server)
+		conn, err := a.connect(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(conn.Close)
+		testwait.Receive(t, "the connected callback", first)
+		reconnectContext := testwait.Receive(t, "the callback's reconnect dial", dialer.reached)
+		a.keep()
+		cancel()
+		if err := reconnectContext.Err(); err != nil {
+			t.Fatalf("initial dial cleanup cancelled the callback's reconnect: %v", err)
+		}
+		release()
+		if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+			t.Fatalf("the callback's reconnect did not survive handoff: %v", err)
+		}
+		if armed := fake.Armed(); len(armed) != 0 {
+			t.Fatalf("the completed reconnect still has handshake bounds armed: %v", armed)
+		}
+	})
+
+	t.Run("handshake in flight across initial cleanup", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(t0)
+		bound := 50 * time.Millisecond
+		base, cancel := fake.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		client1, server1 := net.Pipe()
+		t.Cleanup(func() { _ = server1.Close() })
+		client2, server2 := net.Pipe()
+		t.Cleanup(func() { _ = server2.Close() })
+		reading := make(chan struct{})
+		first := make(chan struct{}, 1)
+		errs := make(chan error, 16)
+		dialer := &reconnectRaceDialer{
+			client: client1,
+			second: &readSignalConn{Conn: client2, reading: reading},
+		}
+		a := &attempt{ctx: base, clock: fake, bound: bound, resolver: net.DefaultResolver, dialer: dialer}
+		opts := nats.GetDefaultOptions()
+		opts.Servers = []string{"nats://127.0.0.1:4222"}
+		opts.NoRandomize = true
+		opts.SkipHostLookup = true
+		opts.Timeout = bound
+		opts.CustomDialer = a
+		opts.ReconnectWait = time.Hour
+		opts.ReconnectJitter, opts.ReconnectJitterTLS = 0, 0
+		opts.ReconnectErrCB = func(_ *nats.Conn, err error) { errs <- err }
+		opts.ConnectedCB = func(conn *nats.Conn) {
+			first <- struct{}{}
+			_ = conn.ForceReconnect()
+		}
+		go serveInitialHandshake(server1)
+		conn, err := a.connect(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(conn.Close)
+		testwait.Receive(t, "the connected callback", first)
+		testwait.Receive(t, "the callback reconnect handshake read", reading)
+		a.keep()
+		cancel()
+		testwait.Quiet(t, "the callback reconnect handshake error with a frozen clock", errs, 4*bound,
+			"the silent peer cannot prove absence of nats.go's private wall-clock handshake timeout through a later protocol action")
+		fake.AwaitArmedAt(t, "the callback reconnect handshake bound", t0.Add(bound))
+		fake.Advance(bound)
+		if err := testwait.Receive(t, "the callback reconnect's injected bound error", errs); !errors.Is(err, ErrBound) {
+			t.Fatalf("callback reconnect returned %v, want ErrBound", err)
+		}
+	})
 }

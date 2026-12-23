@@ -1074,3 +1074,84 @@ func TestLibsVProtocolEnvelopeFormatsDeliverRefuseAndWaitForANewerReader(t *test
 		t.Fatalf("dead letters %+v after a new Session, want only the malformed copy", records)
 	}
 }
+
+func TestLibsVProtocolAPendingTokenRefusesAWrongTypeAndAnEndedTokenRefusesASecondAnswer(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, false)
+	r.position()
+	events := &recorded[string]{}
+	svc := startScriptedCatchup(t, r, events)
+	tap := newWireTap()
+	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), tap.on)
+	first := svc.next(t, listenerwire.CatchupVerbTail)
+	first.lose()
+	req := listenerwire.CatchupTailRequest{RequestID: first.tailID(t)}
+	pending := awaitRecorded(t, "the pending tail's reply token", tap.carried, func(all []carried) (wireMessage, bool) {
+		for _, msg := range sentOn(all, serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)) {
+			if got, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailRequest](msg.body); err == nil && got.RequestID == req.RequestID {
+				return msg, true
+			}
+		}
+		return wireMessage{}, false
+	})
+	responder := r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
+	peerCtx, err := liveToken.ContextID(peerSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inject, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbTail), peerSession, peerCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := responder.Subscribe(inject, func(msg *nats.Msg) {
+		if err := msg.Respond(msg.Data); err != nil {
+			t.Errorf("inject the peer request's answer: %v", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, inject)
+	peer := r.cluster.Connect(t, 1, r.cluster.Session(t, peerSession, peerCtx))
+	publish := func(reply string, body []byte) {
+		t.Helper()
+		if err := peer.PublishMsg(&nats.Msg{Subject: inject, Reply: reply, Data: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _, prefix := r.subjects()
+	publish(pending.reply, []byte(`{"stream":"KV_envoy_presence","seq":3}`))
+	valid := r.tailOfAnswer(req.RequestID, pairOfRig(r))
+	body := encoded(t, valid, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
+	publish(pending.reply, body)
+	publish(pending.reply, body)
+	publish(prefix+".0123456789abcdef0123456789abcdef", []byte(`{"stream":"KV_envoy_presence","seq":4}`))
+	awaitRecorded(t, "the replies processed in wire order", r.counts, func(all []nativeclient.Count) (struct{}, bool) {
+		return struct{}{}, slices.ContainsFunc(all, func(c nativeclient.Count) bool {
+			return c.Reason == nativeclient.CountReplyUnmatched && c.Detail == prefix+".0123456789abcdef0123456789abcdef"
+		})
+	})
+	var refused, unmatched, stale int
+	for _, count := range r.counts.all() {
+		switch count.Reason {
+		case nativeclient.CountReplyRefused:
+			refused++
+		case nativeclient.CountReplyUnmatched:
+			unmatched++
+		case nativeclient.CountStaleAnswer:
+			stale++
+		}
+	}
+	if refused != 1 || unmatched != 2 || stale != 0 {
+		t.Fatalf("the pending wrong-type answer and ended-token answer gave refused=%d unmatched=%d stale=%d, want 1, 2, 0", refused, unmatched, stale)
+	}
+	r.awaitView(s, "the valid tail answer and its read taken", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
+}
+
+func (r *liveRig) tailOfAnswer(request string, pair native.ContextRetirementPair) listenerwire.CatchupTailAnswer {
+	return listenerwire.CatchupTailAnswer{RequestID: request, Result: &listenerwire.CatchupTailResult{
+		MailboxStreamID: r.writer.MailboxIdentity(),
+		TailSeq:         r.writer.MailboxTail(),
+		TailAt:          time.Now().UTC(),
+		Registration:    tailRegistrationOf(pair, r.writer.MailboxIdentity(), time.Now().UTC()),
+	}}
+}

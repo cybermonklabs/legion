@@ -29,9 +29,8 @@
 //   - a message past the server's max payload (nats.go's own check, nats.ErrMaxPayload) or past the
 //     stream's message or header size (JetStream 10054, 10097) is refused, ReasonTooLarge;
 //   - a subject outside the connection's grant is refused, ReasonOutsideGrant: the server says so
-//     only in the connection's asynchronous permissions violation, which never answers the
-//     publish itself, so New installs an error handler that matches each violation to the publish
-//     of its subject still waiting for its acknowledgement, and that publish ends at once;
+//     only in its asynchronous permission error. Subject-local ordering and a PONG frontier keep
+//     that error attached to its own call even when the error callback runs after that call ended;
 //   - a "no responders" answer is refused, ReasonUncaptured, only when a read of the stream's
 //     configuration (STREAM.INFO) confirms the stream does not capture the subject; a read that
 //     finds the subject captured is ReasonNoLeader, since no copy of the stream took the publish,
@@ -88,9 +87,8 @@ type Clock interface {
 
 // Options are what a Publisher publishes with. Each zero value is the default.
 type Options struct {
-	// AcknowledgementWait bounds each publish: its wait for the stream's acknowledgement and, after
-	// a "no responders" answer, its read of the stream's configuration. 0 is
-	// DefaultAcknowledgementWait.
+	// AcknowledgementWait bounds the subject's turn, its permission-error fence, the stream's
+	// acknowledgement and any confirming read of its configuration. 0 is DefaultAcknowledgementWait.
 	AcknowledgementWait time.Duration
 	// Clock arms the acknowledgement wait. nil is the wall clock (clock.Real).
 	Clock Clock
@@ -102,27 +100,27 @@ type Publisher struct {
 	js    jetstream.JetStream
 	wait  time.Duration
 	clock Clock
-
-	// mu guards waiting: for each subject, the publishes to it that wait for their acknowledgement,
-	// oldest first, each of which a permissions violation of that subject ends (refusedBy).
-	mu      sync.Mutex
-	waiting map[string][]*refusalWait
+	calls *coordinator
 }
 
-// refusalWait is one publish's wait, or the read of the stream's configuration's, for the server's
-// refusal of it under the connection's grant: cancel ends the publish's send, and violation is the
-// permissions violation that ended it, nil while none has.
 type refusalWait struct {
+	mu        sync.Mutex
 	cancel    context.CancelFunc
+	ctx       context.Context
+	ended     bool
 	violation error
 }
 
-// New is a Publisher on nc, the daemon's own connection: it dials nothing, and the connection
-// stays the caller's to close. It installs an asynchronous error handler on nc that reads each
-// permissions violation of a publish (refusedBy) and then calls the handler nc had before, so the
-// caller's own handler still sees every error. A handler set on nc afterwards that does not call
-// the one before it ends that reading, and a publish outside the grant then answers an *Outage
-// once its acknowledgement wait ends, in place of a *Refused at the server's refusal.
+// New uses nc without taking ownership of the connection. The first New or NewSessionSender
+// owns nc's error handler until nc closes; install external error handlers before that call.
+// Each error reaches the original external handler once. Close handlers installed afterwards
+// must chain the previous handler.
+//
+// While a subject has an active managed call, route every publish to that subject through this
+// package, including stream-configuration reads. Publishers on the same connection share subject
+// ordering, not clocks or acknowledgement waits. The first call on a subject and a call after an
+// uncertain result fence earlier permission errors with PING/PONG within the calling Publisher's
+// bound. A failed fence publishes no successor and the next call must fence again.
 func New(nc *nats.Conn, opts Options) (*Publisher, error) {
 	if nc == nil {
 		return nil, errors.New("publish: no NATS connection")
@@ -131,22 +129,15 @@ func New(nc *nats.Conn, opts Options) (*Publisher, error) {
 		return nil, fmt.Errorf("publish: the acknowledgement wait is %s; it must not be negative", opts.AcknowledgementWait)
 	}
 	p := &Publisher{
-		wait:    cmp.Or(opts.AcknowledgementWait, DefaultAcknowledgementWait),
-		clock:   cmp.Or[Clock](opts.Clock, clock.Real()),
-		waiting: map[string][]*refusalWait{},
+		wait:  cmp.Or(opts.AcknowledgementWait, DefaultAcknowledgementWait),
+		clock: cmp.Or[Clock](opts.Clock, clock.Real()),
 	}
 	js, err := jetstream.New(nc)
 	if err != nil {
 		return nil, fmt.Errorf("publish: %w", err)
 	}
 	p.js = js
-	previous := nc.ErrorHandler()
-	nc.SetErrorHandler(func(conn *nats.Conn, sub *nats.Subscription, err error) {
-		p.refusedBy(err)
-		if previous != nil {
-			previous(conn, sub, err)
-		}
-	})
+	p.calls = coordinate(nc)
 	return p, nil
 }
 
@@ -290,8 +281,9 @@ type SessionSender struct {
 	p *Publisher
 }
 
-// NewSessionSender is a SessionSender on nc, made as New makes a Publisher, the error handler New
-// installs on nc included.
+// NewSessionSender uses New's shared subject ordering and owns nc's error handler on the same
+// terms: install external error handlers before construction, chain later close handlers, and
+// route all publishes to a managed subject through this package while its call is active.
 func NewSessionSender(nc *nats.Conn, opts Options) (*SessionSender, error) {
 	p, err := New(nc, opts)
 	if err != nil {
@@ -322,13 +314,16 @@ func (p *Publisher) publish(ctx context.Context, subject, msgID string, body []b
 	defer release()
 	sent, cancel := context.WithCancel(waited)
 	defer cancel()
-	wait := p.awaitRefusal(subject, cancel)
+	wait, err := p.calls.begin(sent, subject, cancel)
+	if err != nil {
+		return Stored{}, p.failure(waited, subject, err)
+	}
 	// nats.go would send again after a "no responders" answer, waiting between the sends on the wall
 	// clock (time.After); none is made, so every wait runs on the Publisher's clock, and the read of
 	// the stream's configuration decides what the answer means (noResponders).
 	ack, err := p.js.PublishMsg(sent, &nats.Msg{Subject: subject, Data: body},
 		jetstream.WithMsgID(msgID), jetstream.WithExpectStream(bus.Stream), jetstream.WithRetryAttempts(0))
-	violation := p.endWait(subject, wait)
+	violation := p.calls.end(subject, wait, err)
 	switch {
 	case err == nil && ack.Duplicate:
 		return Stored{Result: ResultDuplicate, Sequence: ack.Sequence}, nil
@@ -398,16 +393,17 @@ const streamInfoSubject = "$JS.API.STREAM.INFO." + bus.Stream
 // within ctx: a stream that does not capture the subject is a *Refused, one that captures it an
 // *Outage with no copy that took the publish, and a read that fails an *Outage the read could not
 // confirm. A "no responders" answer alone cannot tell a subject no stream captures from a stream
-// whose group is between leaders, which takes the same publish once it has elected one. The read
-// ends at the server's refusal of it under the connection's grant (refusedBy), which no answer of
-// the read's own ever names.
+// whose group is between leaders, which takes the same publish once it has elected one.
 func (p *Publisher) noResponders(ctx context.Context, subject string, answer error) error {
 	read, cancel := context.WithCancel(ctx)
 	defer cancel()
-	wait := p.awaitRefusal(streamInfoSubject, cancel)
-	stream, err := p.js.Stream(read, bus.Stream)
-	if violation := p.endWait(streamInfoSubject, wait); violation != nil {
-		err = violation
+	wait, err := p.calls.begin(read, streamInfoSubject, cancel)
+	var stream jetstream.Stream
+	if err == nil {
+		stream, err = p.js.Stream(read, bus.Stream)
+		if violation := p.calls.end(streamInfoSubject, wait, err); violation != nil {
+			err = violation
+		}
 	}
 	if err != nil {
 		return &Outage{Reason: ReasonUnconfirmed, Subject: subject,
@@ -420,65 +416,6 @@ func (p *Publisher) noResponders(ctx context.Context, subject string, answer err
 	}
 	return &Outage{Reason: ReasonNoLeader, Subject: subject,
 		Err: fmt.Errorf("%w: stream %s captures the subject, and no copy of it took the publish", answer, bus.Stream)}
-}
-
-// awaitRefusal puts a wait for the server's refusal of a publish to subject, a request's among
-// them, at the end of that subject's queue, before the publish is sent, with cancel, which ends the
-// publish's send.
-func (p *Publisher) awaitRefusal(subject string, cancel context.CancelFunc) *refusalWait {
-	wait := &refusalWait{cancel: cancel}
-	p.mu.Lock()
-	p.waiting[subject] = append(p.waiting[subject], wait)
-	p.mu.Unlock()
-	return wait
-}
-
-// endWait takes wait out of subject's queue, where it is still there, and returns the violation
-// that ended it, nil when none did.
-func (p *Publisher) endWait(subject string, wait *refusalWait) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	queue := p.waiting[subject]
-	if i := slices.Index(queue, wait); i >= 0 {
-		queue = slices.Delete(queue, i, i+1)
-	}
-	if len(queue) == 0 {
-		delete(p.waiting, subject)
-	} else {
-		p.waiting[subject] = queue
-	}
-	return wait.violation
-}
-
-// refusedBy ends the oldest publish still waiting on the subject err names, when err is the
-// server's permissions violation of a publish (bus.RefusedPublishSubject): `Permissions Violation
-// for Publish to "<subject>"`, which the server reports on the connection and never in the
-// publish's own answer, one violation for each message it refused, the read of the stream's
-// configuration among them. A late violation, whose own publish has already ended, still ends the
-// oldest publish of its subject that waits; it is dropped only when none waits.
-func (p *Publisher) refusedBy(err error) {
-	if !errors.Is(err, nats.ErrPermissionViolation) {
-		return
-	}
-	subject, ok := bus.RefusedPublishSubject(err)
-	if !ok {
-		return
-	}
-	p.mu.Lock()
-	queue := p.waiting[subject]
-	if len(queue) == 0 {
-		p.mu.Unlock()
-		return
-	}
-	wait := queue[0]
-	if len(queue) == 1 {
-		delete(p.waiting, subject)
-	} else {
-		p.waiting[subject] = queue[1:]
-	}
-	wait.violation = err
-	p.mu.Unlock()
-	wait.cancel()
 }
 
 // checkSubject refuses a subject neither of the two builders of the daemon's messages made: the

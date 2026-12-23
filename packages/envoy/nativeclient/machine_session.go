@@ -72,8 +72,8 @@ func (m *Machine) changeScope(in ChangeScope) {
 		why = "context " + in.From + " is already leaving"
 	case m.ending:
 		why = "the session is ending"
-	case in.To.Position != nil || in.To.Activated || len(in.To.Roles) > 0:
-		why = "a new context names no position, activation or role"
+	case in.To.Activated || len(in.To.Roles) > 0:
+		why = "a scope change names no activation or role"
 	case m.contexts[in.To.ID] != nil:
 		why = "context " + in.To.ID + " is held already"
 	}
@@ -82,6 +82,8 @@ func (m *Machine) changeScope(in ChangeScope) {
 		if err != nil {
 			why = err.Error()
 		} else {
+			m.tellWithheld(o)
+			n.registered = false
 			m.contexts[n.id] = n
 			o.successor, n.predecessor = n, o
 			m.moves = append(m.moves, o)
@@ -101,7 +103,18 @@ func (m *Machine) moveScopes(now time.Time) {
 	if m.ending {
 		return
 	}
-	for _, o := range m.moves {
+	for i := 0; i < len(m.moves); {
+		o := m.moves[i]
+		i++
+		if o.retiring != nil && o.retiring.done && m.handedOver(o) {
+			m.emit(Close{Context: o.id})
+			m.drop(o)
+			if n := o.successor; !n.leaving() {
+				m.pumpRoles(n, now)
+			}
+			i--
+			continue
+		}
 		n := o.successor
 		if !n.leaving() {
 			m.pumpRoles(n, now)
@@ -174,13 +187,6 @@ func (m *Machine) retirementAnswer(c *contextState, now time.Time, ans Retiremen
 		m.finishEnd()
 		return
 	}
-	// A scope change's old context: its connection closes, and the machine holds it no more. A role
-	// mailbox the new context took after the retirement went is no longer this context's to finish.
-	m.emit(Close{Context: c.id})
-	m.drop(c)
-	if n := c.successor; !n.leaving() {
-		m.pumpRoles(n, now)
-	}
 }
 
 // drop takes a context out of the machine, with its timers.
@@ -211,10 +217,16 @@ func (m *Machine) endSession(now time.Time) {
 	m.ending = true
 	for _, id := range slices.Sorted(maps.Keys(m.contexts)) {
 		c := m.contexts[id]
+		m.tellWithheld(c)
 		m.endChanges(c, ErrEnding)
 		c.recheckOwed = false
 		var change string
 		if rt := c.retiring; rt != nil {
+			if rt.done {
+				// A retired old context stays open only to hand over role work, which the end
+				// does not wait for: it retires nothing again.
+				continue
+			}
 			if rt.id != "" {
 				// A scope change's retirement in flight: the end's attempt takes its place.
 				m.disarm(c, TimerRetirement)

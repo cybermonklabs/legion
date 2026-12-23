@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// ValidHistoryCursor applies the wire limit without interpreting or normalizing the cursor.
-func ValidHistoryCursor(cursor string) bool {
-	return len(cursor) > 0 && len(cursor) <= contracts.AgentStreamHistoryCursorBytes && utf8.ValidString(cursor)
-}
-
 // ValidHistoryPage checks the envelope and its bounds. It does not decode individual frames.
 func ValidHistoryPage(frame Frame, sessionID string) bool {
 	// Core NATS caps the entire envelope. The host's smaller history budget applies to the array.
@@ -82,7 +77,7 @@ func (cursor *historyCursor) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 		return err
 	}
 	value := token.String()
-	if !ValidHistoryCursor(value) {
+	if !contracts.ValidHistoryCursor(value) {
 		return errHistoryCursor
 	}
 	*cursor = historyCursor(value)

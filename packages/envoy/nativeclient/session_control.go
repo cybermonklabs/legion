@@ -9,8 +9,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 )
 
 // The session's agent-stream control subject (contracts.AgentStreamControlSubject) carries
@@ -69,11 +69,11 @@ func decodeControl(msg *nats.Msg) (AgentStreamControl, error) {
 	}
 	switch c.Kind {
 	case ControlHistory:
-		if json.Unmarshal(fields["before"], &c.Before) != nil || !agentstream.ValidHistoryCursor(c.Before) {
+		if json.Unmarshal(fields["before"], &c.Before) != nil || !contracts.ValidHistoryCursor(c.Before) {
 			return AgentStreamControl{}, errors.New("a history control whose cursor is no string of 1 to the cursor bound's bytes")
 		}
 	case ControlInterrupt:
-		if json.Unmarshal(fields["turnId"], &c.TurnID) != nil || !agentstream.ValidTurnID(c.TurnID) {
+		if json.Unmarshal(fields["turnId"], &c.TurnID) != nil || !contracts.ValidTurnID(c.TurnID) {
 			return AgentStreamControl{}, errors.New("an interrupt control whose turn id is no string of 1 to the turn id bound's characters")
 		}
 	}
@@ -108,22 +108,55 @@ func (s *Session) control(c *contextLink, msg *nats.Msg) {
 	})
 }
 
-// controlReplies is the reply subject of each of the newest messageBuffer control requests the
-// session took, each of which it answers once: the session's grant allows one response to each.
-// A scope change's new connection subscribes the control subject before the session moves to it
-// and holds what it takes until then, so once the session has moved, that connection can deliver
-// again, under the same reply subject, a request the old connection delivered and the session
-// took. A connection holds at most messageBuffer messages for its session, so no request older
-// than the newest messageBuffer taken comes again.
+// The recent cache covers repeated controls on one link. Overlap pins cannot be count-evicted:
+// the last subscribed link must pass its flushed delivery barrier after every older link closes.
 type controlReplies struct {
-	taken map[string]struct{}
-	// order is the subjects taken, oldest at next once messageBuffer are held.
-	order []string
-	next  int
+	taken    map[string]struct{}
+	order    []string
+	next     int
+	pinned   map[string]struct{}
+	overlaps map[*contextLink]struct{}
+	epoch    uint64
 }
 
-// take records reply and reports true, or reports false for a reply subject taken already.
+func (r *controlReplies) begin(c *contextLink) {
+	if r.overlaps == nil {
+		r.overlaps = map[*contextLink]struct{}{}
+	}
+	r.overlaps[c] = struct{}{}
+	r.epoch++
+	if len(r.overlaps) > 1 {
+		if r.pinned == nil {
+			r.pinned = map[string]struct{}{}
+		}
+		for reply := range r.taken {
+			r.pinned[reply] = struct{}{}
+		}
+	}
+}
+
+func (r *controlReplies) end(c *contextLink) {
+	if _, ok := r.overlaps[c]; !ok {
+		return
+	}
+	delete(r.overlaps, c)
+	r.epoch++
+	if len(r.overlaps) == 0 {
+		r.overlaps = nil
+		r.pinned = nil
+	}
+}
+
+func (r *controlReplies) drained(c *contextLink, epoch uint64) {
+	if _, ok := r.overlaps[c]; ok && r.epoch == epoch && len(r.overlaps) == 1 {
+		r.pinned = nil
+	}
+}
+
 func (r *controlReplies) take(reply string) bool {
+	if _, ok := r.pinned[reply]; ok {
+		return false
+	}
 	if _, ok := r.taken[reply]; ok {
 		return false
 	}
@@ -138,5 +171,36 @@ func (r *controlReplies) take(reply string) bool {
 		r.next = (r.next + 1) % messageBuffer
 	}
 	r.taken[reply] = struct{}{}
+	if r.pinned != nil {
+		r.pinned[reply] = struct{}{}
+	}
 	return true
+}
+
+func (s *Session) endControls(c *contextLink) {
+	s.controls.end(c)
+	c.controlBarrier = nil
+	s.drainControls()
+}
+
+func (s *Session) drainControls() {
+	if len(s.controls.overlaps) != 1 || s.controls.pinned == nil {
+		return
+	}
+	for c := range s.controls.overlaps {
+		if c.link == nil || c.controlBarrier != nil {
+			return
+		}
+		c.controlBarrier = &nats.Msg{}
+		c.controlEpoch = s.controls.epoch
+		l, gen, marker := c.link, c.gen, c.controlBarrier
+		s.tasks.Go(func() {
+			ctx, cancel := clock.WithShownTimeout(s.clock, s.ctx, s.storeAnswer)
+			err := l.DrainBarrier(ctx, marker)
+			cancel()
+			if err != nil {
+				s.post(func() { s.linkLost(c, gen) })
+			}
+		})
+	}
 }

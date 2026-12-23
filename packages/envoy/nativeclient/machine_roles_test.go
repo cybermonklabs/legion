@@ -713,18 +713,12 @@ func TestAScopeChangesNewContextWorksAHeldMailboxOnlyOnceTheOldOneHandsItOver(t 
 	})
 }
 
-// A hold after the old context's retirement went: O holds the role at (1, 7) and owes
-// receipt 15 when N's registration comes into force; N holds no role mailbox yet, so O's retirement
-// goes. N then takes a hold of the mailbox, which waits, since O still owes its receipt. The
-// retirement's final answer drops O, and in that same step N sends its read of the mailbox from
-// 10, with no other input. The bug it catches is a machine whose new context waits for an input of
-// its own before it reads a mailbox that a dropped context held, which no later frame need bring.
 func TestANewContextsHoldTakenAfterTheOldContextsRetirementWentReadsOnTheDrop(t *testing.T) {
 	t.Parallel()
 	r := newRoleRig(t, 10)
 	r.items = []stored{roleCopy(15, 10)}
 	o, n := r.ctx, r.sibling
-	r.wantReceipt(r.connect(), 15)
+	receipt := r.wantReceipt(r.connect(), 15)
 	r.holdReads = true
 	r.step(nativeclient.ChangeScope{Now: r.now, From: o, To: nativeclient.ContextConfig{
 		ID: n, Scope: "scope-n", Projects: []string{"INFRA"}, Topics: []string{originTopic},
@@ -748,10 +742,25 @@ func TestANewContextsHoldTakenAfterTheOldContextsRetirementWentReadsOnTheDrop(t 
 		t.Fatalf("N's role view %+v (held %t), want the hold taken with its read owed", v, ok)
 	}
 	effects = r.retirementAnswer(retire, nil)
+	none[nativeclient.Close](t, effects)
+	none[nativeclient.SendRoleCatchup](t, effects)
+	if v, ok := r.m.RoleView(o, roleProject, roleName); !ok || v.Pending != 15 {
+		t.Fatalf("O lost its receipt after retirement: %+v, held %t", v, ok)
+	}
+	effects = r.fireRole(nativeclient.TimerReceipt, r.now.Add(nativeclient.DefaultRoleAnswer))
+	none[nativeclient.Close](t, effects)
+	none[nativeclient.SendRoleCatchup](t, effects)
+	lease := one[nativeclient.ReadLease](t, effects)
+	effects = r.lease(lease, session, 1, 7)
+	retried := r.wantReceipt(effects, 15)
+	if retried.Context != o || retried.Attempt == receipt.Attempt {
+		t.Fatalf("lost receipt retry %+v, want a fresh attempt on O", retried)
+	}
+	effects = r.answer(retried, success(15, 15))
 	if c := one[nativeclient.Close](t, effects); c.Context != o {
-		t.Fatalf("close %+v, want O's connection", c)
+		t.Fatalf("closed %+v, want O after its receipt", c)
 	}
 	if read := one[nativeclient.SendRoleCatchup](t, effects); read.Context != n || read.Request.Position != 10 {
-		t.Fatalf("role read %+v on O's retirement answer, want N's from the handled position 10", read)
+		t.Fatalf("role read %+v after O's receipt, want N's from 10", read)
 	}
 }

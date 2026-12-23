@@ -111,7 +111,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[agentInterruptInput](r)
-	if !agentstream.ValidTurnID(input.TurnID) {
+	if !contracts.ValidTurnID(input.TurnID) {
 		writeError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars))
 		return
 	}

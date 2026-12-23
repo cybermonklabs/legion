@@ -93,6 +93,8 @@ type fakeBucket struct {
 	// loseAnswer makes the next store an outage of a store that took: the value is stored, and the
 	// answer the writer gets is lost.
 	loseAnswer bool
+	staleReads []nativeclient.PositionRead
+	writes     []native.NativePosition
 }
 
 // put stores p as another writer would, whatever revision the key holds, and returns the new one.
@@ -132,6 +134,11 @@ func (b *fakeBucket) read() nativeclient.PositionRead {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.ops = append(b.ops, "read")
+	if len(b.staleReads) > 0 {
+		read := b.staleReads[0]
+		b.staleReads = b.staleReads[1:]
+		return read
+	}
 	if b.value == nil {
 		return nativeclient.PositionRead{Revision: b.revision}
 	}
@@ -153,6 +160,7 @@ func (b *fakeBucket) write(p native.NativePosition, revision uint64) (uint64, er
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.ops = append(b.ops, fmt.Sprintf("write at %d", revision))
+	b.writes = append(b.writes, p)
 	if revision != b.revision {
 		return 0, fmt.Errorf("write at revision %d, the key at %d: %w", revision, b.revision, jetstream.ErrKeyRevisionMismatch)
 	}
@@ -176,6 +184,7 @@ type fakeLink struct {
 	once     sync.Once
 
 	mu       sync.Mutex
+	bucket   *fakeBucket
 	subjects []string
 }
 
@@ -203,6 +212,17 @@ func (l *fakeLink) Forward(deliver func(*nats.Msg) bool) {
 		case <-l.closed:
 			return
 		}
+	}
+}
+
+func (l *fakeLink) DrainBarrier(ctx context.Context, marker *nats.Msg) error {
+	select {
+	case l.in <- marker:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-l.closed:
+		return nats.ErrConnectionClosed
 	}
 }
 
@@ -262,12 +282,32 @@ func (l *fakeLink) MaxPayload() int64 {
 	return rigMaxPayload
 }
 
+func (l *fakeLink) positionBucket() *fakeBucket {
+	if l.bucket != nil {
+		return l.bucket
+	}
+	if l.cid == l.rig.ctx {
+		return l.rig.bucket
+	}
+	l.rig.mu.Lock()
+	defer l.rig.mu.Unlock()
+	if l.rig.buckets == nil {
+		l.rig.buckets = map[string]*fakeBucket{}
+	}
+	b := l.rig.buckets[l.cid]
+	if b == nil {
+		b = &fakeBucket{}
+		l.rig.buckets[l.cid] = b
+	}
+	return b
+}
+
 func (l *fakeLink) ReadPosition(context.Context) (nativeclient.PositionRead, error) {
-	return l.rig.bucket.read(), nil
+	return l.positionBucket().read(), nil
 }
 
 func (l *fakeLink) WritePosition(_ context.Context, p native.NativePosition, revision uint64) (uint64, error) {
-	return l.rig.bucket.write(p, revision)
+	return l.positionBucket().write(p, revision)
 }
 
 func (l *fakeLink) WritePresence(_ context.Context, p native.Presence) error {
@@ -340,13 +380,71 @@ type fakeHost struct {
 	hold       chan struct{}
 	reportHold chan struct{}
 
-	mu     sync.Mutex
-	begun  map[string]bool
-	silent int
+	mu             sync.Mutex
+	begun          map[string]bool
+	silent         int
+	handle         func(context.Context, nativeclient.Copy) (nativeclient.HostOutcome, error)
+	report         func(context.Context, nativeclient.Gap) (nativeclient.HostOutcome, error)
+	question       func(context.Context, string, string, *time.Time) (bool, error)
+	lanes          map[string]*fakeHostLane
+	violations     []string
+	defaultMailbox string
 }
 
 func newFakeHost() *fakeHost {
 	return &fakeHost{calls: &recorded[hostCall]{}, questions: &recorded[hostQuestion]{}, withheld: &recorded[hostWithheld]{}, begun: map[string]bool{}}
+}
+
+type fakeHostLane struct {
+	handling   bool
+	reporting  bool
+	recovering bool
+}
+
+func (h *fakeHost) enterLane(mailbox string, report bool) func() {
+	h.mu.Lock()
+	if mailbox == "" {
+		mailbox = h.defaultMailbox
+	}
+	if h.lanes == nil {
+		h.lanes = map[string]*fakeHostLane{}
+	}
+	lane := h.lanes[mailbox]
+	if lane == nil {
+		lane = &fakeHostLane{}
+		h.lanes[mailbox] = lane
+	}
+	if lane.reporting || lane.handling && (!report || !lane.recovering) {
+		h.violations = append(h.violations, fmt.Sprintf("Handle/ReportGap overlap on %s (report %t, recovery %t)", mailbox, report, lane.recovering))
+	}
+	if report {
+		lane.reporting = true
+	} else {
+		lane.handling = true
+	}
+	h.mu.Unlock()
+	return func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if report {
+			lane.reporting = false
+		} else {
+			lane.handling = false
+		}
+	}
+}
+
+func (h *fakeHost) withUnfollowRecovery(mailbox string, call func() error) error {
+	h.mu.Lock()
+	lane := h.lanes[mailbox]
+	if lane == nil || !lane.handling {
+		h.mu.Unlock()
+		return errors.New("unfollow recovery outside Handle")
+	}
+	lane.recovering = true
+	h.mu.Unlock()
+	defer func() { h.mu.Lock(); lane.recovering = false; h.mu.Unlock() }()
+	return call()
 }
 
 // begin records that the host began the registration of context ctx.
@@ -363,8 +461,12 @@ func (h *fakeHost) isBegun(ctx string) bool {
 	return h.begun[ctx]
 }
 
-func (h *fakeHost) Handle(_ context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, error) {
+func (h *fakeHost) Handle(ctx context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, error) {
+	defer h.enterLane(c.MailboxSubject, false)()
 	h.calls.add(hostCall{copy: &c})
+	if h.handle != nil {
+		return h.handle(ctx, c)
+	}
 	if h.hold != nil {
 		<-h.hold
 	}
@@ -372,7 +474,15 @@ func (h *fakeHost) Handle(_ context.Context, c nativeclient.Copy) (nativeclient.
 }
 
 func (h *fakeHost) ReportGap(ctx context.Context, g nativeclient.Gap) (nativeclient.HostOutcome, error) {
+	mailbox := g.MailboxSubject
+	if g.Context != "" {
+		mailbox, _ = native.SessionMailboxSubject(session, g.Context)
+	}
+	defer h.enterLane(mailbox, true)()
 	h.calls.add(hostCall{gap: &g})
+	if h.report != nil {
+		return h.report(ctx, g)
+	}
 	if h.reportHold != nil && g.RecordKey != "" {
 		select {
 		case <-h.reportHold:
@@ -384,6 +494,9 @@ func (h *fakeHost) ReportGap(ctx context.Context, g nativeclient.Gap) (nativecli
 }
 
 func (h *fakeHost) ContextIsNew(ctx context.Context, session, cid string, seen *time.Time) (bool, error) {
+	if h.question != nil {
+		return h.question(ctx, session, cid, seen)
+	}
 	h.mu.Lock()
 	if h.silent > 0 {
 		h.silent--
@@ -435,6 +548,7 @@ type sessionRig struct {
 
 	// mu guards storeAnswer, how each store is answered, ResultStored where it is nil.
 	mu          sync.Mutex
+	buckets     map[string]*fakeBucket
 	storeAnswer func(storeCall) (publish.Stored, error)
 
 	ctx, mailbox, live, replyPrefix string
@@ -447,6 +561,11 @@ var rigToken = native.TokenAnswer{AdmissionProfile: "native", AdmissionProfileVe
 // revision 7, its activation point behind it, with configure's changes to its config.
 func startSessionRig(t *testing.T, position *native.NativePosition, configure func(*nativeclient.SessionConfig)) *sessionRig {
 	t.Helper()
+	return startPreparedSessionRig(t, position, configure, nil)
+}
+
+func startPreparedSessionRig(t *testing.T, position *native.NativePosition, configure func(*nativeclient.SessionConfig), prepare func(*sessionRig)) *sessionRig {
+	t.Helper()
 	r := &sessionRig{
 		t:          t,
 		clock:      clocktest.New(t0),
@@ -458,13 +577,16 @@ func startSessionRig(t *testing.T, position *native.NativePosition, configure fu
 		presence:   &recorded[native.Presence]{},
 		links:      &recorded[*fakeLink]{},
 		requests:   &recorded[*serviceCall]{},
+		buckets:    map[string]*fakeBucket{},
 		stores:     &recorded[storeCall]{},
 	}
 	if position != nil {
 		r.bucket.put(t, *position)
 	}
+	r.buckets[contextID(t, "scope-o")] = r.bucket
 	r.ctx = contextID(t, "scope-o")
 	r.mailbox = mailboxOf(t, r.ctx)
+	r.host.defaultMailbox = r.mailbox
 	if position != nil {
 		r.host.begin(r.ctx)
 	}
@@ -474,6 +596,9 @@ func startSessionRig(t *testing.T, position *native.NativePosition, configure fu
 	}
 	if r.replyPrefix, err = native.SessionReplyPrefix(session, r.ctx); err != nil {
 		t.Fatal(err)
+	}
+	if prepare != nil {
+		prepare(r)
 	}
 	cfg := nativeclient.SessionConfig{
 		Session:         session,
@@ -492,13 +617,28 @@ func startSessionRig(t *testing.T, position *native.NativePosition, configure fu
 	}
 	r.s, err = nativeclient.StartWith(testwait.Context(t), cfg, r.clock, func(_ context.Context, cid string, lost func(), _ func(error)) (nativeclient.Link, error) {
 		l := &fakeLink{rig: r, cid: cid, lostFunc: lost, in: make(chan *nats.Msg, 64), closed: make(chan struct{})}
+		r.mu.Lock()
+		b := r.buckets[cid]
+		if b == nil {
+			b = &fakeBucket{}
+			r.buckets[cid] = b
+		}
+		l.bucket = b
+		r.mu.Unlock()
 		r.links.add(l)
 		return l, nil
 	})
 	if err != nil {
 		t.Fatalf("start the session: %v", err)
 	}
-	t.Cleanup(func() { _ = r.s.Close() })
+	t.Cleanup(func() {
+		_ = r.s.Close()
+		r.host.mu.Lock()
+		defer r.host.mu.Unlock()
+		for _, violation := range r.host.violations {
+			t.Error(violation)
+		}
+	})
 	return r
 }
 

@@ -41,7 +41,8 @@ type topicChange struct {
 	id     string
 	hold   bool
 	// recheck holds the next attempt until a tail check sent after a retired or unknown refusal.
-	recheck bool
+	recheck      bool
+	handleTicket uint64
 }
 
 func (m *Machine) takeTopics(now time.Time, in ChangeTopics) {
@@ -65,12 +66,15 @@ func (m *Machine) takeTopics(now time.Time, in ChangeTopics) {
 		m.emit(TopicsChanged{Context: in.Context, Ticket: in.Ticket, Err: err})
 		return
 	}
-	c.changes = append(c.changes, &topicChange{ticket: in.Ticket, verb: in.Verb, topics: slices.Clone(in.Topics)})
+	c.changes = append(c.changes, &topicChange{ticket: in.Ticket, verb: in.Verb, topics: slices.Clone(in.Topics), handleTicket: in.handleTicket})
 	m.sendChange(c, now)
+	// A Handle's unfollow can come after its context's challenge, and only its arrival lets that
+	// challenge's report overlap the Handle.
+	m.recover(c, now)
 }
 
 func (m *Machine) sendChange(c *contextState, now time.Time) {
-	if len(c.changes) == 0 || m.ending || c.leaving() || !c.subscribed || !c.registered {
+	if len(c.changes) == 0 || m.ending || c.leaving() || !c.subscribed || !c.registered && !c.registrationAnswered() {
 		return
 	}
 	ch := c.changes[0]
@@ -90,6 +94,18 @@ func (m *Machine) sendChange(c *contextState, now time.Time) {
 		m.emit(SendUnfollow{Context: c.id, Request: listenerwire.CatchupUnfollowRequest{RequestID: ch.id, Change: ch.change, Topics: slices.Clone(ch.topics)}})
 	}
 	m.arm(c, TimerChange, now.Add(m.periods.CatchupAnswer))
+}
+
+func (c *contextState) registrationAnswered() bool {
+	if c.challenge != nil && !c.challenge.acked {
+		return false
+	}
+	for _, n := range c.notices {
+		if n.kind == noticeRegistered {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Machine) topicsAnswer(c *contextState, now time.Time, verb listenerwire.CatchupVerb, requestID string, commit *native.ContextCommitAnswer, ref *listenerwire.CatchupRefusal, err error) {

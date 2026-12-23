@@ -46,6 +46,7 @@ func (m *Machine) subscribe(c *contextState, now time.Time) {
 // and the read. A copy with the host, a dead letter's refused copy and a position write go on, and
 // a dead letter, retirement or follow or unfollow in flight is sent again on the next connection.
 func (m *Machine) disconnect(c *contextState) {
+	m.tellWithheld(c)
 	c.subscribed = false
 	c.held = ""
 	c.tail = nil
@@ -73,12 +74,16 @@ func (m *Machine) disconnect(c *contextState) {
 		m.disarm(c, TimerRetirement)
 	}
 	if len(c.changes) > 0 {
-		c.changes[0].id, c.changes[0].hold = "", false
+		c.changes[0].id = ""
+		if !c.changes[0].hold {
+			m.disarm(c, TimerChange)
+		}
 	}
 	m.disarm(c, TimerTail)
 	m.disarm(c, TimerCatchup)
-	m.disarm(c, TimerRegistration)
-	m.disarm(c, TimerChange)
+	if c.reg == nil || c.reg.retryAt.IsZero() {
+		m.disarm(c, TimerRegistration)
+	}
 	m.disarm(c, TimerHeartbeat)
 	m.rolesDisconnected(c)
 }
@@ -370,7 +375,13 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *ui
 	case id:
 		// The identity the view is bound to stands: no replacement is owed.
 		c.replacing, c.restoredThrough = "", nil
+		if !c.activated() && restored != nil {
+			through := *restored
+			c.act.replaced, c.act.through = true, &through
+		}
 	default:
+		m.tellWithheld(c)
+		c.pairMarker = nil
 		c.formatWaiting = false
 		// The read in progress counts in the replaced stream's sequences, so it ends here; its
 		// accepted frames were of that stream, and the loop above settled them. So does a dead

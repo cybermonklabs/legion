@@ -111,6 +111,7 @@ func (m *Machine) endInherited(c *contextState) {
 	if a == nil {
 		return
 	}
+	m.tellWithheld(c)
 	for i := 0; i < len(c.buf); {
 		if e := c.buf[i]; e.gap == nil && e.frame.CatchupRequestID == a.request.Request {
 			c.remove(i)

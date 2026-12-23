@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/testwait"
+
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
@@ -264,6 +266,73 @@ func TestGoVMissingHeadCase3EveryOtherStateIsReportedWithoutAQuestion(t *testing
 			x.reportedOnce(t, b, tc.kind, heldIssueHints, req.Change)
 			x.s.registered(t, reg, req.Change, x.pair, 0, time.Time{})
 			x.awaitView(s, "the registration in force", func(v nativeclient.ContextView) bool { return v.Registered })
+		})
+	}
+}
+
+func TestGoVMissingHeadTheOwnCreationRecordIsAcknowledgedWithoutAnotherHostCall(t *testing.T) {
+	t.Parallel()
+	x := newReportRig(t, false)
+	seen := time.Now().Add(-5 * time.Hour).UTC()
+	x.h.mintedFor(seen.Add(2*time.Hour), seen.Add(3*time.Hour))
+	s := x.start(t, "own-creation", nil, heldIssue)
+	first := x.s.next(t, listenerwire.CatchupVerbRegister)
+	empty := liveBinding(t, x.liveRig, x.ctx, native.ContextChallengeUnknown, emptyState, native.ContextRetirementPair{}, time.Now())
+	x.s.challenge(t, first, empty, seen)
+	ack := x.s.next(t, listenerwire.CatchupVerbRegister)
+	newContextAcknowledged(t, x.h, ack.register(t), []native.ContextBinding{empty}, seen)
+	created := liveBinding(t, x.liveRig, x.ctx, native.ContextChallengeUnknown, creationState, native.ContextRetirementPair{}, time.Now())
+	x.s.challenge(t, ack, created, seen)
+	retry := x.s.next(t, listenerwire.CatchupVerbRegister)
+	acknowledgesLive(t, retry.register(t), created, first.register(t).Change, ack.register(t).Change)
+	x.s.registered(t, retry, retry.register(t).Change, native.ContextRetirementPair{Seq: 12, Stream: x.writer.RegistrationStream()}, 0, time.Time{})
+	x.awaitView(s, "the own creation record replaced", func(v nativeclient.ContextView) bool { return v.Registered })
+	if questions, gaps := x.h.questionsAsked(), x.h.gaps(); len(questions) != 1 || len(gaps) != 0 {
+		t.Fatalf("own creation record got questions %+v and reports %+v, want the first question alone", questions, gaps)
+	}
+}
+
+func TestGoVMissingHeadAnotherRunsCreationRecordAsksAndReports(t *testing.T) {
+	t.Parallel()
+	x := newReportRig(t, false)
+	x.h.begun[x.ctx] = true
+	s := x.start(t, "another-run-creation", nil, heldIssue)
+	first := x.s.next(t, listenerwire.CatchupVerbRegister)
+	created := liveBinding(t, x.liveRig, x.ctx, native.ContextChallengeUnknown, creationState, native.ContextRetirementPair{}, time.Now())
+	x.s.challenge(t, first, created, time.Time{})
+	ack := x.s.next(t, listenerwire.CatchupVerbRegister)
+	acknowledgesLive(t, ack.register(t), created, first.register(t).Change)
+	x.reportedOnce(t, created, nativeclient.GapContextUnknown, heldIssueHints, ack.register(t).Change)
+	if questions := x.h.questionsAsked(); len(questions) != 1 || questions[0].isNew {
+		t.Fatalf("another run's creation record got questions %+v, want one answered known", questions)
+	}
+	x.s.registered(t, ack, ack.register(t).Change, native.ContextRetirementPair{Seq: 12, Stream: x.writer.RegistrationStream()}, 0, time.Time{})
+	x.awaitView(s, "the earlier creation record replaced", func(v nativeclient.ContextView) bool { return v.Registered })
+}
+
+func TestGoVReportAReturnToASelfRetiredContextGetsItsChallengeAndOneReport(t *testing.T) {
+	t.Parallel()
+	for _, collected := range []bool{false, true} {
+		t.Run(map[bool]string{false: "retirement held", true: "head collected"}[collected], func(t *testing.T) {
+			t.Parallel()
+			r := newLiveRig(t, true)
+			r.position()
+			first := r.start(r.cluster.URLs(), "nativeclient-before-"+t.Name())
+			r.awaitView(first, "the initial read ended", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
+			endedWell(t, testwait.Receive(t, "the first session's retirement", endOf(t, first)))
+			r.connectionsClosed()
+			if collected {
+				r.forgetHead(r.ctx)
+			}
+			second := r.start(r.cluster.URLs(), "nativeclient-return-"+t.Name())
+			r.awaitView(second, "the returned context registered again", func(v nativeclient.ContextView) bool { return v.Registered && v.Held != "" && !v.Reading })
+			kind := nativeclient.GapContextRetired
+			if collected {
+				kind = nativeclient.GapContextUnknown
+			}
+			if gaps := r.contextGaps(); len(gaps) != 1 || gaps[0].Kind != kind || gaps[0].Context != r.ctx || gaps[0].RecordKey == "" {
+				t.Fatalf("the returned context got gaps %+v, want one keyed %s report", gaps, kind)
+			}
 		})
 	}
 }

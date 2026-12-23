@@ -48,6 +48,7 @@ func (s *Session) UnfollowInEachContext(ctx context.Context, topic string) error
 	if err := checkTopics(listenerwire.CatchupVerbUnfollow, topics); err != nil {
 		return err
 	}
+	call, _ := ctx.Value(handleCallKey{}).(handleCall)
 	started := make(chan map[string]chan error, 1)
 	if !s.post(func() {
 		ended := make(map[string]chan error, len(s.contexts))
@@ -55,7 +56,11 @@ func (s *Session) UnfollowInEachContext(ctx context.Context, topic string) error
 			ended[cid] = make(chan error, 1)
 			s.topicTicket++
 			s.topicWaits[s.topicTicket] = ended[cid]
-			s.step(ChangeTopics{Now: s.now(), Context: cid, Ticket: s.topicTicket, Verb: listenerwire.CatchupVerbUnfollow, Topics: topics})
+			in := ChangeTopics{Now: s.now(), Context: cid, Ticket: s.topicTicket, Verb: listenerwire.CatchupVerbUnfollow, Topics: topics}
+			if call.context == cid {
+				in.handleTicket = call.ticket
+			}
+			s.step(in)
 		}
 		started <- ended
 	}) {

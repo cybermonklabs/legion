@@ -56,9 +56,10 @@ type roleService struct {
 	epoch      uint64
 	// position is the mailbox's committed position at the pair the stand-in holds, writes each
 	// lease write a commit made, and noops each same-pair duplicate it answered with no write.
-	position uint64
-	writes   []uint64
-	noops    []native.RoleReceiptRequest
+	position    uint64
+	writes      []uint64
+	noops       []native.RoleReceiptRequest
+	deadLetters []native.RoleReceiptRequest
 	// items is the role mailbox as the role service stores it, and gaps the gaps its role read
 	// answers name, each at or below the answer's last_seq.
 	items []stored
@@ -343,6 +344,9 @@ func (svc *roleService) decide(c roleCall[native.RoleReceiptRequest]) native.Rol
 	}
 	if c.req.ReceiptSeq > svc.position {
 		svc.position = c.req.ReceiptSeq
+		if c.req.Refusal != nil {
+			svc.deadLetters = append(svc.deadLetters, c.req)
+		}
 		svc.writes = append(svc.writes, svc.position)
 	} else {
 		svc.noops = append(svc.noops, c.req)
@@ -596,6 +600,14 @@ func (r *roleLive) wantShown(want ...string) {
 // and requires them to be want, in order.
 func (r *roleLive) wantRepeats(want ...string) {
 	r.t.Helper()
+	if len(want) == 0 {
+		for _, answer := range r.host.answers.all() {
+			if answer.call.copy != nil && answer.call.copy.MailboxSubject == r.svc.subject && answer.outcome == nativeclient.HostAlreadyApplied {
+				r.t.Fatalf("the host received role copy %d again, want each copy to reach Handle once", answer.call.copy.MailboxSeq)
+			}
+		}
+		return
+	}
 	got := awaitRecorded(r.t, fmt.Sprintf("the host's repeats %q", want), r.host.answers, func(all []hostAnswer) ([]string, bool) {
 		repeats := roleLines(r.svc.subject, all, true)
 		return repeats, len(repeats) >= len(want)
@@ -948,7 +960,7 @@ func TestLibsVRoleRetentionCase5ARefusedPairEndsItsQueueAndALaterEpochStartsFrom
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.s.HoldRole(testwait.Context(t), r.ctx, roleName, claim); err != nil {
+	if err := r.holdRole(r.s, r.ctx, roleName, claim); err != nil {
 		t.Fatalf("HoldRole at the newer pair: %v", err)
 	}
 	new30 := r.wantReceipt(30, 3, 1, 9)
@@ -1001,7 +1013,7 @@ func TestLibsVRoleRetentionCase6GapEvidenceAtOrBelowAMovedPositionIsReported(t *
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := r.s.HoldRole(testwait.Context(t), r.ctx, roleName, claim); err != nil {
+			if err := r.holdRole(r.s, r.ctx, roleName, claim); err != nil {
 				t.Fatalf("HoldRole at position 20: %v", err)
 			}
 			if v := r.roleView(); v.Committed != 20 || v.Passed != 20 {
@@ -1388,6 +1400,12 @@ func TestLibsVProtocolARefusedRoleCopyGoesToTheRoleServiceAsARefusalReceipt(t *t
 	r.svc.commit(r.wantReceipt(13, 1, 1, 7))
 	r.awaitRole("receipt 13 committed after the recovered refusal", func(v nativeclient.RoleView) bool { return v.Committed == 13 && v.Pending == 0 })
 	r.svc.wantWrites(11, 12, 13)
+	r.svc.mu.Lock()
+	letters := slices.Clone(r.svc.deadLetters)
+	r.svc.mu.Unlock()
+	if len(letters) != 1 || !letters[0].Equal(want) {
+		t.Fatalf("the role service stored dead letters %+v, want the refusal receipt %+v", letters, want)
+	}
 	deadLetter := serviceSubject(t, listenerwire.CatchupVerbDeadLetter, r.ctx)
 	if n := publishedOf(r.proxy.TakeSubjects(t), deadLetter); n != 0 {
 		t.Fatalf("the session sent %d dead letters to catch-up, want the refusal receipt alone", n)

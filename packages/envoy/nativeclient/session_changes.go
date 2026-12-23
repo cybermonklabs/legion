@@ -176,6 +176,9 @@ func partOverhead(change string) (head, each int, err error) {
 // replaces the token of p's slot. A send that fails keeps p in flight, so the machine's next
 // attempt of the change sends the same body.
 func (s *Session) publishRequest(c *contextLink, p *pendingRequest, body []byte) {
+	if s.ending {
+		return
+	}
 	subject, err := native.SessionServiceSubject(string(p.verb), s.sid, c.id)
 	if err != nil {
 		s.unsent(c, p, err)
@@ -258,6 +261,9 @@ func (s *Session) contextAnswer(c *contextLink, p *pendingRequest, msg *nats.Msg
 
 // sendStaged renews the machine's answer wait of change request p and sends its next body.
 func (s *Session) sendStaged(c *contextLink, p *pendingRequest) {
+	if s.ending {
+		return
+	}
 	s.step(ContextPartStored{Now: s.now(), Context: c.id, RequestID: p.requestID, Verb: p.verb})
 	s.publishRequest(c, p, p.staged.bodies[p.staged.next])
 }

@@ -41,6 +41,9 @@ type link interface {
 	// Forward hands deliver each message the subscriptions took, in the order the connection took
 	// them, until deliver reports false or the link is closed, and then returns.
 	Forward(deliver func(*nats.Msg) bool)
+	// DrainBarrier flushes, then queues marker behind every message the link took before the
+	// flush completed. Forward delivers that same marker in order.
+	DrainBarrier(ctx context.Context, marker *nats.Msg) error
 	// Publish sends msg.
 	Publish(msg *nats.Msg) error
 	// Request sends a request of data on subject and returns its one reply, which comes under the
@@ -111,7 +114,7 @@ func dialNATS(cfg *SessionConfig, clk Clock) dialFunc {
 		if err != nil {
 			return nil, fmt.Errorf("nativeclient: %w", err)
 		}
-		opts := append(slices.Clip(cfg.NATS), nats.CustomInboxPrefix(prefix), named)
+		opts := append(slices.Clip(cfg.NATS), nats.CustomInboxPrefix(prefix), named, nats.NoReconnect())
 		conn, err := natsdial.Connect(ctx, cfg.Servers, cfg.Plan, natsdial.Options{
 			Clock:    clk,
 			Resolver: cfg.Resolver,
@@ -121,6 +124,13 @@ func dialNATS(cfg *SessionConfig, clk Clock) dialFunc {
 		if err != nil {
 			return nil, err
 		}
+		failed := conn.ErrorHandler()
+		conn.SetErrorHandler(func(c *nats.Conn, sub *nats.Subscription, err error) {
+			events.failed(err)
+			if failed != nil {
+				failed(c, sub, err)
+			}
+		})
 		sender, err := publish.NewSessionSender(conn, publish.Options{AcknowledgementWait: cmp.Or(cfg.StoreAnswer, DefaultStoreAnswer), Clock: clk})
 		if err != nil {
 			conn.Close()
@@ -129,17 +139,11 @@ func dialNATS(cfg *SessionConfig, clk Clock) dialFunc {
 		l := &natsLink{conn: conn, sid: cfg.Session, cid: cid, sender: sender, msgs: make(chan *nats.Msg, messageBuffer), stop: make(chan struct{})}
 		lost := sync.OnceFunc(events.lost)
 		// The caller's own handlers, which its options may have set, still run after the session's.
-		closed, failed := conn.ClosedHandler(), conn.ErrorHandler()
+		closed := conn.ClosedHandler()
 		conn.SetClosedHandler(func(c *nats.Conn) {
 			lost()
 			if closed != nil {
 				closed(c)
-			}
-		})
-		conn.SetErrorHandler(func(c *nats.Conn, sub *nats.Subscription, err error) {
-			events.failed(err)
-			if failed != nil {
-				failed(c, sub, err)
 			}
 		})
 		if conn.IsClosed() {
@@ -171,6 +175,20 @@ func (l *natsLink) Forward(deliver func(*nats.Msg) bool) {
 				return
 			}
 		}
+	}
+}
+
+func (l *natsLink) DrainBarrier(ctx context.Context, marker *nats.Msg) error {
+	if err := l.conn.FlushWithContext(ctx); err != nil {
+		return err
+	}
+	select {
+	case l.msgs <- marker:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-l.stop:
+		return nats.ErrConnectionClosed
 	}
 }
 
@@ -245,16 +263,18 @@ const (
 // key builder wherever it puts the key. A key with no message, or whose last message is a delete
 // or purge marker, holds no position.
 //
-// It is the one read of a position. Any replica answers a direct get, and a follower's answer can
-// be older than the leader's. Whether a committed write can lower a position or change its
-// mailbox_stream_id is still open, so the session acts on what this read finds only through a
-// compare-and-set on its revision, and a change of that rule changes this function alone.
+// Any replica can answer a direct get, so Session confirms a stored record at the leader before
+// using it as the floor of later writes.
 func readPosition(ctx context.Context, conn *nats.Conn, sid, cid string) (positionRead, error) {
 	key, err := native.NativePositionKeySubject(sid, cid)
 	if err != nil {
 		return positionRead{}, fmt.Errorf("nativeclient: %w", err)
 	}
-	msg, err := conn.RequestWithContext(ctx, directGetPrefix+key, nil)
+	subject, err := native.NativePositionDirectGetSubject(sid, cid)
+	if err != nil {
+		return positionRead{}, fmt.Errorf("nativeclient: %w", err)
+	}
+	msg, err := conn.RequestWithContext(ctx, subject, nil)
 	if errors.Is(err, nats.ErrNoResponders) {
 		return positionRead{}, fmt.Errorf("nativeclient: read the position %s: no stream answered: %w", key, err)
 	}
@@ -263,9 +283,6 @@ func readPosition(ctx context.Context, conn *nats.Conn, sid, cid string) (positi
 	}
 	return positionAnswer(key, msg)
 }
-
-// directGetPrefix is the direct get of the positions stream, which the key subject ends.
-const directGetPrefix = "$JS.API.DIRECT.GET." + positionsStream + "."
 
 // positionAnswer is what msg, the answer to the direct get of key subject key, says the key holds:
 // a 404 status is a key with no message, and a message whose header names a KV operation is a

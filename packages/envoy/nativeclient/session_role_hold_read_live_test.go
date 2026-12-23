@@ -86,7 +86,7 @@ func (r *roleLive) hold(ctx string, held nativeclient.HeldRole) int {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if err := r.s.HoldRole(testwait.Context(r.t), ctx, held.Role, answer); err != nil {
+	if err := r.holdRole(r.s, ctx, held.Role, answer); err != nil {
 		r.t.Fatalf("HoldRole in %s at (%d, %d): %v", ctx, held.Claim.HolderGeneration, held.Claim.HolderEpoch, err)
 	}
 	return publishedOf(r.sent(), roleReadSubject(r.t, ctx))
@@ -221,6 +221,10 @@ func TestGoVRoleRetentionEachHoldReadsItsMailboxFromTheHandledPosition(t *testin
 			t.Fatalf("the older pair's read of a mailbox with nothing above 10 took %d pages, want one", n)
 		}
 		r.storeRoles(roleCopy(20, 10), roleCopy(30, 20))
+		r.view(r.s, "the start read ended", func(v nativeclient.ContextView) bool { return v.Subscribed && v.Held != "" && !v.Reading })
+		r.settled()
+		r.clock.Advance(sessionPeriods.Heartbeat)
+		r.view(r.s, "the heartbeat's tail check and its read to the tail 30", func(v nativeclient.ContextView) bool { return v.ReadSeq >= 30 && !v.Reading })
 		r.svc.set(func(svc *roleService) { svc.epoch = 8 })
 		r.holdsAndReads(liveHeldRole(1, 8, 10))
 	})

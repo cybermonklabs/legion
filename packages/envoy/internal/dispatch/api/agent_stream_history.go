@@ -34,7 +34,7 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before := v2Query[agentStreamHistoryQuery](r).Before
-	if !agentstream.ValidHistoryCursor(before) {
+	if !contracts.ValidHistoryCursor(before) {
 		writeInvalidHistoryCursor(w, r)
 		return
 	}
