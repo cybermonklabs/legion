@@ -33,10 +33,8 @@ import type { StallWatchdogAborter } from "@legion/pi-shared/stall-watchdog";
  * `pi-shared/src/phase-stall.ts:208-210`), so a worker restarting itself would reset that check's
  * own count of what it has reminded about.
  *
- * **Both halves fail loudly, and the ladder goes on.** A host with no `abort()`, an `abort()`
- * that throws or whose Promise rejects, and a message the host refuses each throw from here; the
- * detector records what happened and carries the call to the last step at the next gap, rather
- * than leaving the ladder with a turn it ended and nothing to restart it.
+ * The detector records a failed abort or a refused restart message. For sessions with an exit
+ * step, the next sweep can still end the process if the call remains open.
  */
 
 /** The custom type the restart message carries, beside the phase reminder's

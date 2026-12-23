@@ -4,7 +4,6 @@
     "extensions/capability-host-omp.test.ts": 6772,
     "extensions/claim-boot-order-omp.test.ts": 17010,
     "extensions/controller-start-omp-handover.test.ts": 204028,
-    "extensions/controller-start-omp-records.test.ts": 133913,
     "extensions/controller-start-omp.test.ts": 205560,
     "extensions/legion-background-subagent-omp.test.ts": 5701,
     "extensions/legion-commit-trailers-omp.test.ts": 17202,

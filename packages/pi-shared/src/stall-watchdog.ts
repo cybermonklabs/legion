@@ -315,6 +315,7 @@ export interface StallWatchdogDeps {
   readonly processes: StallWatchdogProcesses;
   readonly teller: StallWatchdogTeller;
   readonly aborter: StallWatchdogAborter;
+  readonly stopAfterAbort?: boolean;
   readonly exits: StallWatchdogExits;
   /** Ends this process (`process.exit` behind `packages/pi-legion`'s test seam). */
   readonly exitProcess: (code: number) => void;
@@ -609,25 +610,9 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
     await record(call, "end-processes", overdue.openMs, outcome);
   }
 
-  /** Step two: end the turn, and start the work again. Each failure path is defined, and so is
-   * the host that answers neither way, because a ladder whose error path leaves no next step is
-   * the failure three reviews of the abandoned branch found: the ladder goes on to step three at
-   * the next gap however this step came out. The abort's own wait is bounded by the step gap
-   * (`abortEnd`); the message that follows it is the host's synchronous `pi.sendMessage` and
-   * waits for nothing (`packages/pi-legion/src/stall-abort.ts`).
-   *
-   * **One act for the turn.** The abort ends the whole turn, not the one call it was made for,
-   * so this step's act runs once a turn: the first of the turn's calls to reach it makes the
-   * host's `abort()` and sends the one message, and every other call of that turn — overdue
-   * beside it in the same sweep, or overdue in a sweep of its own, which is where two calls
-   * judged by different numbers or started a tick apart reach this step — is recorded here,
-   * named with the call the abort ran for, and carried past it to its own third step one gap
-   * later. k aborts would be k of the bounded waits above, which would send k messages for one
-   * ended turn and, where they fall in one sweep, leave another call's third step a gap late —
-   * and the two gaps are what the daemon's backstop floor is computed from
-   * (`src/stall-limits.ts`, `stepMs`). The fact is the turn's, not the sweep's, and it is set
-   * before this step awaits anything, so a call that reaches the step while the first abort is
-   * still in flight takes no abort of its own. */
+  /** Bound the host's abort wait so a stalled abort cannot hold the watchdog. Abort once per
+   * turn, not once per call: the host aborts the whole turn, and waiting separately on each
+   * call could send duplicate restart messages or delay the worker's exit past the backstop. */
   async function abortTurn(call: StallCall, overdue: StallOverdue): Promise<void> {
     if (turnAborted !== undefined) {
       await record(
@@ -724,7 +709,7 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
     }
 
     const step = STALL_LADDER[call.step];
-    if (step === undefined) return;
+    if (step === undefined || (step === "exit-process" && deps.stopAfterAbort)) return;
     if (step === "end-processes") await endProcesses(call, overdue);
     else if (step === "abort-turn") await abortTurn(call, overdue);
     else await exitProcess(call, overdue);
