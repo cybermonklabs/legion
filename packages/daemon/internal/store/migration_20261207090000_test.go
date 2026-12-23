@@ -63,7 +63,7 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		for _, migration := range all {
 			if migration.Version == requestAskerVersion || migration.Version == treeFenceVersion ||
 				migration.Version == sharedReturnReportsFenceVersion || migration.Version == blockerMergeReadsVersion ||
-				migration.Version == workerEventsFenceVersion {
+				migration.Version == workerEventsFenceVersion || migration.Version == admissionReceiptsFenceVersion {
 				continue
 			}
 			if _, err := store.apply(t.Context(), migration); err != nil {
@@ -141,7 +141,8 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		}
 		// A release rollback removes the fence, after the triggers that call it, before dropping
 		// the table it protects.
-		execAll(t, store, wayBackOf(t, workerEventsFenceVersion, workerEventsFenceRelease),
+		execAll(t, store, wayBackOf(t, admissionReceiptsFenceVersion, "the admission receipts write fence"),
+			wayBackOf(t, workerEventsFenceVersion, workerEventsFenceRelease),
 			wayBackOf(t, blockerMergeReadsVersion, "the release that ends code waits after all planned merges"),
 			wayBackOf(t, sharedReturnReportsFenceVersion, "the write fence on shared_return_reports"),
 			wayBackOf(t, treeFenceVersion, "the tree write fence"))

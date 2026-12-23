@@ -692,8 +692,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	// Boot must create step_sign_offs and the owner-plan selection table before installing their
-	// fence, and the fence before shared_return_reports_fence, blocker_merge_reads and
-	// worker_events_fence, whose triggers call its function.
+	// fence, and the fence before the later migrations whose triggers call its function.
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||

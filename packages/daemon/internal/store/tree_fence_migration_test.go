@@ -26,6 +26,7 @@ const (
 	sharedReturnReportsFenceVersion = 20261222161205
 	blockerMergeReadsVersion        = 20261222161319
 	workerEventsFenceVersion        = 20261223023410
+	admissionReceiptsFenceVersion   = 20261223112510
 )
 
 // workerEventsFenceRelease names the release whose way back the header of
