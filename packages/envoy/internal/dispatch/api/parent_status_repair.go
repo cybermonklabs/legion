@@ -44,11 +44,16 @@ const parentStatusRepairRoute = "parent-status-repair"
 // and write nothing. The pass logs each failed reopen and repairs the rest, but returns an error
 // while a repair is still owed, so that a run before serving fails and its caller tries again.
 func RunParentStatusRepairAtBoot(ctx context.Context, deps Deps) error {
+	_, err := runParentStatusRepairAtBoot(ctx, deps)
+	return err
+}
+
+func runParentStatusRepairAtBoot(ctx context.Context, deps Deps) (*server, error) {
 	if !deps.ParentStatusRule.On() {
-		return nil
+		return nil, nil
 	}
 	s := &server{deps: deps}
-	return s.repairParentStatuses(ctx)
+	return s, s.repairParentStatuses(ctx)
 }
 
 // parentStatusRepair is one closed issue that the repair reopens: its key, the nearest open issue
