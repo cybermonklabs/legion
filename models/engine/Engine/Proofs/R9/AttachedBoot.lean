@@ -49,7 +49,8 @@ private theorem nativeControlUnchanged {s t : NativeDrain.State} {f g p e owner 
     (route : e.writesControl = false ∨ i ≠ owner) : t.control i = s.control i := by
   rcases route with perEffect | other
   · cases move <;> first | rfl | cases perEffect
-  · cases move <;> cases scope <;> first | rfl | simp [NativeDrain.State.setControl, put, other]
+  · cases move <;> cases scope <;> first | rfl |
+      simp [NativeDrain.State.setControl, put, other, NativeDrain.State.handoverGrantsKeepsControl]
 
 private theorem opaqueUnmirrored {v s t p e} (move : OpaqueModeDrain.Step v s p e t)
     (notPhase : NativeDrain.mirrorsControl e = false) :
