@@ -63,6 +63,51 @@ theorem nativeReportObligationFork {s : RuleRunner.State} {t : TimedFleet.State}
   · exact .fleet s faulty (RuleRunner.State.keepsModeAtOfKeepsMode (mode _))
       ungapped trivial (Or.inl rfl) (native _ _) (answerCaptureUnaffected guard)
 
+private def reportRecord (s : RuleRunner.State) (w : ReportProbe) (deadline : Nat) : World :=
+  { (world s) with dispatch := { (world s).dispatch with
+    recordedReports := put (world s).dispatch.recordedReports w.id (some w.report)
+    obligations := put (world s).dispatch.obligations w.report.obligation
+      (some ⟨w.report.key, s.fleet.now, deadline⟩) } }
+
+/-- The actual work request answer records its durable reply and the
+report's obligation at the configured clock sample. -/
+def reportAnswerFleet (s : RuleRunner.State) (w : ReportProbe) (deadline : Nat) : TimedFleet.State :=
+  let next := { (fleet s).work with
+    engine := { (fleet s).engine with world := reportRecord s w deadline }
+    replies := put (fleet s).workReplies w.request (some .committed) }
+  s.fleet.afterBase (.work (.answer w.request)) ((fleet s).applyWork next)
+
+theorem reportAnswerRecordsExactObligation (s : RuleRunner.State) (w : ReportProbe) (deadline : Nat)
+    (row : Issue) (authored : (world s).agents.reports w.id = some w.report)
+    (found : (world s).dispatch.issues w.report.key.issue = some row)
+    (epoch : w.report.key = row.key w.report.key.issue)
+    (fresh : (world s).dispatch.recordedReports w.id = none)
+    (newDuty : (world s).dispatch.obligations w.report.obligation = none)
+    (allowed : (world s).reportMayCommit w.id w.report row)
+    (queued : (fleet s).workRequests w.request = some (.deliver w.id))
+    (unanswered : (fleet s).workReplies w.request = none) :
+    TimedFleet.Step s.fleet .dispatch (answer w.request) (reportAnswerFleet s w deadline) ∧
+    (reportAnswerFleet s w deadline).fleet.workReplies w.request = some .committed ∧
+    (reportAnswerFleet s w deadline).fleet.engine.world.dispatch.recordedReports w.id = some w.report ∧
+    (reportAnswerFleet s w deadline).fleet.engine.world.dispatch.obligations w.report.obligation =
+      some ⟨w.report.key, s.fleet.now, deadline⟩ := by
+  have record : Move (world s) .dispatch (.reportRecorded w.id) (reportRecord s w deadline) :=
+    .recordReport _ w.id s.fleet.now deadline w.report row authored found epoch fresh newDuty allowed
+  have execute : WorkStep (fleet s).work .dispatch (.answer w.request)
+      { (fleet s).work with engine := { (fleet s).engine with world := reportRecord s w deadline },
+        replies := put (fleet s).workReplies w.request (some .committed) } :=
+    .execute _ w.request (.deliver w.id) _ queued unanswered record
+  refine ⟨.base _ _ _ _ (.work _ _ _ _ execute trivial) trivial trivial, ?_, ?_, ?_⟩
+  · change put (fleet s).workReplies w.request (some .committed) w.request = _
+    simp [put]
+  · change put (world s).dispatch.recordedReports w.id (some w.report) w.id = _
+    simp [put]
+  · change put (world s).dispatch.obligations w.report.obligation
+      (some ⟨w.report.key, s.fleet.now, deadline⟩) w.report.obligation = _
+    simp [put]
+
+#print axioms reportAnswerRecordsExactObligation
+
 #print axioms nativeReportObligationFork
 
 end Engine.V7.Proofs.R12b
