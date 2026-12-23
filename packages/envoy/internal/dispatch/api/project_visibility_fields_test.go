@@ -24,18 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Every answer that states a project's visibility, the access record's reads and writes and the
-// secrets broker's membership answer at both versions, also states the project's closing mark and
-// its visibility revision, both as the project's state row in project_visibility_states holds
-// them. The revision rises at every visibility write, whoever makes it, and stays above every
-// revision a process answered for the project, across a restore of the database's rows too: a
-// running process raises the row before it would answer below what it answered, and a starting
-// process raises every project before it answers any. /metrics counts the closing projects and
-// reads the age of the oldest. Each subtest runs on a database and a server, A, of its own; a
-// second server, B, on the same database is a second process starting over the same rows. A
-// restore puts back every project's visibility and state row as a snapshot held them, with no
-// trigger firing, as the load of a dump does, and each step of a subtest asserts whatever an
-// earlier step found, since each restore goes back to its subtest's one snapshot.
+// Each server models a separate process; restoring only the rows preserves that process's
+// served-revision memory, as a database restore under a running server would.
 func TestProjectVisibilityFields(t *testing.T) {
 	t.Parallel()
 	for _, subtest := range []struct {
@@ -62,9 +52,6 @@ func TestProjectVisibilityFields(t *testing.T) {
 	}
 }
 
-// Every answer of PUB (public), PRIV (private) and CLOSE (public, marked closing) holds both
-// fields as the project's state row holds them, the writes of a person on the list and off it
-// included; CLOSE alone answers closing, and its membership answer reads public.
 func answersCarryTheRevisionAndTheStoredClosingMark(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	for _, key := range []string{"PUB", "PRIV", "CLOSE"} {
@@ -98,10 +85,6 @@ func answersCarryTheRevisionAndTheStoredClosingMark(t *testing.T) {
 	}
 }
 
-// Each visibility write raises PUB's revision above the database clock read before it and above
-// every revision PUB answered before it: a write of private at the store, the route's write of
-// public, the same write on a project already public, a raw statement's write of private, and a
-// closing mark; a project created answers a revision above the clock read before its create.
 func everyVisibilityWriteRaisesTheRevision(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "PUB")
@@ -159,9 +142,6 @@ func everyVisibilityWriteRaisesTheRevision(t *testing.T) {
 	}
 }
 
-// The owner's write of public on CLOSE, which is closing, ends the closing: every answer then
-// reads public and not closing, at a revision above every one CLOSE answered before, and the state
-// row's closing_since is null.
 func aWriteOfPublicEndsTheClosing(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "CLOSE")
@@ -180,10 +160,6 @@ func aWriteOfPublicEndsTheClosing(t *testing.T) {
 	}
 }
 
-// PRIV, private, is written public, then the rows are restored to the snapshot taken while it was
-// private. A's write answer as the first act after the restore, A's next reads with no write
-// between, A's next reads after another project's write, and B's first reads after B starts each
-// read private, at a revision above every one PRIV answered before that restore.
 func restoreBeforeAWriteOfPublic(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "PRIV")
@@ -234,10 +210,6 @@ func restoreBeforeAWriteOfPublic(t *testing.T) {
 	wantAbove(t, "step 7", answers, before, "the highest revision A answered for PRIV before the restore")
 }
 
-// The mirror on PUB: public, made private at the store, then the rows are restored to the snapshot
-// taken while it was public. Four membership reads sent to A at once, A's next reads after another
-// project's write, and B's first reads after B starts each read public, at a revision above every
-// one PUB answered before that restore.
 func restoreBeforeAWriteOfPrivate(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "PUB")
@@ -295,9 +267,6 @@ func restoreBeforeAWriteOfPrivate(t *testing.T) {
 	wantAbove(t, "step 6", answers, before, "the highest revision A answered for PUB before the restore")
 }
 
-// CLOSE, closing, is written public, then the rows are restored to the snapshot taken while it was
-// closing: A's next reads and B's first reads after B starts read closing again, A's public too, at
-// a revision above every one CLOSE answered before that restore.
 func restoreOfAClosingProject(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "CLOSE")
@@ -330,10 +299,6 @@ func restoreOfAClosingProject(t *testing.T) {
 	wantAbove(t, "step 4", answers, before, "the highest revision A answered for CLOSE before the restore")
 }
 
-// /metrics counts the closing projects and reads how long the oldest has been closing: 0 and 0
-// with none, then as CLOSE and PUB are marked; CLOSE's closing_since is moved 90 seconds back,
-// which no trigger sees, and the owner's write of public on CLOSE leaves PUB, marked moments ago,
-// the oldest.
 func metricsCountTheClosingProjects(t *testing.T) {
 	const (
 		count  = "envoy_dispatch_projects_closing"
@@ -379,12 +344,7 @@ func metricsCountTheClosingProjects(t *testing.T) {
 	}
 }
 
-// B, starting over rows restored below what A answered, answers neither a read nor a write of PRIV
-// until its start raise has raised every project: the test holds AA's owner lock, which the raise
-// meets before PRIV's (it takes the keys in order), and both of B's answers wait until the test
-// lets it go, then answer above every revision PRIV answered before the restore. An answer that
-// comes while the raise waits ends the subtest, since step 4 would wait for an answer already
-// taken.
+// AA sorts before PRIV, so its held owner lock prevents B's start pass from reaching PRIV.
 func aStartingServerAnswersAfterItsStartRaise(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "AA")
@@ -448,10 +408,6 @@ func aStartingServerAnswersAfterItsStartRaise(t *testing.T) {
 	}
 }
 
-// A visibility write that is refused, or rolled back, leaves CLOSE's state row and every answer as
-// they were: a write of private on CLOSE, which is closing, through access.SetVisibility, refused
-// by the database; a write of public through it in a transaction the test rolls back; and the
-// owner's write of private through the route, which refuses it before it writes.
 func aRefusedOrRolledBackVisibilityWriteChangesNothing(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "CLOSE")
@@ -512,10 +468,6 @@ func aRefusedOrRolledBackVisibilityWriteChangesNothing(t *testing.T) {
 	}
 }
 
-// A write's answer is a revision the process served, though nothing reads the project after it:
-// PRIV, private, is written public with no read after the write, then the rows are restored to the
-// snapshot taken while it was private, at the highest revision A's reads answered; A's next answers
-// read private, above the write's answer.
 func restoreAfterAnUnreadWrite(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "PRIV")
@@ -542,10 +494,7 @@ func restoreAfterAnUnreadWrite(t *testing.T) {
 	wantAbove(t, "step 3", answers, before, "A's write answer, the highest revision A answered for PRIV before the restore")
 }
 
-// B, starting over rows restored below what A answered, answers no read of PRIV while each pass of
-// its start raise fails: AA, whose key sorts before PRIV's, holds a revision no raise can go above,
-// so each pass fails on AA before it reaches PRIV. Once AA's row is repaired, a pass succeeds, and
-// B's read answers PRIV above every revision A answered for it before the restore.
+// The first project's overflowing revision makes every pass fail before reaching PRIV.
 func aFailedStartRaiseHoldsEveryAnswer(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "AA")
@@ -586,11 +535,7 @@ func aFailedStartRaiseHoldsEveryAnswer(t *testing.T) {
 	}
 }
 
-// A membership answer is a revision the process served, though the process answered the project
-// through no other route: A reads PRIV only through the membership answers, another writer makes it
-// public with a plain statement, as an older build or another process writes it, and the rows are
-// restored to the snapshot taken while it was private; A's next membership answers read private,
-// above every one A gave before the restore.
+// No access read or routed write may set the floor on behalf of the membership answer.
 func restoreAfterAMembershipAnswerAlone(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	f.project(t, "PRIV")
@@ -619,7 +564,6 @@ func restoreAfterAMembershipAnswerAlone(t *testing.T) {
 	wantAbove(t, "step 3", answers, before, "the highest revision A's membership answers gave for PRIV before the restore")
 }
 
-// setVisibilityRevision writes key's visibility_revision alone, which fires no trigger.
 func setVisibilityRevision(t *testing.T, database *store.Store, key string, revision int64) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(),
@@ -629,14 +573,11 @@ func setVisibilityRevision(t *testing.T, database *store.Store, key string, revi
 	}
 }
 
-// visibilityFieldsFixture is the access fixture whose server, A, also admits the access account's
-// token to the membership answers and adds its gauges to registry.
 type visibilityFieldsFixture struct {
 	accessFixture
 	issuer   *serviceTokenIssuer
 	registry *metrics.Registry
-	// account is the access account's token, which the membership answers admit.
-	account string
+	account  string
 }
 
 func newVisibilityFieldsFixture(t *testing.T) visibilityFieldsFixture {
@@ -651,8 +592,6 @@ func newVisibilityFieldsFixture(t *testing.T) visibilityFieldsFixture {
 	}
 }
 
-// visibilityFieldsOptions are the settings of the fixture's servers: the access account issuer's
-// tokens verified and admitted, and the server's gauges on registry.
 func visibilityFieldsOptions(t *testing.T, issuer *serviceTokenIssuer, registry *metrics.Registry) testServerOptions {
 	t.Helper()
 	return testServerOptions{
@@ -660,9 +599,6 @@ func visibilityFieldsOptions(t *testing.T, issuer *serviceTokenIssuer, registry 
 	}
 }
 
-// startServerB starts server B on the fixture's database with A's settings and a registry of its
-// own, as a second process starts over the same rows. floorUnwaited answers B before its start
-// raise ends.
 func (f visibilityFieldsFixture) startServerB(t *testing.T, floorUnwaited bool) http.Handler {
 	t.Helper()
 	options := visibilityFieldsOptions(t, f.issuer, metrics.New())
@@ -672,10 +608,6 @@ func (f visibilityFieldsFixture) startServerB(t *testing.T, floorUnwaited bool) 
 	return handler
 }
 
-// answersOf is every answer of handler that states key's visibility and reads nothing else: GET
-// /projects/{key}/access as the owner, and GET /projects/{key}/membership for a full member and
-// for no person with the access account's token, at /api/v1 and /api/v2. An answer that is no 200,
-// or lacks one of the three fields, fails t and is left out.
 func (f visibilityFieldsFixture) answersOf(t *testing.T, handler http.Handler, key string) []visibilityFieldsAnswer {
 	t.Helper()
 	var answers []visibilityFieldsAnswer
@@ -689,8 +621,6 @@ func (f visibilityFieldsFixture) answersOf(t *testing.T, handler http.Handler, k
 	return answers
 }
 
-// membershipAnswersOf is handler's GET {version}/projects/{key}/membership for a full member and for
-// no person, with the access account's token: the answers the secrets broker reads.
 func (f visibilityFieldsFixture) membershipAnswersOf(t *testing.T, handler http.Handler, version, key string) []visibilityFieldsAnswer {
 	t.Helper()
 	var answers []visibilityFieldsAnswer
@@ -704,14 +634,12 @@ func (f visibilityFieldsFixture) membershipAnswersOf(t *testing.T, handler http.
 	return answers
 }
 
-// accountRequest is a GET of target with the access account's token.
 func (f visibilityFieldsFixture) accountRequest(target string) *http.Request {
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	request.Header.Set("Authorization", "Bearer "+f.account)
 	return request
 }
 
-// visibilityFieldsAnswer is what one answer says of a project's visibility, and what asked it.
 type visibilityFieldsAnswer struct {
 	what       string
 	membership bool
@@ -721,9 +649,7 @@ type visibilityFieldsAnswer struct {
 	VisibilityRevision int64  `json:"visibility_revision"`
 }
 
-// visibilityAnswerOf reads the visibility, the closing mark and the revision of response, which
-// what asked for. A response that is no 200, or that holds no value for one of the three, fails t
-// and answers false, so a field missing never reads as its zero.
+// Decode keys before values so a missing field cannot pass as its zero value.
 func visibilityAnswerOf(t *testing.T, what string, response *httptest.ResponseRecorder) (visibilityFieldsAnswer, bool) {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -754,14 +680,12 @@ func visibilityAnswerOf(t *testing.T, what string, response *httptest.ResponseRe
 	return answer, true
 }
 
-// noteHighest raises highest[key] to the highest revision of answers.
 func noteHighest(highest map[string]int64, key string, answers ...visibilityFieldsAnswer) {
 	for _, answer := range answers {
 		highest[key] = max(highest[key], answer.VisibilityRevision)
 	}
 }
 
-// wantAbove fails t for each of answers whose revision is not above floor, which floorIs names.
 func wantAbove(t *testing.T, step string, answers []visibilityFieldsAnswer, floor int64, floorIs string) {
 	t.Helper()
 	for _, answer := range answers {
@@ -771,7 +695,6 @@ func wantAbove(t *testing.T, step string, answers []visibilityFieldsAnswer, floo
 	}
 }
 
-// wantVisibility fails t for each of answers that does not read visibility.
 func wantVisibility(t *testing.T, step string, answers []visibilityFieldsAnswer, visibility string) {
 	t.Helper()
 	for _, answer := range answers {
@@ -781,7 +704,6 @@ func wantVisibility(t *testing.T, step string, answers []visibilityFieldsAnswer,
 	}
 }
 
-// wantClosing fails t for each of answers whose closing mark is not closing.
 func wantClosing(t *testing.T, step string, answers []visibilityFieldsAnswer, closing bool) {
 	t.Helper()
 	for _, answer := range answers {
@@ -791,8 +713,6 @@ func wantClosing(t *testing.T, step string, answers []visibilityFieldsAnswer, cl
 	}
 }
 
-// wantStored fails t for each of answers whose closing mark or revision is not the one key's state
-// row holds.
 func wantStored(t *testing.T, step string, database *store.Store, key string, answers []visibilityFieldsAnswer) {
 	t.Helper()
 	state, ok := storedVisibilityStateOf(t, database, key)
@@ -807,7 +727,6 @@ func wantStored(t *testing.T, step string, database *store.Store, key string, an
 	}
 }
 
-// storedVisibilityState is a project's row of project_visibility_states.
 type storedVisibilityState struct {
 	closing            bool
 	closingSince       *time.Time
@@ -827,7 +746,6 @@ func (s storedVisibilityState) String() string {
 	return fmt.Sprintf("closing %t, closing_since %s, revision %d", s.closing, since, s.visibilityRevision)
 }
 
-// storedVisibilityStateOf reads key's state row, failing t and answering false where it cannot.
 func storedVisibilityStateOf(t *testing.T, database *store.Store, key string) (storedVisibilityState, bool) {
 	t.Helper()
 	var state storedVisibilityState
@@ -840,7 +758,6 @@ func storedVisibilityStateOf(t *testing.T, database *store.Store, key string) (s
 	return state, true
 }
 
-// markClosing marks key closing, as a switch to private that has begun does.
 func markClosing(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `update project_visibility_states set closing = true where project_key = $1`, key)
@@ -849,7 +766,6 @@ func markClosing(t *testing.T, database *store.Store, key string) {
 	}
 }
 
-// clockMicros is the database's clock, clock_timestamp(), in microseconds, the unit of a revision.
 func clockMicros(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var micros int64
@@ -859,9 +775,6 @@ func clockMicros(t *testing.T, database *store.Store) int64 {
 	return micros
 }
 
-// projectRowsSnapshot is every project's visibility and state row, as a dump of the database holds
-// them; these and the database's clock are all the revision rule reads besides each process's
-// memory.
 type projectRowsSnapshot []projectRowSnapshot
 
 type projectRowSnapshot struct {
@@ -870,8 +783,6 @@ type projectRowSnapshot struct {
 	state      storedVisibilityState
 }
 
-// snapshotProjectRows takes every project's row, failing t for a project with no state row and
-// answering nil where it cannot read them.
 func snapshotProjectRows(t *testing.T, database *store.Store) projectRowsSnapshot {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -941,8 +852,6 @@ func restoreProjectRows(t *testing.T, database *store.Store, snapshot projectRow
 	}
 }
 
-// closingGauges reads the closing gauges' samples from registry's text answer, by metric name; a
-// gauge the answer holds no sample of is absent from the map.
 func closingGauges(t *testing.T, registry *metrics.Registry) map[string]float64 {
 	t.Helper()
 	gauges := map[string]float64{}
@@ -961,8 +870,6 @@ func closingGauges(t *testing.T, registry *metrics.Registry) map[string]float64 
 	return gauges
 }
 
-// serveConcurrently serves request on handler on a goroutine of its own once start is closed, and
-// answers the channel its response comes on.
 func serveConcurrently(handler http.Handler, start <-chan struct{}, request *http.Request) <-chan *httptest.ResponseRecorder {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {

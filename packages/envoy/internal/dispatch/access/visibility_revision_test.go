@@ -21,22 +21,12 @@ import (
 // last value or its floor, and not only the clock.
 const aheadOfTheClock = int64(1_000_000_000_000)
 
-// visibilityState is one row of project_visibility_states.
 type visibilityState struct {
 	Closing      bool
 	ClosingSince *time.Time
 	Revision     int64
 }
 
-// TestVisibilityRevisionRule holds the database's write rule of a project's closing mark and
-// visibility revision, and access's raises and served floor over it. Every write of a visibility
-// or a closing mark raises the revision above its last value and above the database clock in
-// microseconds, whoever writes it, plain SQL included; a write of public ends the closing; a
-// private project is never closing; every project has its state row from its insert on, and one
-// with none is a fault each read and raise answers. The raise of every project waits for each
-// project's owner lock up to its bound and tries a project whose wait ran out once more after the
-// others. ReadAtServedRevision answers nothing before the start raise is done, and never below the
-// highest revision its process answered for the project.
 func TestVisibilityRevisionRule(t *testing.T) {
 	ctx := context.Background()
 	viewer := viewerArg(t, *model.ServerViewer)
@@ -361,9 +351,6 @@ func TestVisibilityRevisionRule(t *testing.T) {
 	})
 }
 
-// readBelowTheFloor holds ReadAtServedRevision to the floor of key, a project read answers below
-// it: the answer comes from a second read, after one raise, at a revision above the floor, with the
-// row's closing mark, and is what the row then holds and what served records.
 func readBelowTheFloor[T any](t *testing.T, database *store.Store, served *ServedRevisions, key string, read func(context.Context) (T, error), revision func(T) int64, closing func(T) bool, wantClosing bool) {
 	t.Helper()
 	floor := stateOf(t, database, key).Revision + aheadOfTheClock
@@ -393,7 +380,6 @@ func readBelowTheFloor[T any](t *testing.T, database *store.Store, served *Serve
 
 func accessRevision(answer model.ProjectAccess) int64 { return answer.VisibilityRevision }
 
-// raiseIn runs RaiseVisibilityRevision on key in a transaction of its own.
 func raiseIn(ctx context.Context, database *store.Store, key string, above int64) (int64, error) {
 	var raised int64
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -404,7 +390,6 @@ func raiseIn(ctx context.Context, database *store.Store, key string, above int64
 	return raised, err
 }
 
-// holdOwnerLock takes key's owner lock in a transaction the caller ends.
 func holdOwnerLock(t *testing.T, database *store.Store, key string) pgx.Tx {
 	t.Helper()
 	holder, err := database.Pool.Begin(context.Background())
@@ -470,7 +455,6 @@ func revisionsOf(t *testing.T, database *store.Store) map[string]int64 {
 	return revisions
 }
 
-// clockMicros is the database's clock in microseconds, the unit of a revision.
 func clockMicros(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var clock int64

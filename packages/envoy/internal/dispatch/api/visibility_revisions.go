@@ -13,31 +13,19 @@ import (
 // other project's raise.
 const startRaiseLockBound = 5 * time.Second
 
-// startRaiseRetry is how long the start raise waits on the server's poll clock after a pass that
-// failed before it tries again.
 const startRaiseRetry = time.Second
 
 // closingGaugeReadBound bounds the closing gauges' read of the database at each scrape, so a
 // database that does not answer holds no scrape for longer.
 const closingGaugeReadBound = 2 * time.Second
 
-// serverVisibilityState holds what the answers that state a project's visibility read to answer
-// its visibility revision never below one this process answered.
 type serverVisibilityState struct {
-	// revisions is the highest visibility revision this process answered for each project, and
-	// whether its start raise is done (startServedRevisions); register makes it. A server a test
-	// builds directly (directServer) has none, which reads as ready and as 0 for every project.
 	revisions *access.ServedRevisions
 }
 
-// startServedRevisions raises every project's visibility revision once, as detached work on the
-// server's lifetime, and no answer that states a project's visibility leaves the process before it
-// is done (access.ServedRevisions.Await): the process remembers nothing it answered yet, and a
-// restore of the database may have put back rows below what an earlier process answered. Every
-// revision answered before is below the database clock now, and the raise sets each project's
-// above that clock. A pass that fails is logged and tried again startRaiseRetry later; the floor
-// is ready once one pass succeeds, and never when the lifetime ends first. A server with no store
-// has nothing to raise, and its floor is ready at once.
+// A new process remembers no served revisions, so it raises every project before answering one.
+// A failed pass must not release the floor: a database restore may have left later keys below
+// revisions an earlier process served.
 func (s *server) startServedRevisions() {
 	s.revisions = access.NewServedRevisions()
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
@@ -65,13 +53,8 @@ func (s *server) startServedRevisions() {
 	})
 }
 
-// registerClosingGauges adds to registry the two gauges of the projects whose switch to private is
-// closing, with no label: envoy_dispatch_projects_closing, how many, and
-// envoy_dispatch_projects_closing_oldest_seconds, how long the oldest has been, in whole seconds.
-// Both come from one read of the database at each scrape (access.ClosingProjects), so they are the
-// same on every process. A read that fails is logged and writes no sample of either, so a reader
-// sees both series absent rather than a number nothing read. A nil registry, or a server with no
-// store, adds none.
+// Every process reads the same database, so alerts aggregate these gauges with max, not sum.
+// A failed read omits both samples rather than reporting a count that was not observed.
 func (s *server) registerClosingGauges(registry *metrics.Registry) {
 	if registry == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return

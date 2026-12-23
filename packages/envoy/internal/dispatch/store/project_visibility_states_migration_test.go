@@ -7,9 +7,6 @@ import (
 
 const projectVisibilityStatesVersion = 20261223014010
 
-// TestTheProjectVisibilityStatesMigrationFillsEveryProject: the migration gives each project that
-// exists before it its state row, not closing, at a revision above the database clock read before
-// it ran, so no project the release before wrote answers the missing-row fault.
 func TestTheProjectVisibilityStatesMigrationFillsEveryProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -1,39 +1,7 @@
--- A project's closing mark and visibility revision, one row for each project, which every answer
--- that states the project's visibility reads in the same statement as the project
--- (access.ReadProject, access.Answer). closing is true while the project's switch to private is
--- closing: its visibility still reads public, and every Envoy delivery path treats it as private;
--- closing_since is when it began, the age a gauge reads, and the check holds the two together.
--- visibility_revision is an integer of microseconds that rises at each write of the project's
--- visibility or closing mark and at each Dispatch process's start
--- (access.RaiseEveryVisibilityRevision); no process answers below one it answered, also after a
--- restore of the database (access.ServedRevisions).
---
--- The rule is the database's, so every writer keeps it: an older build in a rollout, a rollback
--- image, cmd/dispatch-seed and a plain SQL statement. next_visibility_revision is every raise:
--- above the row's last value, above a floor the caller has served and above the database clock in
--- microseconds, which keeps a revision below 2^53, so a JavaScript reader reads it exactly.
--- projects_visibility_state_made gives each new project its row. projects_visibility_written
--- raises the row at each statement that sets projects.visibility, whatever it writes, ends the
--- closing at a write of public, and refuses a write of private on a closing project; it reads
--- closing in its own update, under the state row's lock, so it sees a closing that committed while
--- it waited. project_visibility_states_closing_written raises the row at each write of closing,
--- an insert included, stamps closing_since where the row starts closing, and refuses a row that
--- starts closing on a project that is not public. A closing project's switch to private therefore
--- writes closing false before the visibility, in one transaction. A statement that sets only
--- visibility_revision or closing_since fires none of the triggers. A project with no state row is
--- a fault, never a project at revision 0: a write of its visibility raises an error naming it, and
--- each read answers access.ErrProjectVisibilityStateMissing.
---
--- A new table, functions and triggers, filled from projects at the end: no existing row is
--- rewritten. The foreign key and the trigger creations take SHARE ROW EXCLUSIVE on projects until
--- the migration commits, which holds off writes of projects for the migration's length and no
--- read of them, and keeps any project from being inserted between the insert trigger and the fill.
--- The release before this one neither reads nor writes the table, and never writes closing, so no
--- rule of the table refuses a write it makes, while its project inserts and visibility writes fire
--- the triggers and keep the table whole; the foreign key's on delete cascade keeps its project
--- deletes working. Each wait for a lock ends at the 500 ms lock_timeout below, applying nothing,
--- and the runner applies the migration again. A rollback is an image change: the table, its
--- functions and its triggers stay and keep working under the earlier build.
+-- Database triggers keep every visibility writer consistent, including an older serving build
+-- and plain SQL. An image rollback leaves these additive rules in place.
+-- Creating the triggers takes SHARE ROW EXCLUSIVE on projects until commit, blocking writes but
+-- not reads and preventing an insert between trigger creation and the fill.
 set local lock_timeout = '500ms';
 
 create table project_visibility_states (
