@@ -137,7 +137,9 @@ type startupState struct {
 	waitCancel func()
 	// stopGitHubRate stops the rate publisher and waits for its final flush, which ends by the
 	// serving exit deadline, before NATS closes.
-	stopGitHubRate   func()
+	stopGitHubRate func()
+	// exitDeadline is serveUntilStopped's exit deadline, zero until serving stops.
+	exitDeadline     time.Time
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background
@@ -179,7 +181,7 @@ type startupLeases struct {
 
 type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
-	ciServing <-chan struct{}
+	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
 	factsEvents, factsState, factsChanges             <-chan struct{}
