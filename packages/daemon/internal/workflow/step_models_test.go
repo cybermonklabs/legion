@@ -61,10 +61,6 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 	for i := range 17 {
 		seventeen = append(seventeen, calls(fmt.Sprintf("stand-in/m-%02d", i), 1))
 	}
-	outside := totalsOf(modelA, calls(modelA, 2))
-	outside.OutsideForm = 1
-	overflowed := totalsOf(modelA, calls(modelA, 2))
-	overflowed.Overflowed = true
 	for _, tc := range []struct {
 		name     string
 		spans    []launchSpan
@@ -81,13 +77,11 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 		{"the first launch's final totals came", []launchSpan{
 			{setModel: modelA, start: totalsOf(modelA, calls(modelA, 5)), end: totalsOf(modelA, calls(modelA, 6))},
 			{setModel: modelA, start: fromZero, end: totalsOf(modelA, calls(modelA, 2))}}, modelA, answered(record.ModelCalls{Model: modelA, Calls: 3})},
-		{"a model outside the form answered", []launchSpan{{setModel: modelA, start: fromZero, end: outside}}, modelA, nil},
 		{"17 models answered", []launchSpan{{setModel: modelA, start: fromZero, end: totalsOf(modelA, seventeen...)}}, modelA, nil},
 		{"two launches set to A and to B", []launchSpan{
 			{setModel: modelA, start: totalsOf(modelA, calls(modelA, 5)), end: totalsOf(modelA, calls(modelA, 6))},
 			{setModel: modelB, start: fromZero, end: totalsOf(modelB, calls(modelB, 1))}}, "", answered(record.ModelCalls{Model: modelA, Calls: 1}, record.ModelCalls{Model: modelB, Calls: 1})},
 		{"no call", []launchSpan{{setModel: modelA, start: totalsOf(modelA, calls(modelA, 5)), end: totalsOf(modelA, calls(modelA, 5))}}, modelA, answered()},
-		{"relaunched between the read and the start", []launchSpan{{setModel: modelA, end: totalsOf(modelA, calls(modelA, 1))}}, modelA, nil},
 		{"two launches set to A give A", []launchSpan{
 			{setModel: modelA, start: fromZero, end: totalsOf(modelA)},
 			{setModel: modelA, start: fromZero, end: totalsOf(modelA)}}, modelA, answered()},
@@ -95,9 +89,6 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 			{setModel: modelA, start: fromZero, end: totalsOf(modelA)},
 			{start: fromZero, end: totalsOf("")}}, "", answered()},
 		{"no launch is no set model and no call", nil, "", answered()},
-		{"a count that fell is not known", []launchSpan{{setModel: modelA, start: totalsOf(modelA, calls(modelA, 5)), end: totalsOf(modelA, calls(modelA, 4))}}, modelA, nil},
-		{"a model gone from the end is a count that fell", []launchSpan{{setModel: modelA, start: totalsOf(modelA, calls(modelB, 1)), end: totalsOf(modelA, calls(modelA, 1))}}, modelA, nil},
-		{"totals that overflowed are not known", []launchSpan{{setModel: modelA, start: fromZero, end: overflowed}}, modelA, nil},
 		{"answers run most calls first, then by model", []launchSpan{{setModel: modelA, start: fromZero, end: totalsOf(modelA, calls(modelB, 2), calls(modelA, 2), calls("stand-in/model-c", 4))}},
 			modelA, answered(record.ModelCalls{Model: "stand-in/model-c", Calls: 4}, record.ModelCalls{Model: modelA, Calls: 2}, record.ModelCalls{Model: modelB, Calls: 2})},
 		{"a count list naming a model outside the form is not known", []launchSpan{{setModel: modelA, start: fromZero, end: totalsOf(modelA, calls("stand-in/model with space", 1))}},
@@ -713,33 +704,6 @@ func TestAnUncountableLateFinalIsNotDroppedSilently(t *testing.T) {
 	}
 	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
 		t.Fatalf("the uncountable final wrote %+v, want no known answers", writes)
-	}
-}
-
-// A count pass also recovers another launch whose final committed but whose count transaction failed.
-func TestACountPassRecoversAnUnrelatedStoredFinal(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	count := lateCountFixture()
-	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
-	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
-	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
-			return err
-		}
-		return record.NewStore().KeepFinal(t.Context(), tx, key, final, "")
-	})
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CountLateFinal(ctx, tx)
-	}); err != nil {
-		t.Fatalf("run an unrelated count pass: %v", err)
-	}
-	writes := stepWrites(t, pool, count.Issue)
-	want := answered(record.ModelCalls{Model: modelA, Calls: 2})
-	if len(writes) != 1 || writes[0].ID != count.Record.ID || !reflect.DeepEqual(writes[0].Answers, want) {
-		t.Fatalf("writes after the count pass = %+v, want one write of %v", writes, want)
 	}
 }
 

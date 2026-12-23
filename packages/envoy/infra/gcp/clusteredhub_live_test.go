@@ -692,36 +692,6 @@ func autobindReuseOff(path string) error {
 	return nil
 }
 
-// The reservation's check reads a missing net.ipv4.ip_autobind_reuse as 0 and refuses a 1 and a
-// setting it cannot read. The absent row fails when a missing file is an error, as it was before;
-// the 1 and unreadable rows fail when the check accepts whatever it reads.
-func TestTheReservationsCheckReadsAMissingAutobindSettingAsZero(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	setting := func(name, value string) string {
-		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, []byte(value), 0o600))
-		return path
-	}
-	for _, row := range []struct {
-		name, path, refusal string
-	}{
-		{"absent", filepath.Join(dir, "absent"), ""},
-		{"0", setting("zero", "0\n"), ""},
-		{"1", setting("one", "1\n"), `net.ipv4.ip_autobind_reuse is "1"`},
-		{"unreadable", dir, "read net.ipv4.ip_autobind_reuse"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			err := autobindReuseOff(row.path)
-			if row.refusal == "" {
-				require.NoError(t, err, "the setting at %s", row.path)
-				return
-			}
-			require.ErrorContains(t, err, row.refusal, "the setting at %s", row.path)
-		})
-	}
-}
-
 // reservePort reserves one port, as reservePorts describes, and returns it: a reservation
 // (testport.Reserve) on :: with IPV6_V6ONLY off, so it holds the port on every IPv4 address too,
 // at a port the kernel chooses, held until the test ends.

@@ -25,5 +25,5 @@ go_test(
     deadline = 900,  # keep
     embed = [":redact"],
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/testport"],
+    deps = ["//packages/envoy/testport"],
 )

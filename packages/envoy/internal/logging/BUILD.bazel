@@ -14,5 +14,5 @@ go_test(
         "logging_test.go",
     ],
     embed = [":logging"],
-    deps = ["//packages/envoy/internal/logtest"],
+    deps = ["//packages/envoy/logtest"],
 )

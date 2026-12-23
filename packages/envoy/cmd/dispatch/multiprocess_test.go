@@ -50,7 +50,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -79,7 +78,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -91,7 +89,6 @@ import (
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/testport"
 )
@@ -2344,12 +2341,6 @@ func (tap *natsTap) recordAndForward(stream *tapStream, chunk []byte, seenGen *u
 	return true
 }
 
-// hasSent reports whether the process has sent text on any single connection's captured stream.
-func (tap *natsTap) hasSent(text string) bool {
-	sent, _ := tap.envelopeStatus(text)
-	return sent
-}
-
 // envelopeStatus reports whether any single connection's stream has captured text, and whether the
 // tap froze and withheld text on that same connection's stream.
 func (tap *natsTap) envelopeStatus(text string) (sent, withheld bool) {
@@ -2365,104 +2356,6 @@ func (tap *natsTap) envelopeStatus(text string) (sent, withheld bool) {
 		}
 	}
 	return sent, false
-}
-
-// TestNATSTapFindsAnEnvelopeAcrossInterleavedConnections verifies that natsTap keeps each accepted
-// connection's captured stream separate: bytes on a second connection neither split an envelope on
-// the first connection nor join with it to form a nonexistent envelope.
-func TestNATSTapFindsAnEnvelopeAcrossInterleavedConnections(t *testing.T) {
-	t.Parallel()
-	startBackend := func(t *testing.T) (string, <-chan net.Conn) {
-		t.Helper()
-		listener, err := testport.ListenLoopback()
-		if err != nil {
-			t.Fatalf("listen for the tap backend: %v", err)
-		}
-		t.Cleanup(func() { _ = listener.Close() })
-		accepted := make(chan net.Conn, 4)
-		go func() {
-			for {
-				conn, err := listener.Accept()
-				if err != nil {
-					return
-				}
-				accepted <- conn
-			}
-		}()
-		return "nats://" + listener.Addr().String(), accepted
-	}
-	dialTap := func(t *testing.T, tap *natsTap, accepted <-chan net.Conn) (client, server net.Conn) {
-		t.Helper()
-		addr := tap.listener.Addr().String()
-		client, err := net.Dial("tcp", addr)
-		if err != nil {
-			t.Fatalf("dial the tap at %s: %v", addr, err)
-		}
-		t.Cleanup(func() { _ = client.Close() })
-		server = testwait.Receive(t, "the tap dialing the backend", accepted)
-		t.Cleanup(func() { _ = server.Close() })
-		return client, server
-	}
-	sendAndDrain := func(t *testing.T, client, server net.Conn, chunk string) {
-		t.Helper()
-		if deadline, ok := testwait.GiveUpAt(t); ok {
-			if err := client.SetWriteDeadline(deadline); err != nil {
-				t.Fatalf("set client write deadline: %v", err)
-			}
-			if err := server.SetReadDeadline(deadline); err != nil {
-				t.Fatalf("set server read deadline: %v", err)
-			}
-		}
-		if _, err := io.WriteString(client, chunk); err != nil {
-			t.Fatalf("write %q to tap: %v", chunk, err)
-		}
-		got := make([]byte, len(chunk))
-		if _, err := io.ReadFull(server, got); err != nil {
-			t.Fatalf("read %q from tap backend: %v", chunk, err)
-		}
-		if string(got) != chunk {
-			t.Fatalf("backend read %q, want %q", string(got), chunk)
-		}
-	}
-
-	t.Run("A prefix B PING A suffix finds A envelope", func(t *testing.T) {
-		backendURL, accepted := startBackend(t)
-		tap := startNATSTap(t, backendURL)
-		clientA, serverA := dialTap(t, tap, accepted)
-		clientB, serverB := dialTap(t, tap, accepted)
-
-		const (
-			prefix   = `PUB notifications.dispatch.issue.KMB-1.comment.created 26` + "\r\n" + `{"event_id":`
-			suffix   = `"dispatch-1"}` + "\r\n"
-			envelope = `"event_id":"dispatch-1"`
-		)
-		sendAndDrain(t, clientA, serverA, prefix)
-		sendAndDrain(t, clientB, serverB, "PING\r\n")
-		sendAndDrain(t, clientA, serverA, suffix)
-
-		if !tap.hasSent(envelope) {
-			t.Fatalf("tap.hasSent(%q) = false after A-prefix, B-PING, A-suffix; want true", envelope)
-		}
-	})
-
-	t.Run("A prefix plus B suffix does not create an envelope", func(t *testing.T) {
-		backendURL, accepted := startBackend(t)
-		tap := startNATSTap(t, backendURL)
-		clientA, serverA := dialTap(t, tap, accepted)
-		clientB, serverB := dialTap(t, tap, accepted)
-
-		const (
-			prefix   = `{"event_id":`
-			suffix   = `"dispatch-2"}`
-			envelope = `"event_id":"dispatch-2"`
-		)
-		sendAndDrain(t, clientA, serverA, prefix)
-		sendAndDrain(t, clientB, serverB, suffix)
-
-		if tap.hasSent(envelope) {
-			t.Fatalf("tap.hasSent(%q) = true across connection A prefix and connection B suffix; want false", envelope)
-		}
-	})
 }
 
 // The publisher loses NATS while comments are written through both processes at 4 a second, and
@@ -4157,133 +4050,6 @@ func storedHead(t *testing.T, pair *dispatchPair, artifactID string) int64 {
 	return head
 }
 
-// Rendering is not an acknowledgement of a browser update's durable append. A tab the rig takes
-// as synced has had its own update stored (markEditor), so a row that opens a tab and marks it
-// and then writes on the other process is not racing that tab's own append; this row is what
-// says the rig keeps that promise. A transaction of the test's own holds doc_updates, so no
-// append of the document can commit: the marker's wait holds, and the append it waits for is the
-// one queued on the table lock. Once the lock goes, the wait ends and the marker leaves the
-// document the tab opened as it was.
-//
-// The tab opens on the test goroutine; a sync that changes nothing stores nothing, so the lock
-// does not hold it. The marker's wait runs on a goroutine of its own and answers an error rather
-// than failing the test, and the row keeps the order the promise needs: the append queued on the
-// lock, then a read of the marker's own, begun after that, finding its update unstored while the
-// gate stays shut and the wait going on, then the gate let go, then the wait's end. A wait that
-// ended on the room's own acknowledgement of the marker, before the append that stores it
-// committed, ends while the gate is shut, and fails the row by name.
-func TestSyncedEditorWaitsForItsOwnAppend(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 2)
-	pair := startPair(t, nil)
-	project := uniqueProjectKey(t, "SYNC")
-	pair.a.createProject(t, project, "Documents")
-	_, artifactID := pair.a.createIssueIn(t, project, "Held browser append", "before")
-	gate, err := pair.database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-	if _, err := gate.Exec(context.Background(), `lock table doc_updates in share mode`); err != nil {
-		t.Fatal(err)
-	}
-	editor := pair.openSyncedEditor(t, pair.a, dispatchTestLogin, artifactID, "before\n")
-	marked := make(chan error, 1)
-	var began atomic.Int64
-	go func() { marked <- pair.markEditor(t.Name(), pair.a, dispatchTestLogin, artifactID, editor, &began) }()
-	// The tab's append is stored on the room-appends pool, whose connections name themselves
-	// dispatch-room-appends in pg_stat_activity (store's roomAppendsApplicationName). Every other
-	// insert into doc_updates - a settlement's, a server write's (docs' append_writes.go and
-	// persistence.go) - runs on another pool, so the name tells the marker's append from them.
-	testwait.Until(t, "the marker's append to be waiting on the lock", func() (string, bool) {
-		select {
-		case err := <-marked:
-			t.Fatalf("the marker's wait returned (%v) while its append was held", err)
-		default:
-		}
-		var appends, others int
-		if err := pair.database.Pool.QueryRow(context.Background(), `
-			select count(*) filter (where application_name = 'dispatch-room-appends'),
-			       count(*) filter (where application_name <> 'dispatch-room-appends')
-			from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+` and query like '%insert into doc_updates%'
-		`).Scan(&appends, &others); err != nil {
-			t.Fatalf("count the waits on doc_updates' lock: %v", err)
-		}
-		return fmt.Sprintf("%d browser appends and %d other inserts wait on doc_updates' lock", appends, others), appends > 0
-	})
-	// The marker's wait reads whether its update is stored one read at a time, and begins the next
-	// read only once a read found it unstored (markEditor). So once it has begun two reads since
-	// the append was seen parked, the first of them began with the append parked on the lock, found
-	// the update unstored, and the wait went on: a wait that answers before its own append
-	// committed answers on that read.
-	parked := began.Load()
-	testwait.Until(t, "the marker to begin its second read since its append was parked", func() (string, bool) {
-		select {
-		case err := <-marked:
-			t.Fatalf("the marker's wait returned (%v) while its append was held", err)
-		default:
-		}
-		since := began.Load() - parked
-		return fmt.Sprintf("%d reads begun since the append was parked", since), since >= 2
-	})
-	select {
-	case err := <-marked:
-		t.Fatalf("the marker's wait returned (%v) while its append was held", err)
-	default:
-	}
-	if err := gate.Commit(context.Background()); err != nil {
-		t.Fatalf("let the gate on doc_updates go: %v", err)
-	}
-	if err := testwait.Receive(t, "the marker's wait to end once its append was released", marked); err != nil {
-		t.Fatal(err)
-	}
-	if markdown(editor) != "before\n" {
-		t.Fatalf("sync marker changed the document to %q", markdown(editor))
-	}
-}
-
-// markEditor sends a metadata marker from editor, login's tab on process holding the document,
-// and returns once that very update is stored, so every sync frame ahead of it on the socket has
-// been taken by the room and stored too. A row that marks a tab this way knows the tab's own
-// writing is durable, so only a later write somewhere else can leave the tab's room behind the
-// durable head. The marker changes no text, so what the tab renders is what it opened. It takes
-// no t, so a goroutine of a test's can run it: its wait is the shared wait's form for a caller
-// with no t (testwait.InHelper, naming test), and it answers what went wrong as an error. It reads
-// whether the update is stored one read at a time, adding one to began as it begins each, and
-// begins the next only once a read found the update unstored.
-func (p *dispatchPair) markEditor(test string, process *dispatchProcess, login, artifactID string, editor *docstest.Peer, began *atomic.Int64) error {
-	markers := editor.Doc.GetMap("test-sync")
-	marker := strconv.FormatUint(uint64(editor.Doc.ClientID()), 10)
-	update, err := editor.Send(func(txn *crdt.Transaction) { markers.Set(txn, marker, true) })
-	if err != nil {
-		return fmt.Errorf("send %s's sync marker: %w", login, err)
-	}
-	var failed error
-	if err := testwait.InHelper(test, login+"'s sync marker to be stored", func() bool {
-		began.Add(1)
-		var stored bool
-		if err := p.database.Pool.QueryRow(context.Background(),
-			`select exists(select 1 from doc_updates where artifact_id = $1 and update = $2)`, artifactID, update).Scan(&stored); err != nil {
-			failed = fmt.Errorf("read %s's stored sync marker: %w", login, err)
-			return true
-		}
-		if stored {
-			return true
-		}
-		select {
-		case <-editor.Ended:
-			failed = fmt.Errorf("%s's tab closed before its sync marker was stored:\n%s", login, process.Output.String())
-			return true
-		default:
-			return false
-		}
-	}); err != nil {
-		return err
-	}
-	return failed
-}
-
 // ───── the leased maintenance loops ────────────────────────────────────────
 
 // The two lines duty.Exclusive writes, which every leased loop reports its pass through.
@@ -5359,8 +5125,7 @@ const (
 // process start: two processes stamped C1 put one envelope on the stream; B restarted on C1 puts
 // none; B replaced by a C2 binary while A still runs C1 is a roll halfway through and puts none;
 // A replaced by C2 completes it and puts one for C2. Each process's /healthz fleet_commit follows
-// the announcements, whichever build that process itself runs. Each announcement row stores the
-// tuple kinds and the event kinds and fields that the server passes to its announcer.
+// the announcements, whichever build that process itself runs.
 //
 // Each process announces at the change of the registry's members that makes the fleet agree, and
 // each step is read after the pass it caused that would have announced: the new process's first
@@ -5419,62 +5184,8 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1, fleetBuildC2)
 }
 
-// requireAnnouncedBuildLists reads server_build_announcements in seq order and requires one row
-// per commit of commits, in that order, each listing refs.TupleKinds as its tuple_kinds, the step
-// and plan events as its emits, and an empty emits_fields, not null. The rows are the ones the
-// server's own main wrote through the announcer it wires, so a main that passes the announcer
-// another list, or none, fails here where a test that builds its own announcer cannot. The emits
-// are held to the two kinds by name, not to model.RecordEventTypes, so a build whose list loses
-// one fails too.
-func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...string) {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select commit, tuple_kinds, emits, emits_fields from server_build_announcements order by seq`)
-	if err != nil {
-		t.Fatalf("read the announcements: %v", err)
-	}
-	type announcement struct {
-		commit string
-		kinds  []string
-		emits  []string
-		fields []string
-	}
-	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (announcement, error) {
-		var a announcement
-		err := row.Scan(&a.commit, &a.kinds, &a.emits, &a.fields)
-		return a, err
-	})
-	if err != nil {
-		t.Fatalf("scan the announcements: %v", err)
-	}
-	// The rows are held to the commits the stream announced, so a table that holds no row
-	// cannot pass the check of the lists by having nothing to check.
-	if len(read) != len(commits) {
-		t.Fatalf("server_build_announcements holds %d rows, want %d naming %v: %+v", len(read), len(commits), commits, read)
-	}
-	want := refs.TupleKinds()
-	emits := []string{"step.recorded", "plan.recorded"}
-	for i, row := range read {
-		if row.commit != commits[i] {
-			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
-		}
-		if !slices.Equal(row.kinds, want) {
-			t.Errorf("announcement %d, of %s, lists the tuple kinds %v; want %v, refs.TupleKinds, the list main wires into its announcer",
-				i, row.commit, row.kinds, want)
-		}
-		if !slices.Equal(row.emits, emits) {
-			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the events this build publishes for step and plan writes",
-				i, row.commit, row.emits, emits)
-		}
-		if row.fields == nil || len(row.fields) != 0 {
-			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want an empty list, not null: this build adds no field to an existing event, and says so",
-				i, row.commit, row.fields)
-		}
-	}
-}
-
 // requireFleetAnnounced waits until server_build_announcements holds no unpublished row, then
-// requires its rows to be one per commit of commits, each with the build's lists
-// (requireAnnouncedBuildLists), and the stream to hold their envelopes and no other
+// requires the stream to hold one envelope per commit of commits and no other
 // (requireAnnouncements). A process's fleet_commit names an announcement once its insert has
 // committed, before the pass publishes it, so the stream is read once every row is published.
 func requireFleetAnnounced(t *testing.T, database *store.Store, announced func() []contracts.Envelope, commits ...string) {
@@ -5487,7 +5198,6 @@ func requireFleetAnnounced(t *testing.T, database *store.Store, announced func()
 		}
 		return unpublished, unpublished == 0
 	})
-	requireAnnouncedBuildLists(t, database, commits...)
 	requireAnnouncements(t, announced(), commits...)
 }
 

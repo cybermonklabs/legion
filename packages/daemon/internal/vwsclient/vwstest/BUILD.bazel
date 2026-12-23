@@ -6,8 +6,8 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/vwsclient/vwstest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/vwsclient/vwsv1",
+        "//packages/envoy/testtmp",
         "@org_golang_google_protobuf//proto",
     ],
 )

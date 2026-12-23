@@ -1,8 +1,8 @@
 # A test in a daemon package that states the rule runs beside the others
 
-Eight packages of `packages/daemon` hold to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other) in every build, the live drivers behind `//go:build e2e` of `internal/daemon` included:
-`internal/daemon`, `internal/workflow`, `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion`, `internal/ghroute` and `internal/admit`.
-Each `TestMain` sets how many run at once (`daemonTestParallelism`, `workflowTestParallelism`, `storeTestParallelism` and `admitTestParallelism` 4, `sandboxTestParallelism`, `workspaceTestParallelism`, `cmdTestParallelism` and `ghrouteTestParallelism` 8).
+Seven packages of `packages/daemon` hold to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other) in every build, the live drivers behind `//go:build e2e` of `internal/daemon` included:
+`internal/daemon`, `internal/workflow`, `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `internal/ghroute` and `internal/admit`.
+Each `TestMain` sets how many run at once (`daemonTestParallelism`, `workflowTestParallelism`, `storeTestParallelism` and `admitTestParallelism` 4, `sandboxTestParallelism`, `workspaceTestParallelism` and `ghrouteTestParallelism` 8).
 Each test of `internal/daemon` already has a database of its own (a clone of the package's template, `testDSN` and `isolatedOutboxPool`), its own ports and state directory, and a NATS server of the package's pool (`internal/testnats`);
 each test of `internal/workflow` drives its engine over a clone of its own (`migratedPool`) or renders text from values of its own, and each of `internal/admit` drives admission over a clone of its own (`migratedPool`) or judges values of its own, its one NATS test holding a server of `internal/testnats`' pool alone;
 each of `internal/store` opens a database of its own, and each of `internal/runtime/sandbox` drives a rig of its own (`newRig`).

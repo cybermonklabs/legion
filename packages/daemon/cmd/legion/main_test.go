@@ -155,7 +155,7 @@ func TestMain(m *testing.M) {
 	// An operator's NATS nkey seed, either seed's _FILE pointer, or the daemon's service token's
 	// file (NATS_DAEMON_SERVICE_TOKEN_FILE) reaches no test here and no run of this binary as
 	// `legion`: a test that means to hand one over sets it itself. They are cleared before anything
-	// else, so the snapshot below records NATS_NKEY_SEED_FILE as absent (environment_test.go).
+	// else.
 	for _, name := range []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_DAEMON_NKEY_SEED", "NATS_DAEMON_NKEY_SEED_FILE", "NATS_DAEMON_SERVICE_TOKEN_FILE"} {
 		os.Unsetenv(name)
 	}
@@ -264,10 +264,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	// environment_test.go reads these variables again once every serial test has run, so the
-	// snapshot is taken here, ahead of MustGuard, the first thing after the clearing above that
-	// changes this binary's own environment.
-	snapshotStartupEnvironment()
 	// The tests run real git and jj, in-process and as children (fixtureenv.MustGuard).
 	// LEGION_GH_PATH is kept: it names the real gh a capture test runs, a binary and no credential.
 	fixtureenv.MustGuard("LEGION_GH_PATH")

@@ -39,6 +39,7 @@ go_test(
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
+        "//packages/envoy/githubtest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/envoy",
@@ -49,7 +50,6 @@ go_test(
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/githubtest",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//pgconn",
     ],

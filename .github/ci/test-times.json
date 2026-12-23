@@ -1472,10 +1472,6 @@
       "uncached_seconds": 0.1,
       "uncached_runs": ["50592398535", "50601219288"]
     },
-    "//packages/daemon/internal/repocache/fakegcs:fakegcs_test": {
-      "uncached_seconds": 3,
-      "uncached_runs": ["50592398535"]
-    },
     "//packages/daemon/internal/repocache:repocache_test": {
       "uncached_seconds": 85,
       "uncached_runs": ["50592398535", "50601219288"]
@@ -1610,6 +1606,14 @@
     },
     "//packages/daemon/internal/testpg:testpg_test": {
       "uncached_seconds": 13.4,
+      "uncached_runs": ["50592398535", "50601219288"]
+    },
+    "//packages/daemon/internal/testport:testport_test": {
+      "uncached_seconds": 0.1,
+      "uncached_runs": ["50592398535"]
+    },
+    "//packages/daemon/internal/testtmp:testtmp_test": {
+      "uncached_seconds": 6.9,
       "uncached_runs": ["50592398535", "50601219288"]
     },
     "//packages/daemon/internal/testtypes:testtypes_test": {

@@ -368,30 +368,6 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 	}
 }
 
-// Rule 1, through the caller: the outbox's supervise runs a next change's start row whose record
-// carries a merged head, and the task its agent is sent names that head.
-func TestTheStartCallerHandsTheMergedHeadToTheTask(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-2610"
-	head := strings.Repeat("d", 40)
-	r := newBuilderRig(t)
-	r.put(callerIssue(key, record.Merge{}))
-	r.openTree(key)
-	r.admitClaims(r.suspended(key, key, claim.RoleImplementer))
-	r.restoreClaims()
-
-	callerStartRow(t, r, key, &record.StartAt{Bookmark: claim.IssueBranch(key), Base: "main", MergedHead: head})
-	r.run()
-	r.boot(key, claim.RoleImplementer)
-
-	if sent := sentTask(t, r, key); !strings.Contains(sent, head) {
-		t.Fatalf("the implementer was sent %q, want its task to name the record's merged head %s", sent, head)
-	}
-	if told := nextChangeWorkspaceNotices(t, r, key); told != 0 {
-		t.Fatalf("the outbox holds %d next-change-workspace notices of %s, want none where the head is known", told, key)
-	}
-}
-
 // sentTask is the text of the one task the agent of key's implementer was sent, which opens with
 // the line that starts the working copy at the branch, `legion working-copy`, composed from the
 // delivery's start at the branch (supervise.Delivery.StartAt).

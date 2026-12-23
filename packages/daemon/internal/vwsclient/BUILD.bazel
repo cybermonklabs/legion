@@ -16,9 +16,9 @@ go_test(
     srcs = ["client_test.go"],
     embed = [":vwsclient"],
     deps = [
-        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/vwsclient/vwstest",
         "//packages/daemon/internal/vwsclient/vwsv1",
+        "//packages/envoy/testtmp",
         "@org_golang_google_protobuf//proto",
     ],
 )

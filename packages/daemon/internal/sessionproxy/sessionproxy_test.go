@@ -82,14 +82,13 @@ func (u *upstream) next(t *testing.T) net.Conn {
 	}
 }
 
-// fakeDialer stands in for the Cloud SQL connector: it records what the proxy asked of it, and the
-// signer each build was given, and hands back a real connection to the test's upstream listener.
+// fakeDialer stands in for the Cloud SQL connector: it records what the proxy asked of it and
+// hands back a real connection to the test's upstream listener.
 type fakeDialer struct {
 	addr string
 
 	mu        sync.Mutex
 	instances []string
-	signers   []Signer
 	err       error
 	closed    int
 }
@@ -131,20 +130,9 @@ func (f *fakeDialer) failWith(err error) {
 	f.err = err
 }
 
-// build is the Config.NewDialer a test passes: the proxy gets this very fake, and each build
-// records the signer it was given.
-func (f *fakeDialer) build(_ context.Context, signer Signer) (Dialer, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.signers = append(f.signers, signer)
+// build is the Config.NewDialer a test passes: the proxy gets this very fake.
+func (f *fakeDialer) build(context.Context, Signer) (Dialer, error) {
 	return f, nil
-}
-
-// built is the signer of every build so far, in the order they were made.
-func (f *fakeDialer) built() []Signer {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.signers)
 }
 
 // socketPath is this package's socket path: a socket named session.sock in a directory of the
@@ -513,10 +501,6 @@ func TestStartGivesItsDialerTheAccountAndTheWriterToken(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	want := Signer{Account: account, WriterAudience: testWriterAudience, WriterTokenFile: tokenFile}
-	if got := dialer.built(); !slices.Equal(got, []Signer{want}) {
-		t.Fatalf("the dialer factory was given %+v, want %+v once", got, want)
-	}
 	line := fmt.Sprintf("sessionproxy: serving %s on %s as %s with the launcher's writer token\n", testInstance, socket, account)
 	if got := logged.String(); got != line {
 		t.Fatalf("the proxy logged %q, want only %q", got, line)

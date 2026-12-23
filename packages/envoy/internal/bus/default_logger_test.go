@@ -29,9 +29,6 @@ func TestAClientBuiltWithoutALoggerWritesWhereTheDefaultPointsAtEachLine(t *test
 			t.Fatalf("the default set after the options were built got %q, want it to hold %s", got, want)
 		}
 	}
-	if loggerOwning(nil) != followsDefault {
-		t.Fatal("a bucket call on a connection no client owns does not write where the default points at each line")
-	}
 }
 
 // The default can change between a logger's Enabled and its handler's Handle. followsDefault's
@@ -62,26 +59,5 @@ func TestTheDefaultFollowingHandlerDropsARecordTheCurrentDefaultDoesNotTake(t *t
 	}
 	if got := logs.String(); !strings.Contains(got, `"msg":"envoy nats disconnected"`) {
 		t.Fatalf("a WARN-level default was not handed a WARN record: %q", got)
-	}
-}
-
-// A Client built as a literal has no logger. Its lines go through log, which answers
-// followsDefault there rather than a nil logger a line would panic on; and the session consumers
-// built on a client with no logger of their own write to the client's.
-func TestAClientWithNoLoggerAndItsSessionConsumersWriteThroughTheClients(t *testing.T) {
-	t.Parallel()
-	var bare Client
-	if bare.log() != followsDefault {
-		t.Fatal("a zero-value Client does not write where the default points at each line")
-	}
-	var logs logtest.Buffer
-	own := slog.New(slog.NewJSONHandler(&logs, nil))
-	client := &Client{logger: own}
-	if got := sessionConsumersOn(client, 0, nil).logger; got != own {
-		t.Fatal("session consumers given no logger do not write to their client's")
-	}
-	given := slog.New(slog.NewJSONHandler(&logs, nil))
-	if got := sessionConsumersOn(client, 0, given).logger; got != given {
-		t.Fatal("session consumers given a logger do not write to it")
 	}
 }

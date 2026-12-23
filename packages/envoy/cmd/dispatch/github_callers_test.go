@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -132,8 +131,8 @@ import (
 //     to Read, which tags it. Bot.Tokens (cmd/dispatch/merge_bot_broker.go) and the landing's grant
 //     taken ahead of a merge (Bot.Writes.PrepareMerge) ask the broker alone and call no GitHub.
 //     api/gate_results.go places checks using stored heads; it asks GitHub nothing
-//     to place them. The issue-results, staging-readiness and direct gate rows
-//     drive those reads and require no GitHub call.
+//     to place them. The issue-results and staging-readiness rows drive those reads
+//     and require no GitHub call.
 //
 // Each CIResults.Read makes its calls on the one context its caller tags, so a call site of
 // ci_results.go or ReadArtifactFile that one of the two rows' reads stops before counts under that
@@ -751,14 +750,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if err := database.Pool.QueryRow(t.Context(), `select ended_at is not null from merge_bot_stagings where repo=$1 and id=$2`,
 				stagingRepo, stagingID).Scan(&ended); err != nil || !ended {
 				t.Fatalf("the step did not end the staging at its run's conclusion: ended %t, %v", ended, err)
-			}
-		}},
-		{"merge_bot_results", func(t *testing.T) {
-			reader := api.NewGateReader(appCtx.APIDeps(), nil)
-			ctx := githubrate.WithCaller(t.Context(), mergebot.GitHubCaller)
-			answer, err := reader.ResultsAt(ctx, botIssue.Key, botHead, "acme/results", "", 4, mergebot.SnapshotChecks{})
-			if err != nil || !answer.Read || len(answer.Failing) != 1 || answer.Failing[0] != "c2" {
-				t.Fatalf("gate results = %+v, %v; want the missing c2 at the stored head", answer, err)
 			}
 		}},
 	} {

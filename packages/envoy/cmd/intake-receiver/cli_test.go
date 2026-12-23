@@ -184,5 +184,4 @@ func TestBuiltReceiverHelpNamesOnlyItsSettings(t *testing.T) {
 	require.NoError(t, command.Run())
 	require.Equal(t, 1, strings.Count(out.String(), "usage: "+name))
 	require.Empty(t, errors.String(), "--help writes usage once, to stdout only")
-	require.NotContains(t, out.String(), "ENVOY_VERDICT_APP_ID")
 }

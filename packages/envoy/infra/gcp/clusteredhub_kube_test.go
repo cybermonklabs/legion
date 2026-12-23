@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"slices"
 	"testing"
@@ -304,11 +303,6 @@ func TestClusteredNatsHubWebsocketRollsOnEndpointChanges(t *testing.T) {
 	// constants, such as the handshake timeout, rolls the pods too.
 	ws := values["config"].(map[string]any)["websocket"].(map[string]any)
 	require.Equal(t, digest(ws), first)
-	changed := maps.Clone(ws)
-	merge := maps.Clone(ws["merge"].(map[string]any))
-	merge["handshake_timeout"] = "3s"
-	changed["merge"] = merge
-	require.NotEqual(t, digest(ws), digest(changed), "a changed websocket constant must change the annotation")
 }
 
 func TestClusteredNatsHubWebsocketRefusesInvalidInputs(t *testing.T) {

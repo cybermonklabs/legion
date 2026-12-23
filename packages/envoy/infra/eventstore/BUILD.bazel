@@ -35,10 +35,10 @@ go_test(
         ":eventstore",
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/dispatch/telemetry",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
+        "//packages/envoy/testnkeys",
+        "//packages/envoy/testport",
         "@com_github_stretchr_testify//require",
     ],
 )

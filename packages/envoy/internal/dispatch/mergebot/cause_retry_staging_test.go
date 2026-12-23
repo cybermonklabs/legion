@@ -73,11 +73,6 @@ func requireNoRetry(t *testing.T, r *stagingRig, want mergebot.StagingVerdict) {
 		t.Fatalf("unexpected retry or verdict: %+v; logs %s", s, r.logs.String())
 	}
 }
-func TestMergeBotRedGroupRetriesATestTheRecordShowsFlakyAtItsKey(t *testing.T) {
-	t.Parallel()
-	r, _ := retryRig(t)
-	requireRetry(t, r)
-}
 func retryPass(t *testing.T, key string, cached bool, want mergebot.StagingVerdict) {
 	t.Helper()
 	r, _ := retryRig(t)

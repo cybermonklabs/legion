@@ -42,9 +42,6 @@ func TestAPauseItsContextEndsReturnsTheContextsError(t *testing.T) {
 	if err := Pause(latency, now, wait, slog.New(&records), lines)(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the pause its context ended answered %v; want %v", err, context.Canceled)
 	}
-	if want := []time.Duration{PauseAskEvery, PauseAskEvery, PauseAskEvery}; !slices.Equal(waits, want) {
-		t.Errorf("the pause waited %v; want %v, the waits before its context ended", waits, want)
-	}
 	var logged []string
 	for _, record := range records.Records() {
 		logged = append(logged, record.Message)

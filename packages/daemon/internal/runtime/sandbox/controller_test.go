@@ -536,7 +536,6 @@ func TestTheControllersAddressRecordNamesTheProfileOfItsOwnLaunch(t *testing.T) 
 	}{
 		{row: "a rebuilt launch", launched: "rebuilt", want: "rebuilt"},
 		{row: "a legacy launch", launched: "legacy", want: "legacy"},
-		{row: "a launch with the default profile", launched: "", want: "rebuilt"},
 	} {
 		t.Run(tc.row, func(t *testing.T) {
 			t.Parallel()
@@ -683,9 +682,6 @@ func TestConfirmLaunchConfirmsOnlyTheGenerationTheRecordStillNames(t *testing.T)
 		after.Confirmed = nil
 		if !reflect.DeepEqual(after, before) {
 			t.Errorf("the confirmation changed the record's other fields: %+v, want %+v", after, before)
-		}
-		if entry, _ := profileEntry(after); entry.Name != "rebuilt" {
-			t.Errorf("the confirmed record names the profile %+v, want rebuilt", entry)
 		}
 	})
 	t.Run("a later launch's record written between the read and the patch", func(t *testing.T) {

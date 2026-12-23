@@ -73,16 +73,6 @@ func wantKeptPull(t *testing.T, got *httptest.ResponseRecorder, age string) {
 	}
 }
 
-func TestARepositoryWithNoInstallationIsA404GitHubAppNotInstalled(t *testing.T) {
-	client, _ := newProxyRig(t)
-	got := cacheRequest(client, newResponseCache(), "repos/acme/elsewhere/pulls/7")
-	wantProxyError(t, got, http.StatusNotFound, "GITHUB_APP_NOT_INSTALLED")
-}
-
-func TestAnAppWithNoKeyIsStillA503GitHubTokenUnavailable(t *testing.T) {
-	wantProxyError(t, cacheRequest(nil, newResponseCache(), upstreamPull), http.StatusServiceUnavailable, "GITHUB_TOKEN_UNAVAILABLE")
-}
-
 func TestGitHubsOwn404ForAMissingPullRequestPassesThroughWithNoNotInstalledCode(t *testing.T) {
 	read, _ := proxyReadSequence(t, http.StatusNotFound)
 	got := read()

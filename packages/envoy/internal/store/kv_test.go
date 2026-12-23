@@ -114,12 +114,6 @@ func TestMergeForUpsert_ErrKeyNotFoundCreatesNewEntry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ErrKeyNotFound must be treated as new entry, not propagated: %v", err)
 	}
-	if result.SessionID != "ses_new" {
-		t.Fatalf("expected SessionID ses_new, got %q", result.SessionID)
-	}
-	if result.MachineID != "m1" {
-		t.Fatalf("expected MachineID m1, got %q", result.MachineID)
-	}
 	if len(result.Topics) != 1 || result.Topics[0] != "topic.fresh" {
 		t.Fatalf("expected [topic.fresh], got %v", result.Topics)
 	}

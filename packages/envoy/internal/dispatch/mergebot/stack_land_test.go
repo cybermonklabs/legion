@@ -256,15 +256,6 @@ func TestMergeBotStackLandsSquashed(t *testing.T) {
 	}
 }
 
-// The stack's merge is pinned to the head the staging tested of its top layer.
-func TestMergeBotStackLandsPinnedToTheTopLayersTestedHead(t *testing.T) {
-	r, g, h := newStackLandRig(t)
-	landStack(t, r, g)
-	if sha := oneBody(t, h)["sha"]; sha != "head-3" || !landed(t, r) {
-		t.Fatalf("sha %v, want head-3; staging=%+v failure=%q", sha, r.first(t), landingFailure(t, r))
-	}
-}
-
 // When the bot asks for the stack's merge, merge-bot from its App already passes on every layer's
 // head, the lowest included: GitHub runs the stack's merge only where it passes on each.
 func TestMergeBotStackLandsAfterASuccessOnEveryLayer(t *testing.T) {

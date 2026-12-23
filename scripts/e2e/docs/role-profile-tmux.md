@@ -73,8 +73,6 @@ The clone that each workspace runs contains none of these stand-in files.
 | `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` | Explicit overlay and plain files produce the same prompt, skills and tools. |
 | `every-other-source-gives-each-launch-the-same-skills` | Other plugins, repository discovery and harness skills stay visible. |
 | `no-deployment-file-or-setting-names-the-repository-role-files` | Repository files load without a deployment pointer, and a planted pointer is detected. |
-| `the-start-text-and-ask-reads-see-what-a-control-holds` | Ordinary Oh My Pi sessions expose the community start text and native `ask` tool that role launches omit. |
-| `a-session-with-pi-legion-removed-offers-no-canonical-agent` | After the daemon roles and ordinary controls stop, native `plugin uninstall` removes pi-legion from the isolated profile and the proof deletes its unpacked target; then a fresh ordinary session in an empty scratch cwd retains pi-envoy, offers `task`, and offers none of the unchanged canonical IDs or descriptions. |
 
 Each `--control` removes a behavior that the normal proof requires:
 
@@ -98,12 +96,6 @@ The `unfiltered-community-skills` control installs a scratch-built plugin but re
 No community extension runs.
 The script requires a nonzero driver result and the named `FAIL` line for each control.
 No comparison with an old prompt system runs.
-
-The package-removal observation runs in the normal tmux proof, not as a daemon role or a separately mutated driver.
-It records the native plugin listings before and after removal, native uninstall output, installed-link and unpacked-target absence, the retained pi-envoy path and the actual fresh request in `package-removal.json`.
-No disabled-agent setting, alternate catalog, agent filter or `--no-extensions` causes the absence.
-Startup failure, no model request, or a request without `task` fails the observation; none counts as agent absence.
-The normal daemon-role launches remain the canonical positives on both harnesses.
 
 The simplification observation checks the pinned skill's actual persona interface, not a nonexistent simplification task-agent ID.
 It uses the existing stand-in and the normal architect's own read and task tools, with one unconditional package persona as the interface witness.
@@ -153,5 +145,5 @@ No model route or secret is required.
 
 `ROLE_PROFILE_TMUX_EVIDENCE_DIR` keeps transcripts, build logs, `proof.log`, captured requests, per-leg configuration and daemon logs, scratch repository copies and `report.json`.
 It also keeps pane output and the directory of any Claude Code launch that sent no first request.
-The normal tmux run also keeps `package-removal.json` and `control-pi-legion-package-removed.log`; the normal architect's `simplificationPersona` fields refer to its read, dispatch and generic-subagent request captures.
+The normal architect's `simplificationPersona` fields refer to its read, dispatch and generic-subagent request captures.
 The run removes its scratch directories and kills processes carrying `LEGION_E2E_RUN` on exit.

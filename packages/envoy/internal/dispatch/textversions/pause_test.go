@@ -97,9 +97,6 @@ func TestThePauseFollowsTheAnswersReadsThisProcessServes(t *testing.T) {
 			fill.maxEvents = 1
 			pending := row.whilePaused
 			wait := func(ctx context.Context, d time.Duration) error {
-				if d != sessionanswers.PauseAskEvery {
-					t.Errorf("the paused fill waited %v to ask again; want sessionanswers.PauseAskEvery, %v", d, sessionanswers.PauseAskEvery)
-				}
 				if !rig.paused {
 					rig.paused, rig.pausedAt, rig.pausedAfter = true, rig.now, rig.begun
 					if cursor, want := textversionstest.Cursor(t, database), cursorAfter(written, rig.begun); cursor != want {

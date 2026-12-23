@@ -17,13 +17,18 @@ package githubtest
 import (
 	"context"
 	"crypto/rand"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/testwait"
 )
 
 // Spec is what a fake GitHub server is made of beyond its own handler.
@@ -38,7 +43,8 @@ type Spec struct {
 }
 
 // Server starts a fake GitHub server and returns its URL, its own path included; it is closed
-// when the test ends.
+// when the test ends, and a handler a failed test left held fails the test by name rather than
+// holding it (Serve).
 func Server(t *testing.T, spec Spec) string {
 	t.Helper()
 	return Serve(t, spec).URL
@@ -46,7 +52,9 @@ func Server(t *testing.T, spec Spec) string {
 
 // Serve is Server for a fake that needs the server itself rather than its URL — its client, its
 // handler, or a close of its own beside the one Serve registers. The server's URL holds the
-// fake's own path.
+// fake's own path. The close Serve registers waits for the server's handlers to return under a
+// bound (closeServer), under -timeout 0 too: a handler a failed test left held fails the test by
+// name where that bound ends, rather than holding it until go test's alarm ends the binary.
 func Serve(t *testing.T, spec Spec) *httptest.Server {
 	t.Helper()
 	own := "/" + rand.Text()
@@ -68,8 +76,63 @@ func Serve(t *testing.T, spec Spec) *httptest.Server {
 		spec.Handle(w, r)
 	})))
 	server.URL += own
-	t.Cleanup(server.Close)
+	t.Cleanup(func() { closeServer(t, server) })
 	return server
+}
+
+// closeSpan is how long the close Serve registers waits for the server's handlers to return, where
+// the test binary's deadline less closeMarginOf comes no sooner: a handler a loaded machine makes
+// slow still returns within it, and one a failed test left held fails that test within it under
+// -timeout 0, which sets no deadline.
+const closeSpan = 5 * time.Minute
+
+// closeMarginOf is how long before the test binary's deadline, under a -timeout of timeout, the
+// close Serve registers gives up at the latest: 30 s for the failing test's cleanups and its
+// failure to run in before go test's alarm, or a quarter of the -timeout where that is less, so a
+// close under a -timeout of 30 s or less still waits.
+func closeMarginOf(timeout time.Duration) time.Duration {
+	return min(30*time.Second, timeout/4)
+}
+
+// closeServer closes server on a goroutine of its own and waits for it to return until closeSpan
+// has passed, or until the test binary's deadline less closeMarginOf its -timeout where that comes
+// first. A handler still held then fails t naming what the close waited for: the line goes to
+// stderr at once, since go test's alarm panics without printing a running test's log, and t fails
+// through testwait.Fail, which prints the goroutine stacks after it. The close itself runs on.
+func closeServer(t *testing.T, server *httptest.Server) {
+	t.Helper()
+	const what = "the fake GitHub's handlers to return as it closes"
+	began := time.Now()
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		server.Close()
+	}()
+	end, endDescription := began.Add(closeSpan), "the end of its span of "+closeSpan.String()
+	if deadline, bounded := t.Deadline(); bounded {
+		margin := closeMarginOf(flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration))
+		if limit := deadline.Add(-margin); !limit.After(end) {
+			end, endDescription = limit, testwait.DeadlineLess(margin)
+		}
+	}
+	timer := time.NewTimer(time.Until(end))
+	defer timer.Stop()
+	select {
+	case <-closed:
+		return
+	case <-timer.C:
+	}
+	// The end has passed: a close that returned beside the timer still counts.
+	select {
+	case <-closed:
+		return
+	default:
+	}
+	gaveUp := time.Now()
+	text := fmt.Sprintf("githubtest: %s: gave up waiting for %s after %s, at %s",
+		t.Name(), what, gaveUp.Sub(began).Round(time.Millisecond), endDescription)
+	_, _ = os.Stderr.WriteString(text + "\n")
+	testwait.Fail(t, text, testwait.Wait{What: what, Began: began, End: end, GaveUp: gaveUp, EndDescription: endDescription})
 }
 
 // ownPath is the context key under which Serve hands its handler the fake's own path.

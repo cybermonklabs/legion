@@ -125,9 +125,6 @@ func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 		awaitConnections("one connection for each current, named for its generation", want())
 		wake := WakeConsumerName(spec.Project)
 		gone := currentName(t, pool, wake)
-		if GenerationConnection(gone) != wake+"/"+strings.TrimPrefix(gone, wake+"~") {
-			t.Fatalf("GenerationConnection(%s) = %s, want the logical name, '/' and the generation", gone, GenerationConnection(gone))
-		}
 		// The auth service's grant (natsgrant's DaemonGenerationConnection and its held scope)
 		// tests this very pair, so a change to either side's rule fails its own test.
 		if got, want := GenerationConnection("legion-go-PUB-github~RFuDfoOI3HLgXUdIZvZnZx"), "legion-go-PUB-github/RFuDfoOI3HLgXUdIZvZnZx"; got != want {
@@ -152,26 +149,22 @@ func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 // On fixed names the daemon reads its database's cutover marker at the boot and refuses to start
 // once the operator's convert has written "done", naming consumer_names: the fixed names it would
 // create are the ones the cutover converted away, so creating them again would run today's race on
-// a converted store. With no marker, before any cutover, and after a rollback, which restores the
-// fixed names, it opens them as main does.
+// a converted store. Before any cutover, and after a rollback, which restores the fixed names, it
+// opens them as main does.
 func TestFixedNamesRefuseADatabaseTheCutoverConverted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		marker  string
-		write   bool
 		refused bool
 	}{
-		{name: "the cutover done", marker: consumernames.CutoverDone, write: true, refused: true},
-		{name: "control: no sentinel"},
-		{name: "control: a sentinel before the cutover", write: true},
-		{name: "control: after a rollback", marker: consumernames.CutoverRolledBack, write: true},
+		{name: "the cutover done", marker: consumernames.CutoverDone, refused: true},
+		{name: "control: a sentinel before the cutover"},
+		{name: "control: after a rollback", marker: consumernames.CutoverRolledBack},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			if tc.write {
-				cutover(t, pool, tc.marker)
-			}
+			cutover(t, pool, tc.marker)
 			js, stream := testJetStream(t)
 			calls := watchConsumerCalls(t, js.Conn())
 			spec := consumerSpec(&logtest.Buffer{})

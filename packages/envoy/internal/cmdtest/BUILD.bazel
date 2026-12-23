@@ -22,9 +22,9 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/goroutinetest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/logtest",
         "//packages/envoy/testcheckout",
     ] + select({
         "@rules_go//go/platform:aix": [

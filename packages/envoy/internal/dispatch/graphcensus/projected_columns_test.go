@@ -37,7 +37,7 @@ var unaliasedTableWords = []string{
 	"left", "limit", "natural", "offset", "on", "order", "right", "union", "using", "where", "window",
 }
 
-// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds holds censustest.ProjectedColumns,
+// TestEveryColumnTheCensusComparesIsOneTheStoreStates holds censustest.ProjectedColumns,
 // the list of the columns the store states that the code-rule analyzer projectionwrites
 // (internal/lint/projectionwrites) holds to the store writer's call path in the writers of the
 // projected tables, to the census. A kind's row side is read through its rows, the names it binds
@@ -49,7 +49,7 @@ var unaliasedTableWords = []string{
 // nothing a tuple projects. It fails too on a projected table the census reads no column of, since
 // a reading that finds nothing proves nothing. It reads the census's statements as text, and no
 // database.
-func TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds(t *testing.T) {
+func TestEveryColumnTheCensusComparesIsOneTheStoreStates(t *testing.T) {
 	// compared is each column the census reads, by its table, with the kinds whose row sides read it.
 	compared := map[string]map[string][]string{}
 	statements := 0
@@ -85,7 +85,7 @@ func TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds(t *testing.T) {
 		columns := slices.Sorted(maps.Keys(compared[table]))
 		for _, column := range columns {
 			if _, listed := censustest.ProjectedColumns[table][column]; !listed {
-				t.Errorf("the census compares %s.%s (the row side of %s), which censustest.ProjectedColumns does not list for %s: a column the census holds against the store is one the store states, so an update of it outside the store writer's path must fail api's TestNoProjectionRowIsWrittenWithoutTheStore",
+				t.Errorf("the census compares %s.%s (the row side of %s), which censustest.ProjectedColumns does not list for %s: a column the census holds against the store is one the store states",
 					table, column, strings.Join(compared[table][column], ", "), table)
 			}
 		}

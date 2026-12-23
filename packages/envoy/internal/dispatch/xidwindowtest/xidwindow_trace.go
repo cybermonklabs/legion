@@ -99,17 +99,13 @@ func startXidTrace() (*xidTrace, error) {
 		xidMappedBeforeTrace.Store(nil)
 		return nil, err
 	}
-	if x.baseTime, x.baseMono, err = xidTieClocks(xidMonotonic, xidTraceNow); err != nil {
+	if x.baseTime, x.baseMono, err = xidTieClocks(xidMonotonic, time.Now); err != nil {
 		x.stop()
 		return nil, err
 	}
 	x.warm()
 	return x, nil
 }
-
-// xidTraceNow reads the process's clock for the trace's calibration (xidTieClocks). A variable, so
-// that the test of a stall in the calibration can plant one.
-var xidTraceNow = time.Now
 
 // xidMonotonic reads the system's monotonic clock, the one the trace's clock is tied to.
 func xidMonotonic() (int64, error) {
@@ -187,8 +183,8 @@ var xidTraceWarmMessage = strings.Repeat("x", 1<<10)
 // machine a fault waited 11.3 ms for it, on the thread's CPU, behind 0.25 ms of the code's work
 // (traced at a load of about 260 on a 288-CPU machine, 2026-11-20), and the gap read 12.6 ms made.
 // With a pool of 8 and no buffer for each thread, a thread writing three buffers of events found
-// the pool empty in 28 of 200 runs with the collector running, and 1 of 300 with it held off
-// (TestTheTracersEventsInAWindowTouchNoFreshPage); with a buffer for each thread, in 0 of 300.
+// the pool empty in 28 of 200 runs with the collector running, and 1 of 300 with it held off;
+// with a buffer for each thread, in 0 of 300.
 //
 // It logs messages that go whole into the trace's string buffers, enough to fill three more of
 // them than the pool is to hold, and waits until the trace's reader has handed the sink more bytes

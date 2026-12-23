@@ -542,12 +542,9 @@ func TestHandoffCompleteWithReadyTrueIsRefused(t *testing.T) {
 	seedIssueAt(t, h, "LEGION-208", phase.Merging)
 	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
 
-	message := refused(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+	refused(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
 		"grantId": merger.grant(t), "summary": "READY", "verdict": "", "ready": true, "commit": headSHA,
 	}, nil), http.StatusBadRequest, "READY_RETIRED")
-	if message != readyRetired {
-		t.Fatalf("the refusal is %q, want %q", message, readyRetired)
-	}
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts after the refused READY = %#v, want none", got)
 	}

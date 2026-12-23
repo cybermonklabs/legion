@@ -1,5 +1,5 @@
 // Package testkernel reads whether this machine's kernel has what a test needs, and ends the test
-// where it does not, under the daemon's rule for a test this machine cannot run
+// where it does not, under the repository's rule for a test this machine cannot run
 // (packages/envoy/testskip's SkipOutsideCI): outside CI the test skips, naming what is missing; under
 // GITHUB_ACTIONS it fails, since CI's runners run Linux, which has it, so a runner that lacks it is
 // broken, never a green job with the proof gone from it. Either way the test first writes what the

@@ -21,6 +21,6 @@ go_test(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/testport",
+        "//packages/envoy/testport",
     ],
 )

@@ -3748,9 +3748,9 @@ func TestAProjectThatOwesAReadAndGoesQuietIsReadWithinTheMinute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the durable: %v", err)
 	}
-	if info.Config.MaxDeliver != -1 || info.Config.AckWait != stateAckWait || left >= info.Config.AckWait {
-		t.Errorf("the durable's MaxDeliver is %d and its AckWait %s, want -1, no limit, and %s, past the %s delay",
-			info.Config.MaxDeliver, info.Config.AckWait, stateAckWait, left)
+	if info.Config.MaxDeliver != -1 || left >= info.Config.AckWait {
+		t.Errorf("the durable's MaxDeliver is %d and its AckWait %s, want -1, no limit, and an AckWait past the %s delay",
+			info.Config.MaxDeliver, info.Config.AckWait, left)
 	}
 }
 

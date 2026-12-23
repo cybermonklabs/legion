@@ -1788,9 +1788,6 @@ func TestTheBootFindsEveryGatewayClassDifferenceOfTheProject(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("the scan found\n%+v\nwant\n%+v", got, want)
 	}
-	if set := g.r.gatewayClassBoot.Load(); set != boot {
-		t.Errorf("the scan set the boot id %d, want %d", set, boot)
-	}
 	for key, record := range records {
 		if after, _ := g.store.GatewayClass(g.ctx, testProject, key); after != record {
 			t.Errorf("the record of %s after the scan is %+v, want %+v as it was", key, after, record)

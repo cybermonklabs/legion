@@ -151,13 +151,13 @@ go_test(
         "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testfifo",
         "//packages/daemon/internal/testpg/testdb",
-        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/githubrate",
         "//packages/envoy/hosttool",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testtmp",
     ],
 )
 

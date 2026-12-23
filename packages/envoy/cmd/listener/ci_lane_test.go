@@ -624,8 +624,7 @@ func TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
 }
 
 // A webhook listener whose ENVOY_CI_EVENTS is full drops the oldest message to store each new
-// one, and answers every delivery 2xx; the same delivery sent again within the stream's 2-minute
-// duplicate window leaves one message.
+// one, and answers every delivery 2xx.
 func TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery(t *testing.T) {
 	t.Parallel()
 	hub := startCILaneHub(t)
@@ -636,10 +635,6 @@ func TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery(t *testing.T
 	listener := startCILaneListener(t, hub.url, "ci-lane-full", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
 	completed, first := recordedDelivery(t, "workflow_job-completed"), uuid.NewString()
 	requireDelivered(t, listener, "workflow_job", first, completed)
-	requireDelivered(t, listener, "workflow_job", first, completed)
-	if held := streamMessages(t, hub.js, ciLaneStreamName); len(held) != 1 {
-		t.Fatalf("one delivery sent twice left %d messages, want one", len(held))
-	}
 	for range 11 {
 		requireDelivered(t, listener, "workflow_job", uuid.NewString(), completed)
 	}

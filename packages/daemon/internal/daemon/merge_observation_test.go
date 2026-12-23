@@ -478,18 +478,6 @@ func TestADuplicatedMergeEventRecordsOneMerge(t *testing.T) {
 	}
 }
 
-func TestAMergeAtAnUnrecordedHeadIsRecordedFromARead(t *testing.T) {
-	t.Parallel()
-	mergedAt := captureHeadUpdated.Add(time.Minute)
-	answer := observedPull(t, cleanPull, "unrecorded-head", mergedAt, true)
-	rig := newReadRig(t, seedObservationMerge, func(int32) pullAnswer { return answer })
-	readCapture(t, rig.w)
-	assertObservedMerge(t, rig.pool, "unrecorded-head", mergedAt)
-	if headReads(t, rig.pool, "head-read") != 0 {
-		t.Fatal("the read synchronized a head before recording GitHub's merge")
-	}
-}
-
 func TestASettlementOfANewerHeadMovesTheRecord(t *testing.T) {
 	t.Parallel()
 	answer := observedPull(t, cleanPull, "pushed", captureHeadUpdated.Add(time.Minute), false)

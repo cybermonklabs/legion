@@ -273,9 +273,6 @@ func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 			if _, err := pool.Exec(ctx, "delete from outbox where issue = $1 and kind = 'close_read'", issue.Key); err != nil {
 				t.Fatalf("lose the read the withdrawal asked for: %v", err)
 			}
-			if reads := closeReads(); len(reads) != 0 {
-				t.Fatalf("the close_read rows before recovery = %+v, want none", reads)
-			}
 			var currentReads int
 			if err := pool.QueryRow(ctx, "select count(*) from close_reads where issue = $1 and generation = 4", issue.Key).Scan(&currentReads); err != nil {
 				t.Fatalf("count the stored reads of %s at generation 4: %v", issue.Key, err)

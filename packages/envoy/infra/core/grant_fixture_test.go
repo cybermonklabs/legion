@@ -12,21 +12,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-var updateGrantFixtures = flag.Bool("update", false, "rewrite the grant fixtures in packages/envoy/internal/testnats/testdata")
+var updateGrantFixtures = flag.Bool("update", false, "rewrite the grant fixture in packages/envoy/internal/testnats/testdata")
 
 var grantFixtureDir = filepath.Join("..", "..", "internal", "testnats", "testdata")
 
-// Envoy's tests can run a process under the grants this module renders by reading them from
-// fixtures (testnats.ListenerGrant, testnats.HostGrant). The grants come from fixtures because the
-// envoy module cannot import this one, and testnats cannot import natsgrant, which builds them:
-// natsgrant imports internal/bus, whose own in-package tests import testnats. Each fixture must
-// hold its grant rendered for testnats.MachinePlaceholder, byte for byte, so a grant change that
-// leaves a fixture behind fails here; -update rewrites them.
+// testnats holds the listener's grant, which this module renders, as a fixture
+// (testnats.ListenerGrantFixture), and Envoy's tests can run a process under that grant by reading
+// it (testnats.ListenerGrant). The grant comes from a fixture because the envoy module cannot
+// import this one, and testnats cannot import natsgrant, which builds it: natsgrant imports
+// internal/bus, whose own in-package tests import testnats. The fixture must hold the grant
+// rendered for testnats.MachinePlaceholder, byte for byte, so a grant change that leaves the
+// fixture behind fails here; -update rewrites it.
 func TestTheTestGrantFixturesAreTheRenderedGrants(t *testing.T) {
 	t.Parallel()
 	for name, permissions := range map[string]core.Permissions{
 		testnats.ListenerGrantFixture: core.ListenerPermissions(testnats.MachinePlaceholder),
-		testnats.HostGrantFixture:     core.HostPermissions(testnats.MachinePlaceholder),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

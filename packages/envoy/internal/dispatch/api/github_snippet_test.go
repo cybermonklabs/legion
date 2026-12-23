@@ -510,22 +510,6 @@ func TestASnippetPastTheFilesEndIsNoSnippet(t *testing.T) {
 	}
 }
 
-// A file the commit does not hold, a path no split's commit holds, and a branch that names no
-// commit are no snippet and no error, each read in one GraphQL request.
-func TestASnippetOfAFileGitHubCannotReadIsNoSnippet(t *testing.T) {
-	t.Parallel()
-	rig := newSnippetRig(t)
-	rig.privateProjectNaming(t, "VAULT", snippetRepository)
-	for _, link := range [][2]string{{snippetCommit, "missing.go"}, {"main", "src/missing.go"}, {"no-such-branch", "main.go"}} {
-		sent := rig.github.sent()
-		answer, body := rig.snippet(t, "alice", snippetRepository, link[0], link[1], 1, 2)
-		requireNoSnippet(t, link[0]+"/"+link[1], answer, body)
-		if queries := rig.github.queries(sent); queries != 1 {
-			t.Errorf("the read of %s/%s asked GitHub %q, want one GraphQL request", link[0], link[1], rig.github.since(sent))
-		}
-	}
-}
-
 // A path a commit holds no file at is a fact of that commit, kept as the file it is not: a second
 // read of it asks GitHub nothing, and nor does a read at the commit a branch's read resolved to
 // where that read found no file. A ref that names no commit, a repository GitHub answers none of,

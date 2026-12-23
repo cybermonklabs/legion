@@ -13,8 +13,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
-
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -73,20 +71,6 @@ func guardChildCopyRefusal() error {
 		return fmt.Errorf("this process has %s=1, so a test started it as the guard's failing child, but it runs the tests: this build of the tests has no TestMain that runs the child, and a copy started here would run the tests again", guardFailureChildEnv)
 	}
 	return nil
-}
-
-// guardChildCopyRefusal, which TestMustGuardEndsATestProcessWhoseGuardFails asks before its copy
-// starts, refuses a process that has guardFailureChildEnv=1 and no other. While TestMain is in the
-// build no copy reaches it, so this test is what holds the refusal.
-func TestAProcessStartedAsTheGuardsFailingChildStartsNoCopy(t *testing.T) {
-	publicfixtureenv.Unset(t, guardFailureChildEnv)
-	if err := guardChildCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", guardFailureChildEnv, err)
-	}
-	t.Setenv(guardFailureChildEnv, "1")
-	if err := guardChildCopyRefusal(); err == nil || !strings.Contains(err.Error(), guardFailureChildEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", guardFailureChildEnv, err)
-	}
 }
 
 // Guard takes out what a Legion issue pod hands every process — its workspace, git configuration,

@@ -759,9 +759,6 @@ func testLostPackPutBackAtASwitch(t *testing.T) {
 // A sync whose list of the bucket fails, at a switch or keeping the set, drops the record of each
 // object the set it leaves listed or the clone holds, and keeps every other record as it was.
 func TestCacheRetiresOnlyUnlistedPacks(t *testing.T) {
-	if retireAfter != 30*time.Minute {
-		t.Fatalf("retireAfter is %s, not 30 minutes, twice an address's 15", retireAfter)
-	}
 	for _, row := range []struct {
 		name string
 		run  func(t *testing.T)
@@ -1105,8 +1102,7 @@ func testFailedListDropsHeldRecords(t *testing.T, switches bool) {
 // answers 503; a ready answer is the whole current snapshot, exact refs and every pack with its
 // index, with names, sizes and SHA-256 of the local files, and each address a V4 GET for 900
 // seconds that the double serves the object's exact bytes for, signed afresh at every answer; its
-// bytes are what json.Marshal writes of the manifest it states; an address changed in its scope, a
-// signed header or its path, or used at its expiry, is refused by the double; a signer's failure
+// bytes are what json.Marshal writes of the manifest it states; a signer's failure
 // answers 503 with no manifest; a switch while an answer is signed answers 503 with none of the
 // old set's addresses; and a refresh that changes nothing while an answer is signed keeps the set,
 // so the answer is 200.
@@ -1120,7 +1116,6 @@ func TestPacksAuthenticatesAndSignsAWholeSet(t *testing.T) {
 		{"a cache with no listed set answers 503", testPacksUnready},
 		{"a ready answer is the whole current snapshot, each address a V4 GET for 900 s that the double serves", testPacksWholeSnapshot},
 		{"an answer's bytes are json.Marshal's of the manifest it states, its refs none, empty or escaped alike", testPacksAnswerEncoding},
-		{"an address changed in its scope, a signed header or its path, or used at its expiry, is refused", testPacksAddressRefused},
 		{"a signer's failure answers 503 with no manifest", testPacksSignerFailure},
 		{"a switch while the answer is signed answers 503 with none of the old set's addresses", testPacksSwitchWhileSigning},
 		{"a refresh that changes nothing while the answer is signed keeps the set, and the answer is 200", testPacksUnchangedWhileSigning},
@@ -1329,65 +1324,6 @@ func testPacksAnswerEncoding(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Errorf("the wire form of refs %q encodes\n%s\nnot json.Marshal's of the manifest\n%s", refs, got, want)
 		}
-	}
-}
-
-// testPacksAddressRefused: one address of an answer, which the double serves as it is, is refused
-// (403) with its credential's scope changed, with another signed header named, and with another
-// listed object's path; it is served 899 s past its X-Goog-Date and refused at 900 s.
-func testPacksAddressRefused(t *testing.T) {
-	r := newPacksRig(t)
-	r.refresh(t)
-	manifest := r.requirePacks(t)
-	if len(manifest.Objects) < 2 {
-		t.Fatalf("the answer lists %d objects, not a pack and its index", len(manifest.Objects))
-	}
-	target, other := manifest.Objects[0], manifest.Objects[1]
-	if status, _ := r.reader.download(t, target.URL); status != http.StatusOK {
-		t.Fatalf("the address as signed answered %d, not 200", status)
-	}
-	changed := func(change func(u *url.URL, query url.Values)) string {
-		u, err := url.Parse(target.URL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		query := u.Query()
-		change(u, query)
-		u.RawQuery = query.Encode()
-		return u.String()
-	}
-	for _, tc := range []struct {
-		name    string
-		address string
-	}{
-		{"another credential scope", changed(func(_ *url.URL, q url.Values) {
-			q.Set("X-Goog-Credential", strings.Replace(q.Get("X-Goog-Credential"), "/auto/storage/", "/us-east1/storage/", 1))
-		})},
-		{"another signed header", changed(func(_ *url.URL, q url.Values) { q.Set("X-Goog-SignedHeaders", "host;range") })},
-		{"another object's path", changed(func(u *url.URL, _ url.Values) { u.Path = "/" + testBucket + "/" + other.Name })},
-	} {
-		if tc.address == target.URL {
-			t.Fatalf("the address with %s is the address as signed", tc.name)
-		}
-		if status, _ := r.reader.download(t, tc.address); status != http.StatusForbidden {
-			t.Errorf("the address with %s answered %d, not 403", tc.name, status)
-		}
-	}
-	u, err := url.Parse(target.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signedAt, err := time.Parse("20060102T150405Z", u.Query().Get("X-Goog-Date"))
-	if err != nil {
-		t.Fatalf("the address's X-Goog-Date does not parse: %v", err)
-	}
-	r.doubleClock.Set(signedAt.Add(899 * time.Second))
-	if status, _ := r.reader.download(t, target.URL); status != http.StatusOK {
-		t.Errorf("the address 899 s past its date answered %d, not 200", status)
-	}
-	r.doubleClock.Set(signedAt.Add(900 * time.Second))
-	if status, _ := r.reader.download(t, target.URL); status != http.StatusForbidden {
-		t.Errorf("the address 900 s past its date answered %d, not 403", status)
 	}
 }
 

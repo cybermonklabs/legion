@@ -158,7 +158,7 @@ func URL(t testing.TB) string {
 // start that fails fails the test that asked, with its own reason, and leaves nothing behind: the
 // next test that asks starts the server afresh. Under load a JetStream start can fail where a
 // later one succeeds, and a failed start once failed every later test of the binary that asked,
-// with no reason of its own (TestALaterTestStartsTheSharedServerAnEarlierStartFailedToStart).
+// with no reason of its own.
 func sharedServer(t testing.TB) *accountServer {
 	t.Helper()
 	sharedMu.Lock()
@@ -175,15 +175,11 @@ func sharedServer(t testing.TB) *accountServer {
 			attempt.run()
 		}
 	}()
-	server := startShared(attempt)
+	server := startAccountServer(attempt)
 	started = true
 	shared, sharedCleanup = server, attempt
 	return server
 }
-
-// startShared starts the shared server: startAccountServer, which a row of this package's tests
-// replaces to have a start fail.
-var startShared = startAccountServer
 
 // sharedTB stands in for the test that asks for the package's shared server and starts it, or for
 // the test that starts a server of StartUnbound. That server outlives the test, so the cleanup

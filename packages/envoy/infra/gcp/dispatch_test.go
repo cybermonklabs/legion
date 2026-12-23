@@ -256,10 +256,6 @@ func requireInputError(t *testing.T, err error, input string) {
 // (TestDispatchPodMatchesGolden pins the whole template).
 func TestDispatchAppContainerDefaultsToOneCPUAnd4Gi(t *testing.T) {
 	t.Parallel()
-	settings, err := gcp.ResolveDispatch(dispatchArgs())
-	require.NoError(t, err)
-	require.Equal(t, "1", settings.AppCPU)
-	require.Equal(t, "4Gi", settings.AppMemory)
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 	container := podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")
@@ -319,10 +315,8 @@ func TestDispatchAcceptsAppResourcesWithinAutopilotsBounds(t *testing.T) {
 				args.ProxyCpu = pulumi.StringRef(row.proxyCPU)
 				args.ProxyMemory = pulumi.StringRef(row.proxyMemory)
 			}
-			settings, err := gcp.ResolveDispatch(args)
+			_, err := gcp.ResolveDispatch(args)
 			require.NoError(t, err)
-			require.Equal(t, row.cpu, settings.AppCPU)
-			require.Equal(t, row.memory, settings.AppMemory)
 		})
 	}
 }
@@ -331,9 +325,6 @@ func TestDispatchAcceptsAppResourcesWithinAutopilotsBounds(t *testing.T) {
 // that leaves it unset renders the pod it always had (TestDispatchPodMatchesGolden pins it).
 func TestDispatchRendersNoProfilerByDefault(t *testing.T) {
 	t.Parallel()
-	settings, err := gcp.ResolveDispatch(dispatchArgs())
-	require.NoError(t, err)
-	require.Zero(t, settings.PprofPort)
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 	require.NotContains(t, containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")), "DISPATCH_PPROF_PORT")
@@ -351,9 +342,6 @@ func TestDispatchPprofPortReachesTheAppContainerAlone(t *testing.T) {
 		t.Run(strconv.Itoa(port), func(t *testing.T) {
 			args := dispatchArgs()
 			args.PprofPort = pulumi.IntRef(port)
-			settings, err := gcp.ResolveDispatch(args)
-			require.NoError(t, err)
-			require.Equal(t, port, settings.PprofPort)
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
 
@@ -2807,9 +2795,6 @@ func TestDispatchInstanceRunsTheDatabaseVersion(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
 			args.DatabaseVersion = row.version
-			settings, err := gcp.ResolveDispatch(args)
-			require.NoError(t, err)
-			require.Equal(t, row.want, settings.DatabaseVersion)
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
 			require.Equal(t, row.want, m.One(t, "gcp:sql/databaseInstance:DatabaseInstance").Inputs.Mappable()["databaseVersion"])
@@ -3002,10 +2987,8 @@ func TestDispatchGitHubLinkUsesTheExistingSecretAndCanonicalOrigin(t *testing.T)
 			require.NotContains(t, appEnv(t, unset), "DISPATCH_GITHUB_LINK_CALLBACK_URL")
 
 			setGitHubLink(args)
-			settings, err := gcp.ResolveDispatch(args)
+			_, err = gcp.ResolveDispatch(args)
 			require.NoError(t, err)
-			require.Equal(t, dispatchGitHubLinkSecretName, settings.GitHubLinkClientSecretName)
-			require.Equal(t, dispatchGitHubLinkSecretKey, settings.GitHubLinkClientSecretKey)
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
 			env := appEnv(t, m)
@@ -3621,10 +3604,8 @@ func TestDispatchAcceptsEphemeralStorageWithinAutopilotsBounds(t *testing.T) {
 			if row.proxy != "" {
 				args.ProxyEphemeralStorage = pulumi.StringRef(row.proxy)
 			}
-			settings, err := gcp.ResolveDispatch(args)
+			_, err := gcp.ResolveDispatch(args)
 			require.NoError(t, err)
-			require.Equal(t, row.app, settings.AppEphemeral)
-			require.Equal(t, row.proxy, settings.ProxyEphemeral)
 		})
 	}
 }

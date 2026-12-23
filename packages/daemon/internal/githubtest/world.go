@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/githubtest"
+	publicgithubtest "github.com/sjawhar/envoy/githubtest"
 )
 
 // App is a GitHub App of the World, and the owners it is installed on.
@@ -130,19 +130,19 @@ type Recorded struct {
 
 // World is a stateful stand-in GitHub, REST only: repositories with files, pull requests, reviews
 // and issue comments, and Apps whose installation tokens may write one owner and only read another.
-// Its routes are a closed list, each answered in the shape GitHub gave in testdata/captured (README.md
-// there, "The World's captures"): the repository read the leak guard makes, a file's contents at a
-// ref, a pull request, its reviews (list and create) and its or an issue's comments (list and
-// create). Any other request fails the test naming its method and path (Unexpected). A request with
-// no token the World minted is 401, a read of a private repository the token does not reach (another
-// owner's, or one of its owner's that a token naming repositories leaves out) is 404, and a write with
-// a token that does not reach that repository or may only read gets GitHub's refusal (403, "Resource
-// not accessible by integration"). A write GitHub refuses with 422 fails the test naming the request,
-// since no capture holds that answer: a COMMENT or REQUEST_CHANGES review with no body, any review of
-// an App while its pending review on that pull request is open ("User can only have one pending
-// review per pull request"), and a comment with no body. Known limit: the World keeps no commit
-// history of a pull request, so it stores a review's commit_id as sent, where GitHub refuses one the
-// pull request never held.
+// Its routes are a closed list, each answered in the shape GitHub gives: the repository read the
+// leak guard makes, a file's contents at a ref, a pull request, its reviews (list and create) and
+// its or an issue's comments (list and create). Any other request fails the test naming its method
+// and path, and is answered 404. A request with no token the World minted is 401, a read of a
+// private repository the token does not reach (another owner's, or one of its owner's that a token
+// naming repositories leaves out) is 404, and a write with a token that does not reach that
+// repository or may only read gets GitHub's refusal (403, "Resource not accessible by integration",
+// as testdata/captured holds it: README.md there, "The World's captures"). A write GitHub refuses
+// with 422 fails the test naming the request, since no capture holds that answer: a COMMENT or
+// REQUEST_CHANGES review with no body, any review of an App while its pending review on that pull
+// request is open ("User can only have one pending review per pull request"), and a comment with no
+// body. Known limit: the World keeps no commit history of a pull request, so it stores a review's
+// commit_id as sent, where GitHub refuses one the pull request never held.
 type World struct {
 	t                  testing.TB
 	allowAll           bool
@@ -376,7 +376,7 @@ func (w *World) handler(via string) http.Handler {
 			w.mu.Lock()
 			w.requests = append(w.requests, record)
 			w.mu.Unlock()
-			githubtest.Unexpected(w.t, rw, r)
+			publicgithubtest.Unexpected(w.t, rw, r)
 			return
 		}
 		record.Status = reply.status

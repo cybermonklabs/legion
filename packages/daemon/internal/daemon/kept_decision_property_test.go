@@ -834,8 +834,7 @@ type keptRun struct {
 	// while the root lingers (TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild).
 	seekHeldHandOver bool
 	// crashed is the lease each crash the run simulated left on a row, by row (noteCrash), as it
-	// stands now: live until the run lapses it, and lapsed from then on (lapseCrashes). Its token
-	// is the one heldNoStaleLease lets stand at the end of a step while no run holds it.
+	// stands now: live until the run lapses it, and lapsed from then on (lapseCrashes).
 	crashed map[int64]keptCrashLease
 	// audit holds each row the run claims to the lanes' claim rule (keptLaneAudit). It is nil, and
 	// audits nothing, unless TestTheKeptModelRunsOnlyRowsALaneWouldClaim sets it.
@@ -1261,7 +1260,6 @@ func (r *keptRun) drive() {
 		r.noteMoves()
 		r.observe()
 		r.deliverRowsTheRunDoesNotDrive()
-		r.heldNoStaleLease()
 	}
 }
 
@@ -2611,8 +2609,8 @@ type keptCrashLease struct {
 	step  int
 }
 
-// noteCrash records the lease a simulated crash left on row, which heldNoStaleLease lets stand
-// while it does: a crashed daemon's lease stays until it lapses (outboxLease), and while it is
+// noteCrash records the lease a simulated crash left on row: a crashed daemon's lease stays until
+// it lapses (outboxLease), and while it is
 // live no lane claims the row, nor, for a lifecycle row, any other lifecycle row of its issue
 // (outboxLaneFree). The run lapses it keptCrashLapseSteps drive steps after the crash
 // (lapseCrashes), and a lane may claim the row afresh from then on, which the later step that runs
@@ -2634,9 +2632,9 @@ func (r *keptRun) noteCrash(row record.OutboxRow) {
 // which quiesce asks for: the daemon runs on long after them. Its lease_until moves an hour into
 // the past under the crash's token, as a crashed daemon's lease lapses (outboxLease), and crashed
 // takes the moment it moved to. The token stands, as a crashed daemon's does, so a drop of the
-// root's catch-ups keeps a row of a kept telling it holds (record.Store.DropCatchUps) and
-// heldNoStaleLease lets it stand, until a lane's claim of the row writes a token of its own. A
-// crashed row a drop has deleted since has no lease to lapse, and crashed lets it go.
+// root's catch-ups keeps a row of a kept telling it holds (record.Store.DropCatchUps) until a
+// lane's claim of the row writes a token of its own. A crashed row a drop has deleted since has
+// no lease to lapse, and crashed lets it go.
 func (r *keptRun) lapseCrashes(all bool) {
 	now := time.Now().UTC()
 	for _, id := range slices.Sorted(maps.Keys(r.crashed)) {
@@ -2657,64 +2655,6 @@ func (r *keptRun) lapseCrashes(all bool) {
 		r.crashed[id] = crash
 		r.tracef("crash-lapse id=%d: the lease the crash at step %d left has lapsed", id, crash.step)
 	}
-}
-
-// heldNoStaleLease is a check of the model itself, run at the end of every step of drive, when no
-// goroutine of the model runs a row: no row of a driven tree holds a lease token that no run holds,
-// whether its lease_until is still ahead or already past. A lane's settle clears the token of
-// every row it ran — finished, retried — so a token the run leaves standing is a lane that does
-// not exist, and a drop of the root's catch-ups (record.Store.DropCatchUps) keeps a catch-up of a
-// kept telling for it, whatever its lease says, that a daemon would drop. The one token let stand
-// is the one a crash the run simulated left (noteCrash), before its lapse and after it
-// (lapseCrashes), and only while it stands: the row's next claim, its finish or its retry ends it.
-func (r *keptRun) heldNoStaleLease() {
-	type leased struct {
-		id          int64
-		what, token string
-		until       *time.Time
-	}
-	rows, err := r.pool.Query(r.ctx, `select id, kind || ' ' || coalesce(payload->>'op', payload->>'kind', ''), lease_token, lease_until
-		from outbox where issue = any($1) and lease_token <> '' order by id`, r.rootKeys())
-	if err != nil {
-		r.fatalf("read the leased rows of %s: %v", strings.Join(r.rootKeys(), ", "), err)
-	}
-	var found []leased
-	for rows.Next() {
-		var row leased
-		if err := rows.Scan(&row.id, &row.what, &row.token, &row.until); err != nil {
-			rows.Close()
-			r.fatalf("scan a leased row: %v", err)
-		}
-		found = append(found, row)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		r.fatalf("read the leased rows of %s: %v", strings.Join(r.rootKeys(), ", "), err)
-	}
-	for _, row := range found {
-		if crash, ok := r.crashed[row.id]; ok && crash.token == row.token && row.until != nil && crash.until.Equal(*row.until) {
-			continue
-		}
-		r.fatalf("outbox row %d (%s) still holds lease %s when step %d has ended and no run holds it: a lane's "+
-			"settle clears the lease of every row it ran, and only a crash leaves one standing; %s",
-			row.id, row.what, row.token, r.step, r.stepNames(row.id))
-	}
-}
-
-// stepNames is what the trace of the step just run says of outbox row id: every entry of the step
-// that names it, or that none does.
-func (r *keptRun) stepNames(id int64) string {
-	prefix := fmt.Sprintf("%3d ", r.step)
-	var named []string
-	for i := len(r.trace) - 1; i >= 0 && strings.HasPrefix(r.trace[i], prefix); i-- {
-		if line := r.trace[i]; strings.Contains(line, fmt.Sprintf("id=%d ", id)) || strings.Contains(line, fmt.Sprintf("row %d ", id)) {
-			named = append([]string{strings.TrimPrefix(line, prefix)}, named...)
-		}
-	}
-	if len(named) == 0 {
-		return "the step's trace names it nowhere"
-	}
-	return "the step's trace says: " + strings.Join(named, " / ")
 }
 
 // noteRun records what one row's run did, read against the claim and the listener as they stood

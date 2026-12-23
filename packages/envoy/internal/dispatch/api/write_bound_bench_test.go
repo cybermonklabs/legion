@@ -19,8 +19,7 @@ import (
 const writeBoundProjectKey = "BOUND"
 
 // writeBoundIssueTitles are the titles of the four issues the benchmark opens, one per write
-// path, in the order its sub-benchmarks open them. They are named here rather than at each
-// b.Run so that a test can open the same four and prove the benchmark's setup runs.
+// path, in the order its sub-benchmarks open them.
 var writeBoundIssueTitles = [4]string{
 	"A document its version write edits",
 	"A document uploaded again",

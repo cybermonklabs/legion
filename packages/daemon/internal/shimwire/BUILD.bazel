@@ -42,7 +42,7 @@ go_test(
     race = "on",  # keep
     tags = ["x86_64"],
     deps = [
-        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/testtmp",
     ],
 )

@@ -62,20 +62,17 @@ func guarded(key string) bool {
 	return reaches(key) || placesSession(key)
 }
 
-// imageGit is the image's git wrapper (workerbin.ImageGit), or the stand-in a test points it at.
-var imageGit = workerbin.ImageGit
-
 // withoutImageWrappers is path without each entry whose git is the image's git wrapper
-// (imageGit), by the rule workerbin reads that wrapper by: the same file (os.SameFile), so an entry
-// holding a link to it goes too. A pod's PATH leads with one such entry, /opt/legion/bin. Its
-// git's pre-push hook clears with no check a push that can only write to a path on this machine
-// and runs Legion's leak guard over every other push, its jj refuses a push whose git is any
-// other, and its gh runs `legion gh`, so a test in a pod would meet that jj and that gh, and a
-// test on CI, whose PATH holds no such entry, would meet neither. Every other entry stays, as
-// written and in order, a test's own copy of a wrapper included, since a copy is not the same
-// file.
+// (workerbin.ImageGit), by the rule workerbin reads that wrapper by: the same file (os.SameFile),
+// so an entry holding a link to it goes too. A pod's PATH leads with one such entry,
+// /opt/legion/bin. Its git's pre-push hook clears with no check a push that can only write to a
+// path on this machine and runs Legion's leak guard over every other push, its jj refuses a push
+// whose git is any other, and its gh runs `legion gh`, so a test in a pod would meet that jj and
+// that gh, and a test on CI, whose PATH holds no such entry, would meet neither. Every other entry
+// stays, as written and in order, a test's own copy of a wrapper included, since a copy is not the
+// same file.
 func withoutImageWrappers(path string) string {
-	image, err := os.Stat(imageGit)
+	image, err := os.Stat(workerbin.ImageGit)
 	if err != nil {
 		return path
 	}
@@ -267,12 +264,6 @@ const runningBinaryTimeout = 30 * time.Second
 func runningBinary(dir, path, onPath string, args, env []string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), runningBinaryTimeout)
 	defer cancel()
-	return runningBinaryContext(ctx, dir, path, onPath, args, env)
-}
-
-// runningBinaryContext is runningBinary under ctx, so the test of a blocking wrapper can give it a
-// short deadline without changing Guard's production bound.
-func runningBinaryContext(ctx context.Context, dir, path, onPath string, args, env []string) (string, error) {
 	cmd := exec.CommandContext(ctx, onPath, args...)
 	cmd.Dir = dir
 	cmd.Env = append(append(os.Environ(), "PATH="+path), env...)

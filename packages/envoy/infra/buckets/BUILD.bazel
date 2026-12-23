@@ -25,13 +25,14 @@ go_test(
     deadline = 1800,  # keep
     embed = [":buckets"],
     deps = [
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/goroutinetest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/logtest",
+        "//packages/envoy/testnkeys",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],

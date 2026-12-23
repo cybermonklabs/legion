@@ -614,24 +614,12 @@ func TestAVisibilityReadHandsOverOnlyWhatNoLineCarried(t *testing.T) {
 }
 
 // A `legion gh` under a `worker-shim` writes its line there only where the shim is the role's:
-// in the legion binary one above a role's process (ghRoleShim), and in this package's tests only
-// the stand-in the test names, so a test run in a role's pod writes nothing on that pod's log. A
-// stand-in the test does not name takes no line.
+// in the legion binary one above a role's process (ghRoleShim).
 func TestALegionGhCallWritesOnlyOnTheShimItIsGiven(t *testing.T) {
 	t.Parallel()
 	if !ghRoleShim(map[string]string{"LEGION_ROLE": "tester"}, 2) || ghRoleShim(map[string]string{}, 2) {
 		t.Errorf("ghRoleShim takes a shim above a role's process %v and above another %v; want the first alone",
 			ghRoleShim(map[string]string{"LEGION_ROLE": "tester"}, 2), ghRoleShim(map[string]string{}, 2))
-	}
-	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
-	env["LEGION_TEST_SHIM_UNNAMED"] = "1"
-	_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
-	run := wait()
-	if run.code != 7 || run.stderr != ghOwnOf(true) {
-		t.Fatalf("legion gh = exit %d, stderr %q; want gh's exit 7 and %q", run.code, run.stderr, ghOwnOf(true))
-	}
-	if log := run.log.String(); log != "" {
-		t.Errorf("a shim the test did not name took %q", log)
 	}
 }
 

@@ -17,7 +17,7 @@ go_test(
     embed = [":githubreads"],
     deps = [
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/logtest",
     ],
 )
