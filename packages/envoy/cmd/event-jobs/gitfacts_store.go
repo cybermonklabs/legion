@@ -95,12 +95,11 @@ ORDER BY run_at DESC LIMIT 1`+jsonRows)
 	return rows[0], nil
 }
 
-// pullItems takes each pull request's newest pr item by received_at: its state and merged then are
-// the pull request's. written_ms is the newest store write of any of its pr items, which runList
-// compares with the pull request's last run.
+// pullItems takes each pull request's newest pr item: its state and merged then are the pull
+// request's.
 func (s *clickhouseGitStore) pullItems(ctx context.Context, repository string) ([]pullItem, error) {
 	return rowsOf[pullItem](ctx, s.client, `SELECT number, argMax(state, received_at) AS state, argMax(merged, received_at) AS merged,
-    toUnixTimestamp64Milli(max(written_at)) AS written_ms
+    toUnixTimestamp64Milli(max(received_at)) AS received_ms
 FROM events.github_pull_items
 WHERE repository = `+quote(repository)+` AND kind = 'pr'
 GROUP BY number`+jsonRows)
@@ -130,9 +129,10 @@ WHERE repository = `+quote(repository)+jsonRows)
 }
 
 // prRuns reads with FINAL: run_at is events.git_pr_runs' version, so each pull request's row is
-// its newest.
+// its newest. A row the job wrote before it wrote state_at reads its run_at there, the column's
+// default.
 func (s *clickhouseGitStore) prRuns(ctx context.Context, repository string) ([]prRun, error) {
-	return rowsOf[prRun](ctx, s.client, `SELECT pr, toUnixTimestamp64Milli(run_at) AS run_ms, head_sha, state
+	return rowsOf[prRun](ctx, s.client, `SELECT pr, toUnixTimestamp64Milli(state_at) AS state_ms, head_sha, state
 FROM events.git_pr_runs FINAL
 WHERE repo = `+quote(repository)+jsonRows)
 }

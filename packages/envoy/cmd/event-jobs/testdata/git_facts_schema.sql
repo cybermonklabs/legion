@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS events.git_pr_runs (
     pr UInt64,
     run_at DateTime64(3, 'UTC'),
     head_sha String,
-    state LowCardinality(String)
+    state LowCardinality(String),
+    state_at DateTime64(3, 'UTC') DEFAULT run_at
 ) ENGINE = ReplicatedReplacingMergeTree(run_at)
 ORDER BY (repo, pr);
 
@@ -126,9 +127,9 @@ SELECT listed AS repository, fact_key, number, kind, action,
        JSONExtractString(payload, 'commit_id') AS commit_id,
        JSONExtractString(payload, 'author') AS author,
        parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'submitted_at'), 3, 'UTC') AS submitted_at,
-       received_at, written_at
+       received_at
 FROM (
-    SELECT arrayFirst(n -> n.1 = repository, names).2 AS listed, fact_key, number, kind, action, payload, received_at, written_at
+    SELECT arrayFirst(n -> n.1 = repository, names).2 AS listed, fact_key, number, kind, action, payload, received_at
     FROM events.github_deliveries
     WHERE kind IN ('pr', 'review') AND number > 0
         AND repository IN (SELECT name FROM events.code_repository_names)

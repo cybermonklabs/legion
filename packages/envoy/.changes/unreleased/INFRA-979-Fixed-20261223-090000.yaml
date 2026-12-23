@@ -1,11 +1,14 @@
 kind: Fixed
 body: |-
-  The git-facts job counts a stored `pr` item against a pull request's last run by the time the
-  store wrote it, `written_at`, not the time the listener sent it, `received_at`. A close sent
-  before a run that reached the store after the run read the items is now read at the next run;
-  before, the run's `open` row stood until another item of the pull request came. The job needs
-  `events.github_pull_items` to have the `written_at` column, and refuses a store whose view
-  lacks it.
+  The git-facts job records in each `events.git_pr_runs` row `state_at`, the time of the source of
+  the state it records: the `received_at` of the stored `pr` item the state came from, the run's
+  start for a state a backfill read from GitHub, or the `state_at` of the row before for a state
+  kept from it. A stored item replaces a pull request's state only when the listener sent it after
+  that time. A close sent before a run that the store held only after the run read the items is
+  now read at the next run; before, the run's `open` row stood until another item of the pull
+  request came. An item sent before a backfill read a pull request never replaces the state GitHub
+  gave. The job needs `events.git_pr_runs` to have the `state_at` column, `DEFAULT run_at`, and
+  refuses a store that lacks it.
 time: 2026-12-23T09:00:00Z
 custom:
   Issue: INFRA-979
