@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -92,7 +93,10 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		first.closeNATS()
 
 		logs := &syncBuffer{}
-		restarted := connectDaemonGrant(t, uri, daemonSeed, logs)
+		restarted := grantRuntime(t, first.pool, logs)
+		if err := restarted.connect(t.Context(), daemonGrantConfig(uri), natsConnection{seed: daemonSeed}); err != nil {
+			t.Fatalf("connect the restarted daemon: %v", err)
+		}
 		defer restarted.closeNATS()
 		conn := restarted.conn.Load()
 
@@ -247,8 +251,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 			t.Fatalf("delete %s as the operator: %v", gone, err)
 		}
 
-		restarted := grantWorkflow(t, logs)
-		restarted.pool = first.pool
+		restarted := grantRuntime(t, first.pool, logs)
 		if err := restarted.connect(t.Context(), cfg, natsConnection{seed: daemonSeed}); err != nil {
 			t.Fatalf("connect the restarted daemon on fresh names: %v", err)
 		}
@@ -455,15 +458,20 @@ func daemonGrantConfig(uri string) config.Config {
 // fixture, which the daemon reads back before it applies it.
 func grantWorkflow(t *testing.T, logs *syncBuffer) *workflowRuntime {
 	t.Helper()
-	repos := newRepositories("CAPTURE", ghrepo.Renames{})
-	repos.fill(ghrepo.MustParse("sjawhar/legion"))
-	github := newNamedGitHub(t, map[string]string{"sjawhar/legion": "sjawhar/legion@main"})
-	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "CAPTURE"},
-		repositories: repos, defaultBranches: newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now), log: grantLogger(logs),
-		dispatch: newGrantDispatch(t)}
+	w := grantRuntime(t, isolatedOutboxPool(t), logs)
 	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "CAPTURE-90", Tree: "CAPTURE-90", Project: "CAPTURE", Title: "a tree on sjawhar/legion",
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"})
 	return w
+}
+
+func grantRuntime(t *testing.T, pool *store.Pool, logs *syncBuffer) *workflowRuntime {
+	t.Helper()
+	repos := newRepositories("CAPTURE", ghrepo.Renames{})
+	repos.fill(ghrepo.MustParse("sjawhar/legion"))
+	github := newNamedGitHub(t, map[string]string{"sjawhar/legion": "sjawhar/legion@main"})
+	return &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"},
+		repositories: repos, defaultBranches: newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now), log: grantLogger(logs),
+		dispatch: newGrantDispatch(t)}
 }
 
 // grantDispatchFixture is the Dispatch fixture the grant tests publish, whose event their Dispatch

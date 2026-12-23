@@ -73,11 +73,11 @@ func (b goBuild) logPrefix(step string) string {
 }
 
 // listFields are the fields of go list's JSON the inventory reads.
-const listFields = "ImportPath,Name,Dir,ForTest,Export,Standard,GoFiles,CgoFiles,CompiledGoFiles,IgnoredGoFiles,Imports,ImportMap,Deps,Module,Error,DepsErrors"
+const listFields = "ImportPath,Name,Dir,ForTest,Export,Standard,GoFiles,CgoFiles,CompiledGoFiles,IgnoredGoFiles,Imports,ImportMap,Deps,Module,Error,DepsErrors,Incomplete"
 
 type listedPkg struct {
 	ImportPath, Name, Dir, ForTest, Export string
-	Standard                               bool
+	Standard, Incomplete                   bool
 	GoFiles, CgoFiles                      []string
 	CompiledGoFiles, IgnoredGoFiles        []string
 	Imports, Deps                          []string
@@ -149,6 +149,7 @@ type listing struct {
 	gc       types.Importer
 	unlisted bool
 	broken   bool
+	problem  string
 }
 
 // typedPkg is one repository package of a listing, type-checked from its compiled Go files, with
@@ -293,6 +294,9 @@ func (r *runner) forcedOrder(mod module) *prepared {
 func (l *listing) incomplete(format string, args ...any) {
 	l.broken = true
 	problem := l.r.incompleteAt(l.where(), fmt.Sprintf(format, args...))
+	if l.problem == "" {
+		l.problem = problem
+	}
 	if l.r.failed != nil && l.r.failed[l.where()] == "" {
 		l.r.failed[l.where()] = problem
 	}
@@ -332,6 +336,7 @@ func (l *listing) reportErrors(roots map[string]bool) {
 	for _, id := range slices.Sorted(maps.Keys(l.linked(roots))) {
 		pkg := l.pkgs[id]
 		if pkg == nil {
+			l.incomplete("go list gave no answer for %s (logs/%s)", id, l.r.logName(l.logs, l.mod, "err"))
 			continue
 		}
 		if pkg.Error != nil && !(roots[id] && strings.HasPrefix(pkg.Error.Err, "build constraints exclude all Go files")) {
@@ -341,6 +346,9 @@ func (l *listing) reportErrors(roots map[string]bool) {
 			for _, dep := range pkg.DepsErrors {
 				l.incomplete("go list: a dependency of %s: %s", id, dep.Err)
 			}
+		}
+		if pkg.Incomplete && pkg.Error == nil && len(pkg.DepsErrors) == 0 {
+			l.incomplete("go list: %s: its dependency listing is incomplete", id)
 		}
 	}
 }
@@ -472,7 +480,7 @@ func (l *listing) reportTypeErrors(roots map[string]bool) {
 // otherwise discarding it would discard the only evidence that its inventory is incomplete.
 func (l *listing) testsReadCleanly(importPath string) bool {
 	pkg := l.pkgs[importPath]
-	if pkg == nil || pkg.Error != nil || len(pkg.DepsErrors) > 0 {
+	if pkg == nil || pkg.Incomplete || pkg.Error != nil || len(pkg.DepsErrors) > 0 {
 		return false
 	}
 	found := false
@@ -482,7 +490,7 @@ func (l *listing) testsReadCleanly(importPath string) bool {
 			continue
 		}
 		found = true
-		if test.Error != nil || len(test.DepsErrors) > 0 || len(l.check(id).errs) > 0 {
+		if test.Incomplete || test.Error != nil || len(test.DepsErrors) > 0 || len(l.check(id).errs) > 0 {
 			return false
 		}
 	}

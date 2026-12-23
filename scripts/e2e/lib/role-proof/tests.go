@@ -301,6 +301,11 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 		rootIDs[importPath] = true
 	}
 	l.reportErrors(rootIDs)
+	for _, dir := range slices.Sorted(maps.Keys(roots)) {
+		if info := r.logic[dir]; info.problem != "" {
+			l.incomplete("%s: its default-build logic status cannot be read: %s", roots[dir], info.problem)
+		}
+	}
 	started := time.Now()
 	activity := r.activity("typecheck", l.where(), len(roots))
 	checked := 0
@@ -634,19 +639,19 @@ type logicInfo struct {
 	problem  string
 }
 
-// logicListing lists packages of one module of the head tree, by import paths, in the default
-// build with go list -deps, which compiles nothing, for readLogicPackages to read directories
-// that only a declared build's listing reads, keeping its logs under logic.
 func (r *runner) logicListing(mod module, importPaths []string) *listing {
 	started := time.Now()
 	l := &listing{r: r, mod: mod, logs: goBuild{}.logPrefix("logic"), pkgs: map[string]*listedPkg{}}
-	args := append([]string{"list", "-e", "-deps", "-json=ImportPath,Dir,Standard,GoFiles,CgoFiles,Imports,Error"}, importPaths...)
+	args := append([]string{"list", "-e", "-deps", "-json=ImportPath,Dir,Standard,GoFiles,CgoFiles,Imports,Error,DepsErrors,Incomplete"}, importPaths...)
 	stdout, exit := r.runLogged(mod, l.logs, []string{r.goWork(mod)}, "go", args)
 	if exit != 0 {
 		l.incomplete("go list -deps, which reads the logic packages, exited %d (logs/%s)", exit, r.logName(l.logs, mod, "err"))
 	}
 	if err := readListed(stdout, func(pkg *listedPkg) { l.pkgs[pkg.ImportPath] = pkg }); err != nil {
 		l.incomplete("go list wrote output that is no JSON stream (logs/%s): %v", r.logName(l.logs, mod, "out"), err)
+	}
+	if len(l.pkgs) == 0 {
+		l.incomplete("go list wrote no package stream (logs/%s)", r.logName(l.logs, mod, "out"))
 	}
 	r.progress("logic listing %s: %s in %s", l.where(), count(len(l.pkgs), "package", "packages"), r.lap("listing", started))
 	return l
@@ -658,57 +663,104 @@ func (r *runner) logicListing(mod module, importPaths []string) *listing {
 // packages it imports, transitively. The head and the base read every root from the default
 // build, so a directory whose non-test files only a tag brings in is no logic package at either.
 func (r *runner) readLogicPackages(l *listing, roots map[string]string) {
-	// natsVia names the github.com/nats-io/... package a package reaches through the
-	// repository's packages, in the order go list sorts each package's imports, or "". Go's
-	// imports form no cycle, so each package is read once.
-	reached := map[string]string{}
-	var natsVia func(importPath string) string
-	natsVia = func(importPath string) string {
-		if strings.HasPrefix(importPath, "github.com/nats-io/") {
-			return importPath
+	streamProblem := l.problem
+	problemOf := func(importPath string, pkg *listedPkg) string {
+		switch {
+		case pkg == nil:
+			return fmt.Sprintf("go list -deps gave no answer for %s (logs/%s)", importPath, r.logName(l.logs, l.mod, "err"))
+		case pkg.Error != nil:
+			return fmt.Sprintf("go list -deps: %s: %s", importPath, pkg.Error.Err)
+		case len(pkg.DepsErrors) > 0:
+			var problems []string
+			for _, dep := range pkg.DepsErrors {
+				problems = append(problems, dep.Err)
+			}
+			return fmt.Sprintf("go list -deps: a dependency of %s: %s", importPath, strings.Join(problems, "; "))
+		case pkg.Incomplete:
+			return fmt.Sprintf("go list -deps: %s: its dependency listing is incomplete", importPath)
+		case !pkg.Standard && pkg.Dir == "":
+			return fmt.Sprintf("go list -deps: %s: it has no source directory", importPath)
 		}
-		if via, ok := reached[importPath]; ok {
-			return via
+		return ""
+	}
+	type logicReach struct{ via, problem string }
+	reached := map[string]logicReach{}
+	visiting := map[string]bool{}
+	var natsVia func(importPath string) logicReach
+	natsVia = func(importPath string) logicReach {
+		if importPath == "C" {
+			return logicReach{}
 		}
-		via := ""
-		if _, inRepository := r.dirOfImport(importPath); inRepository {
-			if pkg := l.pkgs[importPath]; pkg != nil {
-				for _, imported := range pkg.Imports {
-					if via = natsVia(imported); via != "" {
-						break
+		if found, ok := reached[importPath]; ok {
+			return found
+		}
+		if visiting[importPath] {
+			return logicReach{problem: "go list -deps: import cycle not allowed through " + importPath}
+		}
+		pkg := l.pkgs[importPath]
+		found := logicReach{problem: problemOf(importPath, pkg)}
+		if found.problem == "" {
+			switch {
+			case strings.HasPrefix(importPath, "github.com/nats-io/"):
+				found.via = importPath
+			default:
+				if _, inRepository := l.repoDir(pkg); inRepository {
+					visiting[importPath] = true
+					for _, imported := range pkg.Imports {
+						next := natsVia(imported)
+						if next.problem != "" {
+							found.problem = next.problem
+							break
+						}
+						if found.via == "" {
+							found.via = next.via
+						}
 					}
+					delete(visiting, importPath)
 				}
 			}
 		}
-		reached[importPath] = via
-		return via
+		reached[importPath] = found
+		return found
 	}
-	for dir, importPath := range roots {
+	for _, dir := range slices.Sorted(maps.Keys(roots)) {
+		importPath := roots[dir]
 		pkg := l.pkgs[importPath]
-		switch {
-		case pkg == nil:
-			r.logic[dir] = logicInfo{boundary: []string{}, problem: fmt.Sprintf("go list -deps gave no answer for %s (logs/%s)", importPath, r.logName(l.logs, l.mod, "err"))}
-			continue
-		case pkg.Error != nil && !strings.HasPrefix(pkg.Error.Err, "build constraints exclude all Go files"):
-			r.logic[dir] = logicInfo{boundary: []string{}, problem: "go list -deps: " + strings.Join(strings.Fields(strings.ReplaceAll(pkg.Error.Err, r.headTree, r.treeMark)), " ")}
-			continue
-		case len(pkg.GoFiles)+len(pkg.CgoFiles) == 0:
-			r.logic[dir] = logicInfo{boundary: []string{"(no non-test Go file)"}}
-			continue
-		}
-		var boundary []string
-		for _, imported := range slices.Sorted(slices.Values(pkg.Imports)) {
-			switch via := natsVia(imported); {
-			case via == imported:
-				boundary = append(boundary, imported)
-			case via != "":
-				boundary = append(boundary, imported+" (reaches "+via+")")
+		info := logicInfo{boundary: []string{}, problem: streamProblem}
+		if info.problem == "" {
+			noFiles := pkg != nil && pkg.Dir != "" && len(pkg.GoFiles)+len(pkg.CgoFiles) == 0 && len(pkg.DepsErrors) == 0 &&
+				(pkg.Error == nil && !pkg.Incomplete || pkg.Error != nil && strings.HasPrefix(pkg.Error.Err, "build constraints exclude all Go files"))
+			switch {
+			case noFiles:
+				info.boundary = []string{"(no non-test Go file)"}
+			default:
+				info.problem = problemOf(importPath, pkg)
+				if info.problem != "" {
+					break
+				}
+				for _, imported := range slices.Sorted(slices.Values(pkg.Imports)) {
+					found := natsVia(imported)
+					if found.problem != "" {
+						info.problem = found.problem
+						break
+					}
+					switch {
+					case found.via == imported:
+						info.boundary = append(info.boundary, imported)
+					case found.via != "":
+						info.boundary = append(info.boundary, imported+" (reaches "+found.via+")")
+					}
+				}
+				info.logic = info.problem == "" && len(info.boundary) == 0
 			}
 		}
-		if boundary == nil {
-			boundary = []string{}
+		if info.problem != "" {
+			info.problem = strings.Join(strings.Fields(strings.ReplaceAll(info.problem, r.headTree, r.treeMark)), " ")
+			if streamProblem == "" {
+				l.incomplete("the default-build logic status of %s cannot be read: %s", importPath, info.problem)
+			}
 		}
-		r.logic[dir] = logicInfo{logic: len(boundary) == 0, boundary: boundary}
+		r.logic[dir] = info
 	}
 }
 
