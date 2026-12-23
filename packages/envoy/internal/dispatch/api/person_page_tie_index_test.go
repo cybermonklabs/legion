@@ -65,11 +65,11 @@ func TestThePersonPageReadsItsTiesThroughTheTieIndexOnceTheBootBuildsIt(t *testi
 	if _, err := database.Pool.Exec(ctx, `vacuum analyze graph_tuples`); err != nil {
 		t.Fatalf("vacuum and analyze graph_tuples: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, "drop index "+store.GraphTuplesTiesInIndex); err != nil {
+	if _, err := database.Pool.Exec(ctx, "drop index if exists "+store.GraphTuplesTiesInIndex); err != nil {
 		t.Fatalf("drop %s, as a database stands before the boot builds it: %v", store.GraphTuplesTiesInIndex, err)
 	}
 	if ready, err := database.SearchIndexesReady(ctx); err != nil || ready {
-		t.Fatalf("with %s dropped, readiness reads %v, %v; want false", store.GraphTuplesTiesInIndex, ready, err)
+		t.Errorf("with %s dropped, readiness reads %v, %v; want false", store.GraphTuplesTiesInIndex, ready, err)
 	}
 
 	before := readTieIndexPages(t, handler, readers, retractedComment)
