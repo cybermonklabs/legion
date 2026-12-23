@@ -349,6 +349,47 @@ func (c *actorRowCase) redeliverySeeds(kind, item, target string) *identifierRec
 	return seeds
 }
 
+// TestIdentifierActorRowRedeliverySeedsPredictBsAttempt holds redeliverySeeds to the
+// write_recipients B answered the actor-row redeliveries with in the final run at H 3d119549
+// (r01-post-2, r01-post-api-v1-{messages,comments}-id-deliveries-actor-id/ordinary, event ids 379
+// and 228): attempt 2 of the item to the target, queued and kept, in steer. Both versions of both
+// routes step their target; a route that does not gives no seeds.
+func TestIdentifierActorRowRedeliverySeedsPredictBsAttempt(t *testing.T) {
+	t.Parallel()
+	const recorded = `{"known":true,"items":[{"kind":"session","id":"` + actorRowOtherSession + `","state":"attempted","attempts":[{"item_id":"item-1",` +
+		`"target":"session:` + actorRowOtherSession + `","session_id":"` + actorRowOtherSession + `","state":"queued","kept":true,"attempt":2,"delivery":"steer"}]}],"event_ids":[379]}`
+	snapshot, err := decodeStrictJSON([]byte(recorded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []struct{ pattern, kind string }{
+		{"/api/v1/messages/{id}/deliveries", "message.delivery"},
+		{"/api/v1/comments/{id}/deliveries", "comment.delivery"},
+		{"/api/v2/messages/{id}/deliveries", "message.delivery"},
+		{"/api/v2/comments/{id}/deliveries", "comment.delivery"},
+	} {
+		c := &actorRowCase{entry: identifierInventoryEntry{Method: http.MethodPost, Pattern: r.pattern}, actorID: "sess-ord-15be2396"}
+		seeds := c.redeliverySeeds(r.kind, "item-1", "session:"+actorRowOtherSession)
+		if seeds == nil {
+			t.Errorf("%s gives no seeds", r.pattern)
+			continue
+		}
+		p, err := identifierSeededPrediction(*seeds)
+		if err != nil {
+			t.Errorf("%s: %v", r.pattern, err)
+			continue
+		}
+		want := expectedWriteRecipients{Known: p.Known, Items: p.Items, EventIDs: []int64{379}}
+		if err := validateWriteRecipients(snapshot, want, nil); err != nil || len(p.Events) != 1 || p.Events[0].Kind != r.kind {
+			t.Errorf("%s: the prediction %+v is not B's recorded answer: %v", r.pattern, p, err)
+		}
+	}
+	c := &actorRowCase{entry: identifierInventoryEntry{Method: http.MethodPost, Pattern: "/api/v1/messages/{id}/deliveries/{attempt}/accept"}, actorID: "sess-ord-15be2396"}
+	if seeds := c.redeliverySeeds("message.accepted", "item-1", "session:"+actorRowOtherSession); seeds != nil {
+		t.Errorf("a route that does not step its target must give no seeds, got %+v", seeds)
+	}
+}
+
 // expectStoredRefusal holds W's and B's answer to a lone-CR form whose control the inventory
 // records as that build's refusal after the key claim, as the qualified delivery-acceptance and
 // reply controls do: the key stores the refusal, status and code, so a repeat replays
