@@ -52,9 +52,9 @@
  *  figures are diagnostic only: a set is complete when every one of its changes resolved and the
  *  lane is known. `--set` keeps only the named sets and `--first` the first n changes, for a
  *  diagnostic run. The run's records stay under `--out` (default a new directory under TMPDIR),
- *  with summary.json. Each git command it runs is `--git`, the git binary the caller names
- *  (default the first `git` on PATH). A SIGINT or SIGTERM stops every browser-job.sh run it
- *  started, whose own traps delete their Jobs, before it exits.
+ *  with summary.json. Each git command the tool itself runs is `--git`, the git binary the caller
+ *  names (default the first `git` on PATH); browser-job.sh runs its own. A SIGINT or SIGTERM stops
+ *  every browser-job.sh run it started, whose own traps delete their Jobs, before it exits.
  *
  *  Exit 0: the controls passed, every planned change resolved and the lane is known. 1: the fill
  *  or a control failed, a change or the lane is UNKNOWN, or the run stopped. 2: a bad command line
@@ -71,7 +71,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, normalize } from "node:path";
+import { dirname, join, normalize, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { Subprocess } from "bun";
 
@@ -844,7 +844,12 @@ async function main(argv: readonly string[]): Promise<number> {
 
   const tools = dirname(new URL(import.meta.url).pathname);
   const script = join(tools, "browser-job.sh");
-  const gitProgram = option("git") ?? "git";
+  const gitName = option("git") ?? "git";
+  // Resolved here, so a git the run cannot start refuses the command line before the fill, whose
+  // deadline is hours, rather than failing at the controls after it.
+  const gitProgram = gitName.includes("/") ? resolve(gitName) : Bun.which(gitName);
+  if (gitProgram === null || !existsSync(gitProgram))
+    return refuse(`--git ${gitName}: no such program`);
   const repo = Bun.spawnSync([gitProgram, "-C", tools, "rev-parse", "--show-toplevel"], {
     stdout: "pipe",
   })

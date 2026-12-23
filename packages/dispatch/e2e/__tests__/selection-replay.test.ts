@@ -57,11 +57,13 @@ const scratch = () => {
 /** The git binary `git` on PATH runs (`gitBinary`), read under this process's HOME. Each
  *  repository below runs git under a HOME of the row's, and so does the replay, which runs on this
  *  process's own Bun (`process.execPath`) and takes this git as `--git`: under such a HOME a
- *  version manager's shim of either finds no version and exits before the program runs. */
+ *  version manager's shim of either finds no version and exits before the program runs. Only the
+ *  describes whose rows run git read it (`readRealGit`), so a host with no git fails those alone. */
 let realGit = "";
-beforeAll(async () => {
-  realGit = await gitBinary(root);
-});
+const readRealGit = () =>
+  beforeAll(async () => {
+    realGit = await gitBinary(root);
+  });
 
 const shard11 = "//packages/dispatch:e2e_pull_request_shard_11";
 const shard12 = "//packages/dispatch:e2e_pull_request_shard_12";
@@ -536,6 +538,7 @@ describe("changes.json", () => {
 });
 
 describe("each change's patch, against the base", () => {
+  readRealGit();
   // Each row runs a dozen git commands one after another; on a loaded machine they outlast the
   // runner's default of five seconds. The minute is their whole bound, not one command's.
   const gitRows = 60_000;
@@ -738,6 +741,7 @@ describe("the command line", () => {
 });
 
 describe("a whole replay, with a stand-in for browser-job.sh", () => {
+  readRealGit();
   /** A replay's own repository: its directory, git's environment there, the last commit (the
    *  base), the changes file and the copy of the tool. */
   interface ReplayRepository {

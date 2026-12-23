@@ -1894,7 +1894,8 @@ exports_files(
 # The tests of the production looks of INFRA-6722's write path, each next to its look: a log
 # fixture in place of `gcloud logging read`, and a stand-in `dispatch` command, so neither reaches
 # past the host. INFRA-7756 (#7089) moves the acceptance targets to //packages/envoy/scripts; these
-# move with them.
+# move with them. Each takes //scripts/e2e/lib:reads_dispatch for host-tools.sh, whose host_tools
+# hands the test's `env -i` looks jq itself.
 harness_test(
     name = "writes_production_test",
     src = "e2e/acceptance/writes-production.test.sh",
