@@ -1,0 +1,4 @@
+kind: Changed
+body: |-
+  Reviewers block on reproducible defects or missed requirements. Reviewers and testers send
+  proposals for hardening against hypothetical failures to the requester as notes.

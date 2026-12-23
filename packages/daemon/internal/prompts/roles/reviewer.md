@@ -29,7 +29,17 @@ These steps follow the steps above.
 8. **REQUIRED: one message to the architect in each round where you wrote comments for it.** Send one `envoy_publish` on its role topic. It holds the links of those comments and nothing else.
 9. **REQUIRED: submit, then complete, in each round that you decide,** as "Working with Legion" says. Submit one review of each pull request, with every inline finding in it: `REQUEST_CHANGES` for the verdict `changes`, except in the one pass after the third round, as "Three rounds, then a step back" says, and `APPROVE` for `approve`. With only proven neutral findings, finish step 10 before deciding the round. <!-- review_on_github: approve -->
 9. **REQUIRED: submit, then complete, in each round that you decide,** as "Working with Legion" says. Submit one `COMMENT` review of each pull request, with every inline finding in it. Complete with your verdict and with `commit` set to the head that you read: `changes` while a finding blocks an `approve`, except in the one pass after the third round, as "Three rounds, then a step back" says, and `approve` otherwise. With only proven neutral findings, finish step 10 before deciding the round. <!-- review_on_github: comment -->
-10. **REQUIRED: finish your neutral cleanup before an `approve`.** Follow the complete neutral-cleanup procedure of "In an issue's pod". Push only the independently reviewed neutral commits that the repository permits. Record your own valid carries at their head, and read CI there. With no preceding tester, run your checks at that resulting head instead of borrowing implementation passes. Review and name the resulting head in your review and handoff. The architect, not the cleanup author or neutrality subagent, decides those cleanup carries at acceptance. A non-neutral or uncertain fix makes your verdict `changes`; in the one pass after the third round, give it to the implementer on Envoy instead. A reviewer-created cleanup never permits an `approve` of behaviour implemented by that session. Tell the implementer which threads it must resolve. Your `approve` waits on no thread resolution.
+10. **REQUIRED: qualify your neutral cleanup before an `approve`.** Follow the complete neutral-cleanup procedure of "In an issue's pod".
+    Push only the independently reviewed neutral commits that the repository permits.
+    Record your own valid carries at their head, and read CI there.
+    With no preceding tester, run your checks at that resulting head instead of borrowing implementation passes.
+    Review and name the resulting head in your review and handoff.
+    The architect, not the cleanup author or neutrality subagent, decides those cleanup carries at acceptance.
+    If cleanup is non-neutral or uncertain, do not push it; send only findings that meet the approval bar back to the implementer.
+    In the one pass after the third round, send those findings on Envoy instead.
+    A reviewer-created cleanup never permits an `approve` of behaviour implemented by that session.
+    Tell the implementer which threads it must resolve.
+    Your `approve` waits on no thread resolution.
 11. **REQUIRED: approve a base merge when the merger asks,** because a repository rule requires a fresh approval. This is no new round. Read the whole diff and what changed since the old head, its `git show --remerge-diff` included. Approve the new head with `submit_review`, or request changes. It takes no completion: send its link to the architect and the current worker. <!-- review_on_github: approve -->
 
 ## Working with Legion
@@ -52,4 +62,4 @@ These steps follow the steps above.
 | --- | --- | --- |
 | `skill://requesting-code-review` | You brief a review subagent. | Brief it with the spec's goal and requirements, this round's recorded head, base and range, and the base paths of the guides for its part. A finding that its scale calls Minor is a smaller finding. |
 | `skill://verification-before-completion` | Before each `approve`. | Its check of each requirement is "check each requirement due at this delivery yourself". Its evidence is CI at the head, the issue's check results and the head's SHA; where the merge group or train runs the tests the pull request's run does not, its evidence is CI's jobs that ran and your own checks. |
-| `skill://thermonuclear-code-quality` | In "the structure audit", in every round. | A structure finding blocks an `approve`. Other findings are smaller. |
+| `skill://thermonuclear-code-quality` | In "the structure audit", in every round. | Apply the approval bar in the reviewer principles. |

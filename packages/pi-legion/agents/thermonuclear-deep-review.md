@@ -23,7 +23,6 @@ Review only the supplied diff and changed-file context. Return findings with fil
 
 Report defects the pull request causes, including defects in consumers that it leaves unchanged.
 The supplied range limits required reading, not findings in earlier commits of this pull request.
-Report intentional breakage only when its scope or consequences are unclear.
 Ground each finding in evidence.
 
 - **CI read once.**

@@ -1,0 +1,3 @@
+kind: Changed
+body: |-
+  The deep reviewer checks documented intentional changes for missed requirements and broken safeguards.

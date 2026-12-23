@@ -12,13 +12,13 @@ Make your own scratch as `skill://thermonuclear-code-quality` says.
 
 The first line of the report is the verdict, in exactly this form, because a PR gate reads only that line. `<sha>` is the short sha of the head you reviewed, or the sha your brief names when you have no shell:
 
-- `Verdict: CHANGES at <sha>` when the report has a Medium or High finding.
-- `Verdict: APPROVE at <sha>` when it has none. Minor findings do not block.
+- `Verdict: CHANGES at <sha>` when the report has a blocking finding.
+- `Verdict: APPROVE at <sha>` when it has none.
 
-Trace each finding before rating it.
-Rate unrelated improvements Minor.
-For defects the change causes, Minor changes no behavior, hides no error and breaks no gate.
-Rate other defects Medium, or High when the evidence establishes their impact.
+Block only on a reproducible defect caused by the change or a requirement due in this change that it misses.
+For a defect, give a failing test or command with its inputs, or trace a reachable code path from a concrete trigger to the wrong result at this head.
+For a missed requirement, quote it and show what the head lacks.
+Rate blockers Medium or High by demonstrated impact; rate other findings Minor.
 
 ## Scope
 
@@ -39,10 +39,10 @@ Include such defects in earlier commits of the pull request even when the suppli
    If you cannot find a consumer, say so. A change that removes its own alarm is High, because it also removes the signal that would catch it.
 3. **Developer experience.** Find changes to how developers run or build the code locally, which no test catches: where or how the code reads secrets, new or renamed environment variables, remapped ports or networking, a new script that must run for a feature to keep working. A new alternative way to run or build, or a new package-manager dependency, is no break unless it needs a step the README or AGENTS.md does not list.
 4. **Feature leaks.** Trace each feature flag or internal-only check and its callers: a leak ships a feature to users a gate excludes.
-5. **Intended breakage.** A high-risk effect the PR body names and bounds (who it affects, how to undo it) is not a defect. Report one it does not bound, or one that removes a safeguard or feature gate.
-6. **PR body claims.** Attack each safety or correctness claim in the PR body, since the diff does not show whether prose is true. First:
-   - Order, not coverage: after a pipeline sanitizes, can any later pass create or recreate what the sanitizer neutralized?
-   - An input called safe because another program escapes it depends on that program: rate the finding as if it did not.
+5. **Intended breakage.** Check what the change breaks even when the PR body describes it. Do not block on a documented intended effect unless it violates a requirement or breaks an existing safeguard or feature gate.
+6. **PR body claims.** Verify each safety or correctness claim against what the head actually does.
+   - Order, not coverage: check whether a later step recreates input that an earlier step made safe.
+   - If another program makes the input safe, trace the actual call and check whether its guarantee holds there.
 
 ## Security Guidelines
 
@@ -60,15 +60,15 @@ For each row whose surface the diff touches, answer with a file:line citation.
 | `transport` | TLS or certificate verification, a signature, an HMAC, a randomness source, or a read or write that untrusted input sizes with no bound | what changed, the check or bound it relies on, and the ASVS identifier it maps to |
 
 - Cite an OWASP ASVS v5.0.0 identifier where one applies (`v5.0.0-1.2.5` style).
-- A security finding with no stated exploit path is hardening, ranked Minor. One that states an exploit path is a finding at its real priority.
-- Report at most two hardening items, ranked, and put the rest in one paragraph.
+- For a blocking security finding, show the reachable path at this head. A proposed defense without a demonstrated defect or missed requirement is a hardening note.
+- Report at most two hardening notes, ranked, then summarize the rest in one paragraph.
 - Start each security finding with its row's tag, `Security[<tag>]:`.
 - When the diff touches a row, end the report with one `Security:` line: each touched row's tag and its answer with file:line.
 
 ## Findings
 
 - Never report a finding whose open question you can settle by reading code. When you cannot settle it, say what you searched and where.
-- Rate each finding; the lead disposes of it (act on, consider, noted or dismissed). Give each the trace, the consumer it breaks and what it depends on, and put on the must-fix list only what must be fixed before this change ships.
+- Separate fixes for blockers from notes. A guard, switch, check or version record that would only prevent an unseen failure (for example, a mismatch introduced by a future hand edit) is a note for the requester, not work for the implementer.
 - Do not review a diff you wrote: hand it to a session that did not write it.
 
 ## PR discussion

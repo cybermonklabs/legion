@@ -17,7 +17,11 @@ The first line is the verdict, with the short sha of the head you reviewed (`git
 - `Verdict: APPROVE at <sha>` when no blocking finding stands.
 - `Verdict: CHANGES at <sha>` when a blocking finding stands.
 
-Then one entry per finding: `path:line`, the smell, the cost it adds, and the remedy. Report few findings, each one you are sure of. Order them costliest first: step 2's structural regressions and missed code-judo moves, then rows 2-3, 7-8, 1, 9-10, then the rest. Write each as a plain request: `this adds another special-case branch to an already busy flow. Move it into its own function.`
+Then one entry per finding: `path:line`, the smell, the cost it adds, and the remedy.
+Report few findings, each one you are sure of.
+Order them costliest first: step 2's structural regressions and missed code-judo moves, then rows 2-3, 7-8, 1, 9-10, then the rest.
+State a note as an option, not a request to change the head.
+For a blocker, state what fails or which requirement the head misses.
 
 ## Steps
 
@@ -33,11 +37,11 @@ Then one entry per finding: `path:line`, the smell, the cost it adds, and the re
 
 | Smell | Cost | Remedy |
 |---|---|---|
-| The PR pushes a file from under 1000 lines to over 1000 | more to scan for every change | Decompose it first into helpers, modules or local abstractions. Accept the growth only when the PR names the caller or constraint that keeps the code in that file. |
+| The PR pushes a file from under 1000 lines to over 1000 | more to scan for every change | Consider local helpers or modules. Name the caller or constraint that keeps the code in that file. |
 | Ad-hoc conditionals, special cases, one-off booleans, nullable modes or flags in unrelated or busy flows. A branch for one input value in the middle of a busy function. A branch whose name or comment says it is temporary. | each later change reads every branch | Reframe the state model so the conditionals disappear, not only move to one place. Make the special case part of a simpler default flow. Else move it into its own function, or behind an abstraction step 7 allows. |
 | Repeated conditionals or condition chains | each new case edits every chain | A typed model or an explicit dispatcher. |
 | Copy-pasted logic or duplicate branches | a fix lands in one copy | Extract a helper or pure function. Collapse into one flow. |
-| Hacky, brittle or "magic" behavior, such as reading a value by its string form or position. Generic mechanisms that hide simple data-shape assumptions. | the assumption breaks with no error | Direct code that states the assumption: a typed field, a named constant, an explicit check. |
+| Hacky, brittle or "magic" behavior, such as reading a value by its string form or position. Generic mechanisms that hide simple data-shape assumptions. | the assumption is hard to see | Direct code that states the assumption, such as a typed field or named constant. |
 | Thin wrappers, identity abstractions, pass-through helpers | one more layer to cross | Delete the layer. |
 | Unnecessary optionality, `unknown`, `any`, casts, loose ad-hoc objects. A silent fallback over an unclear invariant. | the type hides what the value is | Explicit typed models or shared contracts, so the control flow gets simpler. |
 | Feature logic in shared paths. Implementation details leaking through APIs. Logic in the wrong file, layer or package. | every caller of the shared path pays | Move it to the package whose existing code already reads or writes that data (`grep` its type). |
@@ -48,8 +52,7 @@ Then one entry per finding: `path:line`, the smell, the cost it adds, and the re
 
 ## Approval bar
 
-- Block changes that add unnecessary work, a structural regression, a hacky abstraction or a boundary leak.
-- Report other improvements as notes, not approval conditions.
+- Apply the approval bar in the Verdict and Findings sections of `skill://thermonuclear-deep-review`. Report structural or maintenance improvements that do not meet that bar as notes.
 - State a blocking finding as blocking, directly and without rudeness. A "maybe" or "consider" finding reads as optional.
 
 ## Findings
