@@ -507,11 +507,9 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	if !inWindow {
 		switch ev.Kind {
 		case event.KindCheckpoint:
-			w, err := reqctx.WindowOf(ev, s.window.Events)
-			if err != nil {
+			if err := s.window.Rebase(ev); err != nil {
 				return fmt.Errorf("checkpoint seq %d: %w", ev.Seq, err)
 			}
-			s.window = w
 			s.refreshAllowed()
 		case event.KindWorkspaceSet:
 			set, err := event.Decode[event.WorkspaceSet](ev.Body)

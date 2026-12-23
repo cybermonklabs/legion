@@ -21,6 +21,9 @@ const placeholderKey = "read-per-call"
 
 type SDK struct{}
 
+// PromptArrayField is the array of stateless input items this adapter emits.
+func (SDK) PromptArrayField() string { return "input" }
+
 // Model turns the vendor client's own retries off, so the only retry is the transport's.
 func (SDK) Model(baseURL, modelID string, client *http.Client) provider.LanguageModel {
 	// openai-go's own client reads a base URL, a key, an organization, a project and

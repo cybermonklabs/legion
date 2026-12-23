@@ -33,6 +33,7 @@ type Request struct {
 	System       string
 	History      []agentloop.Message
 	Input        []agentloop.Message
+	Prefix       *agentloop.RequestPrefix
 	Tools        []agentloop.ToolSpec
 	ToolChoice   agentloop.ToolChoice
 	ToolChanges  []agentloop.ToolChange
@@ -215,6 +216,7 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 		System:       req.System,
 		History:      req.History,
 		Input:        req.Input,
+		Prefix:       req.Prefix,
 		Tools:        req.Tools,
 		ToolChoice:   req.ToolChoice,
 		ToolChanges:  req.ToolChanges,

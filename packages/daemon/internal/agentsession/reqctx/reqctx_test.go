@@ -297,10 +297,11 @@ func TestAnAppendedWindowBuildsWhatAWholeOneDoes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := Build(current, grown, route)
+			got, err := grown.Build(current, route)
 			if err != nil {
 				t.Fatalf("seq %d, target %+v: %v", seq, route, err)
 			}
+			got.Prefix = nil // Compare the request content, not its optional encoding cache.
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("seq %d, target %+v: appended request differs from whole request:\ngot %s\nwant %s",
 					seq, route, render(append(got.History, got.Input...)), render(append(want.History, want.Input...)))
@@ -333,6 +334,81 @@ func TestAnAppendedWindowBuildsWhatAWholeOneDoes(t *testing.T) {
 	}
 }
 
+func TestRequestProjectionResetsAtEveryWindowBoundary(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		method event.Method
+	}{
+		{"compaction", event.MethodShake},
+		{"rollover", event.MethodNewWindow},
+		{"definition switch", event.MethodNewWindow},
+		{"rewind", "rewind"},
+		{"fork", "fork"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := script{t: t}
+			s.built = s.input("original question")
+			s.reply(model, "old window's answer")
+			s.input("input kept across the boundary")
+			var grown Window
+			for _, ev := range s.events {
+				grown.Append(ev)
+			}
+			current := WindowHead(head(), tools)
+			before, err := grown.Build(current, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := current
+			if tc.name == "definition switch" {
+				next = WindowHead(Head{Role: "The new definition."}, nil)
+			}
+			cp := event.Checkpoint{
+				Method: tc.method, CoversToSeq: 2, WindowHead: &next,
+				WindowItems: []event.Item{event.Text(event.RoleUser, "opening context for "+tc.name)},
+			}
+			s.add(event.KindCheckpoint, event.AuthorDriver, cp)
+			boundary := s.events[3]
+			if tc.method == "fork" {
+				// A fork loads its own opening checkpoint rather than rebasing its parent's driver.
+				grown, err = Resume(&boundary, s.events[2:3])
+			} else {
+				err = grown.Rebase(boundary)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole := Window{Checkpoint: &cp, Events: s.events[2:3]}
+			for i := range 2 {
+				got, err := grown.Build(current, target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := Build(current, whole, target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				gotPrefix := got.Prefix
+				got.Prefix = nil
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s retained a stale request prefix: got %s, want %s", tc.name, render(got.Input), render(want.Input))
+				}
+				if gotPrefix == nil || gotPrefix == before.Prefix {
+					t.Fatal("the new window did not get its own wire prefix")
+				}
+				if i == 0 {
+					s.built = boundary.Seq
+					s.reply(model, "new window reply")
+					ev := s.events[4]
+					grown.Append(ev)
+					whole.Events = append(whole.Events[:1:1], ev)
+				}
+			}
+		})
+	}
+}
+
 func TestDecodeWorkDoesNotGrowOverATurn(t *testing.T) {
 	const steps, eventsPerStep = 100, 3
 	const tenth = steps / 10
@@ -345,7 +421,7 @@ func TestDecodeWorkDoesNotGrowOverATurn(t *testing.T) {
 		for _, ev := range events[i*eventsPerStep : (i+1)*eventsPerStep] {
 			w.Append(ev)
 		}
-		if _, err := Build(current, w, target); err != nil {
+		if _, err := w.Build(current, target); err != nil {
 			t.Fatal(err)
 		}
 		switch n := decodes.Load() - before; {

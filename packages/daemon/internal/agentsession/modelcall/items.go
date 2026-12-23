@@ -110,7 +110,11 @@ func ResultItem(callID string, status event.ResultStatus, result event.CallToolR
 // consecutive model items one assistant message, and consecutive call outputs one tool message.
 // Compaction items, which only the provider that wrote them reads, are left out.
 func Messages(items []event.Item) ([]agentloop.Message, error) {
-	var out []agentloop.Message
+	return AppendMessages(nil, items)
+}
+
+// AppendMessages converts only the new items. Its first item can extend the last message in out.
+func AppendMessages(out []agentloop.Message, items []event.Item) ([]agentloop.Message, error) {
 	add := func(role agentloop.Role, b agentloop.Block, merge bool) {
 		if merge && len(out) > 0 && out[len(out)-1].Role == role {
 			last := &out[len(out)-1]

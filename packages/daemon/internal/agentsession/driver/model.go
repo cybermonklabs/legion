@@ -57,15 +57,14 @@ func (s *session) callModel(e core.CallModel) error {
 	}
 	// Every route's request is built from the window as it stands now, so the one request_seq
 	// recorded on each attempt names what each was sent.
-	window, requestSeq := s.window, s.fed
-	current := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
+	requestSeq := s.fed
+	var current event.WindowHead
+	if s.window.Checkpoint == nil || s.window.Checkpoint.WindowHead == nil {
+		current = reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
+	}
 	sid, turn, step := s.id, int(e.Turn), int(e.Step)
 	live := s.d.live
-	build := func(route modelcall.Route) (modelcall.Request, error) {
-		req, err := reqctx.Build(current, window, reqctx.Target{API: route.Model.Endpoint.Kind, Model: route.Model.ID})
-		if err != nil {
-			return req, err
-		}
+	configure := func(req modelcall.Request) modelcall.Request {
 		req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
 		req.OnText = func(text string) error {
 			live.Delta(sid, turn, step, false, text)
@@ -74,13 +73,16 @@ func (s *session) callModel(e core.CallModel) error {
 		req.OnWait = func(until time.Time) {
 			live.Wait(sid, turn, until, "the provider's rate limit")
 		}
-		return req, nil
+		return req
 	}
 	firstRoute := s.routes[0]
-	firstReq, err := build(firstRoute)
+	firstReq, err := s.window.Build(current, reqctx.Target{API: firstRoute.Model.Endpoint.Kind, Model: firstRoute.Model.ID})
 	if err != nil {
 		return s.failReply(e, fmt.Errorf("build the request: %w", err))
 	}
+	// The active call owns projection builds until modelFinished.
+	window := s.window
+	firstReq = configure(firstReq)
 	ctx, cancel := context.WithCancel(s.ctx())
 	run := &modelRun{turn: e.Turn, step: e.Step, cancel: cancel}
 	s.model = run
@@ -92,7 +94,8 @@ func (s *session) callModel(e core.CallModel) error {
 			if route.Route == firstRoute.Route {
 				return firstReq, nil
 			}
-			return build(route)
+			req, err := window.Build(current, reqctx.Target{API: route.Model.Endpoint.Kind, Model: route.Model.ID})
+			return configure(req), err
 		}
 		defer cancel()
 		var written []int64

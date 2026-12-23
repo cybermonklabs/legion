@@ -23,6 +23,9 @@ const placeholderKey = "read-per-call"
 
 type SDK struct{}
 
+// PromptArrayField is the array of grouped turns this adapter emits.
+func (SDK) PromptArrayField() string { return "messages" }
+
 // Model turns the vendor client's own retries off, so the only retry is the transport's.
 func (SDK) Model(baseURL, modelID string, client *http.Client) provider.LanguageModel {
 	return anthropic.New(placeholderKey, modelID, anthropic.WithRequestOptions(
