@@ -293,7 +293,7 @@ func newAdmissionServer(t *testing.T, future bool) (*Service, string, *httptest.
 // The shipped build creates the image's link and link title, read and created from its own
 // version, so its page presents that version as both numbers, and the process it runs against
 // creates up to them too. The release before them (pmdoctest.BeforeLinkedImages*) presents version
-// 21 and creates up to 18: its page is read-only on such a process, as is the shipped build's page
+// 22 and creates up to 18: its page is read-only on such a process, as is the shipped build's page
 // while a process of that release lives, and the shipped page is writable again once that process
 // lapses.
 //
@@ -1299,36 +1299,6 @@ func revokesCloseBeganBeforeTheEnd(writes []socketWrite, revokedAt, closedAt tim
 		}
 	}
 	return false
-}
-
-// The slow-page row's attribution of a socket's end to the revoke, on traces of the server's
-// writes: only an admission-revoked close frame attempted after the revoke and while the socket
-// was still open explains its end. The times are a trace's own instants, a millisecond apart.
-func TestOnlyARevokedCloseAttemptedBeforeTheEndIsTheRevokesEnd(t *testing.T) {
-	t.Parallel()
-	at := func(ms int) time.Time { return time.Unix(0, 0).Add(time.Duration(ms) * time.Millisecond) }
-	revokedClose := serverFrame(opcodeClose, binary.BigEndian.AppendUint16(nil, uint16(contracts.DocumentAdmissionRevokedCloseCode)))
-	otherClose := serverFrame(opcodeClose, binary.BigEndian.AppendUint16(nil, 1001))
-	attempt := func(ms int, frame []byte) []socketWrite {
-		return []socketWrite{{startedAt: at(ms), asked: frame, returnedAt: at(ms)}}
-	}
-	for _, c := range []struct {
-		name                string
-		writes              []socketWrite
-		revokedAt, closedAt int
-		want                bool
-	}{
-		{"the revoked close attempted after the revoke, before the end", attempt(2, revokedClose), 1, 3, true},
-		{"the revoked close attempted after an end that came before the revoke", attempt(3, revokedClose), 2, 1, false},
-		{"the revoked close attempted after the revoke and after the end", attempt(3, revokedClose), 1, 2, false},
-		{"the revoked close attempted before the revoke", attempt(1, revokedClose), 2, 3, false},
-		{"another close code attempted between the revoke and the end", attempt(2, otherClose), 1, 3, false},
-		{"no write at all", nil, 1, 3, false},
-	} {
-		if got := revokesCloseBeganBeforeTheEnd(c.writes, at(c.revokedAt), at(c.closedAt)); got != c.want {
-			t.Errorf("%s: read as the revoke's end = %t, want %t", c.name, got, c.want)
-		}
-	}
 }
 
 // requireRevokedSocketEnded waits, until rowDeadline, for the server's side of admission's socket

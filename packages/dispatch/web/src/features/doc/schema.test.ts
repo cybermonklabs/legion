@@ -77,13 +77,14 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
 }
 
 // R is the newest `since` among elements this page may create, not the manifest's version. The
-// image's `link` and `linkTitle` are read and created from V, 22, while the image node keeps the
+// image's `link` and `linkTitle` are read and created from V, 23, while the image node keeps the
 // versions it had, so R is V: a page built before them presents an earlier version, below the R
-// of every process of this build, which admits it read-only. At 21, and without the image's link,
+// of every process of this build, which admits it read-only. At 22, and without the image's link,
 // R is 18, check's branches; the task's issue, size, plan_role and ci_repo, read from earlier
-// versions, are created from 19 too. Removing the newest element the page creates drops R to the
-// next one's `since`.
-test("the compiled manifest creates the image's link and link title from 22, and the task's size and issue, plan_role, ci_repo and branches from 19", () => {
+// versions, are created from 19 too; the task's pull_request and attests, read from 20, and its
+// workspace, read from 22, are created from 24. Removing the newest element the page creates drops
+// R to the next one's `since`.
+test("the compiled manifest creates the image's link and link title from 23, and the task's size and issue, plan_role, ci_repo and branches from 19", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -96,7 +97,7 @@ test("the compiled manifest creates the image's link and link title from 22, and
     "plan_role",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(22);
+  expect(version).toBe(23);
   const image = compiledBlockSchema.nodes?.find(({ name }) => name === "image");
   if (image === undefined) {
     throw new Error("the compiled manifest declares the image node");
@@ -107,11 +108,11 @@ test("the compiled manifest creates the image's link and link title from 22, and
     linkTitle: { creatable_since: version, since: version },
   });
   expect(schemaCreatable(compiledBlockSchema)).toBe(version);
-  // The build of 21, the release before: it reads no image link, so it creates what this build
+  // The build of 22, the release before: it reads no image link, so it creates what this build
   // creates but the link.
-  const at21: BlockSchema = { ...compiledBlockSchema, version: 21 };
+  const at22: BlockSchema = { ...compiledBlockSchema, version: 22 };
   const withoutImage = withImageAttributes(compiledBlockSchema, undefined);
-  expect(schemaCreatable(at21)).toBe(18);
+  expect(schemaCreatable(at22)).toBe(18);
   expect(schemaCreatable(withoutImage)).toBe(18);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
@@ -160,6 +161,9 @@ test("the compiled manifest creates the image's link and link title from 22, and
   expect(versionsOf(planRole)).toEqual({ creatable: 19, since: 13 });
   expect(versionsOf(ciRepo)).toEqual({ creatable: 19, since: 14 });
   expect(versionsOf(branches)).toEqual({ creatable: 19, since: 18 });
+  // The manifest stages three elements, each created only after this version: the task's attests,
+  // pull_request and workspace, each from 24, in the attributes' order. The issue-tree form of
+  // needs stages apart (issue_tree_creatable_since).
   const creatableVersions = [
     ...(compiledBlockSchema.nodes ?? []).flatMap((node) => [
       node,
@@ -174,7 +178,7 @@ test("the compiled manifest creates the image's link and link title from 22, and
       ]),
     ]),
   ].map((element) => versionsOf(element).creatable);
-  expect(creatableVersions.filter((creates) => creates > version)).toEqual([23, 23]);
+  expect(creatableVersions.filter((creates) => creates > version)).toEqual([24, 24, 24]);
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "check", ["branches"]);
   const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
@@ -220,7 +224,7 @@ test("the compiled manifest creates the image's link and link title from 22, and
   }
   // At 19, size becomes creatable. Without the newer branches and issue it raises R to 16;
   // removing size too exposes ci_repo at 14.
-  const withoutBranchesAndTaskFields = withoutAttributes(withoutBranches(at21), "plan_task", [
+  const withoutBranchesAndTaskFields = withoutAttributes(withoutBranches(at22), "plan_task", [
     "skills",
     "docs",
     "issue",
@@ -275,22 +279,22 @@ test("the compiled manifest creates the image's link and link title from 22, and
     versionsOf(merges).since
   );
 
-  // At 21, branches sets R to 18, with or without task metadata; without branches, the task's
+  // At 22, `branches` sets R to 18, with or without task metadata; without `branches`, the task's
   // issue sets R at 17; without both, task metadata sets R at 16. Removing those exposes ci_repo,
-  // then plan_role, then the decision group, in their reader order. pull_request and attests,
-  // created from 23, raise R at no version below 23. At 22, the image's link sets R at 22, and a
-  // version above keeps that R.
-  expect(schemaCreatable(at21)).toBe(versionsOf(branches).since);
-  expect(schemaCreatable(at21)).toBe(18);
-  expect(schemaCreatable(withoutTaskMetadata(at21))).toBe(18);
-  expect(schemaCreatable(withoutBranches(at21))).toBe(17);
-  expect(schemaCreatable(withoutTaskIssue(withoutBranches(at21)))).toBe(16);
-  expect(schemaCreatable(withoutTaskMetadata(withoutTaskIssue(withoutBranches(at21))))).toBe(14);
+  // then plan_role, then the decision group, in their reader order. Version 19 has that R too.
+  // pull_request, attests and workspace, created from 24, raise R at no version below 24. At 23,
+  // the image's link sets R at 23, and a version above keeps that R.
+  expect(schemaCreatable(at22)).toBe(versionsOf(branches).since);
+  expect(schemaCreatable(at22)).toBe(18);
+  expect(schemaCreatable(withoutTaskMetadata(at22))).toBe(18);
+  expect(schemaCreatable(withoutBranches(at22))).toBe(17);
+  expect(schemaCreatable(withoutTaskIssue(withoutBranches(at22)))).toBe(16);
+  expect(schemaCreatable(withoutTaskMetadata(withoutTaskIssue(withoutBranches(at22))))).toBe(14);
   expect(
-    schemaCreatable(withoutCIRepo(withoutTaskMetadata(withoutTaskIssue(withoutBranches(at21)))))
+    schemaCreatable(withoutCIRepo(withoutTaskMetadata(withoutTaskIssue(withoutBranches(at22)))))
   ).toBe(13);
-  expect(schemaCreatable(withoutTaskMetadata(withoutCreatedFrom19(at21)))).toBe(12);
-  expect(schemaCreatable({ ...compiledBlockSchema, version: 19 })).toBe(schemaCreatable(at21));
+  expect(schemaCreatable(withoutTaskMetadata(withoutCreatedFrom19(at22)))).toBe(12);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 19 })).toBe(schemaCreatable(at22));
   expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(
     schemaCreatable(compiledBlockSchema)
   );
@@ -311,33 +315,41 @@ test("the creatable version of each manifest pmdoc holds SchemaCreatable to is G
     Object.keys(held).map((name) => [name, { creatable_since: version + 1, since: version }])
   );
   expect(Object.keys(staged).sort()).toEqual(["link", "linkTitle"]);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(22);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(23);
   expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(18);
   expect(schemaCreatable(withImageAttributes(compiledBlockSchema, staged))).toBe(18);
 });
 
-// Without the image's link, which sets R at 22, pull_request and attests show they raise R only
-// from 23, the version that creates them.
-test("task pull requests and attestation targets do not raise the page's creation version until schema 23", () => {
+// Without the image's link, which sets R at 23, the task's pull_request, attests and workspace
+// show they raise R only from 24, the version that creates them: workspace, read from 22, sets R
+// there, and without it pull_request and attests set it at their since, 20.
+test("the task's pull_request, attests and workspace raise the page's creation version at 24", () => {
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   expect(task?.attributes.pull_request).toMatchObject({
     kind: "string",
     since: 20,
-    creatable_since: 23,
+    creatable_since: 24,
   });
   expect(task?.attributes.attests).toMatchObject({
     kind: "block[]",
     scope: "document",
     targets: ["plan_task"],
     since: 20,
-    creatable_since: 23,
+    creatable_since: 24,
+  });
+  expect(task?.attributes.workspace).toEqual({
+    kind: "enum",
+    choices: ["issue", "worktree", "pod"],
+    since: 22,
+    creatable_since: 24,
   });
   const withoutImage = withImageAttributes(compiledBlockSchema, undefined);
   expect(schemaCreatable({ ...withoutImage, version: 20 })).toBe(18);
   expect(schemaCreatable(withoutImage)).toBe(18);
-  expect(schemaCreatable({ ...withoutImage, version: 23 })).toBe(20);
+  const at24 = { ...withoutImage, version: 24 };
+  expect(schemaCreatable(at24)).toBe(22);
+  expect(schemaCreatable(withoutAttributes(at24, "plan_task", ["workspace"]))).toBe(20);
 });
-
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {
   expect(schemaCreatable(withFutureBlock(true))).toBe(compiledBlockSchema.version + 1);
   expect(schemaCreatable(withFutureBlock(false))).toBe(

@@ -349,20 +349,22 @@ func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
 
 const (
 	linkedImagesTypeMigration = 20261222150000
-	// The newest migration of the release before, the build of 21: the store the test starts from,
-	// whose type nodes 20261222135742 left at version 21, with plan_task's attests and pull_request
-	// and its needs into the issue tree created from 22.
-	releaseBeforeLinkedImages = 20261222135742
+	// The type migration of the release before, the build of 22: the store the test starts from,
+	// whose type nodes 20261222142100 left at version 22, with plan_task's pull_request created
+	// from 23 and its attests, workspace and needs into the issue tree from 24. The release before
+	// holds migrations above linkedImagesTypeMigration's version too; none writes a graph node or
+	// tuple, so the run stops at its type migration and applies them after.
+	releaseBeforeLinkedImages = 20261222142100
 )
 
 // TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema migrates the release
-// before, whose store holds every block type at version 21, then applies
+// before, whose store holds every block type at version 22, then applies
 // 20261222150000_graph_supertags_linked_images and the migrations after it, and compares the block
-// schema with blocks.json: every block type at 22, plan_task's attests and pull_request and its
-// needs into the issue tree created from 23, and every other element's numbers as the release
-// before left them. The store of the release before is the control: it builds a schema of version
-// 21, and without the migration requireEveryBlockTypeCarriesVersion names each type left at 21 and
-// schemaDrift the three elements left creatable from 22.
+// schema with blocks.json: every block type at 23, plan_task's pull_request created from 24 as its
+// attests, workspace and needs into the issue tree are, and every other element's numbers as the
+// release before left them. The store of the release before is the control: it builds a schema of
+// version 22, and without the migration requireEveryBlockTypeCarriesVersion names each type left
+// at 22 and schemaDrift pull_request left creatable from 23.
 func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -375,18 +377,18 @@ func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	if err := database.MigrateThrough(ctx, releaseBeforeLinkedImages); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeLinkedImages, err)
 	}
-	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 21)
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 22)
 	before, err := schemanodes.Read(ctx, pool)
 	if err != nil {
 		t.Fatalf("build the schema of the release before from its nodes: %v", err)
 	}
-	if before.Version != 21 {
-		t.Fatalf("the store of the release before builds schema version %d, want 21", before.Version)
+	if before.Version != 22 {
+		t.Fatalf("the store of the release before builds schema version %d, want 22", before.Version)
 	}
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply %d over the release before: %v", linkedImagesTypeMigration, err)
 	}
-	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 22)
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 23)
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
@@ -760,7 +762,8 @@ var storeOnlyAttribute = regexp.MustCompile(`\('attribute', '([a-z_ ]+)/([a-z_]+
 // position the migration gives it, and each attribute a migration declares is a node of the store.
 // The declarations are read from every migration of the store (storeMigrationsDir), since a type
 // migration written after the backfill is listed nowhere: typeMigrations holds only the ones
-// before it. A node no migration declares fails, naming the node.
+// before it. A baseline declares nothing of its own: its rows are pg_dump's of the rows the files
+// it covers wrote, so it is not read. A node no migration declares fails, naming the node.
 // A row the scan matches whose supertag is a block type of file is passed over: that attribute is
 // the file's to declare (requireAttributeNodesMatchTheFile), so the scan does not depend on how a
 // migration writes the rows of a block type's attributes.
@@ -773,6 +776,9 @@ func requireStoreOnlyAttributesMatchTheirMigrations(t *testing.T, ctx context.Co
 	declared := map[string]declaration{}
 	migrations := loadStoreMigrations(t)
 	for _, migration := range migrations {
+		if migration.Baseline != nil {
+			continue
+		}
 		for _, match := range storeOnlyAttribute.FindAllStringSubmatch(migration.SQL, -1) {
 			if servedType(file, match[1]) {
 				continue

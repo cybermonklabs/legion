@@ -93,6 +93,14 @@ type Pender struct{}
 
 func (Pender) Pend() error { return markSettlementPending() }
 
+// restoreDecidedWording restores one ask's wording in a transaction of its own.
+func (s *Service) restoreDecidedWording() error {
+	if err := lockProjectCopies(); err != nil {
+		return err
+	}
+	return markSettlementPending()
+}
+
 // settlement is one settlement of a room; each of its tries runs in a transaction of its own and
 // commits it or rolls it back.
 type settlement struct{}

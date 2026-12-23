@@ -65,9 +65,9 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if served.Version != pmdoc.BuiltSchemaVersion() || !slices.Equal(names, want) {
 		t.Fatalf("schema = version %d, types %v; want version %d, this build's, and %v", served.Version, names, pmdoc.BuiltSchemaVersion(), want)
 	}
-	// The image's link and link title are node attributes read and created from version 22, and
+	// The image's link and link title are node attributes read and created from version 23, and
 	// the image node itself is read from version 1.
-	const linkedImages = 22
+	const linkedImages = 23
 	imageAt := slices.IndexFunc(served.Nodes, func(node pmdoc.BlockSchemaNode) bool { return node.Name == "image" })
 	if imageAt < 0 {
 		t.Fatal("the served schema declares no image node")
@@ -156,23 +156,29 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if issue, declared := served.Types[3].Attributes.Lookup("issue"); !declared || issue.Kind != pmdoc.BlockAttributeIssue || issue.Since != 17 || issue.CreatableSince != 19 {
 		t.Fatalf("plan_task issue = %+v (declared %v), want the issue scalar read from 17 and created from 19", issue, declared)
 	}
+	// plan_task's workspace, an enum of issue, worktree and pod, is read from version 22 and
+	// created from 24, so this build reads a task that names one and refuses a write that adds one.
+	if workspace, declared := served.Types[3].Attributes.Lookup("workspace"); !declared || workspace.Kind != pmdoc.BlockAttributeEnum ||
+		!slices.Equal(workspace.Choices, []string{"issue", "worktree", "pod"}) || workspace.Default != nil || workspace.Since != 22 || workspace.CreatableSince != 24 {
+		t.Fatalf("plan_task workspace = %+v (declared %v), want an enum of issue, worktree and pod with no default, read from 22 and created from 24", workspace, declared)
+	}
 
-	// plan_task's pull_request and attests are read from version 20 and created from 23; its
-	// needs keep document scope, and needs into the issue tree are created from 23.
+	// plan_task's pull_request and attests are read from version 20 and created from 24; its
+	// needs keep document scope, and needs into the issue tree are created from 24.
 	attrs := served.Types[3].Attributes
 	needs, declared := attrs.Lookup("needs")
 	if !declared || needs.Kind != pmdoc.BlockAttributeBlockList || needs.Scope != pmdoc.BlockAttributeScopeDocument ||
-		!slices.Equal(needs.Targets, []string{"plan_task"}) || needs.IssueTreeCreatableSince != 23 {
-		t.Errorf("plan_task.needs = %+v (declared %v), want task pointers with document scope and tree writes staged to 23", needs, declared)
+		!slices.Equal(needs.Targets, []string{"plan_task"}) || needs.IssueTreeCreatableSince != 24 {
+		t.Errorf("plan_task.needs = %+v (declared %v), want task pointers with document scope and tree writes staged to 24", needs, declared)
 	}
 	pr, declared := attrs.Lookup("pull_request")
-	if !declared || pr.Kind != pmdoc.BlockAttributeString || pr.Since != 20 || pr.CreatableSince != 23 {
-		t.Errorf("plan_task.pull_request = %+v (declared %v), want a string read from 20 and created from 23", pr, declared)
+	if !declared || pr.Kind != pmdoc.BlockAttributeString || pr.Since != 20 || pr.CreatableSince != 24 {
+		t.Errorf("plan_task.pull_request = %+v (declared %v), want a string read from 20 and created from 24", pr, declared)
 	}
 	attests, declared := attrs.Lookup("attests")
 	if !declared || attests.Kind != pmdoc.BlockAttributeBlockList || attests.Scope != pmdoc.BlockAttributeScopeDocument ||
-		!slices.Equal(attests.Targets, []string{"plan_task"}) || attests.Since != 20 || attests.CreatableSince != 23 {
-		t.Errorf("plan_task.attests = %+v (declared %v), want same-document task pointers read from 20 and created from 23", attests, declared)
+		!slices.Equal(attests.Targets, []string{"plan_task"}) || attests.Since != 20 || attests.CreatableSince != 24 {
+		t.Errorf("plan_task.attests = %+v (declared %v), want same-document task pointers read from 20 and created from 24", attests, declared)
 	}
 
 	types := map[string][]storeAttributeRead{}

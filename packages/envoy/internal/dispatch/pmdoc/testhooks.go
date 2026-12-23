@@ -75,6 +75,10 @@ func ManifestAsOfForTest(version int) ([]byte, error) {
 			attr.Choices = slices.DeleteFunc(slices.Clone(attr.Choices), func(choice string) bool {
 				return later(attr.ChoiceVersions[choice].Since)
 			})
+			attr.ChoiceVersions = maps.Clone(attr.ChoiceVersions)
+			maps.DeleteFunc(attr.ChoiceVersions, func(choice string, _ BlockElementVersions) bool {
+				return !slices.Contains(attr.Choices, choice)
+			})
 		}
 	}
 	encoded, err := json.Marshal(value)

@@ -77,7 +77,7 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 // a commit, as a plugin of the release before sends it (its `legion` tool reads the implementer in
 // merging as in its retro and attaches `@-`), is taken too: the fact carries no commit, no phases
 // row and no outbox row records it, and the retro ends with its rating as before. The retro goes on
-// while the merger's failed claim holds the issue from merging, and its report is taken there in the
+// while the issue is held from merging (heldByFailure), and its report is taken there in the
 // same way, with no commit. A report that carries a handoff report, as a plugin of the release
 // before attaches there (it reads the implementer held from merging as in implementing), is refused
 // HANDOFF_REPORT_UNEXPECTED, since no retro ends with a handoff, with nothing applied. The retro
@@ -99,8 +99,8 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	}{
 		{name: "the rating and no commit"},
 		{name: "the rating and the commit a plugin of the release before sends", commit: headSHA},
-		{name: "held from merging after the merger's claim failed: the rating and no commit", held: true},
-		{name: "held from merging after the merger's claim failed: the rating, the commit and a report, refused",
+		{name: "held from merging as an earlier release held a failed merger: the rating and no commit", held: true},
+		{name: "held from merging as an earlier release held a failed merger: the rating, the commit and a report, refused",
 			held: true, commit: headSHA, handoff: true},
 		{name: "in verifying after its merge: the rating and no commit", merged: true},
 		{name: "in verifying after its merge: the rating and the commit a plugin of the release before sends", merged: true, commit: headSHA},
@@ -110,13 +110,10 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			implementer, run := newRetroBesideMergeClaim(t, h)
 			stands := phase.Merging
 			if tc.held {
-				applyEntryFact(t, h, engine, "merger-failed", intake.ClaimFailed{Issue: key, Role: claim.RoleMerger, Reason: "the merger's process died"})
-				issue := readIssue(t, h, key)
-				if issue == nil {
-					t.Fatalf("the record holds no issue %s after its merger's claim failed", key)
-				}
-				if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
-					t.Fatalf("%s after its merger's claim failed stands in %s with hold %+v, want held from merging", key, issue.Phase, issue.Hold)
+				// Seed a failure hold: a merger's failed claim does not create one.
+				heldByFailure(t, h, key, phase.Merging)
+				if issue := readIssue(t, h, key); issue == nil || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
+					t.Fatalf("%s after the seeded hold stands %+v, want held from merging", key, issue)
 				}
 				stands = phase.Held
 			}
