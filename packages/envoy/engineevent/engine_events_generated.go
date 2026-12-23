@@ -4,6 +4,8 @@ package engineevent
 
 import "encoding/json"
 
+type EngineReplayEvent = json.RawMessage
+
 type DispatchEventID = string
 
 type ProjectKey = string
@@ -11,6 +13,8 @@ type ProjectKey = string
 type IssueKey = string
 
 type UUID = string
+
+type RuntimeHandleKey = string
 
 type RecordKey = string
 
@@ -1086,12 +1090,12 @@ type WorkSessionRequestedEngine struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		RequestID      UUID      `json:"request_id"`
-		Role           RoleKey   `json:"role"`
-		RuntimeHandle  UUID      `json:"runtime_handle"`
-		AgentKey       *AgentKey `json:"agent_key"`
-		RecordRevision int64     `json:"record_revision"`
-		AuthorityEpoch int64     `json:"authority_epoch"`
+		RequestID      UUID             `json:"request_id"`
+		Role           RoleKey          `json:"role"`
+		RuntimeHandle  RuntimeHandleKey `json:"runtime_handle"`
+		AgentKey       *AgentKey        `json:"agent_key"`
+		RecordRevision int64            `json:"record_revision"`
+		AuthorityEpoch int64            `json:"authority_epoch"`
 	} `json:"payload"`
 }
 
@@ -1107,17 +1111,17 @@ type WorkSessionRequestedArchitect struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		RequestID      UUID      `json:"request_id"`
-		Role           RoleKey   `json:"role"`
-		RuntimeHandle  UUID      `json:"runtime_handle"`
-		AgentKey       *AgentKey `json:"agent_key"`
-		RecordRevision int64     `json:"record_revision"`
-		AuthorityEpoch int64     `json:"authority_epoch"`
-		DecisionID     UUID      `json:"decision_id"`
-		ActionID       UUID      `json:"action_id"`
-		TaskID         TaskKey   `json:"task_id"`
-		WorkLabel      string    `json:"work_label"`
-		Model          string    `json:"model"`
+		RequestID      UUID             `json:"request_id"`
+		Role           RoleKey          `json:"role"`
+		RuntimeHandle  RuntimeHandleKey `json:"runtime_handle"`
+		AgentKey       *AgentKey        `json:"agent_key"`
+		RecordRevision int64            `json:"record_revision"`
+		AuthorityEpoch int64            `json:"authority_epoch"`
+		DecisionID     UUID             `json:"decision_id"`
+		ActionID       UUID             `json:"action_id"`
+		TaskID         TaskKey          `json:"task_id"`
+		WorkLabel      string           `json:"work_label"`
+		Model          string           `json:"model"`
 	} `json:"payload"`
 }
 
@@ -1158,12 +1162,12 @@ type WorkSessionCancelledArchitect struct {
 }
 
 type EnginePlanStep struct {
-	StepID        StepKey   `json:"step_id"`
-	Role          RoleKey   `json:"role"`
-	AgentKey      *AgentKey `json:"agent_key"`
-	JoinedWith    []StepKey `json:"joined_with"`
-	RequestID     UUID      `json:"request_id"`
-	RuntimeHandle UUID      `json:"runtime_handle"`
+	StepID        StepKey          `json:"step_id"`
+	Role          RoleKey          `json:"role"`
+	AgentKey      *AgentKey        `json:"agent_key"`
+	JoinedWith    []StepKey        `json:"joined_with"`
+	RequestID     UUID             `json:"request_id"`
+	RuntimeHandle RuntimeHandleKey `json:"runtime_handle"`
 }
 
 type EnginePlanTask struct {
@@ -1414,8 +1418,24 @@ type EngineRequestCloseRequestResult struct {
 	Revision int64 `json:"revision"`
 }
 
+type EngineDecisionActionResult struct {
+	ActionID      UUID              `json:"action_id"`
+	RequestID     *UUID             `json:"request_id"`
+	RuntimeHandle *RuntimeHandleKey `json:"runtime_handle"`
+}
+
+type EngineDecisionStepRequest struct {
+	TaskID        TaskKey          `json:"task_id"`
+	StepID        StepKey          `json:"step_id"`
+	RequestID     UUID             `json:"request_id"`
+	RuntimeHandle RuntimeHandleKey `json:"runtime_handle"`
+}
+
 type EngineRequestWorkDecisionResult struct {
-	RecordRevision int64 `json:"record_revision"`
+	DecisionID     UUID                         `json:"decision_id"`
+	RecordRevision int64                        `json:"record_revision"`
+	Actions        []EngineDecisionActionResult `json:"actions"`
+	StepRequests   []EngineDecisionStepRequest  `json:"step_requests"`
 }
 
 type EngineRequestDeliverySetResult struct {

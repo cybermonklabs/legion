@@ -62,6 +62,22 @@ for (const [type, key] of [
   });
 }
 
+test("the replay feed includes engine facts and not architect-only events", () => {
+  const validate = validatorFor("EngineReplayEvent");
+  const [rank] = fixtures["rank.committed.engine"];
+  const [report] = fixtures["work.report_recorded.engine"];
+  const [fullReport] = fixtures["work.report_recorded.architect"];
+  expect(validate(rank)).toBe(true);
+  expect(validate(report)).toBe(true);
+  expect(validate(fullReport)).toBe(false);
+  for (const [definition, events] of Object.entries(fixtures)) {
+    if (!definition.endsWith(".engine")) continue;
+    for (const event of events) {
+      expect(validate(event), definition).toBe(Object.keys(event.payload).length > 0);
+    }
+  }
+});
+
 test("the replay header requires an issue epoch and a known mode", () => {
   const [event] = fixtures["issue.status_changed.engine"];
   const validate = validatorFor("issue.status_changed.engine");
@@ -105,6 +121,34 @@ test("a request answer uses its own result schema and only a named refusal reaso
   );
 });
 
+test("a work decision answer retains action and step request identities without work text", () => {
+  const event = fixtures["request.answered.engine"].find(
+    (event) =>
+      event.payload.request_kind === "work_decision" && event.payload.answer === "committed"
+  );
+  const result = event?.payload.result;
+  if (!event || !result || !("step_requests" in result) || !result.step_requests?.[0]) {
+    throw new Error("missing committed work decision fixture");
+  }
+  const validate = validatorFor("request.answered.engine");
+  expect(validate(event), JSON.stringify(validate.errors)).toBe(true);
+  expect(
+    validate({ ...event, payload: { ...event.payload, result: { record_revision: 6 } } })
+  ).toBe(false);
+  expect(
+    validate({
+      ...event,
+      payload: {
+        ...event.payload,
+        result: {
+          ...result,
+          step_requests: [{ ...result.step_requests[0], text: "private task" }],
+        },
+      },
+    })
+  ).toBe(false);
+});
+
 test("a plan refusal carries one of the named details in its result", () => {
   const decision = fixtures["request.answered.engine"].find(
     (event) => event.payload.request_kind === "work_decision"
@@ -125,6 +169,24 @@ test("a plan refusal carries one of the named details in its result", () => {
   ).toBe(false);
 });
 
+test("a refused delivery set identifies the duplicate binding on the architect form", () => {
+  const event = fixtures["request.answered.architect"].find(
+    (event) => event.payload.request_kind === "delivery_set"
+  );
+  if (!event) throw new Error("missing delivery-set fixture");
+  const validate = validatorFor("request.answered.architect");
+  const payload = {
+    ...event.payload,
+    answer: "refused",
+    reason: "plan_cannot_run",
+    result: { detail: "pull_request_bound_twice" },
+  };
+  expect(validate(event)).toBe(true);
+  expect(validate({ ...event, payload })).toBe(true);
+  expect(validate({ ...event, payload: { ...payload, result: { detail: "cycle" } } })).toBe(false);
+  expect(validatorFor("request.answered.engine")({ ...event, payload })).toBe(false);
+});
+
 test("a person's protected-bases answer stays off the engine subject", () => {
   const event = fixtures["request.answered.architect"].find((event) => event.issue_key === null);
   if (!event) throw new Error("missing project answer fixture");
@@ -139,6 +201,11 @@ test("a session request carries an opaque handle, not prompt text in the handle"
   const [event] = fixtures["work.session_requested.engine"];
   const validate = validatorFor("work.session_requested.engine");
   expect(validate(event)).toBe(true);
+  const uuid = "00000000-0000-4000-8000-000000000007";
+  expect(validate({ ...event, payload: { ...event.payload, runtime_handle: `rh_${uuid}` } })).toBe(
+    true
+  );
+  expect(validate({ ...event, payload: { ...event.payload, runtime_handle: uuid } })).toBe(false);
   expect(
     validate({
       ...event,

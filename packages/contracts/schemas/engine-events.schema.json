@@ -2,37 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Dispatch engine events",
   "anyOf": [
-    { "$ref": "#/$defs/issue.status_changed.engine" },
+    { "$ref": "#/$defs/EngineReplayEvent" },
     { "$ref": "#/$defs/issue.parent_changed.engine" },
-    { "$ref": "#/$defs/issue.labels_changed.engine" },
-    { "$ref": "#/$defs/issue.eligibility_changed.engine" },
     { "$ref": "#/$defs/issue.approval_changed.engine" },
-    { "$ref": "#/$defs/issue.mode_changed.engine" },
-    { "$ref": "#/$defs/issue.close_basis.engine" },
-    { "$ref": "#/$defs/rank.committed.engine" },
-    { "$ref": "#/$defs/ask.answered.engine" },
     { "$ref": "#/$defs/check.state_changed.engine" },
-    { "$ref": "#/$defs/work.round_outcome.engine" },
-    { "$ref": "#/$defs/issue.goal_opened.engine" },
-    { "$ref": "#/$defs/issue.goal_closed.engine" },
-    { "$ref": "#/$defs/work.ci_failure.engine" },
     { "$ref": "#/$defs/pull_request.independent_pass_changed.engine" },
-    { "$ref": "#/$defs/review.ready_changed.engine" },
-    { "$ref": "#/$defs/evidence.standing_changed.engine" },
-    { "$ref": "#/$defs/merge_queue.entry_changed.engine" },
     { "$ref": "#/$defs/pull_request.finalized.engine" },
     { "$ref": "#/$defs/defect.recorded.engine" },
     { "$ref": "#/$defs/defect.withdrawn.engine" },
     { "$ref": "#/$defs/work.task_terminal.engine" },
     { "$ref": "#/$defs/session.fact_recorded.engine" },
-    { "$ref": "#/$defs/work.session_requested.engine" },
-    { "$ref": "#/$defs/work.session_cancelled.engine" },
-    { "$ref": "#/$defs/work.plan_selected.engine" },
-    { "$ref": "#/$defs/work.report_recorded.engine" },
-    { "$ref": "#/$defs/work.obligation_opened.engine" },
-    { "$ref": "#/$defs/work.obligation_decided.engine" },
-    { "$ref": "#/$defs/work.obligation_cancelled.engine" },
-    { "$ref": "#/$defs/request.answered.engine" },
     { "$ref": "#/$defs/issue.status_changed.architect" },
     { "$ref": "#/$defs/issue.parent_changed.architect" },
     { "$ref": "#/$defs/issue.labels_changed.architect" },
@@ -66,10 +45,40 @@
     { "$ref": "#/$defs/request.answered.architect" }
   ],
   "$defs": {
+    "EngineReplayEvent": {
+      "oneOf": [
+        { "$ref": "#/$defs/issue.status_changed.engine" },
+        { "$ref": "#/$defs/issue.labels_changed.engine" },
+        { "$ref": "#/$defs/issue.eligibility_changed.engine" },
+        { "$ref": "#/$defs/issue.mode_changed.engine" },
+        { "$ref": "#/$defs/issue.close_basis.engine" },
+        { "$ref": "#/$defs/rank.committed.engine" },
+        { "$ref": "#/$defs/ask.answered.engine" },
+        { "$ref": "#/$defs/work.round_outcome.engine" },
+        { "$ref": "#/$defs/issue.goal_opened.engine" },
+        { "$ref": "#/$defs/issue.goal_closed.engine" },
+        { "$ref": "#/$defs/work.ci_failure.engine" },
+        { "$ref": "#/$defs/review.ready_changed.engine" },
+        { "$ref": "#/$defs/evidence.standing_changed.engine" },
+        { "$ref": "#/$defs/merge_queue.entry_changed.engine" },
+        { "$ref": "#/$defs/work.session_requested.engine" },
+        { "$ref": "#/$defs/work.session_cancelled.engine" },
+        { "$ref": "#/$defs/work.plan_selected.engine" },
+        { "$ref": "#/$defs/work.report_recorded.engine" },
+        { "$ref": "#/$defs/work.obligation_opened.engine" },
+        { "$ref": "#/$defs/work.obligation_decided.engine" },
+        { "$ref": "#/$defs/work.obligation_cancelled.engine" },
+        { "$ref": "#/$defs/request.answered.engine" }
+      ]
+    },
     "DispatchEventID": { "type": "string", "pattern": "^dispatch-[1-9][0-9]*$" },
     "ProjectKey": { "type": "string", "pattern": "^[A-Z][A-Z0-9]{1,9}$" },
     "IssueKey": { "type": "string", "pattern": "^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$" },
     "UUID": { "type": "string", "format": "uuid" },
+    "RuntimeHandleKey": {
+      "type": "string",
+      "pattern": "^rh_[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+    },
     "RecordKey": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$" },
     "TaskKey": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },
     "StepKey": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },
@@ -3032,7 +3041,7 @@
           "properties": {
             "request_id": { "$ref": "#/$defs/UUID" },
             "role": { "$ref": "#/$defs/RoleKey" },
-            "runtime_handle": { "$ref": "#/$defs/UUID" },
+            "runtime_handle": { "$ref": "#/$defs/RuntimeHandleKey" },
             "agent_key": { "anyOf": [{ "$ref": "#/$defs/AgentKey" }, { "type": "null" }] },
             "record_revision": { "type": "integer", "minimum": 0 },
             "authority_epoch": { "type": "integer", "minimum": 0 }
@@ -3086,7 +3095,7 @@
           "properties": {
             "request_id": { "$ref": "#/$defs/UUID" },
             "role": { "$ref": "#/$defs/RoleKey" },
-            "runtime_handle": { "$ref": "#/$defs/UUID" },
+            "runtime_handle": { "$ref": "#/$defs/RuntimeHandleKey" },
             "agent_key": { "anyOf": [{ "$ref": "#/$defs/AgentKey" }, { "type": "null" }] },
             "record_revision": { "type": "integer", "minimum": 0 },
             "authority_epoch": { "type": "integer", "minimum": 0 },
@@ -3187,7 +3196,7 @@
         "agent_key": { "anyOf": [{ "$ref": "#/$defs/AgentKey" }, { "type": "null" }] },
         "joined_with": { "type": "array", "items": { "$ref": "#/$defs/StepKey" } },
         "request_id": { "$ref": "#/$defs/UUID" },
-        "runtime_handle": { "$ref": "#/$defs/UUID" }
+        "runtime_handle": { "$ref": "#/$defs/RuntimeHandleKey" }
       }
     },
     "EnginePlanTask": {
@@ -3772,11 +3781,40 @@
       "required": ["revision"],
       "properties": { "revision": { "type": "integer", "minimum": 0 } }
     },
+    "EngineDecisionActionResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action_id", "request_id", "runtime_handle"],
+      "properties": {
+        "action_id": { "$ref": "#/$defs/UUID" },
+        "request_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] },
+        "runtime_handle": { "anyOf": [{ "$ref": "#/$defs/RuntimeHandleKey" }, { "type": "null" }] }
+      }
+    },
+    "EngineDecisionStepRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["task_id", "step_id", "request_id", "runtime_handle"],
+      "properties": {
+        "task_id": { "$ref": "#/$defs/TaskKey" },
+        "step_id": { "$ref": "#/$defs/StepKey" },
+        "request_id": { "$ref": "#/$defs/UUID" },
+        "runtime_handle": { "$ref": "#/$defs/RuntimeHandleKey" }
+      }
+    },
     "EngineRequestWorkDecisionResult": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["record_revision"],
-      "properties": { "record_revision": { "type": "integer", "minimum": 0 } }
+      "required": ["decision_id", "record_revision", "actions", "step_requests"],
+      "properties": {
+        "decision_id": { "$ref": "#/$defs/UUID" },
+        "record_revision": { "type": "integer", "minimum": 0 },
+        "actions": { "type": "array", "items": { "$ref": "#/$defs/EngineDecisionActionResult" } },
+        "step_requests": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/EngineDecisionStepRequest" }
+        }
+      }
     },
     "EngineRequestDeliverySetResult": {
       "type": "object",
@@ -4315,6 +4353,30 @@
             "reason": { "const": "plan_cannot_run" },
             "current_revision": { "type": "integer", "minimum": 0 },
             "result": { "$ref": "#/$defs/EngineRequestPlanCannotRunResult" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "request_id",
+            "request_kind",
+            "answer",
+            "reason",
+            "current_revision",
+            "result"
+          ],
+          "properties": {
+            "request_id": { "$ref": "#/$defs/UUID" },
+            "request_kind": { "const": "delivery_set" },
+            "answer": { "const": "refused" },
+            "reason": { "const": "plan_cannot_run" },
+            "current_revision": { "type": "integer", "minimum": 0 },
+            "result": {
+              "$ref": "#/$defs/EngineRequestPlanCannotRunResult",
+              "type": "object",
+              "properties": { "detail": { "const": "pull_request_bound_twice" } }
+            }
           }
         },
         {

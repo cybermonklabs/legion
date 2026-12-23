@@ -855,7 +855,7 @@
       "project": "DEMO",
       "revision": 43,
       "run_epoch": 2,
-      "mode": "a2",
+      "mode": "a1",
       "mode_epoch": 3,
       "committed_at": "2026-01-01T00:00:00Z",
       "payload": {
@@ -864,7 +864,25 @@
         "answer": "committed",
         "reason": null,
         "current_revision": 5,
-        "result": { "record_revision": 6 }
+        "result": {
+          "decision_id": "00000000-0000-4000-8000-000000000018",
+          "record_revision": 6,
+          "actions": [
+            {
+              "action_id": "00000000-0000-4000-8000-000000000008",
+              "request_id": null,
+              "runtime_handle": null
+            }
+          ],
+          "step_requests": [
+            {
+              "task_id": "build",
+              "step_id": "implement",
+              "request_id": "00000000-0000-4000-8000-000000000002",
+              "runtime_handle": "rh_00000000-0000-4000-8000-000000000007"
+            }
+          ]
+        }
       }
     },
     {
@@ -1267,7 +1285,7 @@
       "project": "DEMO",
       "revision": 43,
       "run_epoch": 2,
-      "mode": "a2",
+      "mode": "a1",
       "mode_epoch": 3,
       "committed_at": "2026-01-01T00:00:00Z",
       "payload": {
@@ -1276,7 +1294,25 @@
         "answer": "committed",
         "reason": null,
         "current_revision": 5,
-        "result": { "record_revision": 6 }
+        "result": {
+          "decision_id": "00000000-0000-4000-8000-000000000018",
+          "record_revision": 6,
+          "actions": [
+            {
+              "action_id": "00000000-0000-4000-8000-000000000008",
+              "request_id": null,
+              "runtime_handle": null
+            }
+          ],
+          "step_requests": [
+            {
+              "task_id": "build",
+              "step_id": "implement",
+              "request_id": "00000000-0000-4000-8000-000000000002",
+              "runtime_handle": "rh_00000000-0000-4000-8000-000000000007"
+            }
+          ]
+        }
       }
     },
     {
@@ -1633,7 +1669,7 @@
                 "agent_key": "builder",
                 "joined_with": ["test"],
                 "request_id": "00000000-0000-4000-8000-000000000002",
-                "runtime_handle": "00000000-0000-4000-8000-000000000007"
+                "runtime_handle": "rh_00000000-0000-4000-8000-000000000007"
               },
               {
                 "step_id": "test",
@@ -1641,7 +1677,7 @@
                 "agent_key": null,
                 "joined_with": ["implement"],
                 "request_id": "00000000-0000-4000-8000-000000000051",
-                "runtime_handle": "00000000-0000-4000-8000-000000000052"
+                "runtime_handle": "rh_00000000-0000-4000-8000-000000000052"
               }
             ]
           },
@@ -1691,7 +1727,7 @@
                 "agent_key": "builder",
                 "joined_with": ["test"],
                 "request_id": "00000000-0000-4000-8000-000000000002",
-                "runtime_handle": "00000000-0000-4000-8000-000000000007"
+                "runtime_handle": "rh_00000000-0000-4000-8000-000000000007"
               },
               {
                 "step_id": "test",
@@ -1699,7 +1735,7 @@
                 "agent_key": null,
                 "joined_with": ["implement"],
                 "request_id": "00000000-0000-4000-8000-000000000051",
-                "runtime_handle": "00000000-0000-4000-8000-000000000052"
+                "runtime_handle": "rh_00000000-0000-4000-8000-000000000052"
               }
             ]
           },
@@ -1860,7 +1896,7 @@
       "payload": {
         "request_id": "00000000-0000-4000-8000-000000000002",
         "role": "tester",
-        "runtime_handle": "00000000-0000-4000-8000-000000000007",
+        "runtime_handle": "rh_00000000-0000-4000-8000-000000000007",
         "agent_key": null,
         "record_revision": 2,
         "authority_epoch": 1,
@@ -1887,7 +1923,7 @@
       "payload": {
         "request_id": "00000000-0000-4000-8000-000000000002",
         "role": "tester",
-        "runtime_handle": "00000000-0000-4000-8000-000000000007",
+        "runtime_handle": "rh_00000000-0000-4000-8000-000000000007",
         "agent_key": null,
         "record_revision": 2,
         "authority_epoch": 1
