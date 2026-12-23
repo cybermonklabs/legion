@@ -1171,6 +1171,7 @@ inductive Input where
   | retract (issue : IssueId) (pr revision task verifier : Nat)
   | trainCandidate (issue : IssueId) (pr revision check : Nat)
   | selectedDelivery (issue : IssueId) (pr revision : Nat)
+  | observedOpenDelivery (issue : IssueId) (pr revision : Nat)
   | heartbeat (attempt : SessionId)
   | implementation (issue : IssueId) (pr revision task author : Nat)
   | releaseBegin (episode : Nat) | releaseEnd (episode : Nat)
@@ -1210,12 +1211,14 @@ def nativeInputAt : RuleRunner.Event → Option Input
   | .trainInput (.retract key task verifier) => some (.retract key.issue key.pr key.revision task verifier)
   | .trainInput (.candidate key check) => some (.trainCandidate key.issue key.pr key.revision check)
   | .trainInput (.select key) => some (.selectedDelivery key.issue key.pr key.revision)
+  | .trainInput (.observeOpen key) => some (.observedOpenDelivery key.issue key.pr key.revision)
   | .eligibility verdict => some (.eligibility verdict)
   | _ => none
 
 def Input.isNativeIntake : Input → Prop
   | .dutyTaken .. | .trainResult .. | .implementation .. | .pass .. | .retract ..
-  | .trainCandidate .. | .selectedDelivery .. | .releaseQueued .. | .eligibility .. => True
+  | .trainCandidate .. | .selectedDelivery .. | .observedOpenDelivery ..
+  | .releaseQueued .. | .eligibility .. => True
   | _ => False
 
 def NativeInputsFit {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
