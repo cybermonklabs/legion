@@ -23,9 +23,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -532,10 +529,8 @@ func TestASettledReportRaisesTheRefreshOfAWorkerTheLaneTakes(t *testing.T) {
 			token := rig.tokens[role]
 			handler := api.NewServer("127.0.0.1", 0, api.Options{
 				Supervisor: rig.sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
-				NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
-					return noPluginInstall(ctx, rig.s.cfg, rig.s.backends, c)
-				},
-				ClaimActivity: rig.st, Log: quietLogger(), RaiseStaleRefresh: rig.s.raiseStaleRefresh,
+				NoPluginInstall: noPluginInstall(rig.s.cfg),
+				ClaimActivity:   rig.st, Log: quietLogger(), RaiseStaleRefresh: rig.s.raiseStaleRefresh,
 			}).Handler
 
 			settled := claim.SessionActivity{At: time.Now().UTC().Truncate(time.Microsecond)}
@@ -563,94 +558,4 @@ func TestASettledReportRaisesTheRefreshOfAWorkerTheLaneTakes(t *testing.T) {
 			})
 		})
 	}
-}
-
-// staleRaiseReadFailed is the line raiseStaleRefresh writes for a raise whose read of whether the
-// claim's launch installs a plugin failed.
-const staleRaiseReadFailed = "supervise: the stale-plugin raise could not read whether this claim's launch installs a plugin, so it posts nothing; the next sweep reads it again"
-
-// A settled report's raise whose own read of whether the claim's launch installs a plugin fails
-// decides nothing (raiseStaleRefresh): no StalePlugin is posted and the claim keeps its generation,
-// and one Warn line names the claim, the trigger and the read's error. A raise whose request has
-// ended writes no line, since the failure then says nothing of the store. Once the read succeeds,
-// the next settled report raises the refresh once, and the claim is relaunched once. The activity
-// route's own read of the same question is given a read that does not fail, so only the raise's
-// read fails, and the route answers each report 204.
-func TestARaiseWhosePluginInstallReadFailsPostsNothingUntilTheReadSucceeds(t *testing.T) {
-	t.Parallel()
-	const secret = "the-stale-worker-secret"
-	role := claim.RoleImplementer
-	posts := &stalePosts{triggers: map[claim.Token][]string{}}
-	var failing atomic.Bool
-	failing.Store(true)
-	planRead := roleBackends(config.Config{}.BackendFor, nil)
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{
-		beforeDecision: posts.note,
-		backends: func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error) {
-			if failing.Load() {
-				return "", fmt.Errorf("the role %s of the plan of %s: connection refused", role, issue)
-			}
-			return planRead(ctx, issue, role)
-		},
-	}, podUpdateRole{role: role, state: supervise.StateIdle, session: true, inPod: true,
-		contract: api.DaemonAPIVersion() - 1, secret: secret})
-	token := rig.tokens[role]
-	handler := api.NewServer("127.0.0.1", 0, api.Options{
-		Supervisor: rig.sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
-		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
-			return noPluginInstall(ctx, rig.s.cfg, planRead, c)
-		},
-		ClaimActivity: rig.st, Log: quietLogger(), RaiseStaleRefresh: rig.s.raiseStaleRefresh,
-	}).Handler
-	report := func(when string) {
-		t.Helper()
-		settled := claim.SessionActivity{At: time.Now().UTC().Truncate(time.Microsecond)}
-		body, err := json.Marshal(claim.ActivityRequest{ClaimToken: token, SessionID: "ses_" + string(role), Secret: secret, Activity: settled})
-		if err != nil {
-			t.Fatal(err)
-		}
-		answer := httptest.NewRecorder()
-		handler.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/legion/v1/claims/activity", bytes.NewReader(body)))
-		if answer.Code != http.StatusNoContent {
-			t.Fatalf("the report that nothing runs, %s = %d %s, want 204", when, answer.Code, answer.Body)
-		}
-		// Whatever the report raised was posted before its 204, so the mark goes behind it.
-		rig.awaitPosted(role)
-	}
-
-	report("while the raise's read fails")
-	if got := posts.of(token); len(got) != 0 {
-		t.Fatalf("the raise over a failed read posted StalePlugin with triggers %v, want nothing posted", got)
-	}
-	if c := rig.claimOf(role); c.Generation != 1 || len(rig.launchesOf(role)) != 0 {
-		t.Fatalf("the claim is at generation %d with %d launches after the raise over a failed read, want generation 1 and none", c.Generation, len(rig.launchesOf(role)))
-	}
-	lines := loggedLines(t, rig.logs.String(), staleRaiseReadFailed)
-	if len(lines) != 1 {
-		t.Fatalf("the raise over a failed read wrote %d lines of it, want one; it logged:\n%s", len(lines), rig.logs.String())
-	}
-	if line := lines[0]; line["level"] != "WARN" || line["claim"] != string(token) || line["trigger"] != "activity" ||
-		!strings.Contains(fmt.Sprint(line["error"]), "connection refused") {
-		t.Fatalf("the line of the failed read is %v, want a WARN naming %s, the trigger activity and the read's error", line, token)
-	}
-
-	ended, end := context.WithCancel(rig.ctx)
-	end()
-	rig.s.raiseStaleRefresh(ended, token, "activity")
-	rig.awaitPosted(role)
-	if got := posts.of(token); len(got) != 0 {
-		t.Fatalf("a raise whose request had ended posted StalePlugin with triggers %v, want nothing posted", got)
-	}
-	if n := len(loggedLines(t, rig.logs.String(), staleRaiseReadFailed)); n != 1 {
-		t.Fatalf("a raise whose request had ended wrote a line of its failed read: %d lines in all, want the one from before", n)
-	}
-
-	failing.Store(false)
-	report("once the raise's read succeeds")
-	if got := posts.of(token); !slices.Equal(got, []string{"activity"}) {
-		t.Fatalf("the raise once its read succeeds posted StalePlugin with triggers %v, want one with the trigger activity", got)
-	}
-	testwait.Eventually(t, "the relaunch at generation 2", func() bool {
-		return rig.claimOf(role).Generation == 2 && len(rig.launchesOf(role)) == 1
-	})
 }

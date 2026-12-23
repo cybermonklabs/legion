@@ -342,6 +342,20 @@ var sightBlindExempt = map[string]string{
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v2/access/projects/{key}/repositories": "a listed reader's alone: every person, the control viewer among them, is refused " +
 		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
+	"GET /api/v1/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
+		"before anything is read, and a member is a person, no project's row",
+	"GET /api/v2/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
+		"before anything is read, and a member is a person, no project's row",
+	"GET /api/v1/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: " +
+		"every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
+	"GET /api/v2/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: " +
+		"every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
+	"GET /api/v1/projects/{key}/membership": "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every " +
+		"person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; " +
+		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
+	"GET /api/v2/projects/{key}/membership": "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every " +
+		"person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; " +
+		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
 	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
@@ -358,9 +372,14 @@ var sightSnapshotResolves = map[string]string{
 	"GET /api/v2/agents/{session_id}/messages": "agentConversations reads the conversations and the grants in one snapshot (TestAgentReadsKeepTheVisibilitySnapshot)",
 	"GET /api/v1/me/replies":                   "readMyReplies reads the page, its total and the grants both use in one snapshot",
 	"GET /api/v2/me/threads":                   "readMyReplies reads the page, its total and the grants both use in one snapshot",
-	"GET /api/v2/asks":                         "listAsksV2 reads the asks and the grants it holds them to in one snapshot",
+	"GET /api/v2/asks":                         "listAsksV2 reads the asks, the source's question map and the grants it holds both to in one snapshot",
 	"GET /api/v1/projects/{key}/controller":    "getProjectController reads the binding and the grants it holds the project to in one snapshot (TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot)",
 	"GET /api/v2/projects/{key}/controller":    "getProjectController reads the binding and the grants it holds the project to in one snapshot (TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot)",
+	"GET /api/v1/issues/{key}/legion":          "readLegionIssue reads the Legion state and the grants it holds the state to in one snapshot (TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot)",
+	"GET /api/v1/search":                       "runKeywordSearch reads the hits and the grants it holds them to in one snapshot (TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
+	"GET /api/v1/search/results":               "runKeywordSearch reads the hits and the grants it holds them to in one snapshot (TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
+	"GET /api/v2/search-results":               "runKeywordSearch reads the hits and the grants it holds them to in one snapshot (TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
+	"GET /api/v1/projects/{key}/related":       "relatedKeywordSearch reads the candidates and the grants it holds them to in one snapshot (TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
 }
 
 // seedEmptyProject builds EMPTY, a public project with one issue and one project document, their
