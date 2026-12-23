@@ -19,10 +19,12 @@ body: |-
   and the `gcp:Dispatch` input `mergeWindowRunningHolderLimits` renders it. A repository with no
   entry has no running holder. The first required-check start is Dispatch's own time of its first
   read, at a head, of a run or a status of a required check or of a check run that counts as
-  evidence for one. The head's checks store the first read of each check fact that can count
-  (`pull_request_window_checks.check_first_reads`), and a pass judges the start from them by the
-  rules it reads, so a read made before the repository's first rules were recorded counts at its
-  own time. A new head starts a new limit, a merge of `main` included, and a run again at the same
+  evidence for one. The head's checks keep the earliest read of each check fact that can count
+  (`pull_request_window_checks.check_first_reads`), and once the repository's rules are known
+  the read that writes the row stores the start (`required_check_started_at`) by the rules in
+  force then, so a read made before the first rules were recorded counts at its own time. The
+  stored start only moves to an earlier read: a change of the rules moves it nowhere. A new head
+  starts a new limit, a merge of `main` included, and a run again at the same
   head starts none. The first pass after the limit judges the repository also when nothing else
   changed. A held verdict names the running holder, the check that shows its CI runs, including the
   GitHub check a waiting `before_merge` result waits for and never the result's block id, and the

@@ -193,13 +193,12 @@ type StackPlace struct {
 // Head answered it (APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or NONE where GitHub answered
 // none), "" where no read at Head answered it.
 //
-// CheckReads is the moment of Dispatch's own first read, at Head, of each of the head's check facts
-// that can start its running-holder limit, as the head's checks store them. RequiredCheckStart is
-// the head's first required-check start, the earliest of those that counts by the snapshot's rules
-// (spec R12, "The limit"; RequiredCheckStartedAt), zero where none does: RunningHolderLimits.Apply
-// derives it. RunningHolderEnded is whether the repository's running-holder limit from that start
-// ended before the pass's now (RunningHolderLimits.Apply), so the first pass after the limit is a
-// change of the input (fingerprintOf) and judges the repository.
+// RequiredCheckStart is the head's first required-check start as its checks row stores it (spec
+// R12, "The limit"; RequiredCheckStartedAt, judged once, by the rules in force at the read that
+// stored it, and moved only to an earlier read), zero where none is stored. RunningHolderEnded is
+// whether the repository's running-holder limit from that start ended before the pass's now
+// (RunningHolderLimits.Apply), so the first pass after the limit is a change of the input
+// (fingerprintOf) and judges the repository.
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
@@ -228,9 +227,8 @@ type PullRequest struct {
 	CodeOwners                        []CodeOwnerSet
 	ChangesRequested                  []string
 	ReviewDecision                    string
-	CheckReads                        CheckReads `json:",omitzero"`
-	RequiredCheckStart                time.Time  `json:",omitzero"`
-	RunningHolderEnded                bool       `json:",omitempty"`
+	RequiredCheckStart                time.Time `json:",omitzero"`
+	RunningHolderEnded                bool      `json:",omitempty"`
 }
 
 // CommitStatus is one commit status at a pull request's ChecksHead: its context and its state.

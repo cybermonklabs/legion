@@ -78,13 +78,16 @@ type holderRig struct {
 
 // holderOptions shapes one case's fixture: unpinned adds the required check legacy, which the
 // rules pin to no App; mergeBot, where set, adds the required check merge-bot, which the rules take
-// from that App alone; ranks swaps A's and B's issues' board ranks; decision is GitHub's review
+// from that App alone; ciOKOnly requires ci-ok alone, and ciOKApp, where set, takes it from that App
+// in place of Actions; ranks swaps A's and B's issues' board ranks; decision is GitHub's review
 // decision of A ("" for APPROVED); first is A's first read, before A is approved and judged (nil
 // for the start state: pr-title passed and Actions' ci-ok run queued); bInFlight makes B's own
 // ci-ok fail at its head and B a member of a group in flight.
 type holderOptions struct {
 	unpinned  bool
 	mergeBot  int64
+	ciOKOnly  bool
+	ciOKApp   int64
 	ranks     bool
 	decision  string
 	first     *holderRead
@@ -109,6 +112,9 @@ func newHolderRig(t *testing.T, opts holderOptions) *holderRig {
 	h.ReadOnClock()
 	h.Evaluator.RunningHolderLimits = mergewindow.RunningHolderLimits{mergewindowtest.Repo: holderLimit}
 	required := []string{"ci-ok", "pr-title"}
+	if opts.ciOKOnly {
+		required = []string{"ci-ok"}
+	}
 	if opts.unpinned {
 		required = append(required, "legacy")
 	}
@@ -117,6 +123,9 @@ func newHolderRig(t *testing.T, opts holderOptions) *holderRig {
 	}
 	h.RequireChecks(required...)
 	h.PinChecks(holderActions, "ci-ok", "pr-title")
+	if opts.ciOKApp != 0 {
+		h.PinChecks(opts.ciOKApp, "ci-ok")
+	}
 	if opts.mergeBot != 0 {
 		h.PinChecks(opts.mergeBot, checknames.MergeBotCheck)
 	}
@@ -202,22 +211,16 @@ func (r *holderRig) at(start time.Time, d time.Duration) {
 	r.h.Exec(`update merge_window_repositories set read_at = $2 where repo = $1`, mergewindowtest.Repo, r.h.Clock.Now())
 }
 
-// started is the first required-check start of #1 at head: the earliest of the first reads
-// Dispatch stored with head's checks (check_first_reads) that counts by the rules the last pass's
-// snapshot loaded (mergewindow.RequiredCheckStartedAt). The case reads it, and sets it nowhere.
+// started is the first required-check start Dispatch stored with #1's head (required_check_started_at):
+// the case reads it, and sets it nowhere.
 func (r *holderRig) started(head string) time.Time {
 	r.t.Helper()
-	var reads mergewindow.CheckReads
-	if err := r.h.Store.Pool.QueryRow(r.t.Context(), `select coalesce(check_first_reads, '{}'::jsonb) from pull_request_window_checks where repo = $1 and number = 1 and head_sha = $2`,
-		mergewindowtest.Repo, head).Scan(&reads); err != nil {
-		r.t.Fatalf("the first reads of #1's checks at %s: %v", head, err)
+	var start *time.Time
+	if err := r.h.Store.Pool.QueryRow(r.t.Context(), `select required_check_started_at from pull_request_window_checks where repo = $1 and number = 1 and head_sha = $2`,
+		mergewindowtest.Repo, head).Scan(&start); err != nil || start == nil {
+		r.t.Fatalf("the first required-check start of #1 at %s: %v, %v; want one stored", head, start, err)
 	}
-	_, s := r.last(r.t)
-	start, started := mergewindow.RequiredCheckStartedAt(reads, s.RequiredChecks, s.Rules.CheckApps)
-	if !started {
-		r.t.Fatalf("the first reads of #1's checks at %s, %+v, hold no required-check start by the rules %v (%v)", head, reads, s.RequiredChecks, s.Rules.CheckApps)
-	}
-	return start
+	return *start
 }
 
 // requireHolds fails the test unless B is held by A and B's verdict, and the summary of the check
@@ -725,4 +728,47 @@ func TestRequiredCheckStartedAtIsTheEarliestReadThatCounts(t *testing.T) {
 			t.Errorf("%s: RequiredCheckStartedAt = %s, %t; want %s, %t", row.name, start, started, row.want, row.started)
 		}
 	}
+}
+
+// A read whose transaction commits after a later read's keeps its own moment: merged in either
+// order, each fact keeps its earlier read (CheckReads.Merge, the deep review's case of #12545).
+func TestCheckReadsKeepTheEarlierReadInEitherOrder(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	early := mergewindow.CheckReads{}.Add([]mergewindow.CheckRun{{Name: "ci-ok", App: holderActions, Running: true}}, nil, t0)
+	late := mergewindow.CheckReads{}.Add([]mergewindow.CheckRun{{Name: "ci-ok", App: holderActions, Conclusion: "success"}}, nil, t0.Add(10*time.Minute))
+	for _, row := range []struct {
+		name  string
+		reads mergewindow.CheckReads
+	}{
+		{"the earlier read committed first", early.Merge(late)},
+		{"the earlier read committed after the later one", late.Merge(early)},
+	} {
+		if start, started := mergewindow.RequiredCheckStartedAt(row.reads, []string{"ci-ok"}, map[string][]int64{"ci-ok": {holderActions}}); !started || !start.Equal(t0) {
+			t.Errorf("%s: RequiredCheckStartedAt = %s, %t; want the earlier read %s", row.name, start, started, t0)
+		}
+	}
+}
+
+// The deep review's case (1) of #12545: a change of the rules moves no stored start (spec R12,
+// "The limit": the head's first required-check start is stored with the head). The rules require
+// ci-ok alone, from App X. A's first read at T holds X's queued ci-ok, so A holds B from T. An hour
+// on, a read holds Y's queued ci-ok and a passed pr-title, and the rules then take ci-ok from Y. A
+// still holds B, by the limit from T: the first pass after T+90m frees B, where a start judged
+// again by the new rules, T+60m, would hold B until T+150m.
+func TestARepinMovesNoRunningHolderLimit(t *testing.T) {
+	t.Parallel()
+	const appX, appY int64 = 1001, 1002
+	first := holderRead{runs: []holderRun{queuedRun("ci-ok", appX)}}
+	r := newHolderRig(t, holderOptions{first: &first, ciOKOnly: true, ciOKApp: appX})
+	r.pass(false)
+	r.requireHeld(t, "A's ci-ok of App X queued at T", 2, 1)
+	r.at(r.firstRead, time.Hour)
+	r.read(1, r.a, holderRead{runs: []holderRun{queuedRun("ci-ok", appX), queuedRun("ci-ok", appY), completedRun("pr-title", "success", holderActions)}})
+	r.h.PinChecks(appY, "ci-ok")
+	r.pass(false)
+	r.requireHeld(t, "the rules take ci-ok from App Y at T+60m, whose run is queued", 2, 1)
+	r.at(r.firstRead, holderLimit+time.Minute)
+	r.pass(false)
+	r.requireFreed("the first pass after T+90m, the limit from T")
 }

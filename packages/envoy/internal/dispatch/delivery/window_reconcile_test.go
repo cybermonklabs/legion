@@ -1947,3 +1947,27 @@ func TestAnIntakeReadBeforeTheRepositorysFirstRulesIsTheFirstRequiredCheckStart(
 		t.Fatalf("the first required-check start of #7 at head-7 is %v; want the intake's read at %s, before the repository's first rules", start, intakeRead)
 	}
 }
+
+// The deep review's case (2) of #12545: an intake read at T whose transaction commits only after
+// the reconcile's read at T+10m committed keeps its own moment, so the head's first required-check
+// start is T. The intake's observation holds the older run of ci-ok, queued, which the reduction
+// drops for the reconcile's newer completed one, so its moment is taken from the observation as it
+// was read, not from the reduced view.
+func TestADelayedEarlierReadIsTheFirstRequiredCheckStart(t *testing.T) {
+	t.Parallel()
+	ci := &windowTestCI{}
+	ci.set(cistore.State{Generation: 2, Checks: map[string]cistore.Check{
+		"ci-ok": {Name: "ci-ok", CheckRunID: 2, Status: "completed", Conclusion: "success"}}}, true, nil)
+	r, _ := newWindowTestReconcile(t, ci)
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the reconcile: %v", err)
+	}
+	intakeRead := r.clock.Now().Add(-10 * time.Minute).Truncate(time.Microsecond)
+	older := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}
+	if _, err := recordWindowObservation(t.Context(), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(older), intakeRead, nil); err != nil {
+		t.Fatalf("the intake's record of #7's older checks settlement: %v", err)
+	}
+	if start := windowTestStartOf(t, r); !start.Equal(intakeRead) {
+		t.Fatalf("the first required-check start of #7 at head-7 is %v; want the intake's earlier read at %s, committed after the reconcile's", start, intakeRead)
+	}
+}

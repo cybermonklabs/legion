@@ -65,17 +65,16 @@ func parseRunningHolderLimits(raw string, repos []string, listed bool) (RunningH
 }
 
 // Apply is s at now with its repository's running-holder limit (Snapshot.RunningHolderLimit), and
-// each pull request's RequiredCheckStart, the earliest first read of its head's check facts that
-// counts by s's rules (RequiredCheckStartedAt), and RunningHolderEnded: whether now is after the end
-// of that limit from that start. It is the one place the setting's value enters a snapshot, and the
-// one place the pass's clock decides a hold: the end of a limit changes the snapshot, so the first
-// pass after it judges the repository (fingerprintOf), and no other timer is added.
+// each pull request's RunningHolderEnded: whether now is after the end of that limit from the
+// first required-check start its head's checks store. It is the one place the setting's value
+// enters a snapshot, and the one place the pass's clock decides a hold: the end of a limit changes
+// the snapshot, so the first pass after it judges the repository (fingerprintOf), and no other timer
+// is added. It judges no start: a change of the rules moves no stored start.
 func (limits RunningHolderLimits) Apply(s Snapshot, now time.Time) Snapshot {
 	s.RunningHolderLimit = limits[s.Repo]
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
 		p := &s.PullRequests[k]
-		p.RequiredCheckStart, _ = RequiredCheckStartedAt(p.CheckReads, s.RequiredChecks, s.Rules.CheckApps)
 		p.RunningHolderEnded = s.RunningHolderLimit > 0 && !p.RequiredCheckStart.IsZero() && now.After(p.RequiredCheckStart.Add(s.RunningHolderLimit))
 	}
 	return s

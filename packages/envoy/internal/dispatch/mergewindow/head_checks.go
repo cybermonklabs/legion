@@ -237,53 +237,77 @@ func evidenceRun(runs []CheckRun, from func(CheckRun) bool) string {
 	return ""
 }
 
-// CheckReads is the moment of Dispatch's own first read of each of a head's check facts that can
+// CheckReads is the moment of Dispatch's earliest read of each of a head's check facts that can
 // start its running-holder limit (spec R12, "The limit"): each check run of a name by an App (Runs,
 // by name and then App, 0 for none), each commit status of a context (Statuses), and each queued or
 // in-progress check run by an App, the evidence that a required check's CI runs (Running). The
-// head's checks keep it from their first read on, whatever rules were known then, so the head's
-// first required-check start is judged by the rules a pass reads (RequiredCheckStartedAt), and a
-// read before the repository's first rules were recorded still counts at its own moment.
+// head's checks keep it from their first read on, whatever rules were known then, so the first
+// required-check start can be judged once the rules are known (RequiredCheckStartedAt), and a read
+// before the repository's first rules were recorded still counts at its own moment.
 type CheckReads struct {
 	Runs     map[string]map[int64]time.Time `json:"runs,omitempty"`
 	Statuses map[string]time.Time           `json:"statuses,omitempty"`
 	Running  map[int64]time.Time            `json:"running,omitempty"`
 }
 
-// Add is reads with each fact of runs and statuses, a head's check runs and commit statuses, that
-// reads lacks, read at at; a fact reads holds keeps its first moment. reads itself is not changed.
+// Add is reads with each fact of runs and statuses, a head's check runs and commit statuses, read
+// at at: a fact reads lacks, or holds at a later moment, takes at. reads itself is not changed.
 func (reads CheckReads) Add(runs []CheckRun, statuses []CommitStatus, at time.Time) CheckReads {
-	added := CheckReads{Runs: make(map[string]map[int64]time.Time, len(reads.Runs)), Statuses: maps.Clone(reads.Statuses), Running: maps.Clone(reads.Running)}
-	for name, byApp := range reads.Runs {
-		added.Runs[name] = maps.Clone(byApp)
-	}
-	first := func(m map[int64]time.Time, app int64) map[int64]time.Time {
-		if m == nil {
-			m = map[int64]time.Time{}
-		}
-		if _, read := m[app]; !read {
-			m[app] = at
-		}
-		return m
-	}
+	read := CheckReads{}
 	for _, run := range runs {
-		added.Runs[run.Name] = first(added.Runs[run.Name], run.App)
+		read.Runs = earliest(read.Runs, run.Name, map[int64]time.Time{run.App: at})
 		if run.Running {
-			added.Running = first(added.Running, run.App)
+			read.Running = earlier(read.Running, run.App, at)
 		}
 	}
 	for _, status := range statuses {
-		if added.Statuses == nil {
-			added.Statuses = map[string]time.Time{}
-		}
-		if _, read := added.Statuses[status.Context]; !read {
-			added.Statuses[status.Context] = at
-		}
+		read.Statuses = earlier(read.Statuses, status.Context, at)
 	}
-	if len(added.Runs) == 0 {
-		added.Runs = nil
+	return reads.Merge(read)
+}
+
+// Merge is reads with other: each fact at the earlier of its two moments, where both hold it, and
+// at its one moment where one does. Neither is changed: a read whose transaction commits after a
+// later read's keeps its own moment.
+func (reads CheckReads) Merge(other CheckReads) CheckReads {
+	merged := CheckReads{Statuses: maps.Clone(reads.Statuses), Running: maps.Clone(reads.Running)}
+	for name, byApp := range reads.Runs {
+		merged.Runs = earliest(merged.Runs, name, byApp)
 	}
-	return added
+	for name, byApp := range other.Runs {
+		merged.Runs = earliest(merged.Runs, name, byApp)
+	}
+	for context, at := range other.Statuses {
+		merged.Statuses = earlier(merged.Statuses, context, at)
+	}
+	for app, at := range other.Running {
+		merged.Running = earlier(merged.Running, app, at)
+	}
+	return merged
+}
+
+// earlier is m with key at the earlier of at and the moment m holds for it.
+func earlier[K comparable](m map[K]time.Time, key K, at time.Time) map[K]time.Time {
+	if m == nil {
+		m = map[K]time.Time{}
+	}
+	if held, read := m[key]; !read || at.Before(held) {
+		m[key] = at
+	}
+	return m
+}
+
+// earliest is runs with each App's moment of byApp for name, each at the earlier of the two.
+func earliest(runs map[string]map[int64]time.Time, name string, byApp map[int64]time.Time) map[string]map[int64]time.Time {
+	if runs == nil {
+		runs = map[string]map[int64]time.Time{}
+	}
+	held := maps.Clone(runs[name])
+	for app, at := range byApp {
+		held = earlier(held, app, at)
+	}
+	runs[name] = held
+	return runs
 }
 
 // RequiredCheckStartedAt is a head's first required-check start by reads, its first reads of its
