@@ -10,7 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -318,11 +321,30 @@ func (p *deliveryRankProof) readersBot() {
 		return answer
 	}
 
+	env := environLookup(sharedScratchBroker().withDaemonIdentity(nil))
+	getenv := func(name string) string { value, _ := env(name); return value }
+	log := quietLogger()
+	daemons := make(map[string]*dispatch.HTTPClient, len(projects))
+	for _, project := range projects {
+		cfg := project.cfg
+		cfg.DispatchTokenBroker = true
+		broker, _, err := tradeBrokerCredential(p.t.Context(), cfg, getenv, log)
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		_, client, err := dispatchCredential(p.t.Context(), cfg, "", broker, log)
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		daemons[cfg.Project] = client
+	}
 	var pulls []rankWindowPull
 	for _, number := range slices.Sorted(maps.Keys(issues)) {
 		issue := issues[number]
 		head := win.commit(win.base, issue.Key+" adds its file", map[string]string{issue.Key + ".txt": issue.Key + "\n"})
 		pulls = append(pulls, win.open(number, issue, head, "main", nil))
+		project, _, _ := strings.Cut(issue.Key, "-")
+		p.recordBotAcceptance(daemons[project], issue.Key, number, head)
 	}
 	since := time.Now()
 	win.on("DISPATCH_MERGE_BOT_MODES="+rankWindowRepo+"=print", "DISPATCH_MERGE_BOT_GROUP_SIZES="+rankWindowRepo+"=2")
@@ -342,6 +364,30 @@ func (p *deliveryRankProof) readersBot() {
 		win.botJudgesAgain()
 		p.note("after %s (%s)=P%d:", written.Key, edit.Name, edit.Level)
 		board.botFollows(readAcross(), win.botOrder(2, issues, since), issues)
+	}
+}
+
+// recordBotAcceptance lets rank decide among ready pulls without bypassing the bot's acceptance
+// gate, which requires a daemon's pass at the pull request's head on a Legion branch.
+func (p *deliveryRankProof) recordBotAcceptance(client *dispatch.HTTPClient, issue string, number int, head string) {
+	p.t.Helper()
+	ctx := p.t.Context()
+	const task = "default"
+	plan := dispatch.PlanWrite{Generation: 1, Source: "default",
+		Tasks: []dispatch.PlanTask{{ID: task, Steps: []string{"implementer", "acceptance:owner"}}}}
+	if err := client.PutPlan(ctx, issue, uuid.NewString(), plan); err != nil {
+		p.t.Fatalf("record the plan for %s: %v", issue, err)
+	}
+	now := time.Now().UTC()
+	id := uuid.NewString()
+	step := dispatch.StepWrite{Task: task, Step: 2, Kind: "step", Role: "acceptance", Type: "review", Generation: 1,
+		StartedAt: &now, EndedAt: &now, Result: new("passed"),
+		StepPullRequest: &dispatch.StepPullRequest{Repo: rankWindowRepo, Number: number}}
+	if err := client.PutStep(ctx, issue, id, step); err != nil {
+		p.t.Fatalf("record acceptance of %s pull request #%d: %v", issue, number, err)
+	}
+	if err := client.PutStepCommits(ctx, issue, id, step, dispatch.StepCommits{EndCommit: head}); err != nil {
+		p.t.Fatalf("record the accepted head of %s pull request #%d: %v", issue, number, err)
 	}
 }
 

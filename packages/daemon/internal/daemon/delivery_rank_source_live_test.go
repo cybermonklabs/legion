@@ -104,7 +104,6 @@ func (p *deliveryRankProof) sourcePrivateBoundary() {
 	n := b.file("N: readable prerequisite of the private boundary", 2, nil)
 	d := b.file("D: readable dependant with its own higher place", 2, map[string]any{"blocked_by": []string{n.Key}})
 	board.order(d, n)
-	// As in acrossScope, only initial visibility and ownership use the isolated database.
 	// The browser person smoke owns H; neither of the two other callers belongs to it.
 	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private', owner='smoke' where key=$1`, h.cfg.Project); err != nil {
 		p.t.Fatal(err)
