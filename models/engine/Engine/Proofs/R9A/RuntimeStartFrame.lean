@@ -121,7 +121,11 @@ private theorem nativeRuntimeFrame {s t : RuleRunner.State} {p e} (move : RuleRu
       simp only [RuleRunner.Rules.afterWorkerClock] <;> exact sameRuntime rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact sameRuntime rfl
   case drain =>
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact sameRuntime rfl | exact timedRuntimeFrame (by assumption) | contradiction
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
+    | exact sameRuntime rfl
+    | exact timedRuntimeFrame (by assumption)
+    | contradiction
+    | (expose_names; cases successor <;> exact sameRuntime rfl)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact sameRuntime rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›

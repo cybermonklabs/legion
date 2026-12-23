@@ -217,6 +217,7 @@ private theorem nativeCurrent {s t : RuleRunner.State} {p e} (move : RuleRunner.
     case abortSwitch =>
       expose_names
       exact editedStatus found rfl rfl (Nat.le_trans (Nat.le_of_eq sameEpoch) (Nat.le_succ _))
+    case cancelWorkerReservation => expose_names; cases successor <;> exact sameRows _
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact sameRows _
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›

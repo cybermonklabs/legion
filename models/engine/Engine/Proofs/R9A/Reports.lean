@@ -113,6 +113,7 @@ private theorem nativeAtomic {s t : RuleRunner.State} {p e} (step : RuleRunner.S
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
     | exact timedAtomic (by assumption)
     | exact unchanged rfl
+    | (expose_names; cases successor <;> exact unchanged rfl)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact unchanged rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›

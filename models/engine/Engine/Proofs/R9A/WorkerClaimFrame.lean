@@ -107,7 +107,10 @@ private theorem nativeClaim {s t : RuleRunner.State} {p e} (step : RuleRunner.St
       simp only [RuleRunner.Rules.afterWorkerClock] <;> exact Or.inl rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact Or.inl rfl
   case drain =>
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact Or.inl rfl | exact timedClaim (by assumption)
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
+    | exact Or.inl rfl
+    | exact timedClaim (by assumption)
+    | (expose_names; cases successor <;> exact Or.inl rfl)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact Or.inl rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›

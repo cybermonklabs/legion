@@ -125,6 +125,7 @@ private theorem originalPending {s t : RuleRunner.State} {p e id ticket}
       · have prior : (NativeDrain.world s.fleet).daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩ := before.2.2
         exact Or.inl ⟨before.1, by simpa [NativeDrain.retireStart, put, same] using before.2.1,
           by simpa [NativeDrain.retireStart, put, same] using prior⟩
+    case cancelWorkerReservation => expose_names; cases successor <;> exact Or.inl before
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact Or.inl before
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›

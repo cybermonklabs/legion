@@ -117,6 +117,7 @@ private theorem drainOwnsFrame {s t : NativeDrain.State} {f g p e}
   | exact ownsStableUnderControl rfl (sameModeRowsOfEquality rfl)
   | exact ownsStableUnderControl (by unfold NativeDrain.State.setRows; rfl) (sameModeRowsOfEquality rfl)
   | contradiction
+  | (expose_names; cases successor <;> exact ownsStableUnderControl rfl (sameModeRowsOfEquality rfl))
   | skip
   case fence =>
     exact nativeReflectOwnsFrame _ _ _ _ _ _ _ (by assumption) (fun _ => Nat.succ_ne_self _)
@@ -380,7 +381,7 @@ private theorem openPhaseHeld {s t : NativeDrain.State} {f g : TimedFleet.State}
 private theorem startCannotBeCovered {s : NativeDrain.State} {f : TimedFleet.State} {i id gen : Nat} {effect}
     (saved : (s.rows i).effects (.start, id) = some effect)
     (openRow : (s.rows i).dispositions (.start, id) = none) (covered : s.coveredAtSwitch f i gen) : False := by
-  rcases covered.2 (.start, id) effect saved with ⟨d, found⟩ | ⟨j, exactAddr, _⟩
+  rcases covered.2.1 (.start, id) effect saved with ⟨d, found⟩ | ⟨j, exactAddr, _⟩
   · cases openRow.symm.trans found
   · cases congrArg Prod.fst exactAddr
 
@@ -426,7 +427,7 @@ private theorem keyedDrainPhase {s t : NativeDrain.State} {f g p e i id effect}
     expose_names
     by_cases same : i = i_1
     · subst i_1; exact reflectedFencePhase _ _ _ _ _ _ found active
-    · exact foreignReflectionPhase same (by simp [NativeDrain.State.setControl, put, same])
+    · exact foreignReflectionPhase same (by simp [NativeDrain.State.setControl, NativeDrain.State.freezeWorkers, put, same])
   case finishSwitch =>
     expose_names
     by_cases same : i = i_1
@@ -439,6 +440,9 @@ private theorem keyedDrainPhase {s t : NativeDrain.State} {f g p e i id effect}
     · subst i_1; exact (startCannotBeCovered saved openRow covered).elim
     · exact foreignReflectionPhase same (by simp [NativeDrain.State.setControl, put, same,
         NativeDrain.State.handoverGrantsKeepsControl])
+  case cancelWorkerReservation =>
+    expose_names
+    cases successor <;> exact openPhaseHeld rfl (sameModeRowsOfEquality rfl)
   all_goals
     expose_names
     intro x y before after

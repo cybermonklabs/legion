@@ -149,6 +149,7 @@ private theorem nativeAttempts {s t : RuleRunner.State} {p e} (step : RuleRunner
     case cancelStart =>
       expose_names
       exact overwriteExisting pending.2.2 (fun ended => by cases ended)
+    case cancelWorkerReservation => expose_names; cases successor <;> exact sameTable _
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact sameTable _
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
