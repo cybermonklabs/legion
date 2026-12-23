@@ -104,7 +104,7 @@ var (
 	gitReadOnlyColumns = map[string][]string{
 		"code_repository_list": {"project", "repository", "former_names", "start_at"},
 		"review_app_list":      {"repo", "login", "kind"},
-		"github_pull_items":    {"repository", "number", "kind", "action", "state", "merged", "review_id", "review_state", "commit_id", "author", "submitted_at", "received_at"},
+		"github_pull_items":    {"repository", "number", "kind", "action", "state", "merged", "review_id", "review_state", "commit_id", "author", "submitted_at", "received_at", "written_at"},
 	}
 	gitReadTables = []string{
 		"code_repository_list", "git_approvals", "git_conflicts", "git_merges", "git_pr_runs", "git_return_fixes", "git_runs",
@@ -128,12 +128,13 @@ type lastGitRun struct {
 	BackfillMillis int64  `json:"backfill_ms"`
 }
 
-// pullItem is a pull request's newest stored pr item.
+// pullItem is a pull request's stored pr items: the state and merged of the newest one GitHub
+// sent, and the newest time the store wrote any of them.
 type pullItem struct {
-	Number         uint64 `json:"number"`
-	State          string `json:"state"`
-	Merged         bool   `json:"merged"`
-	ReceivedMillis int64  `json:"received_ms"`
+	Number        uint64 `json:"number"`
+	State         string `json:"state"`
+	Merged        bool   `json:"merged"`
+	WrittenMillis int64  `json:"written_ms"`
 }
 
 // found is the state the item says the pull request is in.
@@ -514,6 +515,22 @@ func rowsBody[T any](rows []T) []byte {
 // in: those whose newest record, their newest stored pr item or their newest events.git_pr_runs
 // row, says open, and those a stored pr item closed after their newest git_pr_runs row. A run that
 // stopped before a pull request's git_pr_runs row does not count: only a completed read writes one.
+//
+// A stored item counts against a pull request's newest run by written_at, the time the store
+// wrote it, not by received_at, the time the listener sent it. A run stamps run_at before it reads
+// the stored items, and an item the run read was written before that read. So an item written at
+// or before the stamp was in the store when the run read, and the run's git_pr_runs row holds the
+// state it found; an item written after the stamp counts at the next run. A close sent before the
+// stamp that reached the store after the read is one: by received_at it would never count, and
+// the run's open row would stand until another item of the pull request came. An item written
+// between the stamp and the read, which the run did read, counts twice: the next run applies again
+// the state this run already saw.
+//
+// Two windows remain, each missing an item until another item of the pull request comes. The run
+// reads one replica: an item written on another replica at or before the stamp, and not yet on
+// the read replica at the read, is missed. And the stamp is the job's clock, written_at the
+// store's: where the job's clock runs ahead of the store's, an item written after the read can
+// carry a written_at at or before the stamp.
 func runList(items []pullItem, runs []prRun) []pullState {
 	newest := make(map[uint64]prRun, len(runs))
 	for _, run := range runs {
@@ -523,7 +540,7 @@ func runList(items []pullItem, runs []prRun) []pullState {
 	for _, item := range items {
 		run, ran := newest[item.Number]
 		switch {
-		case !ran || item.ReceivedMillis > run.RunMillis:
+		case !ran || item.WrittenMillis > run.RunMillis:
 			states[item.Number] = item.found()
 		case run.State == "open":
 			states[item.Number] = "open"

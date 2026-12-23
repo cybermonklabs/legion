@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The git-facts job counts a stored `pr` item against a pull request's last run by the time the
+  store wrote it, `written_at`, not the time the listener sent it, `received_at`. A close sent
+  before a run that reached the store after the run read the items is now read at the next run;
+  before, the run's `open` row stood until another item of the pull request came. The job needs
+  `events.github_pull_items` to have the `written_at` column, and refuses a store whose view
+  lacks it.
+time: 2026-12-23T09:00:00Z
+custom:
+  Issue: INFRA-979

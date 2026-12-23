@@ -71,9 +71,11 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 			t.Fatal(err)
 		}
 		var body bytes.Buffer
-		// events.github_deliveries_mv stores a delivery's repository in lower case.
+		// events.github_deliveries_mv stores a delivery's repository in lower case; each delivery
+		// here is written when it is sent.
 		if err := json.NewEncoder(&body).Encode(map[string]any{"fact_key": strconv.Itoa(seq), "repository": survivalRepo,
-			"kind": kind, "action": action, "number": number, "received_at": received.Format(millisLayout), "payload": string(text)}); err != nil {
+			"kind": kind, "action": action, "number": number, "received_at": received.Format(millisLayout),
+			"written_at": received.Format(millisLayout), "payload": string(text)}); err != nil {
 			t.Fatal(err)
 		}
 		if err := admin.Exec(ctx, "INSERT INTO events.github_deliveries FORMAT JSONEachRow\n"+body.String()); err != nil {

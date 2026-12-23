@@ -263,7 +263,8 @@ For each pull request created before the store's oldest `pr` or `review` item of
 Every later run reads nothing from GitHub.
 A backfill can need more GitHub reads than one hour's rate limit allows; it waits out the limit as code survival does.
 It reads the pull requests whose newest record says open, either the newest stored `pr` item or the pull request's newest `events.git_pr_runs` row, and those that a stored `pr` item closed after their newest `events.git_pr_runs` row.
-Stored items come from `events.github_pull_items`.
+An item is after that row when the store wrote it (`written_at`) after the row's run began, whenever the listener sent it, so a close sent before a run that reached the store after the run read the items counts at the next run.
+Stored items come from `events.github_pull_items`, which must have the `written_at` column; the job refuses a store whose view lacks it.
 
 Each run writes these tables:
 

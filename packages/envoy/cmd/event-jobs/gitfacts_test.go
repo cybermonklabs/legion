@@ -253,6 +253,68 @@ func TestGitFactsReadsAClosedPullRequestOnceMoreAndThenNoMore(t *testing.T) {
 	}
 }
 
+// TestGitFactsCountsACloseTheStoreWroteAfterTheRunThatMissedIt has #2's close sent at day 3.2 and
+// written to the store at day 3.6, after the run at day 3.5 read the stored items. That run reads
+// #2 open. The next run counts the close by its write and reads #2 closed, and the run after leaves
+// #2 out. The control: runList over the same read, with the close's send time in place of its
+// write time, as the job compared before, reads #2 open again, so no run would read the close.
+func TestGitFactsCountsACloseTheStoreWroteAfterTheRunThatMissedIt(t *testing.T) {
+	h := buildFactsHistory(t)
+	h.run(3)
+	missed := h.run(3.5)
+	if got := h.store.runsAt(missed)[2]; got.State != "open" {
+		t.Fatalf("control: #2's git_pr_runs row of the run that missed the close = %+v, want open", got)
+	}
+	closed := prItem(2, "closed", factsAt(3.2))
+	closed.written = factsAt(3.6)
+	h.store.items = append(h.store.items, closed)
+
+	ctx := context.Background()
+	items, _ := h.store.pullItems(ctx, survivalRepo)
+	runs, _ := h.store.prRuns(ctx, survivalRepo)
+	if len(items) != 1 || items[0].Number != 2 || items[0].found() != "closed" {
+		t.Fatalf("control: the stored pr items = %+v, want #2's close", items)
+	}
+	bySend := slices.Clone(items)
+	bySend[0].WrittenMillis = closed.received.UnixMilli()
+	if got := runList(bySend, runs); !slices.Contains(got, pullState{number: 2, state: "open"}) {
+		t.Fatalf("control: runList with the close's send time = %+v, want #2 open", got)
+	}
+
+	stamp := h.run(4)
+	if got := h.store.runsAt(stamp)[2]; got.State != "closed" || got.HeadSHA != h.p2 {
+		t.Fatalf("#2's git_pr_runs row at the next run = %+v, want it read closed", got)
+	}
+	if got := slices.Sorted(maps.Keys(h.store.conflictsAt(stamp))); !slices.Equal(got, []uint64{1, 3}) {
+		t.Fatalf("git_conflicts at the next run = %v, want the open #1 and #3 alone", got)
+	}
+	later := h.run(5)
+	if got := slices.Sorted(maps.Keys(h.store.runsAt(later))); !slices.Equal(got, []uint64{1, 3}) {
+		t.Fatalf("the run after = %v, want #1 and #3: #2 left the list once its close was read", got)
+	}
+}
+
+// TestGitFactsReadsACloseWrittenAfterTheStampOnceMore has #2's close written to the store 1 ms
+// after the run at day 3.5 stamped, and before that run read the stored items. That run reads #2
+// closed. The next run counts the close again and reads #2 closed again, the state the run before
+// found, and the run after leaves #2 out.
+func TestGitFactsReadsACloseWrittenAfterTheStampOnceMore(t *testing.T) {
+	h := buildFactsHistory(t)
+	h.run(3)
+	closed := prItem(2, "closed", factsAt(3.2))
+	closed.written = factsAt(3.5).Add(time.Millisecond)
+	h.store.items = append(h.store.items, closed)
+	for _, day := range []float64{3.5, 4} {
+		if got := h.store.runsAt(h.run(day))[2]; got.State != "closed" || got.HeadSHA != h.p2 {
+			t.Fatalf("#2's git_pr_runs row at day %v = %+v, want it read closed", day, got)
+		}
+	}
+	later := h.run(5)
+	if got := slices.Sorted(maps.Keys(h.store.runsAt(later))); !slices.Equal(got, []uint64{1, 3}) {
+		t.Fatalf("the run after = %v, want #1 and #3: #2 left the list once its close was read twice", got)
+	}
+}
+
 func TestGitFactsCountsOnlyTheNewChainAfterAForcePush(t *testing.T) {
 	h := buildFactsHistory(t)
 	h.run(3)
@@ -651,6 +713,7 @@ func TestGitFactsRefusesAStoreThatLacksWhatItUses(t *testing.T) {
 	}{
 		{lacks: []string{"git_merges.second_parent_on_base"}, want: []string{"events.git_merges has no column second_parent_on_base, which the job writes"}},
 		{lacks: []string{"github_pull_items"}, want: []string{"no events.github_pull_items"}},
+		{lacks: []string{"github_pull_items.written_at"}, want: []string{"events.github_pull_items has no column written_at, which the job reads"}},
 		{lacks: []string{"review_app_list.kind", "git_runs"}, want: []string{"events.review_app_list has no column kind", "no events.git_runs"}},
 	} {
 		t.Run(strings.Join(row.lacks, " "), func(t *testing.T) {

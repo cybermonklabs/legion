@@ -184,7 +184,9 @@ func (g *factsGitHub) client() githubClient {
 	return newGitHubClient(g.server.URL, "", g.server.Client().Transport)
 }
 
-// storedItem is one stored pr or review item, as events.github_pull_items gives it.
+// storedItem is one stored pr or review item, as events.github_pull_items gives it: received is
+// the time the listener sent it, written the time the store wrote it, which the job reads of pr
+// items alone.
 type storedItem struct {
 	kind        string
 	number      uint64
@@ -197,10 +199,12 @@ type storedItem struct {
 	author      string
 	submitted   time.Time
 	received    time.Time
+	written     time.Time
 }
 
+// prItem is a pr item the store wrote when the listener sent it.
 func prItem(number uint64, state string, received time.Time) storedItem {
-	item := storedItem{kind: "pr", number: number, state: state, action: state, received: received}
+	item := storedItem{kind: "pr", number: number, state: state, action: state, received: received, written: received}
 	if state == "merged" {
 		item.state, item.merged = "closed", true
 	}
@@ -295,17 +299,26 @@ func (f *fakeGitStore) lastRun(_ context.Context, repository string) (lastGitRun
 	return last, nil
 }
 
+// pullItems is the job's read of events.github_pull_items: the state of each pull request's pr
+// item received last, and the newest write of any of its pr items.
 func (f *fakeGitStore) pullItems(context.Context, string) ([]pullItem, error) {
 	newest := map[uint64]storedItem{}
+	written := map[uint64]time.Time{}
 	for _, item := range f.items {
-		if item.kind == "pr" && !item.received.Before(newest[item.number].received) {
+		if item.kind != "pr" {
+			continue
+		}
+		if !item.received.Before(newest[item.number].received) {
 			newest[item.number] = item
+		}
+		if item.written.After(written[item.number]) {
+			written[item.number] = item.written
 		}
 	}
 	var items []pullItem
 	for _, number := range slices.Sorted(maps.Keys(newest)) {
 		item := newest[number]
-		items = append(items, pullItem{Number: number, State: item.state, Merged: item.merged, ReceivedMillis: item.received.UnixMilli()})
+		items = append(items, pullItem{Number: number, State: item.state, Merged: item.merged, WrittenMillis: written[number].UnixMilli()})
 	}
 	return items, nil
 }

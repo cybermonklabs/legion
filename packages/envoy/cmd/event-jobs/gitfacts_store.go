@@ -95,11 +95,12 @@ ORDER BY run_at DESC LIMIT 1`+jsonRows)
 	return rows[0], nil
 }
 
-// pullItems takes each pull request's newest pr item: its state and merged then are the pull
-// request's.
+// pullItems takes each pull request's newest pr item by received_at: its state and merged then are
+// the pull request's. written_ms is the newest store write of any of its pr items, which runList
+// compares with the pull request's last run.
 func (s *clickhouseGitStore) pullItems(ctx context.Context, repository string) ([]pullItem, error) {
 	return rowsOf[pullItem](ctx, s.client, `SELECT number, argMax(state, received_at) AS state, argMax(merged, received_at) AS merged,
-    toUnixTimestamp64Milli(max(received_at)) AS received_ms
+    toUnixTimestamp64Milli(max(written_at)) AS written_ms
 FROM events.github_pull_items
 WHERE repository = `+quote(repository)+` AND kind = 'pr'
 GROUP BY number`+jsonRows)
