@@ -298,6 +298,10 @@ grep -qF "$pg_address" "$work/refusal.log" || {
   echo "the refusal does not name the host that refused the password"
   exit 1
 }
+grep -qF '(SQLSTATE 28P01)' "$work/refusal.log" || {
+  echo "the refusal does not report invalid_password (SQLSTATE 28P01)"
+  exit 1
+}
 grep -q 'hunter2' "$work/refusal.log" && {
   echo "the refusal printed the password"
   exit 1
