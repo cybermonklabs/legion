@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -417,6 +418,84 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 	})
 	t.Run("assignee acceptance", testAssigneeAcceptanceAtAHead)
 	t.Run("owner acceptance by another project's daemon", testOtherProjectsDaemonAcceptanceAtAHead)
+}
+
+func TestTheLegacyWindowDoesNotUseCIOKAsCheckEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		job    string
+		failed []string
+	}{
+		{job: "go-checks"},
+		{job: "ci-ok", failed: []string{"k1"}},
+	} {
+		t.Run(tc.job, func(t *testing.T) {
+			t.Parallel()
+			const number = 70
+			r := newGateRig(t, gateCIJobCheck)
+			if tc.job == "ci-ok" {
+				r.holdCIOKCheck(t)
+			}
+			acceptancePlan(t, r, []string{"implementer", "acceptance:owner"}, 1)
+			passOwnerAcceptance(t, r, headCommit)
+
+			ctx := t.Context()
+			pool := r.served.deps.Store.Pool
+			// The legacy settlement records the successful run, but not its start time.
+			// Leave the lane controls empty, as they are on first deploy.
+			settlement := fmt.Sprintf(`{"kind":"checks","sha":%q,"check_runs":[{"name":%q,"id":81,"conclusion":"success"}]}`, headCommit, tc.job)
+			if _, err := pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+				values ($1, $2, $3, $4, '{}')`, r.repo, number, headCommit, settlement); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, draft, unread)
+				values ($1, $2, $3, false, array['reviews'])
+				on conflict (repo, number) do update set unread = excluded.unread`, r.repo, number, headCommit); err != nil {
+				t.Fatal(err)
+			}
+			window, err := delivery.ReadWindow(ctx, pool, r.repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := delivery.WindowSnapshotInput(window, r.repo)
+			if len(input.PullRequests) != 1 || input.PullRequests[0].Number != number {
+				t.Fatalf("window returned %+v; want pull request #%d", input.PullRequests, number)
+			}
+			checks := input.PullRequests[0].PullRequest
+			if checks.EventCIEvidence || checks.ChecksHead != headCommit || !slices.Equal(checks.SuccessfulChecks, []string{tc.job}) {
+				t.Fatalf("window checks at %q: event=%t, successful=%v; want legacy at %s with only %s successful",
+					checks.ChecksHead, checks.EventCIEvidence, checks.SuccessfulChecks, headCommit, tc.job)
+			}
+
+			// Hold rank, approval and mergeability fixed; use the window's actual CI projection.
+			pr := gatePullRequest(r.issue, headCommit, number)
+			pr.ChecksHead, pr.EventCIEvidence = checks.ChecksHead, checks.EventCIEvidence
+			pr.PassedChecks, pr.SuccessfulChecks = checks.PassedChecks, checks.SuccessfulChecks
+			pr.FailedChecks, pr.RunningChecks, pr.StatusContexts = checks.FailedChecks, checks.RunningChecks, checks.StatusContexts
+			deps := r.served.deps
+			deps.StagedCI = true
+			gate := NewGateReader(deps, nil)
+			var results mergebot.IssueResults
+			view := mergebot.View{Bot: &mergebot.Bot{
+				Modes: mergebot.Modes{r.repo: mergebot.ModePrint},
+				Results: func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+					var err error
+					results, err = gate.ResultsAt(ctx, issue, head, repo, base, number)
+					return results, err
+				},
+			}}
+			take, unread := view.WouldTake(ctx, mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", PullRequests: []mergewindow.PullRequest{pr}}, pr)
+			if !results.Read || !results.AcceptancePassed || unread != "" {
+				t.Fatalf("window gate did not read the accepted head: take=%t, unread=%q, results=%+v", take, unread, results)
+			}
+			if !slices.Equal(results.Failing, tc.failed) {
+				t.Fatalf("with only %s successful, the window gate found failing checks %v; want %v", tc.job, results.Failing, tc.failed)
+			}
+			if tc.job == "go-checks" && !take {
+				t.Fatal("the window refused the head with a successful go-checks run")
+			}
+		})
+	}
 }
 
 func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(t *testing.T) {
