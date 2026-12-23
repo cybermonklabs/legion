@@ -21,7 +21,6 @@ const noChangeDecorations: ChangeDecorationsState = {
   decorations: DecorationSet.empty,
 };
 
-/** The set the entries draw over `doc`. */
 function changeDecorations(doc: ProseMirrorNode, value: ChangeDecorations): DecorationSet {
   const resolved = resolveChangeDecorations(doc, value);
   const decorations: Decoration[] = [];
@@ -37,8 +36,6 @@ function changeDecorations(doc: ProseMirrorNode, value: ChangeDecorations): Deco
         position,
         (view) => {
           const element = widgetElement(view.dom.ownerDocument, widget, inline);
-          // The widget is drawn beside the document, not in it: a caret must not walk into it and
-          // a redraw must not read it back as content.
           element.setAttribute("contenteditable", "false");
           return element;
         },
@@ -49,18 +46,6 @@ function changeDecorations(doc: ProseMirrorNode, value: ChangeDecorations): Deco
   return DecorationSet.create(doc, decorations);
 }
 
-/**
- * Presentation-only marks a host draws over a read-only document: the runs of text a change
- * touched, and the text it removed - a whole block, or a run of words inside one - drawn where it
- * stood. A host that writes classes into mark or block DOM makes ProseMirror read that DOM back
- * as a document edit, so these classes are decorations computed from editor state.
- *
- * The entries name a block by its index among the document's top-level blocks, a run by character
- * offsets into that block's text and a widget by the offset it stands at, so a host computes them
- * from text alone and never from document positions. The editor this serves is read-only and
- * `setMarkdown` replaces its whole document, so a document change recomputes the set from the
- * entries rather than mapping positions that no longer name the same text.
- */
 export const editorChangeDecorationsPlugin = $prose(
   () =>
     new Plugin<ChangeDecorationsState>({
@@ -84,11 +69,7 @@ export const editorChangeDecorationsPlugin = $prose(
     })
 );
 
-/** Draws `decorations` over and beside the document, in place of whatever was drawn before. An
- *  empty set draws nothing. */
 export function setChangeDecorations(view: EditorView, decorations: ChangeDecorations): void {
-  // A host writes its change decorations from an effect, which can run after the effect that
-  // tore this editor down (INFRA-2409).
   if (view.isDestroyed) return;
   view.dispatch(
     view.state.tr.setMeta(changeDecorationsKey, decorations).setMeta("addToHistory", false)
