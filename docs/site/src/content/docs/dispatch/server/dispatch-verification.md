@@ -22,6 +22,8 @@ Use both App IDs during an App change.
 The record keeps each App's newest run, so a branch rule can still read the old App's result after the new App posts its run.
 When two records of the same head report that run, the window orders dated copies by GitHub time.
 An undated success cannot satisfy the pinned check, and an undated non-pass keeps it from passing until a newer result from its record replaces it.
+Within one record, an undated marked failure can replace a dated pass for the same run.
+An undated pass cannot replace a dated result.
 
 With the list set, the listener marks `Dispatch verification` runs from those Apps as Dispatch's own check.
 Dispatch applies the same rule when it recovers a run from GitHub.

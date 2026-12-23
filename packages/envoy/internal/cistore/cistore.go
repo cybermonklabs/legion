@@ -2204,7 +2204,7 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation, ve
 			next = current
 			next.Concluded = run.concludedRun()
 		case observation.CheckRunID == uint64(current.CheckRunID):
-			if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, current.Status) {
+			if !appRunMayReplace(next.appRun(), current.appRun()) {
 				return false
 			}
 			next.Concluded = current.Concluded
@@ -2304,9 +2304,18 @@ func foldAppRun(runs map[string]AppRun, app string, run AppRun, replaces func(ru
 }
 
 // appRunMayReplace is whether run, a new observation, may take the place of held, the same run
-// the record keeps, by the rule of two observations of one run (observationMayReplace).
+// the record keeps. A completed marked non-pass with no GitHub time must be able to
+// block a dated pass of the same run; ordinary CI keeps the usual observation order.
 func appRunMayReplace(run, held AppRun) bool {
-	return observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status)
+	return observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) ||
+		undatedVerificationBlocksPass(run, held)
+}
+
+func undatedVerificationBlocksPass(run, held AppRun) bool {
+	return run.Verification && held.Verification && run.CheckRunID == held.CheckRunID &&
+		run.Status == "completed" && verificationMayPass(held.Conclusion) && !verificationMayPass(run.Conclusion) &&
+		cievidence.Conclusion(run.Conclusion).Class() != cievidence.ClassNotCompleted &&
+		verificationResultTime(run.ObservedAt).IsZero()
 }
 
 // appRunRanksAbove is whether run ranks above held, two copies of one run (appRunOrder), the rule
