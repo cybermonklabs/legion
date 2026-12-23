@@ -6,25 +6,29 @@
 import type { AgentWorkEnd, AgentWorkServed } from "@legion/pi-shared/agent-work";
 import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set";
 
-/** A run of a subagent this process saw start: from its start until this process last ran it,
- *  `Infinity` while it runs it still, its records written then being this process's own
- *  (`until`); until when it owns the work begun in it (`owns`); and whether it was a later run (a
- *  wake's or a revive's) rather than the one its `task` call began. */
+/** A run of a subagent this process saw start, by the id this process gave it (`run`), which stays
+ *  as a later record moves its start: from its start until this process last ran it, `Infinity`
+ *  while it runs it still, its records written then being this process's own (`until`); until
+ *  when it owns the work begun in it (`owns`); and whether it was a later run (a wake's or a
+ *  revive's) rather than the one its `task` call began. */
 export interface OmpLiveWindow {
+  readonly run: number;
   readonly from: number;
   readonly until: number;
   readonly owns: number;
   readonly later: boolean;
 }
 
-/** Whether one of `windows` holds `at`: up to its `until` for a record this process wrote then,
- *  up to its `owns` for the work begun then. */
-export function covers(
-  windows: readonly OmpLiveWindow[],
-  at: number,
-  to: "until" | "owns"
-): boolean {
-  return windows.some((window) => window.from <= at && at <= window[to]);
+/** `older` windows of the runs `newer` holds none of, with `newer`, oldest first: a run's window
+ *  given later is the newer, though its start moved since. */
+export function mergeWindows(
+  older: readonly OmpLiveWindow[],
+  newer: readonly OmpLiveWindow[]
+): OmpLiveWindow[] {
+  const runs = new Set(newer.map(({ run }) => run));
+  return [...older.filter(({ run }) => !runs.has(run)), ...newer].sort(
+    (one, other) => one.from - other.from
+  );
 }
 
 /** The windows this process ran a subagent in, by its runs, oldest first, that this process saw
@@ -40,6 +44,7 @@ export function covers(
  *  reply. A run whose start this process did not hear gives none. */
 export function runWindows(
   runs: readonly {
+    readonly id: number;
     readonly start?: number;
     readonly end?: number;
     readonly settled?: number;
@@ -49,14 +54,14 @@ export function runWindows(
   }[],
   lastUntil?: number
 ): OmpLiveWindow[] {
-  return runs.flatMap(({ end, first, framedEnd, parked, settled, start }, place) => {
+  return runs.flatMap(({ end, first, framedEnd, id, parked, settled, start }, place) => {
     if (start === undefined) return [];
     const last = place === runs.length - 1;
     const until =
       (last ? (lastUntil ?? end) : (end ?? runs[place + 1]?.start)) ?? Number.POSITIVE_INFINITY;
     const goesOn = end === undefined || (parked === true && framedEnd !== true);
     const owns = (last && goesOn) || end === undefined ? until : Math.max(end, settled ?? end);
-    return [{ from: start, later: !first, owns, until }];
+    return [{ from: start, later: !first, owns, run: id, until }];
   });
 }
 
@@ -186,29 +191,22 @@ export class EndedServings {
   /** Keeps `earlier` of the subagent `id` of `session`, over what was kept of it before: windows
    *  of runs kept before that it does not hold stay, each apart, the newest `bound` of them, so no
    *  window spans the time between two runs, which another process may have served the session
-   *  in; and an end frame's time (`closedAt`) closes the last window kept where that one is open. */
+   *  in; and an end frame's time or the stop of its binding (`closedAt`) closes each window kept
+   *  that is open then, as no run of it went on past that in this process. */
   keep(session: string, id: string, earlier: OmpLiveEarlier, closedAt?: number): void {
     const key = JSON.stringify([session, id]);
     const kept = this.#earlierEnds.get(key);
     const end = earlier.end ?? kept?.end;
     const start = earlier.start ?? kept?.start;
-    const given = earlier.windows ?? [];
-    const starts = new Set(given.map(({ from }) => from));
-    const windows = [...(kept?.windows ?? []).filter(({ from }) => !starts.has(from)), ...given]
-      .sort((one, other) => one.from - other.from)
-      .slice(-this.#bound);
-    const open = windows.at(-1);
-    if (
-      closedAt !== undefined &&
-      open?.until === Number.POSITIVE_INFINITY &&
-      open.from <= closedAt
-    ) {
-      windows[windows.length - 1] = {
-        ...open,
-        owns: Math.min(open.owns, closedAt),
-        until: closedAt,
-      };
-    }
+    const windows = mergeWindows(kept?.windows ?? [], earlier.windows ?? [])
+      .slice(-this.#bound)
+      .map((window) =>
+        closedAt !== undefined &&
+        window.until === Number.POSITIVE_INFINITY &&
+        window.from <= closedAt
+          ? { ...window, owns: Math.min(window.owns, closedAt), until: closedAt }
+          : window
+      );
     if (windows.length === 0 && end === undefined) return;
     const now = {
       session,

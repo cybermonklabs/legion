@@ -17,7 +17,7 @@ import type {
   OmpLiveLeft,
   OmpLiveProgress,
 } from "./omp-live-binding";
-import { covers, EndedServings, type OmpLiveWindow, runWindows } from "./omp-live-ended";
+import { EndedServings, mergeWindows, type OmpLiveWindow, runWindows } from "./omp-live-ended";
 import { FRAME_ENDS, lifecycleFrame } from "./omp-live-frames";
 import type { OmpLiveSource } from "./omp-live-source";
 import { fields, text } from "./omp-tool-kinds";
@@ -44,6 +44,8 @@ const REMEMBERED = 4_096;
 const RUNS_KEPT = 8;
 
 interface Run {
+  /** The id this process gave it, which no other run of its takes. */
+  readonly id: number;
   start?: number;
   end?: number;
   state?: AgentWorkEnd;
@@ -148,6 +150,7 @@ function mainOf(agent: OmpLiveAgent | undefined): string | undefined {
  */
 export class OmpLiveRuns {
   #servings = 0;
+  #runs = 0;
   readonly #sessions = new Map<string, Serving>();
   /** The session each top-level agent serves, by its registry id. */
   readonly #mains = new Map<string, string>();
@@ -365,23 +368,24 @@ export class OmpLiveRuns {
         // A disposing session stops its binding (`session/agent-session.ts:10042`) before the
         // release empties its entries (`:10239`, `session/session-manager.ts:9311-9328`), so its
         // records are read from the storage from here on, which needs none of the results kept.
-        // A run still open ran until then, an end its end frame can still judge.
+        // A run still open ran until then, an end its end frame can still judge, and so did each
+        // run of it kept as an earlier serving went, whatever serving its binding reports to now.
         const own = served();
         const facts = subFacts();
         if (own !== undefined && facts !== undefined && facts.entries === ownEntries) {
+          const stoppedAt = Date.now();
           facts.entries = undefined;
-          facts.stoppedAt = Date.now();
+          facts.stoppedAt = stoppedAt;
           facts.entry = undefined;
           facts.results.clear();
           const open = this.#open(facts, own.serving);
           if (open !== undefined) {
-            open.end = Date.now();
+            open.end = stoppedAt;
             open.state = "incomplete";
             open.stopped = true;
             this.#changedRun(own.serving, own.id);
-          } else {
-            this.#keepIfGone(own.serving, own.id);
           }
+          this.#kept.keep(own.serving.key, own.id, {}, stoppedAt);
         }
         for (const [session, serving] of this.#sessions) {
           if (serving.owner === owner) this.#drop(session);
@@ -461,9 +465,7 @@ export class OmpLiveRuns {
         if (own?.runs.some((run) => run.serving === serving.number) === true) return true;
         return (
           at !== undefined &&
-          ids.some(
-            (id) => id !== child && covers(this.#windowsOf(session, serving, id, true), at, "owns")
-          )
+          ids.some((id) => id !== child && this.#covers(session, serving, id, at, "owns"))
         );
       },
       progress: (agent) => {
@@ -495,7 +497,7 @@ export class OmpLiveRuns {
         const current = [...this.#mains.values()].includes(session) ? serving : undefined;
         return {
           earlier: this.#kept.earlier(session),
-          ran: (id, at) => covers(this.#windowsOf(session, serving, id, false), at, "until"),
+          ran: (id, at) => this.#covers(session, serving, id, at, "until"),
           start: current?.start ?? Number.POSITIVE_INFINITY,
         };
       },
@@ -523,17 +525,11 @@ export class OmpLiveRuns {
   /** A fact of the subagent `id`'s run in `serving` changed: its session hears of it, and where
    *  that serving's facts went, a later take-up of the session in this process gives it. */
   #changedRun(serving: Serving, id: string): void {
-    this.#keepIfGone(serving, id);
-    this.#notify(serving.key, id);
-  }
-
-  /** Where `serving`'s facts went, keeps what the subagent `id`'s runs there give, when this
-   *  process ran it among them, for a later take-up of the session in this process. */
-  #keepIfGone(serving: Serving, id: string): void {
     const facts = serving.agents.get(id);
     if (facts !== undefined && this.#sessions.get(serving.key) !== serving) {
       this.#kept.keepLast(serving.key, id, facts.runs, this.#windows(facts));
     }
+    this.#notify(serving.key, id);
   }
 
   /** The windows this process ran the subagent of `facts` in (`runWindows`), those of the runs let
@@ -548,25 +544,27 @@ export class OmpLiveRuns {
     return facts.past === undefined ? windows : [...facts.past, ...windows];
   }
 
-  /** The windows this process ran the subagent `id` of `session` in: those of the runs its facts
-   *  in `serving` hold, which holds every run of a subagent's own subagent an earlier serving saw
-   *  that goes on (`#begin`), and those kept of the servings that went of every other run, since
-   *  the facts of a run that goes on are newer than what was kept of it as an earlier serving
-   *  went. For the work they own (`owning`), of the kept ones only a later run's count: the release
-   *  reaps every job a subagent owns as the run its call began ends, but cancels only the turn of
-   *  a later run, whose work runs on (`task/executor.ts:3553-3581`, `:5413-5425`). */
-  #windowsOf(
+  /** Whether a run of the subagent `id` of `session` this process saw start holds `at`, up to its
+   *  `until` for a record of its own written then, up to its `owns` for the work begun then: one of
+   *  the runs its facts in `serving` hold, which holds every run of a subagent's own subagent an
+   *  earlier serving saw that goes on (`#begin`), or one kept of the servings that went but for a
+   *  run those facts hold, whose facts are the newer (`mergeWindows`). Of the kept ones only a
+   *  later run owns work: the release reaps every job a subagent owns as the run its call began
+   *  ends, but cancels only the turn of a later run, whose work runs on
+   *  (`task/executor.ts:3553-3581`, `:5413-5425`). */
+  #covers(
     session: string,
     serving: Serving | undefined,
     id: string,
-    owning: boolean
-  ): OmpLiveWindow[] {
-    const held = this.#windows(serving?.agents.get(id));
-    const starts = new Set(held.map(({ from }) => from));
+    at: number,
+    to: "until" | "owns"
+  ): boolean {
     const kept = (this.#kept.windows(session, id) ?? []).filter(
-      ({ from, later }) => !starts.has(from) && (later || !owning)
+      ({ later }) => later || to === "until"
     );
-    return [...held, ...kept];
+    return mergeWindows(kept, this.#windows(serving?.agents.get(id))).some(
+      (window) => window.from <= at && at <= window[to]
+    );
   }
 
   /** The sessions and the subagents (`session:id`) the record holds facts of, and the sessions it
@@ -958,16 +956,18 @@ export class OmpLiveRuns {
     }
   }
 
-  /** Adds `run` to the runs of `facts`, letting go of the oldest past `RUNS_KEPT`, whose window
-   *  is kept apart with those let go of before (`Agent.past`): the run its `task` call began where
-   *  it is the subagent's first and `began` says that call began it. */
-  #push(facts: Agent, began: boolean, run: Omit<Run, "first">): void {
-    facts.runs.push({ ...run, first: began && facts.runs.length === 0 && facts.dropped === 0 });
+  /** Adds `run` to the runs of `facts`, letting go of the oldest past `RUNS_KEPT`, whose window, as
+   *  a run another followed, is kept apart with those let go of before (`Agent.past`): the run its
+   *  `task` call began where it is the subagent's first and `began` says that call began it. */
+  #push(facts: Agent, began: boolean, run: Omit<Run, "first" | "id">): void {
+    this.#runs += 1;
+    const first = began && facts.runs.length === 0 && facts.dropped === 0;
+    facts.runs.push({ ...run, first, id: this.#runs });
     while (facts.runs.length > RUNS_KEPT) {
       const gone = facts.runs.shift();
       facts.dropped += 1;
-      const until = gone?.end ?? facts.runs[0]?.start;
-      const [window] = gone === undefined ? [] : runWindows([gone], until);
+      const [window] =
+        gone?.start === undefined ? [] : runWindows([gone, ...facts.runs.slice(0, 1)]);
       if (window === undefined) continue;
       facts.past ??= [];
       facts.past.push(window);
