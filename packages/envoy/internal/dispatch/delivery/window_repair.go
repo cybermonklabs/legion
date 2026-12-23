@@ -503,7 +503,7 @@ func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch,
 	var still bool
 	if err := tx.QueryRow(ctx, `
 		select coalesce((select default_branch = $2 and base_sha = $3 from merge_window_repositories where repo = $1 for update), false)`,
-		repo, branch, prior).Scan(&still); err != nil || !still {
+		repo, branch, prior).Scan(&still); err != nil {
 		return false, err
 	}
 	if _, err := markWindowBaseForcePush(ctx, tx, windowEnvelope{repo: repo, p: map[string]string{}}, branch); err != nil {
