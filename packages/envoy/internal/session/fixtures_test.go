@@ -65,7 +65,7 @@ func givenUpClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 // rather than nats.go's own five seconds, which a loaded runner can pass.
 func jetStreamUntilGiveUp(t testing.TB, conn *natsgo.Conn) (natsgo.JetStreamContext, error) {
 	t.Helper()
-	return conn.JetStream(natsgo.MaxWait(untilGiveUp(t)))
+	return conn.JetStream()
 }
 
 // newJetStreamUntilGiveUp is jetStreamUntilGiveUp for a jetstream handle: each request through it
