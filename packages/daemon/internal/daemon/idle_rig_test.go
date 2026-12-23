@@ -205,6 +205,7 @@ type idleRigOptions struct {
 	// podLoadSettle keeps the pod's start gate in use but omits the real session's memory
 	// settling delay for stand-in processes. Zero keeps the production delay.
 	podLoadSettle  time.Duration
+	noWakeJitter   bool
 	releaseTiming  projectReleaseTiming
 	parallelStarts bool
 	// workspaces gives each issue pod a workspace made with git and jj from a local remote, where a
@@ -906,6 +907,7 @@ func (r *idleWakeRig) boot() {
 		// a pod would never start. The gate runs on the wall clock, as in a deployment.
 		podStartClock: supervise.RealClock{},
 		podLoadSettle: r.options.podLoadSettle,
+		noWakeJitter:  r.options.noWakeJitter,
 		releaseTiming: r.options.releaseTiming,
 	}
 	if r.options.outboxSweep > 0 {

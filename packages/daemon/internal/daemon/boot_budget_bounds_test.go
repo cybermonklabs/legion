@@ -493,11 +493,14 @@ func TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce(t *testing.T) {
 // of its own on each call. The second call meets that budget's deadline, the boot fails, and the
 // subtest fails with run's error, a deadline that names the second call (`put claim <token>: …`
 // for a restore write); a call with no bound of its own fails its report.
-//
-//nolint:paralleltest // each subtest holds each of its calls to end inside its own bound, with seconds to spare (18 s of 28 s, 3 s of 5 s), margins of real time that the load of the package's parallel tests could take. Its subtests run beside each other while it holds those tests back: each boots a daemon of its own, on a database, a port and a state directory of its own, and spends most of its time in the holds.
 func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
-	t.Run("two suspensions", func(t *testing.T) {
-		t.Parallel()
+	t.Parallel()
+	var rows sync.WaitGroup
+	defer rows.Wait()
+	run := func(name string, body func(*testing.T)) {
+		rows.Go(func() { t.Run(name, body) })
+	}
+	run("two suspensions", func(t *testing.T) {
 		hold := bootTimeout * 3 / 5
 		cfg := testConfig(t)
 		takers := seedSessionTakers(t, cfg, "LEGION-901", "LEGION-902")
@@ -534,8 +537,7 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 		}
 		stopRun(t, cancel, done, logs, stopHangGuard(stopBudget))
 	})
-	t.Run("two restore writes at the production scale", func(t *testing.T) {
-		t.Parallel()
+	run("two restore writes at the production scale", func(t *testing.T) {
 		hold := bootTimeout * 3 / 5
 		cfg := testConfig(t)
 		tokens := seedUnfinishedLaunches(t, cfg, "LEGION-2", "LEGION-3")
@@ -553,8 +555,7 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 		}
 		stopRun(t, cancel, done, logs, stopHangGuard(stopBudget))
 	})
-	t.Run("two restore writes", func(t *testing.T) {
-		t.Parallel()
+	run("two restore writes", func(t *testing.T) {
 		const bound, hold = 5 * time.Second, 3 * time.Second
 		cfg := testConfig(t)
 		tokens := seedUnfinishedLaunches(t, cfg, "LEGION-2", "LEGION-3")
@@ -573,8 +574,7 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 		}
 		stopRun(t, cancel, done, logs, stopHangGuard(stopBudget))
 	})
-	t.Run("two steps", func(t *testing.T) {
-		t.Parallel()
+	run("two steps", func(t *testing.T) {
 		const bound, hold = 5 * time.Second, 3 * time.Second
 		cfg := testConfig(t)
 		launch := seedUnfinishedLaunches(t, cfg, "LEGION-2")[0]

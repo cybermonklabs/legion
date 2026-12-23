@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -219,7 +220,7 @@ func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *move
 	r.aimAt(cluster)
 	rd.restarted = time.Now()
 	r.restart()
-	idleRigEventually(t, "each claim the "+rd.name+" release stopped running again in the cluster "+cluster.prefix, func() bool {
+	moveEventually(t, "each claim the "+rd.name+" release stopped running again in the cluster "+cluster.prefix, func() bool {
 		if waiting := len(r.api.state().WakesWaiting); waiting > wakesHeld {
 			wakesHeld = waiting
 		}
@@ -239,12 +240,16 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 	t.Helper()
 	r := m.rig
 	now := m.claimsNow()
+	readyFacts := make([]string, 0, len(rd.stopped))
 	for _, token := range rd.stopped {
 		switch was := rd.before[token].session; {
 		case was == "" && now[token].session == "":
 			t.Errorf("the claim %s, which the release stopped before it had a session, runs on none after the restart", token)
 		case was != "" && now[token].session != was:
 			t.Errorf("the claim %s runs on session %q after the restart, want the %q it had", token, now[token].session, was)
+		}
+		if token != m.controllerToken() {
+			readyFacts = append(readyFacts, terminalEventID(supervise.Claim{Token: token, Generation: now[token].generation}, supervise.StateReady))
 		}
 	}
 	m.checkNoCharge(t, rd.before, "the restart after the "+rd.name+" release")
@@ -257,7 +262,19 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 
 	// One start each, the boot's carrying its mark. The starts are read once the claims run, so
 	// each has been written, and the rig's database recorded each as it was written.
-	time.Sleep(time.Second)
+	moveEventually(t, "the moved claims' ready facts applied and their launches settled", func() bool {
+		applied, err := intake.Applied(t.Context(), r.pool, terminalSource, readyFacts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(applied) != len(readyFacts) || !m.startsSettled(t) {
+			return false
+		}
+		claims := m.claimsNow()
+		return !slices.ContainsFunc(rd.stopped, func(token claim.Token) bool {
+			return moveStarting(claims[token].state)
+		})
+	})
 	starts, err := rd.starts.seen()
 	if err != nil {
 		t.Fatalf("read the outbox's start rows: %v", err)
@@ -303,7 +320,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 	}
 	if rd.entryTask != "" {
 		token := r.token(m.silent)
-		idleRigEventually(t, "the claim behind its entry given that entry's work", func() bool {
+		moveEventually(t, "the claim behind its entry given that entry's work", func() bool {
 			return idleRigCount(r.agents.prompts(m.silent.key, string(m.silent.role))[rd.before[token].prompts:], rd.entryTask) > 0
 		})
 		if given := idleRigCount(r.agents.prompts(m.silent.key, string(m.silent.role)), rd.entryTask); given != 1 {
@@ -316,7 +333,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 	} else {
 		// The task is sent again on the claim's resume, which may deliver it under a delivery of
 		// its own, so it is read by its words.
-		idleRigEventually(t, "the claim whose turn the release cut given that turn's task again", func() bool {
+		moveEventually(t, "the claim whose turn the release cut given that turn's task again", func() bool {
 			return idleRigCount(r.agents.prompts(m.turn.key, string(m.turn.role))[turn.prompts:], turn.pendingTask) > 0
 		})
 	}
@@ -446,15 +463,18 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			if due := r.dueNow(m.clean.key, record.OutboxKindRoleMessage); due != 1 {
 				t.Fatalf("the outbox holds %d role-message rows for %s as the daemon stopped, want the one the release held", due, m.clean.key)
 			}
+			if due := r.dueNow(m.silent.key, record.OutboxKindSupervise); due != 1 {
+				t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want the one held by the release", due, m.silent.key)
+			}
 			// The pod no role process started in is gone, so the rig holds its role back no
 			// longer: the boot's start of its claim runs its first role process.
 			r.letStart(m.unstarted)
 			r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{WithholdRole: true})
 			wakes := m.restartOn(t, second, rd)
+			m.releaseRoleMessage(t)
 			m.checkStarts(t, second, rd, wakes)
 			m.checkStartedAgain(t, second, rd, m.unstarted)
 			m.checkStartedAgain(t, second, rd, m.restarting)
-			m.releaseRoleMessage(t)
 			m.checkDelivery(t, rd)
 			m.checkRoleMessage(t, rd)
 			m.checkLeft(t, first)
@@ -563,10 +583,11 @@ func (m *projectMove) dryRun(t *testing.T) {
 	unpushed := func(issue idleRigIssue, commits int, changed bool) {
 		t.Helper()
 		line := releaseLine(t, dry, issue.pod)
+		wantRoles := m.runningRoles(issue, before)
 		if line.Outcome != api.ReleaseDeletedLost || line.Commits == nil || *line.Commits != commits ||
-			line.WorkingCopyChanged == nil || *line.WorkingCopyChanged != changed || !sameRoles(askedRoles(line), m.runningRoles(issue)) {
+			line.WorkingCopyChanged == nil || *line.WorkingCopyChanged != changed || !sameRoles(askedRoles(line), wantRoles) {
 			t.Errorf("the dry run's line of %s is %s, want deleted_lost with %d commits, changed=%v, asking %v",
-				issue.name, lineJSON(line), commits, changed, m.runningRoles(issue))
+				issue.name, lineJSON(line), commits, changed, wantRoles)
 		}
 	}
 	// The working copy's change is a commit no remote holds, counted beside the two below it
@@ -575,11 +596,11 @@ func (m *projectMove) dryRun(t *testing.T) {
 	unpushed(m.answer, 1, false)
 	unpushed(m.silent, 1, false)
 	if line := releaseLine(t, dry, m.old.pod); line.Outcome != api.ReleaseDeletedReadRefused || !strings.Contains(line.Refusal, moveRefusal) ||
-		!line.OtherImage || !sameRoles(askedRoles(line), m.runningRoles(m.old)) {
+		!line.OtherImage || !sameRoles(askedRoles(line), m.runningRoles(m.old, before)) {
 		t.Errorf("the dry run's line of the older daemon's pod is %+v, want deleted_read_refused with the shim's refusal %q, marked as another image, asking its roles",
 			line, moveRefusal)
 	}
-	if line := releaseLine(t, dry, m.turn.pod); line.Commits == nil || *line.Commits != 0 || !sameRoles(askedRoles(line), m.runningRoles(m.turn)) {
+	if line := releaseLine(t, dry, m.turn.pod); line.Commits == nil || *line.Commits != 0 || !sameRoles(askedRoles(line), m.runningRoles(m.turn, before)) {
 		t.Errorf("the dry run's line of the pod in a turn is %+v, want nothing unpushed and its roles asked", line)
 	}
 	if line := releaseLine(t, dry, m.clean.pod); line.Outcome != api.ReleaseDeletedClean || line.Commits == nil || *line.Commits != 0 ||
@@ -635,7 +656,7 @@ func (m *projectMove) recover(t *testing.T) {
 	if resumed.code != 0 {
 		t.Fatalf("legion claims resume %s exited %d: %s %s", token, resumed.code, resumed.stdout, resumed.stderr)
 	}
-	idleRigEventually(t, "the left pod's claim running again in its pod", func() bool {
+	moveEventually(t, "the left pod's claim running again in its pod", func() bool {
 		return idleRigWorking(r.api.claim(token).State)
 	})
 	rd := m.release(t, "recovery", []idleRigIssue{m.turn}, nil)
@@ -663,7 +684,7 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 	previous, _ := r.readRelease()
 	done := m.runRelease(10 * time.Minute)
 	// The GET answers the newest release, which is the last one until this one is recorded.
-	idleRigEventually(t, "the unfinished release recorded", func() bool {
+	moveEventually(t, "the unfinished release recorded", func() bool {
 		release, _ := r.readRelease()
 		return release.ID > previous.ID
 	})
@@ -719,7 +740,7 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 			}
 		}
 	}()
-	idleRigEventually(t, "the claims the unfinished release stopped running again, and the pods it had not reached adopted", func() bool {
+	moveEventually(t, "the claims the unfinished release stopped running again, and the pods it had not reached adopted", func() bool {
 		now := m.claimsNow()
 		for token, was := range unreached {
 			if c := now[token]; !idleRigWorking(c.state) || c.pod != was.pod {
@@ -764,7 +785,7 @@ func (m *projectMove) handDeletion(t *testing.T) {
 	r.aimAt(r.second)
 	r.restart()
 	charged := ""
-	idleRigEventually(t, "a launch failure or a death charged for a pod deleted by hand", func() bool {
+	moveEventually(t, "a launch failure or a death charged for a pod deleted by hand", func() bool {
 		for token, now := range m.claimsNow() {
 			if was, ok := before[token]; ok && (now.launchFailures > was.launchFailures || now.deaths > was.deaths) {
 				charged = fmt.Sprintf("%s: launch failures %d → %d, deaths %d → %d", token, was.launchFailures, now.launchFailures, was.deaths, now.deaths)
@@ -775,7 +796,7 @@ func (m *projectMove) handDeletion(t *testing.T) {
 	})
 	t.Logf("the hand deletion was charged: %s", charged)
 	token := r.token(m.silent)
-	idleRigEventually(t, "the claim of the pod with an unpushed commit running again in the second cluster", func() bool {
+	moveEventually(t, "the claim of the pod with an unpushed commit running again in the second cluster", func() bool {
 		live, ok := r.work.running(m.silent.pod)
 		c := m.claimsNow()[token]
 		return ok && live.cluster == r.second.prefix && idleRigWorking(c.state) && strings.HasPrefix(c.pod, r.second.prefix)
@@ -800,13 +821,14 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigWith(t, idleRigOptions{
 		holdAPIPort: true, Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true,
-		configure: moveConfiguration, podLoadSettle: idleRigFastPodLoadSettle,
+		configure: moveConfiguration, podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true,
+		outboxSweep: movePoll, releaseTiming: projectReleaseTiming{poll: movePoll},
 	},
 		idleRigSeed{name: "tree", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect}},
 		idleRigSeed{name: "worker", roles: []claim.Role{claim.RoleImplementer}},
 	)
 	legion := buildLegion(t)
-	rig.launchAll()
+	rig.launchIssues(rig.issues...)
 	m := &projectMove{rig: rig}
 	m.awaitController(t)
 	before := m.claimsNow()
@@ -836,7 +858,7 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	rig.stopDaemon()
 	rig.aimAt(rig.kube)
 	rig.restart()
-	idleRigEventually(t, "each claim the release printed running again in the first cluster", func() bool {
+	moveEventually(t, "each claim the release printed running again in the first cluster", func() bool {
 		now := m.claimsNow()
 		for _, line := range printed {
 			c := now[line.Token]
