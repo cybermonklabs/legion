@@ -40,7 +40,6 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: tc.steps, agents: tc.agents, needs: []string{"a"}, state: record.TaskWaiting})
 			mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
-			joinsEndAll(t, f.pool, f.engine)
 			const implemented = "head-b"
 			if tc.implements {
 				deliverStart(t, f.pool, f.issue.Key, "b", claim.RoleImplementer)

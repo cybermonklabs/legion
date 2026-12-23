@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -12,27 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
-
-// queuedPayloadsOf is the payload of each row of kind the outbox holds, in the order they were queued,
-// each decoded as a T.
-func queuedPayloadsOf[T any](t *testing.T, rig *taskBranchRig, kind record.OutboxKind) []T {
-	t.Helper()
-	rows, err := rig.pool.Query(context.Background(), `select payload from outbox where kind = $1 order by id`, string(kind))
-	var payloads [][]byte
-	if err == nil {
-		payloads, err = pgx.CollectRows(rows, pgx.RowTo[[]byte])
-	}
-	if err != nil {
-		t.Fatalf("read the %s rows: %v", kind, err)
-	}
-	decoded := make([]T, len(payloads))
-	for i, payload := range payloads {
-		if err := json.Unmarshal(payload, &decoded[i]); err != nil {
-			t.Fatalf("decode a %s row: %v", kind, err)
-		}
-	}
-	return decoded
-}
 
 func TestMergeDoesNotQueueSiblingPullRequestCloses(t *testing.T) {
 	t.Parallel()

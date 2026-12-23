@@ -3,9 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "ghbranch",
     srcs = [
+        "comment_marker.go",
         "ghbranch.go",
-        "merge.go",
-        "pull.go",
+        "head.go",
         "refs.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/ghbranch",
@@ -13,7 +13,6 @@ go_library(
     deps = [
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
-        "//packages/daemon/internal/leakguard",
     ],
 )
 
@@ -21,10 +20,9 @@ go_test(
     name = "ghbranch_test",
     srcs = [
         "ghbranch_test.go",
+        "head_test.go",
         "holds_test.go",
         "main_test.go",
-        "merge_test.go",
-        "pull_test.go",
     ],
     deadline = 900,  # keep
     embed = [":ghbranch"],
@@ -34,8 +32,6 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",
-        "//packages/daemon/internal/leakguard",
-        "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/testwait",
     ],
 )

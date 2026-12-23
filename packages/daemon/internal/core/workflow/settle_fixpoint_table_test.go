@@ -116,7 +116,6 @@ func TestSettleFixpointTable(t *testing.T) {
 				Position: 1, Entry: 3, SourceHead: "hw", ReadHead: "rt", Verdict: VerdictPass}})),
 			task:  2,
 			state: TaskRunning,
-			wait:  WaitJoin,
 		},
 		{
 			// The copy's wCs (Faults/AttestationReleasable.lean): t tests, waits for its attestation, its own
@@ -132,7 +131,6 @@ func TestSettleFixpointTable(t *testing.T) {
 					Verdict: VerdictFail}})),
 			task:  2,
 			state: TaskRunning,
-			wait:  WaitJoin,
 		},
 		{
 			// The copy's wHold: a waits for its attestation at its only step, its row completed at h1, the read

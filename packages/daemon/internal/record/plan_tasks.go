@@ -134,31 +134,6 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	return branch, nil
 }
 
-// SetJoinResult writes what the end of a join of task of the plan of issue at generation found, in
-// place of what the row held, in one write: needs, the needs whose merge into the branch the join
-// of its needs is made on GitHub refused as a conflict (the task's branch, or its join branch where
-// it has several needs), and unmerged, whether GitHub refused as a conflict the merge of the task's
-// join branch into the task's own branch. Only the task's own work on its branch makes that second
-// conflict, which a start again of the task meets, and its first step merges the join branch there
-// by hand. Each end of a join (the workflow's taskJoined) writes both, so the newest join is the one
-// its first step repairs. A task the plan does not hold is refused, naming it.
-func (s *Postgres) SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string, unmerged bool) error {
-	describe := fmt.Sprintf("write the end of the join of task %s of %s at generation %d", task, issue, generation)
-	if needs == nil {
-		needs = []string{}
-	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set join_conflicts = $4, join_unmerged = $5 where issue = $1 and generation = $2 and task = $3`,
-		issue, int64(generation), task, needs, unmerged)
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task", describe)
-	}
-	noteRecordWrite(ctx)
-	return nil
-}
-
 // HoldTask writes task of the plan of issue at generation held for reason, at the place it stands:
 // "" for the failed claim of the agent at its running step, HoldEscalated where its owner escalated
 // that hold, and HoldForChildren where the task waits before its retro for the issues beneath its
@@ -219,21 +194,13 @@ func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) erro
 	return nil
 }
 
-// WaitForJoin writes that the step at the place of the running task of the plan of issue at
-// generation waits for the join of its task's needs (StepWaitJoin), since at, and answers the
-// attempt of that join: the task's last attempt and one more, written in the same statement, so
-// each write of the wait names a join of its own. The task_branch row that makes the join carries
-// the attempt and the end of the join names it again (record.TaskBranch, intake.TaskJoined), so
-// the row and the end of a join that a stop and a later start of the task replaced are told from
-// the ones of the join that follows. Every move and every stop of the task ends the wait and keeps
-// the attempt (MoveTask, StopTask); SetStepWait with StepWaitNone ends it where the join ends. A
-// task that is not running and a task the plan does not hold are refused, naming it.
-func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error) {
-	describe := fmt.Sprintf("write that the step of task %s of %s at generation %d waits for its join", task, issue, generation)
+// AdvanceJoinAttempt starts a new attestation attempt without changing the step's wait or saved start.
+func (s *Postgres) AdvanceJoinAttempt(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (int, error) {
+	describe := fmt.Sprintf("advance the attestation attempt of task %s of %s at generation %d", task, issue, generation)
 	var attempt int
-	err := tx.QueryRow(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5, join_attempt = join_attempt + 1
+	err := tx.QueryRow(ctx, `update plan_tasks set join_attempt = join_attempt + 1
 		where issue = $1 and generation = $2 and task = $3 and state = 'running' returning join_attempt`,
-		issue, int64(generation), task, string(StepWaitJoin), at).Scan(&attempt)
+		issue, int64(generation), task).Scan(&attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("%s: the plan holds no such task that is running", describe)
 	}
@@ -264,14 +231,14 @@ func (s *Postgres) ParkLegacyJoin(ctx context.Context, tx pgx.Tx, task TaskID) e
 
 // SetStepWait writes what the step at the place of the running task of the plan of issue at
 // generation waits for, since at: StepWaitAgent with the moment its wait began, and StepWaitNone
-// with a nil at, which ends a wait, the wait for a join (WaitForJoin) among them. A step that waits
+// with a nil at, which ends a wait, including a carried join wait. A step that waits
 // is one whose start was not delivered, which only a running task's place holds, and a later wait
 // takes its own moment. A passed task waits only for the verifying of another task
 // (StepWaitVerifying), and StepWaitNone ends that wait too; a running task waits for that verifying
 // in place of its attestation. A held task that waited for a verifying gets its attestation wait
 // back from the settle that finds none verifying (the core's releaseVerifying), which its hold keeps
 // for its release (HoldTask, ReleaseTask), and is written no other wait. A wait with no moment, no
-// wait with one, a wait of no kind (the wait for a join is WaitForJoin's, which counts its attempt),
+// wait with one, an unknown or legacy wait kind,
 // another wait of a passed or a held task, a wait of a task of another state and a task the plan
 // does not hold are refused, naming it.
 func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error {
@@ -301,7 +268,7 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 // KeepWaitedStart writes start as what the start of the step at the place of the running task of
 // the plan of issue at generation kept for after the wait of that step for its join or its agent
 // (PlanTask.WaitedStart), in place of what the row kept: the workflow's Engine.start writes it in
-// the transaction that finds the step waiting, after its wait (WaitForJoin, SetStepWait), so the
+// the transaction that finds the step waiting, after writing its wait (SetStepWait), so the
 // start after the wait raises the entry and tells the task that start would have. Every move and
 // every stop of the task clears it (MoveTask, StopTask), and a carry that carries its run copies it
 // (CarryPlan). A task that is not running, whose step waits for neither, or that the plan does not

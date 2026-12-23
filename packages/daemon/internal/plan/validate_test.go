@@ -782,38 +782,21 @@ func stepsNeeding(id, steps string, needs ...string) Block {
 	return block
 }
 
-// A step of testing or review attests the implementation steps
-// of its task, and in a task that has none, each task that its task needs. So a task that needs
-// other tasks may have no step implementer: its tester, reviewer or acceptance reads the pull
-// request Legion opens for it. The spec's example plan is taken (tasks a and b `implementer
-// reviewer`, c needing b and d needing a and c, both `implementer:cd reviewer:r`, and e needing d,
-// `tester` alone), and so is a task of `reviewer acceptance:owner` that needs another. A task that
-// needs no task and has no implementer attests nothing: it is refused with that one reason,
-// whatever its steps. A task that needs another and has no implementer, but whose step of a role
-// of the deployment has the type implementation, is refused too: Legion opens a task's pull
-// request only where it has no step of that type (record.StoredPlan.Implements), and its owner
-// does the retro only there (record.OwnersRetro). A step that reads a pull request before its own
-// task's implementer is still refused, in a task that needs another as in one that needs none.
-//
-// The faults it catches are the example plan refused for task e, which has no implementer (its
-// control, today's rule of refusing every task with no implementer: stepReasons's
-// `case len(t.Needs) == 0:` read as `case true:`, under which the example plan is refused with
-// "task e has no step implementer and needs no task, so its steps have no work to read."), and a
-// task whose only step of the type implementation is a deployment role's taken (its control:
-// stepReasons's `case implementsAt > 0:` read as `case false:`, under which `coder tester` needing
-// a is taken).
-func TestATaskThatNeedsAnotherTaskMayHaveNoImplementer(t *testing.T) {
+// Dependent tasks can omit implementation when their steps need no pull request. Built-in
+// testers, reviewers and owner acceptance have an implementer to prepare theirs. A custom
+// implementation role cannot replace that implementer.
+func TestAPullRequestPreparationPlanKeepsTheOtherStepRules(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		plan Plan
 		want []Refusal
 	}{
-		{name: "the spec's example plan", plan: planOf(t, 1, stepsNeeding("a", "implementer reviewer"), stepsNeeding("b", "implementer reviewer"),
+		{name: "prepared test and merge", plan: planOf(t, 1, stepsNeeding("a", "implementer reviewer"), stepsNeeding("b", "implementer reviewer"),
 			stepsNeeding("c", "implementer:cd reviewer:r", "b"), stepsNeeding("d", "implementer:cd reviewer:r", "a", "c"),
-			stepsNeeding("e", "tester", "d"))},
-		{name: "a review and the owner's acceptance of the task it needs", plan: planOf(t, 1, stepsNeeding("a", "implementer"),
-			stepsNeeding("b", "reviewer acceptance:owner", "a"))},
+			stepsNeeding("e", "implementer tester", "d"))},
+		{name: "prepared review and owner's acceptance", plan: planOf(t, 1, stepsNeeding("a", "implementer reviewer"),
+			stepsNeeding("b", "implementer reviewer acceptance:owner", "a"))},
 		{name: "a task that needs no task and has no implementer", plan: oneTask("a", "tester reviewer acceptance:owner"), want: []Refusal{
 			{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read." + yet},
 		}},
@@ -833,6 +816,28 @@ func TestATaskThatNeedsAnotherTaskMayHaveNoImplementer(t *testing.T) {
 				t.Fatalf("Refusals(%s) =\n%+v\nwant\n%+v", tc.name, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestAPullRequestReaderNeedsAnImplementerInItsDependentTask(t *testing.T) {
+	t.Parallel()
+	for _, role := range []string{"tester", "reviewer", "acceptance:owner"} {
+		t.Run(role, func(t *testing.T) {
+			input := stepsNeeding("a", "implementer reviewer")
+			before := planOf(t, 1, input, stepsNeeding("b", role, "a"))
+			got := Refusals(before, builtin)
+			if len(got) != 1 || got[0].Task != "b" || !strings.Contains(got[0].Reason, "implementer") {
+				t.Errorf("%s without preparation: refusals = %+v, want one explaining the missing implementer of b", role, got)
+			}
+			prepared := planOf(t, 1, input, stepsNeeding("b", "implementer "+role, "a"))
+			if got := Refusals(prepared, builtin); len(got) != 0 {
+				t.Errorf("%s after implementation preparation: refusals = %+v, want none", role, got)
+			}
+		})
+	}
+	p := planOf(t, 1, stepsNeeding("a", "implementer reviewer"), stepsNeeding("b", "checker", "a"))
+	if got := Refusals(p, withRole("checker", TypeTesting)); len(got) != 0 {
+		t.Errorf("custom pass/fail checker without a pull request: refusals = %+v, want none", got)
 	}
 }
 

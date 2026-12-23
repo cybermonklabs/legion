@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -65,15 +64,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		return value.validate()
 	case CorePoint:
 		return value.validate()
-	case TaskBranch:
-		if value.Task == "" {
-			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
-		}
-		for branch, head := range value.Heads {
-			if branch == "" || !commitid.Valid(head) {
-				return fmt.Errorf("a task's branch row keeps each need's branch, and the join branch, with the full commit id it stood at, not %q at %q", branch, head)
-			}
-		}
 	case TaskAttestationRead:
 		if value.Task == "" {
 			return fmt.Errorf("a task attestation read names the task whose inputs it reads")

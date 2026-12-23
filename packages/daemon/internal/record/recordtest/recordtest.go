@@ -21,6 +21,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// SeedLegacyJoinWait plants a start held for branch preparation by an older release.
+func SeedLegacyJoinWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error) {
+	var attempt int
+	err := tx.QueryRow(ctx, `update plan_tasks set step_wait = 'join', step_wait_since = $4, join_attempt = join_attempt + 1
+		where issue = $1 and generation = $2 and task = $3 and state = 'running' returning join_attempt`,
+		issue, int64(generation), task, at).Scan(&attempt)
+	if err != nil {
+		return 0, fmt.Errorf("seed the legacy join wait of task %s of %s at generation %d: %w", task, issue, generation, err)
+	}
+	return attempt, nil
+}
+
 // ErrUnadmittedGeneration is SeedAt's refusal of an issue at generation 0 at a phase that stands on
 // plan rows, every phase but admitted, awaiting_person and done: admission records an issue at
 // generation 1 (admit's record of an admitted root) and a re-admission raises it, so an issue

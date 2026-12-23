@@ -657,14 +657,10 @@ func firstStepRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.StartFirstPhase(ctx, tx, issue, nil) })
 }
 
-// firstStep is firstStepRaw, then the end of the join of each task whose step waits for one
-// (joinsEnd), as the outbox's row of that join does: a task that starts on a branch of its own
-// starts its step when its join ends, so the test reads the plan as the start left it once each
-// join has ended.
+// firstStep opens the plan's first step through the real workflow.
 func firstStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	firstStepRaw(t, pool, engine, key)
-	joinsEnd(t, pool, engine, key)
 }
 
 // planRowsOf counts issue_plans, plan_tasks and plan_steps across generations, excluding plan_roles.

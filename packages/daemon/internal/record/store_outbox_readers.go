@@ -249,20 +249,6 @@ func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue,
 	return queued, nil
 }
 
-// TaskBranchQueued says whether the outbox still holds a task_branch row (TaskBranch) of task of
-// issue at generation that serves the join of attempt — due, running or backing off — so that join
-// has not ended: a row finishes when its join ends, or when it serves a generation the issue has
-// left or a join that is not the task's current one, which it then joins nothing of.
-func (s *Postgres) TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error) {
-	var queued bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
-		and (payload->>'generation')::bigint = $3 and payload->>'task' = $4 and coalesce((payload->>'attempt')::int, 0) = $5)`,
-		issue, string(OutboxKindTaskBranch), int64(generation), task, attempt).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read whether the branch row of task %s of %s at generation %d, attempt %d, is still queued: %w", task, issue, generation, attempt, err)
-	}
-	return queued, nil
-}
-
 // OldestRoleMessage is the oldest role_message row of issue for role, other than a conflict
 // notice and row except, the outbox still holds, and whether it holds one: the one the order of
 // role messages lets run once except, a role message that finishes, is gone

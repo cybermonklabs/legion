@@ -316,7 +316,7 @@ func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsOwnClaim(t *testing.T
 	ctx := context.Background()
 	checkerStep := string(deploymentChecker) + ":k"
 	p := tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"c": {"a", "b"}},
-		steps: map[string]string{"a": "implementer " + checkerStep, "b": "implementer:b", "c": "reviewer"}}
+		steps: map[string]string{"a": "implementer " + checkerStep, "b": "implementer:b", "c": string(deploymentProber)}}
 	artifact := r.document("plan.md", r.planText(p))
 	r.registeredRunning(artifact, 1)
 	p.steps["a"] = "implementer tester:k"
@@ -364,7 +364,7 @@ func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsOwnClaim(t *testing.T
 		t.Fatal(err)
 	}
 	if want := []string{"a:implementer:=implementer", "a:tester:k=" + string(deploymentChecker),
-		"b:implementer:b=implementer-2", "c:reviewer:=reviewer"}; !slices.Equal(steps, want) {
+		"b:implementer:b=implementer-2", "c:prober:=prober"}; !slices.Equal(steps, want) {
 		t.Fatalf("premise: the plan steps of %s's version 2 = %v, want %v: k keeps the checker's name on the tester's step", r.key, steps, want)
 	}
 	for token, role := range claimRoles() {

@@ -411,15 +411,16 @@ type StartAt struct {
 // Set is whether s names a start at all.
 func (s StartAt) Set() bool { return s.Bookmark != "" }
 
-// workingCopyLine gives each phase role the command to prepare the branch and start its working
-// copy. An older binary can only check out a branch that does not need preparation.
+// workingCopyLine gives each phase role one command. Only a binary whose help lists --from
+// can prepare the branch on origin. The fallback can start only if origin needs no move.
 func workingCopyLine(d Delivery) string {
 	if d.Phase == "" || !d.StartAt.Set() {
 		return ""
 	}
 	command := shellprefix.Command([]string{"legion", "working-copy", "--branch", d.StartAt.Bookmark, "--base", d.StartAt.Base, "--merged-head", d.StartAt.MergedHead})
-	return fmt.Sprintf("Start your working copy at this change's branch before you change a file: `%s`. With an older `legion`, this fallback checks out the branch only if origin needs no move: `%s`.\n\n",
-		command, startFallback(d.StartAt))
+	const probe = `legion working-copy --help 2>/dev/null | grep -E '^[[:space:]]*--from[[:space:]]' >/dev/null`
+	return fmt.Sprintf("Start your working copy at this change's branch before you change a file: `if %s; then %s; else %s; fi`.\n\n",
+		probe, command, startFallback(d.StartAt))
 }
 
 // startFallback cannot write origin. It may start only when origin's branch is already at the base
@@ -429,7 +430,7 @@ func startFallback(s StartAt) string {
 	one := func(revset string) string { return shellprefix.Word("exactly(" + revset + ", 1)") }
 	leftBehind := shellprefix.Word(`::@ ~ ::(remote_bookmarks() | present(commit_id(` + s.MergedHead + `))) ~ (empty() & description(exact:""))`)
 	apart := shellprefix.Word("The copy did not move. Bookmark " + s.Bookmark + " does not stand where origin's does: push it, or set it to origin's, then run this again.")
-	upgrade := shellprefix.Word("The copy did not move. This fallback could not confirm that origin is ready. Use a newer Legion binary and run the working-copy command above.")
+	upgrade := shellprefix.Word("The copy did not move. This fallback could not confirm that origin is ready. Use a newer Legion binary that lists --from in legion working-copy --help. Run this command again.")
 	head := one("present(commit_id(" + s.MergedHead + "))")
 	base := one(jjrevset.Origin(s.Base))
 	return `(cd "$LEGION_WORKSPACE" && jj git fetch --ignore-working-copy --config=git.abandon-unreachable-commits=false --branch ` + shellprefix.Word(s.Bookmark) + ` --branch ` + shellprefix.Word(s.Base) +

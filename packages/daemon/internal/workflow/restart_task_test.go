@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // personsTodo is a person's move of key to todo in the Dispatch dashboard: the event after the
@@ -807,14 +808,31 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 					root := stepRoot(t, pool, phase.Admitted)
 					seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 					role, release := claim.RoleImplementer, TriggerImplementationReady
+					var needs []string
 					if wait == record.StepWaitJoin {
 						role, release = claim.RoleTester, TriggerTesterPassed
+						needs = []string{"x"}
 					}
 					step := string(role) + ":k"
 					seedKeyed(t, pool, root.Key, root.Generation,
 						keyedTask{id: "x", steps: []string{step}, state: record.TaskWaiting},
-						keyedTask{id: "y", steps: []string{step}, state: record.TaskWaiting},
+						keyedTask{id: "y", steps: []string{step}, needs: needs, state: record.TaskWaiting},
 						keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+					if wait == record.StepWaitJoin {
+						// A legacy wait remains parked while its input x is not done.
+						seedTaskBranch(t, pool, root.Key, "y", claim.TaskBranch(root.Key, "y"))
+						seedRecord(t, pool, func(tx pgx.Tx) error {
+							records := record.NewStore()
+							ctx := t.Context()
+							if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, root.Key, root.Generation, "y"), stepPlace(1), record.TaskRunning); err != nil {
+								return err
+							}
+							if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, root.Key, root.Generation, "y", stepClock); err != nil {
+								return err
+							}
+							return records.KeepWaitedStart(ctx, tx, root.Key, root.Generation, "y", record.WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true})
+						})
+					}
 					firstStepRaw(t, pool, engine, root.Key)
 					tasks := tasksOf(t, pool, engine, root.Key)
 					assertWaits(t, tasks, "y", stepPlace(1), wait)
@@ -849,10 +867,6 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 						t.Fatalf("the fresh selection = %s#%d, want %s#%d, the premise", own.Repo, own.Number, repo, y)
 					}
 					taskMovesRaw(t, pool, engine, root.Key, "x", release, "")
-					if wait == record.StepWaitJoin {
-						assertNothingStarted(t, pool, root.Key, "y", stepPlace(1))
-						joinEnds(t, pool, engine, root.Key, "y")
-					}
 
 					run := latestStepOneRun(t, pool, root.Key, "y")
 					if run.Mark != record.RunOpen || run.Ref.Starts() != 1 || run.StartCommit != headY || !run.PullRequest.Names(repo, y) {
@@ -894,8 +908,8 @@ func TestAWaitedFirstStartCopiesAndClearsItsProvenanceWithItsWork(t *testing.T) 
 		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 	firstStepRaw(t, pool, engine, root.Key)
 	original := tasksOf(t, pool, engine, root.Key)["y"]
-	if original.StepWait != record.StepWaitJoin || !original.StartFirst {
-		t.Fatalf("the waiting first start = %+v, want a marked preparation wait", original)
+	if original.StepWait != record.StepWaitAgent || !original.StartFirst {
+		t.Fatalf("the waiting first start = %+v, want a marked wait for its agent", original)
 	}
 	readTask := func(t *testing.T, generation uint64) record.PlanTask {
 		t.Helper()

@@ -164,12 +164,7 @@ type ReadInputs struct {
 	Entry    int64
 }
 
-// Join is the join of Task's needs at Attempt (record.TaskBranch) and the start it holds until the
-// join is made (record.WaitedStart): the Role, Place and Phase of the step, the phase From the move
-// left, moved back, and the Reason. Carried marks a join whose start the task's row keeps as it is:
-// the join of a wait a re-admission carried from a generation the issue has left (the settle's
-// joinCarried), and the rejoin of a task whose step never started (rejoinAttester's carried). It
-// carries no From, MovedBack or Reason of its own.
+// Join is the former branch-preparation effect payload, retained for the Lean codec.
 type Join struct {
 	Task    string
 	Attempt int64
@@ -1278,7 +1273,7 @@ func (st *stepping) settlePass() {
 		ti, _ := taskIndex(st.s.Tasks, t.ID)
 		_, ready := joinInputs(settled.Tasks, t)
 		if !implements(t) && ready && t.At != 0 &&
-			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "" && !t.JoinBlocked) &&
+			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "") &&
 			!joinedCurrent(settled.Tasks, t) {
 			st.rejoinAttester(ti, false)
 			continue
@@ -1413,19 +1408,11 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 	st.emit(Effect{Kind: EffectReadInputs, Inputs: read})
 }
 
-// rejoinAttester sends the task at index ti, which attests and implements nothing, back to its
-// first attesting step to read its inputs' corrected work: a pass is counted, the task's owed
-// tasks are withdrawn, and the step's start waits for the join of its needs at the next attempt.
-// The rejoin enters that step, so it clears the step's round as an entry does (clearRejoinedRound:
-// as enteredRow does, and at the reviewer's step every linked pull request's decision), but its
-// row keeps of the report it held the completion's time and verdict, which this settle's rejoin
-// reads (rejoinedRow). So a decision recorded before the rejoin neither passes nor rejects the new
-// join, and a person's approval waits for a report given on it. A carried join (Join.Carried) keeps
-// the start the task's row holds and names no From or Reason: the caller passes it for a step that
-// never started, whose first join's start stands for the join that replaces it. While a task
-// verifies (aTaskVerifies) it rejoins nothing, carried or not: the task stays where it stands, and a
-// passed task or one that waits for its attestation records that the verifying holds it
-// (waitVerifying).
+// rejoinAttester sends a non-implementing attester back to its first attesting step with a
+// snapshot of the updated input revisions and a new attempt. Its previous pass and evidence
+// are kept. The step's round is cleared as on entry, with the completion time and verdict
+// and any held approval rejoinedRow preserves. A step that never ran keeps its saved start.
+// While a task verifies, the eligible attester waits through waitVerifying instead.
 func (st *stepping) rejoinAttester(ti int, carried bool) {
 	t := st.s.Tasks[ti]
 	place := firstAttesting(t)
@@ -1437,16 +1424,21 @@ func (st *stepping) rejoinAttester(ti int, carried bool) {
 		st.waitVerifying(ti)
 		return
 	}
+	inputs, ready := joinInputs(st.s.Tasks, t)
+	if !ready || t.AgentHeldByChildren {
+		return
+	}
 	from := standing(t)
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
-	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
+	t.At, t.State, t.Pass, t.JoinAttempt = place, TaskRunning, t.Pass+1, t.JoinAttempt+1
+	t = withInputSnapshot(t, inputs)
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.clearRejoinedRound(t, place, step)
-	join := Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase, Carried: carried}
+	start := Effect{Kind: EffectStartCarriedTask, CarriedTask: t.ID}
 	if !carried {
-		join.From, join.Reason = from, rejoinReason
+		start.RestartFrom, start.RestartReason = from, rejoinReason
 	}
-	st.emit(Effect{Kind: EffectJoin, Join: join})
+	st.emit(start)
 }
 
 // waitVerifying sets the task at index ti, where it passed or runs waiting for its attestation,

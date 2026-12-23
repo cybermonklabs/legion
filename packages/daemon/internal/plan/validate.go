@@ -30,6 +30,12 @@ func Refusals(p Plan, d Deployment) []Refusal {
 	return append(Supported(p, d), Validate(p, d)...)
 }
 
+// RefusalsForRecordedPlan checks a repeat registration of the same plan version. It does not
+// require a preparation step for work the earlier release already registered.
+func RefusalsForRecordedPlan(p Plan, d Deployment) []Refusal {
+	return append(supported(p, d, true), Validate(p, d)...)
+}
+
 // MostReasons is the most causes of one kind that one refusal of a plan names; one more reason
 // counts the rest of that kind (reasons). It bounds a list and a chain as well: a reason lists at
 // most MostReasons task ids and counts the rest (listed), and a cycle's chain names at most
@@ -843,15 +849,18 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // a join that holds a role outside runsTogether. Types come from RolesOf, including roles the
 // plan defines.
 //
-// Several tasks and their needs are supported: independent tasks run concurrently, and dependent
-// tasks start after their inputs pass their own steps, before attestation. A dependent task with
-// no implementation-type step may omit the implementer: Legion opens its pull request and its
-// owner does its retro. The one sink's work merges as the issue's.
+// Independent tasks run concurrently. A dependent task starts once its inputs pass their steps.
+// Built-in pull-request readers need an implementer before them. Other dependent tasks may
+// omit the implementer if they have no implementation step. The one sink merges the issue's work.
 //
 // Other keys name the agents of their steps (AgentOf). Unjoined steps may otherwise appear in any
 // order. A task with no steps uses the project's defaults, which pass these same checks.
 // Each kind of refusal is bounded by reasons.
 func Supported(p Plan, d Deployment) []Refusal {
+	return supported(p, d, false)
+}
+
+func supported(p Plan, d Deployment, recorded bool) []Refusal {
 	var found reasons
 	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
 		found.yet(manySinks, "", func() string {
@@ -865,14 +874,14 @@ func Supported(p Plan, d Deployment) []Refusal {
 	}
 	roles := RolesOf(p, d)
 	for _, task := range p.Tasks {
-		taskReasons(task, roles, &found)
+		taskReasons(task, roles, recorded, &found)
 	}
 	return found.refusals()
 }
 
 // taskReasons adds Supported's causes in one task to found: its attributes first, then its steps
 // (stepReasons), each step's role as roles (RolesOf) answers it.
-func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
+func taskReasons(t Task, roles map[string]RoleDef, recorded bool, found *reasons) {
 	if t.Owner != "" {
 		found.yet(taskOwner, t.ID, func() string { return fmt.Sprintf("task %s names owner.", t.ID) })
 	}
@@ -883,6 +892,6 @@ func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
 		found.yet(taskIssue, t.ID, func() string { return fmt.Sprintf("task %s binds workflow %s.", t.ID, quoted(t.IssueRef)) })
 	}
 	if t.NamesSteps() {
-		stepReasons(t, roles, found)
+		stepReasons(t, roles, recorded, found)
 	}
 }

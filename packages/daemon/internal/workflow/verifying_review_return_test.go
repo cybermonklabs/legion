@@ -114,8 +114,8 @@ func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	}
 	tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
 	r := tasks["r"]
-	if r.State != record.TaskRunning || r.StepWait != record.StepWaitJoin || r.Place != stepPlace(1) {
-		t.Fatalf("after the todo r = %s at %+v waiting for %q, want running again at its review step, waiting for its join", r.State, r.Place, r.StepWait)
+	if r.State != record.TaskRunning || r.StepWait != record.StepWaitNone || r.Place != stepPlace(1) {
+		t.Fatalf("after the todo r = %s at %+v waiting for %q, want running again at its review step", r.State, r.Place, r.StepWait)
 	}
 	if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
 		t.Fatalf("after the todo a = %s, pass %d; want it passed: the restart of r returns nothing", a.State, a.Counts.Pass)
@@ -195,7 +195,6 @@ func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 				t.Errorf("after the todo, with r waiting at no act, the issue's own state = %q, want %q", issue.OwnState, tc.want)
 			}
 
-			joinsEnd(t, rig.pool, rig.engine, waitRoot)
 			deliverStart(t, rig.pool, waitRoot, "a", claim.RoleImplementer)
 			again := completedBy(t, waitRoot, claim.RoleImplementer, "impl-a", "a", "")
 			again.Generation, again.Commit, again.HandoffRecord = gen, "head-a", "a-again"
@@ -277,7 +276,6 @@ func restartAttester(t *testing.T, rig *waitRig, merged bool) {
 	todo := personsTodo(waitRoot)
 	todo.Seq = stopped.LastDispatchSeq + 1
 	mustTake(t, "a person's todo on the stopped root", apply("todo", todo))
-	joinEnds(t, rig.pool, rig.engine, waitRoot, "r")
 }
 
 // The tester's pass enters the restarted attester's second step without ending m's verifying.

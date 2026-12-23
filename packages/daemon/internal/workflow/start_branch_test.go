@@ -212,11 +212,9 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "task joined":
-				// The join of b ended: b's step, at its first place, waited for it. The end names the
-				// attempt, branch and needs that wait recorded, and is applied raw (joinEnds), so no
-				// other end of the join starts the step.
+				// Plant a wait from the previous release and recover it through the current settle.
 				joinWaits(t, pool, key, 1, "b")
-				joinEnds(t, pool, engine, key, "b")
+				settleOnce(t, pool, engine, key)
 			default:
 				onTask(t, pool, engine, key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 					switch kind {
@@ -245,10 +243,6 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					}
 					return nil
 				})
-			}
-			if kind == "first start" {
-				// The first start of b queued its join and started nothing: b's start is the one its join's end makes.
-				joinEnds(t, pool, engine, key, "b")
 			}
 			for _, got := range superviseRowsOf(t, pool, key, "start") {
 				if got.Role != role {

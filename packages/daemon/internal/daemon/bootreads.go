@@ -139,8 +139,7 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	if r.secrets, err = readLaunchSecrets(cfg, lookup); err != nil {
 		return bootReads{}, err
 	}
-	// The rule file is compiled from the bytes every launch carries, read once (launchSecrets), so
-	// the rules the daemon's branch create runs and the rules each role runs are one file.
+	// Validate the same private-name rule bytes that each launch gets.
 	if content, named := r.secrets[leakguard.RulesSecret]; named {
 		if r.privateNameRules, err = compilePrivateNameRules(cfg.PrivateNameRulesNamedBy, cfg.PrivateNameRulesFile, content); err != nil {
 			return bootReads{}, err

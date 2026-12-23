@@ -113,15 +113,16 @@ var carriers = map[workflow.EffectKind]carrier{
 	workflow.EffectReadForward: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.readForward(ctx, tx, subject, f.Forward)
 	}},
-	workflow.EffectJoin: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
-		return c.join(ctx, tx, subject, f.Join)
-	}},
 	workflow.EffectStartCarriedTask: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		issue, err := c.issue(ctx, tx, subject)
 		if err != nil {
 			return err
 		}
-		return c.flow.StartCarriedTask(ctx, tx, issue, f.CarriedTask)
+		var restart *record.WaitedStart
+		if f.RestartReason != "" {
+			restart = &record.WaitedStart{StepWaitFrom: phase.Phase(f.RestartFrom), StartMovedBack: true, StartReason: f.RestartReason}
+		}
+		return c.flow.StartCarriedTask(ctx, tx, issue, f.CarriedTask, restart)
 	}},
 	workflow.EffectTellCloseHolds: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, _ workflow.Effect) error {
 		issue, err := c.issue(ctx, tx, subject)
@@ -958,26 +959,6 @@ func (c Core) readForward(ctx context.Context, tx pgx.Tx, subject string, r work
 		return fmt.Errorf("read whether only merges of main lead to the head of task %s of %s: the plan holds no such task", r.Task, subject)
 	}
 	return c.flow.ReadForward(ctx, tx, issue, row.ID, r.From, r.To)
-}
-
-// join queues the join of j's task's needs at the attempt the core raised (record.TaskBranch), and
-// keeps on the task's row the start the join holds (record.Store.KeepWaitedStart), as the engine's
-// waitForJoin does. A carried join (Join.Carried: the core settle's joinCarried, of a wait a
-// re-admission carried, and its rejoin of a task whose step never started) queues the join alone:
-// the start the task's row keeps stands as it is, its re-admission, pull selection and task among it.
-func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Join) error {
-	issue, err := c.issue(ctx, tx, subject)
-	if err != nil {
-		return err
-	}
-	if err := c.flow.Enqueue(ctx, tx, subject, record.TaskBranch{Generation: issue.Generation, Task: j.Task, Attempt: int(j.Attempt)}); err != nil {
-		return err
-	}
-	if j.Carried {
-		return nil
-	}
-	return c.store.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, j.Task, record.WaitedStart{StepWaitFrom: phase.Phase(j.From),
-		StartMovedBack: true, StartReason: j.Reason})
 }
 
 // startsKey is the context key of an apply's queued starts.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -120,12 +121,10 @@ func taskMovesRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task st
 
 // taskMoves is taskMovesRaw, then the end of the join of each task whose step waits for one. A
 // move to done starts each task whose needs it made done, and a task that starts on a branch of
-// its own waits for the join of its needs, so the join of each such task ends after the move
-// (joinsEnd), as the outbox's row of it would end it: the test reads the plan as the start left it.
+// its own starts directly unless the workflow's normal start holds it.
 func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	taskMovesRaw(t, pool, engine, key, task, trigger, reason)
-	joinsEnd(t, pool, engine, key)
 }
 
 // tasksOf is each task of the plan of key at its generation as the store holds it now, by id.
@@ -196,20 +195,16 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		if !moved {
 			t.Fatal("A's approved last step did not pass")
 		}
-		// Read before this transaction settles or commits, and before any TaskJoined fact.
+		// Read before this transaction settles or commits.
 		stored, err := engine.store.Plan(ctx, tx, root.Key, root.Generation)
 		if err != nil {
 			return err
 		}
 		tasks := tasksIn(stored)
 		assertTask(t, tasks, "a", record.TaskPassed, stepPlace(2))
-		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitJoin)
-		queued, err := engine.store.TaskBranchQueued(ctx, tx, root.Key, root.Generation, "c", tasks["c"].JoinAttempt)
-		if err != nil {
-			return err
-		}
-		if !queued {
-			t.Fatal("A's pass did not queue C's join in its own transaction")
+		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
+		if got := tasks["c"].JoinedInputs["a"]; got != "head-a" {
+			t.Fatalf("A's pass pinned C's input at %q in its own transaction; want head-a", got)
 		}
 		evidence, err := engine.store.Attestations(ctx, tx, root.Key, root.Generation)
 		if err != nil {
@@ -222,24 +217,26 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	})
 
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskPassed, stepPlace(2))
-	assertNothingStarted(t, pool, root.Key, "c", stepPlace(1))
-	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 0 {
-		t.Fatalf("C's tester started before its join ended: %+v", starts)
+	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 1 {
+		t.Fatalf("C's tester starts = %+v; want one after A's last-step pass", starts)
 	}
 	// Supply the verified ancestry fact first: it cannot replace C's missing attestation.
 	proveTaskHead(t, pool, engine, root.Key, "a")
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskPassed, stepPlace(2))
 
-	joinEnds(t, pool, engine, root.Key, "c")
-
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskPassed, stepPlace(2))
 	assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
 	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 1 {
-		t.Fatalf("C's tester starts after TaskJoined = %+v, want one", starts)
+		t.Fatalf("C's tester starts after A's ancestry read = %+v, want the same single start", starts)
 	}
 	deliverStart(t, pool, root.Key, "c", claim.RoleTester)
-	mustTake(t, "C's passing attestation of A", f.complete("c", claim.RoleTester, "tester", "pass", "c-tested-a"))
+	passed := completedBy(t, root.Key, claim.RoleTester, "tester", "c", "pass")
+	passed.Commit, passed.HandoffRecord = "head-c", "c-tested-a"
+	passed.Entry = taskRoleRun(t, pool, engine, root.Key, "c", claim.RoleTester).Entry.Entry
+	passed.AttestationRead = &intake.AttestationRead{Task: "c", Position: 1, Entry: passed.Entry,
+		Head: "head-c", Inputs: map[string]string{"a": "head-a"}}
+	mustTake(t, "C's passing attestation of A", completeRaw(t, pool, engine, "c-tested-a", passed))
 
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))

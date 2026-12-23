@@ -33,7 +33,7 @@ func whileVerifying(s State, owed bool, needs ...string) State {
 func TestVerifyingReturnsLackingTable(t *testing.T) {
 	t.Parallel()
 	rejoined := unreadAttesterTask()
-	rejoined.State, rejoined.Wait, rejoined.Pass, rejoined.JoinAttempt = TaskRunning, WaitJoin, 1, 1
+	rejoined.State, rejoined.JoinedHead, rejoined.Pass, rejoined.JoinAttempt = TaskRunning, "", 1, 1
 	for _, c := range []struct {
 		name   string
 		start  State
@@ -74,7 +74,7 @@ func TestVerifyingReturnsLackingTable(t *testing.T) {
 			want: unreadAttesterTask(), whole: true, held: true, kinds: []EffectKind{}},
 		// The control: nothing verifies, so t is joined again.
 		{name: "unreadable_attester_rejoins", start: unreadAttester(false), task: 1,
-			want: rejoined, whole: true, kinds: []EffectKind{EffectJoin}},
+			want: rejoined, whole: true, kinds: []EffectKind{EffectStartCarriedTask}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

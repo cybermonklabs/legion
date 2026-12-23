@@ -92,8 +92,7 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // (readPullRequest, followHead, readMergeabilityAnswer, applyMergeabilityAnswer). Both rows wait
 // this runtime's wait before another attempt (mergeStateWait); a conflict confirm whose last
 // attempt read no answer hands the head to this runtime's merge-state reader to follow
-// (queueMergeStateFollow). The outbox's branch create runs the private-name rules boot compiled
-// (privateNameRules). All are set before the records' wake can reach the outbox
+// (queueMergeStateFollow). All are set before the records' wake can reach the outbox
 // (outboxWake). Whether an issue still holds its workspace, which a repository kept for an
 // unrecorded issue is answered while (keptRepository), is read from the runtime (workspaceHeldBy),
 // and so is the rule the end of an issue's pod runs the rename pass under, the outbox's podEnded,
@@ -124,7 +123,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.releaseStopped = w.releaseStopped
 	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
 	w.outbox.openPullRequestsOn, w.outbox.heardSpelling, w.outbox.streamAt = w.openPullRequestsOn, w.heardSpelling, w.streamAt
-	w.outbox.privateNameRules = supervision.plan.privateNameRules
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin
 	w.outbox.alerts = w.alerts
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)

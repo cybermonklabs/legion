@@ -1,14 +1,14 @@
-// The whole-daemon tests of the spec's example plan: tasks a and b
+// Whole-daemon tests of an example plan and its legacy tester-only variant: tasks a and b
 // run `implementer reviewer` with no key, c needs b, d needs a and c, c and d run
-// `implementer:cd reviewer:r`, and e, which needs d, runs `tester` alone, so e is the task that
-// merges. Each test boots the daemon under the Kubernetes runtime's fake with a real git
-// repository behind the fake GitHub, has the issue's owner give the plan through register_plan,
-// and walks it to its merge (tasksRig, tasks_rig_test.go), then holds what the walk saw to its
-// check's words.
+// `implementer:cd reviewer:r`, and e, which needs d, runs `implementer tester`.
+// E's implementer prepares the branch and opens its pull request without changing the tree.
+// Each test boots the daemon under the Kubernetes runtime's fake with a real git repository
+// behind the fake GitHub, then walks the plan to its merge (tasksRig, tasks_rig_test.go).
 package daemon
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -21,8 +21,8 @@ import (
 
 // Check p9-parallel (v-parallel). A and B both run before either passes its own steps, in two
 // working copies. C starts after B passes its own steps or is done; D does so after A and C.
-// D begins its work with A's and C's final commits as ancestors. E starts after D passes its own
-// steps, before E's external attestation can finish D. Its head contains every task's final commit.
+// D begins its work with A's and C's final commits as ancestors. E's implementer starts after D
+// passes its own steps, and prepares a head that contains every input's final commit.
 // Every agent starts in the issue's one pod.
 //
 // Its control (the check's own): the needs of task C taken out of the plan_tasks row the store
@@ -67,7 +67,8 @@ func TestTheExamplePlanRunsItsTasksAtOneTime(t *testing.T) {
 // and each implementer commits in the directory that its task names. Tasks a and b run at one time
 // in two directories: the working copy of the issue, on legion/<KEY>, and the one of
 // legion/<KEY>.b. D joins a and c before committing, and e starts with the last commit of
-// each other task. Each launch is in the issue's one pod. Legion opens the pull request of e.
+// each other task. Each launch is in the issue's one pod. E's implementer opens its pull request
+// before its tester runs.
 //
 // Its controls: leaving c's input out of d's task leaves its work without c's last commit
 // (startsFrom fails); and `legion working-copy` naming no branch
@@ -100,12 +101,12 @@ func TestEachTaskOfTheExamplePlanWorksInItsOwnCopyFromItsJoin(t *testing.T) {
 	r.startsFrom("e", "a", "b", "c", "d")
 	r.inOnePod()
 	r.readsTheJoinedTree(map[string]string{"x.txt": tasksMainLine})
-	r.legionOpensThePullRequestOf("e")
+	r.examplePreparation()
 }
 
 // The first step of d is given the exact input revisions of a and c. Both changed the same
 // line of x.txt, so the agent's merge on d's branch conflicts. The agent resolves it before
-// writing its own work; e reads the resulting tree and gets Legion's automatic pull request.
+// writing its own work; e's implementer opens a pull request for that tree, which e's tester reads.
 func TestAJoinThatConflictsIsRepairedByTheFirstStep(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, true)
@@ -136,17 +137,16 @@ func TestAJoinThatConflictsIsRepairedByTheFirstStep(t *testing.T) {
 	}
 	r.startsFrom("d", "a", "c")
 	r.readsTheJoinedTree(map[string]string{"x.txt": "the line task a wrote\nthe line task c wrote\n"})
-	r.legionOpensThePullRequestOf("e")
+	r.examplePreparation()
 	r.inOnePod()
 }
 
-// The retro of task e, which merges and has no implementation step, is its owner's
-// (the spec, "The retro and the merge": where the task has no implementation step, the owner of
-// the task does it). The example plan runs to
-// its merge: the pass of e's test starts e's merger and gives e's retro beside it (workflow's
-// giveRetroBesideMerge), the retro's task goes to the claim of the issue's own architect, which
-// completes it with a rating of the plan, the daemon takes that completion (retroOf holds it to
-// 200), and the issue goes on to its merge and reaches done. The daemon promises no order between
+// A recorded legacy plan can still run a task with no built-in preparation step. An external
+// agent pushes its joined head and opens its pull request. The daemon restarts during e's original
+// tester step. After the tester passes, the daemon starts the merger and gives e's retro beside
+// it (workflow's giveRetroBesideMerge). The issue's architect completes the retro with a rating
+// of the plan, the daemon takes that completion (retroOf holds it to 200), and the issue reaches
+// done after the merge. The daemon promises no order between
 // the prompts of the retro and the merge, so the walk waits for e's retro by its task and phase
 // (stepWhere) and takes the merge after it. Before the retro's completion, the owner's session
 // asks what its claim owes (`POST /legion/v1/claims/owed`) and is told it owes work, with no
@@ -161,9 +161,23 @@ func TestAJoinThatConflictsIsRepairedByTheFirstStep(t *testing.T) {
 func TestTheOwnerDoesTheRetroOfATaskWithNoImplementationStep(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
-	r.giveExamplePlan()
+	legacy := examplePlan
+	legacy.steps = maps.Clone(examplePlan.steps)
+	legacy.steps["e"] = "tester"
+	legacy.text = nil
+	r.seedLegacyTasksPlan(legacy)
 	r.openGate(phase.Implementing)
-	r.walkOn(func() bool { return r.took("e", phase.Testing) == 1 })
+	r.walkOn(func() bool { return r.took("d", phase.Reviewing) == 1 })
+	tester, test := r.nextStep("the legacy tester of task e")
+	if test.task != "e" || test.phase != string(phase.Testing) || test.place != 1 || tester.role != claim.RoleTester {
+		t.Fatalf("the first legacy step of e went to %s: %+v; want step 1 of the original tester", tester.token, test)
+	}
+	r.prepareLegacyTask(tester, test, r.lasts["d"])
+	r.restartAttestation()
+	if task := r.taskRows()["e"]; task.state != record.TaskRunning || !task.open {
+		t.Fatalf("after the restart, task e stands %+v; want its already-running tester step", task)
+	}
+	r.workStep(tester, test)
 	owner, retro := r.stepWhere("the retro of task e", func(s taskStep) bool {
 		return s.task == "e" && s.phase == string(phase.Retro)
 	})
@@ -267,20 +281,35 @@ func (r *tasksRig) readsTheJoinedTree(also map[string]string) {
 	}
 }
 
-// legionOpensThePullRequestOf fails the test unless the pull request of task, which no step of it
-// implements, was opened against main by Legion, with the token of its App, and by no agent.
-func (r *tasksRig) legionOpensThePullRequestOf(task string) {
+// examplePreparation checks the original tester ran after preparation and read the branch opened
+// by e's implementer, at d's passed head without an extra change.
+func (r *tasksRig) examplePreparation() {
 	r.t.Helper()
-	branch := claim.TaskBranch(r.key, task)
+	prep, test := r.stepOf("e", phase.Implementing, 1), r.stepOf("e", phase.Testing, 1)
+	if prep.place != 1 || test.place != 2 || r.indexOf(prep) >= r.indexOf(test) || prep.token == test.token {
+		r.t.Fatalf("e must run its implementer and then its original tester in separate claims: %v", r.walkedLines())
+	}
+	branch := claim.TaskBranch(r.key, "e")
+	d, head := r.lasts["d"], r.lasts["e"]
+	remote, tested := r.repo.Head(r.t, branch), r.inPod(test.dir, "rev-parse", "HEAD")
+	if d == "" || prep.branch != branch || test.branch != branch || head != d || remote != d || tested != d {
+		r.t.Fatalf("e must prepare and test %s at d's passed head %q: prep on %s pushed %q, origin holds %q, tester on %s read %q",
+			branch, d, prep.branch, head, remote, test.branch, tested)
+	}
+	wantOpener := "agent-of-" + string(prep.token)
+	var seen int
 	for _, pull := range r.repo.PullRequests() {
-		if pull.Head == branch {
-			if pull.Base != "main" || pull.OpenedWith != workflowAppToken {
-				r.t.Fatalf("the pull request #%d of %s is against %s, opened with %q: want against main, opened by Legion with %q", pull.Number, task, pull.Base, pull.OpenedWith, workflowAppToken)
-			}
-			return
+		if pull.Head != branch {
+			continue
+		}
+		seen++
+		if pull.Base != "main" || pull.OpenedWith != wantOpener {
+			r.t.Fatalf("the pull request #%d of e is against %s, opened with %q: want against main, opened by %s", pull.Number, pull.Base, pull.OpenedWith, wantOpener)
 		}
 	}
-	r.t.Fatalf("no pull request was opened on %s; GitHub holds %+v", branch, r.repo.PullRequests())
+	if seen != 1 {
+		r.t.Fatalf("GitHub holds %d pull requests on %s, want one opened by %s", seen, branch, wantOpener)
+	}
 }
 
 // inOnePod fails the test unless the runtime created one pod and every launch went into it, and

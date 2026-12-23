@@ -241,8 +241,8 @@ func mergedStandsDump(s State, effects []Effect) []string {
 			line = fmt.Sprintf("end_step task=%s result=%s returnedTo=%d", e.Step.Task, e.Step.Result, e.Step.ReturnedTo)
 		case EffectRoleMessage:
 			line = fmt.Sprintf("role_message to=%s body=%s", e.Message.To, e.Message.Body)
-		case EffectJoin:
-			line = fmt.Sprintf("join task=%s attempt=%d", e.Join.Task, e.Join.Attempt)
+		case EffectStartCarriedTask:
+			line = fmt.Sprintf("start_carried_task task=%s", e.CarriedTask)
 		case EffectLateReview:
 			line = fmt.Sprintf("late_review to=%s task=%s", e.Late.Claim, e.Late.Task)
 		case EffectRound:
@@ -328,8 +328,8 @@ func TestMergedStandsTable(t *testing.T) {
 		// the report's step is recorded and c joins again.
 		{name: "row8_a_late_path", start: msCaseALate(), event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
-				"task c: at=1 state=running wait=join pass=1 pull=open joinAttempt=2", "evidence a<-c fail",
-				"effect report_step", "effect join task=c attempt=2"}},
+				"task c: at=1 state=running wait= pass=1 pull=open joinAttempt=2", "evidence a<-c fail",
+				"effect report_step", "effect start_carried_task task=c"}},
 		// Row 8 (b1): a linked pull request's rejection fails only a, merged.
 		{name: "row8_b1_linked_a_merged", start: b1, event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
@@ -363,13 +363,13 @@ func TestMergedStandsTable(t *testing.T) {
 		// nothing, and its pull request stays merged.
 		{name: "site1_stale_join_passed_merged", start: msStaleJoin(TaskPassed, PullRequestMerged), event: NewSettle(300),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"task i: at=1 state=running wait=join pass=1 pull=merged joinAttempt=2", "effect join task=i attempt=2"}},
+				"task i: at=1 state=running wait= pass=1 pull=merged joinAttempt=2", "effect start_carried_task task=i"}},
 		{name: "site1_stale_join_running_merged", start: msStaleJoin(TaskRunning, PullRequestMerged), event: NewSettle(300),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"task i: at=1 state=running wait=join pass=1 pull=merged joinAttempt=2", "effect join task=i attempt=2"}},
+				"task i: at=1 state=running wait= pass=1 pull=merged joinAttempt=2", "effect start_carried_task task=i"}},
 		{name: "site1_control_passed_open", start: msStaleJoin(TaskPassed, PullRequestOpen), event: NewSettle(300),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"task i: at=1 state=running wait=join pass=1 pull=open joinAttempt=2", "effect join task=i attempt=2"}},
+				"task i: at=1 state=running wait= pass=1 pull=open joinAttempt=2", "effect start_carried_task task=i"}},
 		// Go only: site 1's second clause: x implements nothing and waits for attestation at a step whose
 		// row failed, its own pull request merged: it is joined again, as at site 1's stale join, its pull
 		// request still merged.
@@ -377,7 +377,7 @@ func TestMergedStandsTable(t *testing.T) {
 			start: msWaitingAt("x", []LineStep{msTestStep}, 1, "x1",
 				Row{Task: "x", Place: 1, Role: Tester, Claim: "t", Commit: "x1", Verdict: VerdictFail, Completed: 250}),
 			event: NewSettle(300),
-			want:  []string{"task x: at=1 state=running wait=join pass=1 pull=merged joinAttempt=1", "effect join task=x attempt=1"}},
+			want:  []string{"task x: at=1 state=running wait= pass=1 pull=merged joinAttempt=1", "effect start_carried_task task=x"}},
 		// Go only: site 1's third clause (the copy's Step.lean): x implements and waits for
 		// attestation at its review, approved at another head than its merged pull request's: its wait is not
 		// held for the review, and it moves on. The settle's next pass finds x passed and asks the ancestry

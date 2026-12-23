@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // A maintainer requests changes at an attester's first join: the attester X implements nothing and waits
@@ -31,17 +31,8 @@ func settleOnce(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	})
 }
 
-// firstJoin is an attesting plan of two tasks. A implements. X implements nothing, needs A, and its
-// line is a review step, which attests, then the owner's acceptance. A's implementer completes
-// through the engine, so A passes at its head, and startReady starts X: X runs at place 1 and waits
-// for its first join at attempt 1, with no run of its reviewer. X's own pull request stands open at
-// A's head.
-//
-// Two writes are seeded, as the copy's state has them, since no path makes them before X's first join:
-// X's joined head is set to joined (newAttestationFixture writes "head-x" for every task, and no path
-// writes one before a first join, so the case sets ""), and X's pull request is put at A's head (that
-// join makes X's branch and opens the pull request, daemon/outbox_task_branch.go's joinBranchAt and
-// openTaskPullRequest).
+// firstJoin plants a carried first start from the old daemon's branch-preparation wait.
+// X's pull request is already on the exact head of its input A, which a maintainer can reject.
 type firstJoin struct {
 	f      *attestationFixture
 	key    string
@@ -54,15 +45,23 @@ type firstJoin struct {
 func newFirstJoin(t *testing.T, joined string) firstJoin {
 	t.Helper()
 	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "x", steps: []string{"reviewer", "acceptance:owner"}, agents: []claim.Agent{"rev-x", "owner"}, needs: []string{"a"}, state: record.TaskWaiting})
 	j := firstJoin{f: f, key: f.issue.Key, apply: applyFactsRaw(t, f.pool, f.engine)}
-	if joined != "head-x" {
-		seedRecord(t, f.pool, func(tx pgx.Tx) error {
-			return record.NewStore().SetJoinedHeads(t.Context(), tx, j.key, 1, "x", joined, nil)
-		})
-	}
-	mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, j.key, 1, "x"), stepPlace(1), record.TaskRunning); err != nil {
+			return err
+		}
+		if err := records.SetJoinedHeads(ctx, tx, j.key, 1, "x", joined, nil); err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, j.key, 1, "x", stepClock); err != nil {
+			return err
+		}
+		return records.KeepWaitedStart(ctx, tx, j.key, 1, "x", record.WaitedStart{StepWaitFrom: phase.Implementing, StartFirst: true})
+	})
+	standAsRows(t, f.pool, j.key)
 	j.a1 = tasksOf(t, f.pool, f.engine, j.key)["a"].PassedHead
 	j.pullX = f.pulls["x"]
 	j.pullX.HeadSHA = j.a1
@@ -140,8 +139,8 @@ func (j firstJoin) sentBack(t *testing.T, after map[string]record.PlanTask) {
 		t.Fatalf("after the request for changes A = state %s; X = state %s, place %+v, wait %q, attempt %d, joined head %q; want A back at its implementation and X waiting for its attestation at %+v, attempt 1, joined head %q",
 			after["a"].State, x.State, x.Place, x.StepWait, x.JoinAttempt, x.JoinedHead, stepPlace(1), j.before.JoinedHead)
 	}
-	if attempts := joinRowAttempts(t, j.f.pool, j.key, "x"); !slices.Equal(attempts, []int{1}) {
-		t.Fatalf("after the request for changes X's task_branch rows' attempts are %v, want [1]", attempts)
+	if rows := joinRowsOf(t, j.f.pool, j.key); len(rows) != 0 {
+		t.Fatalf("after the request for changes X's daemon branch rows are %v, want none", rows)
 	}
 }
 
@@ -159,10 +158,9 @@ func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 		if later["a"].State != record.TaskPassed || later["a"].PassedHead != j.a1 {
 			t.Fatalf("A after its implementation again = state %s, passed head %q; want passed at %s", later["a"].State, later["a"].PassedHead, j.a1)
 		}
-		if x.State != record.TaskRunning || x.Place != stepPlace(1) || x.StepWait != record.StepWaitJoin || x.JoinAttempt != 2 ||
-			x.Counts.Pass != 1 || !slices.Equal(attempts, []int{1, 2}) || !joinRowActs(x, attempts[len(attempts)-1]) {
-			t.Errorf("X after A passed again = state %s, place %+v, wait %q, attempt %d, pass %d, rows %v; want it joined again at %+v, waiting for its join at attempt 2 with pass 1 and its row of attempt 2 acting: nothing else starts its reviewer",
-				x.State, x.Place, x.StepWait, x.JoinAttempt, x.Counts.Pass, attempts, stepPlace(1))
+		if x.State != record.TaskRunning || x.Place != stepPlace(1) || x.StepWait != record.StepWaitNone || x.JoinAttempt != 2 ||
+			x.Counts.Pass != 1 || len(attempts) != 0 || x.JoinedInputs["a"] != j.a1 || len(reviewerStarts(t, j)) != 1 {
+			t.Errorf("X after A passed again = %+v, wants one first reviewer start at attempt 2 with input %s and no branch rows", x, j.a1)
 		}
 	})
 	// Control: the rejection is what the ruling leaves alone. While A is back at its implementation its
@@ -175,8 +173,8 @@ func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 		after := tasksOf(t, j.f.pool, j.f.engine, j.key)
 		x := after["x"]
 		if attempts := joinRowAttempts(t, j.f.pool, j.key, "x"); after["a"].State != record.TaskRunning || x.StepWait != record.StepWaitAttestation ||
-			x.JoinAttempt != 1 || x.Counts.Pass != 0 || !slices.Equal(attempts, []int{1}) {
-			t.Errorf("after a settle with A = state %s, X = wait %q, attempt %d, pass %d, rows %v; want A at its implementation and X still waiting for its attestation at attempt 1, pass 0, rows [1]",
+			x.JoinAttempt != 1 || x.Counts.Pass != 0 || len(attempts) != 0 {
+			t.Errorf("after a settle with A = state %s, X = wait %q, attempt %d, pass %d, rows %v; want A at implementation and X still waiting for attestation at attempt 1, pass 0, no branch rows",
 				after["a"].State, x.StepWait, x.JoinAttempt, x.Counts.Pass, attempts)
 		}
 	})
@@ -189,8 +187,8 @@ func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 		j.sentBack(t, j.requestChanges(t, false))
 		x := j.passAAgain(t)["x"]
 		if attempts := joinRowAttempts(t, j.f.pool, j.key, "x"); x.StepWait != record.StepWaitAttestation || x.JoinAttempt != 1 ||
-			x.Counts.Pass != 0 || x.JoinedHead != "head-x" || !slices.Equal(attempts, []int{1}) {
-			t.Errorf("X with joined head head-x after A passed again = wait %q, attempt %d, pass %d, joined head %q, rows %v; want it still waiting for its attestation at attempt 1, pass 0, rows [1]",
+			x.Counts.Pass != 0 || x.JoinedHead != "head-x" || len(attempts) != 0 {
+			t.Errorf("X with joined head head-x after A passed again = wait %q, attempt %d, pass %d, joined head %q, rows %v; want it waiting for attestation at attempt 1, pass 0, no branch rows",
 				x.StepWait, x.JoinAttempt, x.Counts.Pass, x.JoinedHead, attempts)
 		}
 	})
@@ -202,9 +200,9 @@ func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 		after := j.requestChanges(t, true)
 		x := after["x"]
 		attempts := joinRowAttempts(t, j.f.pool, j.key, "x")
-		if after["a"].State != record.TaskPassed || x.StepWait != record.StepWaitJoin || x.JoinAttempt != 1 ||
-			len(attempts) == 0 || !joinRowActs(x, attempts[len(attempts)-1]) {
-			t.Errorf("after the review App's request for changes A = state %s; X = wait %q, attempt %d, rows %v; want A passed and X still waiting for its join at attempt 1, its row acting",
+		if after["a"].State != record.TaskPassed || x.StepWait != record.StepWaitNone || x.JoinAttempt != 1 ||
+			len(attempts) != 0 || len(reviewerStarts(t, j)) != 1 {
+			t.Errorf("after the review App's request for changes A = state %s; X = wait %q, attempt %d, rows %v; want A passed and X's carried start delivered at attempt 1",
 				after["a"].State, x.StepWait, x.JoinAttempt, attempts)
 		}
 	})
@@ -250,7 +248,7 @@ func TestTheRejoinBeforeAFirstJoinKeepsTheFirstStart(t *testing.T) {
 		t.Parallel()
 		j := newFirstJoin(t, "")
 		keepStartReason(t, j)
-		joinEnds(t, j.f.pool, j.f.engine, j.key, "x")
+		settleOnce(t, j.f.pool, j.f.engine, j.key)
 		if texts := reviewerStarts(t, j); len(texts) != 1 || !strings.Contains(texts[0], keptStartReason) {
 			t.Fatalf("control: X's reviewer starts %q; want one start telling %q", texts, keptStartReason)
 		}
@@ -266,10 +264,9 @@ func TestTheRejoinBeforeAFirstJoinKeepsTheFirstStart(t *testing.T) {
 		t.Logf("X after the rejoin: wait %q, attempt %d, pass %d; kept start: reason %q, first %t, moved back %t, from %q, readmission %v",
 			x.StepWait, x.JoinAttempt, x.Counts.Pass, x.WaitedStart.StartReason, x.WaitedStart.StartFirst, x.WaitedStart.StartMovedBack,
 			x.WaitedStart.StepWaitFrom, x.WaitedStart.Readmission)
-		if x.StepWait != record.StepWaitJoin || x.JoinAttempt != 2 {
-			t.Fatalf("setup: X was not joined again: wait %q, attempt %d", x.StepWait, x.JoinAttempt)
+		if x.StepWait != record.StepWaitNone || x.JoinAttempt != 2 || len(joinRowsOf(t, j.f.pool, j.key)) != 0 {
+			t.Fatalf("setup: X did not start directly after the repair: wait %q, attempt %d", x.StepWait, x.JoinAttempt)
 		}
-		joinEnds(t, j.f.pool, j.f.engine, j.key, "x")
 		texts := reviewerStarts(t, j)
 		if x.WaitedStart.StartReason != keptStartReason || !x.WaitedStart.StartFirst || x.WaitedStart.StartMovedBack {
 			t.Errorf("the rejoin replaced X's kept first start: reason %q, first %t, moved back %t, from %q; want reason %q, a first start, not moved back",

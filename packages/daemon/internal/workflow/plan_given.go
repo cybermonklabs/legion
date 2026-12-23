@@ -573,12 +573,9 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 	return plan.RunningChange(held, kept, task.Task) == nil
 }
 
-// startedTasksMoved is the refusal of the version for each task of the plan in force that runs or
-// is held, read as a running task as compareVersion reads it, and that no reason in refused names
-// already, so no task is named twice: a task whose pull request base the version would move
-// (record.StoredPlan.BaseOf), and else a task whose step at its place the version would run as
-// another agent. It compares the version as givenRows would write it, without writing it, and keeps
-// the branch of each task the generation already knows.
+// startedTasksMoved refuses a version that changes the logical worker of a running or held task.
+// It compares the step at the recorded place with the steps givenRows would write, without
+// writing them. A task that already has a refusal appears only once.
 //
 // A changed task count cannot change a stored run's worker. Compare the stored logical step names.
 func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, given givenVersion, refused []plan.Refusal) ([]plan.Refusal, error) {

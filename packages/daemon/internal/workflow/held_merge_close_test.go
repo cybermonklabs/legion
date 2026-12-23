@@ -607,17 +607,14 @@ func heldChildAwaitingAttestation(t *testing.T, bOpened bool) *waitRig {
 	ran := waitMergedAt.Add(-time.Hour)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
-		// a's start waited for the join of b, which ended on b's passed head (the workflow's taskJoined).
-		if _, err := records.WaitForJoin(ctx, tx, waitChild, waitGeneration, "a", ran); err != nil {
+		// This run predates the removal of daemon branch preparation.
+		if _, err := records.AdvanceJoinAttempt(ctx, tx, waitChild, waitGeneration, "a"); err != nil {
 			return err
 		}
 		if err := records.SetJoinedHeads(ctx, tx, waitChild, waitGeneration, "a", "joined-a", map[string]string{"b": "head-b"}); err != nil {
 			return err
 		}
-		if err := records.SetJoinResult(ctx, tx, waitChild, waitGeneration, "a", nil, false); err != nil {
-			return err
-		}
-		return records.SetStepWait(ctx, tx, waitChild, waitGeneration, "a", record.StepWaitNone, nil)
+		return nil
 	})
 	// a's arrival at its implementer's step showed the child in implementing's status, which its stop
 	// leaves as it was.

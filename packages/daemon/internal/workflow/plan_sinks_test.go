@@ -729,18 +729,9 @@ func TestAnOperatorRestartOfARoleOfAPlanOfTwoSinksAnswersTheHold(t *testing.T) {
 	}
 }
 
-// A fact that is no agent's call, whose move hands the workflow core a start of an issue held for
-// its plan's unrecorded needs, is applied, and the start waits for the version that ends the hold,
-// which makes it once. The fact here is the end of task d's join (intake.TaskJoined, the
-// task_branch row's answer), which starts d's step as a GitHub review or merge that moves a task
-// does, through the same hand-off (giveStarts). Before, the core's refusal of that start failed the
-// whole fact, which intake would give up within the hour (its giveUpDue), losing what the fact
-// carried. The held plan is waitingSteps' with every needs array emptied (record.NeedsUnrecorded),
-// and d's join names no needs, as such a plan's join does; the version that ends the hold keeps
-// every started task with no needs, y with its own tester as waitingSteps stores it, and gives z,
-// never started, the needs of the four others; z keeps its own tester, since the workflow refuses a
-// task no step attests whose needs a version changes. The control is waitingSteps' own plan, whose
-// needs are recorded, z needing m, y and d: its join end starts d's tester at once.
+// A legacy wait is left alone by the settle while a plan with unrecorded needs holds the
+// issue. The version that records the needs releases the step. The control starts a
+// carried step as soon as its already recorded need is done.
 func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 	t.Parallel()
 	joined := func(root record.Issue, needs ...string) intake.TaskJoined {
@@ -763,8 +754,8 @@ func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 			t.Fatalf("%s after the boot stands %s, want held for its plan's unrecorded needs: the case's premise", root.Key, sinksSeen(t, pool, engine, root.Key))
 		}
 		joinFactSpent(t, "the end of d's join on the held issue", apply("task-joined", joined(root)))
-		if d := tasksOf(t, pool, engine, root.Key)["d"]; d.State != record.TaskRunning || d.Place != stepPlace(1) || d.StepWait != record.StepWaitNone {
-			t.Fatalf("task d after the end of its join stands %s at %+v waiting for %q, want running at step 1, waiting for nothing", d.State, d.Place, d.StepWait)
+		if d := tasksOf(t, pool, engine, root.Key)["d"]; d.State != record.TaskRunning || d.Place != stepPlace(1) || d.StepWait != record.StepWaitJoin {
+			t.Fatalf("task d while held = %+v; want its legacy start still waiting at step 1", d)
 		}
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 0 {
 			t.Fatalf("the tester's starts of the held %s = %+v, want none until the version that ends the hold", root.Key, starts)
@@ -805,8 +796,12 @@ func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 	})
 	t.Run("control: a plan whose needs are recorded", func(t *testing.T) {
 		t.Parallel()
-		pool, _, root, apply := waitingSteps(t)
-		joinFactSpent(t, "the end of d's join", apply("task-joined", joined(root, "c")))
+		pool, engine, root, _ := waitingSteps(t)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "c"), stepPlace(1), record.TaskDone)
+		})
+		settleOnce(t, pool, engine, root.Key)
 		starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
 		if len(starts) != 1 {
 			t.Fatalf("the tester's starts of %s after the end of d's join = %+v, want d's one at once", root.Key, starts)

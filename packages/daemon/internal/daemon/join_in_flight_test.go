@@ -20,22 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// joinMigrations ends the name of each migration left out of the store the release before leaves,
-// so seedOldDefaultSteps writes the shape that release wrote and st.Migrate upgrades it: the mark
-// of a step that runs together and what a task keeps of the reports of such steps, and the column
-// a retro's run keeps of whether its task reported its attestations. They are found by their names
-// rather than their numbers, and they are left out by name, not below a number. The release before
-// has no run_retros.task_attestations column (record/run_retro.go MarkRunStarted at 53aa800b writes
-// no such field); 20261206214137_task_attestations adds it, defaulting an existing old run to false,
-// so leaving it out lets st.Migrate add it after the seed as a real upgrade does, rather than the
-// seed landing on a column that defaults a new row to true. The one-call release's two migrations
-// (submitted_reviews, phase_handoff_report) sort after every other one and are left out as well: the
-// release before writes phases.last_handoff, which phase_handoff_report drops, and st.Migrate
-// applies both at the boot as a real upgrade does. The round counts' drop (no_round_count) is left
-// out too: the release before writes phases.rounds, which it drops. The tree fence installs
-// triggers on task_attestations and submitted_reviews, so boot also applies it after those
-// pending tables exist, and shared_return_reports_fence and blocker_merge_reads, whose triggers
-// call the fence's function, after the fence.
+// joinMigrations names the older migrations the daemon must apply after seedOldDefaultSteps
+// writes the old rows. The seed has no join fields and writes phases.last_handoff and
+// phases.rounds, which later migrations drop. It omits run_retros.task_attestations so the
+// migration defaults the existing row to false, rather than the seed getting the new-row
+// default of true. The fence must run after task_attestations and submitted_reviews create the
+// tables it fences, and before its two dependent migrations install their triggers.
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
 	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql", "_tree_fence.up.sql",
 	"_shared_return_reports_fence.up.sql", "_blocker_merge_reads.up.sql"}
@@ -147,14 +137,13 @@ func (r *stepRecordsRig) testerBeforeReviewer() error {
 	return nil
 }
 
-// newOldDefaultStepsRig is the store the release before leaves (storeBefore, every embedded
-// migration but joinMigrations),
-// seeded with an issue in testing and an issue in implementing, each on that release's default
-// steps (seedInFlight, seedOldDefaultSteps), with this release's two migrations still pending.
+// newOldDefaultStepsRig seeds an issue in testing and one in implementing, each using the earlier
+// release's serial default steps. The fixture leaves joinMigrations and the daemon task write
+// removal and later migrations for boot.
 func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn := storeBefore(t, joinMigrations...)
+	st, dsn := storeBefore(t, slices.Concat(joinMigrations, migrationsFrom(t, daemonTaskWritesRemovedMigration))...)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "OD" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}

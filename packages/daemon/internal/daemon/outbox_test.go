@@ -2360,9 +2360,7 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindIssueRelease:    false,
 		// The gateway-class row writes a Sandbox pod template, not a role message.
 		record.OutboxKindGatewayClass: false,
-		// Preparation for an automatic pull request and attestation reads apply facts,
-		// but any role message is published by another row.
-		record.OutboxKindTaskBranch:          false,
+		// An attestation read applies a fact; another row publishes any role message.
 		record.OutboxKindTaskAttestationRead: false,
 		// Check rows and a retro's bound apply facts; any role's work is queued in its own row.
 		record.OutboxKindCheckWake:  false,

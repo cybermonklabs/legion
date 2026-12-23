@@ -100,7 +100,7 @@ type joinedRun struct {
 	firstJoined   string
 	firstTest     api.HandoffCompleteRequest
 	firstVerdicts map[string]record.Attestation
-	// pull is the number of c's pull request, which Legion opens for c's joined work.
+	// pull is the number of c's pull request, opened by the fixture's preparation agent.
 	pull int
 	// fixAgent and fixStep are a's implementer and the step it was given again.
 	fixAgent *stepClaimant
@@ -165,8 +165,7 @@ func (l *tasksLive) joinedCase() {
 // Dispatch and seeded at admitted (seedAdmitted); the daemon booted over the rig's pod (boot); the
 // old issue's reviewer and architect met in the sessions the release before recorded (meet), and
 // the joined issue's architect, its owner, registered as the four issues' run registers each
-// issue's. For the control joined-first-need-only the fake GitHub leaves b out of c's join while it
-// answers as though b were in it (joinOmission).
+// issue's.
 func (l *tasksLive) newJoinedRun() *joinedRun {
 	t := l.test
 	t.Helper()
@@ -191,13 +190,6 @@ func (l *tasksLive) newJoinedRun() *joinedRun {
 	r.issues = append(r.issues, walkIssue{key: issue.Key, title: joinedTitle})
 	r.on(issue.Key)
 	r.seedAdmitted(issue.Rank, issue.LastSeq)
-	if l.runsControl == "joined-first-need-only" {
-		need := claim.TaskBranch(issue.Key, "b")
-		r.omits = &joinOmission{into: claim.TaskBranch(issue.Key, "c") + claim.JoinBranchSuffix, need: func(ref string) bool {
-			head, err := r.git.Try(r.repo.Dir(), "git", "rev-parse", "--verify", "--quiet", "refs/heads/"+need)
-			return ref == need || err == nil && ref == strings.TrimSpace(head)
-		}}
-	}
 	r.boot()
 	r.on(old)
 	left.meet(claim.RoleReviewer)
@@ -210,10 +202,6 @@ func (l *tasksLive) newJoinedRun() *joinedRun {
 	j := &joinedRun{left: left, joined: issue.Key, old: old, root: l.root, boots: 1,
 		liveTasksRun: &liveTasksRun{tasksRig: r, variable: tasksControlEnv, controls: tasksControls, control: l.runsControl,
 			played: map[string]map[claim.Token]bool{}}}
-	if l.runsControl == "joined-first-need-only" {
-		j.note("control joined-first-need-only: the fake GitHub answers the merge of %s, by its branch or its head, into %s as one that branch holds already, merging nothing, and a compare from it to any head as ahead",
-			claim.TaskBranch(issue.Key, "b"), claim.TaskBranch(issue.Key, "c")+claim.JoinBranchSuffix)
-	}
 	j.startWalk(issue.Key, false)
 	return j
 }
@@ -225,8 +213,12 @@ func (l *tasksLive) newJoinedRun() *joinedRun {
 // into its one pod, with no other pod asked for (onePodOf).
 func (j *joinedRun) concurrent() {
 	j.t.Helper()
-	j.givePlanText(j.controlled("joined-shared-agent", j.planText(joinedPlan),
-		`{#a steps="implementer"}`, `{#a steps="implementer:k"}`, `{#b steps="implementer"}`, `{#b steps="implementer:k"}`))
+	p := joinedPlan
+	if j.control == "joined-shared-agent" {
+		p.steps = maps.Clone(p.steps)
+		p.steps["a"], p.steps["b"] = "implementer:k", "implementer:k"
+	}
+	j.seedLegacyTasksPlan(p)
 	j.tasksNow("once its plan was given")
 	j.openGate(phase.Implementing)
 	tasks := j.waitTasks("a and b running, each step out of the wait for its join,", func(tasks map[string]liveTask) bool {
@@ -322,6 +314,12 @@ func (j *joinedRun) startAfterOwnPass() {
 // head, and a's and b's final implementation commits are each an ancestor of it.
 func (j *joinedRun) initialAncestry() {
 	j.t.Helper()
+	inputs := []string{j.finalA, j.finalB}
+	if j.control == "joined-first-need-only" {
+		j.note("control joined-first-need-only: c's preparation agent omits b's final commit %s", j.finalB)
+		inputs = inputs[:1]
+	}
+	j.prepareLegacyTask(j.tester, j.testStep, inputs...)
 	head := j.copyAt(j.testStep, "")
 	if j.finalA == "" || j.finalB == "" || head == "" {
 		j.nothingRead("a's final commit %q, b's %q and c's first joined head %q: the walk recorded no such commit", j.finalA, j.finalB, head)
@@ -415,7 +413,7 @@ func (j *joinedRun) onlyAReturned() {
 func (j *joinedRun) fixAncestry() {
 	j.t.Helper()
 	if j.pull = j.openPullOf(j.testStep.branch); j.pull == 0 {
-		j.t.Fatalf("GitHub holds no open pull request on c's branch %s, which Legion opens for c's joined work", j.testStep.branch)
+		j.t.Fatalf("GitHub holds no pull request opened by the preparation agent on %s", j.testStep.branch)
 	}
 	status, body := j.complete(j.tester, j.firstTest)
 	j.stale = append(j.stale, fmt.Sprintf("c's tester's first-attempt delivery sent again while a's fix was pending, answered %d %s", status, strings.TrimSpace(body)))
@@ -473,6 +471,8 @@ func (j *joinedRun) fixAncestry() {
 	if j.control == "joined-old-rejoin" {
 		at = j.firstJoined
 		j.note("control joined-old-rejoin: c's tester's working copy stands at the first joined head %s for its second run", at)
+	} else {
+		j.prepareLegacyTask(c, step, j.fixA, j.finalB)
 	}
 	head := j.copyAt(step, at)
 	for _, need := range []struct{ task, last string }{{"a's fix", j.fixA}, {"b's final", j.finalB}} {
@@ -897,10 +897,10 @@ func (j *joinedRun) restartAt(at string) {
 }
 
 // settle answers what the walk's issue holds (standing) once the daemon's work for it has settled:
-// no join and no attestation read of the issue on the outbox (unsettled), each open pull request of
-// the issue recorded at the head GitHub holds on its branch, and what the issue holds unchanged,
-// all for liveSettle together. The daemon records a head that a join pushed, or that a pull request
-// opened at, by its own read, which a completion sets going outside its transaction, and a review
+// no attestation read of the issue on the outbox (unsettled), each open pull request of the
+// issue recorded at the head GitHub holds on its branch, and what the issue holds unchanged,
+// all for liveSettle together. The daemon records a head that the agent pushed or opened a pull
+// request at by its own read, which a completion sets going outside its transaction, and a review
 // round or the merge gate that waits on that head moves only once the read lands. A daemon that has
 // not settled once stepRecordsWait has passed is noted, when names, and what it holds then is
 // answered, for restartAt to judge as it stands.
@@ -927,8 +927,8 @@ func (j *joinedRun) settle(when string) string {
 	}
 }
 
-// unsettled is the daemon's work for the walk's issue that settle waits on: each join or
-// attestation read of the issue the outbox holds due within liveSettle (`<kind> attempt <n>: <last
+// unsettled is the daemon's work for the walk's issue that settle waits on: each attestation
+// read of the issue the outbox holds due within liveSettle (`<kind> attempt <n>: <last
 // error>`), and each open pull request of the issue the record holds at another head than GitHub
 // holds on its branch (`#<n> on <branch> recorded at <head>, GitHub at <head>`).
 func (j *joinedRun) unsettled() []string {
@@ -936,10 +936,10 @@ func (j *joinedRun) unsettled() []string {
 	ctx := context.Background()
 	var unsettled []string
 	rows, err := j.st.Pool().Query(ctx, `select format('%s attempt %s: %s', kind, attempts, last_error) from outbox
-		where issue = $1 and kind = any($2) and next_at <= now() + make_interval(secs => $3)`,
-		j.key, []string{string(record.OutboxKindTaskBranch), string(record.OutboxKindTaskAttestationRead)}, liveSettle.Seconds())
+		where issue = $1 and kind = $2 and next_at <= now() + make_interval(secs => $3)`,
+		j.key, string(record.OutboxKindTaskAttestationRead), liveSettle.Seconds())
 	if err != nil {
-		j.t.Fatalf("read the joins and attestation reads of %s on the outbox: %v", j.key, err)
+		j.t.Fatalf("read attestation reads of %s on the outbox: %v", j.key, err)
 	}
 	for rows.Next() {
 		var work string

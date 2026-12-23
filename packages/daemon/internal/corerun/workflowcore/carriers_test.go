@@ -178,25 +178,6 @@ func TestAnAttestationReadIsQueuedOnce(t *testing.T) {
 	}
 }
 
-// A join queues the join of the task's needs at the core's attempt and keeps the start it holds on
-// the task's row.
-func TestAJoinQueuesTheJoinAndKeepsItsStart(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
-	r.carry("join", func(s *workflow.State) {
-		s.Tasks[0].Wait, s.Tasks[0].JoinAttempt = workflow.WaitJoin, s.Tasks[0].JoinAttempt+1
-	},
-		workflow.Effect{Kind: workflow.EffectJoin, Join: workflow.Join{Task: "default", Attempt: 1, Role: "implementer", Place: 2,
-			Phase: workflow.Implementing, From: workflow.Testing, Reason: "input b failed"}})
-	if got := payloads[record.TaskBranch](r, record.TaskBranch{}.OutboxKind()); !reflect.DeepEqual(got, []record.TaskBranch{{Generation: 7, Task: "default", Attempt: 1}}) {
-		t.Errorf("the issue's branch rows = %+v, want the join of attempt 1", got)
-	}
-	if n := r.count(`select count(*) from plan_tasks where issue = $1 and task = 'default' and start_reason = 'input b failed'
-		and step_wait_from = 'testing' and start_moved_back`, issueKey); n != 1 {
-		t.Errorf("tasks keeping the join's start = %d, want 1", n)
-	}
-}
-
 // The retro's rating reaches the record of the task's retro, and a late report the record of the
 // run its claim's entry ended.
 func TestTheRetrosRatingAndALateReportReachTheirStepRecords(t *testing.T) {

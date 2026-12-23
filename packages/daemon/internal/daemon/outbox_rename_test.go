@@ -197,34 +197,30 @@ func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwner
 	}
 }
 
-// The preparation of a task with no implementation step creates its branch on the repository
-// GitHub now serves. A redirect carries no write, so both the URL and token must use its owner.
-func TestPullRequestPreparationUsesTheRepositoryGitHubServesAfterTransfer(t *testing.T) {
+// An ancestry comparison must use the serving repository's URL and its owner's token.
+func TestTaskAncestryReadUsesTheRepositoryGitHubServesAfterTransfer(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
 	for _, tc := range transferStates {
 		t.Run(tc.name, func(t *testing.T) {
-			github := newRenameGitHub(t, func(r *http.Request, _ string) string {
-				if r.Method == http.MethodGet {
-					return `{"object":{"sha":"` + branchBaseCommit + `","type":"commit"}}`
-				}
-				return `{}`
+			github := newRenameGitHub(t, func(*http.Request, string) string {
+				return `{"status":"ahead","ahead_by":1}`
 			})
-			// With no needs, preparation reads the base directly and needs no saved checkpoint.
 			runner := renameOutbox(t, nil, record.NewStore(), github.url, tc.served, tc.renames)
 
-			if _, _, _, _, err := runner.joinBranchAt(t.Context(), record.OutboxRow{Issue: issue.Key}, nil,
-				issue, "review", claim.TaskBranch(issue.Key, "review"), nil, false); err != nil {
-				t.Fatalf("prepare the task's branch for %s: %v", issue.Key, err)
+			client, err := runner.branchClient(t.Context(), issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			comparison, err := client.Compare(t.Context(), "input-head", "passed-head")
+			if err != nil || comparison.Status != "ahead" {
+				t.Fatalf("read task ancestry: %+v, %v", comparison, err)
 			}
 
 			github.assertAddressed(t, appauth.Implement, tc.want)
 			bearer := "Bearer implement-app-token-for-" + ghrepo.MustParse(tc.want).Owner()
-			want := []string{
-				"GET /repos/" + tc.want + "/git/ref/heads/main " + bearer,
-				"POST /repos/" + tc.want + "/git/refs " + bearer,
-			}
+			want := []string{"GET /repos/" + tc.want + "/compare/input-head...passed-head?per_page=1 " + bearer}
 			if got := github.requests(); !slices.Equal(got, want) {
 				t.Fatalf("GitHub calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}

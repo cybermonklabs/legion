@@ -22,8 +22,8 @@ import (
 const defaultBranchTTL = 10 * time.Minute
 
 // defaultBranches is each repository as GitHub names it (ghbranch.Read: its own spelling of owner
-// and name, and its default branch), read as the implement App — the App that creates an issue's
-// branch and provisions its workspace — and kept per repository, in any spelling, for ttl from
+// and name, and its default branch), read as the implement App and kept per repository, in any
+// spelling, for ttl from
 // the read. Reads of one repository that overlap share one request to GitHub. A read GitHub
 // refuses for any reason but its rate limit is returned and keeps nothing; one GitHub's rate limit
 // refuses is answered from the read kept, however old, which then stands until the limit ends

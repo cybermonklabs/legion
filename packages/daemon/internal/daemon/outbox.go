@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -116,8 +115,8 @@ const (
 	// under this rule, and a row the release holds before it runs is put back with no attempt
 	// counted and logged at debug after its first line (outbox.holdForRelease).
 	waitWarnAttempts = 7
-	// branchRowTimeout bounds the ancestry reads and automatic pull-request preparation.
-	// These rows share the lifecycle lane with starts, so GitHub cannot hold the lane indefinitely.
+	// branchRowTimeout bounds GitHub ancestry and pull-request reads, so they cannot hold an
+	// outbox lane indefinitely.
 	branchRowTimeout = 30 * time.Second
 )
 
@@ -310,9 +309,6 @@ type outbox struct {
 	// it makes (serving). Nil in a test that configures neither, where a recorded repository is
 	// served under its own name.
 	repositories *repositories
-	// privateNameRules checks the writes that prepare a pull request for a task with no
-	// implementation step. Nil where the deployment has no rules file.
-	privateNameRules *leakguard.RuleSet
 	// limits is every GitHub rate limit a row met, by the budget it exhausted, held until its
 	// deadline: a row that spends one of those budgets waits for the latest deadline among them
 	// (standingLimit) rather than meet a limit again. The lanes run rows on many goroutines, so
@@ -1356,9 +1352,7 @@ type rateLimit struct {
 	until time.Time
 }
 
-// githubBudgets is the GitHub budgets a row of each kind spends, as the implement App: its REST
-// calls (an issue branch's create; a task branch's create, merges, comparisons and pull request;
-// the read, comment and close of a task's pull request) spend REST core and secondary budgets.
+// githubBudgets names the REST budgets each of these reads spends as the Implement App.
 // A kind not named here is never deferred for a limit another row met. MergeQueueRead and
 // ConflictConfirm deliberately stay out: a deferral would spend a mergeStateLadderReads attempt
 // without making a read. Their failed reads wait for the longer of the runtime's wait and
@@ -1367,7 +1361,6 @@ type rateLimit struct {
 // rate-limit deadline holds it.
 // CloseRead uses its existing failed-read retry for merge snapshots and ancestry comparisons.
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
-	record.OutboxKindTaskBranch:          {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindTaskAttestationRead: {githubrest.BudgetCore, githubrest.BudgetSecondary},
 	record.OutboxKindMergeRead:           {githubrest.BudgetCore, githubrest.BudgetSecondary},
 }
@@ -1620,8 +1613,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.publishPlanRecord(ctx, row, value)
 	case record.AttestationRecord:
 		return r.publishAttestationRecord(ctx, row, value)
-	case record.TaskBranch:
-		return r.taskBranch(ctx, row, value)
 	case record.TaskAttestationRead:
 		return r.readTaskAttestations(ctx, row, value)
 	case record.CheckWakeDue:
@@ -4657,8 +4648,8 @@ func (r *outbox) finishCheckerWake(ctx context.Context, row record.OutboxRow, is
 // own: an obsolete marked start can finish without acting and this row still resumes the claim.
 // supervise calls this before every claim mutation, especially StartedBy and step preparation.
 // An older supervise start does not chronologically hold another supervise start
-// (record's outboxInOrder). Branch, teardown and slot holds still apply. This wait releases the
-// lane for the marked start rather than waiting on a row held behind this one.
+// (record's outboxInOrder). Teardown and slot holds still apply. This wait releases the lane
+// for the marked start rather than waiting on a row held behind this one.
 func (r *outbox) waitForMarkedMergerStart(ctx context.Context, row record.OutboxRow, issue record.Issue,
 	payload record.SuperviseRequest, token claim.Token) error {
 	if payload.Op == "start" && payload.Role == claim.RoleMerger && payload.Generation == issue.Generation &&
@@ -8909,11 +8900,9 @@ func (r *outbox) pullRequestOnGitHub(ctx context.Context, issue record.Issue, nu
 
 // pullRequestOnGitHubIn reads pull request number of recorded, a repository the record names,
 // from GitHub (GET /pulls/{number}), as the implement App on the repository GitHub holds recorded
-// under now (repositories.serving), as the branch move reads an issue's own repository
-// (branchClient) and the read of a link a linked pull request's (servedClient, readLink), and
-// answers it with that repository. The token's mint and the call are bounded by branchRowTimeout,
-// so a GitHub that never answers holds the caller's lane no longer than a branch row's call, and
-// an outbox with no token manager answers an error rather than a read.
+// under now (repositories.serving), as the task's ancestry read does (branchClient). It
+// answers with that repository. The token mint and the call are bounded by branchRowTimeout,
+// and an outbox with no token manager answers an error rather than a read.
 func (r *outbox) pullRequestOnGitHubIn(ctx context.Context, recorded ghrepo.Repository, number int) (githubPullRequest, ghrepo.Repository, error) {
 	if r.tokens == nil {
 		return githubPullRequest{}, ghrepo.Repository{}, errors.New("the outbox has no GitHub App token manager")

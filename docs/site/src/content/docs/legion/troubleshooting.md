@@ -14,8 +14,7 @@ directory; `<KEY>` is an issue key such as `WIDGETS-12`.
 
 Independent tasks can run at the same time in separate working copies of one issue.
 A task with dependencies waits for their final-step passes. The implementer merges the input
-commits named in the brief. A task with no implementation step also waits
-for the daemon to prepare its branch.
+commits named in the brief.
 A task also waits if its logical agent or claim is already working another step.
 `legion state --json` shows each task's position, wait and worker.
 
@@ -25,11 +24,9 @@ If a test of combined work fails, only the inputs named by that failure return.
 The next run uses the corrected inputs.
 A task is done only on an ancestry read of the head of its last own pass, save the task that merges once its own pull request merged: the merge finishes it.
 If an input is missing in a task with implementation, the task returns to its last implementation step. The brief names the input to merge.
-A task with no implementation step waits for the daemon to join its inputs again.
 Legion checks passed tasks and tasks waiting at the merge gate. If a task in either group has no
 run of its current step in this generation, Legion reruns the work. It returns an implementing
-task to its last implementation step. Otherwise it prepares the inputs again and restarts the
-step that reads them.
+task to its last implementation step. Otherwise it restarts the step that reads the inputs.
 A task whose own pull request merged into the issue's base is not sent back for a failure of its own work: it stands as merged and holds no task that needs it.
 A request for changes on a pull request the issue links is of other work: it sends a task that implements back to work that pull request, unless that task's own pull request merged into the issue's base: no step changes such a task except to close it, and the reviewer is told once that the failure is main's. A task with no implementation step fails its inputs, never itself, so where every input it fails is merged, a linked request for changes is the failure of main too.
 The task that merges, merged so, goes on from the merge's gate to its merge, and the issue's checks in verifying find what is missing.
@@ -515,12 +512,11 @@ Check, in order:
 Read the worker's `legion working-copy` error. Check the repository, branch and start revision
 in its brief. For `--from`, use the first input commit in the brief, or the default branch tip
 if there are no inputs. The command creates a missing branch through the GitHub REST API.
-If GitHub refuses, check the worker's GitHub App permissions (`Contents: Read and write`) and
+If GitHub refuses branch creation, check the Implement App's permissions (`Contents: Read and write`) and
 the ruleset on that branch. Do not force a push to create the branch.
 
 For a task with an implementation step, merge the exact commits in the brief. Resolve conflicts
-on the task's branch. For a task whose brief names a failed daemon join, follow its repair
-instructions. Those instructions can name a separate join branch.
+on the task's branch.
 
 ## A tree waits on a person
 
@@ -1759,10 +1755,10 @@ Under tmux the `jj` in the state directory's `bin/` does, or the image's wrapper
 The daemon sends a ready task at once, to a role as its working copy stands: it sets no author, moves no `@`, makes no working copy, and waits for no turn or background work of another role.
 What a working copy needs, the role does in its own turn, from its task's text:
 
-- A task on its own branch names the branch and its working copy's directory. For a task with
-  an implementation step, use the brief's `legion working-copy --branch legion/<KEY>.<slug> --from <revision>` command.
+- A task on its own branch names the branch and its working copy's directory. For an implementation
+  step, use the brief's `legion working-copy --branch legion/<KEY>.<slug> --from <revision>` command.
   Use the first input commit in the brief, or the default branch tip if there are no inputs.
-  For a task without an implementation step, the daemon prepares the branch. Its brief gives the command without `--from`.
+  A tester or reviewer uses the checkout command in its brief for the branch the implementer prepared.
   The command creates or updates the task's working copy and prints its directory. The tester and reviewer reuse this copy.
   It fetches in the shared clone, keeps commits the fetch leaves unreachable, and does not snapshot the issue's working copy.
   If your binary lacks the required command or flag, use the fallback in the brief. For a branch
@@ -1918,7 +1914,11 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   the workflow, the claim's suspension is held, as any launching claim's is, and the next try
   suspends the claim instead of launching it; when the issue is its tree's root and the tree's
   cleanup runs first (at once where the tree lingers for no time), the cleanup retires the claim.
-  Nothing to do.
+  If the task needs its own pull request and lacks an implementation step, ask the architect to add
+  the [preparation step](/legion/legion/concepts/#the-plan-of-an-issue). If the task is already running,
+  the architect stops it before registering the revised plan. Keep qualifying tester or reviewer
+  steps for the input tasks that implement: the reviewer after preparation attests only the prepared task.
+  Otherwise, a transient launch wait needs no action.
 - **`first-message start released: its message's keep has ended and no turn started from it, so
   the claim's later starts run`** (INFO) means a role started by its first message (the start row
   marked `firstMessage`) took no turn from that message within 3 hours 5 minutes of the row's

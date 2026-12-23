@@ -1076,10 +1076,8 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			Reason: otherIssueBaseReason(*issue, pr, path, e.checkRole() != "")}); err != nil {
 			return intake.Result{}, err
 		}
-		// The task's own pull request re-asks its round as at any merge of it, where the merge
-		// goes into a join branch: record.StoredPlan.BaseOf gives a task with two or more needs
-		// that is not the task that merges its join branch as its base. Without the re-ask, an
-		// approval that came before the merge holds the task in reviewing (merged's comment).
+		// Re-ask this task's round when its pull request merges into a join branch. Otherwise
+		// an approval saved before the merge keeps the task in reviewing.
 		if pr.Linked || own {
 			if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
 				return intake.Result{}, err

@@ -95,9 +95,8 @@ type StepWait string
 const (
 	// StepWaitNone is a step that waits for nothing.
 	StepWaitNone StepWait = ""
-	// StepWaitJoin is a step that waits for the join of its task's needs, which the task_branch row
-	// of its task makes on GitHub and whose end is the fact intake.TaskJoined (WaitForJoin writes
-	// it, PlanTask.JoinAttempt names the join waited for).
+	// StepWaitJoin is a wait written by an older daemon before it prepared the task's branch.
+	// A settle resumes it without branch preparation once its inputs and step are ready.
 	StepWaitJoin StepWait = "join"
 	// StepWaitAgent is a step that waits for its agent, which runs a step of another task.
 	StepWaitAgent StepWait = "agent"
@@ -647,15 +646,6 @@ func MergingTaskOf(tasks []PlanTask) (string, bool) {
 		}
 	}
 	return merging, merging != ""
-}
-
-// BaseOf returns the default base for the task's pull request. An agent can open it against
-// another base when its task requires one.
-func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
-	if _, ok := p.TaskOf(id); !ok {
-		return "", fmt.Errorf("the base of task %s of %s: its plan holds no such task", id, issue.Key)
-	}
-	return issue.DefaultBranch, nil
 }
 
 // Implements reports whether the task has an implementation step. The implementer opens its pull
@@ -1869,9 +1859,7 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 // endsStepWait is the assignments of an update of plan_tasks that end the wait of the step at a
 // task's place (StepWait) and what its start kept for after the wait (WaitedStart): the one list a
 // move (MoveTask) and a stop (StopTask) each write, so a later column of the wait is cleared in one
-// place. It leaves join_attempt, which counts the joins the task's step waited for and so only ever
-// grows (WaitForJoin): the task_branch row of a join that a stop replaced is told from the join
-// that came after it by it.
+// place. It leaves join_attempt, which fences attestation reads.
 const endsStepWait = `step_wait = '', step_wait_since = null, start_reason = '',
 	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false, start_fresh = false, start_readmission = null,
 	start_pull_known = false, start_pull_repo = '', start_pull_number = 0, start_first = false`

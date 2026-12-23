@@ -15,7 +15,7 @@ section can use the words without stopping to explain them.
   in, and starts and stops the agents that do the work. It keeps its own record in Postgres, so a
   restart picks up where it left off. Workers prepare and push branches for tasks with implementation steps.
   The merger merges pull requests under the repository's rules and closes obsolete pull requests once their work reaches the issue's base.
-  The daemon prepares branches for tasks without an implementation step.
+  The daemon does not open pull requests.
 - **Agents** are [Oh My Pi](https://github.com/cybermonklabs/oh-my-pi) sessions. Under the Kubernetes
   runtime each issue runs in one pod of its own, from one published worker image: every agent of
   the issue runs in that pod, each in Linux namespaces of its own, and talks to the daemon over a
@@ -240,12 +240,10 @@ GitHub enforces the base branch's required checks at the merge.
 The table is the line of the **default steps**.
 Each architect of a tree, the root's or a sub-architect's, owns each issue that stands in that tree.
 The owner can give an issue a **plan** that picks its steps and their order.
-Its task names some of `planner implementer tester reviewer acceptance:owner`, roles the deployment defines, and roles the plan defines, each named once,
-with `implementer` among them and before each `tester`, `reviewer` and `acceptance:owner` step,
-since each of those reads the pull request the implementer opens,
-and after each other step of the type implementation,
-since Legion's retro is done by the implementer,
-where `acceptance:owner` is the architect's own acceptance in `accepting`.
+Its task names some of `planner implementer tester reviewer acceptance:owner`, roles the deployment defines, and roles the plan defines, each named once.
+Each `tester`, `reviewer` and `acceptance:owner` step follows `implementer`, which opens the pull request those steps read.
+Any other step of the type implementation comes before `implementer`, whose agent does the task's retro.
+`acceptance:owner` is the architect's own acceptance in `accepting`.
 The plan defines each of its roles in a `plan_role` block such as `:::plan_role{#prober type="testing" model="<a listed model>"}`, whose text is the role's prompt.
 Dispatch writes such a block from the block schema version that its manifest names as `plan_role`'s `creatable_since` and refuses one before that; Legion reads and runs each role a stored plan's blocks define.
 A step of such a role runs in the phase `step`: its agent does what the block's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit it read, the issue's Dispatch status is `in_progress`, and the agent acts on GitHub as the implement App for the type implementation and as the review App for another type or for none.
@@ -267,9 +265,12 @@ A plan can name several tasks and their `needs`. A task starts after its inputs 
 steps. The implementation brief lists the input commits. The implementer merges them into the
 task's branch, pushes the result, and opens the pull request. Use the repository's default branch
 unless the task text names another base.
-For a task with no implementation step, the daemon still joins the inputs and opens a pull
-request if its branch contains commits the base lacks. The brief lists the recorded inputs
-and tells the first worker which join conflicts, if any, to repair.
+When a task needs its own pull request but makes no repository change of its own, the architect puts
+the built-in `implementer` step (type `implementation`) before all its original steps. For example,
+a review-only task uses `steps="implementer reviewer"`. The implementer follows the workflow brief's
+exact branch and input commands, pushes the prepared branch, opens the pull request as the Implement App,
+and reports it before the original steps start. The reviewer keeps the Review App and submits through
+[`submit_review`](#review-signalling).
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and

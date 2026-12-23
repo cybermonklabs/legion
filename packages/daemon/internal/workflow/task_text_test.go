@@ -275,7 +275,7 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	seedTaskPRs(t, pool, root.Key, "b")
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
-	const open = "`legion working-copy --branch legion/LEGION-208.b`"
+	const open = "Open this task's working copy: `(c=$(git "
 	const steps = " Steps: 1 implementer, 2 reviewer then Legion's merge, with Legion's retro beside it."
 	retro := taskAfterCopyOffer(t, "retro", lastStart(t, pool, root.Key, claim.RoleImplementer), working, open)
 	hasPrefix(t, "retro", retro, "Continue root. Issue: LEGION-208. Phase: retro. Task: b."+steps)
@@ -296,8 +296,8 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	}
 }
 
-// A shared report follows the working copy and its offer, whether the daemon prepared the branch
-// or the agent must prepare it. Without an offer, the report follows the working copy line alone.
+// A shared report follows the working copy and its offer, whether it needs a checkout or branch
+// preparation. Without an offer, the report follows the working copy line alone.
 // A send rewrites only the working copy line for the recipient's repository.
 func TestASharedReportFollowsTheOfferOfTheTasksWorkingCopy(t *testing.T) {
 	t.Parallel()
@@ -314,7 +314,8 @@ func TestASharedReportFollowsTheOfferOfTheTasksWorkingCopy(t *testing.T) {
 	for _, tc := range []struct {
 		name, workspace, offer string
 	}{
-		{"daemon-prepared task branch", part, preparedCopyOffer(claim.IssueBranch(part), part)},
+		{"checkout of an existing task branch", part, preparedCopyOffer(claim.IssueBranch(part), part)},
+		{"old checkout offer", part, oldPreparedCopyOffer(claim.IssueBranch(part), part)},
 		{"agent-prepared task branch", part, workingCopyOffer(issue, claim.IssueBranch(part), part, "abc123", "")},
 		{"agent-prepared issue branch", key, workingCopyOffer(issue, claim.IssueBranch(key), key, "", "")},
 		{"issue branch without an offer", key, ""},
@@ -728,18 +729,13 @@ func namesOtherTasks(stored *record.StoredPlan, task, lines string) []string {
 // and charlie, in the order delta's block names them; echo's and charlie's first steps each name
 // their one need. delta's second step names no other task, nor does the first step of alpha or of
 // bravo, which need nothing, nor the first step of a plan of one task.
-//
-// The fault it catches is the agent of a first step told nothing of the tasks whose work its task
-// starts from, which then reads its working copy as the issue's work alone (its control: startsFrom
-// answering "", under which delta's and echo's first steps name no task). charlie's first step
-// still names bravo under that control: an implementation step of a task with one need is told
-// to open its pull request against that need's branch (pullRequestBase, record.StoredPlan.BaseOf).
 func TestTheFirstStepOfATaskWithNeedsNamesThem(t *testing.T) {
 	t.Parallel()
 	stored := wordsPlan(t, map[string]string{"alpha": "implementer reviewer", "bravo": "implementer reviewer",
 		"charlie": "implementer:cd reviewer:r", "delta": "implementer:cd reviewer:r", "echo": "tester"},
 		textTask{id: "alpha"}, textTask{id: "bravo"}, textTask{id: "charlie", needs: []string{"bravo"}},
 		textTask{id: "delta", needs: []string{"alpha", "charlie"}}, textTask{id: "echo", needs: []string{"delta"}})
+	stored.Tasks[4].JoinedInputs = map[string]string{"delta": "head-delta"}
 	for _, tc := range []struct {
 		task  string
 		place int

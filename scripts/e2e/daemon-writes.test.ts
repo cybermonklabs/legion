@@ -74,6 +74,73 @@ describe("the daemon's review route", () => {
     expect(v.daemonWrites.map((w) => w.kind)).toEqual(["review_submit"]);
     expect(v.agentWrites).toHaveLength(0);
   });
+
+  test("a recorded review counts without an outbox row, but an independent write by the same App does not", () => {
+    const review: GitHubWrite = {
+      id: "review:77",
+      kind: "review",
+      at: "2026-12-22T05:30:01Z",
+      actor: "legion-reviewer[bot]",
+      ref: `legion/${issue}.control`,
+      pr: 7,
+    };
+    const independent = { ...review, id: "review:78" };
+    const v = judge(
+      input({
+        since: "2026-12-22T05:30:00Z",
+        github: [review, independent],
+        reviews: [
+          { issue, repo: "ACME/Smoke", number: 7, reviewId: 77, attemptedAt: "2026-12-22T05:30:00Z" },
+        ],
+      })
+    );
+    expect(v.observedOps).toBe(0);
+    expect(v.verdict).toBe("COUNT");
+    expect(v.count).toBe(1);
+    expect(v.daemonWrites.flatMap((w) => w.github.map((g) => g.id))).toEqual(["review:77"]);
+    expect(v.unattributed.map((w) => w.id)).toEqual(["review:78"]);
+  });
+
+  test("a recorded review absent from GitHub is UNKNOWN for the missing review, not for an idle daemon", () => {
+    const v = judge(
+      input({
+        since: "2026-12-22T05:30:00Z",
+        reviews: [{ issue, number: 7, reviewId: 77, attemptedAt: "2026-12-22T05:30:00Z" }],
+      })
+    );
+    expect(v.verdict).toBe("UNKNOWN");
+    expect(v.unconfirmed.map((w) => w.kind)).toEqual(["review_submit"]);
+    expect(v.why.join()).toContain("GitHub shows no write");
+    expect(v.why.join()).not.toContain("did not see the daemon");
+  });
+
+  test("a recorded review ID is not evidence for a different repository, pull request, or issue", () => {
+    const review: GitHubWrite = {
+      id: "review:77",
+      kind: "review",
+      at: "2026-12-22T05:30:01Z",
+      actor: "legion-reviewer[bot]",
+      ref: `legion/${issue}.control`,
+      pr: 7,
+    };
+    const posted = {
+      issue,
+      repo: "acme/smoke",
+      number: 7,
+      reviewId: 77,
+      attemptedAt: "2026-12-22T05:30:00Z",
+    };
+    for (const over of [
+      { repo: "acme/other" },
+      { github: [{ ...review, pr: 8 }] },
+      { issues: [issue, "SN1-2"], github: [{ ...review, ref: "legion/SN1-2.control" }] },
+    ]) {
+      const v = judge(input({ github: [review], reviews: [posted], ...over }));
+      expect(v.verdict).toBe("UNKNOWN");
+      expect(v.count).toBe(0);
+      expect(v.unconfirmed.map((w) => w.kind)).toEqual(["review_submit"]);
+    }
+  });
 });
 
 describe("judge", () => {

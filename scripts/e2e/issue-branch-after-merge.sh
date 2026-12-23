@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# The live proof of an issue's branch row once the issue's pull request has merged. The driver
+# The live proof of branch preparation and handoff after a pull request merges. The driver
 # (packages/daemon/internal/daemon/issue_branch_after_merge_live_test.go, which this script builds
 # with `-tags e2e`) builds and starts the real Dispatch server from this checkout's packages/envoy
 # on a database of its own, boots the whole daemon with dispatch_url at it over four issues of one
-# project, and serves GitHub's acme/widgets as a real bare git repository whose refs the daemon's
-# branch rows read and write. Each implementer's workspace is a colocated jj clone of that
+# project, and serves GitHub's acme/widgets as a real bare git repository.
+# Each implementer's workspace is a colocated jj clone of that
 # repository, and each completion is the `legion` tool's handoff_complete with the implementer's
 # report as the plugin makes it: scripts/e2e/issue-branch-after-merge.ts under bun,
 # executePhaseOp with the real paneHandoffReport and findHandoffReport
@@ -13,17 +13,18 @@
 # non-zero, naming it:
 #   - arm-one-no-branch-after-own-merge-completion-at-merged-head-taken: an issue whose pull
 #     request squash-merged into main and whose branch was deleted is given a plan and its gate
-#     opens, which starts its task again; once the implementer's task is delivered and no
-#     issue_branch row of the issue is unfinished, origin holds no legion/<KEY>; the implementer
+#     opens, which starts its task again; the delivered brief does not offer to recreate
+#     legion/<KEY>, and origin still has no such branch. The implementer
 #     stands on the merged head and refreshes jj's remote state, and the completion the real
 #     findHandoffReport builds from a report naming that head carries the merged head and is
 #     taken, the issue moving into testing;
 #   - arm-two-merge-into-another-issue-refused: an issue whose pull request merged into another
 #     issue's branch, which is no merge of the issue, keeps its own branch on origin at the merged
-#     head once its branch row settles; the report the real reporter builds there carries that head,
+#     head; the brief still offers branch preparation, and the report the real reporter builds there carries that head,
 #     and the daemon refuses it 409 HANDOFF_NO_PULL_REQUEST, the issue staying in implementing;
 #   - arm-three-next-change-branch-at-base: a next change of an issue whose pull request merged into
-#     main, its branch missing, has the branch made at main's head once its branch row settles.
+#     main, its branch missing, is told how to prepare that branch. The driver runs the
+#     agent's branch preparation and checks the branch and working copy start at main's head.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot and the
 # workspaces need them), bun (after `bun install` at the checkout's root), awk and python3, as

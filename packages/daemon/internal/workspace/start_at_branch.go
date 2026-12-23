@@ -291,18 +291,28 @@ type StartedAt struct {
 // for `jj new`. The clone's configuration is the roles' to change, so the start does not rely on it.
 const startFetchKeeps = "--config=git.abandon-unreachable-commits=false"
 
-// StartAtBranch starts the issue workspace on its prepared branch. mergedHead is the pull
-// request's head, not the merge or squash commit that GitHub writes. A squash leaves the
-// head unreachable from the base, so the work check must subtract its ancestry separately.
+func checkStartMergedHead(workspace, bookmark, mergedHead string) error {
+	if mergedHead == "" {
+		return fmt.Errorf("The start of %s in %s was given no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only %s holds. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, workspace)
+	}
+	if !commitID.MatchString(mergedHead) {
+		return fmt.Errorf("The start of %s in %s was given %q as the merged head, not a commit id: a merged head subtracts its ancestry from the work a move would leave behind. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, mergedHead)
+	}
+	return nil
+}
+
+// startAtBranch starts the issue workspace on its branch. It excludes the ancestry of keptHead,
+// either the start revision or the merged pull request's head, from the work a move would leave
+// behind. A squash merge leaves the pull request's head unreachable from the base.
 // A start can refuse without moving the working copy even if the fetch moves its bookmark.
 //
 //  1. It reads the working copy's commit and its parents, which snapshots the working copy, and then
 //     without a snapshot the work a move would leave behind (leftBehindRevset). leftBehindRevset
-//     subtracts mergedHead's ancestry, so the merged head — a squash merge's head, a commit the
-//     branch no longer reaches and no bookmark holds once a fetch has moved the branch off it — is
-//     not named as work left behind whatever a fetch did to the branch before this read. The
-//     left-behind read runs with --ignore-working-copy, so it takes no snapshot of its own and
+//     subtracts keptHead's ancestry, so a merged head, which a fetch can leave unreachable from
+//     all bookmarks, is not named as work left behind. The left-behind read runs with
+//     --ignore-working-copy, so it takes no snapshot of its own and
 //     reads the working copy as step 1's first read snapshotted it, before the fetch.
+//     If prepare is set, it runs after that read, unless moving to target would leave work behind.
 //  2. It fetches bookmark and base from origin, without a snapshot, with the environment jj runs in,
 //     which is the role's own, so the fetch uses the role's git credential as the role's own fetch
 //     does. A tracked local bookmark that did not move since its last push moves to origin's commit.
@@ -351,23 +361,6 @@ const startFetchKeeps = "--config=git.abandon-unreachable-commits=false"
 // a refusal after the track step leaves a new local bookmark tracked at origin's commit.
 // BehindBase is read from origin's base after the fetch, before anything moves. A base GitHub no
 // longer has answers false: there is nothing of it to merge.
-func StartAtBranch(run func(args ...string) (string, error), jj, workspace, bookmark, base, mergedHead string) (StartedAt, error) {
-	if err := checkStartMergedHead(workspace, bookmark, mergedHead); err != nil {
-		return StartedAt{}, err
-	}
-	return startAtBranch(run, jj, workspace, bookmark, base, mergedHead, "", nil)
-}
-
-func checkStartMergedHead(workspace, bookmark, mergedHead string) error {
-	if mergedHead == "" {
-		return fmt.Errorf("The start of %s in %s was given no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only %s holds. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, workspace)
-	}
-	if !commitID.MatchString(mergedHead) {
-		return fmt.Errorf("The start of %s in %s was given %q as the merged head, not a commit id: a merged head subtracts its ancestry from the work a move would leave behind. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, mergedHead)
-	}
-	return nil
-}
-
 func startAtBranch(run func(args ...string) (string, error), jj, workspace, bookmark, base, keptHead, target string, prepare func() error) (StartedAt, error) {
 	before, err := run(jj, "log", "-r", "@", "--no-graph", "-T", startedAtTemplate, "--color=never", "-R", workspace)
 	if err != nil {
@@ -475,7 +468,7 @@ func startAtBranch(run func(args ...string) (string, error), jj, workspace, book
 }
 
 // sinceFirstRead is the work a move would leave behind (leftBehindRevset) less the ancestry of
-// parents, the working copy's parents as StartAtBranch's first read named them, commit ids joined
+// parents, the working copy's parents as startAtBranch's first read named them, commit ids joined
 // by commas. That read refused any work in that ancestry, and a fetch since can only have moved a
 // bookmark off it that held pushed work: what is left is work written after it. Each parent is
 // named as present(commit_id(…)), as mergedAncestry names a head, so a parent a job has since

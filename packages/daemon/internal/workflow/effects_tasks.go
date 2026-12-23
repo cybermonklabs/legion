@@ -21,8 +21,8 @@ const testerVerdictLabel = "Tester's verdict"
 const reviewerVerdictLabel = "Reviewer's verdict"
 
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
-// over its current standing. A carried join or an old preparation offer can receive the
-// current branch instructions. Other saved work is returned as recorded. The standing,
+// over its current standing. A generated brief or a carried join can receive the current
+// branch instructions. Other saved work is returned as recorded. The standing,
 // saved report, selection and reason supply the brief. An agent wait keeps all of begun.
 func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) string {
 	if begun.StartTask != "" {
@@ -36,36 +36,104 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 	return taskReported(issue, at, begun.StartReport, begun.StartReason)
 }
 
+// UpgradeSavedBranchPreparation refreshes a queued start at the caller's resolved place.
+// It uses the plan and own pull request snapshots and does not read the repository.
+func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan, taskID string, place record.TaskPlace, own *record.PullRequest, text string) (string, error) {
+	if stored == nil || text == "" {
+		return text, nil
+	}
+	row, ok := stored.TaskOf(taskID)
+	if !ok {
+		return text, nil
+	}
+	var workPhase phase.Phase
+	var stepType plan.Type
+	switch place.Kind {
+	case record.PlaceStep:
+		step, ok := record.StepAt(stored.Steps[taskID], place)
+		if !ok {
+			return text, nil
+		}
+		workPhase, stepType = plan.RunsAs(step.Role), step.Type
+	case record.PlaceMerge, record.PlaceRetro:
+		workPhase = record.PhaseAt(nil, place, record.TaskRunning)
+	default:
+		return text, nil
+	}
+	branch := row.BranchOf(issue.Key)
+	at, err := taskWorkingCopy(issue, workPhase, branch, nil)
+	if err != nil {
+		return "", err
+	}
+	told, err := planToldOf(issue, stored, taskID)
+	if err != nil {
+		return "", err
+	}
+	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, branch, own)
+	at.taskBranchOffer(issue, branch, row.Needs, told, stepType,
+		place.Kind == record.PlaceStep && place.Position == 1 && stored.Version.Source == record.PlanSourceOwner)
+	return refreshBranchPreparation(issue.Key, at, text), nil
+}
+
 func refreshBranchPreparation(key string, at Standing, saved string) string {
-	if !at.prepareBranch {
+	if at.offerCopy == "" {
 		return saved
 	}
-	original := saved
-	line := at.workingCopy + workingCopyEnd
-	replaced := false
-	name := keptWorkingCopy(saved, key)
-	if start, end, ok := workingCopyLine(saved, name); ok && start == 0 && end < len(saved) {
-		rest := saved[end+len(workingCopyEnd):]
-		if strings.HasPrefix(rest, at.offer) && strings.Contains(rest[len(at.offer):], strings.TrimSpace(at.branchInputs)) {
+	line, body := "", saved
+	kind := noCopyOffer
+	if start, end, ok := workingCopyLine(saved, at.offerCopy); ok && start == 0 && saved[end-1] == '.' {
+		offset := end + len(workingCopyEnd)
+		line = saved[:offset]
+		body, kind = pastCopyOffer(saved[offset:], at.offerCopy)
+	}
+	if at.offerKind == keepIssueBranchDeletedOffer {
+		if kind == branchPrepareOffer || kind == legacyCheckoutCopyOffer {
+			return line + body
+		}
+		return saved
+	}
+	if at.offerKind != branchPrepareOffer {
+		if kind != legacyCheckoutCopyOffer || !generatedContinue(body, key, at.phase) {
 			return saved
 		}
-		line, saved = saved[:end+len(workingCopyEnd)], rest
-		command := workingCopyCommand(claim.IssueBranch(name))
-		if strings.HasPrefix(saved, command+"`") || strings.HasPrefix(saved, "Run "+command+" --from ") {
-			if _, rest, ok := strings.Cut(saved, workingCopyEnd); ok {
-				saved = rest
-				replaced = true
-			}
+		offer := at.offer
+		if offer == "" {
+			offer = preparedCopyOffer(claim.IssueBranch(at.offerCopy), at.offerCopy)
 		}
+		return line + offer + body
 	}
-	if !at.legacyJoin && !replaced {
-		return original
+	inputs := strings.TrimSpace(at.branchInputs)
+	if kind == branchPrepareOffer && strings.HasPrefix(saved[len(line):], at.offer) && strings.Contains(body, inputs) {
+		return saved
 	}
-	if at.branchInputs == "" {
-		return line + at.offer + "This start has no input commits to merge. Use the branch instructions above. Keep the rest of the saved brief." + workingCopyEnd + saved
+	if !at.legacyJoin && kind == noCopyOffer {
+		if line == "" || !generatedContinue(body, key, at.phase) {
+			return saved
+		}
+		if inputs == "" {
+			return line + at.offer + body
+		}
+		return line + at.offer + inputs + workingCopyEnd + body
 	}
-	return line + at.offer + strings.TrimSpace(at.branchInputs) + workingCopyEnd +
-		"Use these branch and input instructions in place of the ones in the saved brief below." + workingCopyEnd + saved
+	if line == "" {
+		line = at.workingCopy + workingCopyEnd
+	}
+	if inputs == "" {
+		return line + at.offer + "This start has no input commits to merge. Use the branch instructions above. Keep the rest of the saved brief." + workingCopyEnd + body
+	}
+	return line + at.offer + inputs + workingCopyEnd +
+		"Use these branch and input instructions in place of the ones in the saved brief below." + workingCopyEnd + body
+}
+
+// generatedContinue recognizes the current opening of a worker brief without using
+// the title, which can change while the start is held. Do not inspect the saved body.
+func generatedContinue(text, key string, at phase.Phase) bool {
+	line, _, _ := strings.Cut(text, workingCopyEnd)
+	if !strings.HasPrefix(line, continueOpening) {
+		return false
+	}
+	begin, _, ok := strings.Cut(line, ". Issue: ")
+	return ok && strings.HasPrefix(line[len(begin):], continueEnding(key)+string(at)+".")
 }
 
 // keepStart writes, for the carrier of the workflow core's await_agent (whose start obligation

@@ -582,8 +582,8 @@ const EffectReadMergeState EffectKind = "read_merge_state"
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.
 const EffectTakeMerge EffectKind = "take_merge"
 
-// EffectStartCarriedTask resumes the saved start of an implementation task after the core
-// clears its legacy join wait.
+// EffectStartCarriedTask starts a step after its input revisions have been saved.
+// RestartFrom and RestartReason carry a fresh read's instructions; otherwise it uses the saved start.
 const EffectStartCarriedTask EffectKind = "start_carried_task"
 
 // EffectCarryDefects has the carrier record the open defects of the task's generation, which a move
@@ -619,7 +619,9 @@ type Effect struct {
 	Message Message
 	Forward ReadForward
 
-	CarriedTask string `json:",omitempty"`
+	CarriedTask   string `json:",omitempty"`
+	RestartFrom   Phase  `json:",omitempty"`
+	RestartReason string `json:",omitempty"`
 }
 
 // The results a move ends a run with, and the end of a run no move named.

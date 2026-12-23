@@ -60,32 +60,18 @@ func TestOutboxQueuedSaysWhetherARowOfAKindStandsForAnIssue(t *testing.T) {
 	}
 }
 
-func TestTaskBranchAndAttestationReadHaveSeparateQueuePredicates(t *testing.T) {
+func TestTaskAttestationReadQueuedFencesTheRunEntry(t *testing.T) {
 	ctx := t.Context()
 	st := migratedStore(t)
 	records := NewStore()
 	read := TaskAttestationRead{Generation: 2, Task: "review", Attempt: 3, AttestationPosition: 4, AttestationEntry: 5}
 	inTx(t, st, func(tx pgx.Tx) {
-		branchRow, err := NewOutboxRow("ACME-1", TaskBranch{Generation: 2, Task: "review", Attempt: 3}, time.Now())
+		other, err := NewOutboxRow("ACME-1", CloseRead{Generation: 2}, time.Now())
 		must(t, err)
-		must(t, records.Enqueue(ctx, tx, branchRow))
+		must(t, records.Enqueue(ctx, tx, other))
 		readRow, err := NewOutboxRow("ACME-2", read, time.Now())
 		must(t, err)
 		must(t, records.Enqueue(ctx, tx, readRow))
-
-		for _, tc := range []struct {
-			issue string
-			want  bool
-		}{
-			{"ACME-1", true},
-			{"ACME-2", false},
-		} {
-			got, err := records.TaskBranchQueued(ctx, tx, tc.issue, 2, "review", 3)
-			must(t, err)
-			if got != tc.want {
-				t.Errorf("TaskBranchQueued(%s) = %t, want %t", tc.issue, got, tc.want)
-			}
-		}
 		for _, tc := range []struct {
 			issue string
 			read  TaskAttestationRead

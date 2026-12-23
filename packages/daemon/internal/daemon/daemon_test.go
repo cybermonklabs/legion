@@ -2516,11 +2516,9 @@ func TestWorkflowBootLogsItsDependencyOrder(t *testing.T) {
 // An issue moved to todo while boot reads its Dispatch listing, and missing from that listing, is
 // still admitted. A durable consumer created now delivers only what is published after it exists,
 // so boot creates the consumers before it lists: what the listing missed, the consumer delivers.
-// The admitted issue's branch is then created under the GitHub root the daemon was given. The
-// delivery is read back once by its id (GET /api/v1/issues/{key}/events?ids=<id>) before it is
-// prepared, and the preparation reads the issue's view, a read of the daemon's own that takes no
-// read-back: the admitted record takes the view's title, which neither the envelope nor the stored
-// event holds.
+// Admission does not prepare the branch. The consumer reads the delivery back by ID once, then
+// reads the issue's view. The admitted record takes its title from that view, not the envelope or
+// the stored event.
 func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	t.Parallel()
 	natsURL := workflowNATS(t)
@@ -2601,7 +2599,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 			}
 		})
 	})
-	github := workflowBranchGitHub(t, branchCreated)
+	github := workflowBranchGitHub(t, branchExists)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -2620,6 +2618,9 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 			}
 		case <-time.After(15 * time.Second):
 			t.Error("daemon did not stop")
+		}
+		if got := github.created(); len(got) != 0 {
+			t.Errorf("GitHub saw ref creation requests %+v, want none while admitting %s", got, key)
 		}
 	})
 
@@ -2649,27 +2650,30 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	for deadline := time.Now().Add(60 * time.Second); ; {
-		if creates := github.created(); len(creates) > 0 {
-			if want := "refs/heads/legion/" + key; creates[0].ref != want {
-				t.Fatalf("the GitHub stand-in's first create is of %s, want %s", creates[0].ref, want)
-			}
-			readsMu.Lock()
-			read := slices.Clone(reads)
-			readsMu.Unlock()
-			if !slices.Equal(read, []string{"9015"}) {
-				t.Fatalf("the reads of %s's events by id = %v, want one, of the delivered event 9015, and none for the issue view", key, read)
-			}
-			admitted := issueInStore(t, cfg.PostgresDSN, key)
-			if admitted == nil || admitted.Title != viewTitle {
-				t.Fatalf("the admitted record of %s = %+v, want the title %q of Dispatch's view of it", key, admitted, viewTitle)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the GitHub stand-in saw no create of %s's branch", key)
-		}
-		time.Sleep(50 * time.Millisecond)
+	readsMu.Lock()
+	read := slices.Clone(reads)
+	readsMu.Unlock()
+	if !slices.Equal(read, []string{"9015"}) {
+		t.Fatalf("the reads of %s's events by id = %v, want one, of the delivered event 9015, and none for the issue view", key, read)
+	}
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the daemon's store: %v", err)
+	}
+	defer st.Close()
+	// The admission transaction has committed. Check for a queued branch write as well as any
+	// request already sent, so a slow outbox cannot hide a branch write.
+	var title string
+	var queuedBranch bool
+	if err := st.Pool().QueryRow(ctx, `select title, exists (select 1 from outbox where issue = $1 and kind = 'issue_branch')
+		from issues where key = $1`, key).Scan(&title, &queuedBranch); err != nil {
+		t.Fatalf("read the admitted record of %s: %v", key, err)
+	}
+	if title != viewTitle {
+		t.Errorf("the admitted record of %s has title %q, want %q from Dispatch's view", key, title, viewTitle)
+	}
+	if queuedBranch {
+		t.Errorf("admission queued a branch write for %s, want none", key)
 	}
 }
 

@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// booted is the daemon's boot (intake.DaemonBooted). It does four things, in this order.
+// booted is the daemon's boot (intake.DaemonBooted). It does five things, in this order.
 //
 // First, the upgrade's sweep (sweepMerged): an issue of this project that awaits its merge on a
 // pull request already merged is one a release before left there, and the merge will never come
@@ -83,6 +83,9 @@ import (
 // phase's resume task, so its ready writes no second start (readyWorkerTask); a claim behind its
 // entry gets that entry's work, the role of an open look that look, and any other claim no task.
 //
+// Finally, the boot has the core settle the saved join waits in running trees that the fact
+// would not otherwise settle (recoverLegacyJoinWaits).
+//
 // The sweep runs first so the resume reads the trees it closed as lingering. The stop of each task
 // that still has to run a step no role may start, of a role neither the deployment nor the plan in
 // force defines or of a role the plan defines on a model the deployment no longer lists
@@ -144,7 +147,44 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.startReleaseStopped(ctx, tx, owners); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, nil
+	return intake.Result{}, e.recoverLegacyJoinWaits(ctx, tx, owners)
+}
+
+// recoverLegacyJoinWaits finds current tasks still waiting for branch preparation that the
+// daemon no longer performs. Leave issues already set to settle to the normal fact pass;
+// it gives their pending starts to the core before settling. The core still decides whether
+// each saved start can run, using the task's input revisions and child holds in the record.
+func (e *Engine) recoverLegacyJoinWaits(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
+	var candidates []string
+	for _, issue := range owners.issues {
+		if issue.Project != e.cfg.Project || !record.InWorkflow(issue) || record.HeldFor(issue, record.HoldPlanSinks) {
+			continue
+		}
+		if _, runs := owners.running[issue.Tree]; runs {
+			candidates = append(candidates, issue.Key)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	waiting, err := e.store.IssuesWithJoinWaiters(ctx, tx, candidates)
+	if err != nil || len(waiting) == 0 {
+		return err
+	}
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return err
+	}
+	written, ended := record.IssuesWritten(ctx), runs.named()
+	for _, key := range waiting {
+		if slices.Contains(written, key) || slices.Contains(ended, key) || runs.handsOff(key) {
+			continue
+		}
+		if err := pastTheSinksHold(e.coreEvents.Settle(ctx, tx, key, "settle:"+key)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // handBackRefusedStarts has the workflow core start again each start of a step of the project's

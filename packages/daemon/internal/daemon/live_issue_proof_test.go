@@ -493,12 +493,8 @@ func (c *liveClaimant) endTurn() {
 // base as its default branch, and each branch of the proof's repository its also does not answer
 // at a commit (the issue's branch at the pull request's head, any other at liveBaseSHA), at which
 // no role file stands (404), which a launch reads before it composes the role
-// (repositoryRoles.fetch); and the create of a branch (POST /git/refs) with 201, as GitHub answers
-// a new ref (ghbranch.Create): the create of a child's issue branch, or of the branch of an issue
-// that runs again. Anything else is answered 404 unless the proof's also answers it, so a read the
-// proof did not foresee fails the step that waited on it rather than reaching github.com. A
-// liveIssueProof starts it with serveGitHub; late_completion_live_test.go, whose panes are real,
-// starts one of its own.
+// (repositoryRoles.fetch). It answers a ref create for the test's worker commands. An unexpected
+// read fails the step that depends on it rather than reaching GitHub.
 type liveGitHub struct {
 	t      *testing.T
 	url    string

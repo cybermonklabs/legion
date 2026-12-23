@@ -1252,9 +1252,8 @@ type Store interface {
 	// SetStepWait writes what the step at a running task's place waits for, since at;
 	// StepWaitNone with a nil at ends its wait.
 	SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error
-	// WaitForJoin writes that the step at a running task's place waits for the join of its task's
-	// needs, since at, and answers the attempt of that join, one more than the task's last.
-	WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error)
+	// AdvanceJoinAttempt fences a new input snapshot for a running task without changing its wait or saved start.
+	AdvanceJoinAttempt(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (int, error)
 	// ParkLegacyJoin preserves a carried implementation task's start while waiting for inputs again.
 	ParkLegacyJoin(ctx context.Context, tx pgx.Tx, task TaskID) error
 	// KeepWaitedStart writes what the start of the step at a running task's place, which waits for
@@ -1286,10 +1285,6 @@ type Store interface {
 	// task of a plan of one. The generation's task rows are locked first, so two starts at one time
 	// never take one name.
 	AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID) (string, error)
-	// SetJoinResult writes, in place of what the task held, the needs of task whose merge into the
-	// branch the join of its needs is made on GitHub refused as a conflict, and whether GitHub
-	// refused as a conflict the merge of task's join branch into its own branch.
-	SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string, unmerged bool) error
 	// Attestation evidence survives phase clears and is keyed independently for each input.
 	SetPassedHead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error
 	SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, inputs map[string]string) error
@@ -1646,10 +1641,6 @@ type Store interface {
 	// NextDue is the earliest next_at after now among issue's rows of kinds no live lease holds;
 	// false is none. Kinds nil is every kind.
 	NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds []OutboxKind, now time.Time) (time.Time, bool, error)
-	// TaskBranchQueued says whether the outbox still holds a task_branch row of task of issue at
-	// generation that serves the join of attempt, whatever its lease or its next_at: that join has
-	// not ended.
-	TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
 	// TaskAttestationReadQueued fences a computed read to one step entry as well as its join.
 	TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskAttestationRead) (bool, error)
 	// ForwardMergeReadQueued says whether the outbox still holds the forward_merge_read row of issue

@@ -192,7 +192,6 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		// behind, which names that session (store's putClaim queues it).
 		ClaimRelease{},
 		ClaimRelease{Session: "ses-1"},
-		TaskBranch{Generation: 2, Task: "review", Attempt: 3, Heads: map[string]string{"legion/LEGION-208.build": strings.Repeat("a", 40)}},
 		TaskAttestationRead{Generation: 2, Task: "review", Attempt: 3, AttestationPosition: 4, AttestationEntry: 5},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 4, Phase: phase.Planning, Task: "Plan the next change.",
 			StartAt: &StartAt{Bookmark: "legion/LEGION-208", Base: "main"}},
@@ -496,7 +495,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
 	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
-		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindTaskBranch, OutboxKindTaskAttestationRead,
+		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindTaskAttestationRead,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
@@ -535,10 +534,8 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	if got := LaneOf(OutboxKindRetroBound); got != LaneLifecycle {
 		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindRetroBound, got, LaneLifecycle)
 	}
-	for _, kind := range []OutboxKind{OutboxKindTaskBranch, OutboxKindTaskAttestationRead} {
-		if got := LaneOf(kind); got != LaneLifecycle {
-			t.Errorf("LaneOf(%s) = %q, want %q", kind, got, LaneLifecycle)
-		}
+	if got := LaneOf(OutboxKindTaskAttestationRead); got != LaneLifecycle {
+		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindTaskAttestationRead, got, LaneLifecycle)
 	}
 	// A gateway-class mark patch runs on its own lane so it waits behind no launch, suspend or seed
 	// of the lifecycle lane.
@@ -605,7 +602,6 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindLingerClose:              "",
 		OutboxKindIssueSuspend:             "",
 		OutboxKindWorkspaceRemove:          "",
-		OutboxKindTaskBranch:               "",
 		OutboxKindTaskAttestationRead:      "",
 		OutboxKindIssueBundle:              "",
 		OutboxKindIssueRelease:             "",
@@ -1253,12 +1249,8 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 		{name: "a stored gateway-class row with two targets", row: OutboxRow{ID: 75, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","controller":true}`)}, reason: "more than one target"},
 		{name: "a stored gateway-class row with an unknown field", row: OutboxRow{ID: 76, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","high":true}`)}, reason: "unknown field"},
 		{name: "a stored gateway-class row with whitespace in its uid", row: OutboxRow{ID: 77, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","sandboxUid":" uid-1"}`)}, reason: "whitespace"},
-		{name: "a branch preparation with an ancestry-read flag", row: OutboxRow{ID: 69, Kind: OutboxKindTaskBranch, Issue: "LEGION-208",
-			Payload: json.RawMessage(`{"generation":2,"task":"review","attempt":3,"readAttestations":true}`)}, reason: `unknown field "readAttestations"`},
-		{name: "a branch preparation with an attestation position", row: OutboxRow{ID: 70, Kind: OutboxKindTaskBranch, Issue: "LEGION-208",
-			Payload: json.RawMessage(`{"generation":2,"task":"review","attempt":3,"attestationPosition":4}`)}, reason: `unknown field "attestationPosition"`},
-		{name: "a branch preparation with an attestation entry", row: OutboxRow{ID: 71, Kind: OutboxKindTaskBranch, Issue: "LEGION-208",
-			Payload: json.RawMessage(`{"generation":2,"task":"review","attempt":3,"attestationEntry":5}`)}, reason: `unknown field "attestationEntry"`},
+		{name: "a retired branch preparation", row: OutboxRow{ID: 69, Kind: "task_branch", Issue: "LEGION-208",
+			Payload: json.RawMessage(`{"generation":2,"task":"review","attempt":3}`)}, reason: `unknown kind "task_branch"`},
 		{name: "a release's teardown naming the scope only its line uses", row: OutboxRow{ID: 74, Kind: OutboxKindIssueRelease, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"podUid":"pod-a","readScope":"unrecorded"}`)}, reason: "names the scope of its workspace read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

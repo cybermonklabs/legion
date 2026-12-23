@@ -25,14 +25,13 @@
 // names before writing its own work. Every git command in the pod takes the clone's lock.
 // The fixture keeps session files on the pod's disk so a resume can reject a missing file.
 //
-// Each fact of GitHub reaches the daemon through its own reads and its own intake, never through a
-// write to its store. An implementer commits in the directory its task's working copy line names,
-// pushes its branch to the repository, opens its pull request through GitHub's API against the
-// base its task names (main where it names none) and completes; a reviewer's step is a person's
-// approval on the stream at the pull request's head and the reviewer's completion at that head, or
-// a person's request for changes there (requestChanges); a tester reads its working copy and
-// passes; the retro rates the plan; and the merger's step is the merge on GitHub and GitHub's
-// envelope on the stream. The repository answers a pull request's merge state as GitHub answers a
+// GitHub facts reach the daemon through its reads and intake, never through a write to its store.
+// An implementer joins the listed inputs in its task's working copy, commits if the task calls
+// for a change, pushes its branch and opens a pull request through GitHub's API against main.
+// A reviewer sends a person's approval and the reviewer's completion at the pull request's head,
+// or requests changes there (requestChanges). A tester reads its working copy and passes. The
+// retro rates the plan; the merger merges on GitHub and relays GitHub's event to the daemon.
+// The repository answers a pull request's merge state as GitHub answers a
 // clean one (pullAnswers).
 //
 // A failure prints what the rig saw (diagnose): the tasks as the store holds them, the starts, the
@@ -101,10 +100,6 @@ type tasksRig struct {
 	pod *tasksPod
 	// conflicting has tasks a and c each change the one line of x.txt main holds.
 	conflicting bool
-	// omits, where a test sets it before the boot, is a need the fake GitHub leaves out of a join
-	// while it answers as though the need were in it (joinOmission): the stand-in of a GitHub that
-	// lies, which no positive walk sets.
-	omits *joinOmission
 
 	// githubMu guards what serveGitHub writes: merged and unserved.
 	githubMu sync.Mutex
@@ -186,21 +181,23 @@ type takenPrompt struct {
 }
 
 // tasksPlan is an owner's plan of several tasks as the rig writes its plan.md (planText): each
-// task's id in the order the document lists them, the ids of the tasks each needs, and its steps
-// attribute.
+// task's id in document order, the ids of the tasks it needs, its steps and any explicit text.
 type tasksPlan struct {
 	order []string
 	needs map[string][]string
 	steps map[string]string
+	text  map[string]string
 }
 
-// examplePlan is the spec's example plan: a and b run `implementer
-// reviewer` with no key, c needs b, d needs a and c, c and d run `implementer:cd reviewer:r`, and
-// e, which needs d, runs `tester` alone.
+const prepareTaskText = "Prepare the branch from its inputs and open its pull request without changing the tree. Test the resulting tree."
+
+// examplePlan gives e a preparation step before its tester. The reviewers of a through d attest
+// their own tasks, since e's tester now attests e rather than an input task.
 var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": {"b"}, "d": {"a", "c"}, "e": {"d"}},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
-		"d": "implementer:cd reviewer:r", "e": "tester"}}
+		"d": "implementer:cd reviewer:r", "e": "implementer tester"},
+	text: map[string]string{"e": prepareTaskText}}
 
 // newTasksRig readies the owner's rig over a repository whose main holds x.txt with one line
 // (newTasksPodRig), boots its daemon under the Kubernetes runtime's fake (boot) and registers its
@@ -290,8 +287,7 @@ func (r *tasksRig) boot() {
 // session, so nothing in the pod peaks after the registration (supervise's podLoadSettle).
 const tasksRigLoadSettle = time.Millisecond
 
-// planText is the plan.md of p, each task's needs as references to the blocks of the issue's own
-// plan.md, each task's text naming the file its work writes.
+// planText is the plan.md of p, with references to the plan's own blocks for each task's needs.
 func (r *tasksRig) planText(p tasksPlan) string {
 	var text strings.Builder
 	for _, task := range p.order {
@@ -303,7 +299,11 @@ func (r *tasksRig) planText(p tasksPlan) string {
 			}
 			needs = ` needs="` + strings.Join(named, " ") + `"`
 		}
-		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", task, needs, p.steps[task], task, task)
+		body := p.text[task]
+		if body == "" {
+			body = fmt.Sprintf("Write %s.txt, the work of task %s.", task, task)
+		}
+		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\n%s\n:::\n\n", task, needs, p.steps[task], body)
 	}
 	return text.String()
 }
@@ -581,9 +581,7 @@ func (r *tasksRig) podLaunches() ([]tasksPodLaunch, []string) {
 // routes (githubtest.GitRepo), a pull request answered with its merge state (pullAnswers), the open
 // of a pull request with the opened event GitHub sends of it (openPull), the person of the reviews
 // with write access, no review of the reviewer's own, and a GraphQL root that knows no pull
-// request, as the step records' GitHub answers them; and the need a test leaves out of a join
-// (omits), whose merge is answered 204 with nothing merged (mergeDropped) and whose compare with
-// any head is answered ahead (compareFaked). Every other request is a 404, noted for diagnose.
+// request, as the step records' GitHub answers them. Every other request is a 404.
 func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 	r.githubMu.Lock()
 	oldPassControl := r.attestationCompareControl != "" && req.URL.Path == r.attestationCompareControl
@@ -606,10 +604,6 @@ func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 		r.pullAnswers(w, req)
 	case req.Method == http.MethodPost && ofRepo && rest == "/pulls":
 		r.openPull(w, req)
-	case req.Method == http.MethodPost && ofRepo && rest == "/merges" && r.mergeDropped(req):
-		w.WriteHeader(http.StatusNoContent)
-	case req.Method == http.MethodGet && ofRepo && r.compareFaked(rest):
-		_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
 	case r.repo.Handler(w, req):
 	default:
 		r.githubMu.Lock()
@@ -669,14 +663,11 @@ func (r *tasksRig) pullAnswers(w http.ResponseWriter, req *http.Request) {
 
 // openPull is GitHub's open of a pull request: the repository's own answer (githubtest.GitRepo),
 // and, where it opened one (201), the `opened` event GitHub sends of it, put on the run's broker as
-// Envoy relays it (announceOpened) before the answer reaches whoever opened it. GitHub announces
-// every pull request so, an agent's and the one Legion opens for a task no step of which implements
-// (the outbox's openTaskPullRequest) alike. That event is how the daemon records a pull request it
-// opened itself (workflow's pullRequestOpened) before any read of it: the read after a completion
-// is lost to a stop of the daemon (readHandedOff), and the start's read takes no task with no
-// implementer, so without it a review of the joined case's c arrives for a pull request the daemon
-// does not record, and is dropped.
+// Envoy relays it (announceOpened) before the answer reaches the agent that opened it.
 func (r *tasksRig) openPull(w http.ResponseWriter, req *http.Request) {
+	if !strings.HasPrefix(req.Header.Get("Authorization"), "Bearer agent-of-") {
+		r.t.Errorf("the daemon attempted POST %s; only an agent may open a task's pull request", req.URL.Path)
+	}
 	recorded := httptest.NewRecorder()
 	r.repo.Handler(recorded, req)
 	if recorded.Code == http.StatusCreated {
@@ -725,50 +716,9 @@ func (r *tasksRig) announceOpened(opened []byte) error {
 	return err
 }
 
-// joinOmission is a need a join leaves out while the fake GitHub answers as though it were in: a
-// merge into the join branch into of a ref need answers true of, the need's branch or commit, is
-// answered as GitHub answers a base that holds its head already, 204 with nothing merged
-// (mergeDropped), and a compare from such a ref to any head is answered ahead, as of a head that
-// holds it (compareFaked), so the join's own check of its inputs at the head it made finds each in.
-type joinOmission struct {
-	into string
-	need func(ref string) bool
-}
-
-// mergeDropped says whether req, a merge of one branch into another, is a merge of the need a
-// test leaves out of a join into that join branch (omits), by the base and the head its body
-// names, and gives req its body back for the repository to read where it is not.
-func (r *tasksRig) mergeDropped(req *http.Request) bool {
-	if r.omits == nil {
-		return false
-	}
-	body, err := io.ReadAll(req.Body)
-	if err != nil {
-		r.t.Errorf("read the merge %s: %v", req.URL, err)
-		return false
-	}
-	req.Body = io.NopCloser(bytes.NewReader(body))
-	var merge struct {
-		Base string `json:"base"`
-		Head string `json:"head"`
-	}
-	if err := json.Unmarshal(body, &merge); err != nil {
-		return false
-	}
-	return merge.Base == r.omits.into && r.omits.need(merge.Head)
-}
-
-// compareFaked says whether rest, a path under the repository, is a compare from the head of the
-// need a test leaves out of a join (omits), `/compare/<base>...<head>`.
-func (r *tasksRig) compareFaked(rest string) bool {
-	compared, ok := strings.CutPrefix(rest, "/compare/")
-	base, _, ranged := strings.Cut(compared, "...")
-	return r.omits != nil && ok && ranged && r.omits.need(base)
-}
-
-// hub sends one request to the fake GitHub as the agent of task, its bearer naming it, requires
-// want, and decodes the answer into into when it is not nil.
-func (r *tasksRig) hub(task, method, path string, body any, want int, into any) {
+// hub sends a request to the fake GitHub as the named agent. It requires status want and, if
+// into is not nil, decodes the response there.
+func (r *tasksRig) hub(agent, method, path string, body any, want int, into any) {
 	r.t.Helper()
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -778,11 +728,11 @@ func (r *tasksRig) hub(task, method, path string, body any, want int, into any) 
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	request.Header.Set("Authorization", "Bearer agent-of-"+task)
+	request.Header.Set("Authorization", "Bearer agent-of-"+agent)
 	request.Header.Set("Content-Type", "application/json")
 	status, answer := r.send(request)
 	if status != want {
-		r.t.Fatalf("%s %s as the agent of %s = %d %s, want %d", method, path, task, status, answer, want)
+		r.t.Fatalf("%s %s as fixture agent %s = %d %s, want %d", method, path, agent, status, answer, want)
 	}
 	if into != nil {
 		if err := json.Unmarshal(answer, into); err != nil {
@@ -799,6 +749,49 @@ func (r *tasksRig) openPullOf(branch string) int {
 		}
 	}
 	return 0
+}
+
+// prepareLegacyTask simulates an external agent preparing the branch of a stored plan that had
+// no implementation step. The agent uses its own clone and sends a real pull request to the fixture.
+func (r *tasksRig) prepareLegacyTask(c *stepClaimant, step taskStep, inputs ...string) {
+	r.t.Helper()
+	if len(inputs) == 0 {
+		r.t.Fatal("legacy preparation requires at least one input")
+	}
+	clone := r.t.TempDir()
+	r.git.Run(clone, "git", "clone", "--quiet", "--no-checkout", r.repo.Dir(), clone)
+	base := inputs[0]
+	if head := r.repo.Head(r.t, step.branch); head != "" {
+		base = head
+	}
+	r.git.Run(clone, "git", "checkout", "--quiet", "-B", step.branch, base)
+	for _, head := range inputs {
+		r.git.Run(clone, "git", "merge", "--quiet", "--no-edit", head)
+	}
+	r.git.Run(clone, "git", "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
+	agent := "external-prep-" + step.task
+	if r.openPullOf(step.branch) == 0 {
+		r.hub(agent, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{
+			"title": r.key + ": " + step.task, "head": step.branch, "base": "main", "body": "Dispatch: " + r.key,
+		}, http.StatusCreated, nil)
+	}
+	var seen int
+	for _, pull := range r.repo.PullRequests() {
+		if pull.Head != step.branch || pull.State != "open" {
+			continue
+		}
+		seen++
+		if pull.OpenedWith != "agent-of-"+agent {
+			r.t.Fatalf("pull request #%d for %s was opened with %s, want the external agent's credential",
+				pull.Number, step.branch, pull.OpenedWith)
+		}
+	}
+	if seen != 1 {
+		r.t.Fatalf("the external agent left %d open pull requests for %s, want one", seen, step.branch)
+	}
+	if err := r.pod.runWorkingCopy(c.token, step.branch); err != nil {
+		r.t.Fatalf("open the prepared working copy of %s: %v", step.branch, err)
+	}
 }
 
 // ancestor is whether commit is an ancestor of, or is, of, in the repository.
@@ -1156,7 +1149,7 @@ func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 		if from == "<revision>" {
 			from = r.repo.Head(r.t, "main")
 		}
-		r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/git/refs",
+		r.hub(string(c.token), http.MethodPost, "/repos/"+liveRepo+"/git/refs",
 			map[string]string{"ref": "refs/heads/" + branch, "sha": from}, http.StatusCreated, nil)
 	}
 	if branch == claim.IssueBranch(r.key) {
@@ -1321,8 +1314,8 @@ func (r *tasksRig) workOf(task string) map[string]string {
 	return files
 }
 
-// implement works in the directory named in the task. It joins the inputs named in the brief
-// before committing its own work, pushing and opening a pull request.
+// implement works in the directory named in the task, joins its inputs, and pushes and opens its
+// pull request. A preparation-only task publishes the joined tree without a new work commit.
 func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
@@ -1340,13 +1333,16 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 	if _, seen := r.preparedHeads[step.task]; !seen {
 		r.preparedHeads[step.task] = r.inPod(step.dir, "rev-parse", "HEAD")
 	}
-	for path, content := range r.workOf(step.task) {
-		if err := os.WriteFile(filepath.Join(at, path), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
+	preparation := strings.Contains(step.text, prepareTaskText)
+	if !preparation {
+		for path, content := range r.workOf(step.task) {
+			if err := os.WriteFile(filepath.Join(at, path), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
+		r.inPod(step.dir, "add", "--all")
+		r.inPod(step.dir, "commit", "--quiet", "-m", r.key+": the work of task "+step.task)
 	}
-	r.inPod(step.dir, "add", "--all")
-	r.inPod(step.dir, "commit", "--quiet", "-m", r.key+": the work of task "+step.task)
 	r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
 	last := r.inPod(step.dir, "rev-parse", "HEAD")
 	if head := r.repo.Head(t, step.branch); head != last {
@@ -1354,10 +1350,28 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 	}
 	r.lasts[step.task] = last
 	if r.openPullOf(step.branch) == 0 {
-		r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": r.key + ": " + step.task,
+		r.hub(string(c.token), http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": r.key + ": " + step.task,
 			"head": step.branch, "base": "main", "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
 	}
-	req := api.HandoffCompleteRequest{Summary: "implemented task " + step.task, Commit: last}
+	summary := "implemented task " + step.task
+	if preparation {
+		pull := r.openPullOf(step.branch)
+		if pull == 0 {
+			t.Fatalf("task %s's preparation has no open pull request on %s", step.task, step.branch)
+		}
+		r.waitProcessed(fmt.Sprintf("%s-pr-%d-opened", r.cfg.Project, pull))
+		var nextStarted bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from step_starts
+			where issue = $1 and task = $2 and kind = 'step' and place > $3)`, r.key, step.task, step.place).Scan(&nextStarted); err != nil {
+			t.Fatalf("read whether task %s started its next step during preparation: %v", step.task, err)
+		}
+		if nextStarted || c.role != claim.RoleImplementer {
+			t.Fatalf("task %s's preparation ran as %s and the next step had already started=%t; want the implementer before any later step",
+				step.task, c.role, nextStarted)
+		}
+		summary = "prepared the branch and opened its pull request"
+	}
+	req := api.HandoffCompleteRequest{Summary: summary, Commit: last}
 	req.Report = r.report(c.session, "implement")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the completion of the implementer of task %s = %d %s, want 200", step.task, status, body)

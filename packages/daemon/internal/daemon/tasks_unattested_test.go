@@ -3,9 +3,10 @@
 // gives, through register_plan, a plan in which implementation task a has no step that attests it,
 // and register_plan refuses it with the reason that names a and says how to attest it, stores
 // nothing and logs one plan_refused_unattested line; a version that deletes a's only reader while a
-// works is refused, and the reader stays and attests a. The control gives a an independent
-// attesting reader, and the rig drives a through its real facts, its implementer's completion, its
-// retro and the merge, to the issue's end, where a waits for that reader's pass before it is done.
+// works is refused, and the reader stays and attests a without needing its own pull request. The
+// legacy control drives an independent built-in tester on an externally prepared pull request.
+// Both walks take a through its real completion to the issue's merge, with a still passed, not
+// done, when its reader starts.
 // A plan an older release stored with such a task is taken and warned of across a restart where it
 // is given again untouched, and refused where a version changes the task's text or its steps. Each
 // test reads the answer, the daemon's own JSON log and the plan rows of the store, and logs OUTCOME
@@ -39,10 +40,8 @@ var unattestedReason = api.PlanReason{Task: "a", Reason: "task a has no step tha
 
 // unattestedShape is one plan the test gives: plan is version 1; removeWhileAWorks, where set, is
 // the block a later version deletes while a's implementer works, which register_plan is given at
-// version 2; ownerAccepts says c's one step is the owner's acceptance, which the owner's pane works
-// alone (stepClaimant.workAlone), so a walk that reaches it waits for the issue at accepting, gives
-// a the time to be done, and has the owner sign c off, walking on only where the sign-off is taken;
-// control is the plan whose a has an independent attesting reader, which register_plan takes.
+// version 2. ownerAccepts identifies a's own sign-off: it is not an attestation. control keeps a
+// stored plan whose downstream built-in tester attests a.
 type unattestedShape struct {
 	name              string
 	plan              tasksPlan
@@ -57,14 +56,14 @@ var unattestedShapes = []unattestedShape{
 	// b needs a, but b implements, so b's tester attests b alone (record.StoredPlan.AttestedInputs).
 	{name: "reader_attests_itself", plan: tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"b": {"a"}},
 		steps: map[string]string{"a": "implementer", "b": "implementer tester"}}},
-	// Version 1 has c, an integration task whose tester attests a; version 2 deletes c while a works.
-	{name: "version_removes_reader", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
-		steps: map[string]string{"a": "implementer", "c": "tester"}}, removeWhileAWorks: "c"},
-	// c reads a with the owner's acceptance, a step of the type review that attests nothing
-	// (record.AttestingStep).
-	{name: "reader_review_does_not_attest", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
-		steps: map[string]string{"a": "implementer", "c": "acceptance:owner"}}, ownerAccepts: true},
-	// The control: c is an integration task whose tester attests a.
+	// Version 1 has a custom reader of a; version 2 deletes it and makes m depend directly on a.
+	{name: "version_removes_reader", plan: tasksPlan{order: []string{"a", "c", "m"}, needs: map[string][]string{"c": {"a"}, "m": {"c"}},
+		steps: map[string]string{"a": "implementer", "c": "input-check", "m": "implementer tester"},
+		text:  map[string]string{"c": "Check a's committed work and report pass or fail."}}, removeWhileAWorks: "c"},
+	// The owner's acceptance follows the implementer but does not attest its work.
+	{name: "reader_review_does_not_attest", plan: tasksPlan{order: []string{"a"},
+		steps: map[string]string{"a": "implementer acceptance:owner"}}, ownerAccepts: true},
+	// The legacy control: a downstream built-in tester at its original step attests a.
 	{name: "control_independent_attester", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
 		steps: map[string]string{"a": "implementer", "c": "tester"}}, control: true},
 }
@@ -75,18 +74,27 @@ func TestAnImplementationTaskReachesDoneOnlyWithAnIndependentAttestation(t *test
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
 			r := newTasksRig(t, false)
-			artifact := r.document("plan.md", r.planText(shape.plan))
-			before := r.planRecordNow()
-			status, body := r.registerPlan(artifact, 1)
-			refusedAt1 := !shape.control && shape.removeWhileAWorks == ""
-			switch {
-			case refusedAt1 && r.assertUnattestedRefusal(shape.name, 1, status, body, before):
-				if rows := r.taskStates(); len(rows) != 0 {
-					t.Errorf("the refused plan left the tasks %v on %s, want none", rows, r.key)
+			var artifact string
+			if shape.control {
+				r.seedLegacyTasksPlan(shape.plan)
+			} else {
+				text := r.planText(shape.plan)
+				if shape.removeWhileAWorks != "" {
+					text = inputCheckRole + text
 				}
-				return
-			case !refusedAt1 && status != http.StatusOK:
-				t.Fatalf("register_plan version 1 of %s = %d %s, want 200: a has an attesting reader", shape.name, status, body)
+				artifact = r.document("plan.md", text)
+				before := r.planRecordNow()
+				status, body := r.registerPlan(artifact, 1)
+				refusedAt1 := shape.removeWhileAWorks == ""
+				switch {
+				case refusedAt1 && r.assertUnattestedRefusal(shape.name, 1, status, body, before):
+					if rows := r.taskStates(); len(rows) != 0 {
+						t.Errorf("the refused plan left the tasks %v on %s, want none", rows, r.key)
+					}
+					return
+				case !refusedAt1 && status != http.StatusOK:
+					t.Fatalf("register_plan version 1 of %s = %d %s, want 200: a has an attesting reader", shape.name, status, body)
+				}
 			}
 			r.openGate(phase.Implementing)
 			if !r.runAttests() {
@@ -94,9 +102,14 @@ func TestAnImplementationTaskReachesDoneOnlyWithAnIndependentAttestation(t *test
 			}
 			starts := r.takeStarts("a")
 			if shape.removeWhileAWorks != "" {
-				r.editPlan(artifact, map[string]any{"op": "delete", "block": shape.removeWhileAWorks}, 2)
-				before = r.planRecordNow()
-				status, body = r.registerPlan(artifact, 2)
+				p := shape.plan
+				p.order = []string{"a", "m"}
+				p.needs = map[string][]string{"m": {"a"}}
+				if replaced := r.upload("plan.md", inputCheckRole+r.planText(p), r.live(artifact).Token); replaced.id != artifact || replaced.version != 2 {
+					t.Fatalf("the replacement of plan.md stored %+v, want version 2 of %s", replaced, artifact)
+				}
+				before := r.planRecordNow()
+				status, body := r.registerPlan(artifact, 2)
 				if r.assertUnattestedRefusal(shape.name, 2, status, body, before) {
 					if _, kept := r.taskStates()[shape.removeWhileAWorks]; !kept {
 						t.Fatalf("version 2 was refused, and task %s left the plan in force: %v", shape.removeWhileAWorks, r.taskStates())
@@ -108,23 +121,40 @@ func TestAnImplementationTaskReachesDoneOnlyWithAnIndependentAttestation(t *test
 			walkOn := true
 			if shape.ownerAccepts {
 				r.waitPhase(phase.Accepting)
-				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "c's acceptance step to open after its join", func() bool {
-					row := r.taskRows()["c"]
+				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "a's acceptance step to open", func() bool {
+					row := r.taskRows()["a"]
 					return row.open && row.wait == record.StepWaitNone
 				})
-				// A wait, not a check: a has the time to be done before the owner signs c off.
-				_ = testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool { return r.taskStates()["a"] == record.TaskDone })
 				owner := r.worker(claim.RoleArchitect)
 				owner.ownTurn()
 				status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": owner.grant(), "issue": r.key}, false)
 				owner.endTurn()
-				t.Logf("c stands at the owner's acceptance; a is %s with passing attestations %v; the owner's sign-off of c = %d %s",
-					r.taskStates()["a"], r.attestationsOf("a"), status, body)
+				t.Logf("a stands at the owner's acceptance with passing attestations %v; the owner's sign-off = %d %s",
+					r.attestationsOf("a"), status, body)
 				walkOn = status == http.StatusOK
 			}
 			for walkOn && !r.done {
 				c, next := r.nextStep("the next step of " + r.key)
-				r.workStep(c, next)
+				switch {
+				case next.task == "c" && next.phase == string(phase.Testing):
+					r.prepareLegacyTask(c, next, r.lasts["a"])
+					r.workStep(c, next)
+				case next.task == "c" && next.phase == string(phase.Step) && c.role == "input-check":
+					if pull := r.openPullOf(next.branch); pull != 0 {
+						t.Fatalf("c's custom reader got pull request #%d on %s; it reads a's commit directly", pull, next.branch)
+					}
+					head := r.lasts["a"]
+					if got := r.fileAt(head, "a.txt"); got != "the work of task a\n" {
+						t.Fatalf("c read a.txt at %s as %q; want a's committed work", head, got)
+					}
+					req := api.HandoffCompleteRequest{Summary: "a's work passes", Verdict: "pass", Commit: head}
+					if status, body := r.complete(c, req); status != http.StatusOK {
+						t.Fatalf("c's custom reader completion = %d %s, want 200", status, body)
+					}
+					c.endTurn()
+				default:
+					r.workStep(c, next)
+				}
 			}
 			aDone := r.taskStates()["a"] == record.TaskDone
 			passes := r.attestationsOf("a")
@@ -133,9 +163,13 @@ func TestAnImplementationTaskReachesDoneOnlyWithAnIndependentAttestation(t *test
 				t.Errorf("R24: implementation task a reached done with no attestation of it recorded")
 			}
 			if shape.control || shape.removeWhileAWorks != "" {
-				r.assertAWaitedForC()
+				at := phase.Step
+				if shape.control {
+					at = phase.Testing
+				}
+				r.assertAWaitedForC(at)
 				if !aDone || !slices.Equal(passes, []string{"c@1"}) {
-					t.Errorf("a ended done = %v with passing attestations %v, want done and attested by c's tester (c@1)", aDone, passes)
+					t.Errorf("a ended done = %v with passing attestations %v, want done and attested by c's first step (c@1)", aDone, passes)
 				}
 			}
 		})
@@ -355,16 +389,16 @@ func (r *tasksRig) statesOf(task string) string {
 	return out.String()
 }
 
-// assertAWaitedForC fails the test unless a stood passed, not done, when c's tester was taken.
-func (r *tasksRig) assertAWaitedForC() {
+// assertAWaitedForC fails the test unless a stood passed, not done, when c's reader was taken.
+func (r *tasksRig) assertAWaitedForC(at phase.Phase) {
 	r.t.Helper()
 	for _, step := range r.walked {
-		if step.task == "c" && step.phase == string(phase.Testing) {
+		if step.task == "c" && step.phase == string(at) {
 			if got := step.tasks["a"].state; got != record.TaskPassed {
-				r.t.Errorf("a stood %s when c's tester was taken, want passed: a waits for its attester", got)
+				r.t.Errorf("a stood %s when c's reader was taken, want passed: a waits for its attester", got)
 			}
 			return
 		}
 	}
-	r.t.Error("the walk took no tester step of c")
+	r.t.Errorf("the walk took no %s step of c", at)
 }

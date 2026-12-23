@@ -16,9 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Save moves a waiting task into its first step before writing the join wait. A testing task
-// with no implementation waits there while its own branch is prepared from its input.
-func TestAMoveIntoAStepThatWaitsForItsJoinIsSavesToWrite(t *testing.T) {
+// Save writes the entry and its input snapshot before the carrier is allowed to start the step.
+func TestSaveRecordsTheAttesterAttemptAndInputsBeforeStartingTheStep(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Admitted, nil)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -38,7 +37,7 @@ func TestAMoveIntoAStepThatWaitsForItsJoinIsSavesToWrite(t *testing.T) {
 		read := record.ReadAnswered(map[string]string{record.HeadReadKey("a"): "head-a"}, "a", nil)
 		return records.SetJoinedHeads(ctx, tx, issueKey, 7, "a", "head-a", read)
 	})
-	r.carry("join", func(s *workflow.State) {
+	r.carry("attester-attempt", func(s *workflow.State) {
 		if len(s.Tasks) != 2 {
 			t.Fatalf("loaded tasks = %+v, want a and b", loadedTasks(*s))
 		}
@@ -46,14 +45,15 @@ func TestAMoveIntoAStepThatWaitsForItsJoinIsSavesToWrite(t *testing.T) {
 		if b.ID != "b" || b.At != 0 || len(b.Line) == 0 || b.Line[0].Role != workflow.Tester {
 			t.Fatalf("loaded task b = %+v, want it waiting to start at its tester", *b)
 		}
-		b.At, b.State, b.Wait, b.JoinAttempt = 1, workflow.TaskRunning, workflow.WaitJoin, b.JoinAttempt+1
-	}, workflow.Effect{Kind: workflow.EffectJoin, Join: workflow.Join{Task: "b", Attempt: 1, Role: workflow.Tester, Place: 1,
-		Phase: workflow.Testing, From: workflow.Admitted}})
-	if n := r.count(`select count(*) from plan_tasks where issue = $1 and state = 'running' and step_wait = 'join'`, issueKey); n != 1 {
-		t.Fatalf("tasks running and waiting for their join = %d, want 1", n)
+		b.At, b.State, b.JoinAttempt = 1, workflow.TaskRunning, 1
+		b.JoinedInputs = []workflow.Input{{Key: "a", Head: "head-a"}}
+	})
+	if n := r.count(`select count(*) from plan_tasks where issue = $1 and task = 'b' and state = 'running'
+		and position = 1 and step_wait = '' and join_attempt = 1 and joined_head = '' and joined_inputs->>'a' = 'head-a'`, issueKey); n != 1 {
+		t.Fatalf("tasks with the new attestation attempt and saved input = %d, want 1", n)
 	}
-	if got := payloads[record.TaskBranch](r, record.OutboxKindTaskBranch); len(got) != 1 || got[0].Task != "b" || got[0].Attempt != 1 {
-		t.Errorf("queued task branches = %+v, want b's first join", got)
+	if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'task_branch'`, issueKey); n != 0 {
+		t.Errorf("queued task branches = %d, want none", n)
 	}
 }
 

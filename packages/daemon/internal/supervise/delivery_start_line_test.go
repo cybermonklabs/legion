@@ -21,11 +21,10 @@ import (
 // head of that merge's pull request.
 var nextChangeAt = StartAt{Bookmark: "legion/LEGION-209", Base: "main", MergedHead: strings.Repeat("0", 39) + "3"}
 
-// startLine is the command every phase task of the next change opens with.
+// startLine is the opening of each next-change task, through its branch preparation command.
 const startLine = "Start your working copy at this change's branch before you change a file: " +
-	"`legion working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003`. "
-
-const fallbackLabel = "With an older `legion`, this fallback checks out the branch only if origin needs no move: `"
+	"`if legion working-copy --help 2>/dev/null | grep -E '^[[:space:]]*--from[[:space:]]' >/dev/null; then " +
+	"legion working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003; else "
 
 // nextChangeTask is a phase task of a next change of the implementer's issue, generation 6, carrying
 // the start at the issue's branch.
@@ -65,8 +64,8 @@ func TestEveryTaskOfANextChangesGenerationOpensWithItsStartLine(t *testing.T) {
 		"the implementer's send again after a busy answer": sends[1].Message,
 		"the tester's, after the implementer's turn ran":   tester.wantPrompts(1)[0].Message,
 	} {
-		if !opensWith(sent, startLine) || strings.Count(sent, "legion working-copy") != 1 {
-			t.Fatalf("%s task of the next change was sent %q, want it to open with %q and name no other command", name, sent, startLine)
+		if !opensWith(sent, startLine) || strings.Count(sent, "legion working-copy --branch") != 1 {
+			t.Fatalf("%s task of the next change was sent %q, want it to open with %q and one branch preparation command", name, sent, startLine)
 		}
 	}
 
@@ -178,18 +177,90 @@ func TestARestartNeverConfirmsANextChangesTaskNoPromptCarriedByATurnOfTheAgentsO
 	}
 }
 
-// startFallbackOf is the plain jj the start line of a next change's task at at gives a role whose
-// `legion` has no working-copy command, cut from the line as workingCopyLine composes it: what
-// stands between fallbackLabel and the backtick that ends the line's last sentence.
-func startFallbackOf(t *testing.T, at StartAt) string {
+func startCommandOf(t *testing.T, at StartAt) string {
 	t.Helper()
 	line := workingCopyLine(Delivery{Phase: phase.Implementing, StartAt: at})
-	_, rest, labelled := strings.Cut(line, fallbackLabel)
-	fallback, _, closed := strings.Cut(rest, "`.\n\n")
-	if !labelled || !closed || fallback == "" {
-		t.Fatalf("the start line %q gives no plain jj after %q", line, fallbackLabel)
+	_, rest, opened := strings.Cut(line, "`")
+	command, _, closed := strings.Cut(rest, "`")
+	if !opened || !closed || command == "" {
+		t.Fatalf("the start line %q gives no shell command", line)
 	}
-	return fallback
+	return command
+}
+
+func TestTheStartLineSelectsWorkingCopyByCapability(t *testing.T) {
+	t.Parallel()
+	const branch, base = "legion/LEGION-209", "release$channel"
+	l := fixturegit.NewIssueLayout(t, branch, "legion-209")
+	l.Push(l.Head("main"), base)
+	head := l.Push(l.Commit(branch, map[string]string{"change.txt": "before squash\n"}, "the change"), branch)
+	merged := l.SquashMerge(branch, base)
+	l.Push(head, branch)
+	at := StartAt{Bookmark: branch, Base: base, MergedHead: head}
+	cli := `#!/bin/sh
+if [ "$1" = working-copy ] && [ "$2" = --help ]; then
+    printf '  --base string\n  --branch string\n  --merged-head string\n'
+    if [ "$LEGION_TEST_CLI" != old ]; then printf '  --from string\n'; fi
+    exit 0
+fi
+case "$LEGION_TEST_CLI" in
+    old)
+        echo 'old working-copy ran'
+        cd "$LEGION_WORKSPACE" &&
+            jj git fetch --ignore-working-copy --branch "$3" &&
+            exec jj new "$7"
+        ;;
+    current)
+        printf '%s\n' "$@"
+        ;;
+    refused)
+        echo 'working-copy refused' >&2
+        exit 17
+        ;;
+esac
+`
+	if err := execfile.Write(filepath.Join(l.Root, "bin", "legion"), []byte(cli), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(t *testing.T, mode string) (string, error) {
+		t.Helper()
+		return l.Shell("export LEGION_TEST_CLI=" + mode + "; " + startCommandOf(t, at))
+	}
+	parent := func() string {
+		return l.Do(l.Issue, l.JJ, "log", "--no-graph", "-r", "@-", "-T", "commit_id", "--ignore-working-copy")
+	}
+	t.Run("old CLI on the pre-squash branch", func(t *testing.T) {
+		before := parent()
+		out, err := run(t, "old")
+		if strings.Contains(out, "old working-copy ran") {
+			t.Fatalf("the start line ran the old working-copy on origin's pre-squash branch: %s", out)
+		}
+		if err == nil || !strings.Contains(out, "Use a newer Legion binary") || parent() != before || l.Head(branch) != head {
+			t.Fatalf("start on the pre-squash branch = %v (%s), parent %s, origin %s; want upgrade instruction, parent %s and origin %s",
+				err, out, parent(), l.Head(branch), before, head)
+		}
+	})
+	t.Run("current CLI receives the exact arguments", func(t *testing.T) {
+		out, err := run(t, "current")
+		want := "working-copy\n--branch\n" + branch + "\n--base\n" + base + "\n--merged-head\n" + head
+		if err != nil || strings.TrimSpace(out) != want {
+			t.Fatalf("current working-copy received %q (%v), want %q", out, err, want)
+		}
+	})
+	t.Run("current CLI failure does not run the fallback", func(t *testing.T) {
+		l.Push(merged, branch)
+		out, err := run(t, "refused")
+		var exited *exec.ExitError
+		if !errors.As(err, &exited) || exited.ExitCode() != 17 || strings.TrimSpace(out) != "working-copy refused" {
+			t.Fatalf("a refused working-copy returned %v (%q), want exit 17 and its own diagnostic", err, out)
+		}
+	})
+}
+
+// startFallbackOf runs the command the task gives a role with no working-copy command in its binary.
+func startFallbackOf(t *testing.T, at StartAt) string {
+	t.Helper()
+	return "legion() { return 127; }; " + startCommandOf(t, at)
 }
 
 // A role whose image's `legion` has no working-copy command, in a pod the release before made,
@@ -304,13 +375,12 @@ func TestTheStartLineGivesEachValueAsOneShellWord(t *testing.T) {
 	t.Parallel()
 	at := nextChangeAt
 	at.Base = "release$channel"
-	line := workingCopyLine(Delivery{Phase: phase.Implementing, StartAt: at})
-	_, rest, _ := strings.Cut(line, "`legion ")
-	command, _, closed := strings.Cut(rest, "`")
-	if !closed {
-		t.Fatalf("the start line %q gives no `legion` command", line)
-	}
-	sh := exec.CommandContext(testwait.Context(t), "sh", "-c", `set -- `+command+`; printf '%s\n' "$@"`)
+	command := startCommandOf(t, at)
+	sh := exec.CommandContext(testwait.Context(t), "sh", "-c", `
+legion() {
+    if [ "$2" = --help ]; then printf '  --from string\n'; else printf '%s\n' "$@"; fi
+}
+`+command)
 	sh.Env = []string{"PATH=" + os.Getenv("PATH")}
 	read, err := sh.Output()
 	if want := strings.Join([]string{"working-copy", "--branch", at.Bookmark, "--base", at.Base, "--merged-head", at.MergedHead}, "\n") + "\n"; err != nil || string(read) != want {

@@ -76,8 +76,8 @@
 //   - stop, notice, post, role_message, tell: the engine's queue of each row (Engine.Enqueue), behind
 //     any start the apply queued; a notice carries the role and phase the core names, else its
 //     place's.
-//   - late_review, read_attestations, join: the failed report to the input's worker and, if it
-//     shares an active return, that return's task text; the ancestry read unless queued already;
-//     the join's task_branch row and the start it holds.
+//   - late_review, read_attestations, start_carried_task: the failed report to the input's worker
+//     and, if it shares an active return, that return's task text; the ancestry read unless already
+//     queued; and a step's start on the input revisions the core just saved.
 //   - refuse: answered in the result (AnswerOf). open, close and moot: kept for the composed step.
 package workflowcore

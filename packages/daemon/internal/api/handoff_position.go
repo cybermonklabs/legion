@@ -61,8 +61,6 @@ import (
 // the pull request is read by them (handoffPosition). workerRole is the role of that run, "" where
 // the claim runs none (stepRole), and plan the issue's stored plan at its generation, nil where it
 // has none.
-// base is the required non-default branch of the task's pull request (StoredPlan.BaseOf).
-// Tasks with no joined inputs retain their existing stacked-branch behavior.
 // refused is each start of a plan's task the engine refused that the core still owes
 // (workflowcore.RefusedStarts), read for the owed route alone: rule 7a reads them (stands).
 type completionPosition struct {

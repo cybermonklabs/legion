@@ -93,8 +93,7 @@ type Walk struct {
 	// of it started. None where the run has no plan rows.
 	Wait      record.StepWait
 	WaitSince *time.Time
-	// JoinAttempt is the attempt of the join the step waits for, or last waited for
-	// (record.PlanTask.JoinAttempt): the task_branch row of that join names it.
+	// JoinAttempt fences an ancestry read or identifies a legacy start still waiting for its join.
 	JoinAttempt int
 	// Version is the version of the plan in force (record.StoredPlan.Version): where the plan came
 	// from, its document and its number, which the run's plan node names (planNode); zero where
@@ -533,9 +532,8 @@ func mergeForwardStands(w Walk, place record.TaskPlace) bool {
 // left stays left. The issue's write keeps verifying over the done its tasks derive
 // (derivedStanding).
 //
-// A first start records the implementation task's inputs; a task without implementation can
-// instead wait for the branch preparation that opens its pull request.
-// Every other move clears the old wait. A move of another task does not end an existing merge
+// The task's first start saves its input revisions; every move clears the old wait.
+// A move of another task does not end an existing merge
 // verification. Closing or leaving the run ends it through the merging task or endTasks.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
 	issue, w := &s.issue, &s.walk
@@ -555,24 +553,28 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		return fmt.Errorf("move task %s of %s to %s at %+v: that place of its line %v runs as %q", w.Task, issue.Key, to, place, w.Line, derived)
 	}
 	if place != w.Place || state != w.State {
-		starts := state == record.TaskRunning && (w.State == record.TaskWaiting || w.State == record.TaskStopped)
+		stopped := w.State == record.TaskStopped
+		starts := state == record.TaskRunning && (w.State == record.TaskWaiting || stopped)
 		if err := e.store.MoveTask(ctx, tx, s.taskID, place, state); err != nil {
 			return err
 		}
 		w.Place, w.State, w.HoldOriginUnknown, w.Wait, w.WaitSince = place, state, false, record.StepWaitNone, nil
 		s.run = record.StepRef{}
-		switch {
-		case starts && s.plan.Implements(w.Task):
+		if starts {
 			if err := e.snapshotTaskInputs(ctx, tx, s); err != nil {
 				return err
 			}
-		case starts && joinsNeeds(*w, issue.Key):
-			since := e.now()
-			attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
-			if err != nil {
-				return err
+		}
+		if starts && s.plan.TaskAttestations && !s.plan.Implements(w.Task) {
+			row, _ := s.plan.TaskOf(w.Task)
+			if stopped || row.Counts.Pass > 0 {
+				// A stopped attester may have waited at no act for its inputs to pass again.
+				attempt, err := e.store.AdvanceJoinAttempt(ctx, tx, issue.Key, issue.Generation, w.Task)
+				if err != nil {
+					return err
+				}
+				w.JoinAttempt = attempt
 			}
-			w.Wait, w.WaitSince, w.JoinAttempt = record.StepWaitJoin, &since, attempt
 		}
 	}
 	if issue.OwnState == record.IssueVerifying && !w.Merges {
@@ -641,11 +643,6 @@ func ownStateAfter(own record.IssueState, tasks []Walk) record.IssueState {
 // the one writer keeps (putStanding) is read or written here.
 func (e *Engine) runningAt(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, hold *record.Hold) ([]record.RunningStep, error) {
 	return e.store.RunningSteps(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold})
-}
-
-// joinsNeeds includes a task's new branch and every task with prerequisites.
-func joinsNeeds(w Walk, key string) bool {
-	return w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0
 }
 
 // readRunning refreshes the steps at the task's canonical standing.

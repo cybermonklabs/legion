@@ -15,12 +15,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+const inputCheckRole = ":::plan_role{#input-check type=\"testing\"}\nCheck the input revisions and report pass or fail.\n:::\n\n"
+
+func (r *tasksRig) giveTasksPlanWithInputCheck(p tasksPlan) {
+	r.t.Helper()
+	r.registeredRunning(r.document("plan.md", inputCheckRole+r.planText(p)), 1)
+}
+
 // threeOfOneRole is the plan of the check: tasks a, b and c need nothing and each has one step of
-// the role implementer with no key, and task d, `tester`, needs the three, so the plan has the one
-// last task this release takes (plan.Supported's single sink).
+// the role implementer with no key. Task d needs the three and attests their work without a pull
+// request, giving the plan one last task (plan.Supported's single sink).
 var threeOfOneRole = tasksPlan{order: []string{"a", "b", "c", "d"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": nil, "d": {"a", "b", "c"}},
-	steps: map[string]string{"a": "implementer", "b": "implementer", "c": "implementer", "d": "tester"}}
+	steps: map[string]string{"a": "implementer", "b": "implementer", "c": "implementer", "d": "input-check"}}
 
 // Check p9-three-of-one-role (v-three-of-one-role). Once Legion takes the plan, the three steps run
 // at one time: the first step of each of a, b and c is given before any of them is done, and the
@@ -39,7 +46,7 @@ var threeOfOneRole = tasksPlan{order: []string{"a", "b", "c", "d"},
 func TestThreeTasksOfOneRoleRunAtOneTime(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
-	r.giveTasksPlan(threeOfOneRole)
+	r.giveTasksPlanWithInputCheck(threeOfOneRole)
 	r.openGate(phase.Implementing)
 	r.noStepWaitsForItsAgent("a", "b", "c")
 	starts := r.takeStarts("a", "b", "c")

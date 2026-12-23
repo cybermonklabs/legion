@@ -12,13 +12,11 @@ import (
 
 // A daemon upgraded over a record whose answered ancestry read holds its digest alone, as a release
 // before the compared inputs were stored beside the digest wrote it, judges that read through its
-// loader. The plan: a implements, and its own tester attests it, since Legion refuses a task no step
-// attests; b implements and needs a; c tests b. So b's read finds a at its head and a's attestation
-// by its tester, at step 2, at that head. The walk waits until b's read
-// is answered and no read of b is queued, so no row of the old read can run after the boot and write
-// the answer again; stops the daemon; rewrites b's stored read of the plan generation it reads, as
-// such a release wrote it, its compared inputs removed; reads that row back while the daemon is
-// stopped; and boots the daemon and walks to the end.
+// loader. The older plan: a implements, and its own tester attests it; b implements and needs a;
+// c uses an externally prepared pull request to test b. So b's read finds a and its step 2
+// attestation at a's head. The walk waits until b's read is answered and none is queued, so the
+// old read cannot write its answer again. It stops the daemon, rewrites b's stored read without
+// the compared inputs, reads that row back, then boots the daemon and walks to the end.
 //   - The digest of the inputs the read found (a and its attestation at a's head): the loader takes
 //     the read as known for those inputs, which are the inputs b needs, so b finishes with no fresh
 //     read; its stored read is left as the earlier release wrote it.
@@ -41,7 +39,7 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			r := newTasksRig(t, false)
-			r.giveTasksPlan(tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"b": {"a"}, "c": {"b"}},
+			r.seedLegacyTasksPlan(tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"b": {"a"}, "c": {"b"}},
 				steps: map[string]string{"a": "implementer tester", "b": "implementer", "c": "tester"}})
 			r.openGate(phase.Implementing)
 			r.walkOn(func() bool { return r.took("b", phase.Implementing) == 1 })
@@ -84,7 +82,13 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 			for _, agent := range r.claims {
 				agent.reconnect()
 			}
-			r.walkOn(nil)
+			for !r.done {
+				agent, step := r.nextStep("the next step after the restart")
+				if step.task == "c" && step.phase == string(phase.Testing) {
+					r.prepareLegacyTask(agent, step, r.lasts["b"])
+				}
+				r.workStep(agent, step)
+			}
 			if states := r.taskStates(); states["a"] != record.TaskDone || states["b"] != record.TaskDone || states["c"] != record.TaskDone {
 				t.Fatalf("the walk ended with the tasks %v, want each done", states)
 			}

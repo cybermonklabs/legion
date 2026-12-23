@@ -46,10 +46,8 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 		if err := records.SetJoinedHeads(ctx, tx, root.Key, 1, "c", "joined-1", inputs); err != nil {
 			return err
 		}
-		if _, err := records.WaitForJoin(ctx, tx, root.Key, 1, "c", stepClock); err != nil {
-			return err
-		}
-		return records.SetStepWait(ctx, tx, root.Key, 1, "c", record.StepWaitNone, nil)
+		_, err = records.AdvanceJoinAttempt(ctx, tx, root.Key, 1, "c")
+		return err
 	})
 	assertAttestationRun(t, pool, root.Key, root.Generation)
 	// The issue branch must hold only the task's pull request, not the generic root #42.
@@ -87,6 +85,7 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 	apply := applyFactsRaw(t, pool, engine)
 	failed := completedBy(t, root.Key, claim.RoleTester, "tester", "c", "fail")
 	failed.Commit, failed.FailedTasks = "joined-1", []string{"a"}
+	failed.Entry = taskRoleRun(t, pool, engine, root.Key, "c", claim.RoleTester).Entry.Entry
 	mustTake(t, "C's failed read", completeRaw(t, pool, engine, "failed-c", failed))
 	if !strings.Contains(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")[0].Task, "head-a") {
 		t.Fatal("A's return omitted the rejected input head")
@@ -114,34 +113,34 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 	aPull := pulls[44]
 	mustTake(t, "A's corrected pull request", apply("fixed-a-push", intake.PullRequestSynchronized{
 		Repo: aPull.Repo, Number: aPull.Number, Branch: aPull.Branch, Before: aPull.HeadSHA, HeadSHA: fix.Commit}))
-	mustTake(t, "A's fix", completeRaw(t, pool, engine, "fixed-a", fix))
-	tasks = tasksOf(t, pool, engine, root.Key)
-	if tasks["a"].PassedHead != "fixed-a" || tasks["b"].PassedHead != "head-b" || tasks["c"].StepWait != record.StepWaitJoin || tasks["c"].JoinAttempt != 2 {
-		t.Fatalf("C did not wait for a new join of the fixed input: %+v", tasks)
-	}
-	if len(startsOfTask(t, pool, root.Key, claim.RoleTester, "c")) != 0 || len(startsOfTask(t, pool, root.Key, claim.RoleReviewer, "c")) != 0 {
-		t.Fatal("C restarted its tester before the join, or started its reviewer before the test")
-	}
-	joined := intake.TaskJoined{Issue: root.Key, Generation: 1, Task: "c", Branch: tasks["c"].BranchOf(root.Key), Needs: []string{"a", "b"}, Attempt: 1, Head: "joined-1"}
-	mustTake(t, "the stale join", apply("old-join", joined))
-	if tasksOf(t, pool, engine, root.Key)["c"].StepWait != record.StepWaitJoin || len(startsOfTask(t, pool, root.Key, claim.RoleTester, "c")) != 0 {
-		t.Fatal("a stale join released C")
-	}
-	var stored *record.StoredPlan
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var err error
-		stored, err = records.Plan(t.Context(), tx, root.Key, 1)
-		return err
-	})
-	joined.Attempt, joined.Head = tasks["c"].JoinAttempt, "joined-2"
-	joined.SourceHeads, _ = stored.JoinInputs("c")
-	joined.Inputs = maps.Clone(joined.SourceHeads)
 	cPull.HeadSHA = "joined-2"
 	seedPR(t, pool, cPull)
-	mustTake(t, "the corrected join", apply("new-join", joined))
+	mustTake(t, "A's fix", completeRaw(t, pool, engine, "fixed-a", fix))
+	tasks = tasksOf(t, pool, engine, root.Key)
+	c := tasks["c"]
+	wantInputs := map[string]string{"a": "fixed-a", "b": "head-b"}
+	if tasks["a"].PassedHead != "fixed-a" || tasks["b"].PassedHead != "head-b" ||
+		c.StepWait != record.StepWaitNone || c.JoinAttempt != 2 || c.JoinedHead != "" || !maps.Equal(c.JoinedInputs, wantInputs) {
+		t.Fatalf("C did not resume from the fixed input revisions: %+v", c)
+	}
+	if rows := joinRowsOf(t, pool, root.Key); len(rows) != 0 {
+		t.Fatalf("C's restart queued daemon branch preparation: %v", rows)
+	}
+	if starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "c"); len(starts) != 0 {
+		t.Fatalf("C's restart started the sequential reviewer before its tester passed: %+v", starts)
+	}
+	joined := intake.TaskJoined{Issue: root.Key, Generation: 1, Task: "c", Branch: c.BranchOf(root.Key),
+		Needs: []string{"a", "b"}, Attempt: 1, Head: "joined-1"}
+	mustTake(t, "the obsolete branch result", apply("old-join", joined))
+	if got := tasksOf(t, pool, engine, root.Key)["c"]; got.JoinAttempt != 2 || got.JoinedHead != "" || !maps.Equal(got.JoinedInputs, wantInputs) {
+		t.Fatalf("the obsolete preparation result replaced the restart's snapshot: %+v", got)
+	}
 	resumed := startsOfTask(t, pool, root.Key, claim.RoleTester, "c")
 	if len(resumed) != 1 || resumed[0].FreshSession || startClaim(t, root.Key, resumed[0]) != agentClaim(t, root.Key, "tester") {
 		t.Fatalf("C's tester was not resumed once in its own session: %+v", resumed)
+	}
+	if run := taskRoleRun(t, pool, engine, root.Key, "c", claim.RoleTester); run.Entry.Entry != failed.Entry+1 {
+		t.Fatalf("C's restart entry = %d; want the entry after %d", run.Entry.Entry, failed.Entry)
 	}
 	deliverStart(t, pool, root.Key, "c", claim.RoleTester)
 	var evidence []record.Attestation
@@ -155,6 +154,13 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 	}
 	passed := completedBy(t, root.Key, claim.RoleTester, "tester", "c", "pass")
 	passed.Commit, passed.HandoffRecord = "joined-2", "fixed-test-report"
+	passed.Entry = taskRoleRun(t, pool, engine, root.Key, "c", claim.RoleTester).Entry.Entry
+	passed.AttestationRead = &intake.AttestationRead{Task: "c", Position: 1, Entry: passed.Entry, Attempt: c.JoinAttempt - 1,
+		Head: passed.Commit, Inputs: wantInputs}
+	if stale := completeRaw(t, pool, engine, "passed-c", passed); stale.Refusal == nil || stale.Refusal.Code != "ATTESTATION_STALE_READ" || !stale.Unspent {
+		t.Fatalf("C's corrected test with an earlier attempt's ancestry read = %+v; want an unspent stale-read refusal", stale)
+	}
+	passed.AttestationRead.Attempt = c.JoinAttempt
 	mustTake(t, "the corrected test", completeRaw(t, pool, engine, "passed-c", passed))
 	if tasksOf(t, pool, engine, root.Key)["c"].Place != stepPlace(2) || len(startsOfTask(t, pool, root.Key, claim.RoleReviewer, "c")) != 1 {
 		t.Fatal("the passing test did not start C's sequential reviewer")

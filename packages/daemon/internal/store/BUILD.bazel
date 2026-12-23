@@ -45,7 +45,6 @@ go_library(
         "scoped.go",
         "state_events.go",
         "store.go",
-        "task_branch_heads.go",
         "tree_lifecycle.go",
         "update_asks.go",
         "volume_notices.go",
@@ -95,6 +94,7 @@ go_test(
     ] + glob(["testdata/**"]),  # keep
     deadline = 900,  # keep
     embed = [":store"],
+    embedsrcs = ["task_preparation_precheck.sql"],
     services = ["postgres"],
     # Each shard has its own PostgreSQL server and can run in a separate CI leg.
     shards = 12,  # keep

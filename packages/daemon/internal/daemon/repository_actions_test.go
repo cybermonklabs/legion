@@ -159,7 +159,7 @@ func TestARowQueuedBeforeTheFillActsOnTheFilledRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gitHub, _, err := runner.branchClient(t.Context(), issue)
+	gitHub, err := runner.branchClient(t.Context(), issue)
 	if err != nil {
 		t.Fatal(err)
 	}

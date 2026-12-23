@@ -123,14 +123,8 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// the merger alone), so it records no head. Only a step's pass records one: a merge or a close
 	// into done, whose place is no step, rewrites neither head.
 	//
-	// The owner's sign-off of a task that implements nothing falls back, last, on the head its join
-	// recorded (record.PlanTask.JoinedHead, taskJoined): a planner's report names no commit, and a
-	// task has no pull request where its branch holds nothing its base lacks (the outbox's
-	// openTaskPullRequest), so without the fallback the head would be empty, which SetPassedHead
-	// refuses. Such a task must need a task (plan's noImplementer), so it always joins, and its join
-	// records a head on a plan that attests. The fallback is last so that after a merge forward the
-	// head the reviewer approved, the pull request's new one, is passed rather than the joined one
-	// (LEGION, 2026-12-20 04:37:26Z).
+	// On an old non-implementing task, owner sign-off can still pass the recorded joined head.
+	// Prefer the approval and pull request heads so a merge forward uses the commit reviewed.
 	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
 		last, implements := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
 		implemented := implements && last.Position == w.Place.Position

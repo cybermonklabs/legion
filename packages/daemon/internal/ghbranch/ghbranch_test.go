@@ -2,7 +2,6 @@ package ghbranch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -17,25 +16,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
 const baseCommit = "c0ffee0123456789abcdef0123456789abcdef01"
 
-// github stands in for GitHub's repository, ref, branch creation and compare endpoints. Any
-// request the fixture does not serve fails the test.
+// github serves repository and ref reads. Any other request fails the test.
 type github struct {
 	refs          map[string]string
 	defaultBranch string
 	fullName      string
-	create        func() (int, string)
-	compared      map[string]string
-	answer        func(r *http.Request) (status int, body string, ok bool)
 	mu            sync.Mutex
 	read          []string
-	creates       []map[string]string
-	compares      []string
 	authorized    []string
 }
 
@@ -46,15 +37,7 @@ func (g *github) serve(t *testing.T) string {
 		g.authorized = append(g.authorized, r.Header.Get("Authorization"))
 		g.mu.Unlock()
 	}, Handle: func(w http.ResponseWriter, r *http.Request) {
-		if g.answer != nil {
-			if status, body, ok := g.answer(r); ok {
-				w.WriteHeader(status)
-				_, _ = io.WriteString(w, body)
-				return
-			}
-		}
 		branch, isRef := strings.CutPrefix(r.URL.Path, "/repos/acme/widgets/git/ref/heads/")
-		basehead, isCompare := strings.CutPrefix(r.URL.Path, "/repos/acme/widgets/compare/")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets":
 			g.reading(r.URL.Path)
@@ -74,28 +57,6 @@ func (g *github) serve(t *testing.T) string {
 				return
 			}
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/`+branch+`","object":{"sha":"`+commit+`","type":"commit"}}`)
-		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/git/refs":
-			var body map[string]string
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Errorf("decode the create: %v", err)
-			}
-			g.mu.Lock()
-			g.creates = append(g.creates, body)
-			g.mu.Unlock()
-			status, answer := g.create()
-			w.WriteHeader(status)
-			_, _ = io.WriteString(w, answer)
-		case r.Method == http.MethodGet && isCompare:
-			g.mu.Lock()
-			g.compares = append(g.compares, basehead+"?"+r.URL.RawQuery)
-			g.mu.Unlock()
-			status, found := g.compared[basehead]
-			if !found {
-				t.Errorf("unexpected compare %s", basehead)
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			_, _ = io.WriteString(w, `{"status":"`+status+`","ahead_by":1,"behind_by":1}`)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -116,32 +77,10 @@ func (g *github) reads() []string {
 	return slices.Clone(g.read)
 }
 
-// The branch starts at the base branch the caller names, whatever its name: a default branch with a
-// slash reads as one ref path, and the create names its commit.
-func TestCreateMakesTheBranchAtTheNamedBase(t *testing.T) {
-	for _, base := range []string{"develop", "release/v7.1"} {
-		t.Run(base, func(t *testing.T) {
-			g := &github{refs: map[string]string{base: baseCommit}, create: func() (int, string) { return http.StatusCreated, `{}` }}
-			if err := Create(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", base, nil); err != nil {
-				t.Fatalf("Create: %v", err)
-			}
-			if got := g.reads(); !slices.Equal(got, []string{"/repos/acme/widgets/git/ref/heads/" + base}) {
-				t.Fatalf("read %v, want the base ref alone", got)
-			}
-			if got := g.creates[0]["sha"]; got != baseCommit {
-				t.Fatalf("created at %s, want %s", got, baseCommit)
-			}
-		})
-	}
-}
-
 const decoyCommit = "dec0de0123456789abcdef0123456789abcdef02"
 
-// A branch name git accepts (`git check-ref-format --branch`) may hold characters a URL reads as
-// its own syntax: `#` starts a fragment and `%` an escape. The base is read as that one ref and no
-// other, so a ref those characters would turn it into, at another commit (decoy), is never where
-// the branch starts, and a base the URL cannot carry unescaped is read all the same.
-func TestCreateReadsABaseWhoseNameHoldsURLSyntaxAsItself(t *testing.T) {
+// A branch name can contain URL syntax. The read must not resolve another ref.
+func TestHeadReadsARefWhoseNameContainsURLSyntax(t *testing.T) {
 	for _, tc := range []struct{ base, decoy string }{
 		{"release#stable", "release"},
 		{"release%2Fstable", "release/stable"},
@@ -149,15 +88,16 @@ func TestCreateReadsABaseWhoseNameHoldsURLSyntaxAsItself(t *testing.T) {
 		{"hotfix/#12", "hotfix/"},
 	} {
 		t.Run(tc.base, func(t *testing.T) {
-			g := &github{refs: map[string]string{tc.base: baseCommit, tc.decoy: decoyCommit}, create: func() (int, string) { return http.StatusCreated, `{}` }}
-			if err := Create(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", tc.base, nil); err != nil {
-				t.Fatalf("Create at %q: %v", tc.base, err)
+			g := &github{refs: map[string]string{tc.base: baseCommit, tc.decoy: decoyCommit}}
+			got, err := Head(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"), tc.base)
+			if err != nil || got != baseCommit {
+				t.Fatalf("Head(%q) = %q, %v; want %s, not %q's %s", tc.base, got, err, baseCommit, tc.decoy, decoyCommit)
 			}
 			if got := g.reads(); !slices.Equal(got, []string{"/repos/acme/widgets/git/ref/heads/" + tc.base}) {
 				t.Fatalf("read %q, want the ref %q alone", got, tc.base)
 			}
-			if got := g.creates[0]["sha"]; got != baseCommit {
-				t.Fatalf("created at %s, want %q's %s, not %q's %s", got, tc.base, baseCommit, tc.decoy, decoyCommit)
+			if want := []string{"Bearer installation-token"}; !slices.Equal(g.authorized, want) {
+				t.Fatalf("read with authorization %q, want the installation token", g.authorized)
 			}
 		})
 	}
@@ -234,92 +174,6 @@ func TestADefaultBranchReadGitHubRateLimitsCarriesTheLimit(t *testing.T) {
 	}
 }
 
-// The branch starts at the base's own commit, whatever the base's tree holds: no role of the issue
-// has run yet, and nothing a role reads comes from the branch's tree, since every phase's handoff
-// is a record on the issue's Dispatch issue rather than a file on the branch (sjawhar/legion#2354).
-// Create reads the base's ref and creates the branch there, and reads, posts or commits no tree:
-// the fake answers nothing else. CreateAt creates the branch at the commit it is handed and reads
-// nothing, so the commit the base stands at now (a decoy) is never where it starts. A branch GitHub
-// already has is left where it is and reported with no error; a create GitHub refused is reported
-// as its error.
-func TestCreateMakesTheBranchAtTheBaseOrLeavesTheOneGitHubHas(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		want   string
-	}{
-		{name: "created", status: http.StatusCreated, body: `{"ref":"refs/heads/legion/WIDGETS-12","object":{"sha":"` + baseCommit + `"}}`},
-		{name: "already exists", status: http.StatusUnprocessableEntity,
-			body: `{"message":"Reference already exists","documentation_url":"https://docs.github.com/rest/git/refs#create-a-reference","status":"422"}`},
-		{name: "refused", status: http.StatusForbidden,
-			body: `{"message":"Resource not accessible by integration","status":"403"}`,
-			want: `create refs/heads/legion/WIDGETS-12 on acme/widgets at ` + baseCommit +
-				`: GitHub answered POST /git/refs with 403: {"message":"Resource not accessible by integration","status":"403"}`},
-		{name: "another 422", status: http.StatusUnprocessableEntity,
-			body: `{"message":"Reference update failed","status":"422"}`,
-			want: `create refs/heads/legion/WIDGETS-12 on acme/widgets at ` + baseCommit +
-				`: GitHub answered POST /git/refs with 422: {"message":"Reference update failed","status":"422"}`},
-	} {
-		for _, form := range []struct {
-			name string
-			// main is the commit the fake's main stands at.
-			main  string
-			reads []string
-			// create creates legion/WIDGETS-12 through api.
-			create func(api string) error
-		}{
-			{name: "Create from main", main: baseCommit, reads: []string{"/repos/acme/widgets/git/ref/heads/main"}, create: func(api string) error {
-				return Create(context.Background(), widgets(api), ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", "main", nil)
-			}},
-			{name: "CreateAt the commit", main: decoyCommit, create: func(api string) error {
-				return CreateAt(context.Background(), widgets(api), ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", baseCommit, nil)
-			}},
-		} {
-			t.Run(tc.name+"/"+form.name, func(t *testing.T) {
-				g := &github{refs: map[string]string{"main": form.main}, create: func() (int, string) { return tc.status, tc.body }}
-				api := g.serve(t)
-
-				err := form.create(api)
-
-				if got := errorText(err); got != tc.want {
-					t.Fatalf("the create's error = %q, want %q", got, tc.want)
-				}
-				if got := g.reads(); !slices.Equal(got, form.reads) {
-					t.Fatalf("read %v, want %v", got, form.reads)
-				}
-				want := map[string]string{"ref": "refs/heads/legion/WIDGETS-12", "sha": baseCommit}
-				if len(g.creates) != 1 || len(g.creates[0]) != 2 || g.creates[0]["ref"] != want["ref"] || g.creates[0]["sha"] != want["sha"] {
-					t.Fatalf("creates = %v, want one of %v", g.creates, want)
-				}
-				for _, authorization := range g.authorized {
-					if authorization != "Bearer installation-token" {
-						t.Fatalf("a request authorized as %q, want the installation token", authorization)
-					}
-				}
-			})
-		}
-	}
-}
-
-// A base GitHub does not show is refused before anything is created, naming its answer.
-func TestCreateRefusesARepositoryWhoseBaseItCannotRead(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			t.Errorf("unexpected %s %s after the base could not be read", r.Method, r.URL.Path)
-		}
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"message":"Not Found","status":"404"}`+"\n")
-	}))
-	t.Cleanup(server.Close)
-
-	err := Create(context.Background(), widgets(server.URL), ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", "release/v7.1", nil)
-
-	if want := `read refs/heads/release/v7.1 of acme/widgets: GitHub answered GET /git/ref/heads/release/v7.1 with 404: {"message":"Not Found","status":"404"}`; errorText(err) != want {
-		t.Fatalf("Create error = %q, want %q", errorText(err), want)
-	}
-}
-
 // widgets is acme/widgets's REST API under api, called with the installation token.
 func widgets(api string) githubrest.Client {
 	return githubrest.Client{Token: "installation-token", API: githubrest.RepositoryAPI(api, ghrepo.MustParse("acme/widgets"))}
@@ -330,57 +184,4 @@ func errorText(err error) string {
 		return ""
 	}
 	return err.Error()
-}
-
-// The ref name passes the rules the caller hands Create, and no others. With the fixture's rules
-// (leakguardtest), a branch naming the fixture's invented host is refused before anything is
-// sent: GitHub is asked for nothing, no ref is created, and the refusal shows the ref name the
-// rule matched. A clean name of the same shape is created. With no rules, a deployment that names
-// no rule file, the same branch is created, even where the process's environment points
-// LEGION_PRIVATE_NAME_RULES_FILE at the fixture's file: the rules are what the daemon compiled at
-// boot, never a file the environment the create runs in names.
-func TestCreateRunsTheDeploymentsRules(t *testing.T) {
-	rules, err := leakguard.LoadRules([]byte(leakguardtest.Rules))
-	if err != nil {
-		t.Fatalf("compile the fixture rules: %v", err)
-	}
-	branch := "legion/" + leakguardtest.RulesHost
-
-	t.Run("refused with the rules", func(t *testing.T) {
-		g := &github{refs: map[string]string{"main": baseCommit}, create: func() (int, string) { return http.StatusCreated, `{}` }}
-		api := g.serve(t)
-
-		err := Create(context.Background(), widgets(api), ghrepo.MustParse("acme/widgets"), branch, "main", rules)
-
-		var refused *leakguard.Refusal
-		if !errors.As(err, &refused) {
-			t.Fatalf("Create of a branch naming the fixture's host = %v, want a leak guard refusal", err)
-		}
-		want := []string{"the ref name: " + leakguardtest.RulesHostClass + `: matched "` + leakguardtest.RulesHost + `" on line 1: "refs/heads/` + branch + `"`}
-		if !slices.Equal(refused.Lines, want) {
-			t.Errorf("the report is %q, want %q", refused.Lines, want)
-		}
-		if len(g.creates) != 0 || len(g.reads()) != 0 {
-			t.Errorf("GitHub was asked for %v and created %v, want nothing of either", g.reads(), g.creates)
-		}
-
-		if err := Create(context.Background(), widgets(api), ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", "main", rules); err != nil {
-			t.Fatalf("Create of a clean branch name: %v", err)
-		}
-		if len(g.creates) != 1 || g.creates[0]["ref"] != "refs/heads/legion/WIDGETS-12" || g.creates[0]["sha"] != baseCommit {
-			t.Errorf("creates = %v, want the one clean ref at the base", g.creates)
-		}
-	})
-
-	t.Run("created with none", func(t *testing.T) {
-		t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
-		g := &github{refs: map[string]string{"main": baseCommit}, create: func() (int, string) { return http.StatusCreated, `{}` }}
-
-		if err := Create(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"), branch, "main", nil); err != nil {
-			t.Fatalf("Create with no rules: %v", err)
-		}
-		if len(g.creates) != 1 || g.creates[0]["ref"] != "refs/heads/"+branch || g.creates[0]["sha"] != baseCommit {
-			t.Errorf("creates = %v, want the branch at the base", g.creates)
-		}
-	})
 }

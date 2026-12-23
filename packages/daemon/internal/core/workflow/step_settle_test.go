@@ -81,8 +81,6 @@ func ownObjectFaults(s, next State, effects []Effect) []string {
 			}) {
 				faults = append(faults, "it ended a run OpenRuns does not hold: "+encoded(e.Step))
 			}
-		case EffectJoin:
-			task = e.Join.Task
 		case EffectStartCarriedTask:
 			task = e.CarriedTask
 		case EffectOweTask, EffectOweEntry, EffectAwaitAgent, EffectAwaitChildren:
@@ -233,9 +231,9 @@ func settleSequences() []sequence {
 
 	carried := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, MovedAt: 100,
 		Tasks: []Task{{ID: "c", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester}}, At: 1, State: TaskRunning,
-			Wait: WaitJoin, JoinAttempt: 2, JoinUnqueued: true}}}
+			Wait: WaitJoin, JoinAttempt: 2}}}
 	joined := with(carried, func(s *State) {
-		s.Tasks[0].JoinUnqueued = false
+		s.Tasks[0].Wait = ""
 		s.LastEffect = 1
 	})
 
@@ -244,7 +242,6 @@ func settleSequences() []sequence {
 		s.Tasks[0].Line = []LineStep{{Phase: Implementing, Role: Implementer, Implements: true}}
 		s.Tasks[0].Needs = []string{"a"}
 		s.Tasks[0].JoinedHead = "old-head"
-		s.Tasks[0].JoinUnqueued = false
 		s.Tasks = append(s.Tasks, Task{ID: "a", State: TaskDone, PassedHead: "head-a"})
 	})
 	startedImplementation := with(carriedImplementation, func(s *State) {
@@ -451,14 +448,11 @@ func settleSequences() []sequence {
 			steps:   []step{unchanged(300, with(held, func(s *State) { s.OutOfWorkflow = true }))},
 		},
 		{
-			name: "a settle joins again, at its own attempt, the issue's own task whose join wait a re-admission carried, keeping the start " +
-				"its row keeps, and a second settle joins nothing",
-			control: "the carried join is never made; or it raises the attempt; or it writes a start of its own over the kept one; or the " +
-				"next settle makes it again",
-			start: carried,
+			name:    "a settle starts a carried non-implementing task without changing its attempt, once",
+			control: "the carried start is never made, raises the attempt, or starts again on the next settle",
+			start:   carried,
 			steps: []step{
-				{NewSettle(300), joined, []Effect{{ID: 1, Kind: EffectJoin, Join: Join{Task: "c", Attempt: 2, Role: Tester, Place: 1,
-					Phase: Testing, Carried: true}}}},
+				{NewSettle(300), joined, []Effect{{ID: 1, Kind: EffectStartCarriedTask, CarriedTask: "c"}}},
 				unchanged(400, joined),
 			},
 		},
@@ -476,12 +470,6 @@ func settleSequences() []sequence {
 			control: "a legacy wait starts even though an input has gone back to work",
 			start:   regressedInputs,
 			steps:   []step{{NewSettle(300), waitingForInputs, nil}, unchanged(400, waitingForInputs)},
-		},
-		{
-			name:    "a settle joins nothing where the issue's generation already queued the join",
-			control: "the join is made whatever the issue's generation queued",
-			start:   with(carried, func(s *State) { s.Tasks[0].JoinUnqueued = false }),
-			steps:   []step{unchanged(300, with(carried, func(s *State) { s.Tasks[0].JoinUnqueued = false }))},
 		},
 		{
 			name:    "a settle joins nothing where the issue's wait on its open children holds the task's start",
@@ -618,5 +606,35 @@ func settleSequences() []sequence {
 			start:   owedLingering,
 			steps:   []step{{NewSettle(300), owedEnded(owedLingering), owedEndEffects}},
 		},
+	}
+}
+
+func TestSettleResumesALegacyAttesterWaitOnceItsInputsAreReady(t *testing.T) {
+	t.Parallel()
+	s := State{Attests: true, Tasks: []Task{
+		{ID: "a", State: TaskRunning, Line: []LineStep{{Phase: Implementing, Implements: true}}},
+		{ID: "c", State: TaskRunning, At: 1, Wait: WaitJoin, JoinAttempt: 4, Needs: []string{"a"},
+			Line: []LineStep{{Phase: Testing, Role: Tester, Attests: true, Claim: cTester}}, AgentHeldByChildren: true},
+	}}
+	checkWait := func(s State, effects []Effect) {
+		t.Helper()
+		c := s.Tasks[1]
+		if c.At != 1 || c.Wait != WaitJoin || c.JoinAttempt != 4 || len(effects) != 0 {
+			t.Fatalf("unavailable task = %+v with %v; want its existing wait at step 1, attempt 4, and no work", c, effects)
+		}
+	}
+	s, effects := Step(s, NewSettle(100))
+	checkWait(s, effects)
+	s.Tasks[1].AgentHeldByChildren = false
+	s, effects = Step(s, NewSettle(200))
+	checkWait(s, effects)
+	s.Tasks[0].State, s.Tasks[0].PassedHead = TaskDone, "head-a"
+	s, effects = Step(s, NewSettle(300))
+	c := s.Tasks[1]
+	if c.At != 1 || c.Wait != "" || c.JoinAttempt != 4 || !slices.Equal(c.JoinedInputs, []Input{{Key: "a", Head: "head-a"}}) {
+		t.Errorf("recovered task = %+v; want step 1 at attempt 4 with pinned head-a and no wait", c)
+	}
+	if len(effects) != 1 || effects[0].ID != 1 || effects[0].Kind != EffectStartCarriedTask || effects[0].CarriedTask != "c" {
+		t.Errorf("recovery effects = %+v; want one launch of c and no branch preparation", effects)
 	}
 }

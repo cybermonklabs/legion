@@ -383,18 +383,6 @@ func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	return err
 }
 
-// requeueJoin never starts a second session. It uses the normal join/start boundary and carries
-// the waiting start unchanged, including its report. A superseded fact starts nothing.
-func (e *Engine) requeueJoin(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
-	s, _ := scopeOn(issue, stored, task.Task)
-	attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, task.Task, e.now())
-	if err != nil {
-		return err
-	}
-	s.walk.Wait, s.walk.JoinAttempt = record.StepWaitJoin, attempt
-	return e.startWaited(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), task.WaitedStart, startMarks{})
-}
-
 // mergeAttested runs before arrive: a move can take an already-merged PR and start its retro.
 // The task that merges stands as merged at its gate once its own pull request merged: no read of
 // its head can send merged work back, so its gate opens on the other tasks alone, and asks no read

@@ -72,13 +72,10 @@
 //     for one), "verifying" or "done"; Pass, the count of its
 //     returns; and, from plan_tasks, what attestation reads: Needs, the tasks it needs; PassedHead,
 //     the head of its last own pass; JoinedInputs, the input revisions saved at start and later
-//     covered by the task's ancestry read; JoinedHead, the head covered by that read or by
-//     branch preparation; JoinAttempt, the fence of that work; Wait, what its step waits for ("" nothing,
+//     covered by the task's ancestry read; JoinedHead, the head of the last pass or the head
+//     covered by the read; JoinAttempt, the fence of that work; Wait, what its step waits for ("" nothing,
 //     "join", "agent" or "attestation"), or, for a passed task or a running one that waited for
 //     its attestation, "verifying": the verifying of another task holds its rejoin or its return;
-//     JoinBlocked, whether branch preparation left conflicts for a task without implementation;
-//     JoinUnqueued, whether such a task is waiting for branch preparation with no task_branch
-//     row for its generation and attempt;
 //     PullState, PullHead and PullMergeForward, the pull request of its own branch and the record's
 //     merge-forward ask on it (as PullRequest.MergeForward); PullMergedIntoIssueBase, that the
 //     pull request merged into another issue's branch or a join branch, which is no merge of the
@@ -355,12 +352,9 @@
 //   - read_forward: Forward asks, of a Task's own open pull request, whether only merges of main
 //     lead From the head of a pass of the task To the head the pull request holds (the engine's
 //     ReadForward, a Carry read of record.ForwardMergeRead), which that pass waits for.
-//   - join: Join asks the join of a task's needs at its new Attempt and holds its step's start
-//     until the join is made: the Task, the Role, Place and Phase of its step, the phase From the
-//     move left, moved back, and the Reason the start carries. A join a settle makes again is
-//     Carried, at the task's own Attempt, and so is the rejoin of a task whose step never started,
-//     at its new Attempt: the start the task's row keeps stands, and the join names no From,
-//     MovedBack or Reason.
+//   - start_carried_task: CarriedTask is the task whose step starts after its input revisions are
+//     saved. A restart that replaces its previous work sets RestartFrom and RestartReason; a
+//     recovered legacy wait or a step that never ran keeps its saved start.
 //   - end_step, report_step and rate_retro: Step asks for a write to the Dispatch step record of one
 //     run, named by its Task, Place, Role, Claim and Entry: end_step, the end a move gave the run
 //     (its Result, the place it ReturnedTo, its completion's Record and the Commit it ends at), or
@@ -397,7 +391,7 @@
 // nothing). A Settle emits the attestation settle's effects first; then, for each run it ends, in
 // OpenRuns' order, the withdrawal of the task still owed for that run and the run's end_step; then
 // the release of its held retro, as an entry emits it, or the retro-held notice of a hold that
-// still holds it; then each carried join. A SettleStart emits, for each run it ends, in OpenRuns'
+// still holds it; then any remaining reads and returns, and starts recovered from legacy waits. A SettleStart emits, for each run it ends, in OpenRuns'
 // order, the withdrawal of the task still owed for that run and the run's end_step, and nothing
 // else. A report whose key the runner spent never reaches Step: the runner answers it
 // HANDOFF_ALREADY_RECORDED itself. A merger's repeat its receipt says was taken is refused 409
@@ -855,9 +849,6 @@
 //     moved back, with no reason and no notice of the move, carrying the report of its last step:
 //     that step's row's Version, Role, Session, Commit as Head, Verdict, Summary, Report as Body and
 //     Record, under its phase's handoff word where the step's role writes that record.
-//   - Where Lingers is false, a running task without implementation whose Wait is join,
-//     JoinUnqueued and not AgentHeldByChildren gets a replacement branch-preparation operation
-//     (join, Carried), retaining its attempt and saved start.
 //   - Where Attests and Lingers is false, each task of the state this pass begins with whose work is
 //     not on main (a merge into another issue's branch is no merge of its work), that passed or
 //     merges and waits for attestation at the merge's gate, that has an implementation step and
@@ -882,8 +873,9 @@
 //     pass went stale, its work not on main, is rejoined as the attestation settle rejoins a task
 //     where its line has a step (rejoinAttester: back at its first attesting place, its owed tasks
 //     withdrawn as entry
-//     superseded, its Pass and JoinAttempt raised, its round cleared but for Completed and Verdict,
-//     its join asked). Each iteration reads the state this pass began with to decide these cases.
+//     superseded, its Pass and JoinAttempt raised, its round cleared but for the data rejoinedRow
+//     keeps, and its step started on saved input revisions). Each iteration reads the state this
+//     pass began with to decide these cases.
 //     Where a task of that state verifies, an eligible return is held instead; rejoinAttester holds
 //     an eligible rejoin while a task verifies. A held passed task, or a running task waiting for
 //     attestation, waits for that verifying ("verifying"); the settle that finds none verifying

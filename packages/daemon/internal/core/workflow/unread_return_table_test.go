@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -97,9 +98,9 @@ func TestUnreadReturnTable(t *testing.T) {
 	inputRunning := unreadNoRun(PullRequestOpen)
 	inputRunning.Tasks[0].State = TaskRunning
 	rejoined := unreadAttesterTask()
-	rejoined.State, rejoined.Wait, rejoined.Pass, rejoined.JoinAttempt = TaskRunning, WaitJoin, 1, 1
+	rejoined.State, rejoined.JoinedHead, rejoined.Pass, rejoined.JoinAttempt = TaskRunning, "", 1, 1
 	gateRejoined := unreadGateAttester()
-	gateRejoined.Wait, gateRejoined.Pass, gateRejoined.JoinAttempt = WaitJoin, 1, 1
+	gateRejoined.Wait, gateRejoined.JoinedHead, gateRejoined.Pass, gateRejoined.JoinAttempt = "", "", 1, 1
 	for _, c := range []struct {
 		name   string
 		start  State
@@ -109,7 +110,6 @@ func TestUnreadReturnTable(t *testing.T) {
 		kinds  []EffectKind
 		failed *FailedInput
 		read   *ReadInputs
-		join   *Join // the join's Task, Attempt and Place
 	}{
 		{name: "no_run_returns", start: unreadNoRun(PullRequestOpen), task: 1,
 			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
@@ -127,14 +127,14 @@ func TestUnreadReturnTable(t *testing.T) {
 			want: Task{State: TaskRunning, At: 1, Wait: WaitAttestation}, kinds: []EffectKind{EffectReadInputs},
 			read: &ReadInputs{Task: "m", Attempt: 0, Position: 1, Entry: 1}},
 		{name: "attester_no_run_rejoins", start: unreadAttester(false), task: 1,
-			want: rejoined, whole: true, kinds: []EffectKind{EffectJoin}, join: &Join{Task: "t", Attempt: 1, Place: 1}},
+			want: rejoined, whole: true, kinds: []EffectKind{EffectStartCarriedTask}},
 		{name: "attester_run_is_read", start: unreadAttester(true), task: 1,
 			want: unreadAttesterTask(), whole: true, kinds: []EffectKind{EffectReadInputs},
 			read: &ReadInputs{Task: "t", Attempt: 0, Position: 1, Entry: 1}},
 		// Row 10 of Main9982.lean: m implements nothing and waits at its merge's gate, with no read and no
 		// run: the settle joins m again, at its attesting place, waiting for the join of attempt 1.
 		{name: "gate_attester_no_run_rejoins", start: unreadGateAttesterState(false), task: 1,
-			want: gateRejoined, whole: true, kinds: []EffectKind{EffectJoin}, join: &Join{Task: "m", Attempt: 1, Place: 1}},
+			want: gateRejoined, whole: true, kinds: []EffectKind{EffectStartCarriedTask}},
 		// The control: the same with m's run: no rejoin, nothing emitted.
 		{name: "gate_attester_run_waits", start: unreadGateAttesterState(true), task: 1,
 			want: unreadGateAttester(), whole: true, kinds: []EffectKind{}},
@@ -170,11 +170,8 @@ func TestUnreadReturnTable(t *testing.T) {
 			if c.read != nil && effects[0].Inputs != *c.read {
 				t.Errorf("the settle asked the read %+v, want %+v", effects[0].Inputs, *c.read)
 			}
-			if c.join != nil {
-				if j := effects[0].Join; j.Task != c.join.Task || j.Attempt != c.join.Attempt || j.Place != c.join.Place {
-					t.Errorf("the settle asked the join of %s at attempt %d, place %d; want %s, %d, %d", j.Task, j.Attempt,
-						j.Place, c.join.Task, c.join.Attempt, c.join.Place)
-				}
+			if slices.Contains(c.kinds, EffectStartCarriedTask) && effects[0].CarriedTask != task.ID {
+				t.Errorf("the settle started %s, want %s", effects[0].CarriedTask, task.ID)
 			}
 		})
 	}

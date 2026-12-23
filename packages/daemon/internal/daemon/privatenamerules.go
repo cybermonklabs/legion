@@ -33,11 +33,8 @@ func readPrivateNameRulesFile(namedBy, path string) (string, error) {
 	return string(content), nil
 }
 
-// compilePrivateNameRules compiles content, the rule file at path as boot read it
-// (readPrivateNameRulesFile), with the guard's own loader (leakguard.LoadRules), refused naming
-// namedBy and the file as a file that cannot be read is. A file the guard cannot run would refuse
-// every write of every role and every branch create of the daemon; it refuses the boot instead,
-// and `legion config check` with it, where the operator reads why once.
+// compilePrivateNameRules validates the rule file with the same loader the roles use.
+// Boot and `legion config check` name the setting and file if the loader refuses it.
 func compilePrivateNameRules(namedBy, path, content string) (*leakguard.RuleSet, error) {
 	rules, err := leakguard.LoadRules([]byte(content))
 	if err != nil {

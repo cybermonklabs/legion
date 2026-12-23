@@ -46,7 +46,7 @@ func beforeRejoin(linked bool) State {
 func rejoined(t *testing.T, linked bool) State {
 	t.Helper()
 	s, effects := Step(beforeRejoin(linked), NewSettle(200))
-	if c := s.Tasks[1]; c.Wait != WaitJoin || c.JoinAttempt != 2 || c.Pass != 1 || len(effects) == 0 || effects[len(effects)-1].Kind != EffectJoin {
+	if c := s.Tasks[1]; c.Wait != "" || c.JoinAttempt != 2 || c.Pass != 1 || len(effects) == 0 || effects[len(effects)-1].Kind != EffectStartCarriedTask {
 		t.Fatalf("setup: the settle left c = %+v with %v; want it joined again at attempt 2", c, kindsOf(effects))
 	}
 	return s
@@ -89,7 +89,7 @@ func TestAnUnreportedTesterRowIsNotRejoined(t *testing.T) {
 		Rows:  []Row{{Task: "m", Place: 1, Role: Tester, Completed: 5, Verdict: VerdictPass}},
 		Runs:  []Run{{Task: "m", Place: 1, Role: Tester, Claim: "t", Entry: 1, Given: true, Phase: Testing}}}
 	out, effects := Step(s, NewSettle(300))
-	if m := out.Tasks[0]; m.Wait == WaitJoin || m.JoinAttempt != 0 || slices.Contains(kindsOf(effects), EffectJoin) {
+	if m := out.Tasks[0]; m.JoinAttempt != 0 || slices.Contains(kindsOf(effects), EffectStartCarriedTask) {
 		t.Errorf("the settle of m left it wait %q, attempt %d (%v); want it not joined again: a tester's row is no kept completion",
 			m.Wait, m.JoinAttempt, kindsOf(effects))
 	}
@@ -139,8 +139,8 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 			t.Logf("after a passed again: effects %v; a = %+v; c = state %s, place %d, wait %q, pass %d, join attempt %d, joined head %q, joined inputs %v; c's reviewer's row: commit %q, record %q, completed %d, verdict %q, decision %+v; owed %v; held starts %v",
 				kindsOf(effects), out.Tasks[0], c.State, c.At, c.Wait, c.Pass, c.JoinAttempt, c.JoinedHead, c.JoinedInputs, end.Commit,
 				end.Record, end.Completed, end.Verdict, end.Decision, out.Owed, out.AgentWaiters)
-			if c.Wait != WaitJoin || c.JoinAttempt != 3 || c.State != TaskRunning || c.At != 1 ||
-				len(effects) == 0 || effects[len(effects)-1].Kind != EffectJoin {
+			if c.Wait != "" || c.JoinAttempt != 3 || c.State != TaskRunning || c.At != 1 ||
+				len(effects) == 0 || effects[len(effects)-1].Kind != EffectStartCarriedTask {
 				t.Fatalf("after a passed again, c = %+v (%v); want it joined again at attempt 3", c, kindsOf(effects))
 			}
 			want := Row{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Completed: 50, Decision: tc.held}

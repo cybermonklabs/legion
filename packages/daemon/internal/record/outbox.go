@@ -33,7 +33,6 @@ const (
 	OutboxKindLingerClose         OutboxKind = "linger_close"
 	OutboxKindIssueSuspend        OutboxKind = "issue_suspend"
 	OutboxKindWorkspaceRemove     OutboxKind = "workspace_remove"
-	OutboxKindTaskBranch          OutboxKind = "task_branch"
 	OutboxKindTaskAttestationRead OutboxKind = "task_attestation_read"
 	OutboxKindCheckWake           OutboxKind = "check_wake"
 	OutboxKindCheckLook           OutboxKind = "check_look"
@@ -250,7 +249,7 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindTaskBranch, OutboxKindTaskAttestationRead, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindTaskAttestationRead, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
@@ -357,9 +356,8 @@ func OutboxLanes() []OutboxLane {
 // anything then (supervise.Deps.ProjectReleaseHolds), an
 // issue's pod deleted after its close (issue_suspend), a linger's close and its workspace's
 // removal (linger_close, workspace_remove), the bound of a retro after a close (retro_bound), a
-// gate's seed (gate_seed), two reads of Dispatch (pending_basis_seed, reparent_seed), the
-// preparation of a pull request for a task with no implementation step (task_branch) and the
-// independent ancestry read (task_attestation_read). A start or a notice one queues is held. A
+// gate's seed (gate_seed), two reads of Dispatch (pending_basis_seed, reparent_seed), and the
+// ancestry read (task_attestation_read). A start or a notice one queues is held. A
 // `pause_stop` that runs while the release holds suspends a role the release has not stopped yet
 // with the idle release's source, which the release's own suspension then takes over
 // (supervise's suspensionRank), and leaves a role the release stopped as it stands, ending its
@@ -1037,12 +1035,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindStateBoot:
 		value := StateBoot{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindTaskBranch:
-		value := TaskBranch{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

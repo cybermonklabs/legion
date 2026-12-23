@@ -118,18 +118,9 @@ func mergingEngineAt(now time.Time) *Engine {
 	}, nil, testCore)
 }
 
-// applyFacts is applyFactsRaw that then ends the join of each task whose step waits for one
-// (joinsEndAll), as the outbox's row of that join ends it: a task that starts on a branch of its
-// own starts its step when its join ends, so a test whose fact starts such a task reads the plan
-// as the start left it once the join ended. A test of the wait itself applies its facts raw.
+// applyFacts applies a fact and lets the real workflow settle.
 func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
-	raw := applyFactsRaw(t, pool, engine)
-	return func(id string, fact intake.Fact) intake.Result {
-		t.Helper()
-		result := raw(id, fact)
-		joinsEndAll(t, pool, engine)
-		return result
-	}
+	return applyFactsRaw(t, pool, engine)
 }
 
 // applyFactsRaw applies each fact to pool through engine, failing the test on an error, and
@@ -164,9 +155,7 @@ func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id str
 // joins its start waits for ended after it, as applyFacts gives every other fact.
 func complete(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) intake.Result {
 	t.Helper()
-	result := completeRaw(t, pool, engine, id, fact)
-	joinsEndAll(t, pool, engine)
-	return result
+	return completeRaw(t, pool, engine, id, fact)
 }
 
 // completeRaw is complete with the joins left waiting, as applyFactsRaw leaves them.

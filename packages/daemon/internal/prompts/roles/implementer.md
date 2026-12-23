@@ -8,6 +8,8 @@
 
 ## Workflow
 
+If the architect assigned you only pull request preparation, use the branch and input commands in your brief. Use the Implement App to push the prepared branch and open the pull request. Mark it ready. In the `implement` handoff, put the pull request URL in `note` and its pushed commit in `head`. Follow this procedure instead of the implementation review and checks below. The original steps judge the work after your handoff.
+
 These steps follow the steps above. A reviewer step in your task's `Steps:` line is the review step that follows yours in "one whole-branch review". Where it names none, the fresh reader of "one whole-branch review" is `task(agent="fresh-reader")`.
 
 7. **REQUIRED: a result for each non-CI `before_merge` check.** Run it on its named surface. The negative control breaks the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Record it with `dispatch result`. A unit test is no result. A pass is the standing-pass answer in `dispatch results` at every required head.

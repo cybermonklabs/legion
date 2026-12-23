@@ -24,8 +24,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -219,7 +221,8 @@ func (l *issueBranchAfterMergeLive) mergedRow(issue walkIssue, at time.Time) rec
 		MergedIntoIssueBase: intoIssue, MergedAsOwn: !intoIssue, Failing: []string{}}
 }
 
-// In the own-merge case the reporter must accept the merged head even with no branch on origin.
+// An own-merge retry must not be told to recreate the deleted branch. The reporter must accept
+// the merged head while that branch is absent on origin.
 func (l *issueBranchAfterMergeLive) ownMerge() {
 	t := l.t
 	issue := l.issues[0]
@@ -227,11 +230,11 @@ func (l *issueBranchAfterMergeLive) ownMerge() {
 	merged, branch := l.merges[issue.key], claim.IssueBranch(issue.key)
 	l.note("before the boot: %s's pull request #%d squash-merged into main at head %s as %s, %s deleted on origin with refs/pull/%d/head at %s; the record holds #%d merged into main, into no other issue's branch",
 		issue.key, issue.number, merged.head, merged.mergeSHA, branch, issue.number, merged.head, issue.number)
-	implementer, _ := l.startTask()
+	implementer, prompt := l.startTask()
 	tip := l.origin.Head(t, branch)
 	l.note("%s's implementer took its task; origin's branches: %s", issue.key, l.originBranches())
 	workspace := l.workspace(issue.key)
-	l.standOnMergedHead(workspace, issue.key, merged.head)
+	l.standOnMergedHead(workspace, workspace, issue.key, merged.head)
 	report := string(headBody(issue.key, "implement", merged.head))
 	l.fixture.Run(workspace, "jj", "-R", workspace, "git", "fetch")
 	l.note("workspace %s, a colocated clone of origin, stands on @- %s after the fetch of the merged head into a tag, jj git import and jj new; the implement report names head %s; jj git fetch run",
@@ -241,6 +244,12 @@ func (l *issueBranchAfterMergeLive) ownMerge() {
 	var failures []string
 	if tip != "" {
 		failures = append(failures, fmt.Sprintf("origin holds %s at %s after the implementer took its task, want no such branch", branch, tip))
+	}
+	command := "legion working-copy --branch " + branch
+	for _, line := range strings.Split(prompt.Message, "\n") {
+		if strings.Contains(line, command+" --from ") || strings.Contains(line, command+" --base ") {
+			failures = append(failures, fmt.Sprintf("the delivered retry brief offers to recreate deleted ref refs/heads/%s: %s", branch, line))
+		}
 	}
 	if err := reportsAt(outcome, merged.head, report); err != nil {
 		failures = append(failures, err.Error())
@@ -267,7 +276,7 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	merged, branch := l.merges[issue.key], claim.IssueBranch(issue.key)
 	l.note("before the boot: %s's pull request #%d merged into %s at head %s as the merge commit %s, %s kept on origin at %s; the record holds #%d merged into %s's branch (MergedIntoIssueBase)",
 		issue.key, issue.number, merged.base, merged.head, merged.mergeSHA, branch, merged.head, issue.number, carrier.key)
-	implementer, _ := l.startTask()
+	implementer, prompt := l.startTask()
 	tip := l.origin.Head(t, branch)
 	l.note("%s's implementer took its task; origin's branches: %s", issue.key, l.originBranches())
 	workspace := l.workspace(issue.key)
@@ -283,6 +292,9 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	var failures []string
 	if tip != merged.head {
 		failures = append(failures, fmt.Sprintf("origin holds %s at %q after the implementer took its task, want it still at %s", branch, tip, merged.head))
+	}
+	if command := "legion working-copy --branch " + branch + " --from "; !strings.Contains(prompt.Message, command) {
+		failures = append(failures, fmt.Sprintf("the delivered brief for a merge into another issue has no branch preparation %q", command))
 	}
 	if err := reportsAt(outcome, merged.head, report); err != nil {
 		failures = append(failures, err.Error())
@@ -317,17 +329,30 @@ func (l *issueBranchAfterMergeLive) nextChange() {
 	if tip := l.origin.Head(t, branch); tip != "" {
 		t.Fatalf("origin holds %s at %s before the agent prepares it, want no branch", branch, tip)
 	}
-	dir := l.workspace(issue.key)
-	l.standOnMergedHead(dir, issue.key, merged.head)
+	ws := l.nextChangeWorkspace(issue.key)
+	l.standOnMergedHead(ws.Dir, ws.Clone, issue.key, merged.head)
+	if parent := l.standing(ws.Dir); parent != merged.head {
+		t.Fatalf("the working copy stands on %s before preparation, want the previous pull request's head %s", parent, merged.head)
+	}
 	base := l.origin.Head(t, merged.base)
-	// The fixture plays the agent's remote ref creation; the real working copy follows it.
-	l.fixture.Run(l.origin.Dir(), "git", "update-ref", "refs/heads/"+branch, base)
-	started, err := workspace.StartAtBranch(func(args ...string) (string, error) {
-		out, err := l.fixture.Try(dir, args...)
-		return strings.TrimSpace(out), err
-	}, "jj", dir, branch, merged.base, merged.head)
-	if head := l.standing(dir); err != nil || started.At != base || head != base {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	began := time.Now()
+	run := func(args ...string) (string, error) {
+		return workspace.RunCommand(ctx, procgroup.NoReaper, time.Minute, began, l.fixture.Env, ws.Dir, nil, args)
+	}
+	// Stand in for the role's authenticated gh command with the existing GitHub fixture.
+	roleGitHub := githubrest.Client{API: l.github.url, Token: "fixture-implementer"}
+	create := func(repo, ref, commit string) (bool, error) {
+		return false, roleGitHub.Post(ctx, "/repos/"+repo+"/git/refs", map[string]string{"ref": ref, "sha": commit}, nil)
+	}
+	start := workspace.WorkingCopyStart{Branch: branch, Base: merged.base, MergedHead: merged.head}
+	started, err := start.Prepare(run, create, "git", "jj", ws.Dir)
+	if head := l.standing(ws.Dir); err != nil || !started.Moved || started.At != base || head != base {
 		t.Fatalf("the agent's next-change checkout = %+v, %v; its parent is %s, want %s's head %s", started, err, head, merged.base, base)
+	}
+	if tip := l.origin.Head(t, branch); tip != base {
+		t.Fatalf("origin holds %s at %q after the agent prepares it, want %s", branch, tip, base)
 	}
 }
 
@@ -356,12 +381,35 @@ func (l *issueBranchAfterMergeLive) workspace(issue string) string {
 	return located.Dir
 }
 
+// nextChangeWorkspace uses the shared clone layout required by branch preparation.
+func (l *issueBranchAfterMergeLive) nextChangeWorkspace(issue string) workspace.Workspace {
+	t := l.t
+	t.Helper()
+	state := t.TempDir()
+	located, err := workspace.Location(state, ghrepo.MustParse(liveRepo), issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Dir(located.Clone), filepath.Dir(located.Dir)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.fixture.Run(state, "jj", "git", "clone", "--colocate", l.origin.Dir(), located.Clone)
+	// Keep the origin's repository identity but send Git traffic to the test's bare repository.
+	url := workspace.GitHubURL(located.Repo)
+	l.fixture.Run(located.Clone, "git", "config", "url."+l.origin.Dir()+".insteadOf", url)
+	l.fixture.Run(located.Clone, "git", "config", "remote.origin.url", url)
+	l.fixture.Run(located.Clone, "jj", "workspace", "add", "--name", filepath.Base(located.Dir), located.Dir)
+	return located
+}
+
 // standOnMergedHead stands workspace on head, the merged head of issue's pull request, as the
 // plugin tells an implementer whose branch GitHub deleted (findHandoffReport): the head fetched
 // into a local tag, the fetch imported, and a new working copy on it, so `@-` is head.
-func (l *issueBranchAfterMergeLive) standOnMergedHead(workspace, issue, head string) {
+func (l *issueBranchAfterMergeLive) standOnMergedHead(workspace, clone, issue, head string) {
 	l.t.Helper()
-	l.fixture.Run(workspace, "git", "-C", workspace, "fetch", "origin", "+"+head+":refs/tags/legion-merged/"+issue)
+	l.fixture.Run(clone, "git", "fetch", "origin", "+"+head+":refs/tags/legion-merged/"+issue)
 	l.fixture.Run(workspace, "jj", "-R", workspace, "git", "import")
 	l.fixture.Run(workspace, "jj", "-R", workspace, "new", head)
 }

@@ -95,9 +95,7 @@ var tasksControls = map[string]string{
 	// needsDone), which under the rules of task attestations is once it is attested, not at the
 	// pass of its own steps; c, the one task that attests a and b, then never starts.
 	"joined-needs-attested": "joined-start-after-own-pass",
-	// the fake GitHub answers the merge of b's branch, or of its head, into c's join branch as one
-	// the branch holds already, merging nothing, and a compare from it as ahead, so c's first
-	// joined head lacks b's work.
+	// C's preparation agent omits B's commit, so C's first joined head lacks B's work.
 	"joined-first-need-only": "joined-initial-ancestry",
 	// tasks.sh: a failed test returns each input its step attests, not only the failed ones
 	// (workflow's returnAttested), so b returns beside a.
@@ -170,11 +168,9 @@ type tasksLive struct {
 // four issues of one project on one daemon (fourIssues), and the joined case on a daemon of its own
 // (joinedCase). Of the four, the first walks the example plan to its merge and is read with
 // `dispatch steps` while a and b both run and once it is done, the second runs two tasks whose
-// steps are of the one key k, the third is given two later versions while its first task runs, and
-// the fourth is given a plan whose needs form a cycle. A run whose control is the joined case's
-// walks that case first: a control tasks.sh makes in the daemon's code reaches the four issues'
-// plans too (step-waits-for-agent's z needs two tasks of one step each, as the joined case's c
-// does), and the check the control names must be the one that fails.
+// implementers share the key k. The third is given two later plan versions while its first task
+// runs, and the fourth is given a plan whose needs form a cycle. A joined-case control runs that
+// case first so a daemon source edit does not fail a different check before the one it targets.
 //
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newTasksLive).
 func TestTasksLive(t *testing.T) {
@@ -249,9 +245,9 @@ func newTasksLive(t *testing.T) *tasksLive {
 // tasksAtOneTime is the check tasks-at-one-time, on the spec's example plan (examplePlan):
 // once the gate opens, a and b both run, their first steps taken by two agents in two
 // directories, while c, d and e wait; steps-read's first read is made then (readOverlap). The walk
-// then plays every step to e's merge: c starts once b has passed its own steps, d once a and c
-// have, e once d has (startedAfter), the issue reaches done, and every agent of the issue started
-// in its one pod (onePodOf).
+// then plays every step to e's merge: c starts once b passes its own steps, d once a and c
+// pass theirs, e once d passes its own. E's implementer prepares the branch before its tester
+// runs, the issue reaches done, and every agent starts in its one pod (onePodOf).
 func (l *tasksLive) tasksAtOneTime() {
 	l.t.Helper()
 	ref := l.blockRef
@@ -292,7 +288,8 @@ func (l *tasksLive) tasksAtOneTime() {
 	l.startedAfter("c", "b")
 	l.startedAfter("d", "a", "c")
 	l.startedAfter("e", "d")
-	l.note("c started once b had passed its own steps, d once a and c had, e once d had; e's pull request merged and %s is done", l.key)
+	l.examplePreparation()
+	l.note("c started once b had passed its own steps, d once a and c had, and e once d had; e's implementer opened its pull request before its tester ran; the pull request merged and %s is done", l.key)
 	launches, creates := l.podLaunches()
 	l.onePodOf(l.key, launches, creates, l.rt.Calls())
 }
@@ -511,39 +508,34 @@ func (l *tasksLive) dropFromPlanNode(task string) {
 	l.note("control node-task-deleted: deleted task %s from the plan node of %s in Dispatch's store", task, l.key)
 }
 
-// agentsPlan is the plan of step-waits-for-agent: x and y each one step of the key k, and z, which
-// needs both, so the plan has one last task.
+// X and Y share implementer k. Each task has its own attesting step; z needs x and y and
+// prepares the branch before its tester.
 var agentsPlan = tasksPlan{order: []string{"x", "y", "z"}, needs: map[string][]string{"z": {"x", "y"}},
-	steps: map[string]string{"x": "implementer:k", "y": "implementer:k", "z": "tester"}}
+	steps: map[string]string{"x": "implementer:k reviewer", "y": "implementer:k reviewer", "z": "implementer tester"},
+	text:  map[string]string{"z": prepareTaskText}}
 
-// stepWaitsForAgent is the check step-waits-for-agent, on the plan of x and y whose one step each
-// is of the key k (agentsPlan): once the gate opens, x and y both run. y works on a branch of its
-// own, legion/<KEY>.y, so its step first waits for its join, the branch Legion makes for it, and
-// the check waits at most stepRecordsWait for that wait to end; y's step then waits for its agent
-// with no start of its own. A y whose step never leaves the wait for its join within that bound,
-// or leaves it for anything but the wait for its agent, fails the check naming how it stands. x's
-// step is the one given, to k; once x's step passes, y's step is given to k's claim, in its one
-// session, and the implementer was launched once, for k; once y's step passes, z runs.
+// X and Y run when the gate opens. Y waits for k without starting, while k implements x.
+// As soon as k finishes x's implementation, it can start y in the same session, without
+// waiting for x's review. Z starts once x and y have passed their own steps.
 func (l *tasksLive) stepWaitsForAgent() {
 	l.t.Helper()
 	l.givePlanText(l.controlled("y-own-agent", l.planText(agentsPlan),
-		`{#y steps="implementer:k"}`, `{#y steps="implementer"}`))
+		`{#y steps="implementer:k reviewer"}`, `{#y steps="implementer reviewer"}`))
 	l.tasksNow("once its plan was given")
 	l.openGate(phase.Implementing)
-	l.waitTasks("x and y running once its gate opened", func(tasks map[string]liveTask) bool {
+	tasks := l.waitTasks("x and y running once its gate opened", func(tasks map[string]liveTask) bool {
 		return tasks["x"].state == string(record.TaskRunning) && tasks["y"].state == string(record.TaskRunning)
 	})
 	l.tasksNow("once its gate opened")
-	tasks := l.waitTasks("y's step out of the wait for its join, the branch Legion makes for it,", func(tasks map[string]liveTask) bool {
-		return tasks["y"].state != string(record.TaskRunning) || tasks["y"].wait != string(record.StepWaitJoin)
-	})
-	l.tasksNow("once y's step left the wait for its join")
-	l.yWaits(tasks["y"], "once its step left the wait for its join")
+	l.yWaits(tasks["y"], "once the gate opened")
 	k, x := l.firstStepOf("x")
 	l.note("k's claim %s, session %s, works x's step", k.token, k.session)
 	l.yWaits(l.tasks()["y"], "while k works x's step")
 	l.workStep(k, x)
-	c, y := l.firstStepOf("y")
+	// X's newly runnable reviewer does not have to finish before k starts y.
+	start := l.takeStartsOf("y")["y"]
+	c := start.agent
+	y, _ := taskStepOf(start.prompt)
 	if c.token != k.token {
 		l.t.Fatalf("y's step was given to %s, want k's claim %s, the agent of x's step", c.token, k.token)
 	}
@@ -555,8 +547,12 @@ func (l *tasksLive) stepWaitsForAgent() {
 	}
 	l.note("y's step started once x's passed, on k's claim in its one session %s; the implementer was launched once", k.session)
 	l.workStep(c, y)
-	l.waitTasks("z running once y's step passed", func(tasks map[string]liveTask) bool { return tasks["z"].state == string(record.TaskRunning) })
-	l.tasksNow("once y's step passed")
+	_, z := l.walkUntil("z's first step after x's and y's reviews", func(step taskStep) bool { return step.task == "z" })
+	if z.place != 1 || z.phase != string(phase.Implementing) {
+		l.t.Fatalf("z first ran at %s step %d, want its implementer to prepare the branch", z.phase, z.place)
+	}
+	l.startedAfter("z", "x", "y")
+	l.tasksNow("once x and y had both passed their own steps")
 }
 
 // yWaits fails the check unless task y, as plan_tasks holds it when, runs with its step waiting for
@@ -581,7 +577,7 @@ func (l *tasksLive) yWaits(y liveTask, when string) {
 // running a, and the control's version 3 changes only the waiting g.
 var (
 	changeV1 = tasksPlan{order: []string{"a", "g", "k", "z"}, needs: map[string][]string{"g": {"a"}, "k": {"a"}, "z": {"g", "k"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g tester:gt", "k": "tester:k", "z": "implementer:z reviewer:zr"}}
+		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g tester:gt", "k": "implementer:ki tester:k", "z": "implementer:z reviewer:zr"}}
 	changeV2 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
 		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f reviewer:fr", "g": "implementer:g reviewer:gr", "z": "implementer:z reviewer:zr"}}
 	changeV3 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
@@ -1159,9 +1155,8 @@ func (l *liveTasksRun) walkUntil(what string, stop func(taskStep) bool) (*stepCl
 	return nil, taskStep{}
 }
 
-// The proof must wait for the split attestation read too: it can still let the
-// merge gate start another step.
-var drainKinds = []string{string(record.OutboxKindSupervise), string(record.OutboxKindTaskBranch), string(record.OutboxKindTaskAttestationRead)}
+// The proof waits for attestation reads because they can let the merge gate start another step.
+var drainKinds = []string{string(record.OutboxKindSupervise), string(record.OutboxKindTaskAttestationRead)}
 
 // drainUntil works each step the daemon gives an agent of the walk's issue, in the order given, as
 // walkUntil works it, until it is given a step stop holds of, which it takes and answers unworked,

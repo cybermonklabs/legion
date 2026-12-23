@@ -175,7 +175,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // none: its place and state, a hold for its
 // children before its retro with the marks of the holds told for the
 // retro's latest run, its counts of returns, its passed and joined heads, and what its step waits
-// for, a join at the attempt the core raised. A move, a stop and a hold for the task's children
+// for, and the attempt that fences its evidence. A move, a stop and a hold for the task's children
 // written here end the wait of the step the task stood at (record.MoveTask, StopTask), so a step
 // that waits for nothing after one of them has no wait left to write, and the record refuses that
 // write on a task the move left held or stopped. A move into a running step at another place whose
@@ -229,7 +229,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				err = c.store.ParkLegacyJoin(ctx, tx, l.task.ID)
 				waitEnded = true
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
-				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
+				(task.Wait == "" || task.Wait == workflow.WaitAgent) && task.JoinAttempt == before.JoinAttempt &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 				returnDeferred = returnDeferred || task.State == workflow.TaskRunning && passedSteps(before.State)
 			case task.State == workflow.TaskHeldForChildren:
@@ -286,6 +286,16 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				return "", false, err
 			}
 		}
+		if task.JoinAttempt != before.JoinAttempt {
+			attempt, err := c.store.AdvanceJoinAttempt(ctx, tx, issue.Key, issue.Generation, task.ID)
+			if err != nil {
+				return "", false, err
+			}
+			if int64(attempt) != task.JoinAttempt {
+				return "", false, fmt.Errorf("restart task %s of %s at attempt %d: the record advanced to %d",
+					task.ID, issue.Key, task.JoinAttempt, attempt)
+			}
+		}
 		if task.JoinedHead != before.JoinedHead || !slices.Equal(task.JoinedInputs, before.JoinedInputs) {
 			if err := c.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.ID, task.JoinedHead, headsOf(task.JoinedInputs)); err != nil {
 				return "", false, err
@@ -320,21 +330,8 @@ func passedSteps(state workflow.TaskState) bool {
 	return state == workflow.TaskPassed || state == workflow.TaskDone
 }
 
-// saveWait writes what task's step waits for: a join at the attempt the core raised, which the
-// record raises itself (record.Store.WaitForJoin), so the apply fails where the two differ; else
-// the wait, since at for a step that waits.
+// saveWait writes what task's step waits for, since at for a step that waits.
 func (c Core) saveWait(ctx context.Context, tx pgx.Tx, issue record.Issue, task workflow.Task, at time.Time) error {
-	if task.Wait == workflow.WaitJoin {
-		attempt, err := c.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, task.ID, at)
-		if err != nil {
-			return err
-		}
-		if int64(attempt) != task.JoinAttempt {
-			return fmt.Errorf("write the join of task %s of %s: the core waits for attempt %d, and the record raised attempt %d",
-				task.ID, issue.Key, task.JoinAttempt, attempt)
-		}
-		return nil
-	}
 	var since *time.Time
 	if task.Wait != "" {
 		since = &at

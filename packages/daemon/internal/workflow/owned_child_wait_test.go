@@ -137,7 +137,6 @@ func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 		if err := returnRefused(t, pool, engine, root.Key); err != nil {
 			t.Errorf("the return of %s refused task b's own held start before b's first run: %v; want it released", root.Key, err)
 		}
-		joinsEnd(t, pool, engine, root.Key)
 
 		starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "b")
 		if len(starts) != 1 {

@@ -84,7 +84,7 @@ func (r *outbox) stackedCarryRead(ctx context.Context, row record.OutboxRow, pay
 func (r *outbox) compareStackedCarry(ctx context.Context, issue record.Issue, payload record.StackedCarryRead) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
-	github, _, err := r.branchClient(ctx, issue)
+	github, err := r.branchClient(ctx, issue)
 	if err != nil {
 		return "", err
 	}

@@ -193,19 +193,12 @@ func UnattestedSince(given, inForce Plan, d Deployment, held, kept StepTypes) (r
 // it. The role decides, never the step's type.
 var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
 
-// stepReasons adds Supported's causes in the steps of t to found, in this order: each step that
-// names the key owner on a role but acceptance, or acceptance with a key but owner or with none, in
-// step order; each role named at two steps, at its first two; no implementer in a task that needs
-// no task or that has a step of the type implementation, named by its first such step; each
-// step of a role that reads a pull request before the task's implementer step, in step order, named
-// by its word as the plan writes it; each step after the implementer's whose role defs
-// (RolesOf) gives the type implementation, in step order; and every join, named by its word as the
-// plan writes it, with another reason where a role is outside runsTogether. Public joins are staged
-// off, while the stored engine still needs that role policy. A task with no implementer that needs
-// other tasks and has no implementation-type step has none of the implementer causes: its steps
-// read the pull request Legion opens for it (readsPullRequest). The owner does the accepting
-// step, so a key on it but owner would name another agent.
-func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
+// stepReasons checks acceptance keys, repeated roles
+// within a task, at its first two; a missing implementer; each pull-request reader that comes
+// before its implementer; each implementation-type step after its implementer; and public
+// joins. A dependent task that has no implementation step can omit the implementer only if
+// none of its steps requires a pull request. A repeat registration keeps earlier plans readable.
+func stepReasons(t Task, defs map[string]RoleDef, recorded bool, found *reasons) {
 	firstAt := map[string]int{}
 	var roles []string // each role once, in the order of its first step
 	secondAt := map[string]int{}
@@ -239,9 +232,7 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 		}
 	}
 	if implementerAt == 0 {
-		// The first step of the type implementation, 0 for none: a task that needs other tasks
-		// may lack the implementer only where it has none, as record.StoredPlan.Implements and
-		// record.OwnersRetro read it, so Legion opens its pull request and its owner does its retro.
+		// A custom implementation step cannot replace the built-in implementer.
 		implementsAt := slices.IndexFunc(t.Steps, func(step Step) bool { return defs[step.Role].Type == TypeImplementation }) + 1
 		switch {
 		case len(t.Needs) == 0:
@@ -253,15 +244,22 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 				return fmt.Sprintf("task %s has no step implementer and names %s at step %d, a step of the type implementation: a task with no step implementer has no step of that type in this release.",
 					t.ID, quoted(t.Steps[implementsAt-1].Role), implementsAt)
 			})
+		case !recorded:
+			for i, step := range t.Steps {
+				if readsPullRequest[step.Role] {
+					found.yet(readsBeforeImplementer, t.ID, func() string {
+						return fmt.Sprintf("task %s needs an implementer before step %d, %s, to prepare its branch and open its pull request.", t.ID, i+1, quoted(step.String()))
+					})
+					break
+				}
+			}
 		}
 	}
 	for i, step := range t.Steps {
 		at := i + 1
 		switch {
 		case implementerAt == 0:
-			// No step is before or after an implementer the task lacks: the refusal above names
-			// the task where it has no work to read, and its steps read the pull request Legion
-			// opens for it otherwise (readsPullRequest).
+			// This case was checked above.
 		case at < implementerAt:
 			if readsPullRequest[step.Role] {
 				found.yet(readsBeforeImplementer, t.ID, func() string {

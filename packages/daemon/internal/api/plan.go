@@ -203,18 +203,29 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	inForce, err := s.versionInForce(r.Context(), req.Issue, generation)
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
+			"Legion could not read the plan in force of %s, which a later version is compared with; nothing was recorded. Give register_plan the same version again", req.Issue))
+		return
+	}
 	// FromBlocks read each need as the task it names, so a need that names no task is Validate's,
 	// and the plan recorded and answered holds task ids, which every reader of a need reads. Both
 	// checks run, so a plan with two causes gets two reasons: what this release does not carry out
 	// yet, then what no release can, each check naming at most plan.MostReasons causes of each kind.
 	// Each judges the plan against the deployment the server is given (Options.Deployment), so a
 	// role the deployment defines is a role a step names.
-	refusals := plan.Refusals(given, s.deployment)
+	var refusals []plan.Refusal
+	if inForce != nil && inForce.ArtifactID == given.ArtifactID && inForce.Version == given.Version {
+		refusals = plan.RefusalsForRecordedPlan(given, s.deployment)
+	} else {
+		refusals = plan.Refusals(given, s.deployment)
+	}
 	if len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
-	held, ok := s.heldAt(w, r, req.Issue, generation, given, reference)
+	held, ok := s.heldAt(w, r, req.Issue, given, reference, inForce)
 	if !ok {
 		return
 	}
@@ -243,13 +254,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 // whose plan in force changed after this read (intake.HeldPlanChanged), so a give races no other.
 // A read of the record that fails is answered 500 RECORD_UNAVAILABLE and a read of Dispatch as
 // planAt answers it, each recording nothing.
-func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan, reference string) (intake.HeldPlan, bool) {
-	inForce, err := s.versionInForce(r.Context(), issue, generation)
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
-			"Legion could not read the plan in force of %s, which a later version is compared with; nothing was recorded. Give register_plan the same version again", issue))
-		return intake.HeldPlan{}, false
-	}
+func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, given plan.Plan, reference string, inForce *record.PlanVersion) (intake.HeldPlan, bool) {
 	if inForce == nil || inForce.ArtifactID == "" {
 		return intake.HeldPlan{}, true
 	}

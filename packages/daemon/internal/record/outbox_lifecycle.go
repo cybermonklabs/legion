@@ -359,39 +359,6 @@ type WorkspaceRemove struct {
 
 func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemove }
 
-// TaskBranch prepares the branch used by the automatic pull request of a task with no
-// implementation step. The task starts when the preparation returns its TaskJoined fact.
-type TaskBranch struct {
-	// Generation is the issue generation of the task's plan. A row that serves no task that starts,
-	// one of an earlier generation among them, finishes without acting.
-	Generation uint64 `json:"generation"`
-	// Task is the id of the task, as the plan's rows name it.
-	Task string `json:"task"`
-	// Attempt is the attempt of the join the row makes (PlanTask.JoinAttempt, which each write of
-	// the task's wait for a join makes one more than the last): the row acts only for the task's
-	// current attempt, and the end of the join it applies names it, so the row and the end of a
-	// join that a stop and a later start of the task replaced start nothing. 0 is a row a release
-	// before the attempts queued, which serves no attempt and finishes without acting.
-	Attempt int `json:"attempt"`
-	// Heads is the full commit id each need's branch stood at when the row first read it, by
-	// branch, kept on the row under its lease before its first merge (store.CheckpointTaskBranch):
-	// each merge of a need sends that commit as its head. Under task attestations a need's head is
-	// the commit the plan records, kept by itself once the join branch's head is kept beside it.
-	// Under the join branch's name it holds the commit the join branch stood at once the needs were
-	// merged into it, kept before the join branch's merge into the task's branch, which sends that
-	// commit while the needs the row joins are the ones kept beside it. GitHub's merge API takes no
-	// idempotency key, so a retry after an answer that was lost merges what the first attempt
-	// merged, never a commit pushed to a need or the join branch since. Nil until the row's first
-	// run reads them, and again once a newer row of the task is queued (supersedeTaskBranchHeads),
-	// so the row then joins the needs as they stand.
-	// A release before this field refuses a row that carries it (DisallowUnknownFields), so a
-	// rollback past this field first takes it off every row:
-	// update outbox set payload = payload - 'heads' where kind = 'task_branch'.
-	Heads map[string]string `json:"heads,omitempty"`
-}
-
-func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
-
 // CheckWakeDue is the one row that can start a production check's next look beside the check's
 // own bound (CheckBound): the wake the checking agent named for itself on a pending report
 // (ProductionCheck.WakeAt), or the retry of a look nobody reported. It is enqueued at the end of a

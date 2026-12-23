@@ -36,12 +36,12 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	if rows := outboxOf(t, pool, "issue_branch"); len(rows) != 0 {
 		t.Errorf("the issue_branch rows = %+v, want none", rows)
 	}
-	if rows := outboxOf(t, pool, string(record.OutboxKindTaskBranch)); len(rows) != 0 {
+	if rows := outboxOf(t, pool, "task_branch"); len(rows) != 0 {
 		t.Errorf("the task_branch rows = %+v, want none for an implementation task", rows)
 	}
 }
 
-func TestATaskWithoutImplementationQueuesBranchPreparationWhereNeeded(t *testing.T) {
+func TestATaskWithoutImplementationKeepsItsBranchWithoutPreparationRows(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -51,36 +51,27 @@ func TestATaskWithoutImplementationQueuesBranchPreparationWhereNeeded(t *testing
 		starts []string
 		// branches is the branch each task holds after the starts.
 		branches map[string]string
-		// rows is the task each task_branch row names, in the order they were queued.
-		rows []string
 	}{
 		{
 			// Task z, needing a and b and never started, is the plan's one task that no task needs,
 			// as intake requires (record.HoldPlanSinks): without it the plan holds its issue, and
 			// the workflow core refuses the start of a (Events.Start answers the hold).
-			name:     "the second task takes the first give of its slug and queues its row",
+			name:     "the second task takes the first give of its slug",
 			needs:    map[string][]string{"a": nil, "b": nil, "z": {"a", "b"}},
 			starts:   []string{"a", "b"},
 			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b", "z": ""},
-			rows:     []string{"b"},
 		},
 		{
-			name:     "a task that needs another queues its row",
+			name:     "a task that needs another takes its own branch",
 			needs:    map[string][]string{"a": nil, "b": {"a"}},
 			starts:   []string{"a", "b"},
 			branches: map[string]string{"a": "legion/LEGION-208", "b": "legion/LEGION-208.b"},
-			rows:     []string{"b"},
 		},
 		{
-			// A state no start writes: once plans with needs run, a task starts after the tasks it
-			// needs, so the issue's branch, which the generation's first task to start takes, is
-			// given already. The case holds joinsNeeds's rule alone: a task that needs others
-			// queues its row whatever branch it holds, so its branch joins the work of its needs.
-			name:     "the task that holds the issue's branch and needs another queues its row, for the join",
+			name:     "a task with needs keeps the issue's branch when assigned it",
 			needs:    map[string][]string{"a": {"b"}, "b": nil},
 			starts:   []string{"a"},
 			branches: map[string]string{"a": "legion/LEGION-208", "b": ""},
-			rows:     []string{"a"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -136,16 +127,8 @@ func TestATaskWithoutImplementationQueuesBranchPreparationWhereNeeded(t *testing
 			if !reflect.DeepEqual(branches, tc.branches) {
 				t.Fatalf("the branch of each task = %v, want %v", branches, tc.branches)
 			}
-			var named []string
-			for _, row := range outboxOf(t, pool, string(record.OutboxKindTaskBranch)) {
-				if row.issue != root.Key || row.payload["generation"] != float64(root.Generation) {
-					t.Fatalf("a task_branch row = %+v, want one of %s at generation %d", row, root.Key, root.Generation)
-				}
-				task, _ := row.payload["task"].(string)
-				named = append(named, task)
-			}
-			if !reflect.DeepEqual(named, tc.rows) {
-				t.Fatalf("the tasks the task_branch rows name = %v, want %v", named, tc.rows)
+			if rows := joinRowsOf(t, pool, root.Key); len(rows) != 0 {
+				t.Fatalf("the plan created daemon branch rows %v; want none", rows)
 			}
 		})
 	}

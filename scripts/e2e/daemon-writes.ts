@@ -1,7 +1,6 @@
-// Counts the git and GitHub writes the Legion daemon made in one single-node run, from two records:
-// the daemon's outbox, through an audit trigger installed in the run's own store before the run's
-// issues exist, and GitHub's own records of the test repository. docs/daemon-writes.md says what
-// each verdict means and how its controls are run.
+// Counts writes from the historical outbox audit and recorded review submissions, corroborated
+// against GitHub where possible. It does not record Git processes or HTTP requests. See
+// docs/daemon-writes.md for the scope of each verdict and the controls.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -18,8 +17,7 @@ export const writeKinds: Record<string, "github" | "local"> = {
   task_copy_remove: "local",
 };
 
-// workspace_remove removes the issue's execution worktree at the issue's close, which the
-// spec's v-outbox-keeps does not count as a daemon git write; its rows are listed, not counted.
+// The issue's execution worktree removal is listed but not counted.
 export const exemptKinds = ["workspace_remove"];
 
 export type AuditRow = {
@@ -57,6 +55,7 @@ export type Step = {
 // one daemon write no outbox row makes.
 export type SubmittedReview = {
   issue: string;
+  repo?: string;
   number: number;
   reviewId: number | null;
   attemptedAt: string;
@@ -182,9 +181,8 @@ function issueOfRef(ref: string | undefined, issues: string[]): string | undefin
   return issues.find((issue) => ref === branchOf(issue) || ref?.startsWith(`${branchOf(issue)}.`));
 }
 
-// judge reads the rows the daemon queued for the issues in [since, until], and the GitHub writes on
-// their branches in the same window. A row queued before since is outside the window whatever it
-// did after, and any audit entry in the window is the daemon seen at work.
+// The audit counts rows queued in the window; any audit operation or review submission in the
+// window shows the daemon at work, including a submission with no outbox activity.
 export function judge(input: Input): Verdict {
   const why: string[] = [];
   const from = ms(input.since);
@@ -213,6 +211,11 @@ export function judge(input: Input): Verdict {
       row.ran = entry.row.lease_until !== null;
     }
   }
+  const reviews = input.reviews.filter((review) => {
+    if (!input.issues.includes(review.issue)) return false;
+    const at = ms(review.attemptedAt);
+    return at >= from && at <= to;
+  });
   const verdict: Verdict = {
     verdict: "UNKNOWN",
     count: 0,
@@ -226,9 +229,9 @@ export function judge(input: Input): Verdict {
     unattributed: [],
     otherKinds: [],
   };
-  if (observedOps === 0)
+  if (observedOps === 0 && reviews.length === 0)
     why.push(
-      `the outbox audit holds no write of a row of ${input.issues.join(", ")} in the window: the counter did not see the daemon work on them`
+      `the outbox audit and review records hold no activity for ${input.issues.join(", ")} in the window: the counter did not see the daemon work on them`
     );
   if (input.githubError) why.push(`GitHub's records were not read: ${input.githubError}`);
   if (why.length) return verdict;
@@ -291,12 +294,14 @@ export function judge(input: Input): Verdict {
       verdict.count += made.length;
     } else verdict.unconfirmed.push(record);
   }
-  for (const review of input.reviews) {
-    if (!input.issues.includes(review.issue)) continue;
-    if (ms(review.attemptedAt) < from || ms(review.attemptedAt) > to) continue;
+  for (const review of reviews) {
+    const sameRepo = !review.repo || review.repo.toLowerCase() === input.repo.toLowerCase();
     const made = [...unclaimed].filter(
       (write) =>
         write.kind === "review" &&
+        sameRepo &&
+        write.pr === review.number &&
+        issueOfRef(write.ref, input.issues) === review.issue &&
         review.reviewId !== null &&
         write.id === `review:${review.reviewId}`
     );
@@ -344,10 +349,8 @@ export function judge(input: Input): Verdict {
   return verdict;
 }
 
-// The outbox kinds on main whose action writes neither to GitHub nor to a working copy: a row of
-// one of these is the daemon at work and no write. A supervise start provisions the clone and the
-// issue's execution worktree on the tmux runtime, which v-outbox-keeps does not count either. A
-// kind in neither list stops a ZERO verdict.
+// These outbox kinds do not write to GitHub or make a counted local write. A supervise start
+// provisions the clone and execution worktree. A kind in no list stops a ZERO verdict.
 export const knownReadKinds = [
   "agent_message",
   "attestation_record",
@@ -464,12 +467,19 @@ async function readReviews(dsnFile: string, issues: string[]): Promise<Submitted
     const [{ present }] = await db`select to_regclass('submitted_reviews') is not null as present`;
     if (!present) return [];
     const rows = await db`
-      select issue, number, review_id,
+      select issue, repo, number, review_id,
         to_char(coalesce(attempted_at, recorded_at) at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at
       from submitted_reviews where issue in ${db(issues)} order by recorded_at`;
     return rows.map(
-      (r: { issue: string; number: number; review_id: string | number | null; at: string }) => ({
+      (r: {
+        issue: string;
+        repo: string;
+        number: number;
+        review_id: string | number | null;
+        at: string;
+      }) => ({
         issue: r.issue,
+        repo: r.repo,
         number: r.number,
         reviewId: r.review_id === null ? null : Number(r.review_id),
         attemptedAt: r.at,

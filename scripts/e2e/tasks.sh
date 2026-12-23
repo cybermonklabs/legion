@@ -25,12 +25,12 @@
 # non-zero, naming it:
 #   - tasks-at-one-time: the example plan of the spec, a and b `implementer reviewer` needing
 #     nothing, c and d `implementer:cd reviewer:r`, c needing b and d needing a and c, and e
-#     `tester` needing d; once the gate opens a and b both run, their first steps taken by two
-#     agents in two directories, while c, d and e wait; then c starts once b has passed its own
-#     steps, d once a and c have, e once d has, e's pull request merges, the issue is done, and
-#     every launch of the issue went into its one pod, each agent that took a step launched once,
-#     and once more for each time the daemon started it again as a reviewer at a new head in its
-#     session;
+#     `implementer tester` needing d; once the gate opens a and b both run, their first steps
+#     taken by two agents in two directories, while c, d and e wait; then c starts once b passes
+#     its own steps, d once a and c pass theirs, and e once d passes its own. E's implementer
+#     pushes the joined head without changing the tree and opens the pull request before the
+#     tester runs. The pull request merges and the issue is done. Every agent works in the issue's
+#     one pod and launches once, plus each reviewer restart at a new head in its same session;
 #   - steps-read: `dispatch steps --issue <KEY>` as the person, read while a's and b's first steps
 #     both run, each agent in the turn the driver holds open, prints the line of each of the five
 #     tasks with its needs, a's and b's first steps running and every other step not started, as
@@ -38,10 +38,10 @@
 #     two agents, running; read again once the issue is done, it prints each task with each planned
 #     step passed, as `task d needs [a,c]: 1 implementer:cd passed, 2 reviewer:r passed`, a passed
 #     run of each step, and e's retro and merge;
-#   - step-waits-for-agent: on the second issue, x and y each one step `implementer:k` and z
-#     `tester` needing both; once the gate opens x and y run, and y's step waits for its agent with
-#     no start of its own; x's step is given to k; once it passes, y's step is given to k's claim in
-#     its one session, the implementer was launched once, and once y's step passes z runs;
+#   - step-waits-for-agent: on the second issue, x and y each run `implementer:k reviewer` and z
+#     runs `implementer tester` and needs both. At the gate y waits for k without starting. Once
+#     x's implementation passes, y's implementation starts on k's same claim and session, with
+#     no second launch and without waiting for x's review. Z starts after both reviewers pass;
 #   - later-version: on the third issue, while a (`implementer:a reviewer:ar`) runs its first step,
 #     version 2 adds f, which needs nothing, changes the steps of g, which waits for a, and removes
 #     k, which waits for a: Legion takes it, f's first step is given to its agent, g waits with its
@@ -121,8 +121,8 @@
 #   node-task-deleted          task e deleted from the example issue's plan node in Dispatch's
 #                              store before the read once the issue is done: steps-read fails on
 #                              the line of task e;
-#   y-own-agent                the key k taken off y's step, which then has an agent of its own:
-#                              step-waits-for-agent fails on y's step, which does not wait for k;
+#   y-own-agent                the key k taken off y's implementer step, which then has an agent
+#                              of its own: step-waits-for-agent fails because y does not wait;
 #   v3-changes-g               version 3 changes only the waiting g: later-version fails on its
 #                              answer, 200;
 #   cycle-cut                  a needs nothing: cycle-refused fails on its answer, 200;
@@ -132,10 +132,8 @@
 #                              is done, which its attestation makes it, not at the pass of its own
 #                              steps: joined-start-after-own-pass fails, once the driver has
 #                              drained the daemon's work, on c, which never starts;
-#   joined-first-need-only     the fake GitHub leaves b out of c's join branch, answering the merge
-#                              of b's branch or head into it as one the branch holds already and a
-#                              compare from b as ahead: joined-initial-ancestry fails on b's final
-#                              commit;
+#   joined-first-need-only     c's preparation agent omits b when joining its inputs and pushing
+#                              its branch: joined-initial-ancestry fails on b's final commit;
 #   joined-return-both         (source edit) c's failed test returns every input it attests, b
 #                              beside a: joined-only-a-returned fails on b's step;
 #   joined-old-rejoin          c's tester's working copy stands at the first joined head for its

@@ -28,9 +28,9 @@ type OpenRun struct {
 // settle is the settle pass over the issue's own state once a fact of the engine decided it
 // (EventSettle), in order: where no task verifies, the end of each wait for a verifying
 // (releaseVerifying), the attestation settle, the end of the issue's own runs that are over, the
-// release of its own retro held for its children, the requeue of its branch-preparation waits,
-// the return of each task whose own head's read lacks an input, and the recovery of legacy
-// implementation starts. The engine's settle of a fact (SettleFact) reads the other issues of the tree
+// release of its own retro held for its children, the return of each task whose own head's
+// read lacks an input, and the recovery of legacy starts. The engine's settle of a fact
+// (SettleFact) reads the other issues of the tree
 // too; what it decides of them stays the engine's.
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
@@ -38,9 +38,8 @@ func settle(s State, at core.Time) (State, []Effect) {
 	st.settleAttestations()
 	st.endOverRuns(nil)
 	st.releaseHeldRetro()
-	st.joinCarried()
 	st.returnLacking()
-	st.resumeImplementationWaits()
+	st.resumeLegacyStarts()
 	return st.s, st.effects
 }
 
@@ -322,33 +321,14 @@ func lastReport(s State, t Task) Handoff {
 		Summary: row.Summary, Body: row.Report, Record: row.Record}
 }
 
-// joinCarried requeues branch preparation for a task without an implementation step.
-func (st *stepping) joinCarried() {
-	if st.s.Lingers {
-		return
-	}
-	for ti := range st.s.Tasks {
-		t := st.s.Tasks[ti]
-		step, ok := stepAt(t, t.At)
-		if !ok || t.State != TaskRunning || t.Wait != WaitJoin || !t.JoinUnqueued || t.AgentHeldByChildren || implements(t) {
-			continue
-		}
-		t.JoinUnqueued = false
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: t.At, Phase: step.Phase,
-			Carried: true}})
-	}
-}
-
-// Resume legacy implementation waits after returns, since a return can make an input
-// unavailable for the start carried by the same settle.
-func (st *stepping) resumeImplementationWaits() {
+// Resume legacy waits after returns, since a return can make an input unavailable
+// for the start carried by the same settle.
+func (st *stepping) resumeLegacyStarts() {
 	if st.s.Lingers {
 		return
 	}
 	for ti, t := range st.s.Tasks {
-		if _, ok := stepAt(t, t.At); ok && t.State == TaskRunning && t.Wait == WaitJoin &&
-			!t.AgentHeldByChildren && implements(t) {
+		if _, ok := stepAt(t, t.At); ok && t.State == TaskRunning && t.Wait == WaitJoin && !t.AgentHeldByChildren {
 			st.startCarriedTask(ti, t)
 		}
 	}
@@ -365,14 +345,23 @@ func (st *stepping) startCarriedTask(ti int, t Task) {
 			}
 		}
 	}
-	t.Wait, t.JoinUnqueued = "", false
+	if !ready && !implements(t) {
+		// An attester's saved restart can be at a later step. Keep its place and exact
+		// start until it can run there; startReady would enter its first step instead.
+		return
+	}
 	if !ready {
+		t.Wait = ""
 		t.At = 0
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		return
 	}
-	t.JoinedHead, t.JoinedInputs = "", inputs
-	t.ReadCompared, t.ReadComparedKnown = nil, false
-	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.s.Tasks = putTask(st.s.Tasks, ti, withInputSnapshot(t, inputs))
 	st.emit(Effect{Kind: EffectStartCarriedTask, CarriedTask: t.ID})
+}
+
+func withInputSnapshot(t Task, inputs []Input) Task {
+	t.Wait, t.JoinedHead, t.JoinedInputs = "", "", inputs
+	t.ReadCompared, t.ReadComparedKnown = nil, false
+	return t
 }
