@@ -204,15 +204,14 @@ A lost event that leaves no other evidence, a dismissal or request for changes, 
 The ordinary complete read lists open pull requests and their review facts 100 per page.
 From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page.
 In a repository whose merge bot mode is not `off`, it records every pull request the list answers, without another request for pull requests whose reviews end on the list's page (`WindowReconcile.WithEveryPullRequest`).
-`readPull` reads further review pages, subject to the ten-page bound and failure rules below.
-It reads directly each pull request absent from what the list recorded that Dispatch holds approved, queued or with its reviews unread, and, in a repository whose merge bot mode is not `off`, each one whose head row is open.
 
 Within the pass or refresh deadline, each GitHub read that times out or returns HTTP 502 or 504 is tried up to three times, with waits of one second and then two seconds.
 This applies to installation and permission lookups, queue and branch-rule pages, the open list and direct pull request reads, further review pages, and the mergeability and CODEOWNERS queries.
 Each GraphQL attempt takes its slot again, and it releases that slot before any retry wait.
 The retry rule does not apply if a local slot wait ends before the query is sent.
 The retry rule does not apply to a rate limit, cancellation, GraphQL field error or unreadable response.
-
+`readPull` reads further review pages, subject to the ten-page bound and failure rules below.
+It reads directly each pull request absent from what the list recorded that Dispatch holds approved, queued or with its reviews unread, and, in a repository whose merge bot mode is not `off`, each one whose head row is open.
 For an unchanged, complete short page of branch rules, Dispatch reuses the decoded rules only after an authenticated `304 Not Modified` for the same repository, branch and installation.
 It reads paginated rules in full.
 A branch-rule read that still fails does not refresh the stored rule facts.
@@ -321,21 +320,27 @@ It reads the complete merge queue and lists every open pull request.
 It reads the default branch's effective rules once and asks for check rollups in batches of 20, only for possible candidates whose trunk is that branch.
 For a native stack, the trunk can be the default branch even when the pull request's immediate base is another branch.
 Other pull requests count toward coverage without a rules or rollup read.
+A request for changes leaves a positive decision unread until GitHub shows that the same reviewer replaced the request with a later approval, or that GitHub dismissed the named review.
 A review dismissal leaves approval unread until GitHub reports the named review dismissed and confirms the aggregate for the observed head.
-A ruleset event leaves the rules unread until the default branch's rules reflect the delivered policy.
+A ruleset event leaves the rules unread until the default branch's effective rules reflect the delivered policy for that branch.
 A status or check-run event can leave a required check unread before the combined check result settles.
-That invalidation applies to the observed head or validated test merge, and a check run from an App other than the one required by the rule does not replace its result.
+That invalidation applies to the observed head or validated test merge. A check run from a different App does not replace a check result pinned to one App.
+Dispatch keeps recent runs by repository, commit, name, and App even before it knows which pull request uses that commit. A later read cannot expose a superseded run on either commit, even when a direct read was the only source of the newer run.
 Check events on a pull request already known not to be a candidate do not start a repair.
 Before the first observation, the last recorded default-branch rules can filter check events for a pull request targeting that branch, if no ruleset event has arrived.
 When an observed candidate's rules become unread, the window keeps check events without starting another repair.
-It discards events for checks not required by the new rules only after those rules are verified.
+Only runs required by the verified rules can leave a pull request's check results unread.
 Status, ruleset and check-run deliveries use the Dispatch intake's explicit `notifications.github.<owner>.<repo>.readiness` subject, not the repository authority subject.
 It starts at most once per five-minute period and allows six minutes and 30 seconds per repository.
 The separate readiness coverage clock records the start of the last sweep that covered every subject and read the queue.
 A missing page is not coverage.
 An explicit `UNKNOWN` conflict result covers its pull request but is not a mergeable result.
+If the ordinary base writer did not apply a push, that push does not establish an expected base for conflict. The next readiness read verifies the target ref and the test merge's two parents with GitHub.
 Each sweep logs the subject count, candidate count, rule reads, time spent on GitHub calls, total elapsed time, and whether the sweep completed.
 The independent observations do not change admission in this release.
+
+To roll back the readiness reader, redeploy the previous image. Keep the tables and their migration record.
+For a database rollback in a maintenance window, stop all processes that use the reader before running the readiness down migration. It discards the observations and deletes the migration record in the same transaction so a later release can create the storage again.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
 A partial queue response establishes only the entries it identifies.
@@ -775,6 +780,8 @@ Each pass that judges a repository fills the rows written before its snapshot wi
 Every process, whether or not its window runs, deletes every five minutes the journal's rows whose event is older than 30 days, of any repository, decided or not, and the Dispatch changes no pass journalled within a day (`mergewindow.RunJournalPrune`).
 `GET /api/v2/merge-window/decisions?repo=<owner/name>&day=<YYYY-MM-DD>` answers a UTC day's rows of a repository, oldest first, to every authenticated full member, and writes nothing.
 Its Dispatch rows carry the events of the issues its pull requests link, of any project, and no statement holds them to the caller yet, so the sight gate refuses a restricted member `403 RESTRICTED_MEMBER` (`sightUntilPrivate`).
+
+The live `merge-bot-check verdict-time` command requires `--source-manifest <file>`, a separate capture of the whole UTC day's source events. It rejects credited pull-request pages unless they all report the same nonempty list revision.
 
 An issue's design gates change with no Dispatch event, on purpose: an event would feed the daemon's intake with facts it caused.
 `writeDesignGates`, which both `PUT /api/v1/issues/{key}/design-gates` and the issue `PATCH` go through, records each change of the stored record, its gates and its publication's `open`, in `design_gate_changes` (id, issue, `changed_at`) in the write's own transaction, and a write that leaves the record as it was records nothing.

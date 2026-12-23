@@ -8,7 +8,7 @@ go run ./cmd/merge-bot-check required-set
 git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
-go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --record verdict-time.json
+go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
 ```
 
 These commands only read. The default repository is `cybermonklabs/legion`.
@@ -321,6 +321,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   required at each run's time, at the heads it held, and
   Dispatch's event log, its writes of issues' plans and acceptance runs
   (`GET /api/v2/workflow-changes`), design-gate changes and stagings by start and by end day.
+  For a live run, `--source-manifest` names a JSON object with `repo` (owner/repository), `day`
+  (the same UTC date), and an `events` array with every source event of the day. Capture that
+  list separately from GitHub and Dispatch; do not use the decision journal or the checker's
+  recording to make it. Each event has `source` (`github` or `dispatch`), `kind`, `source_id`
+  (the source identifier, or an empty string if none), `number` (the pull request number, or
+  `0` for `main_push`), `head` (the commit), and `at` (the source time in RFC 3339, preserving
+  fractional seconds). An absent, unreadable, empty, or incomplete capture gives UNKNOWN. A
+  captured event missing from the timing inputs fails the check. `--record` saves the capture
+  with the evidence so `--from-file` replays it without another capture.
   Each event needs a decided row in `GET /api/v2/merge-window/decisions`, joined by `source_id`
   or else by number, kind, head and time within 2 seconds, and a Dispatch row must carry
   Dispatch's time: its source's own, or for a plan or acceptance write up to 2 seconds after it,
@@ -332,10 +341,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   merged before, or closed unmerged, the day is UNKNOWN. Any other failure of the route is UNKNOWN.
   An unread source, a fork that no longer exists or a day with no event gives
   UNKNOWN, and the check reads every source whatever another's read gave, so one run names each
-  source it could not read. A Dispatch change of an issue is checked for the one pull request
-  `GET /api/v1/issues/{key}` names, the issue's newest open one, else its newest merged or closed
-  one (`GET /api/v2/issues/{key}` names none): where the issue holds other open pull requests, or
-  a pull request only its links name, the journal's rows of those go unchecked. The required
+  source it could not read. For an issue-scoped event, the checker reads all pull requests credited
+  to the issue from `GET /api/v2/issues/{key}/pull-requests` and rewinds later credit changes to
+  find which ones were credited at the event time. An external link alone does not credit a pull
+  request. Each page must give the same list `revision`; missing or different revisions give
+  UNKNOWN even when the count stays the same. The required
   checks are those of the version of each branch ruleset in force at a run's time. A ruleset last
   written at or before the day began is read as it stands (`GET .../rulesets/{id}`), which a
   GitHub App token may read. A ruleset written later is read from its history

@@ -930,6 +930,10 @@ retains the collected evidence, including an unsuccessful check.
 - `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 - `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
   seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
+  A live run needs `--source-manifest <file>`, a separate capture of all source events for the
+  repository and UTC day. Without that capture, or if the credited pull request list changes
+  between pages, the check reports UNKNOWN. A captured event missing from the checker's timing
+  inputs fails the check.
 
 `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` read one repository and UTC day.
 Their `--json` option prints the complete wire record. These commands write nothing to GitHub.
