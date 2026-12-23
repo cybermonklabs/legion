@@ -30,6 +30,11 @@ func testPublishedEvidenceWaits(t *testing.T, testFirst bool) {
 	const project = "LEGION"
 	const repo = "example/project"
 	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	code, body := dispatchAnswerWith(t, d.base, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": project, "name": "Evidence wait proof"}, signedInAsThePerson)
+	if code != http.StatusCreated {
+		t.Fatalf("create proof project: HTTP %d: %s", code, body)
+	}
 	architect := r.token("architect", project)
 	session := r.caller(architect).Session
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
@@ -52,7 +57,13 @@ func testPublishedEvidenceWaits(t *testing.T, testFirst bool) {
 		{"evidence.standing_changed", 32},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
-			key := createScratchDispatchIssue(t, d.base, "legion")
+			code, body := dispatchAnswerWith(t, d.base, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": project, "title": tc.kind, "labels": []string{"legion"}}, signedInAsThePerson)
+			var issue struct{ Key string }
+			if code != http.StatusCreated || json.Unmarshal(body, &issue) != nil || issue.Key == "" {
+				t.Fatalf("create evidence issue: HTTP %d: %s", code, body)
+			}
+			key := issue.Key
 			path := "/api/v2/issues/" + key
 			exec := func(query string, args ...any) {
 				t.Helper()
@@ -212,9 +223,8 @@ func testPublishedEvidenceWaits(t *testing.T, testFirst bool) {
 			receive(id, state)
 			if testFirst {
 				declare()
-			} else {
-				ready = check()
 			}
+			ready = check()
 			if len(ready) != 1 || ready[0] != wanted {
 				t.Fatalf("published %s did not wake the registered wait: got %v, want %v", tc.kind, ready, wanted)
 			}
@@ -222,6 +232,10 @@ func testPublishedEvidenceWaits(t *testing.T, testFirst bool) {
 				woken, err := record.ResolveEngineWait(ctx, tx, attempt.ID, wanted.WaitID, at)
 				if err != nil || !woken {
 					t.Fatalf("resolve matching wait: woken %t, error %v", woken, err)
+				}
+				saved, found, err := record.ReadSessionAttempt(ctx, tx, attempt.ID)
+				if err != nil || !found || saved.State != record.SessionWanted || saved.SessionID != session {
+					t.Fatalf("the registered attempt is not wanted in its own session after waking: %+v, found %t, error %v", saved, found, err)
 				}
 				return nil
 			})
