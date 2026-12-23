@@ -172,7 +172,7 @@ theorem writtenStartHasStamp (r : Runner Original) (n : Nat) (id : SessionId) (t
     · exact ⟨_, attemptLabel worker trivial, Or.inr rfl⟩
   have edge := r.nativeStepAt n _ rfl (by intro a sender; rw [sender] at label; cases label)
   have moved := (edge.captureEdge configured label).2.1
-  have queue := startQueue id ticket known written.1 written.2.1 event source
+  have queue := startQueue (s := (r.state n).native.drain) id ticket known written.1 written.2.1 event source
   refine ⟨row, known, ?_⟩
   rw [moved]
   simp [NativeDrain.State.afterFleet, queue]
@@ -187,15 +187,17 @@ theorem projectedAuthorStamp (r : Runner Original) (input : InputTrace) (n : Nat
     (world (r.state m)).dispatch.issues clock.key.issue = some x ∧ x.modeEpoch = stamp
   have existsStamp : ∃ stamp, seeded stamp := ⟨row.modeEpoch, n, ticket, row, written, known, rfl⟩
   change (if h : ∃ stamp, seeded stamp then some (Classical.choose h) else none).getD 0 = row.modeEpoch
-  rw [dif_pos existsStamp]
-  obtain ⟨m, other, x, authored, atRow, stamp⟩ := Classical.choose_spec existsStamp
-  have same := unique m other authored
-  subst m
-  have sameTicket := Option.some.inj (authored.2.1.symm.trans written.2.1)
-  subst other
-  have sameRow := Option.some.inj (known.symm.trans atRow)
-  subst x
-  exact stamp.symm
+  split
+  · rename_i hasStamp
+    obtain ⟨m, other, x, authored, atRow, stamp⟩ := Classical.choose_spec hasStamp
+    have same := unique m other authored
+    subst m
+    have sameTicket := Option.some.inj (authored.2.1.symm.trans written.2.1)
+    subst other
+    have sameRow := Option.some.inj (known.symm.trans atRow)
+    subst x
+    exact stamp.symm
+  · contradiction
 
 theorem typedCapturedEffect (r : Runner Original) (input : InputTrace) (n issue id : Nat)
     (kind : OpaqueModeDrain.Kind) (typed : kind = .workDecision ∨ kind = .terminalRequest ∨ kind = .personAsk)
@@ -210,6 +212,102 @@ theorem typedCapturedEffect (r : Runner Original) (input : InputTrace) (n issue 
 #print axioms writtenStartHasStamp
 #print axioms projectedAuthorStamp
 #print axioms typedCapturedEffect
+
+/-- The outbox send consumes the author stamp and queues the first-turn
+grant with that very stamp, while both use the exact pending attempt. -/
+theorem sendConsumesStartStamp (r : Runner Original) (input : InputTrace) (n issue : Nat)
+    (id : SessionId) (intent : OpaqueModeDrain.Effect)
+    (kind : intent.kind = .start) (sameId : intent.id = id)
+    (configured : (r.state n).native.limits.isSome = true)
+    (sent : Seen r n (.send id))
+    (known : ∃ a, (world (r.state n)).daemon.attempts id = some a ∧ a.key.issue = issue)
+    (queued : ((r.state n).native.drain.rows issue).effects (.start, id) = some intent) :
+    (project r input).effectAt n issue intent ∧
+      ((r.state (n+1)).native.drain.rows issue).effects (.executionGrant, id) =
+        some { intent with kind := .executionGrant } := by
+  have label := attemptLabel sent (by trivial)
+  obtain ⟨ticket, pending, onWire, posted⟩ := sendWrites r n id sent
+  obtain ⟨attempt, found, owns⟩ := known
+  have exactAttempt := Option.some.inj (pending.2.2.symm.trans found)
+  subst attempt
+  have consumed : NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n+1)))
+      (.send id) issue (.start, id) = true := by
+    simp [NativeDrain.captureCommit, NativeDrain.world, onWire, pending.2.2, owns, posted]
+  have address : NativeDrain.address intent = (.start, id) := by simp [NativeDrain.address, kind, sameId]
+  have effect := capturedFromQueue r input n issue (.send id) intent configured label
+    (by rw [address]; exact consumed) (by rw [address]; exact queued)
+  have edge := r.nativeStepAt n _ rfl (by intro a sender; rw [sender] at label; cases label)
+  have moved := (edge.captureEdge configured label).2.1
+  refine ⟨effect, ?_⟩
+  rw [moved]
+  simp [NativeDrain.State.afterFleet, NativeDrain.captureQueue, NativeDrain.world,
+    pending.2.2, queued, owns, onWire]
+
+#print axioms sendConsumesStartStamp
+
+private theorem configuredConnectionLabel {s t : RuleRunner.State} {p event id}
+    (step : RuleRunner.Step Original s p event t) (configured : s.native.limits = some limits)
+    (captured : event.capturedFleet = some (.connected id)) : event = .acceptReady id := by
+  cases step <;> simp [RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at captured
+  case acceptReady =>
+    cases captured
+    rfl
+  case gap =>
+    cases ‹GapControls.Event› <;> simp at captured
+    subst_vars
+    have guard : Original.permitsNativeGap s (.fleet (.connected id)) _ := by assumption
+    simp [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet, configured] at guard
+  all_goals
+    subst_vars
+    have guard : Original.permitsNativeFleet s (.connected id) _ := by assumption
+    simp [RuleRunner.Rules.permitsNativeFleet, configured] at guard
+
+private theorem coreReadyWrites {w next : World} {id : SessionId} {a : Attempt}
+    (step : Move w .daemon (.receiveRunning id) next) (before : w.daemon.attempts id = some a) :
+    next.daemon.attempts id = some { a with phase := .running } := by
+  cases step
+  expose_names
+  have same := Option.some.inj (intent.symm.trans before)
+  subst a
+  simp [put]
+
+private theorem connectedAttempt {s t : RuleRunner.State} {p id}
+    (step : RuleRunner.Step Original s p (.acceptReady id) t) :
+    ∃ ticket, s.fleet.pending id ticket ∧ t.fleet.results id = some (.running s.fleet.now) ∧
+      (world t).daemon.attempts id = some ⟨ticket.key, ticket.role, .running⟩ := by
+  cases step
+  expose_names
+  refine ⟨ticket, pending, by simp [NativeTiming.acceptReady, put], ?_⟩
+  have started := coreReadyWrites receives pending.2.2
+  unfold world NativeTiming.acceptReady
+  split <;> exact started
+
+/-- A configured successful connection consumes the queued first-turn
+grant for the attempt it actually sets running. -/
+theorem readyConsumesExecutionStamp (r : Runner Original) (input : InputTrace) (n issue : Nat)
+    (id : SessionId) (grant : OpaqueModeDrain.Effect)
+    (address : NativeDrain.address grant = (.executionGrant, id))
+    (configured : (r.state n).native.limits = some limits)
+    (seen : Seen r n (.connected id))
+    (known : ∃ a, (world (r.state n)).daemon.attempts id = some a ∧ a.key.issue = issue)
+    (queued : ((r.state n).native.drain.rows issue).effects (.executionGrant, id) = some grant) :
+    (project r input).effectAt n issue grant := by
+  have label := attemptLabel seen (by trivial)
+  have edge := r.nativeStepAt n _ rfl (by intro a sender; rw [sender] at label; cases label)
+  rw [originalPolicy] at edge
+  have accepted := configuredConnectionLabel edge configured label
+  obtain ⟨ticket, pending, settle, running⟩ :=
+    connectedAttempt (r.nativeStepAt n _ accepted (by intro a bad; cases bad) |> fun h => originalPolicy r n ▸ h)
+  obtain ⟨attempt, found, owns⟩ := known
+  have exactAttempt := Option.some.inj (pending.2.2.symm.trans found)
+  subst attempt
+  have consumed : NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n+1)))
+      (.connected id) issue (.executionGrant, id) = true := by
+    simp [NativeDrain.captureCommit, NativeDrain.world, pending.2.2, settle, running, owns]
+  exact capturedFromQueue r input n issue (.connected id) grant
+    (by rw [configured]; rfl) label (by rw [address]; exact consumed) (by rw [address]; exact queued)
+
+#print axioms readyConsumesExecutionStamp
 
 theorem nativeFinishFence (r : Runner Original) (input : InputTrace) (n issue epoch : Nat)
     (mode : OpaqueModeDrain.Mode) (configured : (r.state n).native.limits.isSome = true)
