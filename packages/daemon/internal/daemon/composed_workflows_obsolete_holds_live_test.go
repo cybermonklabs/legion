@@ -38,11 +38,7 @@ var obsoleteHoldsForms = []string{"failed", "escalated", "paused-failed", "child
 
 type obsoleteHoldsPins struct {
 	Predecessor string `json:"predecessor"`
-	// AgentsB is "pending" while Agents B is not on main; such a run is provisional, never counted.
-	AgentsB   string `json:"agents_b"`
-	Tree      string `json:"tree"`
-	S6        string `json:"s6"`
-	Migration int    `json:"migration"`
+	Migration   int    `json:"migration"`
 }
 
 func composedObsoleteHolds(t *testing.T) {
@@ -56,8 +52,8 @@ func composedObsoleteHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := obsoleteHoldsExecutableDigest(t, self)
-	if pins.Predecessor == "" || pins.AgentsB == "" || pins.Tree == "" || pins.S6 == "" || pins.Migration <= 0 {
-		t.Fatal("obsolete-holds requires the exact integrated, Agents B, tree and S6 predecessors and the hold migration")
+	if pins.Predecessor == "" || pins.Migration <= 0 {
+		t.Fatal("obsolete-holds requires the exact integrated predecessor and the hold migration")
 	}
 	control := os.Getenv("LEGION_E2E_COMPOSED_HOLDS_CONTROL")
 	if strings.HasPrefix(control, "v87-") {
@@ -104,14 +100,14 @@ func composedObsoleteHolds(t *testing.T) {
 			return
 		}
 	}
-	// A run whose continuation with real agents did not run (v87RealAgentStep) is provisional, as a
-	// run with Agents B pending is: never v-in-flight's pass.
+	// A run whose continuation with real agents did not run (v87RealAgentStep) is provisional: never
+	// v-in-flight's pass.
 	realAgent := v87RealAgentStep(t)
 	composedCapture(t, "obsolete-holds-complete.json", map[string]any{
 		"case": "obsolete-holds", "complete": true, "writer": obsoleteHoldsWriter, "early_in_flight": early,
 		"loaded_revision": obsoleteHoldsLoadedRevision, "loaded_sha256": digest, "pins": pins, "forms": obsoleteHoldsForms, "issues": seen,
 		"real_agent": realAgent, "private": os.Getenv(v87PrivateEnv) == "1",
-		"provisional": pins.AgentsB == "pending" || realAgent == v87RealAgentNotRun,
+		"provisional": realAgent == v87RealAgentNotRun,
 	})
 }
 

@@ -128,17 +128,15 @@ As an alternative, `--history-repo DIR` reads the same pins from an already prov
 Neither transport fetches Git history inside the capture job.
 
 The hosted route reads `scripts/e2e/composed-workflows-obsolete-holds-pins.json` from the branch under test.
-Supply exactly `predecessor`, `agents_b`, `tree`, `s6` and `migration`: full lowercase commit hashes and the 14-digit integer version of the obsolete-holds migration.
-The candidate must contain the integrated predecessor, and that predecessor must contain the `tree`, `s6` and `agents_b` revisions.
-While Agents B is not on main, `agents_b` may be the literal `pending`.
-Such a run checks every other input, writes `"provisional": true` in `obsolete-holds-complete.json`, prints `PROVISIONAL`, and is not the recorded `v-in-flight` result.
-A run is provisional in the same way while its continuation with real agents does not run.
+Supply exactly `predecessor` and `migration`: the full lowercase commit hash of the predecessor and the 14-digit integer version of the obsolete-holds migration.
+The candidate must contain the predecessor, and the predecessor must not carry that migration.
+A run is provisional while its continuation with real agents does not run: it writes `"provisional": true` in `obsolete-holds-complete.json`, prints `PROVISIONAL`, and is not the recorded `v-in-flight` result.
 That step takes its staging route from the environment: `LEGION_E2E_COMPOSED_REAL_AGENT_GATEWAY_URL` (the model gateway), `LEGION_E2E_COMPOSED_REAL_AGENT_KEY_FILE` (the file holding its credential) and `LEGION_E2E_COMPOSED_REAL_AGENT_DISPATCH_URL` (the staging Dispatch).
 With none of them set, `v87-early-complete.json` and `obsolete-holds-complete.json` say `"real_agent": "real-agent step not run"`.
 A run that names only some of them fails.
 No staging route yet holds a preserved session of `legion-v28.13.1` for a real agent to continue, so a run that names all three fails too, rather than passing without the step.
 None of the inputs defaults to a branch head.
-This checks source ancestry; it does not make the historical writer's rows evidence of what Agents B, the tree release or S6 wrote.
+This checks that the candidate descends from the predecessor; it does not make the historical writer's rows evidence of what the predecessor wrote.
 
 ```sh
 bash scripts/e2e/composed-workflows.sh --cases obsolete-holds \

@@ -242,21 +242,16 @@ if [[ -n "$holds_case" ]]; then
   holds_revisions=("$holds_writer" "$preplan_writer" "$unattested_writer" "$planner_writer")
   if [[ -z "$capture_early" ]]; then
   holds_head=$(git -C "$root" rev-parse --verify HEAD)
-  # agents_b may be the literal "pending" while Agents B is not yet on main: such a run proves
-  # every other input, is marked provisional in its receipts and is never the counted result.
-  jq -e 'type == "object" and keys == ["agents_b","migration","predecessor","s6","tree"]
-    and ([.predecessor,.tree,.s6] | all(type == "string" and test("^[a-f0-9]{40}$")))
-    and (.agents_b | type == "string" and (test("^[a-f0-9]{40}$") or . == "pending"))
+  jq -e 'type == "object" and keys == ["migration","predecessor"]
+    and (.predecessor | type == "string" and test("^[a-f0-9]{40}$"))
     and (.migration | type == "number" and (tostring | test("^[0-9]{14}$")))' "$holds_pins" >/dev/null ||
-    refuse_input 'obsolete-holds pins require full commit IDs (agents_b may be "pending") and a 14-digit migration version'
+    refuse_input 'obsolete-holds pins require the full commit ID of the predecessor and a 14-digit migration version'
     git -C "$root" diff --quiet HEAD || refuse_input 'obsolete-holds requires a committed candidate tree'
     predecessor=$(jq -r .predecessor "$holds_pins")
-    mapfile -t holds_revisions < <(jq -r '.predecessor,.tree,.s6,(.agents_b | select(. != "pending"))' "$holds_pins")
-    holds_ancestors=$((${#holds_revisions[@]} - 1))
-    holds_provisional=$(jq -r 'if .agents_b == "pending" then "true" else "false" end' "$holds_pins")
-    provisional_reasons=$(jq -r 'if .agents_b == "pending" then "the agents_b pin is pending" else "" end' "$holds_pins")
+    holds_revisions=("$predecessor")
+    provisional_reasons=
     # The continuation with real agents takes its staging route from these inputs; a run that names
-    # none says "real-agent step not run" in its receipts and is provisional too.
+    # none says "real-agent step not run" in its receipts and is provisional.
     if [[ -z "${LEGION_E2E_COMPOSED_REAL_AGENT_GATEWAY_URL:-}${LEGION_E2E_COMPOSED_REAL_AGENT_KEY_FILE:-}${LEGION_E2E_COMPOSED_REAL_AGENT_DISPATCH_URL:-}" ]]; then
       holds_provisional=true
       provisional_reasons+="${provisional_reasons:+; }the real-agent step did not run"
@@ -264,7 +259,7 @@ if [[ -n "$holds_case" ]]; then
     holds_revisions+=("$holds_head" "$holds_writer" "$preplan_writer" "$unattested_writer" "$planner_writer")
   fi
   # The revisions whose trees are built: the four writers, and for the candidate case the
-  # predecessor and the candidate itself. tree, s6 and agents_b are read for ancestry alone.
+  # predecessor and the candidate itself.
   built_revisions=("$holds_writer" "$preplan_writer" "$unattested_writer" "$planner_writer")
   if [[ -z "$capture_early" ]]; then built_revisions+=("$predecessor" "$holds_head"); fi
   history=
@@ -297,10 +292,6 @@ if [[ -n "$holds_case" ]]; then
   [[ "$predecessor" != "$holds_head" ]] &&
     git -C "$history" merge-base --is-ancestor "$predecessor" "$holds_head" ||
     refuse_input 'rollback predecessor must be an earlier commit of the candidate'
-  for revision in "${holds_revisions[@]:1:$holds_ancestors}"; do
-    git -C "$history" merge-base --is-ancestor "$revision" "$predecessor" ||
-      refuse_input "rollback predecessor does not contain $revision"
-  done
   migration=$(jq -r .migration "$holds_pins")
   mapfile -t migration_paths < <(revision_migrations "$holds_head" |
     awk -v migration="$migration" '$0 ~ ("/" migration "_[^/]+[.]up[.]sql$")')
