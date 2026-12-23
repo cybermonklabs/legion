@@ -2302,6 +2302,7 @@ func main() {
 	var wakes *wakeReporter
 	if edge == nil {
 		wakes = newWakeReporter(wakesCtx, client)
+		wakes.hostWake = cfg.HostListener
 	}
 
 	// Phase 6: Open the role lane and /v1 onto the stores, then bind the durable consumer.
@@ -2345,6 +2346,7 @@ func main() {
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
+		hostWake:                cfg.HostListener,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,
 		// The hold a copy on a session's agent subject takes for the session's own consumer

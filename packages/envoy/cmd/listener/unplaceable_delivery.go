@@ -355,6 +355,7 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		return
 	}
 	project := agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, read)
+	project.sharedOnly = cfg.hostWake
 	project.count(cfg.wakesWithoutProject, wakeKindAgent)
 	err := storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, item.DedupeKey, project)
 	if err == nil {

@@ -288,13 +288,14 @@ func newWakesWithoutProjectCounter(met *metrics.Registry) *metrics.Counter {
 // the shared subject alone and counted under no cause. The listener puts each project's copy, a
 // private project's included, on the lane of contracts.LegionWakeSubject.
 type wakeProject struct {
-	token string
-	cause string
+	token      string
+	cause      string
+	sharedOnly bool
 }
 
-// subject is the wake subject of p's project, and "" where p names none.
+// subject is the project copy's subject when the listener can publish it.
 func (p wakeProject) subject() string {
-	if p.token == "" {
+	if p.token == "" || p.sharedOnly {
 		return ""
 	}
 	return contracts.LegionWakeSubject(p.token)
@@ -590,13 +591,14 @@ func sweptRoleWakeID(role string, now time.Time) string {
 // sends anything, because the deployed stream does not capture a subject of it, as a read of its
 // subjects made for the publish confirms (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck),
 // is such a report.
-func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, withoutProject *metrics.Counter, role string, now time.Time) {
+func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, withoutProject *metrics.Counter, role string, now time.Time, hostWake bool) {
 	if client == nil {
 		return
 	}
 	key := sweptRoleWakeID(role, now)
 	report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli(), Kept: true}
 	project := roleWakeProject(role)
+	project.sharedOnly = hostWake
 	project.count(withoutProject, wakeKindRole)
 	if err := storeKeyedWake(lifetime, clk, client, logger, report, key, project); err != nil && !errors.Is(err, errWakeReportNotBuilt) {
 		logger.Warn("legion wake report not published", slog.String("kind", report.Kind),
@@ -641,6 +643,7 @@ type wakeReporter struct {
 	lifetime context.Context
 	client   *bus.Client
 	slots    chan struct{}
+	hostWake bool
 	// clock is what each report's budget, its attempts' bounds and the waits between them run on
 	// (publishWakeReport), and the bound of the registry read an agent report makes for its
 	// project where no hand-off read the session's entry (reportAgentWake). It is nil in
@@ -686,6 +689,7 @@ func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, key str
 	go func() {
 		defer func() { <-r.slots }()
 		decided := project(r.lifetime, r.clk())
+		decided.sharedOnly = r.hostWake
 		decided.count(withoutProject, report.Kind)
 		publishWakeReport(r.lifetime, r.clk(), r.client, logger, report, key, decided)
 	}()
