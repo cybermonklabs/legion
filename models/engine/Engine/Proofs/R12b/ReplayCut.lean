@@ -9,7 +9,9 @@ private def withoutSnapshot (s : GapControls.State) : GapControls.State :=
   { s with connected := true, acknowledged := s.published }
 
 private def liftGap (s : RuleRunner.State) (e : GapControls.Event) (next : GapControls.State) : RuleRunner.State :=
-  { s with fleet := next.fleet, gap := some next.cursor,
+  { s with
+    fleet := next.fleet
+    gap := some next.cursor
     native := s.native.captureGap s.fleet e next.fleet }
 
 /-- Both policies reconnect the same disconnected cursor. Acknowledgement
@@ -39,9 +41,12 @@ theorem exactReconnectFork {s : RuleRunner.State} {cursor : GapControls.Cursor} 
     .reconnect _ (Or.inl offline)
   have skipped : GapControls.Step .losesGapSnapshot source .daemon event (withoutSnapshot source) :=
     .skipSnapshot _ rfl (Or.inl offline)
-  exact ⟨liftGap s event source.reconcile, liftGap s event (withoutSnapshot source), _, _,
-    .gap _ tracked normal (keeps _) trivial (permits _ _) (drain _ _),
-    .gap _ tracked skipped (keeps _) trivial (permits _ _) (drain _ _),
+  have goodStep : RuleRunner.Step Original s .daemon (.gap event) (liftGap s event source.reconcile) :=
+    .gap s tracked normal (keeps _) trivial (permits Original _) (drain Original _)
+  let faulty : Rules := { gap := .losesGapSnapshot }
+  have badStep : RuleRunner.Step faulty s .daemon (.gap event) (liftGap s event (withoutSnapshot source)) :=
+    .gap s tracked skipped (keeps _) trivial (permits faulty _) (drain faulty _)
+  exact ⟨_, _, _, _, goodStep, badStep,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, older⟩
 
 /-- The observed wrong issue row contradicts the recovery rule for the
@@ -84,10 +89,12 @@ private theorem offlineCreate (rules : Rules) :
       cases kind <;> cases found
     · rintro i ⟨kind, id⟩ found
       cases kind <;> cases found
-  exact ⟨.gap _ rfl (.disconnect _ rfl) (by intro _ found; cases found) trivial trivial trivial,
-    .gap _ rfl (.native _ create (Or.inl (by decide)) (Or.inl trivial))
-      (by intro _ found; cases found) (Or.inr (by simp [createLabel, ParentCapacityControls.removedRule]))
-      ⟨trivial, trivial⟩ drain⟩
+  have createStep : GapControls.Step rules.gap lostLink .dispatch (.fleet createLabel) afterCreate :=
+    .native lostLink create (Or.inl (by decide)) (Or.inl trivial)
+  have native : rules.permitsNativeGap disconnected (.fleet createLabel) createdFleet := ⟨trivial, trivial⟩
+  exact ⟨.gap boot rfl (.disconnect snapshot rfl) (by intro _ found; cases found) trivial trivial trivial,
+    .gap disconnected rfl createStep (by intro _ found; cases found)
+      (Or.inr (by simp [createLabel, ParentCapacityControls.removedRule])) native drain⟩
 
 /-- The stale-view premises occur after an actual Dispatch write while the
 configured daemon is disconnected, not after injecting a snapshot value. -/
