@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -352,4 +354,69 @@ func TestARestoreFromBeforeTheClosingDecidesNothing(t *testing.T) {
 		cc.passes.await(t, "c", after, cc.pass(line(closingP, native.ProjectVisibilityPrivate, 20)))
 		cc.completes("on C, with P private at r, N's read", cc.n, cc.a)
 	})
+}
+
+// Two reads of the pass records at once across an identity change of ENVOY_NOTIFICATIONS: read A,
+// under identity I, passes both its identity checks and waits there, while read B, under the next
+// identity J, applies J's newest pass record and starts the position again under J. A then applies
+// nothing and answers an error, so the position never goes back to I, and a later read under J
+// applies J's record no second time: the replica applies I's first record and J's record once each,
+// and counts one start under cause start and one under cause identity.
+func TestAReadThatWaitsAcrossAnotherReadsIdentityChangeAppliesNothing(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	passes, logs := &passesApplied{}, &logLines{}
+	config := passes.config("a", logs)
+	parked := parkFollower(t, &config.hooks)
+	var mu sync.Mutex
+	var holdUnder string
+	held, release := make(chan struct{}), make(chan struct{})
+	config.hooks.PassChecked = func(ctx context.Context, identity string) {
+		mu.Lock()
+		hold := holdUnder != "" && identity == holdUnder
+		if hold {
+			holdUnder = ""
+		}
+		mu.Unlock()
+		if !hold {
+			return
+		}
+		close(held)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	a := r.start("a", 0, config)
+	parked()
+
+	first := r.writer.NotificationsIdentity()
+	applied := r.writer.PassRecord(chainPass(listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic))
+	requireNewestPass(t, a, applied, applied)
+	waiting := r.writer.PassRecord(chainPass(listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate))
+	mu.Lock()
+	holdUnder = first
+	mu.Unlock()
+	ctx := testwait.Context(t)
+	readA := make(chan error, 1)
+	go func() {
+		_, _, err := catchup.NewestPassForTest(ctx, a.service)
+		readA <- err
+	}()
+	testwait.Receive(t, "read A to wait after its identity checks under "+first, held)
+
+	r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-between-two-reads", PreviousStreamID: first, StreamID: "notifications-between-two-reads", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq})
+	next := r.writer.NotificationsIdentity()
+	newer := r.writer.PassRecord(chainPass(listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic))
+	requireNewestPass(t, a, newer, newer)
+
+	close(release)
+	if err := testwait.Receive(t, "read A's answer", readA); err == nil {
+		t.Errorf("read A of %d under %s answered no error after read B started the position again under %s, want an error", waiting, first, next)
+	}
+	requireNewestPass(t, a, newer, newer)
+	if got, want := passes.log.all(), []appliedPass{{"a", first, applied}, {"a", next, newer}}; !slices.Equal(got, want) {
+		t.Errorf("the replica applied the pass records %+v, want %+v: never %d of %s after %d of %s, and %d once", got, want, waiting, first, newer, next, newer)
+	}
+	startsCounted(t, a, logs, "start", 1)
+	startsCounted(t, a, logs, "identity", 1)
 }

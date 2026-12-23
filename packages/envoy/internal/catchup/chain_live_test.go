@@ -77,6 +77,24 @@ func TestARaceValidationRecordResolvesToTheRecordItsScanRead(t *testing.T) {
 	requireVisibility(t, a, native.ProjectVisibilityPublic)
 }
 
+// A pass record C that names the pass record A while the pass record B lies between them is a race
+// write, as a validation record that does is: the claim's scan finds B, so the read resolves C to B,
+// never to C, and the next pass record, which names C, follows B and is applied.
+func TestARacePassRecordResolvesToTheRecordItsScanRead(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	named := r.writer.PassRecord(chainPass(listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate))
+	between := r.writer.PassRecord(chainPass(listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic))
+	race := chainPass(listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate)
+	race.PredecessorSeq = named
+	raced := r.writer.PassRecord(race)
+	requireNewestPass(t, a, raced, between)
+	requireVisibility(t, a, native.ProjectVisibilityPublic)
+	next := r.writer.PassRecord(chainPass(listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate))
+	requireNewestPass(t, a, next, next)
+	requireVisibility(t, a, native.ProjectVisibilityPrivate)
+}
+
 // A pass record whose failed line names a validation record's sequence as its last_succeeded_seq
 // names no read: a validation record is no pass, so the project has no last successful read.
 func TestAReadOfLastSucceededSeqTakesNoValidationRecordAsARead(t *testing.T) {

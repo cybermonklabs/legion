@@ -90,9 +90,18 @@ func newReadCase(t *testing.T, hooks catchup.Hooks) *readCase {
 // newReadCaseWith is newReadCase with a replica of config, on the case's clock.
 func newReadCaseWith(t *testing.T, config replicaConfig) *readCase {
 	t.Helper()
+	return newReadCaseOn(t, config, false)
+}
+
+// newReadCaseOn is newReadCaseWith on an ENVOY_NOTIFICATIONS that denies deletes where denyDeletes
+// is set, as the stream does after its held update, and allows them otherwise. Neither allows
+// message TTLs.
+func newReadCaseOn(t *testing.T, config replicaConfig, denyDeletes bool) *readCase {
+	t.Helper()
 	r := newRig(t, rigConfig{store: func(store *topology.Store) {
 		if store.Stream != nil && store.Stream.Name == bus.Stream {
 			store.Stream.MaxMsgSize = readSourceLimit
+			store.Stream.DenyDelete = denyDeletes
 		}
 	}})
 	rc := &readCase{t: t, r: r, clock: &testClock{}}
@@ -812,8 +821,15 @@ type indexCase struct {
 
 func newIndexCase(t *testing.T) *indexCase {
 	t.Helper()
+	return newIndexCaseOn(t, false)
+}
+
+// newIndexCaseOn is newIndexCase on an ENVOY_NOTIFICATIONS that denies deletes where denyDeletes is
+// set (newReadCaseOn).
+func newIndexCaseOn(t *testing.T, denyDeletes bool) *indexCase {
+	t.Helper()
 	passes := &passesApplied{}
-	rc := newReadCase(t, catchup.Hooks{PassApplied: func(identity string, seq uint64) { passes.log.add(appliedPass{"a", identity, seq}) }})
+	rc := newReadCaseOn(t, replicaConfig{hooks: catchup.Hooks{PassApplied: func(identity string, seq uint64) { passes.log.add(appliedPass{"a", identity, seq}) }}}, denyDeletes)
 	key, err := native.RepositoryAuthoritySubject("acme", "site_io")
 	if err != nil {
 		t.Fatalf("the authority subject of acme/site_io: %v", err)
@@ -908,6 +924,12 @@ func (ic *indexCase) caseN() (n *client, older, current, index uint64) {
 	ic.pass(index,
 		passLine(closingListed, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
 		passLine(closingP, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate))
+	return ic.readerN(), older, current, index
+}
+
+// readerN is case (n)'s N: a public-scope context whose token lists public project A.
+func (ic *indexCase) readerN() *client {
+	ic.t.Helper()
 	ctx, err := native.ContextID(rigSession, native.ProjectScopePublic, false, []string{closingListed})
 	if err != nil {
 		ic.t.Fatalf("the context id of N: %v", err)
@@ -915,7 +937,7 @@ func (ic *indexCase) caseN() (n *client, older, current, index uint64) {
 	record := ic.registration(ctx, closingListed)
 	record.Scope = native.ProjectScopePublic
 	ic.r.writer.ContextRecord(record)
-	return ic.r.client(1, ctx), older, current, index
+	return ic.r.client(1, ctx)
 }
 
 // answerNewestSetWith answers each last-by-subject read of the case's authority subject on the
@@ -949,11 +971,13 @@ func TestAStoredGitHubReadTakesTheIndexedRecordOverTheKeysNewestRecord(t *testin
 	refusedWith(t, "N's stored read of acme/site_io's subject", ic.read(n), listenerwire.CatchupRefusalSubjectNotVisible)
 }
 
-// A stored read of a GitHub subject reads the authority index at the sequence the applied pass
-// record names and the key's authority record at the sequence the index gives, one read by
-// sequence each, and makes no read of the key's authority subject.
+// On an ENVOY_NOTIFICATIONS that denies deletes and message TTLs, as after its held update, where
+// the claim of an authority record that names its predecessor holds with no scan, a stored read of
+// a GitHub subject reads the authority index at the sequence the applied pass record names and the
+// key's authority record at the sequence the index gives, one read by sequence each, and makes no
+// read of the key's authority subject.
 func TestAStoredGitHubReadReadsTheIndexAndTheRecordBySequence(t *testing.T) {
-	ic := newIndexCase(t)
+	ic := newIndexCaseOn(t, true)
 	n, older, current, index := ic.caseN()
 	reads := ic.answerNewestSetWith(older)
 	ic.read(n)
@@ -972,6 +996,40 @@ func TestAStoredGitHubReadReadsTheIndexAndTheRecordBySequence(t *testing.T) {
 	if atIndex != 1 || atRecord != 1 || onKey != 0 {
 		t.Errorf("N's stored read made %d reads at the index's sequence %d, %d at the record's sequence %d and %d of the authority subject %s; want 1, 1 and none",
 			atIndex, index, atRecord, current, onKey, ic.key)
+	}
+}
+
+// On an ENVOY_NOTIFICATIONS that allows deletes, the claim of the authority record that the index
+// gives is settled by a complete scan of the key's authority subject, never by a last-by-subject
+// read: a record that names the set at Q, public project A's, while P's private set lies between
+// them is a race write, so N's stored read takes P's set and is refused subject_not_visible, though
+// the race write lists A.
+func TestAStoredGitHubReadSettlesTheIndexedRecordsClaimByAScan(t *testing.T) {
+	ic := newIndexCase(t)
+	named := ic.set(closingListed)
+	ic.set(closingP)
+	raced := ic.r.writer.AuthorityRecord("acme", "site_io", listenerwire.CatchupRepositoryAuthorityRecord{
+		PredecessorSeq: named,
+		Repositories:   []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "site_io", Projects: []string{closingListed}}},
+	})
+	ic.pass(ic.index(listing(t, "acme", "site_io", raced)),
+		passLine(closingListed, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
+		passLine(closingP, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate))
+	n := ic.readerN()
+	reads := ic.answerNewestSetWith(named)
+	refusedWith(t, "N's stored read through the race write that the index gives", ic.read(n), listenerwire.CatchupRefusalSubjectNotVisible)
+	var scanned, newest int
+	for _, read := range reads.all() {
+		switch {
+		case read.Stream != bus.Stream || read.Subject != ic.key:
+		case read.Seq == 0:
+			newest++
+		default:
+			scanned++
+		}
+	}
+	if scanned == 0 || newest != 0 {
+		t.Errorf("N's stored read made %d scan reads and %d last-by-subject reads of the authority subject %s; want a scan and no last-by-subject read", scanned, newest, ic.key)
 	}
 }
 

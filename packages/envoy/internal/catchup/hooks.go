@@ -189,6 +189,10 @@ type hooks struct {
 	// take round hands slots to, where it answers true, so a test sets the holdings a settle run
 	// starts from.
 	slotTarget func(n, rank int) (int, bool)
+	// passChecked is called by a read of the pass records (learnPass) once the identity of
+	// ENVOY_NOTIFICATIONS it read after the read matches the one it read before, with that identity,
+	// before it applies what it read, so a test holds the read there while another read applies.
+	passChecked func(ctx context.Context, identity string)
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -306,6 +310,12 @@ func (h hooks) passReads(ctx context.Context) {
 func (h hooks) dialed(client *bus.Client) {
 	if h.clientDialed != nil {
 		h.clientDialed(client)
+	}
+}
+
+func (h hooks) passReadChecked(ctx context.Context, identity string) {
+	if h.passChecked != nil {
+		h.passChecked(ctx, identity)
 	}
 }
 
