@@ -1,10 +1,3 @@
-/**
- * `web/vite.config.ts` with one more plugin, which writes `module-graph.json` beside `index.html`:
- * each module of the page's bundle with the modules it imports statically and dynamically. It
- * changes no chunk. `page-weight.ts chains` reads it.
- *
- *   bun run build:web -- --manifest --config web/scripts/page-weight.vite.config.ts
- */
 import { mergeConfig, type Plugin } from "vite";
 import base from "../vite.config";
 

@@ -11,14 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// excerptLeases is the pool a reconciliation pass takes its lease on, the one cmd/dispatch gives
-// the loop.
 func excerptLeases(t *testing.T, database *store.Store) *store.LeasePool {
 	t.Helper()
 	return storetest.Leases(t, database.Pool)
 }
 
-// countExcerptLeaseLines counts the lease lines of logged carrying message for lease.
 func countExcerptLeaseLines(logged, message, lease string) int {
 	count := 0
 	for line := range strings.Lines(logged) {
@@ -64,7 +61,6 @@ func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T)
 	runExcerpts(t, func(ctx context.Context) { first.RunReferenceExcerptReconciliation(ctx, firstLeases, nil) })
 	storetest.WaitForLockWaiters(t, gate, 1)
 	runExcerpts(t, func(ctx context.Context) { other.RunReferenceExcerptReconciliation(ctx, secondLeases, nil) })
-	// The second runner's boot attempt and at least one retry find the lease held.
 	waitFor(t, 30*time.Second, "the second runner to find the lease held twice", func() bool {
 		return countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass skipped", ReferenceExcerptLease) >= 2
 	})

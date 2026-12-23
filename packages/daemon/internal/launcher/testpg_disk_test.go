@@ -67,6 +67,26 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 	if err := os.Symlink(pgDiskScript(t), link); err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("TEST_SRCDIR") != "" {
+		// Use the same locale data as the PostgreSQL service. The image script's charmap check
+		// still asks glibc. Only PostgreSQL's locale enumeration replaces the host's catalog.
+		bin := os.Getenv("PGBIN")
+		if bin == "" {
+			t.Fatal("the Bazel PostgreSQL server tool did not set PGBIN")
+		}
+		t.Setenv("LOCPATH", filepath.Join(bin, "..", "share", "locale"))
+		t.Setenv("TZ", "UTC")
+		const locale = `#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = "-a" ]; then
+    printf '%s\n' C C.utf8 en_US.utf8 POSIX
+else
+    exec /usr/bin/locale "$@"
+fi
+`
+		if err := os.WriteFile(filepath.Join(path, "locale"), []byte(locale), 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Setenv("PATH", path+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var missing []string
 	for _, program := range []string{"psql", "pg_isready", "flock"} {

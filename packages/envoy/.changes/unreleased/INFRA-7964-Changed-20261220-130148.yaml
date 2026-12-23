@@ -4,9 +4,9 @@ body: |-
   slots per GitHub App installation: one for bulk reads and one for targeted reads. A
   census page no longer delays a repair on the same installation. Dispatch still shares
   the cooldown when GitHub reports a rate limit.
-  Each lane uses up to four PostgreSQL connections per process. The shared request pool
-  drops from 64 to 56 connections, and the total stays at 128. A query that cannot take
-  its slot within 20 seconds or by the caller's earlier deadline fails without being sent.
+  Each lane takes four PostgreSQL connections per process from the shared request pool.
+  A query that cannot take its slot within 20 seconds or by the caller's earlier deadline
+  fails without being sent.
 time: 2026-12-20T13:01:48Z
 custom:
   Issue: INFRA-7964

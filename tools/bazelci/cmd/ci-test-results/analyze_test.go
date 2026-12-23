@@ -16,20 +16,16 @@ import (
 )
 
 const (
-	repo    = "cybermonklabs/legion"
-	keyA    = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	keyB    = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	onMain  = "1000000000000000000000000000000000000000"
-	offMain = "2000000000000000000000000000000000000000"
-	// emptyDigest is the SHA-256 of no bytes: the digest the fake GitHub lists for an artifact
-	// with no archive.
+	repo        = "cybermonklabs/legion"
+	keyA        = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	keyB        = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	onMain      = "1000000000000000000000000000000000000000"
+	offMain     = "2000000000000000000000000000000000000000"
 	emptyDigest = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 )
 
 var cutoff = time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
 
-// mk is an executed row of target at key with status, in GitHub run run, of a merge group whose
-// head is offMain, in an invocation of two executed actions, of the leg artifact run*10+1.
 func mk(target, key, status string, run int64, change ...func(*sourceRow)) sourceRow {
 	r := sourceRow{
 		Target:     target,
@@ -67,8 +63,6 @@ func fail(name string) results.Case {
 	return results.Case{Classname: "f.e2e.ts", Name: name, Status: results.CaseFailed}
 }
 
-// reading is a collection of seven complete intervals ending at cutoff, each row in the interval
-// its start falls in and published, with its leg artifact, when it ended, with onMain on main.
 func reading(rows ...sourceRow) collection {
 	c := collection{Repository: repo, Until: cutoff, Commits: []string{onMain}}
 	for k := range readingDays {
@@ -301,8 +295,6 @@ func TestAMissingIntervalOrAnUnreadSourceMakesTheReadingIncomplete(t *testing.T)
 	if a := analyzeCollection(unread, dailyWindow); a.Complete {
 		t.Error("an unread source: complete, want incomplete")
 	}
-	// An invocation no later reading can read (a cut log) is still evidence the reading lacks: its
-	// interval is incomplete, whether its unread source is final or not.
 	final := newInterval(repo, cutoff.Add(-24*time.Hour), cutoff)
 	final.Catalog.Discovery = true
 	final.Record.Unread = []unreadSource{{Run: 5, Attempt: 1, Final: true, Reason: "a cut log"}}
@@ -343,9 +335,6 @@ func TestTheWindowsDecideWhatCounts(t *testing.T) {
 	}
 }
 
-// assembled is a valid, complete collection of the legs' fixture's report, published an hour
-// before the cutoff. The fixture's browser leg, which it never downloads, and its x86_64 leg with
-// no compact log are left out of the run: either would leave the collection incomplete.
 func assembled(t *testing.T) string {
 	t.Helper()
 	legs, meta := legsFixture(t)
@@ -363,7 +352,6 @@ func assembled(t *testing.T) string {
 	return out
 }
 
-// plant rewrites the JSON file name of dir through change.
 func plant(t *testing.T, name string, change func(map[string]any)) {
 	t.Helper()
 	data, err := os.ReadFile(name)
@@ -432,7 +420,6 @@ func TestAnalyzeRefusesACollectionThatIsNoReadingOfItsNewInterval(t *testing.T) 
 	if status, err := analyzeCommand(args(output)); status != 1 || err == nil || !strings.Contains(err.Error(), "a reading's output") {
 		t.Errorf("a prior reading's output in place of the collection: status %d, %v; want 1 naming it", status, err)
 	}
-	// A whole, valid collection of the day before is no collection of this reading's cutoff.
 	legs, meta := legsFixture(t)
 	report, yesterday := t.TempDir(), t.TempDir()
 	if err := writeLegsReport(legs, meta, report); err != nil {
@@ -464,7 +451,6 @@ func TestTheIncompleteModeNamesUnknownDiscovery(t *testing.T) {
 	if m.Complete || m.Run != 40 || !slices.ContainsFunc(m.Problems, func(p string) bool { return strings.Contains(p, "discovery is unknown") }) {
 		t.Errorf("manifest %+v, want an incomplete reading of run 40 naming unknown discovery", m)
 	}
-	// A collection whose reading stopped before one catalog source: that source is named unread.
 	dir := assembled(t)
 	plant(t, filepath.Join(dir, intervalsDir, stamp(cutoff), intervalFile), func(v map[string]any) { v["reports"] = []any{}; v["complete"] = false })
 	if err := os.WriteFile(filepath.Join(dir, intervalsDir, stamp(cutoff), rowsFile), nil, 0o644); err != nil {

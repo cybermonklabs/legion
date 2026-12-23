@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch can read one GitHub repository for check result attribution and comparison without holding a GitHub App private key.
+  It trades its pod's projected identity for a short-lived installation token from the secrets broker when a read needs one.
+  The broker-backed reader does not enable the App's other jobs.
+time: 2026-12-22T14:06:50Z
+custom:
+  Issue: INFRA-7005

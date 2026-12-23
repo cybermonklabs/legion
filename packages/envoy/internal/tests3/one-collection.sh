@@ -132,7 +132,11 @@ shell() {
 # as for a shell, and the file says so; the wait that sent it tries again until its own seconds
 # run out.
 master() {
-  timeout -s KILL 10 wget -q -O - "http://$master_http$1" > "$2" 2>&1 || {
+  if [ -n "${TESTS3_MASTER_GET:-}" ]; then
+    timeout -s KILL 10 "$TESTS3_MASTER_GET" "http://$master_http$1"
+  else
+    timeout -s KILL 10 wget -q -O - "http://$master_http$1"
+  fi > "$2" 2>&1 || {
     status=$?
     echo "(no answer: exit $status; 137 is the 10 s bound ending it)" >> "$2"
     return "$status"

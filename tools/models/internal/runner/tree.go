@@ -34,7 +34,6 @@ func (s *session) inputs(model manifest.Model, use string) []string {
 	return paths
 }
 
-// Quint callers can still enumerate their verdict rows without a tree when the limit ends.
 func (s *session) quintTree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
 	tree, err := s.tree(ctx, model, opts)
 	if err != nil && limitDetail(ctx, "") != "" {
@@ -49,8 +48,6 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 	}
 	paths := append([]string{model.Dir}, opts.extra...)
 	if model.Kind == "quint" {
-		// Each Quint file the model imports from outside its directory, which validation requires
-		// an inputs entry to name, goes into every stage's tree.
 		imports, err := manifest.QuintImportsOutside(s.Root, filepath.Join(s.Root, model.Dir))
 		if err != nil {
 			return "", err
@@ -138,12 +135,6 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 	}
 	if opts.test != nil {
 		if opts.fault != "" {
-			// The copy plan came from the checkout before the patch. A patched
-			// go.mod or go.work may name a module no input names, so the
-			// patched workspace is read with the copy still open: each module
-			// it reaches that the tree lacks is copied now, over no patched
-			// file and without a path the patch removed. Selection reads the
-			// same workspace by the same walk (GoWorkspace.FaultWorkspace).
 			removed, err := s.patchRemovals(ctx, tree, opts.fault)
 			if err == nil {
 				workspace, err = workspace.InTree(ctx, tree, func(path string) ([]string, error) {
@@ -160,9 +151,6 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 				return "", err
 			}
 		}
-		// The tree holds the members' go.mod files as the checkout does, so Go
-		// applies their replacements itself; Mirror points the absolute ones
-		// at the tree.
 		err := workspace.Write(tree, tree)
 		if err == nil {
 			err = workspace.Mirror(ctx, tree)
@@ -175,8 +163,6 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 	return tree, nil
 }
 
-// patchRemovals names the paths a fault's patch deletes or renames away, as
-// git apply reads the patch (manifest.PatchRemovals).
 func (s *session) patchRemovals(ctx context.Context, tree, patch string) (map[string]bool, error) {
 	out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "--summary", "-p1", filepath.Join(s.Root, patch)}, Dir: tree, Env: s.env})
 	if out.Problem != "" {
@@ -192,14 +178,6 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 	var links []string
 	mode := copyMode{}
 	if opts.workspace != nil {
-		// Copy what the kernel reads. os.Root follows at most eight links and
-		// refuses an absolute target inside the repository, where the walk
-		// follows the kernel's 40 and takes such a target. So the copy follows
-		// no link: it takes each listed path where the walk resolves it, and
-		// writes each link it meets inside a directory as a link, which the
-		// walk then follows, so that the copy takes what the link leads to.
-		// CopyLinks makes each link the walk passed through as the kernel
-		// reads it.
 		paths = slices.Clone(paths)
 		for i, p := range paths {
 			read, err := opts.workspace.Resolve(p)
@@ -217,9 +195,6 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 		return err
 	}
 	if opts.workspace != nil {
-		// A link's target may hold what an earlier pass copied, as a link to
-		// an ancestor of an input does, so the later passes keep each path
-		// the tree holds: both copies come from one checkout.
 		mode.keep = true
 		copied := slices.Clone(paths)
 		for len(links) > 0 {
@@ -227,7 +202,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 			for _, link := range links {
 				read, err := opts.workspace.Resolve(link)
 				if errors.Is(err, fs.ErrNotExist) {
-					continue // A link that leads nowhere stays one, as in the checkout.
+					continue
 				}
 				if err != nil {
 					return err
@@ -276,16 +251,13 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 	return ctx.Err()
 }
 
-// copyMode says how the copy reads the source and what it leaves in the target.
 type copyMode struct {
-	verbatim bool            // copy a link as a link, and the build directories a warm tree needs
-	keep     bool            // leave a path the target holds already, such as one a fault's patch wrote
-	removed  map[string]bool // leave out a path a fault's patch deleted or renamed away
+	verbatim bool
+	keep     bool
+	removed  map[string]bool
 	links    *[]string
 }
 
-// asLinks says whether the copy writes a link as a link, rather than copying
-// what os.Root reads through it.
 func (mode copyMode) asLinks() bool { return mode.verbatim || mode.links != nil }
 
 func copyPaths(ctx context.Context, source, target string, paths []string, mode copyMode) error {
@@ -382,7 +354,7 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 	}
 	if mode.keep {
 		if _, err := os.Lstat(target); err == nil {
-			return nil // The tree holds this file; a fault's patch may have written it.
+			return nil
 		}
 	}
 	in, err := root.Open(source)
@@ -396,15 +368,13 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 	return os.Chtimes(target, info.ModTime(), info.ModTime())
 }
 
-// copyLink writes the link source at target with the text it holds in the
-// source, and adds it to the links the walk follows.
 func copyLink(root *os.Root, source, target string, mode copyMode) error {
 	if mode.links != nil {
 		*mode.links = append(*mode.links, source)
 	}
 	if mode.keep {
 		if _, err := os.Lstat(target); err == nil {
-			return nil // The tree holds this path; a fault's patch may have written it.
+			return nil
 		}
 	}
 	text, err := root.Readlink(source)

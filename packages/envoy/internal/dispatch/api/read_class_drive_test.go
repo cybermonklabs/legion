@@ -106,6 +106,11 @@ const searchRecorded = "the id of the search's own record, which each search mak
 const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body,\s*edited_by,\s*edited_at\s+from\s+post_body_history\b`
 
 var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
+
+// projectRowRead is loadProject's read of a project's row, which a project's Delivery and
+// Pipeline reads run (requireProjectV2) before they read the telemetry store.
+var projectRowRead = statementOf(`\bselect\s+key,\s*name,\s*gated_steps,\s*default_repo,\s*proven_sessions,\s*created_at\s+from\s+projects\s+where\s+key\s*=\s*\$1\b`)
+
 var issueMapReadStatement = statementOf(`\bwith\s+recursive\s+map_subtree\s+as\b`)
 
 // accessorVersionRead is a read of document versions through the versions accessor: a select of
@@ -125,6 +130,9 @@ func accessorVersionRead(last, number string) *regexp.Regexp {
 var versionRead = accessorVersionRead(`v\.sha256`, `\$2\b`)
 
 var inboxCountsStatement = statementOf(`\bselect\s+coalesce\(a\.author->>'kind',\s*''\)`)
+
+// askRewriteDraftRead is the draft stream's one read of a Rewrite run's row (askRewriteDraftStatement).
+var askRewriteDraftRead = statementOf(`\bfrom\s+ask_rewrites\s+r,\s*lateral\b`)
 
 // searchEngineReadingStatement is the search's reading of its query (searchEngineReadingSQL).
 var searchEngineReadingStatement = statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*` + regexp.QuoteMeta(searchWebsearchText) + `\)\s+as\s+full\)`)
@@ -149,6 +157,19 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v2/projects/{key}/controller": {
 		target:    "/api/v2/projects/$project/controller",
 		statement: projectControllerReadStatement,
+	},
+	// The drive rig configures no telemetry reader, so a project's Delivery and Pipeline reads
+	// read the project's row and answer telemetry not_configured with empty lists. Each target pins
+	// the days the read shows, so the two credentials' answers differ only in the moment of the read.
+	"GET /api/v2/projects/{key}/delivery": {
+		target:    "/api/v2/projects/$project/delivery?from=2026-12-01T00:00:00Z&to=2026-12-08T00:00:00Z",
+		statement: projectRowRead,
+		volatile:  []volatileMember{{"computed_at", readTime}},
+	},
+	"GET /api/v2/projects/{key}/pipeline": {
+		target:    "/api/v2/projects/$project/pipeline?at=2026-12-07T12:00:00Z",
+		statement: projectRowRead,
+		volatile:  []volatileMember{{"computed_at", readTime}},
 	},
 	"GET /api/v1/projects/{key}/related": {
 		target:    "/api/v1/projects/$relatedProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask",
@@ -183,11 +204,17 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bwith\s+finished\s+as\b`)},
 	"GET /api/v1/settings/project-default-assignees": {target: "/api/v1/settings/project-default-assignees",
 		statement: statementOf(`\bselect\s+key,\s*default_assignee\s+from\s+projects\b`)},
-	"GET /api/v1/settings/new-issue":           {target: "/api/v1/settings/new-issue", fromMemory: "the new-issue settings are the deployment's configuration, held in memory"},
+	"GET /api/v1/settings/new-issue":           {target: "/api/v1/settings/new-issue", statement: statementOf(`\bfrom\s+new_issue_settings\b`)},
 	"GET /api/v1/settings/delivery":            {target: "/api/v1/settings/delivery", statement: statementOf(`\bfrom\s+delivery_settings\b`)},
 	"GET /api/v1/projects/{key}/legion/daemon": {target: "/api/v1/projects/$project/legion/daemon", statement: statementOf(`\bfrom\s+legion_settings\s+where\s+project\b`)},
+	// The board's numbers are read over the seven days up to the moment of the read (readTelemetry),
+	// which its telemetry window names.
 	"GET /api/v1/projects/{key}/legion/board": {target: "/api/v1/projects/$project/legion/board", statement: statementOf(`\bfrom\s+legion_reads\b`),
-		volatile: []volatileMember{{"computed_at", readTime}}},
+		volatile: []volatileMember{
+			{"computed_at", readTime},
+			{"telemetry.window.from", "seven days before the moment of the read, which each read takes from its own clock"},
+			{"telemetry.window.to", readTime},
+		}},
 	"GET /api/v1/projects/{key}/legion/observations": {
 		target:    "/api/v1/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
 		statement: statementOf(`\bfrom\s+legion_observations\s+where\s+project\b`),
@@ -350,11 +377,15 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bmine\s+as\s*\(\s*select\s+a\.id,`),
 		volatile:  []volatileMember{{"as_of", readTime}, {"asks.*.age_seconds", "each ask's age, counted to the moment of the read"}},
 	},
-	"GET /api/v1/asks/{id}":             {target: "/api/v1/asks/$ask", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*\$1\b`)},
-	"GET /api/v1/asks/{id}/followers":   {target: "/api/v1/asks/$followedAsk/followers", statement: statementOf(`^\s*select\s+a\.issue_key,\s*a\.artifact_id::text\s+from\s+asks\s+a\s+where\s+a\.id\s*=\s*\$1\s*$`)},
-	"GET /api/v1/issues/{key}/comments": {target: "/api/v1/issues/$issue/comments", statement: statementOf(`\bfrom\s+comment_watermarks\b`)},
-	"GET /api/v1/comments/{id}":         {target: "/api/v1/comments/$comment", statement: statementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\b`)},
-	"GET /api/v1/comments/{id}/blocks":  {target: "/api/v1/comments/$comment/blocks", statement: statementOf(`\bleft\s+join\s+comment_block_state\b`)},
+	"GET /api/v1/asks/{id}":           {target: "/api/v1/asks/$ask", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*\$1\b`)},
+	"GET /api/v1/asks/{id}/followers": {target: "/api/v1/asks/$followedAsk/followers", statement: statementOf(`^\s*select\s+a\.issue_key,\s*a\.artifact_id::text\s+from\s+asks\s+a\s+where\s+a\.id\s*=\s*\$1\s*$`)},
+	// The seeded ask has no Rewrite run, so its draft stream reads the run's row, finds none and
+	// answers its one end frame, to the read-only token as to its writer.
+	"GET /api/v1/asks/{id}/rewrites/stream": {target: "/api/v1/asks/$ask/rewrites/stream", statement: askRewriteDraftRead},
+	"GET /api/v2/asks/{id}/rewrites/stream": {target: "/api/v2/asks/$ask/rewrites/stream", statement: askRewriteDraftRead},
+	"GET /api/v1/issues/{key}/comments":     {target: "/api/v1/issues/$issue/comments", statement: statementOf(`\bfrom\s+comment_watermarks\b`)},
+	"GET /api/v1/comments/{id}":             {target: "/api/v1/comments/$comment", statement: statementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\b`)},
+	"GET /api/v1/comments/{id}/blocks":      {target: "/api/v1/comments/$comment/blocks", statement: statementOf(`\bleft\s+join\s+comment_block_state\b`)},
 	// The thread's explicit follows, in the outbox's recipient read (threadreach.RecipientsQuery).
 	"GET /api/v1/comments/{id}/followers": {target: "/api/v1/comments/$comment/followers",
 		statement: statementOf(`\bjoin\s+comment_thread_follows\s+f\s+on\s+f\.comment_id\s*=\s*r\.id\s+and\s+f\.follows\b`)},

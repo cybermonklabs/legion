@@ -14,18 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
-// goalBotMerger is the login GitHub gives as merged_by for a merge made with a token of App
-// 5341240, the merge bot's App: its bot user, id 343353655 (GET /users/legion-implementer%5Bbot%5D).
-// Every token of that App is one GitHub actor.
 const goalBotMerger = "legion-implementer[bot]"
 
-// goalPersonAccount is GitHub's merged_by.type of a person's account; an App's is Bot.
 const goalPersonAccount = "User"
 
-// goalAddJournal adds the rows of one day's journal read to r.Journal. The route serves a row on
-// each day it was written on, so the same unit can come back on several days; a unit is its
-// staging, action, intent time and layers, and the one read last is kept, which is at least as
-// settled as an earlier read.
 func goalAddJournal(r *goalRecord, rows []goalJournalRow) {
 	key := func(row goalJournalRow) string {
 		layers := make([]string, len(row.Layers))
@@ -55,11 +47,6 @@ func goalAddJournal(r *goalRecord, rows []goalJournalRow) {
 	})
 }
 
-// goalLanding is the bot's landing of one staging in the window, as the merge journal links it: the
-// staging, its members merged into main in the window (in number order), and the one of them whose
-// squash commit main reached last. A landing is partial where the staging holds a member that did
-// not merge in the window; the last commit of a whole landing has the staging's tested tree, while
-// a partial landing's last commit holds only part of it and is judged on the staging run alone.
 type goalLanding struct {
 	staging stagingRead
 	numbers []int
@@ -67,26 +54,11 @@ type goalLanding struct {
 	partial bool
 }
 
-// goalLandings binds the merge journal's receipts first: a confirmed row whose action is
-// success_posted or found_done (receipt) is the bot's own landing of its layers, whatever each
-// merge's merged_by reads, since a member that another token merged at the tested head, onto the
-// commit the bot read, is the bot's own merge. Each pull request merged into main in the window,
-// its merge commit on main's first-parent history (goalLanded), binds to the receipt layer whose
-// commit is that merge commit, at its number and merged head, and that receipt to its staging, of
-// which it must be a member. Main's first-parent history orders each staging's merges, and the
-// newest is its last.
-//
-// A merge that matches no receipt leaves the failed-test rule when a person merged it, the admin
-// bypass: it is listed in others, and counts for the floor and the waits as every merge does. One
-// that App 5341240 merged, and one whose identity was not read, are problems: a reading that cannot
-// fail is no pass. Each pull request that cannot be bound is a problem naming it; the landings are
-// those that bind, in order of their staging's start.
 func goalLandings(r *goalRecord) (landings []goalLanding, others, problems []string) {
 	from, end := r.From, r.end()
 	onMain := goalOnMain(r)
 	byStaging := map[string]*goalLanding{}
 	facts := map[string]pullRequest{}
-	// Each receipt's layers, by the squash commit they made: the bot's own merges, bound first.
 	type receiptLayer struct {
 		row   goalJournalRow
 		layer goalJournalLayer
@@ -112,9 +84,6 @@ func goalLandings(r *goalRecord) (landings []goalLanding, others, problems []str
 			problems = append(problems, fmt.Sprintf("#%d's commit %s maps to %d receipts of the merge bot", pr.Number, pr.MergeCommitSHA, len(bound)))
 			continue
 		case len(bound) == 0:
-			// No receipt: a person's merge, merged_by.type User, as the admin bypass is, leaves the
-			// rule; a merge by the bot's own App, by another App, or by an identity or account type
-			// that was not read, is UNKNOWN.
 			switch {
 			case pr.MergedBy == "":
 				problems = append(problems, fmt.Sprintf("#%d merged into main at %s and the identity that merged it was not read", pr.Number, merged))
@@ -152,7 +121,6 @@ func goalLandings(r *goalRecord) (landings []goalLanding, others, problems []str
 		landing.numbers = append(landing.numbers, pr.Number)
 	}
 	for _, landing := range byStaging {
-		// Each landed merge commit is on main's first-parent history, newest first.
 		i := slices.IndexFunc(r.MainHistory.Commits, func(c goalCommit) bool {
 			pr, ok := facts[c.SHA]
 			return ok && slices.Contains(landing.numbers, pr.Number)
@@ -167,7 +135,6 @@ func goalLandings(r *goalRecord) (landings []goalLanding, others, problems []str
 	return landings, others, problems
 }
 
-// goalStagingRun is the staging's exact-tree evidence run: the run of its last push.
 func goalStagingRun(s stagingRead) (int64, error) {
 	n, run := 0, int64(0)
 	for _, push := range s.Pushes {
@@ -181,20 +148,6 @@ func goalStagingRun(s stagingRead) (int64, error) {
 	return run, nil
 }
 
-// goalCheckLandings judges "no commit that the bot merged adds a failed test that is not on main's
-// record" through the merge journal's receipts. Each pull request merged into main in the window
-// must bind to one (goalLandings); each problem is UNKNOWN naming it, and a person's merge that
-// matches no receipt is listed, outside this rule. Each landing must have its recorded evidence, at
-// its last merge's commit and time, and its staging's exact-tree evidence run, completed at attempt
-// 1, at the staging's commit. A landing of every member of its staging is held to the tested tree
-// as well: the last merge's tree, the staging's tree and the run's tree are one, so the commits
-// main holds after it are the tree that run tested. A landing of part of its staging, after a stop,
-// is judged on that run alone, since its tree held each merged member, and the report names it
-// partial with its merged members. Where any merge the bot counts as its own has no readable
-// evidence, the week's failed-test rule is UNKNOWN, naming the staging, its merges and the reason;
-// the waits, the floor, the backlog and the cancellation rule are judged and reported as ever. A
-// failed target of the run at an input key that the main record at the last merge does not hold
-// fails, naming the last commit or the run, the staging and its merged pull requests.
 func goalCheckLandings(r *goalRecord, out *result) {
 	landings, others, problems := goalLandings(r)
 	for _, problem := range problems {
@@ -216,7 +169,6 @@ func goalCheckLandings(r *goalRecord, out *result) {
 		linked[s.ID] = true
 		land, ok := recorded[s.ID]
 		run, runErr := goalStagingRun(s)
-		// A merge of the bot's whose evidence cannot be read leaves the whole week's rule UNKNOWN.
 		weekUnknown := func(format string, args ...any) {
 			out.unread("the week's failed-test rule is UNKNOWN: staging %s's merges %s have no readable evidence: %s", s.ID, names, fmt.Sprintf(format, args...))
 		}
@@ -270,11 +222,52 @@ func goalCheckLandings(r *goalRecord, out *result) {
 	}
 }
 
-// goalCheckEvidence holds land's evidence run to the main record at its merge: each failed target
-// at an input key the record does not hold fails, naming who as the merge that added it. A target
-// that failed to build with a failure that names no member (FailedTarget.UnknownBuildFailure) is
-// unread, whatever keys the record holds.
 func goalCheckEvidence(r *goalRecord, land landedRecord, who string, out *result) {
+	e := land.Evidence
+	verdict := runVerdictJob(e.Jobs)
+	switch {
+	case unrecognizedCILayout(e, verdict):
+		out.unread("landed commit %s evidence job %s is not the only job and has no %s verdict", land.Commit, mergebot.CICheck, mergebot.CIOKCheck)
+		return
+	case verdict == mergebot.CICheck:
+		if knownFailedCI(e) {
+			out.fail("landed commit %s despite failed one-job CI run %d", land.Commit, e.Run.ID)
+			if e.BazelReadError != "" {
+				out.summary = append(out.summary, e.BazelReadError)
+			}
+			if file := e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)]; file != nil {
+				for _, target := range file.Targets {
+					out.summary = append(out.summary, fmt.Sprintf("staging CI run %d: %s %s", e.Run.ID, target.Label, target.Status))
+				}
+			}
+			if e.MainCI != nil {
+				for _, target := range e.MainCI.Targets {
+					out.summary = append(out.summary, fmt.Sprintf("main CI run %d: %s %s", e.MainCI.Run, target.Label, target.Status))
+				}
+			}
+			if e.MainCIError != "" {
+				out.summary = append(out.summary, "main CI context unreadable: "+e.MainCIError)
+			}
+			return
+		}
+		failed, err := goalCIFailure(e)
+		if err != nil {
+			out.unread("landed commit %s evidence: %v", land.Commit, err)
+			return
+		}
+		if !failed {
+			return
+		}
+		file := e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)]
+		if file == nil || file.Version != mergebot.FailedTargetsVersion || len(file.Targets) == 0 {
+			out.unread("landed commit %s evidence job %s has no readable failed Bazel test", land.Commit, verdict)
+			return
+		}
+		for _, target := range file.Targets {
+			out.unread("landed commit %s evidence job %s failed target %s without the input key needed to judge whether the failure was new", land.Commit, verdict, target.Label)
+		}
+		return
+	}
 	record, err := selectRecordedMain(context.Background(), r.Repo, land.MergedAt, land.Publications, nil)
 	if err != nil {
 		out.unread("landed commit %s record: %v", land.Commit, err)
@@ -286,7 +279,7 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, out *result
 	}
 	for _, j := range land.Evidence.Jobs {
 		class := cievidence.Conclusion(j.Conclusion).Class()
-		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || verdictJob(j.Name) {
+		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == mergebot.CIOKCheck {
 			continue
 		}
 		file := land.Evidence.FailedTargets[strconv.FormatInt(j.ID, 10)]

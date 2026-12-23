@@ -72,16 +72,21 @@ if (!Number.isInteger(PRESSES) || PRESSES < 1) {
 const OWN_MODEL = Boolean(process.env.DISPATCH_REWRITE_DEFINE_MODEL_KIND);
 
 /** With the stand-in: how long after the press the stand-in may get the press's call, and how long
- *  after its reply the page may draw the words. A reply alone would not do: a run that waits for
- *  an answer before it calls the model gets its reply as late, and draws its words as soon after. */
+ *  after it begins its reply - its first piece, where it writes the reply in pieces - the page may
+ *  show the words. A reply alone would not do: a run that waits for an answer before it calls the
+ *  model gets its reply as late, and draws its words as soon after. */
 const STAND_IN_GAP_MS = 1_000;
 
-/** With a model of the caller's own: each aid's bars. Both draw their answer whole, so its first
- *  word is the whole answer: Rewrite's first word at most 15 s, and every whole answer at most
- *  20 s. */
+/** How long each piece of the stand-in's streamed rewrite waits behind the one before, so that
+ *  the page's first word is the draft's rather than the whole answer's. */
+const PIECE_MS = 150;
+
+/** With a model of the caller's own: each aid's bars. Rewrite shows the model's draft as it is
+ *  written, so its first word is the draft's, at most 5 s; Define still draws its answer whole, so
+ *  its first word is the whole answer. Every whole answer is at most 20 s. */
 const BARS: Record<"define" | "rewrite", Bars> = {
   define: { firstWordMs: 20_000, wholeMs: 20_000 },
-  rewrite: { firstWordMs: 15_000, wholeMs: 20_000 },
+  rewrite: { firstWordMs: 5_000, wholeMs: 20_000 },
 };
 
 /** How long a press may show nothing before the row gives up on it: past the side question's 60 s
@@ -135,21 +140,23 @@ async function seedRecord(): Promise<Seeded> {
 }
 
 /** One press measured: how it ended, and with the stand-in how long after the press the stand-in
- *  got its call and how long after the stand-in's reply the page drew its words. */
+ *  got its call and how long after the stand-in began its reply the page drew its words. */
 interface Measured {
   readonly press: Press;
   readonly standIn?: { readonly calledMs: number; readonly drawnMs: number };
 }
 
 /** With the stand-in: the two gaps of a shown press (`Measured.standIn`), read from the first call
- *  of `prompt` since the last forget. */
+ *  of `prompt` since the last forget. The reply begins at its first piece, where the stand-in
+ *  writes it in pieces, and at the answer it returns where it does not. */
 async function standInGaps(press: Press, prompt: string): Promise<Measured["standIn"]> {
   if (press.outcome !== "shown") return undefined;
   const call = (await modelRequests()).find((request) => request.text.includes(prompt));
   expect(call?.answeredAt, `the stand-in answered no call of ${prompt}`).toBeDefined();
+  const begun = call?.firstPieceAt ?? call?.answeredAt ?? 0;
   return {
     calledMs: Math.round((call?.receivedAt ?? 0) - press.pressedAt),
-    drawnMs: Math.round(press.wordsAt - (call?.answeredAt ?? 0)),
+    drawnMs: Math.round(press.wordsAt - begun),
   };
 }
 
@@ -182,7 +189,9 @@ async function measureRewrite(
   }: RewritePress = {}
 ): Promise<Measured> {
   if (!OWN_MODEL) {
-    await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { delayMs })]);
+    await setModelRules([
+      rewriteRule(await keptRewrite(seeded.askId), { chunkMs: PIECE_MS, delayMs }),
+    ]);
     await forgetModelRequests();
   }
   const hand = await openSurface(page, "reading pane", seeded);
@@ -223,11 +232,13 @@ async function pressRewriteLive(
   answered.add(question);
   await replyToMessageDelivery(question, { attempt: 1, body: SIDE_ANSWER }, tester);
   if (!OWN_MODEL) {
+    // The whole reply, not its first piece: a streamed reply sets `answer` once its last piece
+    // has gone out, so the next press counts its calls from its own.
     await expect
       .poll(
         async () =>
           (await modelRequests()).filter(
-            (request) => request.text.includes(SIDE_ANSWER) && request.answeredAt !== undefined
+            (request) => request.text.includes(SIDE_ANSWER) && request.answer !== undefined
           ).length
       )
       .toBe(1);
@@ -284,7 +295,7 @@ async function measureRow(
 }
 
 const CALLED = "the stand-in's call after the press";
-const DRAWN = "the words after the stand-in's reply";
+const DRAWN = "the words after the stand-in began its reply";
 
 /** Holds a row to its bars: no press failed, and none missed. */
 function expectMet(judged: Judged): void {

@@ -44,7 +44,7 @@ import (
 // /repos/{parent}/pulls/{n}, and its commit pages only where no source above commit trailers names
 // an issue, on the fork's installation; its mint costs an installation lookup only where the client
 // holds no token of that installation. The step's calls are counted under their own caller kind
-// (parentPullRequestsCaller), on the context of the reconcile's attempt, so a read it gives up is
+// (ParentPullRequestsCaller), on the context of the reconcile's attempt, so a read it gives up is
 // still noted on delivery_reconcile (githubreads).
 //
 // The move. Before it reads, and only while every live server process serves this build
@@ -84,7 +84,9 @@ const ParentPullRequestReadEvery = time.Hour
 // ParentPullRequestBatch is the most parent pull requests one pass reads.
 const ParentPullRequestBatch = 50
 
-const parentPullRequestsCaller = "parent_pull_requests"
+// ParentPullRequestsCaller is the caller kind of the parent pull requests' reads
+// (githubrate.WithCaller), which Dispatch's github_rate messages list beside every other kind.
+const ParentPullRequestsCaller = "parent_pull_requests"
 
 // ReadParentPullRequestsEvery replaces ParentPullRequestReadEvery for an end-to-end test
 // (DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY); a non-positive value keeps the hour.
@@ -104,13 +106,13 @@ func (r *Reconcile) parentReadPeriod() time.Duration {
 // (cmd/dispatch/github_callers_test.go). It moves the parent rows stored under a fork
 // (moveParentPullRequests), then reads each due one (listDueParentPullRequests) through
 // freshPullRequestHead on the pass's clock, at most reconcilePartialConcurrency at once
-// (boundedFanOut), on a context tagged parentPullRequestsCaller. A rate limit stops the batch and is
+// (boundedFanOut), on a context tagged ParentPullRequestsCaller. A rate limit stops the batch and is
 // returned wrapped; any other row's failure stamps the row read at now (MarkPullRequestHeadChecked),
 // so it falls due again a period on, as every parent row does, rather than at every pass ahead of
 // every row read longest ago, and is logged at WARN, noted on the attempt (githubreads.NoteFailuref)
 // and counted. It writes one INFO line where it moved or read anything.
 func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) error {
-	ctx = githubrate.WithCaller(ctx, parentPullRequestsCaller)
+	ctx = githubrate.WithCaller(ctx, ParentPullRequestsCaller)
 	moved, moveErr := r.moveParentPullRequests(ctx)
 	if _, limited := githubapp.AsRateLimit(moveErr); limited {
 		r.logPass(moved, 0, nil)

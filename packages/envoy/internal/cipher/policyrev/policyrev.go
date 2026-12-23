@@ -26,6 +26,12 @@ var (
 	// ErrIncomplete is a partial reread's candidate that would activate a higher profile
 	// generation, or the first revision, which only a complete full load may.
 	ErrIncomplete = errors.New("only a complete full policy load can activate a higher profile generation")
+	// ErrActivationWaiting is a complete load's candidate of a higher profile generation than the
+	// head's whose commit waits: an address callers reach, of those the store records, has no live
+	// process of the candidate's generation, profile file and configuration that can serve, and a
+	// head of that generation would leave every process still serving there able to decide
+	// nothing. Nothing was committed.
+	ErrActivationWaiting = errors.New("the activation of a higher profile generation waits for a process of it at every serving address")
 )
 
 // Head is the stored identity and snapshot, not a reconstruction using this binary's

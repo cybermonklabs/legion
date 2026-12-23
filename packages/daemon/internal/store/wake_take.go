@@ -460,6 +460,17 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // take, a cancel or a record that waits for that row has written no resume and no start yet. The
 // teardown's delete of the mark (ClearIssueRelease) waits for a take's share lock, as every delete
 // of a locked row does.
+// With the worker events on (PublishWorkerEvents), a write of a released claim
+// (supervise.Claim.Released) locks the claim's row (lockedClaim) and then keeps its session, for
+// the release's record, in a row of its own that names the mark (queueClaimWorker). That insert
+// locks the mark for key share alone, which no share lock refuses, so it waits only for a record,
+// a give-up on one (SettleUnrecordedRelease), a cancel or a delete of the mark, and none of those
+// locks a claim's row. The one transaction above that holds the mark when it writes a claim's row
+// is the pause's stop, the claim write of that claim's own machine (supervise.Deps.PauseStopped),
+// so no other write of the same claim runs beside it. Two stops of one pod's roles can each hold
+// the mark for share while one waits for the issue's pause lock that the other holds
+// (LockIssueForPause): were the session kept on the mark's own row, the stop that holds that lock
+// would wait for the other's share lock, and PostgreSQL would end one of them as a deadlock.
 //
 // Every wake but the stop's owed launch takes a third lock after the mark and the pause's row,
 // before it reads which pause stopped the role (PauseOfWake): the pause hold that stands on the

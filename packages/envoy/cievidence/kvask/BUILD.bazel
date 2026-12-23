@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "kvask_test",
+    size = "small",
     srcs = ["kvask_test.go"],
     deps = [
         ":kvask",

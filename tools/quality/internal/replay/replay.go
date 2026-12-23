@@ -29,11 +29,6 @@ import (
 // whose container runs one process for each file.
 type ShellCheck func(ctx context.Context, dir string, files []string) ([]diag.Finding, error)
 
-// The stop runs one ShellCheck process per file, as the gate (bazel/shellcheck.bzl, one action a
-// file) does, and batches them: shellCheckBatch files to a call, each call one container, since
-// one process holds the memory of every file it read, and a file of shellCheckAloneBytes or more
-// in a call of its own with no other call beside it, since one such file can take gigabytes alone.
-// It runs shellCheckParallel calls at once.
 const (
 	shellCheckBatch      = 32
 	shellCheckParallel   = 4
@@ -43,10 +38,10 @@ const (
 // Options is one replay.
 type Options struct {
 	Repo         string
-	Ref          string // the branch whose first-parent commits are the merges; origin/main
+	Ref          string
 	Since, Until time.Time
-	Stops        []string // "census", "shellcheck"
-	Census       []byte   // the head's .gitattributes
+	Stops        []string
+	Census       []byte
 	ShellCheck   ShellCheck
 	Temp         string
 	Out          io.Writer
@@ -57,7 +52,7 @@ type Refusal struct {
 	PullRequest int
 	Commit      string
 	Paths       []string
-	Errors      []string // the ShellCheck stop: each new error, "path:line SCcode message"
+	Errors      []string
 	New         int
 	Present     int
 }
@@ -80,7 +75,7 @@ type commit struct {
 type change struct {
 	status        byte
 	path, oldPath string
-	oldBlob, blob string // the parent's and the commit's blob ids (all zeros for none)
+	oldBlob, blob string
 }
 
 var prNumber = regexp.MustCompile(`\(#(\d+)\)\s*$`)
@@ -194,8 +189,6 @@ func StartCensus(head []byte, exists func(path string) bool) []byte {
 }
 
 func shellCheckStop(ctx context.Context, opts Options, commits []commit, changes [][]change, classes map[string]string, res *Result, p *textout.Printer) error {
-	// One tree holds every copy the stop reads: <i>/new/<path> is the commit's copy and
-	// <i>/old/<path> the parent's, and ShellCheck reads each copy in a process of its own.
 	root := filepath.Join(opts.Temp, "shellcheck")
 	var files []string
 	type pair struct{ newFile, oldFile, path string }
@@ -249,8 +242,6 @@ func shellCheckStop(ctx context.Context, opts Options, commits []commit, changes
 	for i, c := range commits {
 		r := Refusal{PullRequest: pr(c.subject), Commit: c.sha}
 		for _, p := range pairs[i] {
-			// Each copy's findings are named by the commit's path and anchored on their copy's
-			// own line, so diag.Compare matches them as the report matches two sides.
 			base, err := asPath(root, p.oldFile, p.path, byFile[p.oldFile])
 			if err != nil {
 				return err
@@ -280,9 +271,6 @@ func shellCheckStop(ctx context.Context, opts Options, commits []commit, changes
 	return nil
 }
 
-// inBatches runs check over files: the files under shellCheckAloneBytes shellCheckBatch to a call,
-// shellCheckParallel calls at once, then each larger file in a call of its own, one after another.
-// It returns every call's findings, or every call's error.
 func inBatches(ctx context.Context, check ShellCheck, dir string, files []string) ([]diag.Finding, error) {
 	var small, large []string
 	for _, f := range files {
@@ -329,9 +317,6 @@ func inBatches(ctx context.Context, check ShellCheck, dir string, files []string
 	return findings, errors.Join(errs...)
 }
 
-// asPath is the findings of one copy, the file copy under root, named by the repository path p,
-// each anchored on its line of that copy. A copy that is "" (a commit's added file has no parent
-// copy) holds no finding.
 func asPath(root, copy, p string, findings []diag.Finding) ([]diag.Finding, error) {
 	if copy == "" || len(findings) == 0 {
 		return nil, nil
@@ -349,7 +334,6 @@ func asPath(root, copy, p string, findings []diag.Finding) ([]diag.Finding, erro
 }
 
 func windowCommits(ctx context.Context, opts Options) ([]commit, error) {
-	// --since only bounds the walk; each commit's own time decides, a day of margin either side.
 	out, err := gitx.Run(ctx, opts.Repo, nil, "log", "--first-parent", "-z", "--format=%H%x1f%P%x1f%ct%x1f%s",
 		"--since="+opts.Since.Add(-24*time.Hour).Format(time.RFC3339), opts.Ref)
 	if err != nil {
@@ -388,8 +372,6 @@ func commitChanges(ctx context.Context, repo string, c commit) ([]change, error)
 	if err != nil {
 		return nil, err
 	}
-	// Each record is ":<old mode> <new mode> <old blob> <new blob> <status>", then the path, and
-	// for a rename or a copy the new path after the old one.
 	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 	var changes []change
 	for i := 0; i < len(fields) && fields[i] != ""; {
@@ -417,8 +399,6 @@ func commitChanges(ctx context.Context, repo string, c commit) ([]change, error)
 	return changes, nil
 }
 
-// backfill fetches, in one call, each blob of blobs a partial clone lacks, as Git's own lazy fetch
-// would one at a time. A clone with no promisor remote holds every blob and fetches nothing.
 func backfill(ctx context.Context, repo string, blobs []string) error {
 	if out, err := gitx.Run(ctx, repo, nil, "config", "--get", "remote.origin.promisor"); err != nil || strings.TrimSpace(string(out)) != "true" {
 		return nil

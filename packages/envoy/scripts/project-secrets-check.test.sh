@@ -393,7 +393,7 @@ EOF
 
 # --- psql: answers only for the Dispatch database, records the stand-in writes (PRIV private,
 # carol off PRIV) and reads PRIV's row back as Dispatch holds it. In the scenario
-# no-access-schema it is a Dispatch without avenue A's columns. ---
+# no-access-schema it is a Dispatch without the access schema's columns. ---
 fake "$fakes/psql" <<'EOF'
 printf 'psql %s\n' "$*" >>"$state/psql.log"
 scenario="$(cat "$state/scenario")"
@@ -647,8 +647,8 @@ check "before F: the machine's own session is granted PUB_KEY" says "PASS: the m
 check "before F: the machine's own session is denied PRIV_KEY" says "PASS: the machine's own session: PRIV_KEY: denied project-not-named"
 check "before F: the airlock serves a proxied request while carol is on PRIV" says "PASS: PRIV's pod behind the airlock: PRIV_KEY: a proxied request is served"
 check "before F: the airlock refuses the next proxied request once carol is off PRIV" says "PASS: PRIV's pod behind the airlock: PRIV_KEY: the next proxied request is refused 407"
-check "before F: the write making PRIV private is marked as the stand-in for avenue A's route" says "the stand-in for PATCH /api/v1/projects/PRIV/access {\"visibility\":\"private\"}"
-check "before F: the write taking carol off PRIV is marked as the stand-in for avenue A's route" says "the stand-in for PATCH /api/v1/projects/PRIV/access {\"owner\":\"bob@example.com\"}"
+check "before F: the write making PRIV private is marked as the stand-in for the access route" says "the stand-in for PUT /api/v1/projects/PRIV/access {\"visibility\":\"private\"}"
+check "before F: the write taking carol off PRIV is marked as the stand-in for the access route" says "the stand-in for PUT /api/v1/projects/PRIV/access {\"owner\":\"bob@example.com\"}"
 check "before F: PRIV_KEY was written tagged dispatch-project=PRIV" \
   test "$(jq -r '.secrets[] | select(.name | endswith("/priv-key")) | .tags["dispatch-project"]' "$(cat "$state/current-stack")/memory-secrets.json")" = PRIV
 check "before F: PUB_KEY was written with no project" \
@@ -715,11 +715,11 @@ check "no rows: the run exits 1" exits 1
 check "no rows: it says what it could not read" says "UNKNOWN: the stack's banner names no DEV_STACK_PRIV_PROJECT"
 check "no rows: the last line says no row ran" says "project-secrets-check: 0 rows ran, 0 passed"
 
-# A Dispatch without avenue A's columns: the stand-in fails, naming the route it stands in for,
+# A Dispatch without the access schema's columns: the stand-in fails, naming the route it stands in for,
 # and no row runs.
 run_driver no-access-schema no-access-schema --database-url "$admin_url"
 check "no access schema: the run exits 1" exits 1
-check "no access schema: the failure names avenue A's route the write stands in for" says "PATCH /api/v1/projects/PRIV/access"
+check "no access schema: the failure names the access route the write stands in for" says "could not make PRIV private, the stand-in for PUT /api/v1/projects/PRIV/access"
 check "no access schema: no row ran" says "project-secrets-check: 0 rows ran, 0 passed"
 
 # Live mode refuses half its options, and every option of the stack. It takes no Dispatch URL:

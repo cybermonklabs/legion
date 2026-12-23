@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/programfile"
 )
 
-// makeProof plans the proof over the checkout, plants each run in a scratch tree under scratch,
-// which it must not share with the checkout, and gives each row its expected set from Refusals over
-// its tree. It returns an error where a tree cannot be made; each problem of the proof itself is in
-// the proof's problems.
 func makeProof(repo repository, scratch string) (*proof, error) {
 	pl, err := newProofPlanner(repo)
 	if err != nil {
@@ -31,17 +27,6 @@ func makeProof(repo repository, scratch string) (*proof, error) {
 	}
 	pl.plan()
 	p := &proof{repo: repo, moduleIDs: pl.modules, runs: pl.runs, leftOut: pl.leftOut, problems: pl.problems}
-	// The two runs' trees are independent, and prove and each test that proves a tree wait for
-	// both, so each run plants its tree and then checks it in a goroutine of its own. A run writes
-	// only under its own Root and into its own proofRun and its rows (plant, plantRuleFiles,
-	// check), reads the checkout without writing it (copyTree, trackedFiles' git ls-files) and reads
-	// p.repo alone of the proof. What else the two share is read-only but for stdTops'
-	// sync.OnceValues, the sync.Maps scalars and globRegexps, and syscall.ForkLock, which
-	// programfile.Write holds for reading and os/exec takes for writing around a fork. makeProof
-	// returns what the runs give one after another: the first error of run 1's plant, run 2's plant,
-	// run 1's check and run 2's check, in that order, else run 1's problems, run 2's, then
-	// coverage's. A run that fails does not stop the other, whose tree stays under scratch, as the
-	// tree of a failed run does.
 	var problems [2][]string
 	var plantErrs, checkErrs [2]error
 	var wg sync.WaitGroup
@@ -68,11 +53,6 @@ func makeProof(repo repository, scratch string) (*proof, error) {
 	return p, nil
 }
 
-// plant makes the run's scratch tree: a copy of the notes and of every tracked file of
-// packages/envoy, the run's scratch notes, its writes and its baseline line; then the file that each
-// use case's and each contract's rule gets, for each such name of Rules over the tree; then write's
-// own outputs over the tree, and the lint file with its sections filled as lint fills them, which
-// golangci-lint runs with in the tree.
 func (p *proof) plant(run *proofRun) error {
 	if err := copyTree(p.repo, run.Root); err != nil {
 		return err
@@ -125,10 +105,6 @@ func (p *proof) plant(run *proofRun) error {
 	return os.WriteFile(filepath.Join(treeRepo.envoy, lintFile), config, 0o644)
 }
 
-// plantRuleFiles writes, for each dispatch-usecase-<op> name of Rules over the run's tree, a file
-// zz_pgx.go in that use case's package that imports pgx, and for each dispatch-contract-<module>
-// name a file zz_http.go in that contract package that imports net/http: the findings are per file,
-// so the other rows' files keep their expected sets.
 func (p *proof) plantRuleFiles(run *proofRun) error {
 	pol, err := p.treePolicy(run)
 	if err != nil {
@@ -161,7 +137,6 @@ func (p *proof) plantRuleFiles(run *proofRun) error {
 	return nil
 }
 
-// treePolicy reads the notes of the run's tree and gives the policy over the tree.
 func (p *proof) treePolicy(run *proofRun) (*policy, error) {
 	fsys := os.DirFS(run.Root)
 	set, err := tables.ReadModules(fsys)
@@ -171,11 +146,6 @@ func (p *proof) treePolicy(run *proofRun) (*policy, error) {
 	return newPolicy(set, fsys, p.repo.modulePath)
 }
 
-// check reads the run's tree: it gives each row its Refused and Dropped sets from Refusals and the
-// tree's baseline, and names each problem: a rule that Rules names and write did not make, or the
-// reverse; a planted file that lacks a row's import; a row whose import is no importable package of
-// the tree; a dropped finding that no exclusion of the tree's lint file drops; and a named row whose
-// literal disagrees with Refusals.
 func (p *proof) check(run *proofRun) ([]string, error) {
 	pol, err := p.treePolicy(run)
 	if err != nil {
@@ -278,11 +248,8 @@ func (p *proof) check(run *proofRun) ([]string, error) {
 	return problems, nil
 }
 
-// compiledExclusion is an exclusion's path and text, each compiled with Go's regexp.
 type compiledExclusion struct{ path, text *regexp.Regexp }
 
-// compileExclusions compiles each exclusion of list, and passes to failed each that does not
-// compile, with its error.
 func compileExclusions(list []exclusion, failed func(exclusion, error)) []compiledExclusion {
 	var out []compiledExclusion
 	for _, e := range list {
@@ -297,14 +264,10 @@ func compileExclusions(list []exclusion, failed func(exclusion, error)) []compil
 	return out
 }
 
-// excluded says whether an exclusion of list drops depguard's finding message in file, a path from
-// packages/envoy.
 func excluded(list []compiledExclusion, file, message string) bool {
 	return slices.ContainsFunc(list, func(e compiledExclusion) bool { return e.path.MatchString(file) && e.text.MatchString(message) })
 }
 
-// coverage names each rule that Rules names over a run's tree and that no row refuses an import by,
-// in a run whose Rules names it.
 func (p *proof) coverage() []string {
 	var problems []string
 	seen := map[string]bool{}
@@ -324,7 +287,6 @@ func (p *proof) coverage() []string {
 	return problems
 }
 
-// verdict writes a set of refusals in a problem: a pass, or a refusal by its rules.
 func verdict(rules []string) string {
 	if len(rules) == 0 {
 		return "a pass"
@@ -332,8 +294,6 @@ func verdict(rules []string) string {
 	return "a refusal by " + strings.Join(rules, ", ")
 }
 
-// dirPackage gives the package clause of a directory's first non-test Go file, or "" where it
-// holds none.
 func dirPackage(fsys fs.FS, dir string) (string, error) {
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
@@ -347,7 +307,6 @@ func dirPackage(fsys fs.FS, dir string) (string, error) {
 	return "", nil
 }
 
-// putFile writes a file of a tree, repository-relative, making its directory.
 func putFile(root, name, text string) error {
 	file := filepath.Join(root, filepath.FromSlash(name))
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
@@ -356,10 +315,8 @@ func putFile(root, name, text string) error {
 	return os.WriteFile(file, []byte(text), 0o644)
 }
 
-// copyTree copies the checkout's notes and every tracked file of its packages/envoy to root, which
-// it makes: the scratch tree has the repository's layout, and it shares no file with the checkout.
 func copyTree(repo repository, root string) error {
-	var files [][2]string // source, destination
+	var files [][2]string
 	notes := filepath.Join(repo.root, filepath.FromSlash(tables.ArchitectureDir))
 	if err := filepath.WalkDir(notes, func(file string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -415,9 +372,6 @@ func copyTree(repo repository, root string) error {
 	}
 }
 
-// copyFile copies a regular file with its mode, by programfile.Write since a copied file may be a
-// program that a process runs, or a symbolic link as a link; a file that git tracks and the working
-// copy lacks, or a directory (a submodule), is passed over.
 func copyFile(source, destination string) error {
 	info, err := os.Lstat(source)
 	switch {
@@ -442,9 +396,6 @@ func copyFile(source, destination string) error {
 	return programfile.Write(destination, os.O_EXCL, info.Mode().Perm(), in)
 }
 
-// trackedFiles lists the files of dir and below that git tracks, and those it would track (not
-// ignored), relative to dir, so that a file of the working copy that the index does not hold yet is
-// copied too.
 func trackedFiles(dir string) ([]string, error) {
 	cmd := exec.Command("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	cmd.Dir = dir

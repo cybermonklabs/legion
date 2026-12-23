@@ -10,10 +10,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// roleGrammar is the name of a role a deployment defines, at most 32 bytes: the role grammar of
-// Dispatch's step record (packages/envoy/internal/dispatch/workflowstore/write.go), which each of
-// Legion's six matches. An agent's name, the last part of its token, takes the same grammar, since
-// an agent is named for a role.
+// roleGrammar is the name of a role, at most 32 bytes: the role grammar of Dispatch's step record
+// (packages/envoy/internal/dispatch/workflowstore/write.go), which each of Legion's six matches and
+// a role an issue's plan defines takes. An agent's name, the last part of its token, takes the
+// same grammar, since an agent is named for a role.
 const roleGrammar = `[a-z][a-z0-9-]{0,31}`
 
 // ProjectKeyPattern is a Dispatch project key, the contract's PROJECT_KEY_PATTERN
@@ -42,7 +42,7 @@ var (
 )
 
 // Roles are Legion's six roles, in the order of the default steps (each task names its own). A
-// claim can also be on a role the deployment defines (IsRole).
+// claim can also be on a role an issue's plan defines (IsRole).
 var Roles = []Role{RoleArchitect, RolePlanner, RoleImplementer, RoleTester, RoleReviewer, RoleMerger}
 
 // ProjectToken is the project as every token, and the private tmux server, spell it: the
@@ -104,8 +104,8 @@ var ErrKeyOfAnotherProject = errors.New("the outbox row is keyed by another proj
 // the grammar of Envoy's legionclaim (packages/envoy/internal/legionclaim/legionclaim.go,
 // RolePattern), which Dispatch's step record takes too, for a role's name and a role's type. A
 // plan's step parser (plan.ParseSteps) reads a step's role by its own word, plan's nameWord, which
-// has no bound; plan.Validate refuses a step whose role neither the deployment nor a role block of
-// the plan defines, and a role block whose name or type is not of this grammar, so no step of a
+// has no bound; plan.Validate refuses a step whose role neither Legion nor a role block of the
+// plan defines, and a role block whose name or type is not of this grammar, so no step of a
 // role longer than 32 characters is taken. Each of Legion's six is of the grammar, and so are the
 // controller's name and the sub-owner's.
 func IsRoleName(name string) bool { return roleName.MatchString(name) }
@@ -126,13 +126,12 @@ func IsRoleName(name string) bool { return roleName.MatchString(name) }
 //     session writer token as its own directory.
 //
 // IsRole reads this list for roles and, through isAgentName, for agent tokens. plan.IsLegionName
-// holds it among Legion's names, so config's legionNames refuses them under `roles` as it refuses
-// Legion's own names, and lists them in its key table, and plan.Validate refuses a role a plan
-// defines of one of them. isStepRole in packages/contracts/src/legion-roles.ts holds the same list
-// (POD_NAMES). Envoy's legionclaim.IsRole and Dispatch's step write keep the bare grammar: since
-// the loader and plan.Validate refuse each of these names, neither a deployment nor a plan defines
-// one, so no claim, no plan step (register_plan judges a step against the roles the deployment and
-// the plan define, plan.RolesOf) and no session of such a role exists for them to read.
+// holds it among Legion's names, and plan.Validate refuses a role a plan defines of one of them.
+// isStepRole in packages/contracts/src/legion-roles.ts holds the same list (POD_NAMES). Envoy's
+// legionclaim.IsRole and Dispatch's step write keep the bare grammar: since plan.Validate refuses
+// each of these names, no plan defines one, so no claim, no plan step (register_plan judges a step
+// against Legion's roles and the roles the plan defines, plan.RolesOf) and no session of such a
+// role exists for them to read.
 var PodNames = []Role{"launcher", "legion-testpg", "panic", "runtime", "testpg", "workload-identity", "session-writer"}
 
 // IsRole reports whether a claim of an issue can be on role: a name of the role grammar
@@ -141,11 +140,10 @@ var PodNames = []Role{"launcher", "legion-testpg", "panic", "runtime", "testpg",
 // sub-owner, which writes the parts of a task in Dispatch, so NewToken builds a token of neither.
 // Envoy's legionclaim.IsRole reads the same grammar and refuses the controller alone, so it takes
 // the sub-owner and PodNames, which this refuses. IsRole is the grammar and those exceptions: it
-// takes Legion's six (IsBuiltin) and every other name of the grammar (IsDeploymentRole),
+// takes Legion's six (IsBuiltin) and every other name of the grammar (IsPlanRoleName),
 // `acceptance`, the name of Legion's own step of acceptance, which the architect works, among them.
-// Which of those names a deployment defines is its settings' to say, and which the plan of a
-// claim's issue defines is that plan's; neither defines a role of the controller's or the
-// sub-owner's name.
+// Which of the other names the plan of a claim's issue defines is that plan's to say; no plan
+// defines a role of the controller's or the sub-owner's name.
 func IsRole(role Role) bool {
 	return role != RoleController && role != RoleSubOwner && !slices.Contains(PodNames, role) && IsRoleName(string(role))
 }
@@ -153,18 +151,14 @@ func IsRole(role Role) bool {
 // IsBuiltin reports whether role is one of Legion's six (Roles).
 func IsBuiltin(role Role) bool { return slices.Contains(Roles, role) }
 
-// IsDeploymentRole reports whether role is a role a claim of an issue can be on (IsRole) and none
-// of Legion's six: the shape of a role a deployment defines or a role the plan of the claim's
-// issue defines, which the name alone does not tell apart. Whether the deployment defines it is
-// the deployment's to say (plan.Deployment.Defines), and whether the issue's plan does is that
-// plan's (plan.RolesOf).
-func IsDeploymentRole(role Role) bool { return IsRole(role) && !IsBuiltin(role) }
+// IsPlanRoleName reports whether role is a role a claim of an issue can be on (IsRole) and none
+// of Legion's six: the shape of a role the plan of the claim's issue defines. Whether that plan
+// defines it is the plan's to say (plan.RolesOf), which the name alone does not tell.
+func IsPlanRoleName(role Role) bool { return IsRole(role) && !IsBuiltin(role) }
 
 // InRoleOrder is roles in the one order Legion lists the roles of an issue: each of Legion's six
-// that roles holds, in the order of Roles, then each other role it holds, a role the deployment
-// defines, by name; each once, whatever order or repeats roles gives. The sandbox runtime's issue
-// pods (its issue roles), each launch's LEGION_ROLE_IDENTITIES (internal/daemon's
-// specs.roleIdentities) and `legion jj`'s push step (setAuthors) read it.
+// that roles holds, in the order of Roles, then each other role it holds, by name; each once,
+// whatever order or repeats roles gives. `legion jj`'s push step (setAuthors) reads it.
 func InRoleOrder(roles []Role) []Role {
 	ordered := make([]Role, 0, len(roles))
 	for _, role := range Roles {

@@ -1,18 +1,3 @@
-// The session's detached reader: `session-hook.js answers-refresh <session> <cwd> --host <host>`,
-// one process per session at a time, which reads Dispatch in a hook's place and leaves what it
-// read in `answers-refresh.json` of the session's Dispatch state directory. A hook hands it two
-// kinds of read: one whose `!` token command the answers hook does not run, and every read whose
-// credential is a trade of this machine's device login. Such a trade may refresh the login, which
-// spends its refresh token and holds the login's lock until the answer is kept, and a hook's own
-// process can be ended at any moment by its host. Codex sends SIGKILL to the hook's process group
-// on a timeout and on a cancel (from its source: codex-rs/hooks/src/engine/command_runner.rs,
-// `ProcessTreeGuard`). Runs of Claude Code 2.1.332, 2.1.336, 2.1.339, 2.1.347, 2.1.351 and 2.1.352
-// sent SIGTERM at a hook's timeout to every process whose parent chain led to the hook, a setsid
-// child included. So a reader for a device-login read is started through a one-line `bun -e` that
-// starts it in a session of its own, with no stdio, and exits: the reader is then no process of
-// the hook's tree, group or session. A reader for a `!` command alone trades nothing that a kill
-// could cut, and is started directly.
-
 import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, extname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -31,12 +16,8 @@ import { z } from "zod"
 export const READER_LOCK = "answers-refresh.lock"
 export const READER_OUTCOME = "answers-refresh.json"
 export const READER_POLL_MS = 20
-/** The age past which a reader lock is no reader's, whatever pid it holds: past a reader's longest
- *  read, a 10 s token command and a 10 s read after bun's start-up. A reader lets go of it before
- *  it waits out a trade of the device login, so that wait is not in it. */
 const READER_LOCK_STALE_MS = 30_000
 
-/** What a hook's reason calls a read of the device login it left to the reader. */
 export const DEVICE_LOGIN_READ =
   "the read with this machine's device login, which a process of its own makes,"
 
@@ -53,25 +34,12 @@ const OpenAsksOutcome = z.union([
 ])
 
 export const ReaderOutcome = z.object({
-  /** When the reader finished (epoch ms): a hook takes only an outcome from after it started. */
   finished_at: z.number(),
-  /** The Dispatch URL the reader targeted, as `sessionDispatchUrl` resolves it, the URL the hook
-   *  compares with, whether or not the token command then failed; null when envoy.json names none.
-   *  A hook takes only an outcome read for the URL envoy.json names to it. */
   dispatch_url: z.string().nullable(),
   text: z.string().nullable(),
-  // Owner-only output of this bundle. Keep the structured source, never filter rendered words.
-  // Both keys are absent from an outcome a reader that kept the list's words alone wrote
-  // (`refreshedAnswers`).
   snapshot: z.custom<SessionAnswersSnapshot>(isSessionAnswersSnapshot).nullable().optional(),
   reason: z.string().nullable().optional(),
-  /** `readSessionAnswers`' notice that the Dispatch has no answers route, which the hook writes to
-   *  stderr; null or absent when the read gave none. */
   notice: z.string().nullable().optional(),
-  /** The session's open asks, read only on the device-login route, where every hook hands the
-   *  reader its read: the snapshot and the cut Dispatch answered at, or why the read failed, and
-   *  when the read began (epoch ms). A hook takes only open asks whose read began after it
-   *  started: an older snapshot could name an ask a person has since answered. */
   open_asks: OpenAsksOutcome.nullable().optional(),
 })
 export type ReaderOutcome = z.infer<typeof ReaderOutcome>
@@ -122,15 +90,9 @@ function readerOutcome(file: string, since: number): ReaderOutcome | undefined {
   return outcome.success && outcome.data.finished_at >= since ? outcome.data : undefined
 }
 
-/** What the one-line starter runs: the reader, in a session of its own with no stdio, its pid on
- *  the starter's stdout, and then the starter's own exit, which takes the reader out of the
- *  hook's process tree. */
 const START_DETACHED =
   'const reader = Bun.spawn(process.argv.slice(1), { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true }); reader.unref(); await Bun.write(Bun.stdout, String(reader.pid))'
 
-/** Starts the session's reader, running `entry` (this bundle, `session-hook.js`), and answers its
- *  pid, or undefined where none was named. With `leaveTree`, through the starter, once that has
- *  exited; otherwise directly, as a child of this process in a session of its own. */
 export async function startReader(
   entry: string,
   session: string,
@@ -159,30 +121,15 @@ export async function startReader(
   return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined
 }
 
-/** The reader's bundle beside the module at `moduleUrl`: `session-hook.js` beside a bundle of
- *  `dist/`, `session-hook.ts` beside this source. */
 export function readerEntryBeside(moduleUrl: string): string {
   const module = fileURLToPath(moduleUrl)
   return join(dirname(module), `session-hook${extname(module)}`)
 }
 
-/** Whether a hook leaves its read of Dispatch as `dispatch` to the reader: where the credential is
- *  the broker's and its trade spends this machine's device login (`ActiveDispatchConfig.broker`). */
 export function leavesReadToReader(dispatch: ActiveDispatchConfig): boolean {
   return dispatch.broker?.deviceLogin === true
 }
 
-/**
- * Waits for the session's reader in a hook's place: answers its outcome once one written after
- * `since` (epoch ms), read for `dispatchUrl`, is one `accepts` takes, or a reason by `by` (a
- * `performance.now()` reading) at the latest. Starts a reader once, when none holds the session's
- * lock, so an outcome `accepts` refuses (open asks read before the hook started) is followed by
- * a read of the reader this hook started. Any error, a state directory that cannot be used or a
- * spawn that fails, is a reason: the hook still prints its line, and a starter that names no pid
- * is one at once. The start of a reader counts in `by`. `what` names the read in the reason at
- * `by`; `pause` arms each look after the first, `started` hears of the reader this hook started,
- * and `start` starts it.
- */
 export async function awaitReader(options: {
   readonly entry: string
   readonly session: string
@@ -205,12 +152,8 @@ export async function awaitReader(options: {
     const file = join(directory, READER_OUTCOME)
     let ownStarted = false
     for (;;) {
-      // A reader is started before the first look, so that an outcome this hook does not take, one
-      // read for another Dispatch URL among them, still leaves a read of the URL named now.
       if (!ownStarted && !readerLockHeld(lock)) {
         ownStarted = true
-        // The starter's own start-up counts in `by`, so it delays no hook's line past its bound; a
-        // starter still running then starts the reader all the same, for the next hook.
         const pid = await Promise.race([
           start(options.entry, options.session, options.cwd, options.host, options.leaveTree),
           Bun.sleep(Math.max(0, options.by - performance.now())).then(() => null),
@@ -222,8 +165,6 @@ export async function awaitReader(options: {
       const outcome = readerOutcome(file, options.since)
       if (outcome !== undefined) {
         if (outcome.dispatch_url !== options.dispatchUrl) {
-          // The reason reaches the session's context, so it names the URL only where it is a
-          // plain http(s) URL, and by a fixed phrase otherwise (`urlForText`).
           const read =
             outcome.dispatch_url === null
               ? "no Dispatch"
@@ -232,7 +173,6 @@ export async function awaitReader(options: {
         }
         if (options.accepts?.(outcome) ?? true) return { outcome }
       }
-      // One reading of the clock both decides that the deadline has come and arms the next look.
       const now = performance.now()
       if (Math.round(options.by - now) <= 0) {
         return {
@@ -246,15 +186,10 @@ export async function awaitReader(options: {
   }
 }
 
-/** The session's open asks as a hook reads them, or why it has none. */
 export type OpenAsksRead =
   | { readonly snapshot: OpenAsksResponse; readonly asOf: string | undefined }
   | { readonly reason: string }
 
-/** Reads the session's open asks as `dispatch` names Dispatch, within `deadlineMs`. Under a token
- *  that carries a cut (a replayed agent's), Dispatch answers at that cut and leaves out the person
- *  an ask waits on where it rests on a default the records cannot give: `asOf` names that cut, so
- *  the summary names such a person as left out at it, as `dispatch open-asks` does. */
 export async function readOpenAsks(
   dispatch: ActiveDispatchConfig,
   session: string,
@@ -272,9 +207,6 @@ export async function readOpenAsks(
   }
 }
 
-/** The session's open asks as the reader reads them for a hook whose read it takes
- *  (`leavesReadToReader`), within `waitMs` of this call: only open asks whose read began after
- *  it. `start` starts the reader. */
 export async function openAsksFromReader(options: {
   readonly entry: string
   readonly session: string

@@ -34,6 +34,8 @@ A timer of this module's own code that a test depends on runs on a clock the tes
   The watcher's `WaitCaughtUp` barrier uses the same `WithAfterFunc` seam: a stalled interest chunk collection keeps the production `kvchunk.WriteBound` in `kvwatchtest.Waits` and fires it once the barrier has armed it, with the manifest still held.
 
 - Each stamp a verdict or a staged window reads (an interest's `UpdatedAt`, a role claim's `ClaimedAt`) comes from the clock the registry reads (`WithClock`, `Registry.now`), a fake.
+  A role claim's holder epoch comes from the registry's epoch clock (`WithEpochClock`, `Registry.epochNow`), the wall clock unless a test sets one: a raise waits for it to pass the epoch it replaces, so a registry whose `Registry.now` stands still still raises.
+  `coldRegistry` points its epoch clock at `Registry.now`, so a test that steers `Registry.now` steers its epochs too.
 
 Connections used by these tests follow [Envoy bus clients and their connections](a-go-test-that-opens-a-nats-client.md#envoy-bus-clients-and-their-connections).
 

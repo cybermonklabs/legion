@@ -57,8 +57,6 @@ func TestCarryIgnoresTheCallersGitConfig(t *testing.T) {
 		t.Fatalf("the isolated carry did not carry clean:\n%s", o)
 	}
 	hostile := history(t)
-	// The person's own global configuration, read from $HOME as git reads it by default: the
-	// caller's GIT_CONFIG_GLOBAL is unset, so only the carry's own setting keeps it out.
 	home := t.TempDir()
 	attributes := filepath.Join(home, "hostile.attributes")
 	testrepo.Write(t, home, map[string]string{
@@ -113,9 +111,6 @@ func TestCarryIgnoresTheCallersGlobalAttributes(t *testing.T) {
 	}
 }
 
-// checkCarried holds the tree of rev, in the store dir reads, to the rename carried: nothing left
-// under the old directory, the branch's edit and new file at the new one, every import on the new
-// path, the existing caller keeping both its imports, and the doc rewritten.
 func checkCarried(t *testing.T, dir, rev string) {
 	t.Helper()
 	paths := testrepo.Paths(t, dir, rev)

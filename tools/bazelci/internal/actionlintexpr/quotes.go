@@ -43,13 +43,13 @@ func quotes(ss []string) string {
 	}
 	n, max := 0, 0
 	for _, s := range ss {
-		m := len(s) + 2 // 2 for delims
+		m := len(s) + 2
 		n += m
 		if m > max {
 			max = m
 		}
 	}
-	n += (l - 1) * 2 // comma
+	n += (l - 1) * 2
 	b := quotesBuilder{}
 	b.buf = make([]byte, 0, max)
 	b.inner.Grow(n)
@@ -68,17 +68,17 @@ func quotesAll(sss ...[]string) string {
 	n, max := 0, 0
 	for _, ss := range sss {
 		for _, s := range ss {
-			m := len(s) + 2 // 2 for delims
+			m := len(s) + 2
 			n += m
 			if m > max {
 				max = m
 			}
 		}
-		n += (len(ss) - 1) * 2 // comma
+		n += (len(ss) - 1) * 2
 	}
 	b := quotesBuilder{}
 	b.buf = make([]byte, 0, max)
-	n += (len(sss) - 1) * 2 // comma
+	n += (len(sss) - 1) * 2
 	if n > 0 {
 		b.inner.Grow(n)
 	}

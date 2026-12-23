@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -40,4 +42,51 @@ func TestEveryWayBackIsSQLThatPostgreSQLRuns(t *testing.T) {
 			chain[0].Name, err)
 	}
 	runTheWaysBack(t, conn, 0, 0, "ACME")
+}
+
+// attestationBlockIdentityRelease names the release whose way back the header of
+// 20261222161400_attestation_block_identity carries, as a failure to read that block names it.
+const attestationBlockIdentityRelease = "the release that binds attestations to the registered plan"
+
+func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
+	t.Parallel()
+	const version = AttestationBlockIdentityVersion
+	st := emptyStore(t)
+	migrateThrough(t, st, version-1)
+	execAll(t, st,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		 values ('LEGION-1', 1, 1, 'owner', 'plan-md', 'architect', now())`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+		 values ('LEGION-1', 1, 'a', 1, 'Work', 'waiting'), ('LEGION-1', 1, 'c', 1, 'Check', 'waiting')`,
+		`insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
+		 values ('LEGION-1', 1, 'a', 'c', 1, 2, 3, 'source', 'read', 'pass', ''), ('LEGION-1', 1, 'a', 'c', 2, 5, 3, 'source', 'read', 'pass', '')`,
+		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role) values
+		 ('LEGION-1', 1, 'c', 'step', 1, 1, 'legion-legion-legion-1-tester', now(), 'ended', '{"id": "3f0c7d1e-5b2a-4c8d-9e6f-1a2b3c4d5e6f"}', 2, 'legion/LEGION-1', 'tester'),
+		 ('LEGION-1', 1, 'c', 'step', 2, 1, 'legion-legion-legion-1-tester', now(), 'ended', '{"id": "6a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"}', 5, 'legion/LEGION-1', 'tester'),
+		 ('LEGION-1', 1, 'c', 'step', 2, 2, 'legion-legion-legion-1-reviewer', now(), 'ended', '{"id": "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a"}', 5, 'legion/LEGION-1', 'reviewer')`)
+	// The upgrade and the roll forward apply this migration alone (applyVersion), so the test does
+	// not depend on how many later migrations the binary embeds.
+	applyVersion(t, st, version)
+	// The verdict at place 1 has one run of its place and entry; the one at place 2 has two, a
+	// tester's and a reviewer's, so the migration names no run for it.
+	if got := rowsAsText(t, st, `select position || ':' || step_id from task_attestations order by position`); !slices.Equal(got, []string{"1:3f0c7d1e-5b2a-4c8d-9e6f-1a2b3c4d5e6f", "2:"}) {
+		t.Fatalf("the upgrade named the steps %v, want the one run of place 1 and none for place 2", got)
+	}
+	execAll(t, st,
+		`update plan_tasks set block_id = 'LEGION-1/plan-md#' || task || '@2'`,
+		`insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head,
+		     verdict, report, task_block_id, attester_block_id, step_id)
+		 values ('LEGION-1', 1, 'a', 'c', 1, 1, 0, 'source', 'read', 'fail', '',
+		     'LEGION-1/plan-md#a@2', 'LEGION-1/plan-md#c@2', 'edd9409c-d488-4da1-a3d0-79f99bd689ae')`)
+	execAll(t, st, wayBackOf(t, version, attestationBlockIdentityRelease))
+	if got := rowsAsText(t, st, `select verdict from task_attestations`); len(got) != 1 || got[0] != "fail" {
+		t.Fatalf("rollback read %v, want only the verdict of the current task incarnations", got)
+	}
+	applyVersion(t, st, version)
+	if got := rowsAsText(t, st, `select version::text from schema_version where version = `+strconv.Itoa(version)); len(got) != 1 {
+		t.Fatalf("the roll forward recorded %v, want the attestation identity migration", got)
+	}
+	if got := rowsAsText(t, st, `select verdict from task_attestations where task_block_id = '' and attester_block_id = '' and step_id = ''`); len(got) != 1 || got[0] != "fail" {
+		t.Fatalf("roll-forward read %v, want the preserved verdict with no invented identity", got)
+	}
 }

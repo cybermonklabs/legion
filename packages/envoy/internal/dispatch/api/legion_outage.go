@@ -39,12 +39,6 @@ func (s *server) replayOutage(w http.ResponseWriter, _ *http.Request, point outa
 	WriteJSON(w, http.StatusOK, point.Answer)
 }
 
-// Issue creation uses this proof without changing its generic create permission.
-func (s *server) callerIsProjectDaemon(r *http.Request, key string) bool {
-	writer, err := s.requestWriter(r, nil)
-	return err == nil && writer.provesProjectDaemon(key)
-}
-
 func (s *server) postLegionOutage(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[legionOutageInput](r)
 	writer, err := s.requestWriter(r, nil)

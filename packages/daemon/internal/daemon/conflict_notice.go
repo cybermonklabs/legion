@@ -55,6 +55,9 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 		delivered:  "outbox conflict notice delivered", reviews: reviews,
 		end: func(ctx context.Context, delivered bool, told uint64) error {
 			return store.TransactScoped(ctx, r.pool, "finish a conflict notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+				if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+					return err
+				}
 				if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 					return err
 				}

@@ -29,7 +29,6 @@ import { QUEUED_SUFFIX, takenMarkerName, takenMessagesDirectory } from "../src/t
 import { userTurnStateFile } from "../src/user-turn-state"
 
 export type Cleanup = (() => Promise<void>)[]
-/** One item of the answers route's response, as the head's route serves it. */
 export type ReferenceItem = SessionAnswer
 export interface PersonMessage {
   readonly id: string
@@ -37,11 +36,8 @@ export interface PersonMessage {
 }
 export const ISSUE = { key: "REF-1", title: "Preserve the reference list" }
 export const HOUR = 3_600_000
-/** The role the session holds that a person's Send to a role names (`role:<name>`): the one the
- *  route's database-backed check makes its session the holder of. */
 export const HELD_ROLE = "reviewer"
 
-/** The remote runner keeps these complete payloads beside stdout, including on a red control. */
 export function recordReferenceEvidence(host: string, event: Readonly<Record<string, unknown>>) {
   const directory = process.env["LEGION_TEST_REAL_REFERENCES_ARTIFACT_DIR"]
   if (directory === undefined) return
@@ -60,14 +56,11 @@ export interface RecordedReferenceScenario {
   readonly send: PersonMessage
   readonly card: PersonMessage
   readonly cardIssue: string
-  /** The person's Send to a role the session holds, on an issue, and that issue's key. */
   readonly roleSend: PersonMessage
   readonly roleIssue: string
   readonly pending: ReadonlySet<string>
 }
 
-/** Inputs are the database-backed route's unedited JSON and its case-name/id map. Only the
- * session's identity is remapped; no item, targeted flag, word, timestamp, or order is removed. */
 export function recordedReferenceScenario(session: string): RecordedReferenceScenario | undefined {
   const responseFile = process.env["LEGION_TEST_REFERENCE_RESPONSE"]
   const casesFile = process.env["LEGION_TEST_REFERENCE_CASES"]
@@ -111,7 +104,6 @@ export function recordedReferenceScenario(session: string): RecordedReferenceSce
     }
     return item
   }
-  // The case names are those `TestSessionAnswersMarksTheMessagesTargetedAtTheSession` writes.
   const direct = named("a direct Send")
   const issue = named("a message on the routed issue sent to the session")
   const cardIssue = issue.owner?.issue?.key
@@ -189,7 +181,6 @@ export function messageItem(
   }
 }
 
-/** Different kinds, identical words in two entries, and stable ordering detect over-filtering. */
 export function preservedItems(session: string, now = Date.now()): ReferenceItem[] {
   const item = (kind: SessionAnswer["kind"], relation: SessionAnswer["relation"], n: number) => ({
     kind,
@@ -216,7 +207,6 @@ export function preservedItems(session: string, now = Date.now()): ReferenceItem
       command: "ran",
       at: now - 8 * 60_000,
     }),
-    // Safely on either side of 72h during a <150s row, rather than a millisecond race.
     {
       ...item("comment", "commented_on_an_issue", 9),
       at: new Date(now - 72 * HOUR + 180_000).toISOString(),
@@ -228,7 +218,6 @@ export function preservedItems(session: string, now = Date.now()): ReferenceItem
   ]
 }
 
-/** Read only text carried to a provider, not tool schemas, local markers, or the stand-in list. */
 export function providerTexts(body: Record<string, unknown>): string[] {
   const messages = body["messages"] ?? body["input"]
   if (!Array.isArray(messages)) return []
@@ -252,8 +241,6 @@ export function newestReference(body: Record<string, unknown>): string {
   const last = candidates.at(-1)
   if (last === undefined)
     throw new Error(`provider payload carries no reference list: ${JSON.stringify(body)}`)
-  // Claude merges additionalContext with host context in one block. Stop only at the observed
-  // host-owned boundaries, never at an expected item's words (which could hide an extra item).
   return (
     last
       .slice(last.lastIndexOf(SESSION_ANSWERS_MARKER))
@@ -264,8 +251,6 @@ export function newestReference(body: Record<string, unknown>): string {
   )
 }
 
-/** Compare the whole ordered list, including its cap line, plus every excluded id's words. A
- *  cached list (`cached`) is main's rendering of the same items under its "As read at" line. */
 export function expectReference(
   body: Record<string, unknown>,
   items: readonly ReferenceItem[],
@@ -288,8 +273,6 @@ export function expectReference(
   const baseline = renderSessionAnswers(items, renderOptions)
   let expected = baseline.text
   if (expected === undefined) throw new Error(`${label}: main's expected list is empty`)
-  // Subtract only blocks main printed. Re-rendering the remaining source could promote an older
-  // item across main's cap and change its left-out line, neither of which the take rule permits.
   for (const identity of baseline.shown) {
     if (identity.kind !== "message" || !excluded.has(identity.id)) continue
     const item = items.find((item) => item.kind === identity.kind && item.id === identity.id)
@@ -345,7 +328,6 @@ export interface ReferenceRoutes {
   respond(request: Request): Promise<Response>
 }
 
-/** Dispatch returns the case's raw items unchanged. Holding a relay never changes this answer. */
 export function referenceRoutes(
   session: () => string,
   work: string,
@@ -372,8 +354,6 @@ export function referenceRoutes(
     register(message: PersonMessage, mode: "steer" | "aside" = "steer") {
       accepts.set(message.id, { body: message.body, mode })
     },
-    // As in Dispatch, every successful keyed write must echo its Idempotency-Key; otherwise
-    // the client refuses an accept's response and delivers a card instead of the person's turn.
     respond: keyedLayer(async (request: Request): Promise<Response> => {
       const url = new URL(request.url)
       const raw =
@@ -442,8 +422,6 @@ export function referenceRoutes(
   return state
 }
 
-/** A person's message delivered to `session`, as Dispatch's delivery frame carries it: targeted at
- *  the session, unless `target` names another party, such as a role it holds (`role:<name>`). */
 export function dispatchEnvelope(
   session: string,
   message: PersonMessage,
@@ -483,17 +461,6 @@ export function dispatchEnvelope(
   })
 }
 
-/**
- * The NATS server the real-host reference rows of one scope relay their frames over, and the
- * one the plugin under test connects to: hand the same URL to both. A URL the caller names in
- * LEGION_TEST_NATS_URL wins (a builds Job's, or a pod's own nats-server). Without one, it is a
- * container of this file's own (`natsServer`, `@legion/envoy-client/test/nats-server`), started
- * in the scope's `beforeAll` and removed in its `afterAll` with the bounds the reply-grant rows
- * give them, so a run without the variable needs Docker. Call it once where the rows' hooks
- * run: at module scope, or in the `describe` body of the rows. Register the stop before the
- * directory's removal hook, and the start after its creation hook. `skip` is the scope's own
- * skip, so a scope whose rows all skip starts and removes no server.
- */
 export function referenceNats(skip: boolean): () => string {
   const named = process.env["LEGION_TEST_NATS_URL"]
   if (named !== undefined && named !== "") return () => named
@@ -510,8 +477,6 @@ export function referenceNats(skip: boolean): () => string {
   return () => server.url
 }
 
-/** Relays frames to the session's subject on `url`, the server the session's plugin connects to
- *  (`referenceNats`): a held frame reaches NATS only at its `release()`, a `send` at once. */
 export async function heldRelay(session: string, cleanup: Cleanup, url: string) {
   const connection = await connect({ servers: url })
   cleanup.push(() => connection.close())
@@ -542,7 +507,6 @@ export async function heldRelay(session: string, cleanup: Cleanup, url: string) 
         },
       }
     },
-    /** An Envoy message another session sent this one (`envoy_send`), relayed at once. */
     async send(body: string) {
       const id = randomUUID()
       released.push(id)
@@ -580,19 +544,10 @@ export async function fileContaining(file: string, text: string): Promise<string
   })
 }
 
-/** The same items `ms` earlier: a list served in a frame where the whole case happened `ms`
- *  before the wall clock, which is how a row moves the clock without a clock of its own. */
 export function shiftedItems(items: readonly ReferenceItem[], ms: number): ReferenceItem[] {
   return items.map((item) => ({ ...item, at: new Date(Date.parse(item.at) - ms).toISOString() }))
 }
 
-/**
- * Every path the stale-session sweep (`pruneStaleSessionTurns`) reads a session's last activity
- * from, built with the production helpers it calls: `turns/<session>.json`, `.taken/` and
- * `.queued/` (codex-takes' attribution records), the replay, role and title records, and the
- * session's Dispatch state directory (`answers.json` among it), each directory with all it holds.
- * Only paths that exist are returned.
- */
 export async function sessionStatePaths(
   stateDirectory: string,
   env: Readonly<Record<string, string | undefined>>,
@@ -624,11 +579,6 @@ export async function sessionStatePaths(
   return found
 }
 
-/**
- * Sets the access and modification times of everything the sweep reads for `sessionId`
- * (`sessionStatePaths`) to `ageMs` before now, as if no process had touched the session's state
- * for that long. It writes no file and no take: it only ages the files the real processes wrote.
- */
 export async function ageSessionState(
   stateDirectory: string,
   env: Readonly<Record<string, string | undefined>>,
@@ -637,12 +587,10 @@ export async function ageSessionState(
 ): Promise<string[]> {
   const paths = await sessionStatePaths(stateDirectory, env, sessionId)
   const at = new Date(Date.now() - ageMs)
-  // Deepest first, so aging a file never refreshes its directory's times after the directory.
   for (const path of [...paths].reverse()) await utimes(path, at, at)
   return paths
 }
 
-/** A file's times in nanoseconds, as the evidence of a write's order records them. */
 export interface FileTimes {
   readonly path: string
   readonly mtimeNs: bigint
@@ -654,8 +602,6 @@ export function fileTimes(path: string): FileTimes {
   return { path, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs }
 }
 
-/** The "As read at" line of a cached list, checked against the session's `answers.json`: the
- *  read time must be that file's, and the reason the failed read's. */
 export async function cachedListHeader(
   list: string,
   env: Readonly<Record<string, string | undefined>>,
@@ -683,11 +629,6 @@ export async function pathPresent(path: string): Promise<boolean> {
   }
 }
 
-/** Both callbacks run real host processes: `read` returns the provider payload following that
- *  process's actual SessionStart hook; `sweep` starts another session on the SAME plugin and
- *  Dispatch state and keeps its MCP server alive until production cleanup removes `gone`.
- *  The caller must first prove the real take and stop its writer. This scenario writes no
- *  take evidence: its only synthetic turns file is an empty, old canary for sweep completion. */
 export async function exerciseRealTakeRetention(options: {
   readonly host: string
   readonly session: string
@@ -706,9 +647,6 @@ export async function exerciseRealTakeRetention(options: {
   expect(await pathPresent(marker), "the actual writer left the take marker").toBe(true)
   expect(await readFile(marker, "utf8"), "take markers are empty").toBe("")
   const cut = Date.now()
-  // Translate the entire scenario's wall-clock frame 74h into the past, including the
-  // message timestamps and fixed cut. This is equivalent to moving now 74h forward; no
-  // take is manufactured and the marker's original identity/content is never changed.
   const elapsed = 74 * HOUR
   const at74 = new Date(cut - elapsed).toISOString()
   routes.items = shiftedItems(items, elapsed)
@@ -742,11 +680,8 @@ export async function exerciseRealTakeRetention(options: {
     cached,
   })
   routes.unavailable = false
-  // The fresh/cache readers touched the session. Translate their last activity too, then
-  // leave all of that session's state untouched while another real MCP server sweeps it.
   const beyond30 = 32 * 24 * HOUR
   const aged32 = await ageSessionState(pluginData, env, session, beyond30)
-  // The route's fixed cut and all its item bytes stay the same after cleanup too.
   expect(Date.now() - statSync(marker).mtimeMs).toBeGreaterThan(30 * 24 * HOUR)
   await sweep("real cleanup after 32 untouched days", turns)
   expect(await pathPresent(turns), "production cleanup removes the turns snapshot").toBe(false)
@@ -754,8 +689,6 @@ export async function exerciseRealTakeRetention(options: {
   expect(
     await pathPresent(join(pluginData, "turns", `${encodeURIComponent(session)}${QUEUED_SUFFIX}`)),
   ).toBe(false)
-  // Dispatch caches are intentionally not cleanup's: a new response at the old cut must be
-  // filtered by the now-absent take, not inferred from a cached rendering or a native row.
   const after = await read("Fresh old-cut list after untouched-session cleanup.")
   expectReference(after, routes.items, new Set([takenId]), `${host} old cut after cleanup`, {
     now: Date.parse(at74),

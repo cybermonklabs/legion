@@ -620,8 +620,12 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []c
 }
 
 // cutBulkInsert is cutBulk.write's insert of a bulk's issues, insert being the statement and keys an
-// SQL text[] of the issues' keys, between its switch of three insert triggers off and on. The insert
-// trigger of meaning_vectors would queue each issue that already holds an embedded window
+// SQL text[] of the issues' keys, between disabling and re-enabling the insert triggers. The
+// deferred task_progress_owe_issues trigger would leave pending events that prevent ALTER TABLE
+// from re-enabling the triggers (55006). The bulk's issues hold no spec, and the measured reads
+// do not use task_progress_owed.
+//
+// The insert trigger of meaning_vectors would queue each issue that already holds an embedded window
 // (meaning_vectors_queue_owner_if_source), which it learns by reading every issue window there is,
 // since its predicate's `or` keeps the primary key from answering it: one read of a growing table an
 // issue, thousands of them a bulk. cutBulkOwnerRepairs runs once instead, where the trigger would
@@ -630,11 +634,11 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []c
 func cutBulkInsert(insert cutBulkStatement, keys string) []cutBulkStatement {
 	return []cutBulkStatement{
 		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
-			disable trigger meaning_vectors_issue_insert`, nil},
+			disable trigger meaning_vectors_issue_insert, disable trigger task_progress_owe_issues`, nil},
 		insert,
 		{cutBulkOwnerRepairs(keys), nil},
 		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
-			enable trigger meaning_vectors_issue_insert`, nil},
+			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues`, nil},
 	}
 }
 

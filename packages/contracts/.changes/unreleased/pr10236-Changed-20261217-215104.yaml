@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The daemon API holds entry 20261221104757 (`deployment-roles-setting-removed`): the state's
+  `settings` carries no `roles` key, since a daemon reads no `roles` setting, and a claim's
+  compaction no longer answers 500 `RECORD_UNAVAILABLE` for its harness read. Dispatch's
+  role-holder schemas name the roles after Legion's six as roles of the issue's plan. No field is
+  added, removed or retyped beyond the `roles` key of `settings`, which was absent already for a
+  deployment that defined no role of its own.
+time: 2026-12-17T21:51:04Z
+custom:
+    Issue: pr10236

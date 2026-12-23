@@ -362,8 +362,6 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 			names: map[string]Tally{"DEMO_API_KEY": {2, 0}},
 		},
 		{
-			// Derived timing: the captured creation shape, its expiry event left out, and the
-			// wait placed after the deadline its line names.
 			name: "after_expiry_of_an_undecided_request_by_its_deadline_alone",
 			scene: func(s *scene) {
 				s.newWait(l, enrollment, t0, 900, scope{target: "", narrowing: nil, deadline: after(10 * time.Minute)}, "DEMO_API_KEY")
@@ -541,7 +539,6 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 				s.newWait(l, enrollment, t0, 900, scope{target: "acme/widgets", narrowing: narrowing, deadline: after(12 * time.Hour)}, "APP_KEY")
 				s.granted(l, enrollment, after(time.Minute), ada, 900)
 				s.newWait(x, enrollment, after(2*time.Minute), 900, scope{target: "acme/gadgets", narrowing: narrowing, deadline: after(12 * time.Hour)}, "APP_KEY")
-				// The same narrowing, its members written in another order, is the same key.
 				reordered := json.RawMessage(`{"read_only":true,"repositories":["widgets"],"owner":"acme"}`)
 				s.newWait(w, enrollment, after(20*time.Minute), 900, scope{target: "acme/widgets", narrowing: reordered, deadline: after(32 * time.Hour)}, "APP_KEY")
 			},
@@ -603,12 +600,9 @@ func TestEachWaitIsPutInItsClass(t *testing.T) {
 			name: "the_last_UTC_days_boundary",
 			from: "2026-11-25", to: "2026-11-25",
 			scene: func(s *scene) {
-				// The day before the period: its grant would cover the wait, but L is in the
-				// period or there is none.
 				s.wait(l, enrollment, time.Date(2026, 11, 24, 23, 59, 59, 999999999, time.UTC), 32400, key)
 				s.granted(l, enrollment, time.Date(2026, 11, 24, 23, 59, 59, 999999999, time.UTC), ada, 32400)
 				s.wait(w, enrollment, time.Date(2026, 11, 25, 23, 59, 59, 999999999, time.UTC), 900, key)
-				// The first instant after the period: neither the decision nor the wait is read.
 				s.granted(w, enrollment, time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC), ada, 900)
 				s.wait(x, otherEnrollment, time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC), 900, key)
 			},

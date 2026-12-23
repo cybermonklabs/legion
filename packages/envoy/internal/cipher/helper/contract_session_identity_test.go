@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/contract_session_identity_test.go
 //go:build linux
 
 // A named session's grant surviving a reboot, against a REAL broker (ciphertest.Rig), not the
@@ -59,7 +58,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 	cr.login(t)
 	sessionID := "11111111-2222-4333-8444-66666666cafe"
 
-	// --- the session registers under its omp session id ---
 	reg := cr.call(t, Request{Op: "register", WaitSeconds: 5, SessionID: &sessionID})
 	if !reg.OK || reg.State != "enrolled" || reg.EnrollmentID == "" {
 		t.Fatalf("register --session-id: %+v", reg)
@@ -72,7 +70,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		t.Fatal("the registered session is not in the registry")
 	}
 
-	// --- it asks for a human-tier secret, and the request is pending on a person ---
 	signed := cr.call(t, Request{Op: "sign-request", Secrets: []string{"TEST_SECRET"}, Reason: "the reboot case"})
 	if !signed.OK || signed.RequestObject == "" {
 		t.Fatalf("sign-request: %+v", signed)
@@ -87,7 +84,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		t.Fatalf("a human-tier secret must wait on a person: %+v", created)
 	}
 
-	// --- the person approves it ---
 	cr.broker.Decide(t, *created.RecordID, true)
 	status, body = cr.sessionReq(t, before, http.MethodGet, "/v1/requests/"+created.RequestID, nil)
 	if status != http.StatusOK {
@@ -98,7 +94,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		t.Fatalf("after the approval: %+v", granted)
 	}
 
-	// --- the machine reboots: the helper stops, and the recorded process is gone ---
 	rebootRecords(t, cr)
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -110,7 +105,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
-		// Remove closes each session's stop channel and ends watchExit, which closes the peer.
 		for _, sess := range next.Registry.List() {
 			next.Registry.Remove(sess)
 		}
@@ -118,7 +112,7 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		cancel()
 		next.Broker.Close()
 	})
-	if err := next.Broker.Start(ctx); err != nil { // resumes the machine login it kept
+	if err := next.Broker.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	waitForIssued(t, next.Broker)
@@ -127,7 +121,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		t.Fatal("after a reboot the session's identity must be kept for it, not revoked")
 	}
 
-	// --- the session resumes under the same id ---
 	peer, err := PinPID(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +134,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		t.Fatal("the resumed session must present the key the broker knows")
 	}
 
-	// --- and the grant Sami approved before the reboot still releases its value ---
 	status, body = cr.sessionReq(t, after, http.MethodPost, "/v1/grants/"+*granted.GrantID+"/values", nil)
 	if status != http.StatusOK {
 		t.Fatalf("POST /v1/grants/{id}/values after the reboot = %d: %s; the grant did not survive", status, body)
@@ -248,9 +240,6 @@ func TestContractASessionThatDoesNotComeBackLosesItsGrant(t *testing.T) {
 
 	rebootRecords(t, cr)
 
-	// The grace is the Server's, never a package variable: a test writing a global that the
-	// Server's goroutines read is a data race, and was one.
-
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	next := &Server{
 		Registry: NewRegistry(cr.sessionsPath),
@@ -268,10 +257,6 @@ func TestContractASessionThatDoesNotComeBackLosesItsGrant(t *testing.T) {
 	next.Recover(ctx)
 	next.SweepDormant(ctx)
 
-	// The sweep fires each revoke off rather than holding its own goroutine on one
-	// (SweepDormant). The test waits for every revoke the helper fired to return (waitRevokes,
-	// goCounted), so the broker has answered the revoke before the grant is read, however long a
-	// loaded machine takes.
 	next.waitRevokes(t)
 	status, body = cr.sessionReq(t, sess, http.MethodPost, "/v1/grants/"+*created.GrantID+"/values", nil)
 	if status == http.StatusOK {
@@ -307,10 +292,6 @@ func TestContractTheProductionRecordsPathSurvivesTheRuntimeDirectoryGoing(t *tes
 		}
 		return ""
 	}
-	// What a helper with nothing set is configured with, as loadConfig defaults them: the
-	// socket under the runtime directory, the machine login under HOME. The records follow
-	// those two files rather than the environment, so a helper installed with a socket or a
-	// machine file of its own keeps its own records and migrates its own old ones.
 	socket, machineFile := DefaultSocket(getenv), filepath.Join(home, ".config", "agent-secrets", "machine.json")
 	legacy, durable := LegacyStatePath(socket), StatePath(machineFile)
 	if filepath.Dir(legacy) != filepath.Join(runtime, "agent-secrets") {
@@ -320,8 +301,6 @@ func TestContractTheProductionRecordsPathSurvivesTheRuntimeDirectoryGoing(t *tes
 		t.Fatalf("the records must live beside the machine login, not in tmpfs: %s", durable)
 	}
 
-	// A helper of the previous release left its records at the old path; the first start of
-	// this one carries them over before Recover reads them.
 	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +319,6 @@ func TestContractTheProductionRecordsPathSurvivesTheRuntimeDirectoryGoing(t *tes
 		t.Fatalf("the carried-over records are mode %04o; they hold a session key", perm)
 	}
 
-	// The reboot: the whole runtime directory goes, socket, old records and all.
 	if err := os.RemoveAll(runtime); err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +342,6 @@ func TestContractTheProductionRecordsPathSurvivesTheRuntimeDirectoryGoing(t *tes
 		t.Fatal("the key that survived the reboot is not the one the session had, so the broker would not hand its enrollment back")
 	}
 
-	// And a second migration is a no-op: nothing overwrites the records that are now live.
 	if err := MigrateStateFile(legacy, durable); err != nil {
 		t.Fatalf("a second migration must do nothing: %v", err)
 	}

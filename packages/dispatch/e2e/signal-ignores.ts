@@ -38,7 +38,7 @@ const ignored = ignoreMask(ownStatus());
 
 /** Whether this process was started with `signal` ignored, as this module read it at its load:
  *  true or false, or undefined where the mask could not be read. */
-export function ignoredAtStart(signal: NodeJS.Signals): boolean | undefined {
+function ignoredAtStart(signal: NodeJS.Signals): boolean | undefined {
   if (ignored === undefined) return undefined;
   const number = constants.signals[signal];
   return number !== undefined && ((ignored >> BigInt(number - 1)) & 1n) === 1n;

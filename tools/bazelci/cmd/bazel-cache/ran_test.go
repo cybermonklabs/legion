@@ -19,7 +19,6 @@ func runRan(t *testing.T, args ...string) result {
 	return result{status: status, out: out.String()}
 }
 
-// lines is the output's lines that name a target, as a set.
 func lines(out string) map[string]bool {
 	set := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -28,9 +27,6 @@ func lines(out string) map[string]bool {
 	return set
 }
 
-// onRunner puts the captured shape's two native files and its testlogs where a runner holds them
-// after the invocation: the testlogs copy in a directory of the test's own and bep.json with each
-// file:// reference into Bazel's testlogs directory pointed there, so a report it names is read.
 func onRunner(t *testing.T, shape string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -87,7 +83,6 @@ func TestRanReadsServedAndRan(t *testing.T) {
 			t.Errorf("the remote hit's output holds no %q", target+" served")
 		}
 	}
-	// A target that ran in one invocation of the run ran.
 	both := runRan(t, testdata("bazel", "remote-hit"), testdata("uploads", "build", "results"))
 	both.require(t, 0)
 	for _, want := range []string{"//:gen ran", "//:pass_test ran", "//:reports_test served", "@@ext+//:ext_test served"} {
@@ -95,8 +90,6 @@ func TestRanReadsServedAndRan(t *testing.T) {
 			t.Errorf("the two invocations' output holds no %q", want)
 		}
 	}
-	// After bazel shutdown, Bazel's persistent action cache serves each test: local, its own word,
-	// since a job's caches start empty and such a result is no result of the remote cache.
 	local := runRan(t, testdata("bazel", "action-cache-hit"))
 	local.require(t, 0)
 	for _, target := range targets[1:] {
@@ -182,8 +175,6 @@ func TestRanCompareNamesMissingAndUnexpected(t *testing.T) {
 	if strings.Contains(r.out, "missing") || strings.Contains(r.out, "unexpected") {
 		t.Errorf("an equal list printed a difference")
 	}
-	// A local result is no served one: listed, it is not missing, and off the list it is
-	// unexpected.
 	if err := os.WriteFile(list, []byte("//:pass_test\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +185,6 @@ func TestRanCompareNamesMissingAndUnexpected(t *testing.T) {
 	}
 }
 
-// nativePair puts an invocation's two native files, copies of bep and log, in dir.
 func nativePair(t *testing.T, dir, bep, log string) {
 	t.Helper()
 	for src, name := range map[string]string{bep: "bep.json", log: "execution-log.binpb.zst"} {

@@ -1,47 +1,5 @@
 package main
 
-// The files of testdata/golangci are the real executables' outputs, which prove's reader and
-// version rule must read. They were captured, the three golist files apart, in the official image
-// golang:1.27.3 at the digest
-// sha256:e519d3b0a5b285e5aa53ab9eef02bc6bbb9cb04608389b743a136a9ce75f0d1e (go1.27.3 linux/amd64),
-// with GOTOOLCHAIN=local GOFLAGS= GOWORK=off, and golangci-lint v2.15.0 installed by
-//
-//	GOBIN=/work/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
-//
-// whose `golangci-lint run --help` lists --enable-only ("Override linters configuration section to
-// only run the specific linter(s)"). The module was made for them: go.mod `module example.com/fix`
-// (go 1.27.3); target/t.go and other/o.go, package clauses alone; refused/r.go, a blank import of
-// example.com/fix/target; allowed/a.go, of example.com/fix/other; missing/m.go, of
-// example.com/fix/nothere, which no package is; ignored/shared.go, a package clause, beside
-// ignored/part_windows.go, a blank import of example.com/fix/target; and config.yml, whose
-// run.relative-path-mode is cfg and run.tests false, which enables depguard alone with two lax
-// rules, fixture-rule-a and fixture-rule-b, each with files $all and !$test and a deny entry
-// example.com/fix/target$ with a desc, and sets issues.max-issues-per-linter and
-// issues.max-same-issues to 0 and issues.uniq-by-line to false. In that module:
-//
-//	version-short.txt         golangci-lint version --short
-//	report-refusals.json      golangci-lint run -c config.yml --enable-only depguard --output.json.path report-refusals.json --output.text.path stderr ./refused/...  (exit 1)
-//	report-clean.json         the same over ./allowed/...  (exit 0)
-//	report-missing.json       the same over ./missing/...  (exit 0: depguard loads in syntax mode, so no typecheck finding)
-//	golist-missing.json       go list -e -json=<fields> -deps ./missing/..., with the fields that goListJSON names
-//	golist-ok.json            the same over ./allowed/...
-//	golist-ignored.json       GOOS=linux, the same over ./ignored/...
-//	version-short-custom.txt  custom-gcl version --short
-//
-// where custom-gcl is what `golangci-lint custom -v --destination <dir>` built, over its
-// .custom-gcl.yml, in a checkout of cybermonklabs/legion at
-// bff7e8e4c6e1d78b4d97dd589098572fe5058f27: prove takes a custom build of GolangciVersion as well
-// as the stock build, which //.github/scripts:dispatch_boundary passes by --golangci-lint.
-//
-// The three golist files were captured by go1.27.3 linux/amd64 outside that image, with
-// GOTOOLCHAIN=local GOFLAGS= GOWORK=off, over the same module made again from this description.
-//
-// typecheck.json.out is what `GOWORK=off golangci-lint run --config
-// .golangci.yml --output.json.path typecheck.json.out --output.text.path stderr ./cmd/tidy` wrote,
-// with golangci-lint v2.15.0 and the repository's .golangci.yml, over a module example.com/capture
-// whose cmd/tidy/main.go holds `var count int = "three"`: one finding of the linter typecheck. It
-// exited 1.
-
 import (
 	"os"
 	"path/filepath"
@@ -54,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// golangciCapture reads a captured output of testdata/golangci.
 func golangciCapture(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "golangci", name))
@@ -64,14 +21,11 @@ func golangciCapture(t *testing.T, name string) []byte {
 	return data
 }
 
-// captureRow is a row of the captured module example.com/fix, whose packages/envoy is that module:
-// file plants imp, and the policy refuses it by refused.
 func captureRow(name, file, imp string, refused ...string) *proofRow {
 	return &proofRow{Name: name, File: tables.EnvoyTree + "/" + file, Imports: []string{imp},
 		Refused: map[string][]string{imp: refused}, Dropped: map[string][]string{}}
 }
 
-// The captured module's rules and packages.
 const (
 	captureModule = "example.com/fix"
 	captureTarget = captureModule + "/target"
@@ -243,7 +197,6 @@ while [ $# -gt 0 ]; do
   shift
 done
 `)
-		// Three modules populate both runs without loading stdlib or external package graphs.
 		modules := map[string]*moduleSpec{
 			"deploys":  {nil, []string{tables.EnvoyTree + "/internal/cistore/reader.go"}},
 			"app":      {[]string{"dispatch-deploys"}, []string{claimPath("app"), tables.EnvoyTree + "/cmd/dispatch"}},
@@ -292,8 +245,6 @@ done
 	})
 }
 
-// writeStub writes an executable shell script name into dir and returns its path. testexec writes
-// it under the fork lock, since the package's other tests start commands beside it.
 func writeStub(t *testing.T, dir, name, script string) string {
 	t.Helper()
 	file := filepath.Join(dir, name)
@@ -322,12 +273,9 @@ func TestProveRefusesAnotherGolangciLint(t *testing.T) {
 	const custom = "v2.15.0-custom-gcl-CtywVqAonYyfHiH1BjUxlwGRxTd17RLpoPkL5DRqoC0"
 
 	for _, tc := range []struct {
-		name string
-		// path holds the script of the golangci-lint in each directory of PATH, "" for a
-		// directory with none; flag the script of the executable --golangci-lint names, or "".
-		path []string
-		flag string
-		// want is the version found, and refused the parts of the refusal, where it is refused.
+		name    string
+		path    []string
+		flag    string
 		want    string
 		refused []string
 	}{

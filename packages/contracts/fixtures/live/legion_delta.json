@@ -161,53 +161,107 @@
       "queue_length": 0,
       "read_at": "2026-10-03T01:29:30Z",
       "read_ok": true,
-      "read_error": null,
-      "facts_updated_at": "2026-10-02T23:40:00Z",
-      "facts_cursor_age_seconds": 7
+      "read_error": null
+    },
+    "telemetry": {
+      "state": "configured",
+      "note": null,
+      "window": {
+        "from": "2026-09-26T01:30:00Z",
+        "to": "2026-10-03T01:30:00Z"
+      },
+      "segments": [
+        {
+          "project": "ACME",
+          "issue_key": "ACME-1",
+          "issue_type": "task",
+          "kind": "stage",
+          "segment": "design",
+          "segments": 1,
+          "minutes": 120,
+          "open": 0,
+          "computed_at": "2026-10-02T23:50:00Z"
+        },
+        {
+          "project": "ACME",
+          "issue_key": "ACME-2",
+          "issue_type": "task",
+          "kind": "stage",
+          "segment": "implementing",
+          "segments": 1,
+          "minutes": 270,
+          "open": 1,
+          "computed_at": "2026-10-02T23:50:00Z"
+        },
+        {
+          "project": "ACME",
+          "issue_key": "ACME-3",
+          "issue_type": "task",
+          "kind": "stage",
+          "segment": "design",
+          "segments": 1,
+          "minutes": 15,
+          "open": 1,
+          "computed_at": "2026-10-03T01:29:00Z"
+        }
+      ],
+      "stages": [
+        {
+          "project": "ACME",
+          "issue_key": "ACME-2",
+          "issue_type": "task",
+          "stage": "implementing",
+          "visits": 2,
+          "open_visits": 1,
+          "minutes": 45,
+          "send_backs": 1,
+          "repeat_visits": 1,
+          "repeat_minutes": 0,
+          "open_since": "2026-10-02T21:00:00Z",
+          "computed_at": "2026-10-02T23:50:00Z"
+        }
+      ],
+      "stage_stats": [
+        {
+          "project": "ACME",
+          "issue_type": "task",
+          "kind": "stage",
+          "segment": "implementing",
+          "ended": 4,
+          "p50_minutes": 90,
+          "p90_minutes": 240,
+          "hours": 9.5,
+          "share": 0.5
+        }
+      ],
+      "type_summaries": [
+        {
+          "project": "ACME",
+          "issue_type": "task",
+          "finished": 4,
+          "finished_last_7_days": 4,
+          "p50_hours_to_finish": 20,
+          "p90_hours_to_finish": 48,
+          "open_visits": 2,
+          "oldest_open_visit_minutes": 240,
+          "open_visit_minutes": [
+            240,
+            180
+          ],
+          "largest_segment": "implementing",
+          "largest_share": 0.5
+        }
+      ]
     }
   },
   "items": {},
-  "maps": {
-    "issues": {
-      "ACME-3": {
-        "opened_at": "2026-10-02T21:00:00Z",
-        "closed_at": null,
-        "hours_by_phase": {
-          "design": 0.25
-        },
-        "work_hours": 0.25,
-        "review_rounds": 0,
-        "root_key": "ACME-3",
-        "tree_depth": 0,
-        "slot_hours": 0.25,
-        "waiting_reason": "",
-        "work_first_at": "2026-10-03T01:15:00Z",
-        "work_last_at": "2026-10-03T01:30:00Z",
-        "updated_at": "2026-10-03T01:29:00Z",
-        "as_of": "2026-10-03T01:30:00Z",
-        "growth": {
-          "hours_by_phase": {
-            "design": 1
-          },
-          "work_hours": 1,
-          "slot_hours": 1,
-          "work_last_at": 1
-        }
-      },
-      "ACME-4": null
-    }
-  },
+  "maps": {},
   "counts": {},
   "revs": {
-    "maps": {
-      "issues": {
-        "ACME-3": "463ff56df253b502",
-        "ACME-4": null
-      }
-    },
     "fields": {
       "columns": "89a49bf6dff67ac9",
-      "header": "3465a82e58eabecb"
+      "header": "6cb7e48c29395f74",
+      "telemetry": "f7b6b8080c9b8c1d"
     }
   }
 }

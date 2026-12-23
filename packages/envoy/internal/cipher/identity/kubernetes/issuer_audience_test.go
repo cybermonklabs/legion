@@ -18,9 +18,6 @@ import (
 // always was.
 func TestLoadRefusesAnAudienceEqualToANamedIssuersURL(t *testing.T) {
 	const first, second = "https://oidc.first.example", "https://oidc.second.example"
-	// own is the two named issuers with each audience set to a value of its own that begins with
-	// the second issuer's URL, the exchange taking both, and set over them; so a row is refused for
-	// the one audience it makes an issuer's URL and nothing else.
 	own := func(set map[string]string) map[string]string {
 		e := map[string]string{
 			"BROKER_K8S_OIDC_ISSUER":           "first=" + first + ",second=" + second,
@@ -73,7 +70,6 @@ func TestLoadRefusesAnAudienceEqualToANamedIssuersURL(t *testing.T) {
 			}
 		})
 	}
-	// One bare issuer URL has no name, and the refusal is the sentence the broker gave it.
 	_, err := kubernetes.LoadConfig(getenv(map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": first, "BROKER_K8S_OIDC_AUDIENCE": "agent-secrets", "BROKER_EXCHANGE_K8S_AUDIENCE": first + "/",
 	}))

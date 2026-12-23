@@ -246,8 +246,8 @@ func (p *keptPublisher) Publish(_ context.Context, topic, message string, payloa
 	return "", p.publish(topic, message, unmarked(payload), key, false)
 }
 
-func (p *keptPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return false, p.publish(topic, message, unmarked(payload), key, true)
+func (p *keptPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
+	return false, "", p.publish(topic, message, unmarked(payload), key, true)
 }
 
 func (p *keptPublisher) publish(topic, message string, payload any, key string, keep bool) error {
@@ -558,13 +558,13 @@ func (c *keptConn) standDown(gate *keptGate) bool {
 	return true
 }
 
-func (c *keptConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
+func (c *keptConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
 	c.mu.Lock()
 	gate := c.gate
 	c.gate = nil
 	c.mu.Unlock()
 	if gate == nil {
-		return c.Conn.Prompt(ctx, deliveryID, message)
+		return c.Conn.Prompt(ctx, send, message)
 	}
 	close(gate.arrived)
 	select {
@@ -572,12 +572,12 @@ func (c *keptConn) Prompt(ctx context.Context, deliveryID, message string) (stri
 	case <-ctx.Done():
 		// The send's own deadline (supervise.Timeouts.RPC) ran out while the gate held it, which
 		// the daemon reads as the transport losing the frame.
-		return "", ctx.Err()
+		return ctx.Err()
 	}
 	if gate.refusal != nil {
-		return "", *gate.refusal
+		return *gate.refusal
 	}
-	return c.Conn.Prompt(ctx, deliveryID, message)
+	return c.Conn.Prompt(ctx, send, message)
 }
 
 // keptRefusal is the agent answering a prompt `success: false`, as the stream's refusal carries

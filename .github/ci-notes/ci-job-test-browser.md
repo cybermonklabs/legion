@@ -13,6 +13,10 @@ Each selected target keeps its own report and row record among its test outputs.
 ci-ok matches the expected browser labels in `ci-targets` to records in the browser legs' BEP artifacts.
 A missing or duplicate record, an unexpected label or a missing owed blob or row list fails accounting, even if a job result alone looks successful.
 
+Before the leg keeps its evidence, it checks the report and row count of each cached passing `*_alone` target.
+It reruns just the targets missing either file together, with Bazel's test cache off and within the ordinary step's existing deadline.
+The verdict and browser row reader use the rerun's results for those targets and the first run's results for every other target.
+
 Preparation supplies the Playwright data and tools before ordinary execution.
 Each browser shard starts and checks its own file store.
 The repository-cache path stays `/tmp/legion-bazel`, which bare and container jobs see under the same spelling; build and test reuse uses the configured remote cache, not a Bazel disk cache.

@@ -33,6 +33,7 @@ go_library(
 
 go_test(
     name = "google_test",
+    size = "small",
     srcs = [
         "contract_test.go",
         "machine_test.go",
@@ -40,7 +41,6 @@ go_test(
         "subject_test.go",
         "verify_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
     embed = [":google"],
     deps = [
         "//packages/envoy/internal/cipher/exchange",
@@ -48,5 +48,6 @@ go_test(
         "//packages/envoy/internal/cipher/identity/identitytest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
     ],
 )

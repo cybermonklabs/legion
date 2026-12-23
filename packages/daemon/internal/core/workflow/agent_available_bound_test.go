@@ -25,11 +25,10 @@ func busyRunAgainFails() Event {
 		Commit: "h2", Verdict: VerdictFail, Summary: "retry"})
 }
 
-// agentAvailable visits, in a pass, as many waiters as the list held when the pass began, as the
-// copy's agentAvailable does (the copy's CHECK). A pass that re-read the live list would find a
-// waiter an entry parked again during the pass ready again and never end. No entry parks a waiter
-// again today, so this test fails on a loop that re-reads the list only with an await_agent planted
-// in enterReady (its control); it bounds the pass by time so the failure is a failure and not a
+// agentAvailable visits as many waiters as the list held when the pass began. A pass that re-read
+// the live list would find a waiter an entry parked again during the pass ready again and never end.
+// No entry parks a waiter again today, so the test catches a loop that re-reads the list only with
+// an await_agent planted in enterReady (its control). The test bounds the pass by time so it cannot
 // hang.
 func TestAgentAvailableVisitsEachWaiterOncePerPass(t *testing.T) {
 	t.Parallel()

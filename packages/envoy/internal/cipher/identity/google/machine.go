@@ -93,8 +93,6 @@ func allowedMachine(entry GoogleEntry, identity Identity) error {
 		return fmt.Errorf("%w: %s presented a token minted in the project %s, and its entry takes machines of %s",
 			exchange.ErrMachineNotAllowed, identity.Account, identity.Compute.Project, entry.CloudProject)
 	}
-	// The pattern was checked at New, so a match error here is impossible; a pattern that did not
-	// match is the refusal either way.
 	if matched, _ := path.Match(entry.Instance, identity.Compute.Instance); !matched {
 		return fmt.Errorf("%w: %s presented a token minted on the instance %s, and its entry takes the names %s",
 			exchange.ErrMachineNotAllowed, identity.Account, identity.Compute.Instance, entry.Instance)

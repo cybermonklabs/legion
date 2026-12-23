@@ -8,17 +8,12 @@ import (
 	"time"
 )
 
-// xactTimeline is one transaction across the samples, one character per 10 ms sample: '.' not
-// seen, 'a' active and 'i' idle in transaction without a transaction id, 'X' active and 'I' idle
-// in transaction with one.
 type xactTimeline struct {
 	pid     int32
-	startMs int // xact_start, ms from the first sample
+	startMs int
 	ticks   string
 }
 
-// xactSamples renders timelines as samples every 10 ms from t0. A row's statement names its pid and
-// sample, with the whitespace that pg_stat_activity keeps.
 func xactSamples(t0 time.Time, tls []xactTimeline) []xactSample {
 	n := 0
 	for _, tl := range tls {
@@ -53,14 +48,14 @@ func summarizeTimelines(tls []xactTimeline, committed int) xactSummary {
 
 func TestXactHoldsFromSamples(t *testing.T) {
 	sum := summarizeTimelines([]xactTimeline{
-		{1, -5, "aXIX......"},   // hold 20 + 10 = 30 ms, 35 ms old at its last sample, idle 10 ms with an xid
-		{2, -1, "iiX......."},   // one sample with an xid: hold 10 ms; idle 20 ms without; 21 ms old
-		{3, -50, "aaaaa....."},  // no transaction id: not counted
-		{4, -100, ".XXXXXX..."}, // hold 60 ms, 160 ms old
-		{5, 25, "...IIII..."},   // hold 40 ms, idle 40 ms with an xid, 35 ms old
-		{6, 35, "....XI...."},   // hold 20 ms, idle 10 ms with an xid, 15 ms old
-		{1, 40, "....XXXXX."},   // pid 1 again, a new transaction: hold 50 ms, 40 ms old
-		{7, 55, "......XIIX"},   // still open at the last sample: no known end, not counted
+		{1, -5, "aXIX......"},
+		{2, -1, "iiX......."},
+		{3, -50, "aaaaa....."},
+		{4, -100, ".XXXXXX..."},
+		{5, 25, "...IIII..."},
+		{6, 35, "....XI...."},
+		{1, 40, "....XXXXX."},
+		{7, 55, "......XIIX"},
 	}, 12)
 
 	if sum.Samples != 10 || sum.XIDHolders != 6 || sum.CommittedEvents != 12 || sum.IntervalMs != 10 {
@@ -69,16 +64,15 @@ func TestXactHoldsFromSamples(t *testing.T) {
 	if math.Abs(sum.SamplesPerS-100) > 1e-9 {
 		t.Fatalf("samples per s %g, want 100", sum.SamplesPerS)
 	}
-	// Lower nearest rank over six values: p50 is the third, p99 the fifth.
 	for _, c := range []struct {
 		name          string
 		got           stat
 		p50, p99, max float64
 	}{
-		{"xid hold", sum.XIDHoldMs, 30, 50, 60},               // 10 20 30 40 50 60
-		{"transaction", sum.XactMs, 35, 40, 160},              // 15 21 35 35 40 160
-		{"idle with xid", sum.IdleInXactWithXIDMs, 0, 10, 40}, // 0 0 0 10 10 40
-		{"idle without xid", sum.IdleInXactNoXIDMs, 0, 0, 20}, // 0 0 0 0 0 20
+		{"xid hold", sum.XIDHoldMs, 30, 50, 60},
+		{"transaction", sum.XactMs, 35, 40, 160},
+		{"idle with xid", sum.IdleInXactWithXIDMs, 0, 10, 40},
+		{"idle without xid", sum.IdleInXactNoXIDMs, 0, 0, 20},
 	} {
 		if c.got.N != 6 || c.got.P50 != c.p50 || c.got.P99 != c.p99 || c.got.Max != c.max {
 			t.Errorf("%s ms %+v, want n 6, p50 %g, p99 %g, max %g", c.name, c.got, c.p50, c.p99, c.max)

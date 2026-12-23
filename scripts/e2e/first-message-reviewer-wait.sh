@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Prove a reviewer's first message waits for its issue's recorded pull request.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

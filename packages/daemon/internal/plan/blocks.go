@@ -3,6 +3,7 @@ package plan
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/steprecord"
@@ -23,9 +24,9 @@ const (
 // its attributes as its opening line writes them, and its text. Dispatch gives a version's typed
 // blocks alone, since only a typed block keeps its id from one read of the version to the next.
 type Block struct {
-	ID, Type   string
-	Attributes map[string]string
-	Text       string
+	ID, BlockID, Type string
+	Attributes        map[string]string
+	Text              string
 }
 
 // FromBlocks reads one version of the plan document from its blocks: each `plan_task` block is a
@@ -124,7 +125,7 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 func taskOf(block Block) (Task, error) {
 	attributes := block.Attributes
 	issueRef, named := attributes["issue"]
-	task := Task{ID: block.ID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), IssueRef: issueRef, Text: block.Text}
+	task := Task{ID: block.ID, BlockID: block.BlockID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), IssueRef: issueRef, Text: block.Text}
 	if named {
 		issue := issueOf(task.IssueRef)
 		if issue == "" || task.IssueRef != "dispatch://"+issue {
@@ -296,30 +297,74 @@ func issueOf(word string) string {
 	return key
 }
 
-// ChangedTasks is the ids of the tasks next changes against held, in the order of their ids: each
-// task whose block says anything else (its steps, its text, `needs`, `owner`, `issue`, `merges`, the
-// block its `parent` names, or the task it is a part of, which its `parent` gives), each task with a
-// step that names a role whose block next changes (sameRoles), each task held has and next does
-// not, and each task next adds. A change of the prose outside the task and role blocks changes no
-// task, and neither does a change of `serves`, which says what a task is for and nothing Legion
-// carries out, nor of `size`, the task's authored estimate, which is document metadata and no task
-// data Legion runs, nor a change of a role block no step names, nor a change of an element, which
-// is no task (Places), nor a pin added to or taken from the same parent (sameParent). The answer is never nil.
+// TaskChanges describes what a later plan version changes about the tasks of the plan in force.
+// Changed is the ids of the tasks next changes against held, in the order of their ids, never nil.
+type TaskChanges struct {
+	Changed  []string
+	present  map[string]bool
+	replaced map[string]bool
+}
+
+// Removes reports whether the compared version omits a held task or gives its slug to a new one.
+// Without a comparison there is no basis for removing any task.
+func (c TaskChanges) Removes(held string) bool {
+	return c.present != nil && (!c.present[held] || c.Replaces(held))
+}
+
+// Replaces reports whether the later version gives the same slug to a new occurrence.
+func (c TaskChanges) Replaces(held string) bool { return c.replaced[held] }
+
+// CompareTasks compares next with held. A task changes where its block says anything else (its
+// steps, its text, `needs`, `owner`, `issue`, `merges`, the block its `parent` names, or the task
+// it is a part of, which its `parent` gives), where a step names a role whose block next changes
+// (sameRoles), where held has it and next does not, and where next adds it. A change of the prose
+// outside the task and role blocks changes no task, and neither does a change of `serves`, which
+// says what a task is for and nothing Legion carries out, nor of `size`, the task's authored
+// estimate, nor a change of a role block no step names, nor of an element, which is no task
+// (Places), nor a pin added to or taken from the same parent (sameParent). It compares the tasks
+// as the blocks write them, so a held plan is read from the blocks of the version that was given,
+// not from the steps a task runs (a task with no steps runs the project's defaults, and its block
+// still names none).
 //
-// It compares the tasks as the blocks write them, so a held plan is read from the blocks of the
-// version that was given, not from the steps a task runs (a task with no steps runs the project's
-// defaults, and its block still names none).
-func ChangedTasks(held, next Plan) []string {
-	before := make(map[string]Task, len(held.Tasks))
-	for _, task := range held.Tasks {
+// Where both block IDs are known and differ, next's task replaces the held one (Task.Replaces,
+// a run that began after held's version) unless keepsHeld says the held task cannot be let go; a
+// task that does not replace keeps the held block ID in the plan CompareTasks answers, which is
+// next, copied only where an ID changes. A nil keepsHeld keeps no ID and compares them as given.
+func CompareTasks(held, next Plan, keepsHeld func(slug string) bool) (Plan, TaskChanges) {
+	before := make(map[string]*Task, len(held.Tasks))
+	for i := range held.Tasks {
+		task := &held.Tasks[i]
 		before[task.ID] = task
 	}
 	heldRoles, nextRoles := rolesByName(held), rolesByName(next)
 	after := make(map[string]bool, len(next.Tasks))
 	changed := []string{}
-	for _, task := range next.Tasks {
+	var replaced map[string]bool
+	cloned := false
+	for i := range next.Tasks {
+		task := &next.Tasks[i]
 		after[task.ID] = true
-		if was, ok := before[task.ID]; !ok || !sameBlock(was, task) || !sameRoles(task, heldRoles, nextRoles) {
+		was := before[task.ID]
+		replaces := false
+		if was != nil && task.BlockID != "" && was.BlockID != "" && task.BlockID != was.BlockID {
+			replaces = task.Replaces(*was, held.Version)
+			if keepsHeld != nil && (!replaces || keepsHeld(task.ID)) {
+				if !cloned {
+					next.Tasks = slices.Clone(next.Tasks)
+					task = &next.Tasks[i]
+					cloned = true
+				}
+				task.BlockID = was.BlockID
+				replaces = false
+			}
+		}
+		if replaces {
+			if replaced == nil {
+				replaced = make(map[string]bool)
+			}
+			replaced[task.ID] = true
+			changed = append(changed, task.ID)
+		} else if was == nil || !sameBlock(*was, *task) || !sameRoles(*task, heldRoles, nextRoles) {
 			changed = append(changed, task.ID)
 		}
 	}
@@ -329,11 +374,11 @@ func ChangedTasks(held, next Plan) []string {
 		}
 	}
 	slices.Sort(changed)
-	return changed
+	return next, TaskChanges{Changed: changed, present: after, replaced: replaced}
 }
 
 // OwnershipRefusals is why giver may not give next over held: one reason for each task of changed,
-// the tasks next changes over held (ChangedTasks, which the caller computes once for its own
+// the tasks next changes over held (CompareTasks, which the caller computes once for its own
 // rules too), whose writer (WriterOf) is not giver, in held where held has the task or in next
 // where next has it, in the order of the ids, and none when giver writes each. The owner of the
 // issue writes the tasks of the top level, and the sub-owner of a task writes its parts, so a
@@ -412,6 +457,21 @@ func sameBlock(a, b Task) bool {
 	return a.Text == b.Text && sameBesideText(a, b)
 }
 
+// Replaces reports a new occurrence of the same slug: t names another block than held, and the
+// unbroken run of versions it names began after heldVersion, the version Legion holds. A run that
+// began at or before heldVersion is one Legion already took, whatever block ID it holds for it. A
+// block ID ends in `@` and the version its run began at (Dispatch's docs.AddVersionTaskIdentities);
+// an ID with no such version, or a plan recorded before Dispatch supplied block identities, does
+// not prove that an occurrence changed.
+func (t Task) Replaces(held Task, heldVersion int) bool {
+	if t.ID != held.ID || t.BlockID == "" || held.BlockID == "" || t.BlockID == held.BlockID {
+		return false
+	}
+	at := strings.LastIndex(t.BlockID, "@")
+	began, err := strconv.Atoi(t.BlockID[at+1:])
+	return at >= 0 && err == nil && began > heldVersion
+}
+
 // sameBesideText says whether two tasks of one id say the same thing but for their text: the same
 // steps, `needs`, `owner`, `issue` and `merges`, the same task they are a part of, and the same
 // parent (sameParent). It is the one rule of a change that is only text: the change a running task takes
@@ -441,9 +501,9 @@ func sameParent(a, b string) bool {
 // (sameRoles), which a running task takes, and RunningTaskChanged where next removes it, changes
 // any other part of its block that Legion carries out, or changes the type, the model or the prompt
 // of a role its steps name. A change of `serves`, or of `size`, the task's authored estimate and
-// document metadata rather than task data Legion runs, is no change of the task at all
-// (ChangedTasks). The task's agent works on the steps, and the text says what each step must do: a
-// later text reaches the later starts of the task, and leaves the work of the running step as it is.
+// document metadata rather than task data Legion runs, is no change of the task at all. The
+// task's agent works on the steps, and the text says what each step must do: a later text reaches
+// the later starts of the task, and leaves the work of the running step as it is.
 func RunningChange(held, next Plan, task string) *Refusal {
 	at := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
 	to := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })
@@ -463,7 +523,7 @@ func RunningTaskChanged(task string) Refusal {
 }
 
 // sameRoles says whether each role a step of t names is the same in both versions: defined by
-// neither, or by both with one type, one model and one prompt. ChangedTasks and RunningChange ask
+// neither, or by both with one type, one model and one prompt. CompareTasks and RunningChange ask
 // it only of a task whose steps are the same in both versions, so t's steps are the steps of both.
 func sameRoles(t Task, held, next map[string]PlanRole) bool {
 	for _, step := range t.Steps {

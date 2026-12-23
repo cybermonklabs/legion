@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  With `DISPATCH_ISSUE_CREATE_SCOPE` on, the Legion daemon's outage route
+  (`POST /api/v2/projects/{key}/legion-outages`) now takes the same issue-create decision as both
+  issue APIs and external imports when a join opens the project's outage issue. The daemon's broker
+  token never holds `issue-create`, so the new setting `DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS`
+  (project keys separated by white space, none by default) grants a project's proven daemon the
+  opening of its own outage issue on that route alone; the daemon's create on either issue API is
+  still refused. Without the grant the join answers `403 ISSUE_CREATE_SCOPE_REQUIRED` naming
+  `issue-create` and writes nothing. A 403 `ISSUE_CREATE_SCOPE_REQUIRED` no longer becomes the
+  answer of its request key, on any route, so the daemon's retry of the same join under the same
+  key opens the issue once the project is granted. The GCP Dispatch component gains the input
+  `issueCreateOutageProjects`, which renders the setting. With `DISPATCH_ISSUE_CREATE_SCOPE` off,
+  nothing changes.
+time: 2026-12-22T06:54:26Z
+custom:
+  Issue: INFRA-3570

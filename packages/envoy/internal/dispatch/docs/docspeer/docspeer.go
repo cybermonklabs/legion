@@ -27,14 +27,12 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 )
 
-// The Hocuspocus message kinds a Peer reads and writes: the outer type after the document's name.
 const (
 	messageSync      = 0
 	messageAwareness = 1
 	messageAuth      = 2
 )
 
-// The auth message's sub-kinds: the client's token, and the room's two answers to it.
 const (
 	authToken            = 0
 	authPermissionDenied = 1
@@ -49,63 +47,28 @@ const (
 // the awareness states the room sends it, and can announce awareness states and authenticate as a
 // provider does.
 type Peer struct {
-	// Doc is the peer's copy of the document. The peer's reader applies the room's updates to it.
-	Doc *crdt.Doc
-	// Answers carries the content of the frames of each answer the room sends to a sync step 1
-	// this peer sent, in order and once Doc holds them all: the updates the room cut its state
-	// into, each integrating on its own, and last the sync step 2 that ends the run
-	// (sjawhar/ygo sync.EncodeSyncStep2Split). No one frame holds the whole state, so a reader
-	// that wants the state the room answered with builds it from the run (AnswerDoc). An update
-	// the room relays while an answer is outstanding - another peer's keystroke - is carried with
-	// that answer, which the room holds too. An answer that arrives while sixteen are waiting to
-	// be read is dropped.
-	Answers <-chan [][]byte
-	// Awareness carries the entries of each awareness update the room sends, in order, once
-	// AwarenessStates holds them. One that arrives while sixty-four are waiting to be read is
-	// dropped; AwarenessStates, and the waits that read it, miss none.
-	Awareness <-chan []AwarenessEntry
-	// AuthReplies carries the room's answers to the auth tokens the peer sends (SendAuthToken), in
-	// order; Scope holds a scope the room granted before its answer arrives here. One that arrives
-	// while four are waiting to be read is dropped.
-	AuthReplies <-chan AuthReply
-	// Ended is closed once the connection has ended and the reader has stopped.
-	Ended <-chan struct{}
-	// UpgradeHeader is the header of the room's answer to the websocket upgrade.
+	Doc           *crdt.Doc
+	Answers       <-chan [][]byte
+	Awareness     <-chan []AwarenessEntry
+	AuthReplies   <-chan AuthReply
+	Ended         <-chan struct{}
 	UpgradeHeader http.Header
 
-	artifactID string
-	connection *gws.Conn
-	// awaiting counts the sync step 1s this peer has sent that the room has not yet ended an
-	// answer to. The reader keeps an answer's frames only while one is outstanding, so an update
-	// relayed between answers is applied to Doc and nothing piles up for an answer never asked
-	// for.
-	awaiting atomic.Int64
-	// answer is the frames of the answer the reader is reading, which only the reader touches:
-	// the content of each update of the run, waiting for the sync step 2 that ends it.
-	answer [][]byte
-	// writes holds one write at a time: gorilla/websocket panics on two writes at once, and the
-	// reader answers the room's sync step 1 while the caller sends.
-	writes sync.Mutex
-	// mu guards the fields below it.
-	mu sync.Mutex
-	// awareness is every client the room has sent a state of, a client that left included, as
-	// y-protocols folds the updates (foldAwareness).
-	awareness map[uint64]AwarenessEntry
-	// awarenessChanged is closed, and replaced, each time awareness changes. WaitForAwareness
-	// waits on it.
+	artifactID       string
+	connection       *gws.Conn
+	awaiting         atomic.Int64
+	answer           [][]byte
+	writes           sync.Mutex
+	mu               sync.Mutex
+	awareness        map[uint64]AwarenessEntry
 	awarenessChanged chan struct{}
-	// clocks is the clock of the last state SetAwareness sent for each client.
-	clocks map[uint64]uint64
-	scope  string
-	// endedAt, closeCode, frameCode, readErr and gaveUp are written by the reader before Ended
-	// closes, and read after: frameCode by the close handler DialContext sets, which gorilla calls
-	// in the reader's read. gaveUp is whether the reader stopped on a frame it could not decode or
-	// apply, the socket still open, rather than on a failed read; readErr then names that frame.
-	endedAt   time.Time
-	closeCode int
-	frameCode int
-	readErr   error
-	gaveUp    bool
+	clocks           map[uint64]uint64
+	scope            string
+	endedAt          time.Time
+	closeCode        int
+	frameCode        int
+	readErr          error
+	gaveUp           bool
 }
 
 // AwarenessEntry is one client's state in an awareness update: its client id, its clock, and its
@@ -168,13 +131,11 @@ func DialContext(ctx context.Context, url string, header http.Header, artifactID
 	detach := stop
 	mu.Unlock()
 	if detach != nil && !detach() && err == nil {
-		// ctx ended as the handshake finished: its close of the raw connection already ran.
 		connection.Close()
 		err = fmt.Errorf("the handshake's context ended: %w", context.Cause(ctx))
 	}
 	if err != nil {
 		if response != nil {
-			// A refused handshake's response carries the server's reason in its status and body.
 			body, _ := io.ReadAll(io.LimitReader(response.Body, 512))
 			return nil, fmt.Errorf("connect a peer to document %s: %s %q: %w", artifactID, response.Status, bytes.TrimSpace(body), err)
 		}
@@ -186,9 +147,6 @@ func DialContext(ctx context.Context, url string, header http.Header, artifactID
 		artifactID: artifactID, connection: connection,
 		awareness: make(map[uint64]AwarenessEntry), awarenessChanged: make(chan struct{}), clocks: make(map[uint64]uint64),
 	}
-	// Gorilla calls the close handler with the room's close frame before its read returns that
-	// frame's CloseError, and never for the CloseError it makes up for a connection that dropped
-	// (CloseFrame). The handler then answers the frame as gorilla's own does.
 	answerClose := connection.CloseHandler()
 	connection.SetCloseHandler(func(code int, text string) error {
 		peer.frameCode = code
@@ -216,7 +174,6 @@ func (p *Peer) Write(syncMessage []byte) error {
 	return p.writeFrame(messageSync, func(encoder *encoding.Encoder) { encoder.WriteRaw(syncMessage) })
 }
 
-// writeFrame sends the room one Hocuspocus frame: the document's name, kind, then what body writes.
 func (p *Peer) writeFrame(kind uint64, body func(*encoding.Encoder)) error {
 	frame := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarString(p.artifactID)
@@ -477,7 +434,6 @@ func (p *Peer) ReaderGaveUp() (bool, error) {
 	return p.gaveUp, p.readErr
 }
 
-// giveUp stops the reader on a frame it could not handle, the connection left as it is.
 func (p *Peer) giveUp(err error) {
 	p.readErr = err
 	p.gaveUp = true
@@ -494,12 +450,6 @@ func ReadEndedOnTransport(err error) bool {
 		(errors.As(err, &transport) && transport.Op == "read" && !transport.Timeout() && !errors.Is(transport, net.ErrClosed))
 }
 
-// read applies every sync frame the room sends and answers its sync step 1, keeps every awareness
-// update and hands on every auth answer, until the connection closes, handing answers the frames
-// of each answer once Doc holds them all, awareness each awareness update once it is kept, and auth
-// each auth answer once its scope is recorded. A frame it cannot decode or apply stops it with the
-// connection still open; readErr then says which, so a caller that sees Ended can tell a reader
-// that gave up from a connection that ended.
 func (p *Peer) read(answers chan<- [][]byte, awareness chan<- []AwarenessEntry, auth chan<- AuthReply) {
 	for {
 		_, message, err := p.connection.ReadMessage()
@@ -523,8 +473,6 @@ func (p *Peer) read(answers chan<- [][]byte, awareness chan<- []AwarenessEntry, 
 		case messageSync:
 			if err := p.applySync(decoder.RemainingBytes(), answers); err != nil {
 				if transport := (*net.OpError)(nil); errors.As(err, &transport) || errors.Is(err, gws.ErrCloseSent) {
-					// Its answer to the room's sync step 1 could not be written: the connection
-					// under it has ended, which is no frame the reader gave up on.
 					p.readErr = fmt.Errorf("the reader's answer to the room failed: %w", err)
 					return
 				}
@@ -553,9 +501,6 @@ func (p *Peer) read(answers chan<- [][]byte, awareness chan<- []AwarenessEntry, 
 	}
 }
 
-// applySync applies one sync message the room sent and answers its sync step 1. It keeps the
-// content of each update of an answer this peer asked for, and hands answers the whole run once
-// Doc holds the sync step 2 that ends it.
 func (p *Peer) applySync(payload []byte, answers chan<- [][]byte) error {
 	kind, content, err := ygsync.ReadSyncMessage(payload)
 	if err != nil {
@@ -575,8 +520,6 @@ func (p *Peer) applySync(payload []byte, answers chan<- [][]byte) error {
 			p.answer = append(p.answer, content)
 		}
 	case ygsync.MsgSyncStep2:
-		// The reader is the only goroutine that takes an ask back, so a load and an add under
-		// no lock cannot drop the count below zero.
 		if p.awaiting.Load() > 0 {
 			p.awaiting.Add(-1)
 		}
@@ -590,8 +533,6 @@ func (p *Peer) applySync(payload []byte, answers chan<- [][]byte) error {
 	return nil
 }
 
-// readAuth reads the room's answer to an auth token, records the scope it granted, and hands the
-// answer on to auth (AuthReplies). An answer that arrives while four are waiting is dropped.
 func (p *Peer) readAuth(decoder *encoding.Decoder, auth chan<- AuthReply) {
 	kind, err := decoder.ReadVarUint()
 	if err != nil {
@@ -619,8 +560,6 @@ func (p *Peer) readAuth(decoder *encoding.Decoder, auth chan<- AuthReply) {
 	}
 }
 
-// decodeAwareness reads a y-protocols awareness update: a count, then each client's id, clock and
-// state JSON.
 func decodeAwareness(update []byte) ([]AwarenessEntry, error) {
 	decoder := encoding.NewDecoder(update)
 	count, err := decoder.ReadVarUint()
@@ -646,8 +585,6 @@ func decodeAwareness(update []byte) ([]AwarenessEntry, error) {
 	return entries, nil
 }
 
-// foldAwareness keeps each entry as y-protocols' applyAwarenessUpdate does: one with a later clock
-// than the client's last, or a removal at the same clock of a client still present.
 func (p *Peer) foldAwareness(entries []AwarenessEntry) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -681,6 +618,4 @@ func Transact(document *crdt.Doc, change func(*crdt.Transaction)) []byte {
 	return update
 }
 
-// transactOrigin tags Transact's own transaction. Transact tells its update from others by
-// comparing origins with ==, so it is not zero sized: two pointers to zero-sized values may be equal.
 type transactOrigin struct{ _ byte }

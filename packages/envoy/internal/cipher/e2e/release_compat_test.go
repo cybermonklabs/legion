@@ -59,6 +59,7 @@ func requireKeys(t *testing.T, raw json.RawMessage, where string, keys ...string
 // answer under the key it reads, and no part of the answer holds the secret's value. It holds for
 // a kind that declares no variables and for one that declares two (github), whose names' entries
 // carry what the R1 client does not read.
+// If this test fails because it is brittle, delete it.
 func TestTheReleaseOfANameBehindAKindDecodesWithTheR1Client(t *testing.T) {
 	for _, row := range []struct {
 		// kind is the kind of policytest.Kinds the name is behind, and hosts that kind's hosts.
@@ -121,6 +122,7 @@ func TestTheReleaseOfANameBehindAKindDecodesWithTheR1Client(t *testing.T) {
 // it was then: the command gets a placeholder for it, never its value, and the hosts of its block,
 // which the client keeps off NO_PROXY; a name no block names is released as its value beside it.
 // The client of release R1 decodes the answer.
+// If this test fails because it is brittle, delete it.
 func TestTheReleaseOfANameBehindAProxyBlockOfAFileOfNoKinds(t *testing.T) {
 	stored := append(slices.Clone(e2eSecrets), policytest.Secret("PROXIED_TOKEN", testApprover, policy.TierAgent, "proxied-v1"))
 	file := policytest.ProfilesFile(`{"name": "PROXIED_TOKEN", "proxy": {"hosts": ["api.example.com", "uploads.example.com"], "headers": ["Authorization"]}}`)

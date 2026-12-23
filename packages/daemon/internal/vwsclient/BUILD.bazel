@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "vwsclient",
+    srcs = ["client.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/vwsclient",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/vwsclient/vwsv1",
+        "@org_golang_google_protobuf//proto",
+    ],
+)
+
+go_test(
+    name = "vwsclient_test",
+    srcs = ["client_test.go"],
+    embed = [":vwsclient"],
+    deps = [
+        "//packages/daemon/internal/testtmp",
+        "//packages/daemon/internal/vwsclient/vwstest",
+        "//packages/daemon/internal/vwsclient/vwsv1",
+        "@org_golang_google_protobuf//proto",
+    ],
+)

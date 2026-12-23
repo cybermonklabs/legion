@@ -107,6 +107,15 @@ type SharingConfig interface {
 	WithShared(shared Shared) ProviderConfig
 }
 
+// ArmedConfig is the configuration of a provider that reads its issuers itself rather than through
+// Keys, at its boot and in the background: WithWaitArm answers it with arm as the wait arm of those
+// reads (oidc.WithWaitArm). WithWaitArm(nil) answers a configuration its package loaded, or its
+// zero value, unchanged: boot.Settings hands its arm to each configuration it answers, nil where
+// none is set (boot.Settings.WithWaitArm).
+type ArmedConfig interface {
+	WithWaitArm(arm oidc.WaitArm) ProviderConfig
+}
+
 // ServingConfig is the configuration of a provider whose accounts the broker's settings name as
 // callers: Serves answers nil where it verifies a caller of that use, and its own sentence, naming
 // the variable its tokens need, where it does not.

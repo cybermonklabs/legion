@@ -94,7 +94,6 @@ func read(root string) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, &Error{"manifest: " + err.Error()}
 	}
-	// Check the syntax before descending, including JSON's depth limit and trailing data.
 	var raw json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return Manifest{}, &Error{"manifest: " + err.Error()}
@@ -129,7 +128,6 @@ func Root(start string) (string, error) {
 		return "", err
 	}
 	for dir := start; ; dir = filepath.Dir(dir) {
-		// Use checkout markers rather than the manifest, so a missing manifest is still a manifest error.
 		if fileKind(filepath.Join(dir, rootMarkers[0]), "file") && fileKind(filepath.Join(dir, rootMarkers[1]), "file") {
 			return dir, nil
 		}
@@ -249,7 +247,6 @@ func effectiveDepths(depths object) object {
 	return result
 }
 
-// effectiveFaults fills a fault module's omitted samples and steps from its depth's simulate bounds.
 func effectiveFaults(depth object) object {
 	module := clone(depth.obj("faults"))
 	for _, key := range []string{"samples", "steps"} {
@@ -260,8 +257,6 @@ func effectiveFaults(depth object) object {
 	return module
 }
 
-// writeJSON preserves key order and the listing's separators, using Go's JSON
-// quoting without escaping HTML characters.
 func writeJSON(w *bytes.Buffer, value any) {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
@@ -291,7 +286,6 @@ func writeJSONValue(w *bytes.Buffer, enc *json.Encoder, value any) {
 		}
 		w.WriteByte(']')
 	case string:
-		// Encoding a string into a bytes.Buffer cannot fail. Drop Encode's newline.
 		_ = enc.Encode(v)
 		w.Truncate(w.Len() - 1)
 	case nil:

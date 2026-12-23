@@ -34,19 +34,13 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// machineID is the machine id the document renders Dispatch's grant for. Dispatch's grant holds
-// it in the entries of the listener beside envoy-dispatch: that listener's durable, its
-// listener-state keys and its queue group. One fixed id makes two releases' documents differ only
-// where their grants do.
 const machineID = "dispatch"
 
-// grantDocument is the document's shape: the two directions, in the order the document writes them.
 type grantDocument struct {
 	Publish   direction `json:"publish"`
 	Subscribe direction `json:"subscribe"`
 }
 
-// direction is one direction of a grant: the subjects allowed, then the subjects denied.
 type direction struct {
 	Allow []string `json:"allow"`
 	Deny  []string `json:"deny"`
@@ -56,8 +50,6 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run writes the document for natsgrant.Dispatch(machineID) to the path args name, or to stdout
-// when args are empty, and returns the exit status.
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 1 {
 		fmt.Fprintln(stderr, "usage: dispatch-grant [<path>]")
@@ -78,7 +70,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// render is grant's document, as the package comment describes it.
 func render(grant natsgrant.Permissions) ([]byte, error) {
 	document := grantDocument{
 		Publish:   direction{Allow: sorted(grant.Publish), Deny: sorted(grant.PublishDeny)},
@@ -94,7 +85,6 @@ func render(grant natsgrant.Permissions) ([]byte, error) {
 	return written.Bytes(), nil
 }
 
-// sorted is a sorted copy of list that is never nil, so an empty list encodes as [] and not null.
 func sorted(list []string) []string {
 	copied := append(make([]string, 0, len(list)), list...)
 	slices.Sort(copied)

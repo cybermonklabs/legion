@@ -69,7 +69,6 @@ func TestTheDatabaseRefusesAnyChangeOfARecordedAccount(t *testing.T) {
 		{"a token's revoke", `update oauth_access_tokens set active = false where signature = 'access-1'`},
 		{"another part of a token's request", `update oauth_access_tokens set request = jsonb_set(request, '{client_id}', '"another-client"') where signature = 'access-1'`},
 	}
-	// attempt runs statement in a transaction of its own and rolls it back, answering its error.
 	attempt := func(statement string) error {
 		tx, err := st.Pool.Begin(ctx)
 		if err != nil {

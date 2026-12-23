@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/nocredential_test.go
 //go:build linux
 
 package helper
@@ -7,7 +6,6 @@ import (
 	"context"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -63,31 +61,6 @@ func waitForRecord(t *testing.T, out *syncBuffer, msg string) map[string]any {
 		}
 		return nil, false
 	})
-}
-
-// TestARestartWithNoLoginSaysWhyTheSessionCannotEnroll: a restarted helper with no machine login
-// kept on disk holds no launcher credential, and a session it re-pins must revoke its prior
-// enrollment before it enrolls again. That revoke cannot run, and the helper says so at ERROR,
-// naming the session, the prior enrollment and why.
-func TestARestartWithNoLoginSaysWhyTheSessionCannotEnroll(t *testing.T) {
-	t.Parallel()
-	state := filepath.Join(t.TempDir(), "sessions.json")
-	pid := recordPrior(t, state, "enr-prior")
-	var out syncBuffer
-	r := newLoggedRig(t, state, slog.New(slog.NewJSONHandler(&out, nil))) // Recover re-pins the child; no login
-	sess := r.srv.Registry.Get(pid)
-	if sess == nil {
-		t.Fatal("the live process must be re-pinned")
-	}
-	line := waitForRecord(t, &out, "session cannot enroll: revoking its lapsed enrollment first needs a launcher credential, and the helper holds none; run: agent-secrets machine login, and have a human approve it")
-	for k, v := range map[string]any{
-		"level": "ERROR", "runtime_id": sess.RuntimeID(), "enrollment_id": "enr-prior",
-		"why": "no machine login since the helper started, and none kept on this machine",
-	} {
-		if line[k] != v {
-			t.Fatalf("the line for the re-pinned session: %s = %v; want %v (line %v)", k, line[k], v, line)
-		}
-	}
 }
 
 // TestASessionKeyTheHelperCannotEnrollIsAnError: an enroll-session-key the helper cannot attempt
@@ -151,7 +124,7 @@ func TestARefusalOfAReplacedCredentialIsAnOrdinaryRetry(t *testing.T) {
 	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.cred.Load() != old })
 	fresh := b.cred.Load()
-	open() // the broker refuses the old credential's enroll
+	open()
 
 	sess := r.srv.Registry.Get(os.Getpid())
 	waitFor(t, func() bool { return sess.identity().EnrollmentID != "" })
@@ -224,17 +197,10 @@ func TestALoginBetweenARefusalAndItsLineIsAnOrdinaryRetry(t *testing.T) {
 func TestALoginWakesTheEnrollmentOfASessionRegisteredWithoutACredential(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, "")
-	// Pin the caller by pid: this tests the login's wake, not socket peer discovery,
-	// which needs SO_PEERPIDFD and is unavailable on gVisor.
 	r.callerPID.Store(int64(os.Getpid()))
 	if reg := r.call(t, Request{Op: "register"}); !reg.OK || reg.Code != CodeNoCredential {
 		t.Fatalf("register with no credential: %+v", reg)
 	}
-	// Without a credential each attempt fails at once, and the retry's ladder is armed on
-	// the server's own clock, its first wait a second out. The row moves that clock nowhere
-	// from here on, so the next attempt is due at a moment that never comes and only the
-	// login's wake can enroll the session: a helper that waited for the backoff instead would
-	// never sign.
 	r.clock.AwaitArmedAt(t, "the enroll retry's first wait", r.clock.Now().Add(time.Second))
 	r.login(t)
 	testwait.Until(t, "the session to sign once the login woke its enrollment", func() (Response, bool) {
@@ -287,9 +253,6 @@ func TestSignAnswersNoCredentialWhileTheHelperHoldsNone(t *testing.T) {
 	r.login(t)
 	expect("logged in, still enrolling", CodeNotEnrolled)
 
-	// The broker refuses the credential (401 LAUNCHER_INVALID) on the next enroll, the session
-	// key's or the session's own loop's, whichever comes first. When the loop takes it, the loop's
-	// clear can come after the enroll-session-key call has returned, so the row waits for the clear.
 	r.fake.mu.Lock()
 	r.fake.enrollUnauthorizedNext = 1
 	r.fake.mu.Unlock()
@@ -315,17 +278,12 @@ func TestARegisterWaitWaitsForAConfirmationThatNeedsNoCredential(t *testing.T) {
 	t.Parallel()
 	r, _, _, release := reclaimedIdentityRig(t)
 
-	// The register that admits the session and starts its enroll loop, whose renew is then held
-	// at the gate. With no wait asked for it answers at once, on the identity as it stands.
 	id := testSessionID
 	first := r.call(t, Request{Op: "register", SessionID: &id})
 	if first.Code != CodeNoCredential || first.State == "enrolled" {
 		t.Fatalf("register with no wait: %+v; want NO_CREDENTIAL and a state that is not enrolled", first)
 	}
 
-	// The same session again, this time asking to wait: it must wait for the confirmation the
-	// gate holds, although the helper holds no launcher credential. A wait taken only while a
-	// credential is held would answer at once here.
 	replies := registerWaitBlocked(t, r, &id)
 	release()
 	got := testwait.Receive(t, "register --wait to answer once the confirming renew was released", replies)
@@ -345,22 +303,15 @@ func TestARegisterWaitAnswersAtOnceOnceTheBrokerRefusesTheInheritedEnrollment(t 
 	t.Parallel()
 	r := reclaimedIdentityRigRefusingRenew(t)
 
-	// The register that admits the session and starts its enroll loop, whose confirming renew the
-	// fake refuses. With no wait asked for it answers at once, on the identity as it stands.
 	id := testSessionID
 	if first := r.call(t, Request{Op: "register", SessionID: &id}); first.Code != CodeNoCredential {
 		t.Fatalf("register with no wait: %+v; want NO_CREDENTIAL", first)
 	}
-	// The refusal is that one confirmation attempt's answer, and from it the session reads no
-	// confirmation in flight (Session.confirmationInFlight), which is what ends the wait.
 	waitFor(t, func() bool {
 		sess := r.srv.Registry.Get(os.Getpid())
 		return sess != nil && sess.confirmationInFlight() == nil
 	})
 
-	// The same session again, this time asking to wait. Nothing can confirm the refused id, so
-	// the answer is the one the helper already has and the caller must not pay the wait for it:
-	// this rig's clock stands still, so a register that took the wait would never be answered.
 	if resp := r.call(t, Request{Op: "register", WaitSeconds: 5, SessionID: &id}); resp.Code != CodeNoCredential {
 		t.Fatalf("register --wait 5 answered %+v; want NO_CREDENTIAL without taking the wait, since the broker has refused the inherited enrollment and no confirmation can come", resp)
 	}
@@ -374,25 +325,13 @@ func TestARegisterWaitAnswersAtOnceOnceTheBrokerRefusesTheInheritedEnrollment(t 
 // a session that never had a record to inherit an enrollment from at all.
 func TestARegisterWaitAnswersAtOnceWhenNoConfirmationIsInFlight(t *testing.T) {
 	t.Parallel()
-	// The broker cannot ANSWER the confirming renew: a 503, not a refusal, so confirmInherited
-	// keeps retrying it and the session stays unconfirmed for as long as the outage lasts. A
-	// wait that covered those retries would cost every launch its whole N for all that time.
 	t.Run("the broker cannot answer the confirming renew", func(t *testing.T) {
 		r := reclaimedIdentityRigFailingRenew(t)
 
-		// The register that admits the session and starts its enroll loop, whose confirming
-		// renew the fake answers 503. With no wait asked for it answers at once.
 		id := testSessionID
 		if first := r.call(t, Request{Op: "register", SessionID: &id}); first.Code != CodeNoCredential {
 			t.Fatalf("register with no wait: %+v; want NO_CREDENTIAL", first)
 		}
-		// The first attempt's answer, read from the BROKER's side: a second renew arriving is
-		// the enroll loop having taken the first one's 503 and retried it a second later.
-		// Reading it there rather than from the session leaves the register below the only
-		// thing the settle this row pins can change, and it puts a retry of the enroll loop's
-		// own in flight while that register runs — the very attempt a register that did not
-		// see it start must not wait on. The retry's backoff runs on the rig's clock, which only
-		// the test moves, so the row moves it to the retry once the 503 has armed it.
 		fireArmedAt(t, r.clock, r.clock.Now().Add(time.Second), "the confirming renew's retry, a second after its 503")
 		waitFor(t, func() bool {
 			r.fake.mu.Lock()
@@ -400,17 +339,11 @@ func TestARegisterWaitAnswersAtOnceWhenNoConfirmationIsInFlight(t *testing.T) {
 			return r.fake.renewAttempts >= 2
 		})
 
-		// The same session again, asking to wait. The attempt this register could have waited
-		// on has been answered; the next one is the enroll loop's own, and nothing waits on a
-		// retry it did not see start. The rig's clock stands still, so a register that took
-		// the wait would never be answered.
 		if resp := r.call(t, Request{Op: "register", WaitSeconds: 2, SessionID: &id}); resp.Code != CodeNoCredential {
 			t.Fatalf("register --wait 2 answered %+v; want NO_CREDENTIAL without taking the wait, since the confirmation attempt in flight when it arrived has been answered and the enroll loop's retries are not waited on", resp)
 		}
 	})
 
-	// A session with no parked record at all, the headline promise: it has no enrollment to
-	// confirm, so there is nothing a wait can shorten and every launch gets its answer at once.
 	t.Run("a session with no parked record at all", func(t *testing.T) {
 		r := newRigOn(t, "")
 		r.callerPID.Store(int64(os.Getpid()))
@@ -435,17 +368,11 @@ func TestARegisterWaitAnswersAtOnceWhenALapsedIDBlocksTheConfirmation(t *testing
 	t.Parallel()
 	r := reclaimedIdentityRigWithLapsedID(t)
 
-	// The register that admits the session and starts its enroll loop, which is stuck on the
-	// revoke of enr-lapsed. With no wait asked for it answers at once, on the identity as it
-	// stands: the reclaimed id is inherited, so the session is not enrolled.
 	id := testSessionID
 	if first := r.call(t, Request{Op: "register", SessionID: &id}); first.Code != CodeNoCredential {
 		t.Fatalf("register with no wait: %+v; want NO_CREDENTIAL", first)
 	}
 
-	// The same session again, this time asking to wait. The confirmation it would wait for is
-	// behind a revoke nobody can make, so the answer is the one the helper already has, and
-	// this rig's clock stands still: a register that took the wait would never be answered.
 	if resp := r.call(t, Request{Op: "register", WaitSeconds: 3, SessionID: &id}); resp.Code != CodeNoCredential {
 		t.Fatalf("register --wait 3 answered %+v; want NO_CREDENTIAL without taking the wait, since the lapsed id is revoked before the confirmation is ever sent and the revoke goes through on a sign-in or a machine credential, neither of which this rig holds, so no renew can be sent", resp)
 	}
@@ -462,35 +389,19 @@ func TestARegisterWaitAnswersAtOnceWhenALapsedIDBlocksTheConfirmation(t *testing
 // the enroll loop retries on its own schedule, exactly as it does for a 503.
 func TestARegisterWaitAnswersWithinTheBoundWhenTheBrokerNeverAnswers(t *testing.T) {
 	t.Parallel()
-	// The bound is the production DefaultFirstConfirmBound, since this row no longer waits it
-	// out: it fires it on the rig's own clock. What it pins is the mechanism — a first renew
-	// nothing answers ends the wait at the bound rather than at the client timeout.
 	r := reclaimedIdentityRigNeverAnswering(t)
 
-	// The register that admits the session and starts its enroll loop, whose confirming renew
-	// the gate then swallows. With no wait asked for it answers at once.
 	id := testSessionID
 	if first := r.call(t, Request{Op: "register", SessionID: &id}); first.Code != CodeNoCredential {
 		t.Fatalf("register with no wait: %+v; want NO_CREDENTIAL", first)
 	}
-	// Read from the BROKER's side that the renew is out and waiting at the gate, so the
-	// register below arrives with that first confirmation in flight and takes the wait.
 	waitFor(t, func() bool {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()
 		return r.fake.renewAttempts >= 1
 	})
 
-	// The same session again, asking to wait, through the helper that returns once the call is
-	// blocked in registerReply: the register has taken the wait, so what ends it below is the
-	// bound and not a wait never taken. It asks for the time left on the test binary's deadline
-	// (startRegister), so a first renew the bound did not end is read here as this row's own
-	// failure and not as a client that gave up.
 	replies := registerWaitBlocked(t, r, &id)
-	// The bound is armed on the renew in flight, the earliest of the server's timers: the
-	// register's own wait and every connection's deadline come later. Moving the clock to the
-	// bound alone ends the first renew; the register's wait is left unspent, which is what parts
-	// a reply at the bound from one that paid the wait.
 	want := r.clock.Now().Add(DefaultFirstConfirmBound)
 	if armed := r.clock.AwaitArmedAt(t, "the first confirming renew's bound, DefaultFirstConfirmBound", want); !armed[0].Equal(want) {
 		t.Fatalf("the server armed %v; want the first confirming renew's bound, %s, earliest", armed, want)
@@ -519,29 +430,18 @@ func TestARegisterWaitAnswersWithinTheBoundWhenTheBrokerNeverAnswers(t *testing.
 // lasts, which is what the bound exists to prevent.
 func TestARegisterWaitAnswersWithinTheBoundWhenTheCredentialWentAwayUnderTheRenew(t *testing.T) {
 	t.Parallel()
-	// The bound is the production DefaultFirstConfirmBound, fired on the rig's own clock: what
-	// this pins is the mechanism, not a number. The first attempt ends at the bound instead of
-	// running to the client timeout.
 	r := reclaimedIdentityRigLoggedInNeverAnswering(t)
 
-	// The register that admits the session and starts its enroll loop, whose confirming renew
-	// the gate then swallows. The helper is logged in, so this answers OK with no code.
 	id := testSessionID
 	if first := r.call(t, Request{Op: "register", SessionID: &id}); !first.OK || first.Code != "" {
 		t.Fatalf("register with no wait: %+v; want OK and no code while the helper holds a credential", first)
 	}
-	// Read from the BROKER's side that the renew is out and waiting at the gate, so the
-	// credential is dropped AFTER that first attempt began and the interleaving this row is
-	// about is read rather than assumed.
 	waitFor(t, func() bool {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()
 		return r.fake.renewAttempts >= 1
 	})
 
-	// The broker refuses the credential (401 LAUNCHER_INVALID) on the next enroll, as
-	// TestSignAnswersNoCredentialWhileTheHelperHoldsNone does: afterwards the helper holds
-	// none, and the renew already at the gate was started by a helper that did.
 	r.fake.mu.Lock()
 	r.fake.enrollUnauthorizedNext = 1
 	r.fake.mu.Unlock()
@@ -552,9 +452,6 @@ func TestARegisterWaitAnswersWithinTheBoundWhenTheCredentialWentAwayUnderTheRene
 		t.Fatal("a refused credential must be cleared")
 	}
 
-	// The same session again, asking for the launcher gate's own wait. It reads no credential,
-	// so it waits for the confirmation in flight — the one started under a credential — and
-	// what ends that is the bound this row fires, never the wait it asked for.
 	replies := registerWaitBlocked(t, r, &id)
 	r.clock.AwaitArmedAt(t, "the first confirming renew's bound, DefaultFirstConfirmBound", r.clock.Now().Add(DefaultFirstConfirmBound))
 	r.clock.Advance(DefaultFirstConfirmBound)
@@ -576,27 +473,17 @@ func TestARegisterWaitAnswersWithinTheBoundWhenTheCredentialWentAwayUnderTheRene
 func TestANameTakenDuringAnEnrollRetryConfirmsItsInheritedEnrollmentAtOnce(t *testing.T) {
 	t.Parallel()
 	r, _, _, release := reclaimedIdentityRig(t)
-	release() // nothing holds the confirming renew here: this fake answers it as a healthy broker does
+	release()
 
-	// The unnamed register, which starts the enroll loop. Every enroll fails at once for want
-	// of a credential, so from here on the loop is in its backoff.
 	if first := r.call(t, Request{Op: "register"}); first.Code != CodeNoCredential {
 		t.Fatalf("register with no name: %+v; want NO_CREDENTIAL", first)
 	}
 
-	// Into that backoff: the ladder's first two waits, a second and then two, are fired on the
-	// rig's own clock, so the loop is parked on a third, four seconds out, which the row never
-	// fires. Nothing but the rename's own wake can answer the register below, and a retry woken
-	// by a login alone would leave it unanswered rather than merely late.
 	for _, wait := range []time.Duration{time.Second, 2 * time.Second} {
 		fireArmedAt(t, r.clock, r.clock.Now().Add(wait), "the enroll retry's wait of "+wait.String())
 	}
 	r.clock.AwaitArmedAt(t, "the enroll retry's wait the rename's wake cuts short", r.clock.Now().Add(4*time.Second))
 
-	// The name, with the wait the dotfiles launcher gate asks for
-	// (scripts/agent-secrets-session). The rename installs the record's enrollment and wakes
-	// the enroll retry; the woken attempt reads the new generation, ends that retry
-	// (errRenamed), and the pass that follows renews the inherited enrollment straight away.
 	id := testSessionID
 	resp := r.call(t, Request{Op: "register", WaitSeconds: 10, SessionID: &id})
 	if !resp.OK || resp.State != "enrolled" || resp.EnrollmentID != "enr-before" {

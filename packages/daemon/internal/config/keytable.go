@@ -362,18 +362,13 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readAnswers, func(f *fileConfig, v *answersFile) { f.Answers = v }),
 		},
 		{
-			Name: rolesKey, Default: "the deployment defines no role of its own", RequiredBy: "no",
-			Description: "The roles the deployment defines of its own, which the loader and `legion config check` judge and the state's settings show, which `worker_backends`, `worker_stall_backstop_hours` and `role_config_files` take, and which a step of a plan names as it names Legion's. Each key is a role's name, " + roleGrammarWords + ", and none of Legion's own names or the names an issue pod uses for itself (" + codeWords(legionNames) + "), nor the name Legion gives a second or later agent of another role, that role's name with a dash and a number from 2, the role cut so that the name holds at most 32 characters, such as `planner-2`, or `checker-2` where `checker` is a role of `roles`; each value the role's `type` and `prompt_file`, and its optional `model` and `github_app`.",
-			Read:        reads(readRoles, func(f *fileConfig, v []Role) { f.Roles = v }),
-		},
-		{
-			Name: roleTypesKey, Default: "a role's type is one of Legion's five: " + codeWords(builtinTypes), RequiredBy: "no",
-			Description: "The types of a step the deployment adds to Legion's five, which a role of `roles` may then have: each " + roleGrammarWords + ", none of the five and named once.",
+			Name: roleTypesKey, Default: "Legion's five types of a step: " + codeWords(builtinTypes), RequiredBy: "no",
+			Description: "The types of a step the deployment adds to Legion's five, which the state's settings show: each " + roleGrammarWords + ", none of the five and named once. A role an issue's plan defines, by its block or by a repository's role file, may have any type of that grammar.",
 			Read:        reads(readRoleTypes, func(f *fileConfig, v []plan.Type) { f.RoleTypes = v }),
 		},
 		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The issue roles that run on Claude Code instead of Oh My Pi: each key a phase worker's role (`planner`, `implementer`, `tester`, `reviewer`, `merger`) or a role of `roles`, each value `omp` or `claude`; the architect and the controller always run on Oh My Pi.",
+			Description: "The issue roles that run on Claude Code instead of Oh My Pi: each key a phase worker's role (`planner`, `implementer`, `tester`, `reviewer`, `merger`), each value `omp` or `claude`; the architect and the controller always run on Oh My Pi, and so does every role an issue's plan defines.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
 		},
 		{
@@ -388,7 +383,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "models", Default: "no model is listed", RequiredBy: "no",
-			Description: "The models a role an owner's plan defines may name, in the order an operator reads them back: each one word, as the role's harness takes it, and each named once. The model each role of `roles` names is listed after them, so `legion config check`, the served settings and the owner read one list.",
+			Description: "The models a role an owner's plan defines may name, in the order an operator reads them back: each one word, as the role's harness takes it, and each named once; `legion config check`, the served settings and the owner read this one list.",
 			Read:        reads(readModels, func(f *fileConfig, v []string) { f.Models = v }),
 		},
 		{
@@ -580,8 +575,8 @@ func podDefault(side, issue, controller string) string {
 }
 
 // codeWords is words as a description lists them: each in backticks, comma-separated, in order.
-// The descriptions of `roles` and `role_types` list from the lists the readers read (legionNames,
-// builtinTypes), so the table holds no copy of them.
+// The description of `role_types` lists from the list its reader reads (builtinTypes), so the
+// table holds no copy of it.
 func codeWords[W ~string](words []W) string {
 	quoted := make([]string, len(words))
 	for i, word := range words {
@@ -620,21 +615,11 @@ var nestedKeys = []memberGroup{
 		{Name: "every", Default: "none: a hook that names no `every` is refused", RequiredBy: "yes",
 			Description: "How many of the moves it counts fire the hook: it fires when those counts, added up, are a whole multiple of this number."},
 		{Name: "roles", Default: "none: a hook that names no `roles` is refused", RequiredBy: "yes",
-			Description: "The roles its words are put in front of, at least one, each one of implementer, tester, reviewer, planner and merger or a role of `roles`; the architect is refused, since the daemon's own wake to an architect is a notice."},
+			Description: "The roles its words are put in front of, at least one, each one of implementer, tester, reviewer, planner and merger; the architect is refused, since the daemon's own wake to an architect is a notice."},
 		{Name: "prompt", Default: "the words come from `prompt_file`", RequiredBy: "when the hook names no `prompt_file`: a hook carries the words it puts in front of its roles",
 			Description: "The words themselves, written in the file."},
 		{Name: "prompt_file", Default: "the words come from `prompt`", RequiredBy: "when the hook names no `prompt`: a hook carries the words it puts in front of its roles",
 			Description: "A file the words are read from at boot, resolved against the directory of the file that set it, as `instructions` is; a missing, unreadable or empty one refuses the boot."},
-	}},
-	{Path: rolesKey + ".<NAME>", Members: []member{
-		{Name: "type", Default: "none: a role that names no type is refused", RequiredBy: "yes",
-			Description: "The type of the role's steps: one of Legion's five (" + codeWords(builtinTypes) + ") or a type `role_types` names."},
-		{Name: "prompt_file", Default: "none: a role that names no prompt file is refused", RequiredBy: "yes",
-			Description: "The file of the prompt the role's agent starts with, the deployment's own words for it, resolved against the directory of the file that set it, as a hook's `prompt_file` is; boot, `legion config check` and `legion probe-boot` read it as they read a hook's, and refuse one that is missing, unreadable or empty."},
-		{Name: "model", Default: "the model the role's agent's own settings choose", RequiredBy: "no",
-			Description: "The model the role's agent runs, a non-empty string that does not begin with `-` and holds no white space, no control character and no format character, since it is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written; `legion config check` and the state's settings show it as written where it holds no token's run, and the key `roles.<NAME>.model` in its place otherwise."},
-		{Name: "github_app", Default: "`review`", RequiredBy: "no",
-			Description: "The GitHub App the role works as, `implement` or `review`; a role of the type `review` may name `review` alone."},
 	}},
 	{Path: "capabilities", Members: []member{
 		{Name: "decided", Default: "every capability the deployment leaves open is reported open", RequiredBy: "no",
@@ -642,9 +627,9 @@ var nestedKeys = []memberGroup{
 	}},
 	{Path: "github_apps", Members: []member{
 		{Name: "implement", Default: "none: a file that names no implement App is refused", RequiredBy: "yes",
-			Description: "The App the implement role works as — the implementer, the merger, each role of `roles` whose `github_app` is `implement` and each role of an issue's plan of the type implementation — whose token clones every pod's workspace and pushes and lands the change; with two Apps, no review of Legion's reviewer comes from it."},
+			Description: "The App the implement role works as — the implementer, the merger and each role of an issue's plan of the type implementation — whose token clones every pod's workspace and pushes and lands the change; with two Apps, no review of Legion's reviewer comes from it."},
 		{Name: "review", Default: "none: a file that names no review App is refused, unless `one_app_for_both_roles` is true, which gives the review role the implement App", RequiredBy: "when `one_app_for_both_roles` is not true",
-			Description: "The App every other role works as — architect, planner, tester, reviewer, each role of `roles` whose `github_app` is `review` or unset and each role of an issue's plan of another type or of none — whose token writes the reviews and the check runs the implement App may not."},
+			Description: "The App every other role works as — architect, planner, tester, reviewer and each role of an issue's plan of another type or of none — whose token writes the reviews and the check runs the implement App may not."},
 		{Name: "one_app_for_both_roles", Default: "false: the review role works as the review App, and the boot refuses one App for both roles", RequiredBy: "no",
 			Description: "A project's switch to one App: set true, every role works as the implement App, so `review` may be left out and a `review` that names another `app_id`, credential or `installations` than `implement` is refused. With a key, each role's token holds its own role's permissions; an App on `token_command` gives every role what its command's profile releases, and the daemon does not narrow it to the role's set. The boot reads that App's login and installations once for both roles and takes its login as the reviewer's, and a review from another account decides a round only where GitHub gives that account the type `User`. GitHub refuses an App's approval of a pull request the App opened, so switch a project only once no repository and base branch it merges into requires an approval that the review App can give."},
 	}},
@@ -1107,6 +1092,8 @@ var nestedKeys = []memberGroup{
 			Description: "The issue keys, each exact and named once, whose pods run in the sandbox `type` does not name: in a microVM on a gVisor project, in gVisor on a microVM project; the list never moves the controller's pod."},
 		{Name: "microvm", Default: "none: a block that an issue pod in a microVM needs and the file leaves out is refused", RequiredBy: "when `type` is `microvm` or `canary_issues` names an issue",
 			Description: "Where a microVM pod runs: its ComputeClass, its RuntimeClass and guest memory, a microVM issue pod's workspace volume's StorageClass and the pod-local metadata endpoint; a block while no issue pod runs in a microVM is read and does nothing."},
+		{Name: "virtual", Default: "no issue pod mounts a virtual workspace", RequiredBy: "no",
+			Description: "The issues and repositories whose microVM issue pods mount a virtual workspace at `/vws/workspaces/<owner>/<repo>/<issue>`, served by a privileged `vws` sidecar on a raw block device, in place of a checkout on the pod's volume; an issue named here whose pod runs in gVisor is refused, and a change applies to each issue's next pod."},
 	}},
 	{Path: kubernetesKey + ".sandbox.microvm", Members: []member{
 		{Name: "compute_class", Default: "none: refused while an issue pod runs in a microVM", RequiredBy: "when `type` is `microvm` or `canary_issues` names an issue",
@@ -1127,6 +1114,18 @@ var nestedKeys = []memberGroup{
 			Description: "The cluster's Workload Identity pool, `<PROJECT_ID>.svc.id.goog`: the projected token's audience, and the account and project the endpoint answers."},
 		{Name: "identity_provider", Default: "none: a block that names no provider is refused", RequiredBy: "yes",
 			Description: "The cluster's identity provider, `https://container.googleapis.com/v1/projects/<PROJECT_ID>/locations/<LOCATION>/clusters/<CLUSTER>`, which with the pool makes the token exchange's audience."},
+	}},
+	{Path: kubernetesKey + ".sandbox.virtual", Members: []member{
+		{Name: "issues", Default: "`[]`", RequiredBy: "no",
+			Description: "The issue keys, each exact and named once, whose pods mount a virtual workspace; each must run in a microVM, by `type: microvm` or, on a gVisor project, by `canary_issues`."},
+		{Name: "repositories", Default: "`[]`", RequiredBy: "no",
+			Description: "The repositories, each `owner/name` and named once in any case, every issue of which mounts a virtual workspace; refused unless `type` is `microvm`, and an issue `canary_issues` moves into gVisor keeps its checkout."},
+		{Name: "disk_size", Default: "`" + defaultVirtualDiskSize + "`", RequiredBy: "no",
+			Description: "The size of the raw block device each virtual workspace's pod claims, on the `microvm` block's StorageClass, which holds the workspace's record of changes and its object cache."},
+		{Name: "listing", Default: "`" + string(VirtualListingWhole) + "`", RequiredBy: "no",
+			Description: "How the workspace lists a commit's tree: `whole` lists every path when it mounts, `lazy` each directory when it is first looked up."},
+		{Name: "git_cache", Default: "`" + defaultVirtualGitCache + "`", RequiredBy: "no",
+			Description: "The git cache's base URL (INFRA-4651), which serves each repository at `/<owner>/<name>`: each virtual workspace's vws sidecar and workspace-init read the repository from it with stock git, sending the pod's GitHub lease, which the cache checks, and trusting the CA in ConfigMap `git-cache-client`."},
 	}},
 }
 

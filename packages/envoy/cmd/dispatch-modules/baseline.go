@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// baselineFile is the baseline, under packages/envoy.
 const baselineFile = "cmd/dispatch-modules/baseline.txt"
 
-// The names of the rules that write makes: four fixed rules, and three forms that end in a module
-// note's id or a use case's name.
 const (
 	libEnvoyRule    = "dispatch-lib-envoy-packages"
 	wireRule        = "dispatch-wire-families"
@@ -27,13 +24,8 @@ const (
 	contractPrefix  = "dispatch-contract-"
 )
 
-// baselineLine is one line of the baseline: an import that a rule refuses today, and the issue
-// that removes it.
 type baselineLine struct {
-	// Importer is the importing package, as its path under packages/envoy.
 	Importer string
-	// Imported is the imported package: its path under packages/envoy for a package of this Go
-	// module, and its import path for any other.
 	Imported string
 	Rule     string
 	Key      string
@@ -43,11 +35,8 @@ func (l baselineLine) String() string {
 	return l.Importer + " " + l.Imported + " " + l.Rule + " " + l.Key
 }
 
-// issueKey is the form of an issue's key: <PROJECT>-<number>.
 var issueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
 
-// readBaseline reads the baseline of the packages/envoy at envoy and returns its lines sorted, by
-// parseBaseline over the module notes that set holds.
 func readBaseline(envoy string, set *tables.Set) ([]baselineLine, error) {
 	data, err := os.ReadFile(filepath.Join(envoy, filepath.FromSlash(baselineFile)))
 	if err != nil {
@@ -56,7 +45,6 @@ func readBaseline(envoy string, set *tables.Set) ([]baselineLine, error) {
 	return parseBaseline(baselineFile, data, moduleIDs(set))
 }
 
-// moduleIDs holds the id of each module note that set holds.
 func moduleIDs(set *tables.Set) map[string]bool {
 	ids := make(map[string]bool, len(set.Modules))
 	for _, m := range set.Modules {
@@ -65,11 +53,6 @@ func moduleIDs(set *tables.Set) map[string]bool {
 	return ids
 }
 
-// parseBaseline reads the baseline named name and returns its lines sorted. It refuses, naming each
-// line, a line of another count of fields than four, a rule of no form that write makes, an order or
-// contract rule that names no module (modules holds the ids of the module notes), a key that is not
-// <PROJECT>-<number>, and two lines for one pair and rule. A line whose rule write does not make at
-// the head is no failure here.
 func parseBaseline(name string, data []byte, modules map[string]bool) ([]baselineLine, error) {
 	var lines []baselineLine
 	var problems []error
@@ -104,8 +87,6 @@ func parseBaseline(name string, data []byte, modules map[string]bool) ([]baselin
 	return lines, nil
 }
 
-// ruleForm refuses a rule name of no form that write makes, and an order or contract rule whose
-// module has no note.
 func ruleForm(rule string, modules map[string]bool) error {
 	switch rule {
 	case libEnvoyRule, wireRule, cipherRule, testSupportRule:
@@ -130,7 +111,6 @@ func sortBaseline(lines []baselineLine) {
 	slices.SortFunc(lines, func(a, b baselineLine) int { return strings.Compare(a.String(), b.String()) })
 }
 
-// formatBaseline gives the baseline's text: one line each, in the order given.
 func formatBaseline(lines []baselineLine) []byte {
 	var b strings.Builder
 	for _, line := range lines {

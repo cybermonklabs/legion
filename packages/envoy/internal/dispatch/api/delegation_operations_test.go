@@ -178,7 +178,9 @@ func TestDelegationAllowedOperations(t *testing.T) {
 			operation.body["body"] = "An additional text answer."
 			rig.requireRecordedOperation(t, operation, rig.send(t, operation.method, operation.path, operation.body, ""))
 
-			other := createdID(t, postAgentMessage(t, rig.handler, "another-subject", map[string]any{"body": "Not this subject's question.", "delivery": "btw"}, "alice"))
+			other := rig.deliveredMessage(t, func() string {
+				return createdID(t, postAgentMessage(t, rig.handler, "another-subject", map[string]any{"body": "Not this subject's question.", "delivery": "btw"}, "alice"))
+			})
 			before := delegationEffectSnapshot(t, rig)
 			refused := rig.send(t, http.MethodPost, prefix+"/messages/"+other+suffix, map[string]any{"attempt": 1, "body": "Not my delivery."}, "other-conversation-"+strings.TrimPrefix(prefix, "/api/"))
 			if refused.Code != http.StatusForbidden {

@@ -353,7 +353,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		Unapproved:       &record.WaitUnapproved{Checks: []string{"c-old"}, Since: mergedAt},
 	})
 
-	// An issue at step, the step of checker, a role the deployment defines, whose view carries the
+	// An issue at step, the step of checker, a role the issue's plan defines, whose view carries the
 	// role of its running step (`stepRole`): the held child above stands in awaiting_person, where
 	// no step runs, so that key is read off this one (servedKeys' elsewhere).
 	const atStep = "LEGION-505"

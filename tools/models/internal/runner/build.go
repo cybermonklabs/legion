@@ -38,8 +38,6 @@ func (r Runner) BuildGo(ctx context.Context, models []manifest.Model) error {
 		return err
 	}
 	defer os.RemoveAll(work)
-	// The deep depth copies every Go input, whichever depth then reads it; its seeds and cases are
-	// the ones the fill's TestMain sees.
 	s := session{Runner: r, work: work, env: checker.Environment(), options: Options{Depth: "deep"}}
 	built := map[[3]string]bool{}
 	for _, m := range models {
@@ -79,7 +77,6 @@ func (s *session) buildGo(ctx context.Context, m manifest.Model, test manifest.G
 	return err
 }
 
-// buildGoCommand is the go test that fills the cache for an entry: run's build, running no test.
 func buildGoCommand(test manifest.GoTest, pkg string) []string {
 	return goTestCommand(test, "-run", "^$", pkg)
 }

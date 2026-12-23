@@ -1,38 +1,16 @@
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 
-// The comparison that scripts/e2e/step-models-check.sh runs once it has read each issue's step
-// records with `dispatch steps`. It joins each record to the daemon's log lines of the reads the
-// record used. Between those reads it counts the responses of the record's agent in the agent's
-// own transcript, with the response that holds the step's completion call. The section
-// "step-models-check.sh" of scripts/e2e/docs/step-models-check.md says what it prints.
-//
-//   bun scripts/e2e/lib/step-models-check.ts --steps <KEY> <file> [--steps <KEY> <file> …] \
-//     --daemon-log <file> --agents <file> [--lower-one]
-//
-// Each `--steps` file is what `dispatch steps --issue <KEY>` printed, in `--issue` order.
-
-/** The two harnesses an agents file names: Oh My Pi and Claude Code. */
 export type Harness = "omp" | "claude";
 
-/** One response of the agent's own conversation, as its transcript holds it. */
 export interface Response {
-  /** The model's name as a step record writes it, `<provider>/<model>`. */
   model: string;
-  /** When the response ended, as the transcript wrote it. */
   time: string;
-  /** The same moment, in nanoseconds since the epoch. */
   at: bigint;
-  /** False for a response that ended in an error, and for one that no model wrote. */
   counts: boolean;
-  /** True where the response holds a completion call: the call with which an agent ends a step. */
   completes: boolean;
 }
 
-/**
- * The ops of a completion call. The daemon's end line says `endedBy` `agent` only for the facts
- * these two make (`endedBy` in packages/daemon/internal/workflow/step_models.go).
- */
 const COMPLETION_OPS: readonly unknown[] = ["handoff_complete", "sign_off"];
 
 function holdsCompletion(content: unknown, type: string, tool: string, field: string): boolean {
@@ -48,10 +26,8 @@ function holdsCompletion(content: unknown, type: string, tool: string, field: st
   });
 }
 
-/** The message of the daemon's log line for each read that a step's start or end used. */
 const READ_LINE = "workflow: a step used a read of its agent's calls";
 
-/** Evidence the comparison cannot read. Each reason prints as `UNKNOWN: <reason>`, exit 2. */
 class Unknown extends Error {
   constructor(readonly reasons: string[]) {
     super(reasons.join("\n"));
@@ -112,13 +88,6 @@ function transcriptLines(path: string, what: string): Array<[number, Json]> {
   return lines;
 }
 
-/**
- * An Oh My Pi session file. Each `message` entry of the role `assistant` is a response, named
- * `<provider>/<model>`, at the entry's `timestamp`. It counts unless its stop reason is `error`.
- * It holds a completion call where a `toolCall` block of its content calls `legion`, as the
- * session names the tool of packages/pi-legion, with a completion op in its `arguments`.
- * A `model_change` entry holds its model too. A `model_usage` entry is an upkeep call and holds none.
- */
 function ompTranscript(path: string): Transcript {
   const what = "the Oh My Pi session";
   const responses: Response[] = [];
@@ -154,16 +123,6 @@ function ompTranscript(path: string): Transcript {
   return { responses, held };
 }
 
-/**
- * A Claude Code transcript or `stream-json` output. Each assistant line belongs to one response,
- * once by its `message.id`, named `anthropic/<model>`, at the time of its last line. It counts
- * unless its model is `<synthetic>`. It holds a completion call where a `tool_use` block of any of
- * its lines calls `mcp__legion__legion` with a completion op in its `input`: the `legion` tool of
- * packages/claude-envoy under its MCP server `legion`. A `system` `init` line holds its model too.
- * So does an assistant line's `requestedModel`, the model Claude Code asked for, which a session
- * transcript writes in place of an `init` line. A line whose `parent_tool_use_id` is a string, or
- * whose `isSidechain` is true, is a subagent's and holds none.
- */
 function claudeTranscript(path: string): Transcript {
   const what = "the Claude Code transcript";
   const responses = new Map<string, Response>();
@@ -230,7 +189,6 @@ interface Answer {
   calls: number;
 }
 
-/** One run line of `dispatch steps`, with the issue that was read. */
 interface StepLine {
   issue: string;
   task: string;
@@ -238,7 +196,6 @@ interface StepLine {
   kind: string;
   attempt: string;
   agent: string;
-  /** The model that answered last, or null for `-`. */
   lastModel: string | null;
   startedAt: bigint | null;
   setModel: string | null;
@@ -266,24 +223,6 @@ function answersOf(text: string): Answer[] | null | undefined {
   return answers;
 }
 
-/**
- * One run line of `dispatch steps` (packages/envoy-client/src/dispatch-commands/steps.ts): 16
- * words, `<task> <step> <kind> <role> <type> attempt <a> <agent> <model> <started> <ended>
- * <result> set <set model> answered <answers>`, its first group; then ` profile <profile>` where
- * its record names the role profile of its agent's launch, one word in the form Dispatch holds an
- * agent's text to (printable ASCII with no space, at most 128 characters), which this check reads
- * nothing of; then ` pr <owner>/<name>#<number>` where its record names the pull request its run
- * worked on, the repository in the owner/name form Dispatch holds it to, which this check reads
- * nothing of either; then ` at <start>..<end>` where its record holds a commit, each the commit's
- * first 10 hex digits or `-` for one not recorded yet; then ` fix of <check>` for a fix of a failed
- * CI check, the rest of the line: a plain word, with no space, quotation mark, backslash or control
- * character, or one JSON string. A line of a run that names no profile or no pull request, as a
- * record of a daemon before either or a run that has not ended prints, goes on with the next it
- * holds. The daemon's drivers read a run by the same pattern, `runLine` in
- * packages/daemon/internal/daemon/step_line_test.go, which `runFields` matches. Go's `\s` is
- * `[\t\n\f\r ]` alone, and this one's also holds the vertical tab, U+FEFF and each Unicode space
- * and line separator, so a line holding one of those reads otherwise there.
- */
 const RUN_LINE =
   /^(\S+(?: \S+){15})(?: profile [!-~]{1,128})?(?: pr [A-Za-z0-9][A-Za-z0-9_-]{0,38}\/[A-Za-z0-9._-]{1,100}#[1-9][0-9]*)?(?: at (?:-|[0-9a-f]{10})\.\.(?:-|[0-9a-f]{10}))?(?: fix of (?:[^\s"\\\p{Cc}]+|"(?:[^"\\\p{Cc}]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"))?$/u;
 
@@ -326,20 +265,10 @@ function stepLine(issue: string, line: string): StepLine {
   };
 }
 
-/** The line `dispatch steps` prints right after its header where the records of the issue's newest
- *  run name an experiment (steps.ts). step-records-read.sh reads it by the same pattern. */
 const variantLine = /^Experiment [a-z0-9-]+: variant [a-z0-9-]+\.$/;
 
-/** The line `dispatch steps` prints of a task of the issue's plan, before that task's runs
- *  (steps.ts): its first word `task` and its third `needs`. step-records-read.sh reads it by the
- *  same words. */
 const taskLine = /^task \S+ needs /;
 
-/** The run lines of one `dispatch steps --issue <issue>` answer, after its header. The Experiment
- *  line is read only at line 2, right after the header, as step-records-read.sh reads it. Anywhere
- *  else it is no run. The line of a task of the issue's plan, `task <task> needs <needs>: …`,
- *  which steps.ts prints before that task's runs, is no run and is passed over, as
- *  step-records-read.sh passes over it. */
 function stepLines(issue: string, path: string): StepLine[] {
   const lines = readText(path, `the steps answer of ${issue}`).split("\n");
   const header = /^(.+): ([0-9]+) steps in [0-9]+ tasks$/.exec(lines[0]);
@@ -358,14 +287,12 @@ function stepLines(issue: string, path: string): StepLine[] {
   return steps;
 }
 
-/** One claim of the agents file: its harness, its transcript and the model its settings give. */
 interface Agent {
   harness: Harness;
   transcript: string;
   setModel: string;
 }
 
-/** The agents file. A relative transcript path is read from the file's own directory. */
 function agentsOf(path: string): Map<string, Agent> {
   const text = readText(path, "the agents file");
   const file = jsonObject(text);
@@ -397,7 +324,6 @@ function agentsOf(path: string): Map<string, Agent> {
   return agents;
 }
 
-/** One daemon log line of a read that a step's start or end used. */
 interface ReadLine {
   issue: string;
   task: string;
@@ -410,7 +336,6 @@ interface ReadLine {
   final: boolean;
   readAt: bigint;
   readTime: string;
-  /** On an end line only: `agent` where the run's own agent ended the step. */
   endedBy: string | null;
 }
 
@@ -466,7 +391,6 @@ function readLines(path: string): ReadLine[] {
   return reads;
 }
 
-/** `dispatch steps` prints a start with six fraction digits at most, and the log keeps nanoseconds. */
 const SAME_START = 1_000n;
 
 function joinedReads(step: StepLine, reads: ReadLine[]): { starts: ReadLine[]; ends: ReadLine[] } {
@@ -545,14 +469,6 @@ function readGaps(
   return `${side} read ${read.readTime}: ${last}, ${next}`;
 }
 
-/**
- * The response that holds the step's completion call. It is found by that call, never by how near
- * its time lies to a read: the last such response after the start read and up to the end read.
- * Where there is none, it is the next response after the end read, where that one holds the call,
- * since the clock of the agent's machine may run ahead of the daemon's. That response must come
- * before the claim's next read, so a later step's call is never this step's. Null where none holds
- * it.
- */
 function completionOf(
   responses: Response[],
   start: ReadLine,
@@ -651,7 +567,6 @@ function sameCounts(a: Answer[], b: Answer[]): boolean {
 
 type Verdict = "PASS" | "FAIL" | "UNKNOWN";
 
-/** The four things a taken step must show, on the counts `--lower-one` may have lowered. */
 function judge(comparison: string, taken: Judged, window: Window, lowerOne: boolean): string[] {
   const { step, agent } = taken;
   const faults: string[] = [];
@@ -676,17 +591,11 @@ function judge(comparison: string, taken: Judged, window: Window, lowerOne: bool
       );
     }
   }
-  // Each line of a taken step names its harness, so a pass shows each harness it covered.
   const head = `${comparison}: harness ${agent.harness}: ${stepName(step)}`;
   if (faults.length > 0) return faults.map((fault) => `FAIL: ${head}: ${fault}`);
   return [`PASS: ${head}: ${countsText(answers ?? [])}`];
 }
 
-/**
- * One comparison. For each harness, it takes the first step that `takes` accepts on its end read,
- * in `--issue` order and then in printed order. It holds that step to the four things. A harness
- * with no such step is UNKNOWN.
- */
 function compare(
   comparison: string,
   harnesses: Harness[],
@@ -711,7 +620,6 @@ function compare(
   return { lines, verdict: failed ? "FAIL" : unknown ? "UNKNOWN" : "PASS" };
 }
 
-/** Each model a record names, with which it is: its set model, each answering model, its last. */
 function namedModels(step: StepLine): Array<[string, string]> {
   const named: Array<[string, string | null]> = [
     ["set", step.setModel],
@@ -764,7 +672,6 @@ function inputsOf(argv: string[]): Inputs {
   return inputs;
 }
 
-/** The lines the comparison prints, the two verdicts last, and its exit: the `c-real` verdict's. */
 function stepModelsCheck(argv: string[]): { lines: string[]; code: number } {
   const inputs = inputsOf(argv);
   const steps = inputs.steps.flatMap(([issue, path]) => stepLines(issue, path));

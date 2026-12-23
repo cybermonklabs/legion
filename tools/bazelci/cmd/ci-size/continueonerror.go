@@ -13,10 +13,6 @@ import (
 	actionlint "github.com/sjawhar/legion/tools/bazelci/internal/actionlintexpr"
 )
 
-// advisorySteps are the steps of the jobs ci-ok needs that set continue-on-error although no
-// later step fails the job on their outcome: their failure decides nothing, so each prints as
-// REVIEW. Each names its workflow, job and step (a step with no name by its id). An entry that
-// names no such step of a job that ci-ok reaches fails, so a stale entry shows.
 var advisorySteps = []struct{ workflow, job, step, reason string }{
 	{"ci.yaml", "pr-title", "Fetch HEAD's and main's history, without their files", "on a pull request a failed history fetch loses the quality report alone, which decides nothing"},
 	{"ci.yaml", "pr-title", "Find the commit the quality report measures the change against", qualityReport},
@@ -39,11 +35,6 @@ const (
 	legEvidence   = "the leg's evidence upload, whose one reader warns and fails nothing"
 )
 
-// continueOnErrorReads reads continue-on-error in the jobs that ci-ok needs and in the workflows
-// they call. A job-level one fails, since ci-ok would read the job's failure as a success. A
-// step's passes where a later step of its job fails the job on its outcome, prints as REVIEW
-// where an advisorySteps entry names it, and fails otherwise. An entry fails where its job is
-// none that the read reaches, and where that job holds no such step.
 func continueOnErrorReads(g *ciruns.Graph) []traced {
 	ciOK := ciruns.Map(ciruns.Map(g.Doc(ciYAML)["jobs"])["ci-ok"])
 	if ciOK == nil {
@@ -99,7 +90,6 @@ func continueOnErrorReads(g *ciruns.Graph) []traced {
 	return out
 }
 
-// setsContinueOnError says whether a continue-on-error value can be true: true, or an expression.
 func setsContinueOnError(v any) bool {
 	switch x := v.(type) {
 	case bool:
@@ -119,10 +109,6 @@ func advisoryEntry(workflow, job, step string) int {
 	return -1
 }
 
-// failingReader names the first of later, which start at step index from, that fails the job
-// exactly where the step whose id is id fails under continue-on-error: it runs once that step has
-// failed, and exits with a literal status other than 0 where that step's outcome is failure and
-// not where it is success, by its if: or by a shell test around the exit.
 func failingReader(later []any, from int, id string) string {
 	if id == "" {
 		return ""
@@ -135,7 +121,6 @@ func failingReader(later []any, from int, id string) string {
 	return ""
 }
 
-// outcomeMark stands in a run's text for the outcome that failsOnOutcome puts in.
 const outcomeMark = "__OUTCOME__"
 
 func failsOnOutcome(step map[string]any, id string) bool {
@@ -163,7 +148,6 @@ func failsOnOutcome(step map[string]any, id string) bool {
 		return false
 	}
 	if runs("success") == 0 {
-		// The step runs only where the outcome is failure, so an exit of its own fails the job.
 		return exits(file.Stmts)
 	}
 	vars := map[string]bool{}
@@ -175,10 +159,6 @@ func failsOnOutcome(step map[string]any, id string) bool {
 	return guardedExit(file.Stmts, vars)
 }
 
-// guardedExit says whether a list of statements holds, at its own level or in a { } group there,
-// an if or an && or || list whose test of the outcome runs an exit with a literal status other
-// than 0 where the outcome is failure and not where it is success. A test nested in another
-// construct is not read: what guards that construct can keep the exit from running.
 func guardedExit(stmts []*syntax.Stmt, vars map[string]bool) bool {
 	for _, st := range stmts {
 		switch x := st.Cmd.(type) {
@@ -201,7 +181,6 @@ func guardedExit(stmts []*syntax.Stmt, vars map[string]bool) bool {
 			}
 			onFailure, okF := testTruth([]*syntax.Stmt{x.X}, vars, "failure")
 			onSuccess, okS := testTruth([]*syntax.Stmt{x.X}, vars, "success")
-			// && runs its right side where its left is true, || where its left is false.
 			if okF && okS && onFailure != onSuccess && onFailure == (x.Op == syntax.AndStmt) && exits([]*syntax.Stmt{x.Y}) {
 				return true
 			}
@@ -210,9 +189,6 @@ func guardedExit(stmts []*syntax.Stmt, vars map[string]bool) bool {
 	return false
 }
 
-// afterStep is n as it reads once the step whose id is id has ended with outcome under
-// continue-on-error: that step's outcome is outcome and its conclusion success, and the job's
-// status is still success.
 func afterStep(n actionlint.ExprNode, id, outcome string) actionlint.ExprNode {
 	if root, props, ok := chain(n); ok && root == "steps" && len(props) == 2 && strings.EqualFold(props[0], id) {
 		switch strings.ToLower(props[1]) {
@@ -245,8 +221,6 @@ func afterStep(n actionlint.ExprNode, id, outcome string) actionlint.ExprNode {
 	return n
 }
 
-// exits says whether a list of statements holds, at its own level or in a { } group there, an
-// exit with a literal status other than 0.
 func exits(stmts []*syntax.Stmt) bool {
 	for _, st := range stmts {
 		switch x := st.Cmd.(type) {
@@ -265,9 +239,6 @@ func exits(stmts []*syntax.Stmt) bool {
 	return false
 }
 
-// testTruth reads a condition of one test, [ a op b ], test a op b or [[ a op b ]] with op =, ==
-// or !=, with the outcome put in for the step's outcome; ok is false for any other condition and
-// for a word it cannot read.
 func testTruth(stmts []*syntax.Stmt, vars map[string]bool, outcome string) (truth, ok bool) {
 	if len(stmts) != 1 {
 		return false, false
@@ -326,9 +297,6 @@ func testTruth(stmts []*syntax.Stmt, vars map[string]bool, outcome string) (trut
 	return truth != st.Negated, true
 }
 
-// testWord reads a test's word, with the outcome put in for the step's outcome, whether the run's
-// text holds it or a variable whose env value is it; ok is false where the word holds anything
-// else that is not fixed.
 func testWord(w *syntax.Word, vars map[string]bool, outcome string) (string, bool) {
 	var b strings.Builder
 	var part func(p syntax.WordPart) bool

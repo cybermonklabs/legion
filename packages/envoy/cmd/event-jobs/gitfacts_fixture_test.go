@@ -19,8 +19,6 @@ import (
 	"time"
 )
 
-// factsT0 is the day the git facts tests start, after gitBackfillSince; factsAt gives a time days
-// after it.
 var factsT0 = time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
 
 func factsAt(days float64) time.Time {
@@ -29,24 +27,19 @@ func factsAt(days float64) time.Time {
 
 func factsStamp(days float64) string { return factsAt(days).Format(millisLayout) }
 
-// reviewerLogin is the login events.review_app_list names legion-reviewer in these tests.
 const reviewerLogin = "example-reviewer[bot]"
 
-// checkout sets the remote's work tree to sha, detached, so the next commit is its child.
 func (r *survivalRemote) checkout(sha string) {
 	r.t.Helper()
 	r.git(r.work, nil, "checkout", "-q", "--force", "--detach", sha)
 }
 
-// commitOn commits files on parent, as commit does on the work tree's head.
 func (r *survivalRemote) commitOn(parent string, when time.Time, message string, files map[string]string) string {
 	r.t.Helper()
 	r.checkout(parent)
 	return r.commit(when, message, files)
 }
 
-// forwardMerge merges base into head as a pull request's forward merge does, with git merge; a
-// conflict resolves to head's side, as a person resolving it by hand might.
 func (r *survivalRemote) forwardMerge(when time.Time, head, base string) string {
 	r.t.Helper()
 	r.checkout(head)
@@ -54,13 +47,11 @@ func (r *survivalRemote) forwardMerge(when time.Time, head, base string) string 
 	return r.git(r.work, nil, "rev-parse", "HEAD")
 }
 
-// pull sets the remote's refs/pull/<number>/head to sha, as GitHub does for a pull request's head.
 func (r *survivalRemote) pull(number int, sha string) {
 	r.t.Helper()
 	r.git(r.work, nil, "push", "-q", "--force", r.bare, fmt.Sprintf("%s:refs/pull/%d/head", sha, number))
 }
 
-// handMergeTree reports whether a hand git merge-tree of a and b conflicts, for a control.
 func (r *survivalRemote) handMergeTree(a, b string) bool {
 	r.t.Helper()
 	cmd := exec.Command("git", "merge-tree", "--write-tree", "--name-only", a, b)
@@ -72,8 +63,6 @@ func (r *survivalRemote) handMergeTree(a, b string) bool {
 	return err != nil
 }
 
-// fakeGitHub for git facts serves the pull requests and reviews of one repository and counts each
-// read, so a test can see that a run after the backfill reads nothing.
 type factsGitHub struct {
 	t      *testing.T
 	repo   string
@@ -93,8 +82,6 @@ func newFactsGitHub(t *testing.T, repo string) *factsGitHub {
 	return g
 }
 
-// addPull has GitHub hold pull request number, created at created, in state (open, closed or
-// merged).
 func (g *factsGitHub) addPull(number int, created time.Time, state string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -105,7 +92,6 @@ func (g *factsGitHub) addPull(number int, created time.Time, state string) {
 	g.pulls[uint64(number)] = p
 }
 
-// addReview has GitHub hold a review of pull request number.
 func (g *factsGitHub) addReview(number int, id uint64, login, state, commit string, submitted time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -139,7 +125,6 @@ func (g *factsGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	switch {
 	case !strings.HasPrefix(r.URL.Path, "/repos/"+g.repo+"/"):
-		// Another repository's pull requests: GitHub answers 404 to a repository it does not have.
 		g.requests = append(g.requests, "other "+r.URL.Path)
 		http.NotFound(w, r)
 	case r.URL.Path == list:
@@ -184,7 +169,6 @@ func (g *factsGitHub) client() githubClient {
 	return newGitHubClient(g.server.URL, "", g.server.Client().Transport)
 }
 
-// storedItem is one stored pr or review item, as events.github_pull_items gives it.
 type storedItem struct {
 	kind        string
 	number      uint64
@@ -212,21 +196,15 @@ func reviewOf(number, id uint64, action, state, commit, author string, submitted
 		author: author, submitted: submitted, received: submitted.Add(time.Minute)}
 }
 
-// fakeGitStore holds the git facts tables as the job reads and writes them, each read as the
-// store reads it with FINAL.
 type fakeGitStore struct {
-	t      *testing.T
-	listed []listedRepository
-	apps   []reviewApp
-	items  []storedItem
-	// roots are the tree roots events.git_pull_roots answers; rootsAvailable false is a store
-	// with no tree yet.
+	t              *testing.T
+	listed         []listedRepository
+	apps           []reviewApp
+	items          []storedItem
 	roots          []pullRoot
 	rootsAvailable bool
-	// refuse is a table whose every insert fails, as one the store did not confirm.
-	refuse string
-	// lacks is what the store's columns read does not see: a table, or "table.column".
-	lacks []string
+	refuse         string
+	lacks          []string
 
 	quorumRead bool
 	sent       []string
@@ -249,7 +227,6 @@ func newFakeGitStore(t *testing.T, repos ...string) *fakeGitStore {
 	return f
 }
 
-// columns answers the columns of each written row and each read column list the job declares.
 func (f *fakeGitStore) columns(_ context.Context, tables []string) (map[string][]string, error) {
 	found := map[string][]string{}
 	for _, table := range tables {
@@ -331,8 +308,6 @@ func (f *fakeGitStore) firstItem(context.Context, string) (int64, error) {
 	return first, nil
 }
 
-// newestRuns is events.git_pr_runs FINAL: each pull request's row of the newest run_at, the later
-// insert where two share it.
 func (f *fakeGitStore) newestRuns(repository string) map[uint64]gitPRRunRow {
 	newest := map[uint64]gitPRRunRow{}
 	for _, run := range f.runRows {
@@ -386,8 +361,6 @@ func (f *fakeGitStore) returnFixReviews(_ context.Context, repository string) ([
 	return fixes, nil
 }
 
-// approvalsFinal is events.git_approvals FINAL: each review's row of the highest dismissed, the
-// later insert where two share it.
 func (f *fakeGitStore) approvalsFinal(repository string) map[uint64]gitApprovalRow {
 	final := map[uint64]gitApprovalRow{}
 	for _, row := range f.approved {
@@ -451,8 +424,6 @@ func (f *fakeGitStore) insert(_ context.Context, table string, body []byte) erro
 	return nil
 }
 
-// decodeAppend reads line as ClickHouse reads a JSONEachRow row: a field the row type has no
-// column for fails it.
 func decodeAppend[T any](line []byte, rows *[]T) error {
 	decoder := json.NewDecoder(strings.NewReader(string(line)))
 	decoder.DisallowUnknownFields()
@@ -464,8 +435,6 @@ func decodeAppend[T any](line []byte, rows *[]T) error {
 	return nil
 }
 
-// mergesCurrent counts pr's rows of events.git_merges_current: the merges of events.git_merges
-// FINAL whose run_at is at or after the pull request's newest events.git_pr_runs run_at.
 func (f *fakeGitStore) mergesCurrent(repository string, pr uint64) []string {
 	last := f.newestRuns(repository)[pr].RunAt
 	var shas []string
@@ -478,7 +447,6 @@ func (f *fakeGitStore) mergesCurrent(repository string, pr uint64) []string {
 	return shas
 }
 
-// mergesFinal is events.git_merges FINAL for pr: each merge's row of the newest run_at.
 func (f *fakeGitStore) mergesFinal(repository string, pr uint64) map[string]gitMergeRow {
 	final := map[string]gitMergeRow{}
 	for _, row := range f.mergeRows {
@@ -489,7 +457,6 @@ func (f *fakeGitStore) mergesFinal(repository string, pr uint64) map[string]gitM
 	return final
 }
 
-// firstApproval is events.git_first_approvals for pr: its earliest approval not dismissed.
 func (f *fakeGitStore) firstApproval(repository string, pr uint64) uint64 {
 	var first *gitApprovalRow
 	for _, row := range f.approvalsFinal(repository) {
@@ -506,7 +473,6 @@ func (f *fakeGitStore) firstApproval(repository string, pr uint64) uint64 {
 	return first.ReviewID
 }
 
-// conflictsAt answers the events.git_conflicts rows of the run at stamp, by pull request.
 func (f *fakeGitStore) conflictsAt(stamp string) map[uint64]gitConflictRow {
 	rows := map[uint64]gitConflictRow{}
 	for _, row := range f.conflicts {
@@ -517,7 +483,6 @@ func (f *fakeGitStore) conflictsAt(stamp string) map[uint64]gitConflictRow {
 	return rows
 }
 
-// runsAt answers the events.git_pr_runs rows of the run at stamp, by pull request.
 func (f *fakeGitStore) runsAt(stamp string) map[uint64]gitPRRunRow {
 	rows := map[uint64]gitPRRunRow{}
 	for _, row := range f.runRows {
@@ -528,14 +493,13 @@ func (f *fakeGitStore) runsAt(stamp string) map[uint64]gitPRRunRow {
 	return rows
 }
 
-// factsFixture is a scripted repository, its GitHub and its store, and a work directory the
-// job's clone stays in between runs.
 type factsFixture struct {
-	t       *testing.T
-	remote  *survivalRemote
-	github  *factsGitHub
-	store   *fakeGitStore
-	workDir string
+	t         *testing.T
+	remote    *survivalRemote
+	github    *factsGitHub
+	store     *fakeGitStore
+	workDir   string
+	pairLimit int
 }
 
 func newFactsFixture(t *testing.T) *factsFixture {
@@ -546,10 +510,9 @@ func newFactsFixture(t *testing.T) *factsFixture {
 
 func (x *factsFixture) job(now time.Time) *gitFactsJob {
 	return &gitFactsJob{store: x.store, github: x.github.client(), gitBase: x.remote.base, git: "git",
-		gitEnv: gitTestEnvironment(x.t), workDir: x.workDir, backfillPRs: map[string][]uint64{}, now: func() time.Time { return now }}
+		gitEnv: gitTestEnvironment(x.t), workDir: x.workDir, backfillPRs: map[string][]uint64{}, now: func() time.Time { return now }, pairLimit: x.pairLimit}
 }
 
-// run runs the job at days after factsT0 and fails the test on an error.
 func (x *factsFixture) run(days float64) string {
 	x.t.Helper()
 	if err := x.job(factsAt(days)).run(context.Background()); err != nil {

@@ -30,8 +30,6 @@ func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 
-	// This build's first tick that reads a proven horizon starts the build's cursor at it, so the
-	// comment's event below is after the cursor.
 	appendIssueEvent(t, database)
 	awaitedBlockIndexTick(t, service)
 	cursor := blockIndexEventCursor(t, database, "")
@@ -98,10 +96,6 @@ func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 	}
 }
 
-// giveTheCommentItsNode gives comment its node, the facts its row projects and who wrote it, with
-// event, the event that stored it, as their cause, in a transaction of its own and under the
-// comment's owner lock, as the tick and the backfill give a comments row that names no node its
-// node (refs.LockCommentOwners, refs.CommentsNamingNoNode, refs.CommentWrite's Queue).
 func giveTheCommentItsNode(t *testing.T, database *store.Store, comment string, event int64) {
 	t.Helper()
 	ctx := context.Background()

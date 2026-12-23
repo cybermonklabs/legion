@@ -56,8 +56,8 @@ func TestTheLeastSystemPromptIsTheShortestTheCallsOfItsPurposesSend(t *testing.T
 			m := anthropicModel(stand.URL, "m")
 			for _, kind := range Kinds {
 				record := Record{Text: Text{Kind: kind, Title: "Ship", Body: "Ship it."}}
-				_, _ = Rewrite(t.Context(), m, rules, record, Answer{})
-				_, _ = Define(t.Context(), m, rules, record, []string{"ship"}, Answer{})
+				_, _ = Rewrite(t.Context(), m, rules, record, Answer{}, nil)
+				_, _ = Define(t.Context(), m, rules, record, []string{"ship"}, Answer{}, nil)
 			}
 			sent := map[string]int{}
 			for _, request := range stand.Requests() {

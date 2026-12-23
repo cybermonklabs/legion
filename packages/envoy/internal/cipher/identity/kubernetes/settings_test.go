@@ -58,7 +58,6 @@ func TestLoadReadsTheExchangeAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each entry takes the list's one issuer, which, written as a bare URL, has the empty name.
 	want := []kubernetes.AccountEntry{
 		{Account: "system:serviceaccount:example-ns:example-worker", Project: "EXAMPLE", Person: "ada@example.com", Issuers: []string{""}},
 		{Account: "system:serviceaccount:example-ns:example-daemon", Project: "EXAMPLE", Person: "ada@example.com", Session: "legion-daemon:EXAMPLE=1", Issuers: []string{""}},
@@ -69,8 +68,6 @@ func TestLoadReadsTheExchangeAccounts(t *testing.T) {
 	if !reflect.DeepEqual(c.Accounts, want) {
 		t.Fatalf("Accounts = %v, want %v", c.Accounts, want)
 	}
-	// A session that holds "=" is fixed by an entry whose issuer field follows it, here naming the
-	// list's one issuer by its name.
 	e = withExchange()
 	e["BROKER_K8S_OIDC_ISSUER"] = "first=https://oidc.first.example"
 	e["BROKER_EXCHANGE_ACCOUNTS"] = "system:serviceaccount:example-ns:example-daemon=EXAMPLE=ada@example.com=legion-daemon:EXAMPLE=1=first"
@@ -94,7 +91,6 @@ func TestLoadReadsTheExchangeAccounts(t *testing.T) {
 			t.Errorf("BROKER_EXCHANGE_ACCOUNTS = %q: err = %v, want a refusal naming the setting and the entry", bad, err)
 		}
 	}
-	// An entry naming a project and no person is refused naming that rule, not only its form.
 	e = withExchange()
 	e["BROKER_EXCHANGE_ACCOUNTS"] = "system:serviceaccount:example-ns:example-worker=EXAMPLE="
 	if _, err := kubernetes.LoadConfig(getenv(e)); err == nil || !strings.Contains(err.Error(), "names no person only when it names no project either") {
@@ -140,7 +136,6 @@ func TestLoadReadsTheExchangeReadAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each entry takes the list's one issuer, which, written as a bare URL, has the empty name.
 	want := []kubernetes.ReadEntry{
 		{Account: "system:serviceaccount:example-ns:example-reader", Service: "example-reader", Session: "example-reader-session", Issuers: []string{""}},
 		{Account: "system:serviceaccount:example-ns:example-viewer", Service: "example-viewer", Session: "example-viewer=1", Issuers: []string{""}},
@@ -148,8 +143,6 @@ func TestLoadReadsTheExchangeReadAccounts(t *testing.T) {
 	if !reflect.DeepEqual(c.Reads, want) {
 		t.Fatalf("Reads = %#v, want %#v", c.Reads, want)
 	}
-	// A session that holds "=" is fixed by an entry whose issuer field follows it, here naming the
-	// list's one issuer by its name.
 	e = withExchange()
 	e["BROKER_K8S_OIDC_ISSUER"] = "first=https://oidc.first.example"
 	e["BROKER_EXCHANGE_READ_ACCOUNTS"] = "system:serviceaccount:example-ns:example-viewer=example-viewer=example-viewer=1=first"
@@ -363,28 +356,21 @@ func TestLoadMarksIssueCreatePods(t *testing.T) {
 	}
 
 	for _, raw := range []string{"", " \n\t "} {
-		for _, old := range []string{"", accountA} {
-			e := base()
-			e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = raw
-			e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = old
-			c, err := kubernetes.LoadConfig(getenv(e))
-			if err != nil {
-				t.Fatalf("LoadConfig(BROKER_EXCHANGE_ISSUE_CREATE_PODS=%q, BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS=%q): %v", raw, old, err)
-			}
-			for _, entry := range c.Accounts {
-				if entry.IssueCreatePod != "" {
-					t.Errorf("account %s names the issue-create pod %q when BROKER_EXCHANGE_ISSUE_CREATE_PODS=%q and BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS=%q",
-						entry.Account, entry.IssueCreatePod, raw, old)
-				}
+		e := base()
+		e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = raw
+		c, err := kubernetes.LoadConfig(getenv(e))
+		if err != nil {
+			t.Fatalf("LoadConfig(BROKER_EXCHANGE_ISSUE_CREATE_PODS=%q): %v", raw, err)
+		}
+		for _, entry := range c.Accounts {
+			if entry.IssueCreatePod != "" {
+				t.Errorf("account %s names the issue-create pod %q when BROKER_EXCHANGE_ISSUE_CREATE_PODS=%q", entry.Account, entry.IssueCreatePod, raw)
 			}
 		}
 	}
 
-	// The pairs mark their pods whatever the old setting names: with it naming worker, which no
-	// pair names, worker's entry still holds no pod.
 	e := base()
 	e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = " " + accountA + "=" + podA + "\n\t" + accountB + "=" + podB + " "
-	e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = worker
 	c, err := kubernetes.LoadConfig(getenv(e))
 	if err != nil {
 		t.Fatalf("LoadConfig with valid BROKER_EXCHANGE_ISSUE_CREATE_PODS: %v", err)
@@ -399,7 +385,6 @@ func TestLoadMarksIssueCreatePods(t *testing.T) {
 		t.Fatalf("issue-create pods = %v, want %v", got, want)
 	}
 
-	// A pod name is a DNS subdomain: dot-separated DNS labels (TestPodNameFormIsADNSSubdomain).
 	e = base()
 	e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = accountA + "=example.a-controller"
 	if c, err := kubernetes.LoadConfig(getenv(e)); err != nil {

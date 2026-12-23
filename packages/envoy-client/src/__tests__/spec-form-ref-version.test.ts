@@ -1,12 +1,3 @@
-// Red test of the acceptance round at fc72c17788 (place it at
-// packages/envoy-client/src/__tests__/spec-form-ref-version.test.ts).
-//
-// `dispatch spec-form --version N` with a --ref that names an issue and no document reads the latest
-// versions of the issue's spec and Verification document and drops N, as `--issue K --version N`
-// did before this round. The README of envoy-client says that `--version` needs `--artifact` "or a
-// `--ref` that names the document", and that the argument check refuses it beside an issue alone
-// before any request. A ref of an issue names no document, so the same check must refuse it.
-// Control rows: a ref that names a document (`/spec`, `/artifact/spec.md`) with --version is taken.
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -15,7 +6,6 @@ import { resetAdviceMemory } from "../dispatch-execute";
 
 const makeDirectory = temporaryDirectories("spec-form-ref-version");
 
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 const requests: string[] = [];
 

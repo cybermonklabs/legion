@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// testLoginSecret reads a test schema's CREATE USER: the login and the secret it is identified by.
 var testLoginSecret = regexp.MustCompile(`CREATE USER IF NOT EXISTS (\w+) IDENTIFIED WITH sha256_password BY '([^']+)'`)
 
 // TestGitFactsLive runs the job on a store with Legion's migrations and the test copy of the
@@ -71,7 +70,6 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 			t.Fatal(err)
 		}
 		var body bytes.Buffer
-		// events.github_deliveries_mv stores a delivery's repository in lower case.
 		if err := json.NewEncoder(&body).Encode(map[string]any{"fact_key": strconv.Itoa(seq), "repository": survivalRepo,
 			"kind": kind, "action": action, "number": number, "received_at": received.Format(millisLayout), "payload": string(text)}); err != nil {
 			t.Fatal(err)
@@ -85,8 +83,6 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 		deliver(t, "review", action, number, submitted.Add(time.Minute), map[string]string{"review_id": strconv.FormatUint(id, 10),
 			"state": state, "commit_id": commit, "author": "a-person", "submitted_at": submitted.Format(time.RFC3339)})
 	}
-	// #1 was approved after the store's first item, and the approval was dismissed; #3 was
-	// approved once.
 	review(t, 1, 11, "submitted", "APPROVED", h.m1, factsAt(1.6))
 	review(t, 3, 31, "submitted", "APPROVED", h.m3, factsAt(2.6))
 	review(t, 1, 11, "dismissed", "DISMISSED", h.m1, factsAt(1.6))

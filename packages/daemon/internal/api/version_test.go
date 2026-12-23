@@ -67,10 +67,8 @@ func TestFailureCausesGolden(t *testing.T) {
 // Below deploymentRolesContract a reader reads the `role` of a stranded claim, of a waiting wake
 // and of a pause stop with an enumeration of Legion's six roles, the domain each of those three
 // rows holds below the entry (answers.go's claimRoles, wakeRoles and pauseStopRoles). The band of
-// that contract serves such a caller the claims of a role of that domain alone, whatever roles
-// the deployment defines (shaping.go's withoutDeploymentRoleClaims): a claim of each role of the
-// row's domain is kept in each of the three lists, and a claim of a role of the deployment is
-// dropped from each.
+// that contract serves only roles in the reader's domain (shaping.go's
+// withoutDeploymentRoleClaims): each of those roles stays in each list, and a plan role is dropped.
 func TestEveryRoleAnOlderReaderIsServedIsOneItsEnumerationNames(t *testing.T) {
 	lists := []string{"strandedClaims", "wakesWaiting", "paused.waitsOn"}
 	domains := map[string][]claim.Role{}
@@ -110,7 +108,7 @@ func TestEveryRoleAnOlderReaderIsServedIsOneItsEnumerationNames(t *testing.T) {
 	for _, list := range lists {
 		if !slices.Equal(kept[list], domains[list]) {
 			t.Errorf("%s served below deploymentRolesContract names %v, want the domain of its row below the entry, %v, "+
-				"and no role of the deployment", list, kept[list], domains[list])
+				"and no role of the issue's plan", list, kept[list], domains[list])
 		}
 	}
 }

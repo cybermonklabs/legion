@@ -76,8 +76,6 @@ func TestAPeersRereadThatMergedTheTagsItReadRan(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// A retag to human tier, with a new version of the value (a trailing space, which the
-			// decoder still reads), so the reread both merges new tags and reads the value.
 			local.Put(policytest.TypeSecret("APP_KEY", "ada@example.com", policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)+" "))
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -183,7 +181,6 @@ func TestAPeersRereadDropsAMintedSourcesNamesOnlyWhenItMovedTheValueVersion(t *t
 			t.Errorf("a peer's reread of %s, a stored value's, dropped %q; want %q: its reread is the only signal of a new value", name, dropped, stored)
 		}
 	}
-	// A new version of the App's value (a trailing space, which the decoder still reads).
 	local.Put(policytest.TypeSecret("APP_KEY", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)+" "))
 	if dropped := reread("APP_READ"); !slices.Equal(dropped, app) {
 		t.Errorf("a peer's reread of APP_READ that moved its source's value version dropped %q; want %q", dropped, app)

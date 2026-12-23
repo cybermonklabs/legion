@@ -1,19 +1,3 @@
-// packages/envoy-client/src/__tests__/dispatch-api.test.ts
-//
-// `dispatch api --path <route> [--method POST|PUT|PATCH|DELETE] [--body-file <file>|-]` sends one
-// request of Dispatch's HTTP API with the credential every `dispatch` command resolves, and prints
-// the answer's body: Dispatch's JSON indented, and any other body of a 2xx byte for byte, stored
-// content (an attachment) never parsed whatever its type; a 2xx whose body holds the credential it
-// presented is refused. These rows drive it through `runDispatchCli` against a stub secrets broker
-// (`stubBroker`) and a stub Dispatch of this file's own, which keeps each request it was sent and
-// answers by path: its own whoami, the 401 and the 404 captured from a production Dispatch, a
-// proxy's 502 page, a bodiless 204, a redirect, file versions as `serveFileVersion` answers them,
-// a document version's JSON and its Markdown download, typed JSON that is empty or cut, plain text
-// to any method, and an echo of the presented credential. One table runs each kind of answer with
-// a host, with none and under Claude Code. The other rows hold the paths it refuses before
-// anything is sent, the credential it presents and the session its trade names, with a host and
-// without one, and that each write method is sent with its body.
-
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -27,63 +11,39 @@ import { brokerStandIns } from "./broker-stand-ins";
 
 const { servers, tempDir, stubBroker, podEnvironment } = brokerStandIns("dispatch-api");
 
-/** The session the rows with a host act as. */
 const SESSION = "ses-1";
 
-/** What Dispatch answers a request with no credential, captured from a production Dispatch. */
 const NO_IDENTITY = { code: "NO_IDENTITY", error: "unauthorized" };
-/** What Dispatch answers `GET /api/v1/no-such-route`, captured from a production Dispatch. */
 const NO_ROUTE = {
   code: "NOT_FOUND",
   error: "no route for GET /api/v1/no-such-route",
   hint: "GET /api/v1 lists every route",
 };
-/** The stub's whoami. */
 const WHOAMI = {
   session: SESSION,
   owner: null,
   service: "system:serviceaccount:legion:legion-worker",
   project: "ACME",
 };
-/** A proxy's page in Dispatch's place, which is no JSON. */
 const PROXY_PAGE = "<html><body><h1>502 Bad Gateway</h1></body></html>";
-/** A JSON answer in Dispatch's place that carries a `code` and is no refusal of Dispatch's,
- *  which always carries its `error`. */
 const FOREIGN_JSON = { code: "UPSTREAM_DOWN", message: "the upstream is down" };
-/** A document version's Markdown, as `?download=true` answers it: no newline at its end, so one
- *  the command added would show. */
 const MARKDOWN = "# Plan\n\nShip the client first.";
-/** The same version as Dispatch's JSON, read without `?download=true`. */
 const DOCUMENT = { number: 3, markdown: MARKDOWN };
-/** A picture version's bytes as Dispatch stores them: a PNG's signature, then two bytes no UTF-8
- *  text holds, which a round trip through text would change. */
 const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe);
-/** A file stored as JSON, as a person uploaded it: an integer past 2^53, a decimal with a trailing
- *  zero and the file's own spacing, each of which a parse and a print again would change. */
 const DATA_JSON = new TextEncoder().encode('{"id":12345678901234567890,"ratio":1.10,"name":"x"}');
-/** A file stored as JSON that holds one string, which a parse would print without its quotes. */
 const STRING_JSON = new TextEncoder().encode('"just a JSON string"');
-/** A file stored as JSON that holds a list in its own spacing. */
 const LIST_JSON = new TextEncoder().encode("[1, 2,   3]");
-/** A binary file's bytes, none of them UTF-8 text, and more of them than Claude Code shows of an
- *  output (`CLAUDE_OUTPUT_MAX`), so a cut or a move to a file would show. */
 const BINARY = Uint8Array.from({ length: 30_000 }, (_, index) => 0x80 + (index % 0x80));
-/** The type a file stored as JSON answers under, as `serveFileVersion` writes the stored one. */
 const JSON_FILE_TYPE = "application/json;charset=utf-8";
-/** The version of a document, of a picture, of three files stored as JSON and of a binary file
- *  the stub answers. */
 const DOCUMENT_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000002/versions/3";
 const PICTURE_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000003/versions/1";
 const DATA_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000004/versions/1";
 const STRING_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000005/versions/1";
 const LIST_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000006/versions/2";
 const BINARY_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000007/versions/1";
-/** A write's answer in plain text, as something no Dispatch route answers yet could. */
 const ACCEPTED = "accepted";
-/** A body typed JSON that was cut short, so it does not parse. */
 const CUT_JSON = '{"issues": [{"key": "ACME-1"';
 
-/** One request a stub server was sent, as it arrived. */
 interface Sent {
   readonly method: string;
   readonly url: URL;
@@ -91,17 +51,6 @@ interface Sent {
   readonly body: string;
 }
 
-/**
- * A Dispatch that keeps every request it is sent and answers by path: `/api/v1`, whoami, the
- * captured 401 (`/api/v1/signed-out`) and 404 (`/api/v1/no-such-route`), a proxy's 502 page
- * (`/api/v1/proxied`), a JSON 503 that is no refusal of Dispatch's (`/api/v1/foreign`), a bodiless
- * 204 (`/api/v1/nothing`), a 307 to `redirectTo` (`/api/v1/moved`), a document version as its
- * JSON or, with `?download=true`, its Markdown as an attachment (`DOCUMENT_VERSION`), each file
- * version as `serveFileVersion` answers it (`fileVersion`), typed JSON cut short (`/api/v1/cut`)
- * or empty (`/api/v1/empty`), plain text to any method (`/api/v1/accepted`), the bare token
- * (`/api/v1/echo-token`) or the DPoP proof (`/api/v1/echo-proof`) it was sent, echoed in a
- * plain-text 200, and any other request with the method and path it was sent.
- */
 function stubDispatch(redirectTo = "http://127.0.0.1:9"): { url: string; sent: Sent[] } {
   const sent: Sent[] = [];
   const server = Bun.serve({
@@ -177,8 +126,6 @@ function stubDispatch(redirectTo = "http://127.0.0.1:9"): { url: string; sent: S
   return { url: `http://127.0.0.1:${server.port}`, sent };
 }
 
-/** A file version's answer as `serveFileVersion` writes it: the stored bytes under the stored
- *  type, as an attachment, with the headers it sets on every file version. */
 function fileVersion(bytes: Uint8Array<ArrayBuffer>, type: string): Response {
   return new Response(bytes, {
     headers: {
@@ -190,17 +137,14 @@ function fileVersion(bytes: Uint8Array<ArrayBuffer>, type: string): Response {
   });
 }
 
-/** What one `dispatch` call printed and exited with, and how often it read standard input. */
 interface Ran {
   readonly code: number;
   readonly stdout: string;
-  /** Standard output as the bytes written to it, its text and its bytes in the order written. */
   readonly bytes: Uint8Array;
   readonly stderr: string;
   readonly stdinReads: number;
 }
 
-/** Runs `dispatch <argv>` in `env`, with `stdin` as standard input and `cwd` as its directory. */
 async function dispatch(
   argv: readonly string[],
   env: Record<string, string | undefined>,
@@ -231,13 +175,10 @@ async function dispatch(
   return { code, stdout: new TextDecoder().decode(bytes), bytes, stderr, stdinReads };
 }
 
-/** The claims of a JWT, a DPoP proof here. */
 function claimsOf(jwt: string | null): Record<string, unknown> {
   return JSON.parse(Buffer.from((jwt ?? "").split(".")[1] ?? "", "base64url").toString("utf8"));
 }
 
-/** A pod's Oh My Pi session `SESSION`: its host and its session id, its state under
- *  `stateDir`, and its Dispatch credential traded at `brokerUrl` for the pod's identity. */
 function sessionEnvironment(
   brokerUrl: string,
   dispatchUrl: string,
@@ -251,8 +192,6 @@ function sessionEnvironment(
   };
 }
 
-/** A job no host runs, as a script or a GitHub Actions step is: the pod's identity to trade and
- *  Dispatch's URL, with no host and no session id. */
 function jobEnvironment(
   brokerUrl: string,
   dispatchUrl: string,
@@ -261,11 +200,8 @@ function jobEnvironment(
   return { ...podEnvironment(brokerUrl, dispatchUrl), DISPATCH_STATE_DIR: stateDir };
 }
 
-/** The session the rows under Claude Code act as. */
 const CLAUDE_SESSION = "claude-ses";
 
-/** A Claude Code session `CLAUDE_SESSION`: the job's environment under Claude Code's host and
- *  session id, where a long output is cut and written to a file (`fitOutput`). */
 function claudeEnvironment(
   brokerUrl: string,
   dispatchUrl: string,
@@ -278,33 +214,25 @@ function claudeEnvironment(
   };
 }
 
-/** Session `id`'s ledger under `stateDir`, one entry per line, as the CLI appends it; none where
- *  no line was ever written. */
 function ledgerOf(stateDir: string, id: string): ResultEntry[] {
   return readResultsSince(join(stateDir, "sessions", id), 0, (problem) => {
     throw new Error(problem);
   }).entries;
 }
 
-/** A file of `text` in a directory of this test's own, by its absolute path. */
 function bodyFile(text: string): string {
   const file = join(tempDir(), "body.json");
   writeFileSync(file, text);
   return file;
 }
 
-/** A comment's body, as a script posts one. */
 const COMMENT = JSON.stringify({ body: "Looks good." });
 
-/** The refusal of a body with no method, the contract's rule (`dispatch_api`). */
 const BODY_WITHOUT_METHOD =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
 
-/** The characters a URL parser rewrites in a path, which the contract's rule refuses there. */
 const REWRITTEN = ['"', "<", ">", "^", "`", "{", "}"];
 
-/** Each of `REWRITTEN` the URL parser percent-encodes in a query too, as it writes it there; it
- *  writes the rest as they are. */
 const QUERY_WRITTEN: Readonly<Partial<Record<string, string>>> = {
   '"': "%22",
   "<": "%3C",
@@ -324,7 +252,6 @@ describe("a request", () => {
     expect(ran.stderr).toBe("");
     expect(broker.trades).toHaveLength(1);
     const [trade] = broker.trades;
-    // The trade names the session the host's session id names.
     expect(trade?.form.get("session")).toBe(SESSION);
     expect(server.sent).toHaveLength(1);
     const [sent] = server.sent;
@@ -338,10 +265,8 @@ describe("a request", () => {
         .update(trade?.token ?? "")
         .digest("base64url")
     );
-    // A proof of its own, not the trade's.
     expect(proof.jti).toEqual(expect.any(String));
     expect(proof.jti).not.toBe(trade?.proof.jti);
-    // One request, no key: a script that repeats it decides that itself.
     expect(sent?.headers.get(IDEMPOTENCY_KEY_HEADER)).toBeNull();
   });
 
@@ -483,30 +408,21 @@ describe("a request", () => {
   });
 });
 
-/** The three ways the command runs, each with the session whose ledger it writes: as an Oh My Pi
- *  session, in a job no host runs (which writes none), and as a Claude Code session, whose output
- *  past `CLAUDE_OUTPUT_MAX` is cut and written to a file (`fitOutput`, `writeLongOutput`). */
 const RUNS = [
   ["with a host", sessionEnvironment, SESSION],
   ["with no host", jobEnvironment, undefined],
   ["under Claude Code", claudeEnvironment, CLAUDE_SESSION],
 ] as const;
 
-/** One kind of answer: the call, its exit, its standard output exactly, and what a session's
- *  ledger records of it. */
 interface AnswerKind {
   readonly kind: string;
   readonly argv: readonly string[];
   readonly code: number;
-  /** Standard output, the stored bytes where the answer is stored content; `url` is the stub
-   *  Dispatch's. */
   readonly stdout: string | Uint8Array | ((url: string) => string);
-  /** The ledger line's details, or `refusal` for a refusal, whose line holds its text. */
   readonly ledger: Readonly<Record<string, unknown>> | "refusal";
   readonly bearer?: boolean;
 }
 
-/** A 2xx body's details in the ledger: its path, its type and its size, never its bytes. */
 function bodyDetails(
   argv: readonly string[],
   type: string | undefined,
@@ -521,13 +437,11 @@ function bodyDetails(
   };
 }
 
-/** The method `argv` sends: the one `--method` names, else GET. */
 function methodOf(argv: readonly string[]): string {
   const at = argv.indexOf("--method");
   return at === -1 ? "GET" : (argv[at + 1] ?? "");
 }
 
-/** The row of a 2xx answer whose body is printed byte for byte as `body`, typed `type`. */
 function asItCame(
   kind: string,
   argv: readonly string[],
@@ -537,9 +451,6 @@ function asItCame(
   return { kind, argv, code: 0, stdout: body, ledger: bodyDetails(argv, type, body) };
 }
 
-/** The row of a 200 whose body echoes what the request presented on `route`: the command
- *  refuses it, naming the status, that a write may have been made, to a GET as to a POST, and no
- *  retry, and prints nothing of the body. */
 function echoed(kind: string, method: "GET" | "POST", bearer: boolean): AnswerKind {
   const path = bearer ? "/api/v1/echo-token" : "/api/v1/echo-proof";
   return {
@@ -553,7 +464,6 @@ function echoed(kind: string, method: "GET" | "POST", bearer: boolean): AnswerKi
   };
 }
 
-/** Each kind of answer the command can be given, and what it prints and exits with. */
 const ANSWER_KINDS: readonly AnswerKind[] = [
   {
     kind: "Dispatch's JSON is printed indented, as every command prints it",
@@ -638,12 +548,6 @@ const ANSWER_KINDS: readonly AnswerKind[] = [
   echoed("a POST answered 200 with the DPoP proof it presented", "POST", false),
 ];
 
-// One table of the answers the command can be given, each run with a host, with none and under
-// Claude Code (whose long-output handling must not cut or move an answer written as bytes).
-// Dispatch's JSON is printed indented; every other 2xx body goes to standard output as the bytes
-// that came, alone, with nothing added, and stored content (an attachment) is never parsed
-// whatever its type; each exits 0. A refusal exits 1 and is the one thing printed, and a 2xx that
-// echoes the credential the command presented is one.
 describe("each kind of answer", () => {
   test.each(
     ANSWER_KINDS.flatMap((answer) =>
@@ -663,7 +567,6 @@ describe("each kind of answer", () => {
     const printed = typeof answer.stdout === "function" ? answer.stdout(server.url) : answer.stdout;
     const expected = typeof printed === "string" ? new TextEncoder().encode(printed) : printed;
     expect(ran.code, ran.stdout.slice(0, 300)).toBe(answer.code);
-    // Standard output is exactly the answer or the refusal, its sha256 the stored bytes' own.
     expect(ran.bytes).toEqual(expected);
     expect(createHash("sha256").update(ran.bytes).digest("hex")).toBe(
       createHash("sha256").update(expected).digest("hex")
@@ -688,7 +591,6 @@ describe("each kind of answer", () => {
       expect(existsSync(join(stateDir, "sessions"))).toBe(false);
       return;
     }
-    // The ledger records a refusal's text and an answer's details, never a body's bytes.
     expect(ledgerOf(stateDir, session)).toEqual([
       {
         at: expect.any(String),
@@ -698,7 +600,6 @@ describe("each kind of answer", () => {
           : { details: answer.ledger }),
       },
     ]);
-    // No answer is moved to a file: under Claude Code too, a long one is written whole.
     expect(existsSync(join(stateDir, "sessions", session, "out"))).toBe(false);
   });
 
@@ -706,7 +607,6 @@ describe("each kind of answer", () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
     const env = sessionEnvironment(broker.url, server.url, tempDir());
-    // A checkout's OpenCode-era file, which the CLI names on every call and does not read.
     const cwd = tempDir();
     mkdirSync(join(cwd, ".opencode"), { recursive: true });
     writeFileSync(join(cwd, ".opencode", "envoy.json"), "{}");
@@ -803,7 +703,6 @@ describe("the calls it refuses", () => {
       const taken = await dispatch(["api", "--path", `/api/v1/whoami?q=a${character}b`], env);
       expect(taken.code, taken.stdout).toBe(0);
       expect(server.sent.map((sent) => sent.url.pathname)).toEqual(["/api/v1/whoami"]);
-      // The rule leaves the query alone; the URL parser percent-encodes ", < and > in it.
       expect(server.sent[0]?.url.search).toBe(`?q=a${QUERY_WRITTEN[character] ?? character}b`);
     }
   );
@@ -821,7 +720,6 @@ describe("with no host", () => {
   ])("it reads the environment, and its trade names %s", async (_, named, session) => {
     const broker = stubBroker(300);
     const server = stubDispatch();
-    // An envoy.json that would turn Dispatch off, which a command with no host does not read.
     const config = join(tempDir(), "envoy.json");
     writeFileSync(config, JSON.stringify({ dispatch: { enabled: false } }));
     const ran = await dispatch(["api", "--path", "/api/v1/whoami"], {
@@ -897,7 +795,6 @@ describe("with no host", () => {
       }
     );
     expect(ran.code, ran.stdout).toBe(0);
-    // The job asked GitHub for its token for the broker's audience, and traded that token.
     expect(github.asked).toEqual([
       { authorization: `bearer ${REQUEST_TOKEN}`, audience: ACTIONS.audience },
     ]);
@@ -1005,7 +902,6 @@ describe("the session's ledger", () => {
 });
 
 describe("each write method", () => {
-  /** A write route of each method, each one a named `dispatch` command also sends. */
   const WRITES = [
     ["POST", "/api/v1/issues/ACME-1/comments"],
     ["PUT", `/api/v1/asks/01234567-0000-4000-8000-000000000001/followers/${SESSION}`],
@@ -1044,6 +940,27 @@ describe("each write method", () => {
       ).toEqual(WRITES.map(([method, path]) => ({ method, path, body: COMMENT })));
     }
   );
+
+  test.each([
+    ["PUT", "/api/v1/projects/ACME/proven-sessions"],
+    ["DELETE", "/api/v1/projects/ACME/proven-sessions"],
+    ["PUT", "/api/v1/projects/ACME/spec-sources/acme/repo"],
+    ["DELETE", "/api/v1/projects/ACME/spec-sources/acme/repo"],
+    ["PUT", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
+    ["DELETE", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
+  ])("sends the settings write %s %s as written", async (method, path) => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const stateDir = tempDir();
+    const ran = await dispatch(
+      ["api", "--method", method, "--path", path],
+      sessionEnvironment(broker.url, server.url, stateDir)
+    );
+    expect(ran.code, ran.stdout).toBe(0);
+    expect(server.sent.map((sent) => ({ method: sent.method, path: sent.url.pathname }))).toEqual([
+      { method, path },
+    ]);
+  });
 });
 
 test("dispatch --help lists dispatch api, and dispatch api --help gives its flags", async () => {
@@ -1061,7 +978,6 @@ test("dispatch --help lists dispatch api, and dispatch api --help gives its flag
   expect(api.stderr).toBe("");
 });
 
-/** GitHub's answers to a job that asks for its OIDC token, as a real run captured them. */
 interface ActionsFixture {
   readonly audience: string;
   readonly answer: { readonly status: number; readonly body: Readonly<Record<string, string>> };
@@ -1077,18 +993,11 @@ const ACTIONS = JSON.parse(
   )
 ) as ActionsFixture;
 
-/** Where the fixture's answer holds the token GitHub answered. */
 // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture writes its placeholder as `${jwt}`, and this is that file's own text rather than a template this suite writes.
 const JWT_PLACEHOLDER = "${jwt}";
 
-/** The request token GitHub gives the job. */
 const REQUEST_TOKEN = fixtureSecret("request");
 
-/**
- * GitHub's OIDC token endpoint for one job: it answers the fixture's answer with a new token in
- * its placeholder's place, as GitHub mints one per request, and keeps what it was asked with and
- * each token it answered. The stub broker reads no token, so none is signed here.
- */
 function stubGitHub(): {
   readonly requestUrl: string;
   readonly asked: { readonly authorization: string | null; readonly audience: string | null }[];

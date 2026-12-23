@@ -27,6 +27,7 @@
     "GET /healthz": [
       "503 DATABASE_UNAVAILABLE",
       "503 NO_INTERMEDIATE",
+      "503 POLICY_STALE",
       "503 SHUTTING_DOWN"
     ],
     "GET /signin/callback": [],

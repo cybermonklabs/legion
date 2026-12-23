@@ -43,25 +43,16 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// schemaPackage is the package that registers the schema's wake, and schemaName the name the
-	// server's files read it by.
 	schemaPackage = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	schemaName    = "schemanodes"
-	// serverPackage is the server's main package, and wakeFile its startup stage that registers
-	// the schema's wake.
 	serverPackage = "github.com/sjawhar/envoy/cmd/dispatch"
 	wakeFile      = "startup_wakes.go"
-	// registerWake is the call that registers the schema's wake, with the argument the server
-	// passes it, the process's shared listener.
-	registerWake = "RegisterWake"
-	sharedHub    = "listenerHub"
-	// channel is schemanodes' constant that names the schema's channel.
-	channel = "Channel"
-	// installer is schemanodes' type the server builds, onSwitch the field of it that runs on a
-	// switch, and closeSockets the call that closes the document sockets.
-	installer    = "Installer"
-	onSwitch     = "OnSwitch"
-	closeSockets = "CloseDocumentSockets"
+	registerWake  = "RegisterWake"
+	sharedHub     = "listenerHub"
+	channel       = "Channel"
+	installer     = "Installer"
+	onSwitch      = "OnSwitch"
+	closeSockets  = "CloseDocumentSockets"
 )
 
 func run(pass *analysis.Pass) (any, error) {
@@ -74,8 +65,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// judgeRegistrations reports each Handle call of schemanodes' non-test files, and each Wake call
-// where they make other than one, or the absence of one at RegisterWake, which should make it.
 func judgeRegistrations(pass *analysis.Pass) {
 	var wakes []*ast.CallExpr
 	var register ast.Node
@@ -120,10 +109,6 @@ func judgeRegistrations(pass *analysis.Pass) {
 	}
 }
 
-// judgeServer reports a server whose startup_wakes.go does not call
-// schemanodes.RegisterWake(listenerHub), each Handle of schemanodes.Channel in a non-test file of
-// the server, and a server whose non-test files do not build one schemanodes.Installer whose
-// OnSwitch calls CloseDocumentSockets once.
 func judgeServer(pass *analysis.Pass) {
 	channelValue := schemaChannel(pass)
 	var installers []*ast.CompositeLit
@@ -162,8 +147,6 @@ func judgeServer(pass *analysis.Pass) {
 	}
 }
 
-// judgeWakeFile reports a server with no startup_wakes.go, and one whose startup_wakes.go does not
-// call schemanodes.RegisterWake(listenerHub).
 func judgeWakeFile(pass *analysis.Pass) {
 	wakes := astread.FileNamed(pass, wakeFile)
 	if wakes == nil {
@@ -184,7 +167,6 @@ func judgeWakeFile(pass *analysis.Pass) {
 	}
 }
 
-// closesSockets is the number of calls of CloseDocumentSockets in the OnSwitch the literal sets.
 func closesSockets(literal *ast.CompositeLit) int {
 	closing := 0
 	for _, element := range literal.Elts {
@@ -207,7 +189,6 @@ func closesSockets(literal *ast.CompositeLit) int {
 	return closing
 }
 
-// isQualified is whether expr is schemanodes.<name>.
 func isQualified(expr ast.Expr, name string) bool {
 	selector, ok := expr.(*ast.SelectorExpr)
 	if !ok || selector.Sel.Name != name {
@@ -217,8 +198,6 @@ func isQualified(expr ast.Expr, name string) bool {
 	return ok && qualifier.Name == schemaName
 }
 
-// isSchemaChannel is whether expr names the schema's channel: schemanodes.Channel, or a string
-// literal of its value.
 func isSchemaChannel(expr ast.Expr, value *string) bool {
 	if isQualified(expr, channel) {
 		return true
@@ -231,8 +210,6 @@ func isSchemaChannel(expr ast.Expr, value *string) bool {
 	return err == nil && text == *value
 }
 
-// schemaChannel is the value of schemanodes.Channel, read from the package the pass imports, or
-// nil where it imports none that declares it.
 func schemaChannel(pass *analysis.Pass) *string {
 	for _, imported := range pass.Pkg.Imports() {
 		if imported.Path() != schemaPackage {

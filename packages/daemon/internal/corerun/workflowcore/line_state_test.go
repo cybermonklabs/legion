@@ -51,11 +51,10 @@ func loadedStateCases() []loadedStateCase {
 	}
 }
 
-// loadedFour is the core's states outside a hold, the Lean copy's LoadedState (Fact.lean): what the review handler
-// reads of a task it reviews.
+// loadedFour lists the task states the review handler reads outside a hold.
 var loadedFour = []workflow.TaskState{workflow.TaskRunning, workflow.TaskPassed, workflow.TaskVerifying, workflow.TaskDone}
 
-// loadedHolds is the core's holds, which the Lean copy's NoHolds excludes.
+// loadedHolds lists the task states that represent a hold.
 var loadedHolds = []workflow.TaskState{workflow.TaskHeld, workflow.TaskHeldForChildren, workflow.TaskAwaitingChildren}
 
 // loadedStateFaults is each case state gives a state other than the one the record holds, or a state that is none of
@@ -75,12 +74,11 @@ func loadedStateFaults(state func(line, record.Issue) workflow.TaskState) []stri
 	return faults
 }
 
-// TestEveryRecordTaskStateLoadsAsOneOfTheCoresFourOrAHold backs the Lean copy's premise LoadedState of the engine's
-// review writes (EngineWrite.reviewHandler and roundSettle, Fact.lean): the loader gives each task the core state its
+// The loader gives each task the core state its
 // record holds (line.state), so a task outside a hold loads as running, passed, verifying or done, and every other
 // record state loads as a hold (held, held for its children; a running task whose start the issue's wait on its
 // children holds loads as awaiting them, which needs a stored task identity, record.TaskID, so this table holds it
-// not), which the copy's NoHolds excludes.
+// not).
 //
 // The plants: a loader that loads a passed task as running fails the case "passed"; one that loads a left task as no
 // state of the core's fails the case "left". The control: the production loader fails no case.

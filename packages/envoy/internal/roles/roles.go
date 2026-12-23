@@ -137,6 +137,18 @@ type Resolution struct {
 	// one live window and up to one reap interval later. False where no such release reached
 	// the claim, and for Unclaimed, where there is no claim at all.
 	HolderHandedBack bool
+	// HolderEpoch is the holder epoch of the claim this resolution read
+	// (store.RoleClaim.HolderEpoch), which a forward to the holder this resolution names writes
+	// as the envelope's holder_epoch: only a change of the role's holder raises it. It is the
+	// claim's own on Live and Lapsed alike, and 0 where the claim carries none and for Unclaimed.
+	HolderEpoch uint64
+	// HolderClaimedAt is the moment, in milliseconds since 1970-01-01T00:00:00Z, of the grant that
+	// wrote the claim this resolution read (store.RoleClaim.ClaimedAt), which GET /v1/roles/<role>
+	// reports as claimed_at on both its answers: no renewal changes it, so a reader of two answers
+	// tells a grant from a renewal. It is the claim's own on Live and Lapsed alike, 0 for a claim
+	// whose record holds no grant time (a bare session id an earlier build stored), and 0 for
+	// Unclaimed, where there is no claim at all.
+	HolderClaimedAt int64
 }
 
 // Step names the read a resolution failed at.
@@ -302,6 +314,8 @@ func ResolveHolder(ctx context.Context, claims ClaimStore, sessions SessionLooku
 		ClaimRevision:          claim.Revision,
 		HolderClientInstanceID: claim.ClientInstanceID,
 		HolderHandedBack:       claim.HandedBack,
+		HolderEpoch:            claim.HolderEpoch(),
+		HolderClaimedAt:        claim.ClaimedAt,
 	}
 	if state == session.Live {
 		resolved.State = Live

@@ -101,7 +101,8 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 // requireNoMigrationWritesAProjection reads every migration of the schema: none of them makes
 // or unmakes a row of a projected table or sets a column a tuple projects, so no row of one and
 // no such column was ever written outside a writer. An update of another column, which restates
-// nothing the store holds, is listed.
+// nothing the store holds, is listed. A baseline is read as no migration of its own: it builds
+// again, as pg_dump writes it, what the files it covers built, and each of them is read.
 func requireNoMigrationWritesAProjection(t *testing.T) {
 	t.Helper()
 	entries, err := os.ReadDir("../store/migrations")
@@ -116,6 +117,9 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 		body, err := os.ReadFile(filepath.Join("../store/migrations", entry.Name()))
 		if err != nil {
 			t.Fatalf("read migration %s: %v", entry.Name(), err)
+		}
+		if pgmigrate.IsBaselineText(string(body)) {
+			continue
 		}
 		read++
 		for _, clause := range projectionwrites.Clauses(pgmigrate.WithoutComments(string(body))) {

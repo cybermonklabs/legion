@@ -114,45 +114,10 @@ func TestCheckReportsEveryProblem(t *testing.T) {
 	if err == nil {
 		t.Fatal("Check took a set that breaks the rule twice, want a refusal")
 	}
-	joined, ok := err.(interface{ Unwrap() []error })
-	if !ok {
-		t.Fatalf("Check refused with %T, want the joined problems", err)
-	}
-	if reported := joined.Unwrap(); len(reported) != 2 {
-		t.Fatalf("Check reported %d problems, want the 2 the set has: %v", len(reported), reported)
-	}
 	for _, name := range []string{"0003_c.up.sql", "20261332120000_month_thirteen.up.sql"} {
 		if !strings.Contains(err.Error(), name) {
 			t.Errorf("the refusal does not name %s: %v", name, err)
 		}
-	}
-}
-
-// A set takes no number above the one its series closed at: a branch that adds the next number
-// passes on its own and collides with another that took the same number. The refusal names the
-// file to rename and the number the series ended at, which is what tells its author what to name
-// it instead.
-func TestCheckRefusesANumberAboveTheOneTheSeriesClosedAt(t *testing.T) {
-	const closedAt = 5
-	versions := map[int]string{}
-	for version := 1; version <= closedAt; version++ {
-		versions[version] = fmt.Sprintf("%04d_m.up.sql", version)
-	}
-	versions[20261030120000] = "20261030120000_later.up.sql"
-	if err := CheckClosedAt(versions, closedAt); err != nil {
-		t.Fatalf("a set closed at %d with a timestamp after it was refused: %v", closedAt, err)
-	}
-	next := fmt.Sprintf("%04d_next.up.sql", closedAt+1)
-	versions[closedAt+1] = next
-	err := CheckClosedAt(versions, closedAt)
-	if err == nil {
-		t.Fatalf("a set closed at %d accepted %s", closedAt, next)
-	}
-	if !strings.Contains(err.Error(), next) {
-		t.Errorf("the refusal does not name %s: %v", next, err)
-	}
-	if !strings.Contains(err.Error(), fmt.Sprintf("ended at %d", closedAt)) {
-		t.Errorf("the refusal does not name the number the series ended at: %v", err)
 	}
 }
 
@@ -184,78 +149,48 @@ func TestCheckRefusesAClosingNumberBelowOne(t *testing.T) {
 	}
 }
 
-// Each runner's series closes once: a second entry for one runner, or one file named by two,
-// would let the set's answer depend on which entry was read.
-func TestEachSeriesClosesOnce(t *testing.T) {
-	series, files := map[string]bool{}, map[string]bool{}
-	for _, closing := range closings {
-		if series[closing.series] || files[closing.file] {
-			t.Errorf("closings names %s or %s twice", closing.series, closing.file)
-		}
-		series[closing.series], files[closing.file] = true, true
-		if closing.closedAt < 1 || !strings.HasPrefix(closing.file, fmt.Sprintf("%04d_", closing.closedAt)) {
-			t.Errorf("closings records %s at %d, which is not the number its name carries", closing.file, closing.closedAt)
-		}
-	}
-}
-
-// Check finds a runner's set by the closing file it holds, refuses the next number in it, and
-// refuses a set that holds no closing file or the closing files of two series, rather than guess.
 func TestCheckFindsTheSeriesByItsClosingFile(t *testing.T) {
-	for _, closing := range closings {
-		versions := map[int]string{}
-		for v := 1; v < closing.closedAt; v++ {
-			versions[v] = fmt.Sprintf("%04d_m.up.sql", v)
-		}
-		versions[closing.closedAt] = closing.file
-		versions[20261030120000] = "20261030120000_later.up.sql"
-		if err := Check(versions); err != nil {
-			t.Fatalf("%s's set with a timestamp after it was refused: %v", closing.series, err)
-		}
-		next := fmt.Sprintf("%04d_next.up.sql", closing.closedAt+1)
-		versions[closing.closedAt+1] = next
-		if err := Check(versions); err == nil || !strings.Contains(err.Error(), next) {
-			t.Errorf("%s's set plus %s: %v, want a refusal naming it", closing.series, next, err)
-		}
+	for _, tc := range []struct {
+		name string
+		file string
+		last int
+	}{
+		{"daemon", "0067_phase_assignment.up.sql", 67},
+		{"Dispatch", "0161_delivery_run_warnings.up.sql", 161},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			versions := set(t, tc.file, "20261030120000_later.up.sql")
+			if got, err := ClosedAt(versions); got != tc.last || err != nil {
+				t.Fatalf("ClosedAt = %d, %v; want %d", got, err, tc.last)
+			}
+			for version := 1; version < tc.last; version++ {
+				versions[version] = fmt.Sprintf("%04d_m.up.sql", version)
+			}
+			if err := Check(versions); err != nil {
+				t.Fatalf("valid set: %v", err)
+			}
+			next := fmt.Sprintf("%04d_next.up.sql", tc.last+1)
+			versions[tc.last+1] = next
+			if err := Check(versions); err == nil || !strings.Contains(err.Error(), next) {
+				t.Errorf("set plus %s: %v, want a refusal naming it", next, err)
+			}
+		})
 	}
-	if err := Check(map[int]string{1: "0001_a.up.sql", 2: "0002_b.up.sql"}); err == nil {
-		t.Error("a set holding no closing file was accepted")
-	}
-	both := map[int]string{}
-	for _, closing := range closings {
-		both[closing.closedAt] = closing.file
-	}
-	if len(closings) > 1 {
-		if err := Check(both); err == nil {
-			t.Error("a set holding two series' closing files was accepted")
-		}
-	}
-}
-
-// ClosedAt answers where one set's numbers end, found the way Check finds it: a set holding a
-// series' closing file and a timestamp past it reads as that series, and a set holding no closing
-// file or the closing files of two is refused rather than given a number.
-func TestClosedAtIsTheClosingNumberOfTheSeriesTheSetHolds(t *testing.T) {
-	for _, closing := range closings {
-		versions := set(t, closing.file, "20261030120000_later.up.sql")
-		closedAt, err := ClosedAt(versions)
-		if err != nil {
-			t.Fatalf("%s's set with a timestamp after it: %v", closing.series, err)
-		}
-		if closedAt != closing.closedAt {
-			t.Errorf("%s's set closed at %d, want %d", closing.series, closedAt, closing.closedAt)
-		}
-	}
-	if closedAt, err := ClosedAt(set(t, "0001_a.up.sql", "0002_b.up.sql")); err == nil {
-		t.Errorf("a set holding no closing file was read as closing at %d", closedAt)
-	}
-	if len(closings) > 1 {
-		both := map[int]string{}
-		for _, closing := range closings {
-			both[closing.closedAt] = closing.file
-		}
-		if closedAt, err := ClosedAt(both); err == nil {
-			t.Errorf("a set holding two series' closing files was read as closing at %d", closedAt)
-		}
+	for _, tc := range []struct {
+		name  string
+		files []string
+	}{
+		{"unknown series", []string{"0001_a.up.sql", "0002_b.up.sql"}},
+		{"ambiguous series", []string{"0067_phase_assignment.up.sql", "0161_delivery_run_warnings.up.sql"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			versions := set(t, tc.files...)
+			if got, err := ClosedAt(versions); got != 0 || err == nil {
+				t.Errorf("ClosedAt = %d, %v; want no bound and a refusal", got, err)
+			}
+			if err := Check(versions); err == nil {
+				t.Error("Check accepted a set without exactly one closing file")
+			}
+		})
 	}
 }

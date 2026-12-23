@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
-// legged is a Quint model whose ci depth runs in two legs: the Quint stages, and the Go tests,
-// which need PostgreSQL.
 func legged() manifest.Model {
 	return manifest.Model{ID: "notice", Kind: "quint", Dir: "models/notice",
 		Properties: []manifest.Property{{Name: "safe", Kind: "hold"}, {Name: "live", Kind: "hold", Temporal: true}, {Name: "agrees", Kind: "hold", GoTest: "replay"}},

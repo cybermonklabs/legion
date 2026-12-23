@@ -11,14 +11,10 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// depcruisePin is the dependency-cruiser of tools/quality/npm/package.json.
 const depcruisePin = "18.9.0"
 
-// depcruiseConfig is dependency-cruiser's configuration, read from the base.
 const depcruiseConfig = ".dependency-cruiser.json"
 
-// depcruise is dependency-cruiser, run over the module graph of packages and scripts with the rule
-// no-circular.
 type depcruise struct{}
 
 // NewDepcruise returns the adapter of dependency-cruiser.
@@ -54,11 +50,6 @@ func (depcruise) Run(ctx context.Context, env run.Env, side run.Side, plan run.P
 	return run.Result{Version: version, Inputs: inputs, Findings: findings}, nil
 }
 
-// depcruiseParse reads dependency-cruiser's JSON. Exit 0 is a result, any other exit is not. Each
-// violation of no-circular is one finding, keyed by its cycle rotated to start at its smallest
-// module path, so the same cycle reported from two of its edges counts once. A graph with no
-// TypeScript module means the TypeScript compiler did not load, and the TypeScript was not read.
-// It returns the findings and the count of modules cruised.
 func depcruiseParse(out output) ([]diag.Finding, int, error) {
 	if out.Exit != 0 {
 		return nil, 0, &run.Unreadable{Reason: fmt.Sprintf("dependency-cruiser exited %d: %s", out.Exit, lastLines(out.Stderr, 20))}

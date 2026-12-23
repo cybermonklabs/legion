@@ -19,10 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/testsleep"
 )
 
-// listFile is the list's path relative to packages/envoy, the directory the command runs in.
 const listFile = "internal/lint/testsleep/sleeps.txt"
 
-// header is the comment the list starts with.
 const header = `# The sleeps the Dispatch server's tests and test helpers held when the analyzer testsleep
 # (internal/lint/testsleep) began: each file testsleep reads that held one, by its path relative to
 # packages/envoy, a space and its count of them. testsleep reports each sleep of a file this list

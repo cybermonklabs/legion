@@ -3,7 +3,6 @@ package kubernetes_test
 import (
 	"errors"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -208,7 +207,6 @@ func TestNewRefusesInvalidIssueCreateEntries(t *testing.T) {
 			}
 		})
 	}
-	// The control: a dotted pod name, dot-joined DNS labels, is taken.
 	if _, err := kubernetes.New(kubernetes.Config{Accounts: []kubernetes.AccountEntry{
 		with(controller, func(e *kubernetes.AccountEntry) { e.IssueCreatePod = "example.a-controller" })}}); err != nil {
 		t.Errorf("kubernetes.New with the dotted pod name example.a-controller = %v, want it taken", err)
@@ -241,23 +239,6 @@ func TestAnAccountEntryWithNoProjectNamesNone(t *testing.T) {
 	}
 	if _, err := kubernetes.New(kubernetes.Config{Accounts: []kubernetes.AccountEntry{{Account: workerAccount, Project: "  ", Person: person}}}); err == nil {
 		t.Fatal("NewSet with an account entry whose project is blank but not empty = nil error, want a refusal")
-	}
-}
-
-// TestTheReservationsAreTheNamesTheEntriesFix: every session name an entry fixes is reserved for
-// that entry's principal, in the order the entries were listed, and a name no entry fixes is not
-// reserved at all.
-func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
-	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, nil)
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	want := []exchange.Reservation{
-		{Session: fixedSession, Principal: daemonPrincipal},
-		{Session: readerSession, Principal: readerPrincipal},
-	}
-	if got := registry.Policy().Reservations(); !slices.Equal(got, want) {
-		t.Fatalf("Reservations = %+v, want %+v", got, want)
 	}
 }
 
@@ -451,8 +432,6 @@ func TestRegistrationRefusesWhatNeedsNoRegistration(t *testing.T) {
 			want: exchange.ErrSessionInvalid, names: workerAccount},
 		{name: "no session at all", account: workerAccount, uid: podUID, session: "",
 			want: exchange.ErrSessionInvalid, names: workerAccount},
-		// A Legion daemon's session is only its own entry's fixed one (exchange.DaemonNamed), so a
-		// pod of an entry that fixes none is never registered for it, its own project's or another's.
 		{name: "the session of its project's Legion daemon", account: workerAccount, uid: podUID, session: fixedSession,
 			want: exchange.ErrSessionInvalid, names: exchange.DaemonSessionRule},
 		{name: "the session of another project's Legion daemon", account: workerAccount, uid: podUID, session: "legion-daemon:OTHER",

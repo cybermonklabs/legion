@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  Plan responses can name a task block occurrence as block_id. Attestation requests
+  and responses can name the attested and attesting block IDs.
+time: 2026-12-21T11:27:15Z
+custom:
+    Issue: INFRA-3570-attestation-identity

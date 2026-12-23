@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Publish a `tick` on the project's worker event lane every five minutes. It names no issue, and
+  its `state_seq` is the highest state-lane sequence the daemon's outbox has published for the
+  project, recorded when the listener takes a state message, so a state row the listener refused
+  is never named. Its time and sequence are read together, so each tick says how far the state lane
+  had got at its time. A reader tells a stopped daemon, or a state lane that no longer publishes,
+  from a quiet project. While a tick waits and no try of it has been made, the tick that comes due
+  gives it the newer sequence and time rather than queueing a second; a tick a run has claimed
+  keeps its bytes for every try, and the tick that comes due queues one of its own.
+custom:
+  Issue: INFRA-979

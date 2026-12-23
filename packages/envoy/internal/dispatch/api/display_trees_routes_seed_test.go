@@ -630,9 +630,12 @@ func (w *driveWorld) publishPersonWords(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
+		// The server's relay sends the delivery intents the seeded posts commit, as cmd/dispatch
+		// wires Deps.Intents: the outbox publishes no event whose intents no relay sends.
 		outbox.New(outbox.Deps{
 			Store: w.raw, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
 			Listen: w.raw.Pool.Listener, RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
+			Intents: w.rig.served.background().RelayIntent,
 		}).Run(ctx)
 	}()
 	defer func() {

@@ -18,12 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// anchoredWriteSections is how many numbered sections the benchmark document holds, each with one
-// anchor slot and one free remark.
 const anchoredWriteSections = 80
 
-// anchoredWriteSection is the section every edit and upload rewrites, in the middle of the
-// document so its anchors lie on both sides of it.
 const anchoredWriteSection = 40
 
 var anchoredWriteActor = model.Actor{Kind: "user", ID: "alice"}
@@ -67,9 +63,6 @@ func BenchmarkAnchoredWrite(b *testing.B) {
 				b.ResetTimer()
 				for iteration := range b.N {
 					b.StopTimer()
-					// Each write rolls back: a committed one would leave the next iteration a
-					// document and an event log that grew, and every anchor refresh the write
-					// costs runs inside applyLive, before the commit, so the timer still covers it.
 					tx, err := fixture.service.store.Pool.Begin(context.Background())
 					if err != nil {
 						b.Fatal(err)
@@ -98,11 +91,6 @@ func anchoredClaim(section int) string {
 	return fmt.Sprintf("Anchored claim %03d covers the review", section)
 }
 
-// anchoredWriteMarkdown is a deterministic document of about 150 KB in numbered sections, each
-// with a heading, inline-marked paragraphs, a list, a table and a Go code block. Each section's
-// anchor slot moves between its last paragraph, a list item and a table cell, so the anchors
-// cover each kind of textblock, and its free remark stands in a paragraph no anchor covers, so a
-// write there changes no anchor's quote.
 func anchoredWriteMarkdown() string {
 	const filler = "The reviewers read this part against the previous draft and the logs from the " +
 		"staging run, and they agreed that the behaviour matches what the design describes for the " +
@@ -138,15 +126,9 @@ type anchoredWriteFixture struct {
 	service    *Service
 	artifactID string
 	anchors    int
-	// uploads are the document's own text with the middle section's free remark changed, two
-	// ways, so consecutive uploads never send the text the document already holds.
-	uploads []string
+	uploads    []string
 }
 
-// newAnchoredWriteFixture stores the document in a fresh database, as artifact creation does (the
-// seed and version 1 in one transaction), and anchors comments over anchors of its slots, spread
-// evenly, each written as the comment route writes one: MarkQuote, then the row carrying the
-// anchor MarkQuote returned, in one committed transaction.
 func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int) *anchoredWriteFixture {
 	b.Helper()
 	database := storetest.Open(b)
@@ -203,7 +185,6 @@ func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int) *anchor
 			if err != nil {
 				return err
 			}
-			// The comment's owner is the document's issue: a row names one owner (comments_one_owner).
 			_, err = tx.Exec(ctx, `
 				insert into comments (id, issue_key, author, body, anchor)
 				values ($1, 'BENCH-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
@@ -225,7 +206,6 @@ func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int) *anchor
 	return fixture
 }
 
-// commit runs write inside a transaction joined with Service.Join and commits it.
 func (f *anchoredWriteFixture) commit(b *testing.B, write func(ctx context.Context, tx pgx.Tx) error) {
 	b.Helper()
 	ctx := context.Background()
@@ -244,10 +224,6 @@ func (f *anchoredWriteFixture) commit(b *testing.B, write func(ctx context.Conte
 	}
 }
 
-// assertRefreshesNothing runs write once, rolled back, and fails unless it leaves exactly the
-// fixture's open rows with their ids and anchors as they were and appends no event: a fixture whose
-// stored anchors differ from what the document reads would time the refresh's row updates and
-// events rather than its finding every anchor's mark.
 func (f *anchoredWriteFixture) assertRefreshesNothing(b *testing.B, write func(context.Context, *anchoredWriteFixture, int) error) {
 	b.Helper()
 	ctx := context.Background()
@@ -272,7 +248,6 @@ func (f *anchoredWriteFixture) assertRefreshesNothing(b *testing.B, write func(c
 	}
 }
 
-// openRows is every open anchored comment's anchor by row id, and how many events the log holds.
 func (f *anchoredWriteFixture) openRows(b *testing.B, tx pgx.Tx) (map[string]string, int) {
 	b.Helper()
 	ctx := context.Background()

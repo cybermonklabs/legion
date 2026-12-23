@@ -68,34 +68,34 @@ func modelEntryNamed(key string, index int, model string) string {
 	return fmt.Sprintf("%s[%d] is %q", key, index, model)
 }
 
-// ListedModels are the models a role of an owner's plan may name: `models`, then the model of
-// each role of `roles` that `models` does not name yet, in the file's order. A deployment that set
-// a role's model before it listed models so lists that model, and a plan that names it is taken.
-// nil for a file that lists none and whose roles name none.
+// modelArgument reports whether model may stand as one argument of the agent's command line, as a
+// launch passes it after `--model`: it does not begin with "-", which the command would read as an
+// option of its own (`--resume=…`), and holds no white space, no control character, NUL among them,
+// and no format character, such as U+202E, which turns the text after it around where the model is
+// printed (unicode.IsSpace, unicode.IsControl, unicode.Cf). An entry of `models` that is not is
+// refused by its key and index, its value quoted only where it holds no token-shaped run
+// (modelEntryNamed, readModels); the reader takes every other word there, a token among them.
+func modelArgument(model string) bool {
+	return !strings.HasPrefix(model, "-") && !strings.ContainsFunc(model, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	})
+}
+
+// ListedModels are the models a role of an owner's plan may name: `models`, in the file's order,
+// as a list of its own; nil for a file that lists none.
 func (c Config) ListedModels() []string {
-	listed := slices.Clone(c.Models)
-	for _, role := range c.Roles {
-		if role.Model != "" && !slices.Contains(listed, role.Model) {
-			listed = append(listed, role.Model)
-		}
-	}
-	return listed
+	return slices.Clone(c.Models)
 }
 
 // ModelsShown is ListedModels as settings, `legion config check`, plan refusals and task-stop
 // reasons may print it: each model as written, or, where it holds a token's run
-// (redact.TokenShaped), its source key instead. An explicit model is `models entry <n>`, counted
-// from 1, and an inherited model is `roles.<name>.model` (Role.ModelShown), naming the first role
-// that lists it. Only the printing narrows, never the list a plan is judged by.
+// (redact.TokenShaped), `models entry <n>`, counted from 1, instead. Only the printing narrows,
+// never the list a plan is judged by.
 func (c Config) ModelsShown() []string {
 	models := c.ListedModels()
 	for i, model := range models {
-		switch {
-		case !redact.TokenShaped(model):
-		case i < len(c.Models):
+		if redact.TokenShaped(model) {
 			models[i] = fmt.Sprintf("models entry %d", i+1)
-		default:
-			models[i] = c.Roles[slices.IndexFunc(c.Roles, func(role Role) bool { return role.Model == model })].ModelShown()
 		}
 	}
 	return models

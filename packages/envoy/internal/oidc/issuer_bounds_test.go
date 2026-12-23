@@ -266,9 +266,9 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 		})
 	}
 	// A transport failure also releases a still-live arm.
-	transport := tokenTimeoutTransport{base: bodyHoldRoundTripFunc(func(*http.Request) (*http.Response, error) {
+	transport := NewArmedTransport(bodyHoldRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, io.ErrUnexpectedEOF
-	}), arm: later}
+	}), later, TokenTimeout)
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, answering.URL, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -330,6 +330,37 @@ func TestALazyVerifiersKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	cancel()
 	if calls := keyArms.recorded(); len(calls) != 1 || calls[0].bound != DefaultKeysFetchTimeout || !bounded || !deadline.Equal(calls[0].deadline) {
 		t.Fatalf("keys NewKeys armed: the arm was given %+v and the read ends at %v (bounded %t), want one call with DefaultKeysFetchTimeout and the read at its deadline", calls, deadline, bounded)
+	}
+}
+
+func TestADirectKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
+	oneArm, clearedArm := new(recordingArm), new(recordingArm)
+	for _, test := range []struct {
+		name    string
+		arms    *recordingArm
+		options []LazyOption
+		armed   bool
+	}{
+		{name: "no option", arms: new(recordingArm)},
+		{name: "one arm", arms: oneArm, options: []LazyOption{WithWaitArm(oneArm.arm)}, armed: true},
+		{name: "nil restores the production bound", arms: clearedArm, options: []LazyOption{WithWaitArm(clearedArm.arm), WithWaitArm(nil)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			keys := NewKeysAt("https://issuer.example/keys", test.options...)
+			before := time.Now()
+			ctx, cancel := keys.fetchContext(context.Background())
+			after := time.Now()
+			deadline, bounded := ctx.Deadline()
+			cancel()
+			calls := test.arms.recorded()
+			if test.armed {
+				if len(calls) != 1 || calls[0].bound != DefaultKeysFetchTimeout || !bounded || !deadline.Equal(calls[0].deadline) {
+					t.Fatalf("direct keys: arm calls %+v, read deadline %v (bounded %t), want one call with DefaultKeysFetchTimeout and the arm's deadline", calls, deadline, bounded)
+				}
+			} else if len(calls) != 0 || !bounded || deadline.Before(before.Add(DefaultKeysFetchTimeout)) || deadline.After(after.Add(DefaultKeysFetchTimeout)) {
+				t.Fatalf("direct keys: arm calls %+v, read deadline %v (bounded %t), want no arm call and DefaultKeysFetchTimeout (%s) from the read's start", calls, deadline, bounded, DefaultKeysFetchTimeout)
+			}
+		})
 	}
 }
 

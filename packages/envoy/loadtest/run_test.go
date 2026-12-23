@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestAForeignRunsMetaHoldsNoTokenOrPassword: under -allow-foreign the URLs are flags and the
-// tokens come from files, and meta.json records them as the normalized flag list: each token file
-// as its path alone, each URL without its userinfo, the user too, since nats.go takes a user with
-// no password as the auth token; a comma-separated -nats server list loses every element's, and
-// -pg is recorded from pgx's own parse as its hosts, ports and database alone. A -pg that sets a
-// password is refused before a run records anything (readCredentials), and the cases below that
-// give one hold the redactor itself to every spelling of it, since a URL read from -pg-file is
-// recorded through the same redactEndpoint. Neither meta.json nor the log holds a token, a
-// password or a NATS token user.
 func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 	t.Setenv("LOADTEST_ROOT", t.TempDir())
 	isolatePG(t)
@@ -35,15 +26,7 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 	}
 	for _, c := range []struct {
 		args, want []string
-		// Fragments of a case's own credentials, found in no output. meta.json and the log
-		// also hold text this machine supplies: the temporary root's path, the CPU model, the
-		// kernel release, and the login name and the resolver's address in pgx's connect
-		// error. Only the root's path changes between runs, in one run of decimal digits -
-		// os.MkdirTemp writes a uint32, so at most ten of them, between the test's name and a
-		// "/" - so every fragment here holds a character that is not a digit, or more than
-		// ten digits. A shorter run of digits, "123", matched that path by chance and failed
-		// the test at random on any pull request.
-		secrets []string
+		secrets    []string
 	}{
 		{
 			args: []string{"-allow-foreign", "-token-file", agentFile, "--listener-token-file=" + listenerFile, "-name", "-token", "-pg", pg},
@@ -64,12 +47,10 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			},
 		},
 		{
-			// A -nats URL whose user is the NATS token.
 			args: []string{"-allow-foreign", "-token-file", agentFile, "-listener-token-file", listenerFile, "-nats", "nats://" + natsToken + "@127.0.0.1:3"},
 			want: []string{"-allow-foreign=true", "-listener-token-file=" + listenerFile, "-nats=nats://127.0.0.1:3", "-token-file=" + agentFile},
 		},
 		{
-			// A -nats server list and a -pg host list, credentials in more than the first element.
 			args: []string{
 				"-allow-foreign", "-token-file", agentFile, "-listener-token-file", listenerFile,
 				"-nats", "nats://" + natsToken + "@127.0.0.1:3,nats://loadgen:" + password + "@127.0.0.1:6",
@@ -81,10 +62,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			},
 		},
 		{
-			// A -pg password or password parameter with a comma, which pgx reads whole: the
-			// value is one URL, not a list, and no fragment of the password is recorded. The
-			// password starts with digits, which net/url reads as a port, so a redactor built
-			// on net/url parses this value and records the fragment instead of refusing it.
 			args:    foreignPG("postgres://u:58302917406,zx-9k@h/db"),
 			want:    recordedPG("postgres://h:5432/db"),
 			secrets: []string{"58302917406", "zx-9k"},
@@ -100,8 +77,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			secrets: []string{"zq7-vk3", "63019458277", "mn5-jd"},
 		},
 		{
-			// pgx ends the userinfo at the first @ before any /, so a # or ? in the password
-			// stays in it, where net/url would read a fragment or a query.
 			args:    foreignPG("postgres://u:#hush-6rw3@h/db"),
 			want:    recordedPG("postgres://h:5432/db"),
 			secrets: []string{"hush-6rw3"},
@@ -117,8 +92,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			secrets: []string{"74120596338", "vr4-mq7"},
 		},
 		{
-			// pgx splits the query at & alone and reads no fragment, so ; and # stay in the
-			// password parameter; sslpassword is a secret too.
 			args:    foreignPG("postgres://h/db?sslmode=disable&password=ws4-kd9;jt6-pb"),
 			want:    recordedPG("postgres://h:5432/db"),
 			secrets: []string{"ws4-kd9", "jt6-pb"},
@@ -145,7 +118,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			t.Fatalf("%q parsed to token file %q, listener token file %q: the test does not pass the tokens", c.args, ef.tokenFile, ef.listenerTokenFile)
 		}
 		var logged logtest.Buffer
-		// The endpoints hold the tokens as readCredentials reads them out of the two files.
 		cfg := runConfig{
 			name: *name, allowForeign: true, boxBusyBefore: 0, args: recordedArgs(fs),
 			ep: endpoints{pg: ef.pg, token: agent, listenerToken: listener, pids: map[string]int{}},
@@ -166,9 +138,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 	}
 }
 
-// TestMetaRecordsTheLoopListenersWithoutCredentials: -loop-listeners is a list of listener URLs,
-// and meta.json records every element of it without its userinfo, as it records the endpoint
-// flags (TestAForeignRunsMetaHoldsNoTokenOrPassword).
 func TestMetaRecordsTheLoopListenersWithoutCredentials(t *testing.T) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.String("loop-listeners", "", "")

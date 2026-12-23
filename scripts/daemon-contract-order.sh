@@ -73,10 +73,6 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n $rev ]] || usage
 
-# The paths below are the repository's, from the top of its working tree, while ls-tree and
-# diff-tree take a pathspec, and ls-tree prints names, relative to the directory git runs in. So
-# the script reads from the top wherever it is started: started in packages/daemon, those reads
-# would find no entry and print `v1:` alone.
 top=$(git rev-parse --show-toplevel) || die "not in a git checkout"
 cd "$top"
 
@@ -90,9 +86,6 @@ trap 'rm -rf -- "$work"' EXIT
 git rev-list "$head" >"$work/held"
 git rev-list --first-parent "$tip" >"$work/main"
 
-# A shallow clone's history ends at the commits its shallow file lists, each of which names in
-# its own object the parents the clone does not hold. Every commit <rev> holds is read below,
-# directly or as an ancestor of B, so one such cut among them makes the list short.
 shallow=$(git rev-parse --git-path shallow)
 if [[ -s $shallow ]]; then
   cuts=$(grep -Fx -f "$shallow" "$work/held") || [[ $? == 1 ]]
@@ -107,8 +100,6 @@ fi
 base=$(grep -m1 -Fx -f "$work/held" "$work/main") ||
   die "${rev} holds no commit of ${main}'s first-parent line"
 
-# entries <commit>: the ids of the entries the commit holds, in id order, one a line; two
-# entries of one id are refused, since a build could not tell which a stamp's id names.
 entries() {
   git ls-tree --name-only "$1" "$api/" | sed -En "s#${entry}#\\1#p" | sort >"$work/ids"
   local twice
@@ -117,10 +108,6 @@ entries() {
   cat "$work/ids"
 }
 
-# added: reads `<commit> <parent>` lines, oldest first, and prints the id of each entry each
-# commit adds against that parent, a commit's in id order. A line of a commit alone is a root,
-# read against the empty tree. diff-tree heads each commit's names with its id, which awk turns
-# into the commit's rank.
 added() {
   git diff-tree --stdin --root -r --no-renames --name-only --diff-filter=A -- "$api/" |
     awk '/^[0-9a-f]+$/ { commit++; next } { print commit, $0 }' |

@@ -386,6 +386,38 @@ func TestPrioritiesRead(t *testing.T) {
 	}
 }
 
+// TestThePrioritiesReadCountsWorkWhenNoPriorityIsLive deletes the only live priority of a
+// deployment whose in-flight issue advances it: the issue is then work under no priority, which
+// both the whole read and the summary still count.
+func TestThePrioritiesReadCountsWorkWhenNoPriorityIsLive(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "CORE")
+	createTestPriority(t, handler, map[string]any{
+		"id": "only-goal", "title": "Only goal", "description": "The one priority.", "owner": "alice",
+	}, "alice")
+	issue := seedPriorityIssue(t, handler, "CORE", "Work under the only goal", "in_progress", "", []string{"only-goal"})
+	if deleted := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/only-goal", nil, "alice"); deleted.Code != http.StatusNoContent {
+		t.Fatalf("delete only-goal: status=%d body=%s", deleted.Code, deleted.Body.String())
+	}
+
+	full := readPriorities(t, handler, "")
+	if len(full.Priorities) != 0 {
+		t.Fatalf("the read draws %v, want no priority once the only one is deleted", priorityIDsOf(full))
+	}
+	if full.WorkUnderNoPriority.Count != 1 {
+		t.Fatalf("the work in flight under no priority = %d, want 1", full.WorkUnderNoPriority.Count)
+	}
+	if got := faultKeys(full.WorkUnderNoPriority.Issues); !slices.Equal(got, []string{issue}) {
+		t.Fatalf("the work under no priority lists %v, want [%s]", got, issue)
+	}
+
+	summary := readPriorities(t, handler, "summary=true")
+	if summary.WorkUnderNoPriority.Count != 1 {
+		t.Fatalf("the summary counts %d issues in flight under no priority, want 1", summary.WorkUnderNoPriority.Count)
+	}
+}
+
 // readPriorities reads GET /api/v1/priorities with the query the caller names.
 func readPriorities(t *testing.T, handler http.Handler, query string) displaymodel.Priorities {
 	t.Helper()

@@ -71,7 +71,6 @@ var defaultPorts = map[string]string{"http": ":80", "https": ":443"}
 // origin is raw's scheme and host as SameOrigin compares them, and whether raw has an origin.
 func origin(raw string) (string, bool) {
 	u, err := url.Parse(raw)
-	// url.Parse lowers the scheme itself.
 	if err != nil || defaultPorts[u.Scheme] == "" || u.Host == "" || (u.Path != "" && u.Path != "/") {
 		return "", false
 	}

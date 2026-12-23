@@ -145,7 +145,7 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 // earliest start held for an agent no running step holds starts. The engine raises it after the
 // starts the fact's settle made are given (SettleFact), so a start the settle made has waited
 // behind each start held for its agent already, and holds that agent no more, before the hand-on
-// reads it (the held release, Cores/Workflow/HeldRelease.lean). An issue the record does not hold
+// reads it. An issue the record does not hold
 // hands nothing on, and neither does a record key that is no issue key. key names the fact's settle
 // of issue; the event spends no key (Core.Spent). Its source time is the engine's clock as it
 // raises it (Engine.Now).

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -40,7 +41,7 @@ func TestEvictedHeldTopicDoesNotPublishWhenClaimReadFails(t *testing.T) {
 	runner := &outbox{supervisor: sup, project: "legion", log: quietLogger(), notices: publisher}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	_, err = runner.publishTo(cancelled, notify.RoleTopicPrefix+string(token), "message", "payload", "dedupe")
+	_, err = runner.publishTo(cancelled, record.OutboxRow{}, notify.RoleTopicPrefix+string(token), "message", "payload", "dedupe")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("publication after the claim read failed = %v, want context cancellation", err)
 	}

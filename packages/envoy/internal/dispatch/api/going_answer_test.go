@@ -422,8 +422,9 @@ func TestGoingRequestUnderOneKeyRecordsOneRun(t *testing.T) {
 // TestGoingAnswerWritesOneBarCardRecord: a run of the answer route logs one run record
 // (modelrun.Log) once the answerer returns, beside the records of Rewrite and Define: its aid is
 // bar-card, and it names the run, the build this server was built from, that the run answered,
-// and the tokens the provider reported its model call used. The same reader of the log finds no
-// record of Rewrite's, which this server never ran, so it tells the aids apart.
+// and the tokens the provider reported its model call used. It holds no first piece and no queue
+// time, which a card's run does not measure. The same reader of the log finds no record of
+// Rewrite's, which this server never ran, so it tells the aids apart.
 func TestGoingAnswerWritesOneBarCardRecord(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -454,6 +455,11 @@ func TestGoingAnswerWritesOneBarCardRecord(t *testing.T) {
 	for field, value := range want {
 		if records[0][field] != value {
 			t.Errorf("the bar-card record's %s is %q, want %q: %v", field, records[0][field], value, records[0])
+		}
+	}
+	for _, unmeasured := range []string{"first_piece_ms", "queued_ms"} {
+		if value, held := records[0][unmeasured]; held {
+			t.Errorf("the bar-card record holds %s=%s, which a card's run does not measure: %v", unmeasured, value, records[0])
 		}
 	}
 	if rewrites := runRecords(t, logged, "rewrite"); len(rewrites) != 0 {

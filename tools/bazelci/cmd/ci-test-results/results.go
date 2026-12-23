@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/results"
 )
 
-// A run attempt's result report (the artifact ci-results-<attempt> of ci.yaml's test-results job):
-// report.json names the run, each leg artifact read and each source left unread; rows.jsonl holds
-// one sourceRow for each TestResult of each invocation read.
 const (
 	reportFile   = "report.json"
 	rowsFile     = "rows.jsonl"
@@ -31,11 +28,8 @@ const (
 	legPrefix    = "bazel-bep-"
 )
 
-// legRuns are the invocation directories of a leg's artifact that hold a bazel test's build
-// events: the ordinary run's, and the daily pair's run from nothing (.github/scripts/ci-leg.sh).
 var legRuns = []string{"ordinary", "fresh"}
 
-// runIdentity is the run a row belongs to, as GitHub's API names it.
 type runIdentity struct {
 	ID             int64  `json:"id"`
 	Attempt        int    `json:"attempt"`
@@ -47,7 +41,6 @@ type runIdentity struct {
 	Workflow       string `json:"workflow"`
 }
 
-// artifactIdentity is an artifact as GitHub's API lists it.
 type artifactIdentity struct {
 	ID        int64     `json:"id"`
 	Name      string    `json:"name"`
@@ -59,7 +52,6 @@ func identityOf(a gh.Artifact) artifactIdentity {
 	return artifactIdentity{ID: a.ID, Name: a.Name, Digest: a.Digest, CreatedAt: a.CreatedAt}
 }
 
-// jobIdentity is the job that uploaded a leg's artifact: Token is the artifact's <job>-<leg>.
 type jobIdentity struct {
 	Token      string   `json:"token"`
 	ID         int64    `json:"id,omitempty"`
@@ -68,7 +60,6 @@ type jobIdentity struct {
 	Labels     []string `json:"labels,omitempty"`
 }
 
-// invocationIdentity is one bazel test of a leg: its directory in the artifact and what its rows say.
 type invocationIdentity struct {
 	Run      string   `json:"run"`
 	UUID     string   `json:"uuid"`
@@ -78,8 +69,6 @@ type invocationIdentity struct {
 	Failed   int      `json:"failed"`
 }
 
-// sourceRow is one row with where it came from. Report is the ci-results artifact that published
-// it, which the daily reading adds.
 type sourceRow struct {
 	Target     string             `json:"target"`
 	Run        runIdentity        `json:"run"`
@@ -90,29 +79,22 @@ type sourceRow struct {
 	results.Row
 }
 
-// unreadSource is a source the reading could not read, and why. Source is the catalog source's id
-// (collection.go) when it is one; an invocation of a leg read has none.
 type unreadSource struct {
 	Source     string           `json:"source,omitempty"`
 	Run        int64            `json:"run"`
 	Attempt    int              `json:"attempt"`
 	Artifact   artifactIdentity `json:"artifact"`
 	Invocation string           `json:"invocation,omitempty"`
-	// Final says no later read can read it: its contents are what they are (a log cut short, no
-	// compact log, a run cancelled before its report). Final or not, an unread source leaves a
-	// reading incomplete.
-	Final  bool   `json:"final"`
-	Reason string `json:"reason"`
+	Final      bool             `json:"final"`
+	Reason     string           `json:"reason"`
 }
 
-// reportSource is one leg artifact read, with its job and the invocations read from it.
 type reportSource struct {
 	Artifact    artifactIdentity     `json:"artifact"`
 	Job         jobIdentity          `json:"job"`
 	Invocations []invocationIdentity `json:"invocations"`
 }
 
-// resultReport is report.json.
 type resultReport struct {
 	Schema  int            `json:"schema"`
 	Run     runIdentity    `json:"run"`
@@ -120,14 +102,12 @@ type resultReport struct {
 	Unread  []unreadSource `json:"unread"`
 }
 
-// reportMetadata is what GitHub's API says of the run attempt a report is made for.
 type reportMetadata struct {
 	Run       runIdentity   `json:"run"`
 	Artifacts []gh.Artifact `json:"artifacts"`
 	Jobs      []gh.Job      `json:"jobs"`
 }
 
-// fetchMetadata reads the run attempt, its artifacts and its jobs through the API.
 func fetchMetadata(ctx context.Context, client *gh.Client, repository string, run int64, attempt int) (reportMetadata, error) {
 	r, err := client.Attempt(ctx, run, attempt)
 	if err != nil {
@@ -151,8 +131,6 @@ func fetchMetadata(ctx context.Context, client *gh.Client, repository string, ru
 	return meta, nil
 }
 
-// jobName is the name GitHub gives the matrix job whose leg uploads bazel-bep-<job>-<leg>:
-// "<job> (<leg>)". A token with no leg names no job.
 func jobName(token string) string {
 	i := strings.LastIndexByte(token, '-')
 	if i < 0 {
@@ -161,7 +139,6 @@ func jobName(token string) string {
 	return token[:i] + " (" + token[i+1:] + ")"
 }
 
-// jobOf is the job whose matrix leg uploaded the artifact bazel-bep-<job>-<leg>.
 func jobOf(token string, jobs []gh.Job) jobIdentity {
 	id := jobIdentity{Token: token}
 	name := jobName(token)
@@ -173,10 +150,6 @@ func jobOf(token string, jobs []gh.Job) jobIdentity {
 	return id
 }
 
-// buildReport reads the leg artifacts that legs holds, each bazel-bep-<job>-<leg> as
-// actions/download-artifact unpacked it, for the run attempt meta names. A leg artifact of the
-// run that legs does not hold, an invocation directory with no compact log, and one whose build
-// events and log cannot be read together are unread, each with its reason.
 func buildReport(legs string, meta reportMetadata) (*resultReport, []sourceRow, error) {
 	report := &resultReport{Schema: reportSchema, Run: meta.Run, Sources: []reportSource{}, Unread: []unreadSource{}}
 	var rows []sourceRow
@@ -222,7 +195,6 @@ func buildReport(legs string, meta reportMetadata) (*resultReport, []sourceRow, 
 	return report, rows, nil
 }
 
-// writeLegsReport writes the report of the legs into out.
 func writeLegsReport(legs string, meta reportMetadata, out string) error {
 	report, rows, err := buildReport(legs, meta)
 	if err != nil {
@@ -256,7 +228,6 @@ func writeRows(name string, rows []sourceRow) error {
 	return os.WriteFile(name, buf.Bytes(), 0o644)
 }
 
-// readRows reads dir's rows.jsonl.
 func readRows(dir string) ([]sourceRow, error) {
 	f, err := os.Open(filepath.Join(dir, rowsFile))
 	if err != nil {
@@ -266,8 +237,6 @@ func readRows(dir string) ([]sourceRow, error) {
 	return decodeRows(f)
 }
 
-// inputRows are the rows of a report or interval directory, or each row once of every interval of
-// a collection, or of a reading's artifact's collection/.
 func inputRows(dir string) ([]sourceRow, error) {
 	dir = collectionDirOf(dir)
 	if _, err := os.Stat(filepath.Join(dir, collectionFile)); err != nil {
@@ -306,9 +275,6 @@ func decodeRows(r io.Reader) ([]sourceRow, error) {
 	return rows, scanner.Err()
 }
 
-// keyFaults names each row whose key breaks R7's rule: an executed row holds a whole key, a row a
-// remote or disk cache served holds its logged spawn's key, and a row the local action cache
-// served holds none.
 func keyFaults(rows []sourceRow) []string {
 	var faults []string
 	for _, r := range rows {
@@ -327,10 +293,6 @@ func keyFaults(rows []sourceRow) []string {
 	return faults
 }
 
-// reportCommand is `report --input <dir> --out <dir> [--metadata <file>]`: the run attempt's
-// result report of the bazel-bep-* artifacts downloaded under --input. Without --metadata it
-// reads the attempt from GitHub's API with GITHUB_TOKEN, as GITHUB_REPOSITORY, GITHUB_RUN_ID and
-// GITHUB_RUN_ATTEMPT name it, and keeps what it read as metadata.json.
 func reportCommand(ctx context.Context, args []string) (int, error) {
 	flags := flag.NewFlagSet("report", flag.ContinueOnError)
 	legs := flags.String("input", "", "the directory of the run's downloaded bazel-bep-* artifacts")
@@ -400,9 +362,6 @@ func readReport(dir string) (*resultReport, error) {
 	return &r, nil
 }
 
-// rowsCommand is `rows --input <dir> [--run <id>]` and `keys --input <dir> [--run <id>]`: the
-// rows of a report, an interval or a collection as JSON lines, or their key counts and faults;
-// keys exits 1 on a fault.
 func rowsCommand(name string, args []string) (int, error) {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	input := flags.String("input", "", "a report, interval or collection directory")

@@ -154,10 +154,9 @@ func judgeOutage(args []string) (verdict, error) {
 	if err := flags.Parse(args); err != nil {
 		return v, err
 	}
-	if *restarted-*seeded > int64(*ttl-30*time.Second) {
-		v.invalid = fmt.Sprintf("NATS came back %s after the records were written, too close to their %s lifetime for the list to be whole", time.Duration(*restarted-*seeded).Round(time.Second), *ttl)
-		return v, nil
-	}
+	// Expiry can explain a missing recovery sample, but it cannot invalidate
+	// the samples we did observe during the outage or a complete recovery.
+	expiryCanMaskRecovery := *restarted-*seeded > int64(*ttl-*within)
 	sets, err := newExpectation(*spec, *spec)
 	if err != nil {
 		return v, err
@@ -210,6 +209,9 @@ func judgeOutage(args []string) (verdict, error) {
 			v.invalid = fmt.Sprintf("GET %s: %d polls within the bound and %d past it: the polls missed the outage", listPaths[list], served, refused)
 		}
 		switch {
+		case recovered == 0 && expiryCanMaskRecovery:
+			v.invalid = fmt.Sprintf("GET %s: no complete recovery, and NATS came back %s after the records were written, too close to their %s lifetime",
+				listPaths[list], time.Duration(*restarted-*seeded).Round(time.Second), *ttl)
 		case recovered == 0:
 			v.fail("GET %s never answered the whole bucket after NATS came back", listPaths[list])
 		case recovered-*restarted > int64(*within):

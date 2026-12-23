@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/registry_test.go
 //go:build linux
 
 package helper
@@ -97,7 +96,6 @@ func fakeTree(parents map[int]int) func(int) (int, error) {
 func TestRootIsTheNearestEnclosingSession(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry(filepath.Join(t.TempDir(), "sessions.json"))
-	// 100 (outer root) -> 200 (inner root) -> 300; 150 -> 100 only.
 	reg.parent = fakeTree(map[int]int{300: 200, 200: 100, 150: 100, 100: 1})
 	outer, _ := newSession(100, 1, "h:100:1", "", nil, nil)
 	inner, _ := newSession(200, 1, "h:200:1", "", nil, nil)
@@ -128,7 +126,6 @@ func TestRootIsTheNearestEnclosingSession(t *testing.T) {
 func TestAdmitRootRefusesARootAboveALiveSession(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry(filepath.Join(t.TempDir(), "sessions.json"))
-	// 50 -> 100 (a tmux server, say) -> 201, 202 (live roots) and 300 (in no session).
 	reg.parent = fakeTree(map[int]int{201: 100, 202: 100, 300: 100, 100: 50, 50: 1})
 	first, _ := newSession(201, 1, "h:201:1", "", nil, nil)
 	second, _ := newSession(202, 1, "h:202:1", "", nil, nil)
@@ -178,8 +175,6 @@ func TestSaveAndLoadRecordsCarryNoKey(t *testing.T) {
 		t.Fatalf("the record must not carry key material: %s", data)
 	}
 	recs, err := LoadRecords(path)
-	// The boot id is on every saved record: it is what makes the pid and the start ticks name
-	// one process incarnation across a reboot (Registry.SameBoot).
 	want := Record{PID: 4242, StartTicks: 99, BootID: reg.bootID, RuntimeID: "h:4242:99", EnrollmentID: "enr-1"}
 	if err != nil || len(recs) != 1 || !reflect.DeepEqual(recs[0], want) {
 		t.Fatalf("records: %+v %v, want %+v", recs, err, want)
@@ -253,9 +248,6 @@ func TestStateFollowsEnrollment(t *testing.T) {
 		t.Fatal("a lapse must reopen ready, so a register --wait waits for the re-enrollment")
 	default:
 	}
-	// The record keeps the lapsed id in its own field until the revoke lands, separately
-	// from the live one, so a restart can tell an enrollment the key holds from one it only
-	// has to end.
 	if got := sess.identity().LapsedID; got != "enr-2" {
 		t.Fatalf("the record keeps the lapsed id until its revoke: %q", got)
 	}

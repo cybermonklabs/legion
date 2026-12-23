@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
-// main is the branch a local run checks against: main as the remote has it.
 const main = "origin/main"
 
 // TestRegistryMoves checks the declared Bazel comparison. CI selects head or merged-range
@@ -45,8 +44,6 @@ func TestRegistryMoves(t *testing.T) {
 	t.Logf("checked registry maps [%s] at %s against %s", strings.Join(report.Moves, " "), report.Head, report.Base)
 }
 
-// registryReport checks the live checkout for native Go runs. With no registry mode it uses
-// origin/main. Report fixtures can name a mode and both endpoints explicitly.
 func registryReport(ctx context.Context) (check.Report, error) {
 	mode, named := os.LookupEnv("REGISTRY_MODE")
 	if !named {

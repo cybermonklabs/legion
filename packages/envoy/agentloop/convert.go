@@ -262,22 +262,23 @@ const cacheableChars = 2048
 // it. A history every message of which ends in reasoning goes unmarked, and where Input is not
 // empty the newest message's mark, which the run places itself, is then the call's only one.
 // Where Input is empty the newest message is that same history message, whose mark the
-// provider drops as well, and the call carries no mark at all. These three marks and the
-// newest message's are the four Anthropic allows, and the run places them unless the caller
-// turns them off with Request.NoCache.
-func markAnthropicHistory(messages []provider.Message, history int) {
+// provider drops as well, and the call carries no mark at all. most is how many marks the
+// history may take, which with the newest message's are the four Anthropic allows: three, or
+// two where the run marks the system prompt as well (Request.CacheSystem). The run places them
+// unless the caller turns them off with Request.NoCache.
+func markAnthropicHistory(messages []provider.Message, history, most int) {
 	end := markable(messages, history)
-	if end < 0 {
+	if end < 0 || most < 1 {
 		return
 	}
 	markCache(messages, end)
 	question := lastQuestion(messages, end)
-	if question < 0 || !cacheable(messages[:question+1]) {
+	if most < 2 || question < 0 || !cacheable(messages[:question+1]) {
 		return
 	}
 	markCache(messages, question)
 	before := markable(messages, question)
-	if before < 0 || !cacheable(messages[:before+1]) {
+	if most < 3 || before < 0 || !cacheable(messages[:before+1]) {
 		return
 	}
 	markCache(messages, before)

@@ -54,8 +54,13 @@ func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (
 	return check, nil
 }
 
-// UnappliedRequiredMigrations reports the required versions not recorded in tx's
-// snapshot. A store census needs their schema, not the optional indexes.
+// UnappliedRequiredMigrations answers the version of every required migration this binary embeds
+// that schema_migrations, read in tx, records no row of, in version order: every one of them, the
+// baseline and the files it names among them, where the table does not exist yet
+// (pgmigrate.RecordedVersions). It leaves out the optional indexes (deferredIndexVersion): a store
+// census needs the required migrations' schema, not those indexes. It writes nothing, so the
+// census asks it in its own read-only snapshot rather than probing a table or a column of one
+// migration.
 func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {

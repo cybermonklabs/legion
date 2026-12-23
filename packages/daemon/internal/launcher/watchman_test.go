@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // watchmanHelperEnv carries TestWatchmanHelper's plan, and marks the helper child TestMain runs with
@@ -375,6 +377,40 @@ func TestALauncherServesNoWatchmanWhereThePodHasNoIssueWorkspace(t *testing.T) {
 				t.Errorf("serveWatchman = %q, log %q; want no socket and a line holding %q", sock, log.String(), tc.says)
 			}
 		})
+	}
+}
+
+// A virtual-mode pod's launcher serves no watchman: its workspace is under the virtual root, and a
+// virtual workspace's working copy runs no file monitor. The workspace here is a real checkout of
+// the layout that sits under the test's virtual root, so a launcher with no such check reads it as
+// an issue workspace and goes on to watchman: only the check gives the virtual reason.
+func TestALauncherServesNoWatchmanForAVirtualWorkspace(t *testing.T) {
+	// Not parallel: it writes the package variables containerInit, virtualRoot and virtualStateDir.
+	useContainerInit(t, true)
+	root := namespaceScratch(t, "")
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := newReadFixture(t, root, home)
+	if _, err := workspace.WorkspaceOf(f.ws); err != nil {
+		t.Fatalf("control: the fixture's checkout %s is no issue workspace (%v), so a launcher would stop before watchman without the virtual check", f.ws, err)
+	}
+	useVirtualPaths(t, filepath.Dir(filepath.Dir(filepath.Dir(f.ws))), filepath.Join(root, "state"))
+	// With no watchman on PATH, a launcher with no virtual check stops at "the image has no
+	// watchman" rather than starting one, so the test still fails there and starts nothing.
+	t.Setenv("PATH", t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	log := &lockedBuffer{}
+	sock, done := serveWatchman(ctx, Config{RolesDir: t.TempDir(), Workspace: f.ws, WatchmanDir: t.TempDir()}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
+	select {
+	case <-done:
+	default:
+		t.Fatalf("a launcher that serves no watchman left its loop running")
+	}
+	if want := "launcher: watchman: off reason=the workspace " + strconv.Quote(f.ws) + " is a virtual workspace"; sock != "" || !strings.Contains(log.String(), want) {
+		t.Errorf("serveWatchman = %q, log %q; want no socket and a line holding %q", sock, log.String(), want)
 	}
 }
 

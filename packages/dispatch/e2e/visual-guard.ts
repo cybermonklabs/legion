@@ -82,7 +82,7 @@ const isWildcard = (segment: string): boolean => segment.startsWith("{") && segm
  *  the most specific, read segment by segment with a literal over a wildcard - the precedence Go's
  *  ServeMux gives the route table, where `/api/v1/asks/open` serves that path and
  *  `/api/v1/asks/{id}` every other. */
-export function routeOf(path: string): string | undefined {
+function routeOf(path: string): string | undefined {
   const segments = path.split("/");
   let best: readonly string[] | undefined;
   for (const route of getRoutes) {
@@ -120,7 +120,7 @@ export function unlistedShotReads(reads: ReadonlySet<string>): string[] {
 }
 
 /** Whether the list names the live view kind `kind`. */
-export function isShotView(kind: string): boolean {
+function isShotView(kind: string): boolean {
   return listedViews.includes(kind);
 }
 

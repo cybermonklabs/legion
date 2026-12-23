@@ -192,7 +192,6 @@ func TestSharedInputsSelectEveryModel(t *testing.T) {
 }
 
 func TestToolChangesSelectModelsThatUseThem(t *testing.T) {
-	// The catalog's Go tests need their modules: an unreadable workspace selects its model.
 	root := moduleRoot(t)
 	bin := t.TempDir()
 	files := map[string]string{
@@ -212,7 +211,6 @@ esac
 			t.Fatal(err)
 		}
 	}
-	// Reading a Go test's workspace runs go, so keep its directory and no other.
 	goBin, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatal(err)
@@ -393,7 +391,6 @@ func TestRunRefusesInvalidSelections(t *testing.T) {
 func TestPackageListingKeepsTestEmbedsAndTags(t *testing.T) {
 	root := t.TempDir()
 	module := filepath.Join(root, "mod")
-	// go list names directories that exist, which the listing resolves.
 	for _, dir := range []string{"mod/check", "mod-other/packages"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			t.Fatal(err)

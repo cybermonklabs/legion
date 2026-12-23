@@ -1,0 +1,44 @@
+[
+  {
+    "name": "ci",
+    "status": "completed",
+    "conclusion": "failure",
+    "steps": [
+      { "name": "Set up job", "status": "completed", "conclusion": "success" },
+      {
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      { "name": "Find the comparison base", "status": "completed", "conclusion": "success" },
+      {
+        "name": "Run ./.github/actions/setup-bazel",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Select affected targets with bazel-diff",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      { "name": "Build and test", "status": "completed", "conclusion": "failure" },
+      { "name": "Collect failed test reports", "status": "completed", "conclusion": "success" },
+      {
+        "name": "Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run ./.github/actions/setup-bazel",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      { "name": "Complete job", "status": "completed", "conclusion": "success" }
+    ]
+  }
+]

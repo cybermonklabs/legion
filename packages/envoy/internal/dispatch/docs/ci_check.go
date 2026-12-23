@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// The five rules a `check` block carrying `ci_check` keeps, in the order CICheckRuleIn reads them.
-// Such a check is proved by the GitHub check run its `ci_check` names, so no role runs it.
 const (
 	ciCheckRuleSelfDependent   = "ci_check names merge-bot or merge-window, which proves no check: its run waits on the decision it would gate"
 	ciCheckRuleRun             = "a check proved by CI carries no run"
@@ -29,22 +27,12 @@ const (
 	ciCheckRuleRecorded        = "this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one"
 )
 
-// ciCheckRuleCIOK refuses a check whose `ci_check` names ci-ok (contracts.NamesCIOK) that the
-// document did not already hold on that block: a document write's refusal, over the tree before the
-// write (refuseCICheckText), and settlement's repair, over the newest version written before
-// contracts.CIOKEvidenceEnd (reconcileCICheckBlocks), which removes every such ci_check that
-// version did not hold, whoever wrote it, a browser or an API write a release before this one took.
-// It is no rule of the five: a check that carried ci-ok before that instant keeps it, and the
-// results read decides what its runs prove.
 const ciCheckRuleCIOK = "ci_check names the job that runs the check, never ci-ok, which judges every job of a run and passes on a run that tested nothing"
 
-// introducesCIOK reports whether check names ci-ok in `ci_check` where held, the `ci_check` the
-// version before the write held on the same block ("" for none), was not that name.
 func introducesCIOK(check CheckAttributes, held string) bool {
 	return contracts.NamesCIOK(check.CICheck) && check.CICheck != held
 }
 
-// ci_repo scopes an ordinary or CI-derived check to one GitHub repository.
 const ciRepoRuleRepository = "ci_repo names one GitHub repository as owner/repo"
 
 // CheckWhenBeforeMerge is the `when` a check proved by CI takes, and the default of a check that
@@ -70,9 +58,6 @@ type CheckAttributes struct {
 	Program         string
 }
 
-// ruled is check with only the attributes the rules read, those of a check CI proves and
-// `ci_repo`, so a change of a mark alone, which no rule reads, leaves a block one that a write
-// does not introduce (refuseCICheckBlocks), and a change of `ci_repo` alone introduces it.
 func (check CheckAttributes) ruled() CheckAttributes {
 	check.Subject, check.Program = "", ""
 	return check
@@ -109,8 +94,6 @@ func CarriesCICheck(check CheckAttributes) bool {
 	return check.CICheck != ""
 }
 
-// carriesCIRepo reports whether check names a repository in `ci_repo`, read as CarriesCICheck
-// reads `ci_check`: a blank value, or one of only spaces, names none.
 func carriesCIRepo(check CheckAttributes) bool {
 	return check.CIRepo != ""
 }
@@ -134,11 +117,6 @@ func CICheckRule(check CheckAttributes) string {
 	return ""
 }
 
-// ciRepoRule validates repository applicability independently of how the check is proved.
-// Both document writes and settlement use GitHub's repository grammar.
-//
-// Every Dispatch process and daemon reader must preserve ordinary `ci_repo` scope before a
-// release enables its creation.
 func ciRepoRule(check CheckAttributes) string {
 	if !carriesCIRepo(check) {
 		return ""
@@ -168,9 +146,6 @@ func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID str
 	return ciCheckRuleRecorded, nil
 }
 
-// ciCheckRecorded reports whether a result is recorded against the check block blockID of the
-// document artifactID, read through q: the fifth rule of a check CI proves, the one the database
-// holds.
 func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string) (bool, error) {
 	var recorded bool
 	if err := q.QueryRow(ctx, `
@@ -198,9 +173,6 @@ func (e *ErrInvalidCICheck) Error() string {
 	return fmt.Sprintf("check %s (%s %q): %s", e.BlockID, e.Attribute, e.Value, e.Rule)
 }
 
-// checkBlockNodes is every `check` block of tree in document order. A block repeating the id of a
-// check block before it is left out, as the block index keeps the first holder of an id. A nil
-// tree holds none.
 func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 	var nodes []*pmdoc.Node
 	seen := map[string]struct{}{}
@@ -248,31 +220,18 @@ func CheckBlockOf(node *pmdoc.Node) displaymodel.CheckBlock {
 	if branches, present := view.Branches(); present {
 		check.Branches = strings.Fields(branches)
 	}
-	// The results read served a blank `when` as before_merge before ci_check existed, so the
-	// served block keeps that default. It is the served shape, not the rules' reading.
 	if check.When == "" {
 		check.When = CheckWhenBeforeMerge
 	}
 	return check
 }
 
-// introducedCICheck is a check block carrying `ci_check` or `ci_repo` that a write introduces: its
-// id, its attributes as the rules read them, and held, the `ci_check` the tree before the write held
-// on a check block under its id, trimmed ("" for none).
 type introducedCICheck struct {
 	blockID string
 	check   CheckAttributes
 	held    string
 }
 
-// introducedCIChecks is every check block of nodes carrying `ci_check` or `ci_repo` that a write
-// introduces, in document order (checkBlockNodes): a block is introduced when prior, the tree
-// before the write, holds no check block under its id, or one whose `ci_check`, `ci_repo`, run, `when` or
-// negative control differ; a nil prior (a new document, or one outside the schema) holds none. A
-// block carrying `ci_repo` and no `ci_check` is among them, so the rules of `ci_repo` judge it. So
-// an edit elsewhere in the document never meets a block another writer left broken: a browser's
-// write never comes to the rules, and settlement repairs what it leaves. The prior tree is walked
-// only if nodes contains a block carrying `ci_check` or `ci_repo`.
 func introducedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCICheck {
 	var introduced []introducedCICheck
 	var held map[string]CheckAttributes
@@ -294,8 +253,6 @@ func introducedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCICh
 	return introduced
 }
 
-// heldCheckAttributes is the attributes of each check block of prior, by its id, as the rules read
-// them; a nil prior holds none.
 func heldCheckAttributes(prior *pmdoc.Node) map[string]CheckAttributes {
 	held := map[string]CheckAttributes{}
 	for _, before := range checkBlockNodes(prior) {
@@ -305,18 +262,6 @@ func heldCheckAttributes(prior *pmdoc.Node) map[string]CheckAttributes {
 	return held
 }
 
-// refuseCICheckText refuses a write whose introduced check blocks (introducedCIChecks: those it
-// introduces carrying `ci_check` or `ci_repo`, over the tree before it) hold one that breaks a
-// rule that reads its attributes alone, naming the first such block in document order
-// (ErrInvalidCICheck). Each block is held to the four rules of a check CI proves where it carries
-// `ci_check` (CICheckRule), then to the refusal of a `ci_check` naming ci-ok that the tree before
-// held not on it (introducesCIOK), then to the repository rule of `ci_repo` (ciRepoRule). It reads
-// nothing but those
-// blocks, so every write runs it among its checks of the text alone, before any check that reads
-// the database: a new document's seed in seedRendering, which a markdown round trip asked for a
-// new document's refusals shares, and applyLive and a rebuild from markdown ahead of
-// refuseBlockPointers. A write finds its introduced blocks once, for this and for
-// refuseCICheckBlocks.
 func refuseCICheckText(introduced []introducedCICheck) error {
 	for _, block := range introduced {
 		if CarriesCICheck(block.check) {
@@ -335,12 +280,6 @@ func refuseCICheckText(introduced []introducedCICheck) error {
 	return nil
 }
 
-// refuseCICheckBlocks refuses a write to artifactID whose introduced check blocks
-// (introducedCIChecks) hold one carrying `ci_check` with a recorded result, the fifth rule of a
-// check CI proves, naming the first such block in document order (ErrInvalidCICheck). A block
-// carrying `ci_repo` alone is no check CI proves, so this reads nothing for it. The other rules
-// were held already, before every check that reads the database (refuseCICheckText). Whether a
-// result is recorded is read in the write's transaction.
 func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, introduced []introducedCICheck) error {
 	for _, block := range introduced {
 		if !CarriesCICheck(block.check) {
@@ -357,18 +296,6 @@ func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, intr
 	return nil
 }
 
-// reconcileCICheckBlocks repairs invalid CI derivation and repository applicability independently.
-// A broken ci_check is removed without deleting valid repository applicability. An invalid
-// repository is removed too. Each repaired block emits block.invalid at the settled version.
-// Recorded results are read only for a ci_check whose attribute rules hold. A ci_check that keeps
-// the five rules and names ci-ok is removed where the document's newest version written before
-// contracts.CIOKEvidenceEnd did not hold it on the block (ciOKBaseline, introducesCIOK): a
-// browser's write of one is refused as a document write's is (refuseCICheckText), and a check
-// that carried it before ci-ok stopped proving checks keeps it. The baseline is that version and
-// not the latest one, since other writers store the live room as a version without this repair
-// (a document edit's snapshot, a comment's anchor), and a browser's check they stored would read as
-// held. Where that version's text does not read back, settlement cannot tell such a check from one
-// the document held, leaves every ci_check naming ci-ok as it is, and logs so to logger.
 func (r *settlementReconciliation) reconcileCICheckBlocks(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -424,13 +351,6 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 	return nil
 }
 
-// ciOKBaseline is the check blocks of the newest version of artifactID written before
-// contracts.CIOKEvidenceEnd, by block id as the rules read them, read through tx, and whether its
-// text reads back: none, read back, where the document has no version from before then, so each
-// ci_check naming ci-ok in it is one a write introduced. The text is read through the accessor
-// (versions.TextOf), and admitted by the schema version the version declares before its parse
-// (versions.Stored.Tree); a version this build does not admit reads back no more than one that
-// does not parse.
 func ciOKBaseline(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]CheckAttributes, bool, error) {
 	var stored versions.Stored
 	err := tx.QueryRow(ctx, `
@@ -451,8 +371,6 @@ func ciOKBaseline(ctx context.Context, tx pgx.Tx, artifactID string) (map[string
 	return heldCheckAttributes(tree), true, nil
 }
 
-// deleteJudgedCICheck removes broken CI derivation, keeping independently valid applicability.
-// A peer's intervening edit is left for its own settlement.
 func deleteJudgedCICheck(judged CheckAttributes) func(*pmdoc.Node) bool {
 	if ciRepoRule(judged) != "" {
 		return deleteJudgedCheckAttributes(judged, pmdoc.CheckView.ClearCICheck, pmdoc.CheckView.ClearCIRepo)
@@ -460,17 +378,10 @@ func deleteJudgedCICheck(judged CheckAttributes) func(*pmdoc.Node) bool {
 	return deleteJudgedCheckAttributes(judged, pmdoc.CheckView.ClearCICheck)
 }
 
-// deleteJudgedCIRepo deletes the `ci_repo` alone of a check block that still carries the
-// attributes judged holds, the block settlement found breaking a rule of `ci_repo` while its
-// `ci_check`, where it carries one, keeps every rule. A block a peer changed since is left as
-// deleteJudgedCICheck leaves it.
 func deleteJudgedCIRepo(judged CheckAttributes) func(*pmdoc.Node) bool {
 	return deleteJudgedCheckAttributes(judged, pmdoc.CheckView.ClearCIRepo)
 }
 
-// deleteJudgedCheckAttributes deletes, through each of clears, the attributes of a check block that
-// still carries the attributes judged holds, and reports whether it deleted any; it changes nothing
-// on any other block.
 func deleteJudgedCheckAttributes(judged CheckAttributes, clears ...func(pmdoc.CheckView) bool) func(*pmdoc.Node) bool {
 	return func(node *pmdoc.Node) bool {
 		if CheckAttributesOf(node) != judged {

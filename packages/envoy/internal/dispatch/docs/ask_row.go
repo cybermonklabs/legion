@@ -80,9 +80,6 @@ func ScanAsk(row pgx.Row, extra ...any) (model.Ask, error) {
 		if err := json.Unmarshal(approval, &value); err != nil {
 			return model.Ask{}, &UndecodableAskError{AskID: ask.ID, Value: "approval", Err: err}
 		}
-		// Every stored approval carries its documents list: the migration backfilled it and the
-		// asks_normalize_approval_documents trigger writes it for a row a release that knows
-		// only the four lead fields inserts during a rolling deploy.
 		ask.Approval = &value
 	}
 	ask.EditedAt = askTimestamp(editedAt)
@@ -203,8 +200,6 @@ func WriteRestoredAsks(ctx context.Context, tx pgx.Tx, restored []model.Ask, act
 	return nil
 }
 
-// restoredAsksOf is the ids of the asks whose restore the ledger queueing tx's writes holds
-// (WriteRestoredAsks): none where no ledger queues them, since the restore then ran at once.
 func restoredAsksOf(ctx context.Context, tx pgx.Tx) []string {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		return ledger.restored
@@ -212,7 +207,6 @@ func restoredAsksOf(ctx context.Context, tx pgx.Tx) []string {
 	return nil
 }
 
-// askTimestamp formats a nullable ask timestamp as the wire's RFC 3339 UTC text, nil for nil.
 func askTimestamp(value *time.Time) *string {
 	if value == nil {
 		return nil

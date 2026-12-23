@@ -561,20 +561,78 @@ const SpecReportLimit = 8 << 20
 // as a page is (askGitHubPage), waiting between its tries on waits; each try is a new redirect,
 // since GitHub's lasts a minute.
 func ReadArtifactFile(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, artifact FetchedArtifact, name string, limit int64) ([]byte, error) {
+	zipped, what, err := downloadArtifactZip(ctx, waits, client, owner, repo, artifact, limit)
+	if err != nil {
+		return nil, err
+	}
+	return zipFile(what, zipped, name, limit)
+}
+
+// VisitArtifactArchive downloads and verifies an archive once, then lets its reader select entries.
+func VisitArtifactArchive(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, artifact FetchedArtifact, zipLimit int64, visit func(*zip.Reader) error) error {
+	zipped, what, err := downloadArtifactZip(ctx, waits, client, owner, repo, artifact, zipLimit)
+	if err != nil {
+		return err
+	}
+	archive, err := zip.NewReader(bytes.NewReader(zipped), int64(len(zipped)))
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, ErrArtifactShape)
+	}
+	if err := visit(archive); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	return nil
+}
+
+// VisitArtifactEntry reads one exact regular entry through its ZIP checksum.
+func VisitArtifactEntry(archive *zip.Reader, name string, fileLimit int64, visit func(io.Reader) error) error {
+	var entry *zip.File
+	for _, file := range archive.File {
+		if file.Name != name {
+			continue
+		}
+		if entry != nil || !file.Mode().IsRegular() {
+			return fmt.Errorf("%w: want exactly one regular %s", ErrArtifactShape, name)
+		}
+		entry = file
+	}
+	if entry == nil {
+		return fmt.Errorf("%w: missing %s", ErrArtifactShape, name)
+	}
+	if entry.UncompressedSize64 > uint64(fileLimit) {
+		return fmt.Errorf("%w: %s exceeds %d bytes", ErrArtifactTooLarge, name, fileLimit)
+	}
+	input, err := entry.Open()
+	if err != nil {
+		return fmt.Errorf("%w: open %s: %w", ErrArtifactShape, name, err)
+	}
+	defer input.Close()
+	bounded := &io.LimitedReader{R: input, N: fileLimit + 1}
+	if err := visit(bounded); err != nil {
+		return err
+	}
+	var past [1]byte
+	if n, err := bounded.Read(past[:]); bounded.N == 0 || n != 0 || !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%w: %s was not read through its ZIP checksum", ErrArtifactShape, name)
+	}
+	return nil
+}
+
+func downloadArtifactZip(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, artifact FetchedArtifact, limit int64) ([]byte, string, error) {
 	what := fmt.Sprintf("artifact %d of %s/%s", artifact.ID, owner, repo)
 	if artifact.Expired {
-		return nil, fmt.Errorf("%s: %w: GitHub lists it expired", what, ErrArtifactNotFound)
+		return nil, what, fmt.Errorf("%s: %w: GitHub lists it expired", what, ErrArtifactNotFound)
 	}
 	if artifact.SizeInBytes > limit {
-		return nil, fmt.Errorf("%s: %w: GitHub lists %d bytes, over %d", what, ErrArtifactTooLarge, artifact.SizeInBytes, limit)
+		return nil, what, fmt.Errorf("%s: %w: GitHub lists %d bytes, over %d", what, ErrArtifactTooLarge, artifact.SizeInBytes, limit)
 	}
 	want, ok := sha256Digest(artifact.Digest)
 	if !ok {
-		return nil, fmt.Errorf("%s: %w: GitHub names the digest %q, not sha256:<hex>", what, ErrArtifactDigestMismatch, githubapp.ShownBody(artifact.Digest))
+		return nil, what, fmt.Errorf("%s: %w: GitHub names the digest %q, not sha256:<hex>", what, ErrArtifactDigestMismatch, githubapp.ShownBody(artifact.Digest))
 	}
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
-		return nil, fmt.Errorf("mint installation token for %s: %w", what, err)
+		return nil, what, fmt.Errorf("mint installation token for %s: %w", what, err)
 	}
 	zipped, status, header, err := askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
 		return client.ArtifactZip(asked, token, owner, repo, artifact.ID, limit)
@@ -582,19 +640,19 @@ func ReadArtifactFile(ctx context.Context, waits pageClock, client *githubapp.Cl
 	var tooLarge *githubapp.ResponseTooLargeError
 	switch {
 	case errors.As(err, &tooLarge):
-		return nil, fmt.Errorf("download %s: %w: %w", what, ErrArtifactTooLarge, err)
+		return nil, what, fmt.Errorf("download %s: %w: %w", what, ErrArtifactTooLarge, err)
 	case err != nil:
-		return nil, fmt.Errorf("download %s (%s): %w", what, pageAttemptsNote(), err)
+		return nil, what, fmt.Errorf("download %s (%s): %w", what, pageAttemptsNote(), err)
 	case status == http.StatusGone:
-		return nil, fmt.Errorf("download %s: %w (status %d)", what, ErrArtifactNotFound, status)
+		return nil, what, fmt.Errorf("download %s: %w (status %d)", what, ErrArtifactNotFound, status)
 	}
 	if err := checkActionsAnswer(status, header, zipped, ErrArtifactNotFound); err != nil {
-		return nil, fmt.Errorf("download %s: %w", what, err)
+		return nil, what, fmt.Errorf("download %s: %w", what, err)
 	}
 	if sum := sha256.Sum256(zipped); sum != want {
-		return nil, fmt.Errorf("%s: %w: its zip's sha256 is %x, GitHub names %s", what, ErrArtifactDigestMismatch, sum, artifact.Digest)
+		return nil, what, fmt.Errorf("%s: %w: its zip's sha256 is %x, GitHub names %s", what, ErrArtifactDigestMismatch, sum, artifact.Digest)
 	}
-	return zipFile(what, zipped, name, limit)
+	return zipped, what, nil
 }
 
 // sha256Digest is the sum a digest of GitHub's names, `sha256:<64 hex>`, and false for any other

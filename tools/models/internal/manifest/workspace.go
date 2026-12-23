@@ -26,20 +26,13 @@ import (
 // those replacements a build applies, so a module listed here may be one Go
 // never reads: a copy and a selection too many, never a module missing.
 type GoWorkspace struct {
-	Directories []string
-	Inputs      []string
-	// Missing holds, for each local replacement target that is not a module
-	// here, the first path the walk found missing on the way to it or its
-	// go.mod. No module is read there, so Directories leaves the target out.
-	// Its declared path is still in Inputs, which a Go tree carries as a
-	// manifest-validation input, so a directory there that holds no go.mod
-	// is copied. Either way the tree holds what the checkout holds, and Go
-	// reports the target in both exactly when it reads it.
+	Directories  []string
+	Inputs       []string
 	Missing      []string
 	Go           string
-	members      []string            // the use lines, in the order Go looks replacements up in
-	workReplaces []goReplacement     // the root go.work's own replacements
-	rewrites     map[string][]goEdit // per member, each replace line of a module whose absolute local replacement the tree's copy must rewrite
+	members      []string
+	workReplaces []goReplacement
+	rewrites     map[string][]goEdit
 	links        map[string]string
 	left         map[string]bool
 	root         string
@@ -48,25 +41,20 @@ type GoWorkspace struct {
 	roots        []string
 }
 
-// modVersion is Go's JSON shape for a module path and version.
 type modVersion struct{ Path, Version string }
 
 type goReplacement struct {
-	path, version string     // the module replaced; an empty version replaces every version
-	directory     string     // the repository-relative directory a local replacement names
-	text          string     // a local replacement's path as the go.work writes it
-	module        modVersion // the module version it is replaced by, when not local
+	path, version string
+	directory     string
+	text          string
+	module        modVersion
 }
 
-// goEdit is one replace line of a member's go.mod as Mirror writes it back in
-// the tree's copy. to holds the replacement text to write. directory is
-// nonempty only for an absolute local path and holds its validated location.
 type goEdit struct {
 	path, version string
 	to, directory string
 }
 
-// old is the left side as go mod edit takes it, by the line's exact key.
 func (e goEdit) old() string {
 	if e.version == "" {
 		return e.path
@@ -74,9 +62,6 @@ func (e goEdit) old() string {
 	return e.path + "@" + e.version
 }
 
-// goCommand runs a go metadata command at dir and returns its output. GOWORK=off
-// reads the file named on the command line alone, and GOTOOLCHAIN=local keeps
-// a newer "go" line from starting a download; env goes over both.
 func goCommand(ctx context.Context, dir string, args []string, env ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
@@ -124,13 +109,8 @@ func (w GoWorkspace) InTree(ctx context.Context, tree string, fill func(path str
 	return workspace(ctx, tree, w.root, w.Directories, fill, w.roots...)
 }
 
-// One lookup follows at most this many links, as Linux does (MAXSYMLINKS);
-// filepath.EvalSymlinks would follow 255.
 const maxReplacementLinks = 40
 
-// components splits path text into its parts, keeping each "..". A link's text
-// is followed one part at a time, so a ".." in it goes up from where the parts
-// before it point, which is where the kernel goes up from.
 func components(path string) []string {
 	var parts []string
 	for _, part := range strings.Split(path, string(filepath.Separator)) {
@@ -145,9 +125,6 @@ func outside(path string) error {
 	return fmt.Errorf("Go module %s is outside the repository", path)
 }
 
-// linkOn returns the first symbolic link, repository-relative, among the
-// components of path, an absolute path, or "" when it passes through none,
-// leaves root or names nothing there.
 func linkOn(root, path string) (string, error) {
 	local, err := filepath.Rel(root, filepath.Clean(path))
 	if err != nil || !filepath.IsLocal(local) {
@@ -170,19 +147,10 @@ func linkOn(root, path string) (string, error) {
 	return "", nil
 }
 
-// memberUnderLink refuses a member of a Go test's workspace whose path, as
-// the manifest, the runner or the root go.work names it, passes through a
-// symbolic link. Go joins a member's relative replacement paths to that path,
-// while a scratch tree's go.work names the member where the link leads, so
-// the two could build different modules.
 func memberUnderLink(member, link string) error {
 	return fmt.Errorf("Go module %s is under the symbolic link %s: Go joins a workspace module's relative replacement paths to the path that names it, and a scratch tree names the module where the link leads, so the two could build different modules", member, link)
 }
 
-// linkedMember refuses a Go test whose workspace has a member under a
-// symbolic link (see memberUnderLink): its module, the tools module where the
-// repository has one, which the runner adds, and each module the root go.work
-// uses. uses reads the root go.work's use paths.
 func linkedMember(root, module string, uses func() ([]string, error)) error {
 	members := []string{module}
 	if RegularFile(filepath.Join(root, "tools", "go.mod")) {
@@ -209,7 +177,6 @@ func linkedMember(root, module string, uses func() ([]string, error)) error {
 	return nil
 }
 
-// workUses reads the use paths of the go.work at root, if it has one.
 func workUses(ctx context.Context, root string) ([]string, error) {
 	if !RegularFile(filepath.Join(root, "go.work")) {
 		return nil, nil
@@ -225,9 +192,6 @@ func workUses(ctx context.Context, root string) ([]string, error) {
 	return uses, nil
 }
 
-// materialise copies a path the tree does not hold from the checkout it was
-// copied from, and says whether it copied one. A tree copied before a fault's
-// patch holds no file of a module the patch names.
 func (w *GoWorkspace) materialise(path string) (bool, error) {
 	if w.fill == nil {
 		return false, nil
@@ -239,9 +203,6 @@ func (w *GoWorkspace) materialise(path string) (bool, error) {
 	return true, w.fillFrom(name)
 }
 
-// fillFrom copies name from the checkout and follows each link the copy made,
-// which copies what the link leads to and records it for CopyLinks. A link
-// that leads nowhere stays one, as in the checkout.
 func (w *GoWorkspace) fillFrom(name string) error {
 	links, err := w.fill(name)
 	if err != nil {
@@ -255,8 +216,6 @@ func (w *GoWorkspace) fillFrom(name string) error {
 	return nil
 }
 
-// relocate maps a path of the original checkout into this workspace's root,
-// and refuses one outside the repository.
 func (w *GoWorkspace) relocate(path string) (string, error) {
 	if w.original != "" && filepath.IsAbs(path) && Within(w.original, path) {
 		local, err := filepath.Rel(w.original, path)
@@ -271,18 +230,6 @@ func (w *GoWorkspace) relocate(path string) (string, error) {
 	return path, nil
 }
 
-// resolve follows a path one component at a time, as the kernel and
-// filepath.EvalSymlinks do: a link's text stands in place of the link, and
-// the components after it are read from where that text leads. Joining the
-// text instead would clean away a ".." before the link it follows and read
-// another module. As in the kernel, no component may follow one that is not
-// a directory (ENOTDIR), and one lookup follows at most 40 links (ELOOP).
-// Every link passed through is an input of the model, and so is every
-// directory a ".." goes up from, since the kernel reads it, and
-// every step stays inside the repository. An absolute target is measured
-// against the repository boundary as text, which cleans a ".." in it, so a
-// ".." there is refused rather than read where the kernel would follow a
-// link.
 func (w *GoWorkspace) resolve(path string) (string, error) {
 	if w.links == nil {
 		w.links, w.left = map[string]string{}, map[string]bool{}
@@ -394,9 +341,6 @@ func (w *GoWorkspace) ModulePins() ([]string, error) {
 	return pins, nil
 }
 
-// workspace walks the closure of modules at root. For a tree, original is the
-// checkout it was copied from and reached the directories the walk reached
-// there, whose copies the tree holds as the copy plan made them.
 func workspace(ctx context.Context, root, original string, reached []string, fill func(string) ([]string, error), modules ...string) (GoWorkspace, error) {
 	result := GoWorkspace{rewrites: map[string][]goEdit{}, links: map[string]string{}, left: map[string]bool{}, fill: fill, roots: modules}
 	root, err := filepath.Abs(root)
@@ -431,9 +375,6 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		Replace []struct{ Old, New modVersion }
 	}
 	mods := map[string]goMod{}
-	// fillModule copies, once, a module the walk before the patch did not
-	// reach. The tree holds at most part of it, copied for another reason,
-	// but not the module the patch now names; it may hold no go.mod there.
 	filled := map[string]bool{}
 	fillModule := func(local string) error {
 		if fill == nil || filled[local] || slices.Contains(reached, local) {
@@ -442,11 +383,6 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		filled[local] = true
 		return result.fillFrom(local)
 	}
-	// module reads the module at resolved once, filling it first, and adds it
-	// to Directories. It reads the go.mod by its exact path: from the
-	// directory alone, go mod edit would read an enclosing module's go.mod
-	// where resolved holds none. A replacement target's go.mod is resolved
-	// first, so that a target without one is found missing.
 	module := func(resolved string, target bool) (string, error) {
 		local, err := filepath.Rel(root, resolved)
 		if err != nil {
@@ -471,8 +407,6 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		result.Directories = append(result.Directories, local)
 		return local, nil
 	}
-	// missing says whether err is a lookup that found a path missing, and
-	// records that path.
 	missing := func(err error) bool {
 		var lookup *fs.PathError
 		if !errors.Is(err, fs.ErrNotExist) || !errors.As(err, &lookup) {
@@ -485,11 +419,6 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		result.Missing = append(result.Missing, local)
 		return true
 	}
-	// target reads the module a local replacement names, from the directory
-	// of the file that declares it, and returns the declared path, which is
-	// an input. Go reads a target only when a build needs it, so one that is
-	// not a module here is left out of Directories (see Missing), and Go
-	// reports it in a tree exactly when it would in the checkout.
 	target := func(from, path string) (string, error) {
 		full := path
 		if !filepath.IsAbs(full) {
@@ -513,13 +442,6 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		}
 		return declared, nil
 	}
-	// member reads a module of the workspace and follows, once, the local
-	// replacements of its go.mod, which Go applies to the build. A module
-	// reached first as a target is followed when it is reached as a member.
-	// Go reads a replacement by a module version from the member's go.mod,
-	// which a tree copies, so the walk has nothing to read for one. A member
-	// under a symbolic link is refused (see memberUnderLink); the check comes
-	// after the lookup, which fills a fault's tree with what the patch names.
 	followed := map[string]bool{}
 	member := func(directory string) (string, error) {
 		full := directory
@@ -545,10 +467,6 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 			return local, err
 		}
 		followed[local] = true
-		// Go needs the go.work's go line at least each member's, and no
-		// higher for a replacement target (measured: a target at go 1.26
-		// builds under a 1.22 go.work), so a target's line, which may be one
-		// Go never reads, raises nothing.
 		newest(mods[resolved].Go)
 		replaces := mods[resolved].Replace
 		rewritten := map[string]bool{}
@@ -564,9 +482,6 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 				rewritten[replace.Old.Path] = true
 			}
 		}
-		// go mod edit -replace of a path without a version rewrites every
-		// line of that path, so each line of a rewritten path is recorded:
-		// Mirror drops them all and writes each back by its exact key.
 		for i, replace := range replaces {
 			if !rewritten[replace.Old.Path] {
 				continue
@@ -590,8 +505,6 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		}
 		named = append(named, local)
 	}
-	// The root workspace's own modules come after the requested ones, so
-	// Directories[0] stays the module the caller named.
 	for _, use := range work.Use {
 		local, err := member(use.DiskPath)
 		if err != nil {
@@ -601,10 +514,6 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 			result.members = append(result.members, local)
 		}
 	}
-	// Go looks a module version up member by member, in the order of the use
-	// lines, and the order decides which replacement applies, or whether two
-	// conflict. So the members keep the root go.work's order, and a module
-	// the caller named that it does not use comes after them.
 	added := map[string]string{}
 	for _, local := range named {
 		if !slices.Contains(result.members, local) {
@@ -619,11 +528,6 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 			if err != nil {
 				return result, err
 			}
-			// Go refuses a workspace module the go.work replaces at every
-			// version. A module the caller adds, such as tools, may be one
-			// the root go.work replaces so with its own directory without
-			// using it; the line is left out, since the member builds that
-			// directory anyway. Any other such line stays, and Go refuses.
 			if read, err := result.Resolve(declared); err == nil && replace.Old.Version == "" && added[read] == replace.Old.Path {
 				continue
 			}
@@ -724,8 +628,6 @@ func (w GoWorkspace) Write(tree, base string) error {
 	return os.WriteFile(filepath.Join(tree, "go.work"), []byte(text.String()), 0o600)
 }
 
-// absoluteReplacement changes only the root prefix. The walk's cleaned
-// directory still decides what to copy and checks that the new text names it.
 func (w GoWorkspace) absoluteReplacement(path, directory, base string) (string, error) {
 	source := w.root
 	if w.original != "" && Within(w.original, path) {
@@ -744,8 +646,6 @@ func (w GoWorkspace) absoluteReplacement(path, directory, base string) (string, 
 	return "", fmt.Errorf("cannot relocate Go replacement %q without changing its spelling relative to %q", path, source)
 }
 
-// localPath writes a relative path as Go reads a local directory: "." and
-// ".." as they are, any other with "./" or "../" in front, slash-separated.
 func localPath(relative string) string {
 	relative = filepath.ToSlash(relative)
 	if relative == "." || relative == ".." || strings.HasPrefix(relative, "../") {

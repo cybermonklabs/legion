@@ -1,11 +1,5 @@
 package main
 
-// The replay seed's checks: replay-check-seed compares a seeded database with its bundle, and
-// replay-checksum fingerprints one. replay-logical-dump, which writes one with every uuid and
-// timestamp masked so that two seeds (a stock and a patched Dispatch, say) compare with cmp, is in
-// replay_dump.go. Each reads Postgres only and prints keys, names, numbers and digests, never a
-// text.
-
 import (
 	"context"
 	"crypto/md5"
@@ -24,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// dbFlags are a check's flags: the stack (for its Postgres URL) and the database.
 type dbFlags struct {
 	ef endpointFlags
 	db *string
@@ -35,7 +28,6 @@ func (f *dbFlags) register(fs *flag.FlagSet) {
 	f.db = fs.String("db", "", "database name, overriding the Postgres URL's")
 }
 
-// url is the stack's endpoints and its Postgres URL with the database replaced.
 func (f *dbFlags) url() (endpoints, string, error) {
 	if *f.db == "" {
 		return endpoints{}, "", fmt.Errorf("-db is required")
@@ -56,19 +48,9 @@ func (f *dbFlags) connect(ctx context.Context) (*pgx.Conn, error) {
 	return pgx.Connect(ctx, u)
 }
 
-// versionForm is the form the Dispatch database behind q stores a document version in, read from
-// whether public holds the table of the versions' forms, artifact_version_forms
-// (versions.ReadFormIn), public being the schema every statement of this package names. One
-// loadgen runs against the Dispatch of another checkout too (README, "Before and after across
-// commits"), whose database may hold neither that table nor the version form's functions, so each
-// statement of this package that reads a version's text or its size is written for the form read
-// here (versions.Form.TextOf, SizeOf, DocumentSizeOf): on such a database it reads the markdown and
-// size columns alone.
 func versionForm(ctx context.Context, q versions.Querier) (versions.Form, error) {
 	return versions.ReadFormIn(ctx, q, "public")
 }
-
-// --- replay-check-seed ---------------------------------------------------------------------------
 
 func runReplayCheckSeed(args []string) error {
 	fs := flag.NewFlagSet("replay-check-seed", flag.ContinueOnError)
@@ -164,7 +146,6 @@ func runReplayCheckSeed(args []string) error {
 	return nil
 }
 
-// checkResult is replay-check-seed -out's file. Another team's tool reads these field names.
 type checkResult struct {
 	Documents                 int              `json:"documents"`
 	Differences               int              `json:"differences"`
@@ -173,12 +154,10 @@ type checkResult struct {
 	AnchorRules               checkAnchorRules `json:"anchor_rules"`
 	SignFlipped               int              `json:"sign_flipped"`
 	Passed                    bool             `json:"passed"`
-	// Detail: every branch's count (no_block_map, unanchorable included) and the lists, ids and
-	// numbers only.
-	AllAnchorRules   map[string]int   `json:"anchor_rules_all"`
-	DifferenceList   []seedDifference `json:"difference_list"`
-	SizeMismatchList []sizeMismatch   `json:"version_size_mismatch_list"`
-	OutsideList      []anchorOutside  `json:"anchors_outside_list"`
+	AllAnchorRules            map[string]int   `json:"anchor_rules_all"`
+	DifferenceList            []seedDifference `json:"difference_list"`
+	SizeMismatchList          []sizeMismatch   `json:"version_size_mismatch_list"`
+	OutsideList               []anchorOutside  `json:"anchors_outside_list"`
 }
 
 type checkAnchorRules struct {
@@ -210,16 +189,6 @@ type sizeAnchorCheck struct {
 	Outside                                []anchorOutside
 }
 
-// checkSizesAndAnchors compares each seeded document's version size changes (Dispatch's size of a
-// version, versions.Form.SizeOf) with production's (VersionSizes): equal, or equal with
-// the sign flipped (counted, not a mismatch), else a mismatch; and checks every anchored item the
-// seed should have placed: its branch is recorded in public.loadtest_replay_anchors and its
-// stored quote lies, once, inside the span of the text at At its rule chose. An answer version's
-// expected change counts its answers' answered_at as the seed's answer wrote it: Dispatch writes
-// the time of the answer with its trailing zeros trimmed, so its length is not production's (the
-// text comparison leaves out every server-owned attribute of an ask block, this one among them:
-// servedText). A resolve version needs no such count: a resolve writes only state="resolved" into
-// its block, no time. form is the database's (versionForm).
 func checkSizesAndAnchors(ctx context.Context, conn *pgx.Conn, form versions.Form, b *replayBundle, plans []seedIssuePlan, ids map[[2]string]string) (sizeAnchorCheck, error) {
 	r := sizeAnchorCheck{Rules: map[string]int{}}
 	recorded, err := readReplayAnchors(ctx, conn)
@@ -232,7 +201,7 @@ func checkSizesAndAnchors(ctx context.Context, conn *pgx.Conn, form versions.For
 			continue
 		}
 		is := p.Issue
-		textByLocal := map[string]string{} // a document's text by its local id ("" for an unmapped one)
+		textByLocal := map[string]string{}
 		for i := range is.Artifacts {
 			a := &is.Artifacts[i]
 			if a.Kind != "doc" {
@@ -260,7 +229,7 @@ func checkSizesAndAnchors(ctx context.Context, conn *pgx.Conn, form versions.For
 			if err != nil {
 				return r, err
 			}
-			answeredAt := map[int]int{} // version -> seeded less production answered_at bytes
+			answeredAt := map[int]int{}
 			for v, steps := range plan.AskAt {
 				for _, st := range steps {
 					ask := &is.Asks[st.Ask]
@@ -318,7 +287,6 @@ func checkSizesAndAnchors(ctx context.Context, conn *pgx.Conn, form versions.For
 				r.Outside = append(r.Outside, anchorOutside{p.Key, kind, logged, "no stored quote or document"})
 			case row.quoteAt >= 0 && row.quoteAt+len(quote) <= len(text) && text[row.quoteAt:row.quoteAt+len(quote)] == quote &&
 				row.quoteAt >= row.start && row.quoteAt+len(quote) <= row.end:
-				// A repeated logged quote pinned to its occurrence inside the span.
 			case strings.Count(text, quote) != 1 || i < row.start || i+len(quote) > row.end || row.end > len(text):
 				r.Outside = append(r.Outside, anchorOutside{p.Key, kind, logged, fmt.Sprintf("stored quote at byte %d, chosen span [%d, %d)", i, row.start, row.end)})
 			}
@@ -361,13 +329,10 @@ type seedCheck struct {
 	Distribution                    []openRootsDistribution
 }
 
-// replayRowQuerier is what the replay's own two tables are read from: a pool or a connection (as
-// openAnchored takes a QueryRow).
 type replayRowQuerier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
-// readReplayIDs reads public.loadtest_replay_ids, so the seed and the check have one reader.
 func readReplayIDs(ctx context.Context, q replayRowQuerier) (map[[2]string]string, error) {
 	rows, err := q.Query(ctx, `select kind, logged_id, local_id from public.loadtest_replay_ids`)
 	if err != nil {
@@ -382,16 +347,11 @@ func readReplayIDs(ctx context.Context, q replayRowQuerier) (map[[2]string]strin
 	return out, err
 }
 
-// anchorRow is one row of public.loadtest_replay_anchors as the check reads it: the branch
-// chooseAnchor took and the span its rule chose, with the pinned occurrence's byte offset
-// (quote_at, -1 when the quote has to be unique).
 type anchorRow struct {
 	branch              string
 	start, end, quoteAt int
 }
 
-// readReplayAnchors reads public.loadtest_replay_anchors, which the seed records an anchor's rule
-// in (replay_seed.go recordAnchor), by kind and logged id.
 func readReplayAnchors(ctx context.Context, q replayRowQuerier) (map[[2]string]anchorRow, error) {
 	rows, err := q.Query(ctx, `select kind, logged_id, branch, span_start, span_end, quote_at from public.loadtest_replay_anchors`)
 	if err != nil {
@@ -407,14 +367,10 @@ func readReplayAnchors(ctx context.Context, q replayRowQuerier) (map[[2]string]a
 	return out, err
 }
 
-// textDigest names a text by its length and sha256 prefix.
 func textDigest(s string) string {
 	return fmt.Sprintf("%d bytes sha256 %s", len(s), sha256Hex([]byte(s))[:12])
 }
 
-// checkSeed compares each seeded document with its bundle: its latest version's number and text
-// (versions.Form.TextOf, of the database's form, versionForm), its open anchored items and its
-// answered or resolved ask blocks' answers.
 func checkSeed(ctx context.Context, conn *pgx.Conn, form versions.Form, b *replayBundle, plans []seedIssuePlan, ids map[[2]string]string) (seedCheck, error) {
 	var r seedCheck
 	diff := func(issue, artifact, what, expected, found string) {
@@ -472,10 +428,6 @@ func checkSeed(ctx context.Context, conn *pgx.Conn, form versions.Form, b *repla
 			if err != nil {
 				return r, err
 			}
-			// The text is compared as the text route serves it, and the answer of each answered or
-			// resolved typed ask block as its ask's node holds it: a version this build writes
-			// keeps no answer's words or selection and no open ask's state, so no answer is read
-			// off the text.
 			same := true
 			if want, got := servedText(string(raw)), servedText(latest); want != got {
 				diff(p.Key, a.Name, "text", textDigest(want), textDigest(got))
@@ -530,8 +482,6 @@ func checkSeed(ctx context.Context, conn *pgx.Conn, form versions.Form, b *repla
 	return r, nil
 }
 
-// --- replay-checksum -----------------------------------------------------------------------------
-
 func runReplayChecksum(args []string) error {
 	fs := flag.NewFlagSet("replay-checksum", flag.ContinueOnError)
 	var df dbFlags
@@ -567,7 +517,6 @@ type replaySum struct {
 	MD5              string `json:"md5"`
 }
 
-// md5Fields feeds each field length-prefixed, so field boundaries are part of the digest.
 func md5Fields(h io.Writer, fields ...string) {
 	var n [8]byte
 	for _, f := range fields {
@@ -577,9 +526,6 @@ func md5Fields(h io.Writer, fields ...string) {
 	}
 }
 
-// replayChecksum counts the rows of the seed's tables and digests every version, by its
-// document, its number, its text (versions.Form.TextOf, of the database's form, versionForm) and
-// its file hash, and every comment's body.
 func replayChecksum(ctx context.Context, conn *pgx.Conn) (replaySum, error) {
 	var s replaySum
 	form, err := versionForm(ctx, conn)
@@ -601,7 +547,6 @@ func replayChecksum(ctx context.Context, conn *pgx.Conn) (replaySum, error) {
 		return s, err
 	}
 	if _, err := pgx.ForEachRow(rows, []any{&key, &name, &slug, &number, &md, &sha}, func() error {
-		// A typed ask block's answered_at is the time the seed answered it, so it is masked.
 		md5Fields(h, "version", key, name, slug, fmt.Sprint(number), maskAnsweredAt(md), sha)
 		return nil
 	}); err != nil {

@@ -93,18 +93,10 @@ func TestMainInAClusterStartsWithItsRangesAndItsProxyRefusesThem(t *testing.T) {
 		loginAccount = "system:serviceaccount:example-system:example-service-login"
 		podAccount   = "system:serviceaccount:example:example-worker"
 		secretName   = "AIRLOCK_TOKEN"
-		// boundKind is the kind the secret's proxy tag names, which binds boundHost.
-		boundKind = "airlock"
-		// boundHost is the name the kind binds, as the reread row's is: a rules host is a host
-		// name, since a client sends no TLS server name for an address. BROKER_AIRLOCK_TEST_RESOLVE
-		// reads it as boundAddress, RFC 5737's TEST-NET-1, so the proxy's address check needs no
-		// resolver, and a CONNECT to it is taken over without a dial: a proxy that dialled it
-		// instead would reach nothing and answer nothing within the deadline.
+		boundKind    = "airlock"
 		boundHost    = "bound.airlock.test"
 		boundAddress = "192.0.2.1"
-		// insideRange is in the second range below, 198.51.100.0/24, which is RFC 5737's
-		// TEST-NET-2: global unicast, so only the setting refuses it.
-		insideRange = "198.51.100.7"
+		insideRange  = "198.51.100.7"
 	)
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
@@ -113,8 +105,6 @@ func TestMainInAClusterStartsWithItsRangesAndItsProxyRefusesThem(t *testing.T) {
 		{"name": "`+testSecretsPrefix+`airlock-token",
 		 "tags": {"owner": "`+service+`", "tier": "agent", "`+policy.TagProxy+`": "`+boundKind+`"}, "value": "the-real-airlock-token"}
 	]}`)
-	// The airlock's settings are airlockEnv's, so a setting added there reaches this broker too;
-	// the control below reads the authority it trusts from the same list.
 	airlock := airlockEnv(t)
 	certFile := envSetting(t, airlock, "BROKER_AIRLOCK_CA_CERT_FILE")
 	broker := startBroker(t, brokerOptions{Env: append(airlock,
@@ -153,8 +143,6 @@ func TestMainInAClusterStartsWithItsRangesAndItsProxyRefusesThem(t *testing.T) {
 		t.Fatalf("CONNECT %s through the broker's proxy = %d %q; want 403 naming BROKER_AIRLOCK_CLUSTER_RANGES", insideRange, status, body)
 	}
 
-	// The control, as a released command's client makes it: the broker's airlock authority is
-	// the one thing it trusts.
 	anchor := x509.NewCertPool()
 	certificate, err := os.ReadFile(certFile)
 	if err != nil {
