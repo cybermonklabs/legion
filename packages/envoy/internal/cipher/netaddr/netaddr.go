@@ -1,19 +1,3 @@
-// Package netaddr is the one reading of an IP address every address check of the broker makes:
-// the airlock proxy's rules of where it may dial, the cluster ranges, the bound-host check, the
-// dial the transport checks again, and the addresses config reads at boot; the IPv4 address an
-// IPv6 address carries (CarriedIPv4); and the broker's two rules of an address, the one place each
-// form of an address is decided: where the proxy may dial for a command (DialRefusal) and what the
-// private destination may be (DestinationRefusal). It is also the one reading of the client
-// address a load balancer forwards (ForwardedClient), which Dispatch and a listener behind a load
-// balancer key their buckets on, and of a range of proxies whose forwarded address a server trusts
-// (TrustedRange), which Dispatch's boot, its gcp:Dispatch component and the listener judge alike.
-//
-// It exists because netip keeps two things a socket does not need. An IPv4-mapped IPv6 address
-// (::ffff:34.118.224.1) is the IPv4 address it holds, and netip's predicates answer differently
-// for the two spellings. A zone (2001:db8:5::10%eth0) is kept on the address, and
-// netip.Prefix.Contains is false for any zoned address, while Linux connects to a zoned global
-// address as if it had no zone. A check that reads either answers about an address the socket
-// never goes to, so every check reads Canonical's answer, and the proxy dials that same address.
 package netaddr
 
 import (

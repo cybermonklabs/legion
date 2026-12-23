@@ -1,16 +1,3 @@
-// packages/envoy/internal/cipher/proxy/h2_test.go
-//
-// HTTP/2 on a bound host. A client whose TLS handshake offers h2 and nothing else - every gRPC
-// client's does - is answered in HTTP/2 on the connection the proxy decrypts, and each stream of
-// that connection is one request to serveBound: read, decided and swapped as an HTTP/1.1 request
-// is. TestMain already runs the whole suite with such a client; the rows here are what only
-// HTTP/2 shows: which protocol a client offering both is answered in, a real gRPC client with its
-// metadata, its streamed answers and its trailers, the streams of one connection each decided on
-// its own, and a call its grant stops carrying while it runs.
-//
-// How a stream becomes the proxyrules.Request the decision reads - :authority as Host, the TLS name
-// of the connection, :path as the path - is net/http's server's, and these rows read it back;
-// the Lean model the decision is proved against has no wire format, so nothing proves it.
 package proxy
 
 import (

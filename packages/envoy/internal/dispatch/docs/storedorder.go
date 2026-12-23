@@ -21,29 +21,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// StoredOrderDB is what the check reads a document through: a pool it opens one read-only
-// transaction on (*store.Pool, *pgxpool.Pool).
 type StoredOrderDB interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
 
-// StoredOrderMismatchKind names which rule a stored row breaks.
 type StoredOrderMismatchKind string
 
 const (
-	// StoredOrderClass is an update whose stored content_changed is not the class its stored
-	// prefix measures.
-	StoredOrderClass StoredOrderMismatchKind = "class"
-	// StoredOrderVersion is a version whose stored markdown is not the render of the fold through
-	// its doc_update_version.
+	StoredOrderClass   StoredOrderMismatchKind = "class"
 	StoredOrderVersion StoredOrderMismatchKind = "version"
-	// StoredOrderPending is an update that adds parked content, stored ahead of an update it
-	// depends on that no later row carries again: a misordered store (judgeParkedRows).
 	StoredOrderPending StoredOrderMismatchKind = "pending"
 )
 
-// StoredOrderMismatch is one stored row the fold disagrees with. It carries no document text:
-// a version's markdown is named by its md5 and byte length on each side.
 type StoredOrderMismatch struct {
 	Kind                            StoredOrderMismatchKind
 	Update                          int64
@@ -58,8 +47,6 @@ type StoredOrderMismatch struct {
 	FoldRenders                     bool
 }
 
-// String is the mismatch on one line, as `envoy-dispatch stored-order` prints it: numbers, classes,
-// hashes and lengths, never document text.
 func (m StoredOrderMismatch) String() string {
 	switch m.Kind {
 	case StoredOrderClass:
@@ -76,7 +63,6 @@ func (m StoredOrderMismatch) String() string {
 	}
 }
 
-// StoredOrderReport is the check of one document.
 type StoredOrderReport struct {
 	ArtifactID                                          string
 	Base                                                int64
@@ -87,15 +73,10 @@ type StoredOrderReport struct {
 	Mismatches                                          []StoredOrderMismatch
 }
 
-// Clean reports a document whose stored history replays: something checked, and no row
-// disagreeing. A check that compared no update and no version proves nothing about the document.
 func (r StoredOrderReport) Clean() bool {
 	return r.Checked() && r.Refused == "" && len(r.Mismatches) == 0
 }
 
-// Checked reports whether the check compared at least one update or version with the fold. A
-// document whose versions inside the window all record updates below the base is not checked,
-// whatever classes the fold measured: the check read no version against the history it folded.
 func (r StoredOrderReport) Checked() bool {
 	if r.VersionsCompacted > 0 && r.VersionsChecked == 0 {
 		return false
@@ -112,11 +93,6 @@ type storedVersion struct {
 	rendererVersion  *int
 }
 
-// CheckStoredOrder checks artifactID's stored history in one repeatable-read, read-only
-// transaction (see the rules above). Updates and versions created before since are folded or
-// passed over unchecked, so a history an older build wrote is not read as this build's; a zero
-// since checks everything after the base. The error is a failure to read the history; what the
-// history itself breaks is in the report.
 func CheckStoredOrder(ctx context.Context, db StoredOrderDB, artifactID string, since time.Time) (StoredOrderReport, error) {
 	report := StoredOrderReport{ArtifactID: artifactID}
 	tx, err := store.SnapshotOn(ctx, db)
@@ -620,7 +596,6 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, r
 	return nil
 }
 
-// StoredOrderDocuments lists every document the check can read, oldest first.
 func StoredOrderDocuments(ctx context.Context, q store.Queryer) ([]string, error) {
 	rows, err := q.Query(ctx, `select id::text from artifacts where kind = 'doc' order by created_at, id`)
 	if err != nil {

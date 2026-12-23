@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// browserWrites is every route the server mounts beside the API's table that serves a write,
-// and why it takes no Idempotency-Key.
 var browserWrites = map[string]string{
 	"POST /auth/logout":          "the sign-out resolves its caller and refuses one it cannot, and a second run revokes nothing more",
 	"POST /auth/github/start":    "the GitHub link start refuses a machine credential, sets the browser's signed flow cookie and records a pending flow under a fresh nonce; a repeat starts another flow and replaces none",
@@ -26,7 +24,6 @@ var browserWrites = map[string]string{
 	"/":                          "the dashboard's files are read and never written",
 }
 
-// mounted records the routes that the server mounts.
 func mounted(t *testing.T, devSignIn bool) *routing.RecordingMux {
 	t.Helper()
 	mux := &routing.RecordingMux{}
@@ -35,14 +32,6 @@ func mounted(t *testing.T, devSignIn bool) *routing.RecordingMux {
 	return mux
 }
 
-// Every route the server serves is mounted by one function (mount), the API's table among them,
-// so the census reads the routes from that mounting rather than from a list kept beside it. Each
-// that serves a write - a POST or PATCH pattern, a PUT or DELETE one under /api/v2,
-// or one that names
-// no method and so serves every method - is a row of the API's table, which the API wraps in its
-// keyed layer where keyedMethod keys it and walks row by row (the api package's
-// TestAKeyedWriteNeverRunsUnkeyed), or one of browserWrites. A write mounted later beside them
-// fails here, as the control's does.
 func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	t.Parallel()
 	t.Run("control", func(t *testing.T) {
@@ -69,7 +58,6 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	}
 }
 
-// newKeyedCensusContext enables test hooks so the census covers their routes too.
 func newKeyedCensusContext(t *testing.T, devSignIn bool) *AppContext {
 	t.Helper()
 	people := newMemoryPeople()
@@ -93,7 +81,6 @@ func newKeyedCensusContext(t *testing.T, devSignIn bool) *AppContext {
 	return ctx
 }
 
-// servedRoutePatterns reads the route table's patterns from the two served indexes.
 func servedRoutePatterns(t *testing.T, mux *routing.RecordingMux) map[string]bool {
 	t.Helper()
 	type indexEntry struct {
@@ -133,7 +120,6 @@ func servedRoutePatterns(t *testing.T, mux *routing.RecordingMux) map[string]boo
 	return table
 }
 
-// writesBesideTheTable returns the sorted patterns that can serve a write and have no API row.
 func writesBesideTheTable(t *testing.T, mux *routing.RecordingMux) []string {
 	t.Helper()
 	table := servedRoutePatterns(t, mux)

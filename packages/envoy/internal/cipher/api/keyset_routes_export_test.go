@@ -1,7 +1,3 @@
-// keyset_routes_export_test.go hands this package's external tests the rows of the broker's route
-// table whose caller presents an identity token the broker checks against an issuer's key set, so
-// a test that calls each such route reads them from routes() and calls a route added later to one
-// of those classes too.
 package api
 
 import "time"

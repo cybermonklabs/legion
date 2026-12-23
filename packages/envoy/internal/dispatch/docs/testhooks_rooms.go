@@ -18,34 +18,20 @@ import (
 )
 
 var (
-	// ErrTestHooksOff refuses a test hook on a service built without Deps.TestHooks.
-	ErrTestHooksOff = errors.New("document test hooks are off")
-	// ErrLiveWritePausePoint refuses a pause at a point a live write has no seam for.
-	ErrLiveWritePausePoint = errors.New("unknown live write pause point")
-	// ErrLiveWritePauseArmed refuses a pause armed for a document and point already armed.
-	ErrLiveWritePauseArmed = errors.New("a live write pause is already armed for this document and point")
-	// ErrLiveWritePauseNotArmed refuses a wait for, or a release of, a pause nobody armed.
+	ErrTestHooksOff           = errors.New("document test hooks are off")
+	ErrLiveWritePausePoint    = errors.New("unknown live write pause point")
+	ErrLiveWritePauseArmed    = errors.New("a live write pause is already armed for this document and point")
 	ErrLiveWritePauseNotArmed = errors.New("no live write pause is armed for this document and point")
 )
 
-// LiveWritePausePoint names where an open live write of a document parks for a test.
 type LiveWritePausePoint string
 
 const (
-	// PauseAfterFirstAppend parks a write right after its transaction's first append to the
-	// document, while that transaction holds the document's advisory lock (applyLive).
 	PauseAfterFirstAppend LiveWritePausePoint = "after-first-append"
-	// PauseAfterCommit parks a write once its transaction has committed, before its publish
-	// applies it to the room (publishLiveWrite).
-	PauseAfterCommit LiveWritePausePoint = "after-commit"
+	PauseAfterCommit      LiveWritePausePoint = "after-commit"
 )
 
 const (
-	// MaxAwarenessClientsPerSocketForTest and MaxAwarenessClientsPerRoomForTest are the awareness
-	// client bounds of a document socket (maxAwarenessClientsPerSocket, awareness_limit.go) and
-	// of a room (maxAwarenessClientsPerRoom, awareness_relay.go), for the multiprocess suite: it
-	// runs the built binaries, so it reads neither constant, and it reads what a room holds
-	// through RoomCounters.AwarenessClients.
 	MaxAwarenessClientsPerSocketForTest = maxAwarenessClientsPerSocket
 	MaxAwarenessClientsPerRoomForTest   = maxAwarenessClientsPerRoom
 )
@@ -149,27 +135,16 @@ func (s *Service) waitForFailedEvictionHold(room string) {
 	}
 }
 
-// ResidentRooms lists the documents this process holds a room of now, sorted.
 func (s *Service) ResidentRooms() []string {
 	rooms := s.srv.Rooms()
 	slices.Sort(rooms)
 	return rooms
 }
 
-// ConnectedActors is each distinct actor this process's room of artifactID registered a connection
-// as (connectedActors), in actor-key order: the actor authorize registered for each document
-// socket (SocketCaller.Actor), as the room's readers of its connections read it. None where the
-// process holds no state of the room.
 func (s *Service) ConnectedActors(artifactID string) []model.Actor {
 	return s.connectedActors(artifactID)
 }
 
-// AskBlockAttributes is, for each ask block of the live document artifactID, by block id, every
-// attribute but the id the block holds in the live tree (loadTree): the tree a socket's browser
-// edits, which no rendering filters, so an attribute the server writes there - `invalid`, and the
-// ones the roll window keeps in step while another build serves (rollWindowAskAttributes) - and
-// one a browser put on the block both read here. A block repeating an earlier block's id is left
-// out. A document with no stored state holds none.
 func (s *Service) AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error) {
 	if s.hooks == nil {
 		return nil, ErrTestHooksOff
@@ -194,10 +169,6 @@ func (s *Service) AskBlockAttributes(ctx context.Context, artifactID string) (ma
 	return blocks, nil
 }
 
-// RoomCounters reads what this process did with artifactID's rooms and owed settlement since it
-// started, and how many awareness client entries its room of the document holds now. Its
-// RelayedAwareness and SettlementResumptions are copies, empty rather than nil when none was
-// counted.
 func (s *Service) RoomCounters(artifactID string) (RoomCounters, error) {
 	h := s.hooks
 	if h == nil {
@@ -234,9 +205,6 @@ func (s *Service) heldAwarenessClients(artifactID string) (int, error) {
 	return len(entries), nil
 }
 
-// HoldRoomPersistence makes every append of a browser update from this process's rooms of
-// artifactID that starts within duration from now wait until duration has passed. The room
-// applies and broadcasts each such update meanwhile; only its store waits.
 func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration) error {
 	h := s.hooks
 	if h == nil {
@@ -249,11 +217,6 @@ func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration)
 	return nil
 }
 
-// HoldRoomPersistenceUntilFlush is HoldRoomPersistence whose hold also ends as a flush query for
-// artifactID from another process reaches this process, once that query has read the room's
-// not-yet-stored updates for its answer (releaseFlushHold): a test that needs an update still
-// unstored when the other process asks for it holds it until that ask, not for a span it guesses.
-// duration bounds the hold where no such query comes.
 func (s *Service) HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error {
 	h := s.hooks
 	if h == nil {
@@ -284,8 +247,6 @@ func (h *testHooks) releaseFlushHold(artifactID string) {
 	close(flushed)
 }
 
-// ArmLiveWritePause makes the next live write of artifactID to reach point park there until
-// ReleaseLiveWritePause. AwaitLiveWriteParked says when it has.
 func (s *Service) ArmLiveWritePause(artifactID string, point LiveWritePausePoint) error {
 	h := s.hooks
 	if h == nil {
@@ -304,8 +265,6 @@ func (s *Service) ArmLiveWritePause(artifactID string, point LiveWritePausePoint
 	return nil
 }
 
-// AwaitLiveWriteParked waits until a write has parked at the pause armed for artifactID and
-// point, or ctx ends.
 func (s *Service) AwaitLiveWriteParked(ctx context.Context, artifactID string, point LiveWritePausePoint) error {
 	h := s.hooks
 	if h == nil {
@@ -325,8 +284,6 @@ func (s *Service) AwaitLiveWriteParked(ctx context.Context, artifactID string, p
 	}
 }
 
-// ReleaseLiveWritePause disarms the pause armed for artifactID and point and lets the write
-// parked there, if one is, go on. It reports whether a write had parked.
 func (s *Service) ReleaseLiveWritePause(artifactID string, point LiveWritePausePoint) (bool, error) {
 	h := s.hooks
 	if h == nil {

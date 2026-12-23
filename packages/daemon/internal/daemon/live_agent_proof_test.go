@@ -29,6 +29,8 @@
 package daemon
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -179,6 +181,13 @@ const (
 	proofLegionEnv   = "LEGION_E2E_LEGION_BINARY"
 )
 
+func proofPluginsDir() string {
+	if runfile := os.Getenv("LEGION_TEST_CHAIN_PLUGINS"); runfile != "" {
+		return filepath.Join(os.Getenv("TEST_SRCDIR"), runfile)
+	}
+	return ""
+}
+
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv(proofCheckoutEnv)
@@ -203,6 +212,9 @@ func buildProofLegion(t *testing.T, root, work string) string {
 	t.Helper()
 	binary := filepath.Join(work, "legion")
 	if prebuilt := os.Getenv(proofLegionEnv); prebuilt != "" {
+		if proofPluginsDir() != "" {
+			return prebuilt
+		}
 		body, err := os.ReadFile(prebuilt)
 		if err != nil {
 			t.Fatalf("%s names %s, which cannot be read: %v", proofLegionEnv, prebuilt, err)
@@ -233,25 +245,29 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 		t.Fatalf("make the run's Oh My Pi home %s: %v", home, err)
 	}
 	testbin.OMPHome(t, omp, home)
+	plugins := proofPluginsDir()
 	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
-		packed := filepath.Join(work, "pack-"+pkg)
-		pack := exec.Command("bash", filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh"), pkg, packed)
-		pack.Dir = root
-		tarball, err := pack.Output()
-		if err != nil {
-			var exited *exec.ExitError
-			if errors.As(err, &exited) {
-				t.Fatalf("pack %s: %v\n%s", pkg, err, exited.Stderr)
+		tarball := filepath.Join(plugins, pkg+".tgz")
+		if plugins == "" {
+			packed := filepath.Join(work, "pack-"+pkg)
+			pack := exec.Command("bash", filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh"), pkg, packed)
+			pack.Dir = root
+			out, err := pack.Output()
+			if err != nil {
+				var exited *exec.ExitError
+				if errors.As(err, &exited) {
+					t.Fatalf("pack %s: %v\n%s", pkg, err, exited.Stderr)
+				}
+				t.Fatalf("pack %s: %v", pkg, err)
 			}
-			t.Fatalf("pack %s: %v", pkg, err)
+			tarball = strings.TrimSpace(string(out))
 		}
 		dest := filepath.Join(work, pkg)
 		if err := os.MkdirAll(dest, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		unpack := exec.Command("tar", "xzf", strings.TrimSpace(string(tarball)), "-C", dest, "--strip-components=1")
-		if out, err := unpack.CombinedOutput(); err != nil {
-			t.Fatalf("unpack %s: %v\n%s", pkg, err, out)
+		if err := untarStripped(tarball, dest); err != nil {
+			t.Fatalf("unpack %s: %v", pkg, err)
 		}
 		install := exec.Command(omp, "plugin", "install", dest)
 		install.Dir = dest
@@ -286,6 +302,65 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 		t.Fatalf("the profile %s has %v enabled, want this checkout's pi-envoy and pi-legion", profile, installed)
 	}
 	fmt.Printf("   plugins %s in Oh My Pi profile %s under %s\n", strings.Join(installed, " and "), profile, home)
+}
+
+func untarStripped(tarball, dest string) error {
+	f, err := os.Open(tarball)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	r := tar.NewReader(gz)
+	for {
+		h, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, rest, ok := strings.Cut(h.Name, "/")
+		if !ok || rest == "" {
+			continue
+		}
+		target := filepath.Join(dest, filepath.FromSlash(rest))
+		if !strings.HasPrefix(target, filepath.Clean(dest)+string(os.PathSeparator)) {
+			return fmt.Errorf("%s names a path outside %s", h.Name, dest)
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(h.Mode)&0o777|0o600)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(out, r); err != nil {
+				out.Close()
+				return err
+			}
+			if err := out.Close(); err != nil {
+				return err
+			}
+		case tar.TypeSymlink:
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			if err := os.Symlink(h.Linkname, target); err != nil {
+				return err
+			}
+		}
+	}
 }
 
 func newPaneListener(t *testing.T) string {

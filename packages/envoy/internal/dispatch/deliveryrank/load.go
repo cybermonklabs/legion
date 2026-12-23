@@ -11,15 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// MaxCandidates is the number of keys a caller may ask for: the combined returned, starting and
-// holding keys of a per-project decision, or the issues of an order across projects.
 const MaxCandidates = 2000
 
-// MaxClosure is the most issues a read follows in the unfinished dependency closure of its keys.
-// Past it, the read answers RankBound.
 const MaxClosure = 5000
 
-// ErrTooManyCandidates is a caller error. Callers should check MaxCandidates before opening a snapshot.
 var ErrTooManyCandidates = errors.New("too many delivery rank candidate keys")
 
 const (
@@ -27,35 +22,26 @@ const (
 	RankInputMissing = "RANK_INPUT_MISSING"
 )
 
-// The reasons of an unread rank that a whole read and a read of one key share.
 const (
 	closureBoundReason = "the dependency closure exceeds the delivery rank issue limit"
 	cycleReason        = "the delivery rank dependency closure contains a cycle"
 )
 
-// Unread is why a complete rank decision could not be read.
 type Unread struct {
 	Code   string `json:"code" enum:"RANK_BOUND,RANK_INPUT_MISSING"`
 	Reason string `json:"reason"`
 }
 
-// Loaded holds the inputs of one decision. When Unread is set, it holds no ranking inputs.
 type Loaded struct {
 	Unread *Unread
 
 	ranked       map[string]Ranked
 	readSet      ReadSet
 	revisions    ReadSet
-	explanation  *rankExplanation // Only LoadAcross retains its graph for the answer.
-	stackLending []StackLending   // Only LoadAcross reads the stack lending to its keys.
+	explanation  *rankExplanation
+	stackLending []StackLending
 }
 
-// Load reads the ranking inputs for the exact returned, starting and holding keys of one
-// project. It reads only the issues of the projects that readable covers, as LoadAcross does. An
-// issue of a different project lends no rank and is not in the read set, as if it did not exist.
-// When readable does not cover project, Load answers as for a project that does not exist. The
-// caller opens tx with store.Pool.Snapshot or store.SnapshotOn, a repeatable-read read-only
-// transaction. The caller also validates the key syntax, uniqueness and MaxCandidates.
 func Load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, readable Readable) (Loaded, error) {
 	return load(ctx, tx, project, returned, starting, holding, readable, MaxClosure)
 }
@@ -64,7 +50,6 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 	if len(returned)+len(starting)+len(holding) > MaxCandidates {
 		return Loaded{}, ErrTooManyCandidates
 	}
-	// A holder can also be in the line. Read each issue only once.
 	keys := make([]string, 0, len(returned)+len(starting)+len(holding))
 	seen := make(map[string]bool, cap(keys))
 	for _, part := range [][]string{returned, starting, holding} {
@@ -97,13 +82,6 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 	return data.rank(ctx, tx, keys, readable, closureLimit)
 }
 
-// LoadAcross reads the ranking inputs for exact keys of any projects, with the bounds and the
-// snapshot rules of Load, from the issues of the projects readable covers alone. It also retains
-// the dependency graph and reads its nearest readable done dependents for rank explanations, and
-// the merge window's stored stack lending to its keys (readStackLending) in the same snapshot.
-// An issue of any other project is no input, as if it did not exist: a key of it answers exactly
-// as a key no issue holds, it lends no rank through any link of a chain, and a stack lending of
-// its upper layer is not read. The caller validates the key syntax, uniqueness and MaxCandidates.
 func LoadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable) (Loaded, error) {
 	return loadAcross(ctx, tx, keys, readable, MaxClosure)
 }
@@ -142,20 +120,11 @@ func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable
 	return data, nil
 }
 
-// Each holds the rank of each key of a LoadEach: Ranked holds each key whose rank was read, and
-// Unread every other key with why its rank was not read. A key is in exactly one of them.
 type Each struct {
 	Ranked map[string]Ranked
 	Unread map[string]Unread
 }
 
-// LoadEach reads the rank of each of exact keys of any projects, with the bounds and the
-// snapshot rules of LoadAcross, but it answers an unread rank for each key on its own, so a key
-// whose rank cannot be read leaves every other key ranked: a key no issue holds, or of a project
-// the visibility rule does not cover, is RankInputMissing; a key whose own unfinished dependency
-// closure exceeds the bound, or holds a cycle, is RankBound. Where the closure of every key
-// together exceeds the bound, each key's closure is read on its own, within the same bound. The
-// caller validates the key syntax, uniqueness and MaxCandidates.
 func LoadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(project string, private bool) bool) (Each, error) {
 	return loadEach(ctx, tx, keys, visible, MaxClosure)
 }
@@ -221,7 +190,6 @@ func loadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(string
 	return each, nil
 }
 
-// add puts each of keys in Ranked where ranked holds it, and in Unread, for a cycle, where not.
 func (each Each) add(keys []string, ranked map[string]Ranked) {
 	for _, key := range keys {
 		if r, ok := ranked[key]; ok {
@@ -243,9 +211,6 @@ func unread(code, reason string) Loaded {
 	return Loaded{Unread: &Unread{Code: code, Reason: reason}}
 }
 
-// rank reads the unfinished dependency closure of keys and each key's own and effective rank, from
-// the issues of the projects readable covers alone, and records each input in the read set. A
-// closure past the bound, or a cycle in any key's closure, makes the whole decision unread.
 func (data Loaded) rank(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) (Loaded, error) {
 	if len(keys) == 0 {
 		return data, nil
@@ -266,10 +231,6 @@ func (data Loaded) rank(ctx context.Context, tx pgx.Tx, keys []string, readable 
 	return data, nil
 }
 
-// resolveRanks reads the unfinished dependency closure of keys and resolves each key's own and
-// effective rank, from the issues of the projects readable covers alone. It answers the closure's
-// refusal where the closure exceeds closureLimit, and else the rank of each key but those whose
-// closure holds a cycle.
 func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) (map[string]Ranked, *Unread, error) {
 	closure, refusal, err := readClosure(ctx, tx, keys, readable, closureLimit)
 	if err != nil || refusal != nil {
@@ -281,8 +242,6 @@ func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, 
 	}
 	ranked := make(map[string]Ranked, len(keys))
 	for _, key := range keys {
-		// A failed resolve leaves visiting set only on inputs that reach the cycle, so a later key
-		// that reaches one of them fails too, and every other key resolves.
 		if input := inputs[key]; input.resolve() {
 			ranked[key] = Ranked{Own: input.base, Effective: input.effective}
 		}
@@ -293,10 +252,6 @@ func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, 
 	return ranked, nil, nil
 }
 
-// readClosure follows unfinished dependents from the candidates, each an issue of a project
-// readable covers: a link counts only where its dependent is readable, so no rank passes from or
-// through an issue of another project. It counts a key once, including a candidate reached by a
-// dependency path.
 func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable Readable, limit int) ([]string, *Unread, error) {
 	var closure []string
 	if err := tx.QueryRow(ctx, `
@@ -322,9 +277,6 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable R
 	return closure, nil, nil
 }
 
-// rankInputs reads each subject of a project readable covers: its own rank, whether its project is
-// private, its sequences, rank revisions and its project's, and, for an unfinished subject, the
-// subjects it is blocked by. Its arguments are Readable's (Readable.args), then the subjects' keys.
 var rankInputs = `
 	with ` + readableProjects + `,
 	subjects as (
@@ -364,7 +316,6 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 		if len(prerequisites) != 0 {
 			links[input.base.Issue] = prerequisites
 		}
-		// A load that answers no read set (loadEach) holds no maps to record one in.
 		if data.readSet.Issues != nil {
 			data.readIssue(input.base.Issue, issueSeq, issueRevision)
 			data.readProject(input.base.Project, projectSeq, projectRevision)
@@ -383,65 +334,43 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 	return inputs, nil
 }
 
-// readIssue records an issue the decision read: its whole-issue sequence in the read set, which a
-// daemon compares, and its rank revision beside it.
 func (data *Loaded) readIssue(key string, seq, revision int64) {
 	data.readSet.Issues[key], data.revisions.Issues[key] = seq, revision
 }
 
-// readProject records a project the decision read, as readIssue records an issue.
 func (data *Loaded) readProject(key string, seq, revision int64) {
 	data.readSet.Projects[key], data.revisions.Projects[key] = seq, revision
 }
 
-// covers is the visibility rule of LoadEach for a requested key: a nil rule covers only public
-// projects.
 func covers(project string, private bool, visible func(string, bool) bool) bool {
 	return !private || (visible != nil && visible(project, private))
 }
 
-// Readable is the set of projects that a read takes its inputs from. An issue of a different
-// project is not an input of that read, as if it did not exist, and its row does not leave the
-// database: readableProjects states this rule for each query of the read. Load and LoadAcross
-// read the projects that the caller sees (ReadableBy). LoadEach reads every project
-// (everyProject), because Dispatch's own process reads for the merge window. The zero value reads
-// no project. When Postgres row security decides what a caller reads, it replaces this rule.
 type Readable struct {
 	every    bool
 	projects []string
 }
 
-// everyProject is the Readable of a read whose inputs are every issue.
 var everyProject = Readable{every: true}
 
-// ReadableBy returns a Readable for exactly projects. Callers pass the scope resolved by
-// Dispatch's project access rule. A public project outside that scope, for example one a
-// restricted member is not on, is not readable.
 func ReadableBy(projects []string) Readable {
 	return Readable{projects: projects}
 }
 
-// Covers reports whether r reads project. It decides as readableProjects does.
 func (r Readable) Covers(project string) bool {
 	return r.every || slices.Contains(r.projects, project)
 }
 
-// args is the arguments of a query that joins readableProjects: whether r reads every project
-// and the projects it reads, then rest.
 func (r Readable) args(rest ...any) []any {
 	return append([]any{r.every, r.projects}, rest...)
 }
 
-// readableProjects is Readable in SQL, the common table expression readable_projects: each project
-// a read reads, with whether it is private and its sequence. Its arguments are the first two of each
-// query that joins it (Readable.args).
 const readableProjects = `readable_projects as (
 		select p.key, p.visibility = 'private' as private, p.last_seq
 		from projects p
 		where $1::boolean or p.key = any($2::text[])
 	)`
 
-// A driver error can contain data from a hidden row. Never pass it to the caller.
 func readFailure(ctx context.Context, operation string, cause error) error {
 	slog.ErrorContext(ctx, "dispatch: "+operation, "error", cause)
 	if err := ctx.Err(); err != nil {
@@ -453,14 +382,12 @@ func readFailure(ctx context.Context, operation string, cause error) error {
 type rankInput struct {
 	base      Base
 	status    string
-	lenders   []*rankInput // The unfinished issues blocked by this one.
+	lenders   []*rankInput
 	effective Base
 	resolved  bool
-	visiting  bool // Reaching an issue still being resolved means there is a cycle.
+	visiting  bool
 }
 
-// resolve sets the effective rank: the highest of the input's own rank and each lender's
-// effective rank, so a rank passes through every unfinished link of a chain.
 func (input *rankInput) resolve() bool {
 	if input.resolved {
 		return true

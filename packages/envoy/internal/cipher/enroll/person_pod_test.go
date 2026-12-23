@@ -1,8 +1,3 @@
-// person_pod_test.go drives a person's pod login (PersonPodLogin): a token login of a Kubernetes
-// account that BROKER_POD_OPERATORS maps to a person, from a token bound to a pod, which carries
-// that person as its operator. It enrols its own pod alone, as its person, and nothing else. It
-// ends only the pod enrollment that it made of its own pod. Its person alone lists it and revokes
-// it. A stale one, whose entry the setting dropped or moved, acts on nothing.
 package enroll
 
 import (

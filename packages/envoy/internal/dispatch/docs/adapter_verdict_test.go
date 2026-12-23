@@ -21,24 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The room's persistence reports, for each update ygo's persistence worker hands it, whether a
-// committed transaction holds the update (StoreUpdateStored), and ygo answers a browser's edit as
-// saved only once what the room integrated of it is reported stored (Server.AnswerOnceStored).
-// The bytes a frame parks are outside the report: their answer stays with ygo's
-// AnswerParkedNotApplied, which is off. There is one row for each case of the rule.
-// Stored: an update whose own append committed, an update whose class another writer's committed
-// transaction stored (an earlier batch, a joined flush, a settlement, a published live write, a
-// catch-up, a repair), and an update a writer's suppression slot took once that writer had stored
-// it. Not stored: an update of a room that failed before its batch, of a run a closed issue
-// refuses whole, past a closed issue's cut, whose slot a failed block-id backfill or a settlement
-// that does not store its stamp left discarded, and an update whose append failed, which returns
-// the error.
-//
-// Each row checks the report and its error, the rows of doc_updates that hold the update, and
-// that the call left nothing of the update behind: no suppression slot queued, no class queued or
-// listed unstored, no credit unlanded. It makes the same setup again, its twin, hands that one to
-// StoreUpdateContext, and checks that it returns the error it always has: nil, but for a failed
-// append and an update a fresh copy cannot decode.
 // If this test fails because it is brittle, delete it.
 func TestTheAdapterReportsEachUpdateAsStoredOrNot(t *testing.T) {
 	t.Parallel()

@@ -41,8 +41,6 @@ func writeSchemaInvalidElement(t *testing.T, service *Service, artifactID string
 	}
 }
 
-// A crafted client can persist a tree outside the Proof schema. After a restart, replacing that
-// document from markdown repairs it instead of leaving every replacement permanently refused.
 func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -87,11 +85,6 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 	}
 }
 
-// A repair names no token: the live tree is outside the Proof schema, so it renders no markdown
-// and has no token for any caller to name. One that names a token has named a token the
-// document has never had, which is refused rather than taken with the guard dropped, and the
-// unreadable document is left as it was; the repair that names none, the only way to fix such a
-// document, is taken after it.
 func TestSchemaRepairRefusesAReplacementThatNamesAToken(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -125,8 +118,6 @@ func TestSchemaRepairRefusesAReplacementThatNamesAToken(t *testing.T) {
 	}
 }
 
-// A repair has no readable previous tree to compare, so it preserves every open ask by its stored
-// block ID and refuses a replacement that drops one.
 func TestSchemaRepairKeepsOpenAskBlocks(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -169,12 +160,6 @@ func TestSchemaRepairKeepsOpenAskBlocks(t *testing.T) {
 	}
 }
 
-// A repair is refused to an agent only for the answered asks whose block the document held before
-// it, as its block index holds them: an answered ask whose block a person removed earlier is no
-// block the repair drops, so it neither refuses the repair nor is named by its refusal. The spec
-// holds two answered asks; alice, a person, removes q-gone; the document then falls outside the
-// Proof schema, and an agent's session repairs it. A repair dropping q-kept too is refused for
-// q-kept alone, and one keeping q-kept is taken.
 func TestAnAgentsRepairIsRefusedOnlyForTheAnsweredAsksTheDocumentStillHeld(t *testing.T) {
 	t.Parallel()
 	const head = "# Spec\n\nThe corpus is written once.\n\n"
@@ -202,10 +187,6 @@ func TestAnAgentsRepairIsRefusedOnlyForTheAnsweredAsksTheDocumentStillHeld(t *te
 	}
 }
 
-// A repair's markdown is a whole new document, so every ask block it holds is held to the ask
-// content rule, as a replacement over a readable document holds each ask it writes: a question
-// given only a list is refused, and the unreadable document stays as it was rather than taking
-// an ask block the browser editor would drop.
 func TestSchemaRepairRefusesAnAskBlockTheContentRuleRefuses(t *testing.T) {
 	t.Parallel()
 	const broken = ":::ask{#ask-broken}\n- only a list\n- no question\n:::\n"
@@ -247,9 +228,6 @@ func TestSchemaRepairRefusesAnAskBlockTheContentRuleRefuses(t *testing.T) {
 	}
 }
 
-// A stored tree can pass the tree validator while the renderer refuses it
-// (AppendRenderOnlySchemaViolationForTest): a callout with no block id has no id to write on its
-// directive line. It remains repairable instead of failing room creation.
 func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -308,8 +286,6 @@ func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 	}
 }
 
-// A stored attribute's refusal still quotes its value to the reader, while the loading room
-// logs only the refusal class.
 // If this test fails because it is brittle, delete it.
 func TestAStoredRefusalOfAnAttributesValueIsLoggedWithoutTheValue(t *testing.T) {
 	t.Parallel()
@@ -350,8 +326,6 @@ func TestAStoredRefusalOfAnAttributesValueIsLoggedWithoutTheValue(t *testing.T) 
 	}
 }
 
-// Ask and check refusals are error types, not sentinels: their messages quote document text.
-// Both bare errors and errors wrapped with %w must be logged by a fixed class.
 func TestARefusalOfAnAskOrACheckIsLoggedByItsClassWithoutItsText(t *testing.T) {
 	t.Parallel()
 	const address = "person-7@example.com"
@@ -420,7 +394,6 @@ func TestARefusalOfAnAskOrACheckIsLoggedByItsClassWithoutItsText(t *testing.T) {
 	}
 }
 
-// Handler fault records retain their documented classes and database metadata, not error text.
 func TestLoggedFaultKeepsOnlyFixedClassesAndDatabaseMetadata(t *testing.T) {
 	t.Parallel()
 	const address = "person-7@example.com"

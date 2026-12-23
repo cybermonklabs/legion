@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/netaddr/dial.go
-// Where the airlock proxy may dial for a command (DialRefusal). The proxy
-// (internal/cipher/proxy) resolves a name, holds each of its addresses to DialRefusal, and dials
-// the addresses it checked; this file decides the rule and nothing else: no name, socket or log
-// line is here. The forms of an IPv6 address that carry an IPv4 address are read in one place,
-// CarriedIPv4, which both of the package's rules read.
 package netaddr
 
 import "net/netip"

@@ -1,28 +1,3 @@
-// Package logmask is what keeps a placeholder, and the bytes a peer sent, off the broker's log.
-//
-// Much of what a line names is a command's own text - the method, the path, the host and port it
-// asked for, a reason or an error that quotes them, a refusal's correlation id from
-// X-Correlation-Id, the name in a request's path - and a command can write its own placeholder
-// into any of it. So the broker writes every line through Writer, under its JSON handler, which
-// writes each placeholder in the line as Mark, and points slog and the log package at that handler
-// (SetDefault).
-//
-// The mask reads the line the handler wrote, not the values it was given: slog's JSON handler
-// writes each record as one JSON object in one Write, under its own lock. The mask decodes each
-// string of that object - each key, a group's name among them, and each string value, which is
-// how the handler writes a message, an error, a value's MarshalJSON or MarshalText, and the text
-// slog writes for a value whose method failed - and writes again, with the placeholder as Mark,
-// only a string whose decoded text holds one, leaving every other byte of the line as the handler
-// wrote it. So it reads a value once, as written, after any ReplaceAttr; it calls no method of a
-// value, and cannot panic for one; a placeholder hidden in a JSON escape is masked; a caller's
-// text changes no token but its own, and the line stays one JSON object. What it cannot see is a
-// placeholder the handler writes in another spelling: a []byte, which the JSON handler writes in
-// base64 at any depth, a placeholder a value writes percent-escaped or split, and the 32
-// characters after the prefix written without it. The broker logs no such value.
-//
-// A real value the swap put in is no placeholder, and the mask cannot see it. What keeps it off
-// a line is that no line reads a request's headers or body, and that each run of bytes a library
-// quotes from a peer, which can hold it, is written as PeerBytesShown (HidePeerBytes).
 package logmask
 
 import (

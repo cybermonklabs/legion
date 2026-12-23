@@ -5506,8 +5506,8 @@ func branchLeftNotice(issue string, from record.BranchFrom, result ghbranch.Resu
 			result.Head, result.Base)
 	}
 	return record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("Legion left branch %s where it stands, at %s. %s The next change's task that starts the working copy at the branch is told to merge %s into %s.",
-			branch, result.Tip, why, result.Base, branch)}
+		Reason: fmt.Sprintf("Legion left branch %s where it stands, at %s. %s",
+			branch, result.Tip, why)}
 }
 
 func branchRefusedNotice(refusal record.BranchRefusal) record.Notice {

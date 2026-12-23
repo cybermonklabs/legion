@@ -6,17 +6,10 @@ import (
 	"time"
 )
 
-// WritingCheckRewriteRequested is the outcome of the row a person's Rewrite request writes, whose
-// reader is the person who asked for it (WritingCheckEvent.Reader). Migrations 20261119050001 and
-// 20261119050002 list every outcome writing_check_events admits.
 const WritingCheckRewriteRequested = "rewrite_requested"
 
-// WritingCheckOutcomes are the outcomes this build writes. The migrations reserve the others.
 var WritingCheckOutcomes = []string{WritingCheckRewriteRequested}
 
-// WritingCheckEvent is one row of writing_check_events: what the writing check decided for one
-// write, or a Rewrite a person asked for. Every string the write did not carry is "", stored as
-// null.
 type WritingCheckEvent struct {
 	Route      string
 	Method     string
@@ -28,30 +21,12 @@ type WritingCheckEvent struct {
 	Rules      []string
 	Fields     []string
 	Detail     string
-	// Reader is the login of the person who reads the write's text, as the server decided it from
-	// the record; "" where no person reads it. A Rewrite request (rewrite_requested) names the
-	// person who asked for it, who reads the text.
-	Reader string
-	// Project is the project of the text's issue or document, "" where the writer did not record
-	// it.
-	Project string
-	// WriteID is the id of the write the row decides, where more than one row records one write;
-	// "" for a row that is its write's only one.
-	WriteID string
-	// At is when the row was decided: the server's clock, which a test fixes; zero is the
-	// database's now().
-	At time.Time
+	Reader     string
+	Project    string
+	WriteID    string
+	At         time.Time
 }
 
-// InsertWritingCheckEvent records one decision of the writing check. It runs in a transaction of
-// its own, never inside the write's own transaction, so the caller logs a failure and lets the
-// write go on.
-//
-// The row is the check's record of a write, and no part of the request's own write, so its
-// transaction carries no attempt (WithoutAttempt): the commit step a keyed request's context
-// carries marks the request's Idempotency-Key committed only for a transaction of its attempt,
-// and the row's commit makes no work of the attempt
-// durable, so a conflict of the request's own write still runs again.
 func (s *Store) InsertWritingCheckEvent(ctx context.Context, event WritingCheckEvent) error {
 	rules, fields := event.Rules, event.Fields
 	if rules == nil {
