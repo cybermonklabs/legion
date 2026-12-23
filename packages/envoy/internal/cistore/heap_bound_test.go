@@ -4,6 +4,7 @@ package cistore
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -30,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -68,20 +69,18 @@ const (
 	heapSuites = 6
 	// heapOwner and each of heapRepos are 11 and 13 characters, so a job link is 85.
 	heapOwner = "example-org"
-	// heapLegacyHeldGauge is the gauge the summary loop sets, at the end of each pass, to the count
-	// of a head-gated listener's records it holds back (StartSummaryLoop). The first record of
-	// each fill is one, so the gauge reading the number of fills is a pass over both fills.
-	heapLegacyHeldGauge = "cistore_heap_legacy_records_held"
 )
 
 var heapRepos = [...]string{"service-alpha", "service-delta", "service-gamma"}
 
-// heapServerEnv tells the binary run again as a child to be the test's NATS server
-// (TestTheCIStoreHeapServer): the server, and the records it fills its bucket with, run in a
-// process of their own, so the parent's resident memory is the listener's code alone.
+// heapServerEnv selects a child role in TestTheCIStoreHeapServer: run a broker
+// and fill it, or measure the small listener. A broker never shares the
+// listener's heap or resident memory count.
 const heapServerEnv = "CISTORE_HEAP_SERVER"
 
 const heapServerLine = "cistore-heap-server "
+
+const heapSampleLine = "cistore-heap-sample "
 
 // heapFillWindow is how many records the child publishes before it waits for every one of them to
 // be acknowledged, and the most async publishes its JetStream context lets be in flight
@@ -105,9 +104,11 @@ const (
 // nothing but the store and the loop is in this process's memory. A bucket short of the count, or
 // of today's bytes per record, reads nothing the bound is about, and the test fails it as UNKNOWN.
 func TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles(t *testing.T) {
-	server := startHeapServer(t)
-	first := measureHeapStore(t, server, heapRecords)
-	second := measureHeapStore(t, server, 2*heapRecords)
+	// Each sample has its own listener process and broker, so the replays can
+	// overlap without sharing a Go heap or contributing to each other's RSS.
+	readSmall := startSmallHeapSample(t)
+	second := measureHeapStore(t, startHeapServer(t), 2*heapRecords)
+	first := readSmall()
 	t.Logf("records %d -> %d: live heap %s -> %s (growth %s), resident %s -> %s (growth %s)",
 		first.records, second.records, mib(first.heap), mib(second.heap), mib(second.heap-first.heap),
 		mib(first.resident), mib(second.resident), mib(second.resident-first.resident))
@@ -127,6 +128,48 @@ func TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles(t *testing.T) {
 	}
 }
 
+func startSmallHeapSample(t *testing.T) func() heapRead {
+	t.Helper()
+	timeout := "0"
+	if deadline, bounded := t.Deadline(); bounded {
+		timeout = time.Until(deadline).String()
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0],
+		"-test.run=^TestTheCIStoreHeapServer$", "-test.count=1", "-test.v", "-test.timeout="+timeout)
+	cmd.Env = append(os.Environ(), heapServerEnv+"=sample")
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the small listener sample: %v", err)
+	}
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		runErr = cmd.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() { testwait.Receive(t, "the small listener sample to exit", done) })
+	return func() heapRead {
+		testwait.Receive(t, "the small listener sample to finish", done)
+		if runErr != nil {
+			t.Fatalf("the small listener sample failed: %v\n%s", runErr, output.String())
+		}
+		t.Logf("small listener sample:\n%s", output.String())
+		for line := range strings.SplitSeq(output.String(), "\n") {
+			if found, ok := strings.CutPrefix(line, heapSampleLine); ok {
+				var read heapRead
+				if _, err := fmt.Sscanf(found, "%d %d %d", &read.records, &read.heap, &read.resident); err == nil &&
+					read.records == heapRecords && read.heap > 0 && read.resident > 0 {
+					return read
+				}
+				break
+			}
+		}
+		t.Fatal("UNKNOWN: the small listener sample reported no complete memory reading")
+		return heapRead{}
+	}
+}
+
 type heapRead struct {
 	records, stored  int64
 	heap, resident   int64
@@ -135,6 +178,7 @@ type heapRead struct {
 
 func measureHeapStore(t *testing.T, server *heapServer, records int64) heapRead {
 	t.Helper()
+	filling := time.Now()
 	fill := server.fill(t, records)
 	if fill.values != records {
 		t.Fatalf("UNKNOWN: the bucket holds %d records, not the %d this count reads", fill.values, records)
@@ -145,8 +189,8 @@ func measureHeapStore(t *testing.T, server *heapServer, records int64) heapRead 
 	if fill.checks != heapChecks || fill.suites != heapSuites {
 		t.Fatalf("UNKNOWN: the records hold %d check runs and %d suites, not today's %d and %d", fill.checks, fill.suites, heapChecks, heapSuites)
 	}
-	t.Logf("filled %d records, %d stored bytes (%s); each record %d check runs, names of %.2f characters, job links of %.2f, %d suites",
-		fill.values, fill.bytes, mib(fill.bytes), fill.checks, fill.nameChars, fill.linkChars, fill.suites)
+	t.Logf("filled %d records in %s, %d stored bytes (%s); each record %d check runs, names of %.2f characters, job links of %.2f, %d suites",
+		fill.values, time.Since(filling).Round(time.Millisecond), fill.bytes, mib(fill.bytes), fill.checks, fill.nameChars, fill.linkChars, fill.suites)
 
 	conn, err := natsgo.Connect(server.url, natsgo.Timeout(10*time.Second), natsgo.MaxReconnects(-1))
 	if err != nil {
@@ -154,9 +198,11 @@ func measureHeapStore(t *testing.T, server *heapServer, records int64) heapRead 
 	}
 	defer conn.Close()
 	logs := &logtest.Buffer{}
+	passCompleted := make(chan heapPassCounts, 1)
+	pass := &heapPassObserver{completed: passCompleted}
 	opened := time.Now()
 	store, err := Open(context.Background(), conn, logging.NewWithWriter("cistore-heap", logs),
-		WithReplicas(1), WithTTL(7*24*time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+		WithReplicas(1), WithTTL(7*24*time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())), WithSummaryObserver(pass))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
 	}
@@ -167,26 +213,28 @@ func measureHeapStore(t *testing.T, server *heapServer, records int64) heapRead 
 	if err != nil {
 		t.Fatalf("the CI store's cache did not read the bucket: %v; its log:\n%s", err, logs.String())
 	}
-	if malformed := logs.Lines("evicted malformed value"); malformed != "" {
-		t.Fatalf("UNKNOWN: the store could not decode records of the fill:\n%s", malformed)
+	if err := store.watcher.Servable(); err != nil {
+		t.Fatalf("UNKNOWN: the CI store's warm-up did not complete: %v; its log:\n%s", err, logs.String())
 	}
-	warmed := warmUpEntries(t, logs)
+	store.mu.RLock()
+	warmed := int64(store.cache.Len())
+	store.mu.RUnlock()
 	if warmed != records {
-		t.Fatalf("UNKNOWN: the store's read of the bucket delivered %d records, not %d", warmed, records)
+		t.Fatalf("UNKNOWN: the CI store kept %d of %d records after warm-up; its log:\n%s", warmed, records, logs.String())
 	}
+	replay := time.Since(opened)
 
 	loop, stopLoop := context.WithCancel(context.Background())
 	defer stopLoop()
-	registry := metrics.New()
-	held := registry.NewGauge(heapLegacyHeldGauge, "the records of a head-gated listener the summary loop's last pass held back")
 	publisher := &countingPublisher{}
-	StartSummaryLoop(loop, store, publisher, 5*time.Second, time.Second, held, logging.NewWithWriter("cistore-heap", logs))
-	fills := records / heapRecords
-	testwait.Until(t, "a summary pass that held back the head-gated record of each fill", func() (int64, bool) {
-		value := gaugeValue(t, registry)
-		return value, value == fills
-	})
-	t.Logf("store ready and one summary pass ended %s after the open; the loop published %d settlements", time.Since(opened).Round(time.Millisecond), publisher.count.Load())
+	loopDone := StartSummaryLoop(loop, store, publisher, 5*time.Second, time.Second, nil, logging.NewWithWriter("cistore-heap", logs))
+	counts := testwait.Receive(t, "the CI store's first summary pass to end", passCompleted)
+	if held := records / heapRecords; counts.scheduled != records || counts.held != held {
+		t.Fatalf("UNKNOWN: the first summary pass scheduled %d records and held %d; want %d scheduled and %d held",
+			counts.scheduled, counts.held, records, held)
+	}
+	t.Logf("replayed %d records in %s; summary pass ended %s after open and published %d settlements",
+		warmed, replay.Round(time.Millisecond), time.Since(opened).Round(time.Millisecond), publisher.count.Load())
 
 	before := collections()
 	runtime.GC()
@@ -212,26 +260,35 @@ func measureHeapStore(t *testing.T, server *heapServer, records int64) heapRead 
 		mib(int64(stats.HeapInuse)), mib(int64(stats.HeapReleased)), mib(int64(stats.Sys)))
 
 	stopLoop()
+	testwait.Receive(t, "the CI store's summary loop to end", loopDone)
 	ended, cancelEnd := context.WithTimeout(context.Background(), time.Minute)
 	store.EndWatch(ended)
 	cancelEnd()
 	return read
 }
 
-func warmUpEntries(t *testing.T, logs *logtest.Buffer) int64 {
-	t.Helper()
-	lines := strings.Split(strings.TrimSpace(logs.Lines("cistore cache warm-up")), "\n")
-	for _, line := range lines {
-		var warmUp struct {
-			Entries int64  `json:"entries"`
-			Outcome string `json:"outcome"`
-		}
-		if json.Unmarshal([]byte(line), &warmUp) == nil && warmUp.Outcome == "completed" {
-			return warmUp.Entries
-		}
+type heapPassCounts struct {
+	scheduled, held int64
+}
+
+type heapPassObserver struct {
+	counts    heapPassCounts
+	completed chan heapPassCounts
+}
+
+func (p *heapPassObserver) SummaryScheduled(_ string, _ uint64, reason string) {
+	p.counts.scheduled++
+	if reason == reasonHeld.String() {
+		p.counts.held++
 	}
-	t.Fatalf("UNKNOWN: the store logged no completed warm-up; its log:\n%s", logs.String())
-	return 0
+}
+
+func (p *heapPassObserver) SummaryPassEnded() {
+	// The observer must not block the summary loop. Only the first pass is measured.
+	if p.completed != nil {
+		p.completed <- p.counts
+		p.completed = nil
+	}
 }
 
 // countingPublisher counts the settlements the summary loop publishes: the fill's records are
@@ -241,20 +298,6 @@ type countingPublisher struct{ count atomic.Int64 }
 func (p *countingPublisher) Publish(contracts.Envelope) error {
 	p.count.Add(1)
 	return nil
-}
-
-func gaugeValue(t *testing.T, registry *metrics.Registry) int64 {
-	t.Helper()
-	for _, line := range strings.Split(string(registry.Text(heapLegacyHeldGauge)), "\n") {
-		if value, found := strings.CutPrefix(line, heapLegacyHeldGauge+" "); found {
-			n, err := strconv.ParseInt(value, 10, 64)
-			if err != nil {
-				t.Fatalf("read the held gauge %q: %v", line, err)
-			}
-			return n
-		}
-	}
-	return -1
 }
 
 func collections() uint32 {
@@ -384,27 +427,37 @@ func (s *heapServer) reply(t *testing.T, what string) string {
 }
 
 func TestTheCIStoreHeapServer(t *testing.T) {
-	if os.Getenv(heapServerEnv) == "" {
+	switch os.Getenv(heapServerEnv) {
+	case "sample":
+		first := measureHeapStore(t, startHeapServer(t), heapRecords)
+		fmt.Printf("%s%d %d %d\n", heapSampleLine, first.records, first.heap, first.resident)
+		return
+	case "":
 		t.Skip(heapServerEnv + " is not set: this test is the child of TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles")
 	}
+	// Both brokers hold their buckets in RAM. Limit heap growth here, in the
+	// broker child only, so the two live buckets do not also reserve as much
+	// room for garbage. The measured listeners keep their normal GC settings.
+	debug.SetGCPercent(25)
 	if err := serveHeapBucket(t, os.Stdin, os.Stdout, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// serveHeapBucket runs a NATS server with its store in storeDir and provisions the CI bucket as
-// the operator's create does. It writes the server's address and this process's id to out, then
-// fills the bucket at each `fill <records>` line in, answering each with what the bucket holds.
-// It returns when in ends, with the server shut down. t is the child's test, whose deadline bounds
-// each JetStream request of the server's client (testnats.MaxWait).
+// serveHeapBucket runs a real JetStream bucket in the broker's memory. Only
+// the broker's storage medium differs from the deployment: the listener
+// watches the same messages over the same protocol, in another process. t is
+// the child's test, whose deadline bounds each JetStream request of the
+// server's client (testnats.MaxWait).
 func serveHeapBucket(t testing.TB, in io.Reader, out io.Writer, storeDir string) error {
 	srv, err := natsserver.NewServer(&natsserver.Options{
-		Host:      testport.LoopbackIP().String(),
-		Port:      -1,
-		JetStream: true,
-		StoreDir:  storeDir,
-		NoSigs:    true,
-		NoLog:     true,
+		Host:               testport.LoopbackIP().String(),
+		Port:               -1,
+		JetStream:          true,
+		JetStreamMaxMemory: 4 << 30,
+		StoreDir:           storeDir,
+		NoSigs:             true,
+		NoLog:              true,
 	})
 	if err != nil {
 		return fmt.Errorf("make the NATS server: %w", err)
@@ -430,12 +483,34 @@ func serveHeapBucket(t testing.TB, in io.Reader, out io.Writer, storeDir string)
 		return fmt.Errorf("the NATS server's JetStream: %w", err)
 	}
 	create, cancel := context.WithTimeout(context.Background(), time.Minute)
-	_, err = bus.CreateCopiedBucket(create, conn, js, bus.CIStateBucket, 1)
+	cfg, ok := bus.CopiedBucketStreamConfig(bus.CIStateBucket, 1, natsserver.VERSION)
+	if !ok {
+		cancel()
+		return errors.New("the CI bucket has no configuration")
+	}
+	cfg.Storage = natsgo.MemoryStorage
+	_, err = js.AddStream(&cfg, natsgo.Context(create))
 	cancel()
 	if err != nil {
 		return fmt.Errorf("make the CI bucket: %w", err)
 	}
 	fmt.Fprintf(out, "%surl=%s pid=%d\n", heapServerLine, srv.ClientURL(), os.Getpid())
+	templates := [2][len(heapRepos)]heapTemplate{}
+	var shape heapShape
+	eventTime := time.Now().Add(-time.Hour).UnixMilli()
+	for i := range heapRepos {
+		templates[0][i] = newHeapTemplate(i, false, eventTime, &shape)
+		templates[1][i] = newHeapTemplate(i, true, eventTime, &shape)
+		// Check a late row against normal encoding: all the linked suite IDs,
+		// run IDs and head fields must still be the ones for this row.
+		sample := 2*heapRecords - len(heapRepos) + i
+		for kind, legacy := range []bool{false, true} {
+			_, got := templates[kind][i].record(sample)
+			if want := heapSeed(sample, legacy, eventTime, &heapShape{}); !bytes.Equal(got, want) {
+				return fmt.Errorf("encoded fixture differs from the listener's encoding at row %d (legacy=%t)", sample, legacy)
+			}
+		}
+	}
 
 	filled := 0
 	commands := bufio.NewScanner(in)
@@ -445,10 +520,13 @@ func serveHeapBucket(t testing.TB, in io.Reader, out io.Writer, storeDir string)
 			fmt.Fprintf(out, "%serror the command %q is no fill past %d records\n", heapServerLine, commands.Text(), filled)
 			continue
 		}
-		var shape heapShape
 		fill, cancelFill := context.WithTimeout(context.Background(), heapFillWait)
 		for i := filled; i < target; i++ {
-			key, value := heapRecord(i, i == filled, &shape)
+			kind := 0
+			if i%heapRecords == 0 {
+				kind = 1
+			}
+			key, value := templates[kind][i%len(heapRepos)].record(i)
 			if _, err := js.PublishAsync("$KV."+bus.CIStateBucket+"."+key, value); err != nil {
 				cancelFill()
 				return fmt.Errorf("publish record %d: %w", i, err)
@@ -502,40 +580,111 @@ func (s *heapShape) add(st State) {
 	}
 }
 
-// checks and suites are the fewest a record of the fill held, so a reply of today's counts says
-// every record holds them; nameChars and linkChars are the mean over the fill's check runs.
+// checks and suites are the fewest a template held. Names and URLs have the
+// same lengths in every template and in every record seeded from them.
 func (s *heapShape) checks() int        { return s.fewestChecks }
 func (s *heapShape) suites() int        { return s.fewestSuites }
 func (s *heapShape) nameChars() float64 { return float64(s.nameBytes) / float64(max(s.checkRuns, 1)) }
 func (s *heapShape) linkChars() float64 { return float64(s.linkBytes) / float64(max(s.checkRuns, 1)) }
 
-// heapRecord is the i-th record of the bucket, a State as this listener writes it (encodeRecord),
-// under the key the store files it by: a settled head of today's shape, or, where legacy is set,
-// the same head as a head-gated listener left it: no schema, unsettled and an hour quiet, which the
-// summary loop holds back. The fill counts its shape from the State it encodes, so the bytes stored
-// are the type the store decodes, whatever its JSON tags say.
-func heapRecord(i int, legacy bool, shape *heapShape) (string, []byte) {
-	sum := sha1.Sum([]byte(strconv.Itoa(i)))
+const (
+	heapRunBase   = 45_500_000_000
+	heapJobBase   = 13_890_000_000
+	heapSuiteBase = 12_319_000_000
+)
+
+// All generated run, job and suite IDs are 11 digits. Reuse each repo's
+// encoded records and change only the identity fields instead of constructing
+// and sorting 116 checks and 6 suites for each of 106,464 heads.
+var heapID = regexp.MustCompile(`\b[0-9]{11}\b`)
+
+type heapIDSlot struct {
+	offset, stride int
+	base           uint64
+}
+
+type heapTemplate struct {
+	value       []byte
+	ids         []heapIDSlot
+	seed        int
+	number, sha int
+}
+
+func newHeapTemplate(i int, legacy bool, eventTime int64, shape *heapShape) heapTemplate {
+	seed := heapSeed(i, legacy, eventTime, shape)
+	position := func(field string) int {
+		prefix := []byte(`"` + field + `":"`)
+		offset := bytes.Index(seed, prefix)
+		if offset < 0 {
+			panic("cistore heap test: seed has no " + field)
+		}
+		return offset + len(prefix)
+	}
+	tmpl := heapTemplate{value: seed, seed: i, number: position("number"), sha: position("sha")}
+	for _, match := range heapID.FindAllIndex(seed, -1) {
+		id, err := strconv.ParseUint(string(seed[match[0]:match[1]]), 10, 64)
+		if err != nil {
+			panic(err)
+		}
+		var stride int
+		switch {
+		case id == heapRunBase+uint64(i):
+			stride = 1
+		case id >= heapJobBase+uint64(i*heapChecks) && id < heapJobBase+uint64((i+1)*heapChecks):
+			stride = heapChecks
+		case id >= heapSuiteBase+uint64(i*heapSuites) && id < heapSuiteBase+uint64((i+1)*heapSuites):
+			stride = heapSuites
+		default:
+			panic(fmt.Sprintf("cistore heap test: unexpected fixture ID %d", id))
+		}
+		tmpl.ids = append(tmpl.ids, heapIDSlot{offset: match[0], stride: stride, base: id})
+	}
+	if want := 3*heapChecks + 2*heapSuites; len(tmpl.ids) != want {
+		panic(fmt.Sprintf("cistore heap test: fixture has %d identity fields, want %d", len(tmpl.ids), want))
+	}
+	return tmpl
+}
+
+func (s heapTemplate) record(i int) (string, []byte) {
+	value := bytes.Clone(s.value)
+	sha := heapSHA(i)
+	number := strconv.Itoa(1000 + i%6000)
+	copy(value[s.number:], number)
+	copy(value[s.sha:], sha)
+	for _, slot := range s.ids {
+		strconv.AppendUint(value[:slot.offset], slot.base+uint64((i-s.seed)*slot.stride), 10)
+	}
+	return Key(heapOwner, heapRepos[s.seed], number, sha), value
+}
+
+func heapSHA(i int) string {
+	sum := sha1.Sum(strconv.AppendInt(nil, int64(i), 10))
+	return hex.EncodeToString(sum[:])
+}
+
+// heapSeed encodes a template as the listener writes it, or as an earlier
+// listener left an hour-old unsettled record that the summary loop holds back.
+func heapSeed(i int, legacy bool, eventTime int64, shape *heapShape) []byte {
 	st := State{
 		Owner:          heapOwner,
 		Repo:           heapRepos[i%len(heapRepos)],
 		Number:         strconv.Itoa(1000 + i%6000),
-		SHA:            hex.EncodeToString(sum[:]),
+		SHA:            heapSHA(i),
 		Checks:         make(map[string]Check, heapChecks),
 		Suites:         make(map[string]Suite, heapSuites),
-		LastEventAt:    time.Now().Add(-time.Hour).UnixMilli(),
+		LastEventAt:    eventTime,
 		Generation:     1,
 		EmittedCount:   1,
 		SettledEmitted: true,
 	}
-	run := 45_500_000_000 + uint64(i)
+	run := heapRunBase + uint64(i)
 	for c := range heapChecks {
 		stage, platform := "build", "linux64"
 		if c%2 == 1 {
 			stage, platform = "tests", "darwin"
 		}
 		name := fmt.Sprintf("%s-%03d (%s)", stage, c, platform)
-		job := 13_890_000_000 + uint64(i*heapChecks+c)
+		job := heapJobBase + uint64(i*heapChecks+c)
 		st.Checks[name] = Check{
 			Name:       name,
 			CheckRunID: checkRunID(job),
@@ -546,7 +695,7 @@ func heapRecord(i int, legacy bool, shape *heapShape) (string, []byte) {
 		}
 	}
 	for s := range heapSuites {
-		id := strconv.FormatUint(12_319_000_000+uint64(i*heapSuites+s), 10)
+		id := strconv.FormatUint(heapSuiteBase+uint64(i*heapSuites+s), 10)
 		st.Suites[id] = Suite{ID: id, AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-24T12:34:56Z"}
 	}
 	shape.add(st)
@@ -561,5 +710,5 @@ func heapRecord(i int, legacy bool, shape *heapShape) (string, []byte) {
 	if err != nil {
 		panic("cistore heap test: encode a record: " + err.Error())
 	}
-	return Key(st.Owner, st.Repo, st.Number, st.SHA), value
+	return value
 }

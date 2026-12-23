@@ -93,8 +93,17 @@ func plantReplacedBait(t *testing.T, cover RoleCover, system string, at time.Tim
 func TestTheCoverNamesEveryPathARolesNamespaceReplaces(t *testing.T) {
 	t.Parallel()
 	cover := podCover()
-	if built := roleCoverFor(cover.RolesDir); built != cover {
+	if built := roleCoverFor(cover.RolesDir, false); built != cover {
 		t.Errorf("the launcher builds the cover %+v for an issue pod, want the layout of the worker image, %+v", built, cover)
+	}
+	// A virtual-mode pod's cover is the same layout with vwsd's admin directory, which its list
+	// names before /proc, so every namespace built from it covers the admin socket.
+	virtual := roleCoverFor(cover.RolesDir, true)
+	if want := (RoleCover{RolesDir: cover.RolesDir, Home: cover.Home, HomeMounts: cover.HomeMounts, FixedRoot: cover.FixedRoot, AdminDir: vwsAdminDir}); virtual != want {
+		t.Errorf("the launcher builds the cover %+v for a virtual-mode pod, want %+v", virtual, want)
+	}
+	if listed := virtual.replaced(); len(listed) != len(cover.replaced())+1 || listed[len(listed)-2].path != vwsAdminDir || listed[len(listed)-2].kind != roleAdmin {
+		t.Errorf("a virtual-mode pod's cover replaces %v, want the issue pod's paths with %s, covered as vwsd's admin directory, before /proc", pathsReplaced(listed), vwsAdminDir)
 	}
 	want := roleReplacedBait(cover, "/")
 	replaced := cover.replaced()

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run the prebuilt hooked race tests from each package's own directory, as go test does.
 set -euo pipefail
 
 root=${TEST_SRCDIR:?Bazel sets TEST_SRCDIR}/_main
@@ -52,9 +51,6 @@ run_case() {
   echo "ok $import_prefix/$path"
 }
 
-# Each case needs its own process: the hooked broker allows one active hook per process.
-# In the linked suite every test name belongs to exactly one shard. The intake suite instead
-# spreads the collision matrix over every shard and runs the other cases on shard zero.
 pids=() logs=()
 seen=0 ran=0 failed=0 matrix_found=0
 for package; do

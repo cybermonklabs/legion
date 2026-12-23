@@ -21,7 +21,6 @@ import (
 	. "github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
-// acquire is the bridge of ctx, failing t when it cannot start.
 func acquire(t *testing.T, ctx context.Context) *Bridge {
 	t.Helper()
 	b, release, err := Acquire(ctx)
@@ -36,7 +35,6 @@ func acquire(t *testing.T, ctx context.Context) *Bridge {
 	return b
 }
 
-// parseOne is the bridge's answer for the one file path holding source.
 func parseOne(t *testing.T, b *Bridge, path, source string) Parsed {
 	t.Helper()
 	parsed, err := b.Parse(t.Context(), []File{{Path: path, Source: []byte(source)}})
@@ -49,8 +47,6 @@ func parseOne(t *testing.T, b *Bridge, path, source string) Parsed {
 	return parsed[0]
 }
 
-// diff lists got and want side by side, one line per index, marking with "!" each index where
-// same says they differ.
 func diff[T any](got, want []T, same func(a, b T) bool) string {
 	var out strings.Builder
 	for i := range max(len(got), len(want)) {
@@ -70,37 +66,27 @@ func diff[T any](got, want []T, same func(a, b T) bool) string {
 	return out.String()
 }
 
-// equal reports whether a and b are equal.
 func equal[T comparable](a, b T) bool { return a == b }
 
-// sameSpecifier reports whether a and b are the same specifier, with the same modes: no mode and
-// an empty list of them are the same.
 func sameSpecifier(a, b Specifier) bool {
 	modes := slices.Equal(a.Modes, b.Modes)
 	a.Modes, b.Modes = nil, nil
 	return modes && reflect.DeepEqual(a, b)
 }
 
-// deep is a statement whose expression is 20,000 "x" + terms: a binary expression 20,000 levels
-// deep, which a walk that recurses once per level cannot read.
 var deep = "export const s = " + strings.Repeat(`"x" + `, 20000) + "\"x\";\n"
 
-// parseCases are the sources of TestParseForms: one per form, and more, each with the whole list
-// of records the bridge must give for it.
 var parseCases = []struct {
 	name, path, source string
 	want               []Specifier
 }{
 	{
-		// "é" is two bytes and "🚀" four (two UTF-16 code units), so the literal starts at byte 28
-		// where TypeScript's UTF-16 offset is 25. A bare specifier gives no record.
 		name:   "import",
 		path:   "a.ts",
 		source: "// café 🚀\nimport x from \"./a\";\nimport React from \"react\";\n",
 		want:   []Specifier{{Start: 28, End: 33, Form: "import", Text: `"./a"`, Quote: `"`, Value: "./a"}},
 	},
 	{
-		// The second literal's escape decodes: its value is "./a", its text the source's.
 		name:   "export",
 		path:   "b.ts",
 		source: "export * from '../b';\n" + `export { a } from "./\u0061";` + "\n",
@@ -110,8 +96,6 @@ var parseCases = []struct {
 		},
 	},
 	{
-		// A .tsx file parses as TSX: its JSX is no syntax error, and its attribute's string no
-		// specifier.
 		name:   "import-call",
 		path:   "c.tsx",
 		source: "const App = () => <div className=\"x\">hi</div>;\nconst lazy = import(`./c`);\n",
@@ -147,8 +131,6 @@ var parseCases = []struct {
 		source: "mock.module(\"./h\", () => ({}));\n",
 		want:   []Specifier{{Start: 12, End: 17, Form: "mock-module", Text: `"./h"`, Quote: `"`, Value: "./h"}},
 	},
-	// A byte that is not UTF-8 decodes to U+FFFD, as TypeScript's ts.sys.readFile decodes it, and
-	// each range still counts the file's own bytes.
 	{
 		name:   "a byte that is not UTF-8 before and after an import",
 		path:   "a.ts",
@@ -156,8 +138,6 @@ var parseCases = []struct {
 		want:   []Specifier{{Start: 19, End: 24, Form: "import", Text: "\"./a\"", Quote: "\"", Value: "./a"}},
 	},
 	{
-		// A truncated sequence, a surrogate's and an overlong one: each byte range the decoder
-		// replaces gives one U+FFFD or more, which re-encode to more bytes than they replace.
 		name:   "sequences that are not UTF-8 before an import",
 		path:   "b.ts",
 		source: "/* \xE2\x82 \xF0\x9F\x98 \xED\xA0\x80 \xC0\xAF */ import y from './b';\nexport * from \"../c\";\n",
@@ -167,14 +147,12 @@ var parseCases = []struct {
 		},
 	},
 	{
-		// TypeScript reads the text after a UTF-8 byte order mark, and the offsets count its 3 bytes.
 		name:   "a byte order mark and a byte that is not UTF-8",
 		path:   "c.ts",
 		source: "\xEF\xBB\xBF// \xff\nimport z from \"./z\";\n",
 		want:   []Specifier{{Start: 22, End: 27, Form: "import", Text: "\"./z\"", Quote: "\"", Value: "./z"}},
 	},
 	{
-		// The literal's range is its 6 bytes, and its text and value hold U+FFFD for the byte.
 		name:   "a byte that is not UTF-8 in a literal",
 		path:   "d.ts",
 		source: "import x from \"./a\xff\";\n",
@@ -203,7 +181,6 @@ func TestParseForms(t *testing.T) {
 			}
 		})
 	}
-	// An empty file, whose Source is nil, has no specifier and no diagnostic.
 	t.Run("empty file", func(t *testing.T) {
 		parsed, err := acquire(t, ctx).Parse(t.Context(), []File{{Path: "empty.ts"}})
 		if err != nil {
@@ -213,7 +190,6 @@ func TestParseForms(t *testing.T) {
 			t.Fatalf("Parse of an empty file = %+v, want one answer with no specifier and no diagnostic", parsed)
 		}
 	})
-	// One call that sends every file gets every answer, each in its request's place.
 	t.Run("one call", func(t *testing.T) {
 		files := make([]File, len(parseCases))
 		for i, tc := range parseCases {
@@ -248,7 +224,6 @@ func TestParseDiagnostics(t *testing.T) {
 			want:   []Diagnostic{{Line: 2, Message: "Unterminated string literal."}},
 		},
 		{
-			// TypeScript places the error where the text ends, on the comment's last line.
 			name:   "unterminated block comment",
 			path:   "m.ts",
 			source: "const a = 1;\n\n/* never\nclosed",
@@ -309,7 +284,6 @@ func TestAlreadyCancelledParseLeavesBridgeUsable(t *testing.T) {
 	}
 }
 
-// deadlineSignal makes the fixture's explicit release report a deadline, without a real timer.
 type deadlineSignal struct{ context.Context }
 
 func (signal deadlineSignal) Err() error {
@@ -364,7 +338,6 @@ exec "$LEGION_TEST_TSBRIDGE_BINARY" '-test.run=^TestActiveParseCancellationStops
 		}
 	})
 
-	// The time limit is only a watchdog. The child connects after it reads an actual parse request.
 	watchdog, stop := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stop()
 	deadline, _ := watchdog.Deadline()
@@ -432,7 +405,6 @@ func TestInstallsAgainWhereTypeScriptIsGone(t *testing.T) {
 	if err := os.Remove(loaded); err != nil {
 		t.Fatal(err)
 	}
-	// A file of the broken install's own, which a new install does not hold.
 	stale := filepath.Join(installs[0], "stale")
 	if err := os.WriteFile(stale, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -511,7 +483,6 @@ func TestBridgeThatExitsFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The TypeScript the bridge loads is missing, so its import fails and Bun exits.
 	missing := filepath.Join(t.TempDir(), "no-typescript")
 	b, err := Launch(bun, t.TempDir(), missing)
 	if err != nil {

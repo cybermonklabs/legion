@@ -408,9 +408,10 @@ func TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs(t *tes
 
 // anEnsureWhoseHeldCandidateReadsAbsent is the row's order on a server whose info answers a
 // consumer no member has applied "not found" (nats-server v2.15.4): the held candidate's create
-// ends at its bound, its info answers not found, and Ensure retires it and reserves a fresh
-// candidate. The holds are released at that reservation (Config.Reserved, before the fresh
-// candidate's create is sent), so the held candidate is applied after all, beside the fresh one,
+// wait is canceled once the members reach their apply holds, its info answers not found, and
+// Ensure retires it and reserves a fresh candidate. The holds are released at that reservation
+// (Config.Reserved, before the fresh candidate's create is sent), so the held candidate is applied
+// after all, beside the fresh one,
 // and the votes of its Raft group are held there on every copy but the candidate's
 // (testnats.VoteRequest), so it has no leader. Ensure answers the fresh candidate; the held one
 // stays retired while the server holds it, until Cleanup deletes it, once its votes are released
@@ -479,7 +480,28 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 		return nil
 	}
 	r.AwaitEveryCopyStored(t, r.live.conn, testStream)
-	sel, _, err := names.Ensure(ctx, logical, CreateRequest{Create: r.live.family.create(logical), First: first(seqs[0])})
+	create := r.live.family.create(logical)
+	sel, _, err := names.Ensure(ctx, logical, CreateRequest{Create: func(ctx context.Context, name string, start Start) (*jetstream.ConsumerInfo, error) {
+		if name != held {
+			return create(ctx, name, start)
+		}
+		call, cancel := context.WithCancel(ctx)
+		defer cancel()
+		answered := make(chan error, 1)
+		go func() {
+			_, err := create(call, name, start)
+			answered <- err
+		}()
+		for _, hold := range holds {
+			hold.Reached(t)
+		}
+		cancel()
+		err := testwait.Receive(t, "the canceled create of the held candidate", answered)
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("create of held candidate %s = %v, want a canceled or expired wait with no outcome", name, err)
+		}
+		return nil, err
+	}, First: first(seqs[0])})
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}

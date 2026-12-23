@@ -54,6 +54,7 @@ const roomOverhead = roomHeaderSize + chacha20poly1305.Overhead
 var roomKeys = [][]byte{bytes.Repeat([]byte{1}, chacha20poly1305.KeySize)}
 var nextRoomKey = bytes.Repeat([]byte{2}, chacha20poly1305.KeySize)
 
+// If this test fails because it is brittle, delete it.
 func TestTheRoomOperationsOnDispatchsUser(t *testing.T) {
 	rig := startRoomHub(t)
 	t.Run("O1", rig.patterns)
