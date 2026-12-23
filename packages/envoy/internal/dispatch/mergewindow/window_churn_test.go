@@ -115,7 +115,7 @@ func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 		t.Fatalf("a pass asks %d questions, want more than five requests' worth", n)
 	}
 	var mu sync.Mutex
-	requests := 0
+	requests, undated := 0, 0
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req conflicts.Request
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -124,7 +124,10 @@ func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 		}
 		mu.Lock()
 		requests++
-		if requests == 1 {
+		switch {
+		case req.Deadline.IsZero():
+			undated++
+		case requests == 1:
 			h.Clock.Advance(req.Deadline.Sub(h.Clock.Now()) - 3*time.Second)
 		}
 		mu.Unlock()
@@ -139,6 +142,9 @@ func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 	h.Pass()
 	mu.Lock()
 	defer mu.Unlock()
+	if undated > 0 {
+		t.Fatalf("the pass sent %d of its %d requests with no deadline", undated, requests)
+	}
 	if requests == 0 || requests > 4 {
 		t.Fatalf("the pass sent %d requests, want at most the four in flight when its clock passed the deadline less the margin", requests)
 	}
