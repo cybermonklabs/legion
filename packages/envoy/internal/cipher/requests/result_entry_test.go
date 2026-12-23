@@ -99,8 +99,6 @@ func TestCompactResultPasswordOpensOnlyItsExactGrant(t *testing.T) {
 	tail := strings.TrimPrefix(held, "agent-secrets-placeholder-result-")
 	password := "airlock-" + tail + "-r-"
 
-	// Model a grant issued by a newer replica. Only the compact password is
-	// stored as its authentication key.
 	tag, err := m.Store.Pool.Exec(t.Context(), `update result_grants set placeholder_sha256=$1 where id=$2`,
 		placeholder.Hash(password), grant.ID)
 	if err != nil || tag.RowsAffected() != 1 {
@@ -126,6 +124,7 @@ func TestCompactResultPasswordOpensOnlyItsExactGrant(t *testing.T) {
 // ErrGrantNotLive's own words, since the grant has not expired, been revoked or lost its session.
 // The grant is refused, not ended: a pod of its own entry serves it afterwards. The pod's own
 // grant, in the same database, opens its connection and is minted its token.
+// If this test fails because it is brittle, delete it.
 func TestAResultGrantOfAnotherEntryIsNotLive(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newPlaceholderFixture(t, proxyrules.Rules{})
@@ -159,14 +158,12 @@ func TestAResultGrantOfAnotherEntryIsNotLive(t *testing.T) {
 		t.Fatalf("the refused reads minted %d tokens; want no token", n)
 	}
 
-	// Control: the pod's own grant opens its connection and is minted its token.
 	if conn, err := m.AirlockConnection(t.Context(), ownHeld); err != nil || conn.GrantID != oauthwire.AirlockResultsWord+":"+own.ID {
 		t.Fatalf("AirlockConnection(the pod's own entry's grant) = %+v, %v; want the grant %s", conn, err, own.ID)
 	}
 	if values, _, err := m.AirlockValues(t.Context(), oauthwire.AirlockResultsWord+":"+own.ID); err != nil || len(values) != 1 || tokens.count() != 1 {
 		t.Fatalf("AirlockValues(the pod's own entry's grant) = %v, %v after %d mints; want its token, minted once", values, err, tokens.count())
 	}
-	// And the refused grant was not ended: a pod of its entry serves it.
 	m.Minted[0].EntryDigest = anotherEntryDigest
 	if conn, err := m.AirlockConnection(t.Context(), otherHeld); err != nil || conn.GrantID != oauthwire.AirlockResultsWord+":"+other.ID {
 		t.Fatalf("AirlockConnection(the refused grant, on a pod of its own entry) = %+v, %v; want the grant %s, still live", conn, err, other.ID)

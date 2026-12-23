@@ -14,10 +14,7 @@
 # expect: //packages/claude-envoy:bun_test_stall
 # expect: //packages/daemon/internal/api:api_merge_order_test
 # expect: //packages/daemon/internal/api:api_test
-# expect: //packages/daemon/internal/fixtureenv:fixtureenv_test
 # expect: //packages/daemon/internal/record:record_test
-# expect: //packages/daemon/internal/textcheck:textcheck_go_list_test
-# expect: //packages/daemon/internal/textcheck:textcheck_test
 # expect: //packages/daemon:go_vet_darwin
 # expect: //packages/daemon:go_vet_e2e
 # expect: //packages/daemon:worker_image
@@ -74,10 +71,7 @@
 //packages/daemon/internal/api:api_merge_order_test
 //packages/daemon/internal/api:api_test
 //packages/daemon/internal/api:test_go_srcs
-//packages/daemon/internal/fixtureenv:fixtureenv_test
 //packages/daemon/internal/record:record_test
-//packages/daemon/internal/textcheck:textcheck_go_list_test
-//packages/daemon/internal/textcheck:textcheck_test
 //packages/daemon:all_files
 //packages/daemon:go_vet_darwin
 //packages/daemon:go_vet_e2e

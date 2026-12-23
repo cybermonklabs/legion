@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Harness for bazel/go/shard-partition-check.sh, over a stand-in test binary that lists its seven
-# tests as rules_go's test main deals them (position modulo TEST_TOTAL_SHARDS is TEST_SHARD_INDEX),
-# and BenchmarkListing in every shard, as rules_go deals no benchmark, each name only where it
-# matches the -test.list pattern, as Go lists them, unless FAKE_MODE plants a fault:
+# Harness for bazel/go/shard-partition-check.sh. It lists a real rules_go test binary; its
+# benchmark never counts toward the partition. The faults alter or bypass the real listing:
 #   good     the deal holds: it passes, printing each shard's count and the total of the tests
 #            alone, since the check lists no benchmark (CI's first run of the API's binary listed
 #            its fifteen benchmarks in all eight shards before it did);
@@ -12,13 +10,15 @@
 #   ignore   every shard lists every test (a binary that reads no shard): it fails;
 #   unknown  a shard lists a name the binary does not declare: it fails, naming it;
 #   empty    the binary lists nothing: it fails as UNKNOWN, never as a pass;
+#   bad-exit the first shard prints its correct list but exits unsuccessfully: it must fail;
 # and a count of shards below 2 is refused.
 #
-# Run from anywhere: bash bazel/go/shard-partition-check.test.sh
+# Run via //bazel/go:shard_partition_check_test, which supplies the fixture binary.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script=$script_dir/shard-partition-check.sh
+fixture="$(pwd)/${1:?a compiled rules_go test fixture is required}"
 
 PASS=0
 FAIL=0
@@ -37,38 +37,41 @@ contains() { grep -q -- "$2" <<< "$1" && echo true || echo false; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-cat > "$work/binary" <<'SH'
+cat > "$work/listing-control" <<'SH'
 #!/usr/bin/env bash
-[ "$1" = -test.list ] || exit 3
-pattern=${2:?-test.list takes a pattern}
-mode=${FAKE_MODE:-good}
-[ "$mode" != empty ] || exit 0
-tests=(TestA TestB TestC TestD TestE TestF TestG)
-total=${TEST_TOTAL_SHARDS:-0}
-if [ "$total" -gt 1 ] && [ -n "${TEST_SHARD_STATUS_FILE:-}" ]; then : > "$TEST_SHARD_STATUS_FILE"; fi
-names=()
-for i in "${!tests[@]}"; do
-  if [ "$total" -le 1 ] || [ "$mode" = ignore ] || [ $((i % total)) -eq "$TEST_SHARD_INDEX" ]; then
-    if [ "$mode" = drop ] && [ "$total" -gt 1 ] && [ "${tests[$i]}" = TestE ]; then continue; fi
-    names+=("${tests[$i]}")
-  fi
-done
-names+=(BenchmarkListing)
-if [ "$mode" = example ]; then names+=(ExampleListing); fi
-if [ "$mode" = fuzz ]; then names+=(FuzzListing); fi
-if [ "$mode" = unknown ] && [ "${TEST_SHARD_INDEX:-}" = 0 ] && [ "$total" -gt 1 ]; then names+=(TestGhost); fi
-for name in "${names[@]}"; do
-  if [[ $name =~ $pattern ]]; then echo "$name"; fi
-done
-exit 0
+set -euo pipefail
+case "${LISTING_FAULT:?}" in
+  empty) exit 0 ;;
+  ignore) exec env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$SHARD_FIXTURE" "$@" ;;
+esac
+if [ -z "${TEST_SHARD_INDEX:-}" ]; then
+  exec "$SHARD_FIXTURE" "$@"
+fi
+case "$LISTING_FAULT" in
+  drop)
+    "$SHARD_FIXTURE" "$@" | grep -vx TestE ;;
+  example|fuzz)
+    "$SHARD_FIXTURE" "$@"
+    case "$LISTING_FAULT" in
+      example) echo ExampleListing ;;
+      fuzz) echo FuzzListing ;;
+    esac ;;
+  unknown)
+    "$SHARD_FIXTURE" "$@"
+    [ "$TEST_SHARD_INDEX" != 0 ] || echo TestGhost ;;
+  bad-exit)
+    "$SHARD_FIXTURE" "$@"
+    if [ "$TEST_SHARD_INDEX" -eq 0 ]; then exit 12; fi ;;
+esac
 SH
-chmod +x "$work/binary"
+chmod +x "$work/listing-control"
 
-# run <name> <mode> <shards>: the check over the stand-in, its output in $work/<name>.out and its
-# status in $work/<name>.status.
+# run <name> <fault> <shards>: save the check's output and status.
 run() {
-  local status=0
-  FAKE_MODE=$2 TEST_TMPDIR=$work "$check_script" "$work/binary" "$3" > "$work/$1.out" 2>&1 || status=$?
+  local status=0 inner=$fixture
+  [ "$2" = good ] || inner=$work/listing-control
+  LISTING_FAULT=$2 SHARD_FIXTURE=$fixture TEST_TMPDIR=$work \
+    "$check_script" "$inner" "$3" > "$work/$1.out" 2>&1 || status=$?
   echo "$status" > "$work/$1.status"
 }
 out() { cat "$work/$1.out"; }
@@ -109,6 +112,11 @@ echo "empty"
 run empty empty 3
 check "it fails" "$(is "$(status empty)" 1)"
 check "  as UNKNOWN" "$(contains "$(out empty)" 'UNKNOWN')"
+
+echo "bad exit with a complete listing"
+run bad-exit bad-exit 3
+check "it fails" "$(is "$(status bad-exit)" 1)"
+check "it reports the first child's exit" "$(contains "$(out bad-exit)" 'shard 1 exited 12 while listing tests')"
 
 echo "count"
 run one good 1

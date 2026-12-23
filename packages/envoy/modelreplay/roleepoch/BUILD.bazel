@@ -1,0 +1,60 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/sh:defs.bzl", "step_test")  # keep
+
+go_test(
+    name = "roleepoch_test",
+    srcs = [
+        "role_epoch_model_test.go",
+        "role_epoch_replay_test.go",
+    ],
+    data = [
+        "//tests/models:manifest.json",  # keep
+        "//tests/models:role-epoch/README.md",  # keep
+        "//tests/models:role-epoch/faults/destination-keeps-stale-epoch.patch",  # keep
+        "//tests/models:role-epoch/faults/destination-skips-check.patch",  # keep
+        "//tests/models:role-epoch/faults/restore-without-raise.patch",  # keep
+        "//tests/models:role-epoch/role_epoch.qnt",  # keep
+    ],
+    tools = ["quint"],  # keep
+    visibility = ["//tools/models/internal/runner:__pkg__"],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/store",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/modelreplay",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+step_test(
+    name = "formal_model_role-epoch",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "role-epoch",
+    ],
+    data = [
+        ":roleepoch_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//.github/scripts:ci-tools.sh",
+        "//:go_work",
+        "//packages/envoy/internal/store:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:model_tools_rows",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)

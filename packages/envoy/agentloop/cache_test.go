@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// countKey counts the objects holding key anywhere in v.
 func countKey(v any, key string) int {
 	n := 0
 	switch v := v.(type) {
@@ -28,7 +27,6 @@ func countKey(v any, key string) int {
 	return n
 }
 
-// marked are the indexes of the messages whose last block carries a cache mark.
 func marked(t *testing.T, r recorded) []int {
 	t.Helper()
 	var out []int
@@ -51,9 +49,6 @@ func marked(t *testing.T, r recorded) []int {
 // system message before a step's own messages, which is what afterHistory counts.
 func TestAnthropicMarksTheCacheMovesTheNewestMarkAndForcesTheReplyOnTheLastCall(t *testing.T) {
 	t.Parallel()
-	// The wire's messages: the history's request and model turn (0, 1), the new question
-	// (2), then each call's turn and the tool result answering it. A system prompt rides
-	// beside them rather than among them, so both cases expect the same indexes.
 	for _, c := range []struct {
 		name      string
 		system    string
@@ -101,8 +96,6 @@ func TestAnthropicMarksTheCacheMovesTheNewestMarkAndForcesTheReplyOnTheLastCall(
 					t.Errorf("call %d does not carry the history's signature byte for byte", i+1)
 				}
 			}
-			// Each count is held before it is indexed, so a short message list fails this
-			// case by name rather than panicking the test binary and every row after it.
 			first, second := messages(t, got[0]), messages(t, got[1])
 			if len(first) < 2 || len(second) < 4 {
 				t.Fatalf("the calls carry %d and %d messages, want at least 2 and 4: the history's request and model turn, then the question and the first call's turn", len(first), len(second))
@@ -123,9 +116,6 @@ func TestAnthropicMarksTheCacheMovesTheNewestMarkAndForcesTheReplyOnTheLastCall(
 	}
 }
 
-// anthropicCarriedOn is a conversation on Anthropic that already ends in the question to
-// answer, as the history of a caller that carries every turn it has and asks for nothing new
-// does.
 func anthropicCarriedOn() []Message {
 	return append(anthropicHistory(), Message{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "What does note.txt say?"}}})
 }
@@ -138,10 +128,6 @@ func anthropicCarriedOn() []Message {
 // which is what afterHistory counts.
 func TestAnthropicKeepsTheHistorysMarkWhenTheInputIsEmpty(t *testing.T) {
 	t.Parallel()
-	// The wire's messages: the history's request, model turn and question (0, 1, 2), the
-	// last of which is the newest message of the first call, then each call's turn and the
-	// tool result answering it. A system prompt rides beside them rather than among them,
-	// so both cases expect the same indexes.
 	for _, c := range []struct {
 		name      string
 		system    string
@@ -169,10 +155,6 @@ func TestAnthropicKeepsTheHistorysMarkWhenTheInputIsEmpty(t *testing.T) {
 				t.Fatalf("%d model calls, want 3", len(got))
 			}
 			for i, r := range got {
-				// The whole request carries exactly the marks the messages below
-				// are expected to show, and never more than the four Anthropic
-				// allows: marked reads each message's last block alone, so a mark
-				// anywhere else is counted only here.
 				if n := countKey(r.decoded(t), "cache_control"); n != len(c.wantMarks[i]) {
 					t.Errorf("call %d carries %d cache marks, want %d", i+1, n, len(c.wantMarks[i]))
 				}
@@ -184,8 +166,6 @@ func TestAnthropicKeepsTheHistorysMarkWhenTheInputIsEmpty(t *testing.T) {
 	}
 }
 
-// anthropicCutOffHistory is a conversation on Anthropic whose model turn ends in thinking, as a
-// turn the provider cut off at its limit does: nothing follows the thinking block.
 func anthropicCutOffHistory() []Message {
 	return []Message{
 		{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "Write the plan."}}},
@@ -215,26 +195,15 @@ func TestAHistoryEndingInThinkingIsStillMarked(t *testing.T) {
 	if n := countKey(got[0].decoded(t), "cache_control"); n != 2 {
 		t.Errorf("the call carries %d cache marks, want 2", n)
 	}
-	// The wire's messages: the history's request (0) and its cut-off model turn (1), then
-	// the new question (2), which is the newest message. The model turn ends in thinking and
-	// cannot carry a mark, so the history's goes on the request before it.
 	if marks := marked(t, got[0]); !reflect.DeepEqual(marks, []int{0, 2}) {
 		t.Errorf("the call marks messages %v, want [0 2] (the history's last message that can carry a mark and the newest message)", marks)
 	}
 }
 
-// cacheFiller is one turn of a conversation long enough for Anthropic to cache it: the
-// provider writes no entry for a prefix below its model's minimum cacheable length, and the
-// short histories of the tests above are under it, where a conversation the answer loop keeps
-// for an agent runs well past it.
 func cacheFiller(turn string) string {
 	return turn + " " + strings.Repeat("The migration runs before the release. ", 64)
 }
 
-// anthropicAnswered is a conversation on Anthropic, long enough to cache, that a run has
-// already answered once: a question and the model's turn, then the question an earlier run was
-// given and the answer it wrote back, as a caller that appends every exchange it makes carries
-// the conversation.
 func anthropicAnswered() []Message {
 	return []Message{
 		{Role: User, Blocks: []Block{{Kind: TextBlock, Text: cacheFiller("Write the plan.")}}},
@@ -247,9 +216,6 @@ func anthropicAnswered() []Message {
 	}
 }
 
-// withoutMarks is v with every cache mark taken out of it, which is the content Anthropic
-// keys a cached prefix by: a later request reads an entry an earlier one wrote at a position
-// whether or not it marks that position itself.
 func withoutMarks(v any) any {
 	switch v := v.(type) {
 	case map[string]any:
@@ -271,9 +237,6 @@ func withoutMarks(v any) any {
 	return v
 }
 
-// cacheWrites are the prefixes a request writes to the cache, by the message each one ends at:
-// Anthropic caches the tools, the system prompt and the messages up to and including every
-// marked message, and those are the entries a later request can read.
 func cacheWrites(t *testing.T, r recorded) map[int]string {
 	t.Helper()
 	body := r.decoded(t)
@@ -289,9 +252,6 @@ func cacheWrites(t *testing.T, r recorded) map[int]string {
 	return writes
 }
 
-// readsFrom is the deepest message of r whose own breakpoint sits on a prefix already written,
-// which is the entry r reads without Anthropic's lookback having to walk back to it, and -1
-// where no breakpoint of r sits on one.
 func readsFrom(t *testing.T, written map[int]string, r recorded) int {
 	t.Helper()
 	deepest := -1
@@ -303,6 +263,78 @@ func readsFrom(t *testing.T, written map[int]string, r recorded) int {
 		}
 	}
 	return deepest
+}
+
+func systemMarks(t *testing.T, r recorded) []int {
+	t.Helper()
+	var out []int
+	blocks, _ := r.decoded(t)["system"].([]any)
+	for i, block := range blocks {
+		if held, _ := block.(map[string]any); held["cache_control"] != nil {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func beforeTheMessages(t *testing.T, r recorded) string {
+	t.Helper()
+	body := r.decoded(t)
+	prefix, err := json.Marshal(withoutMarks([]any{body["tools"], body["system"]}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(prefix)
+}
+
+// A run that sets CacheSystem marks the end of its system prompt, so the tools and the prompt are
+// a cached prefix of their own that a run of any other conversation sends byte for byte: what a
+// caller with one prompt and a different record each time reads back. The mark takes one of the
+// four Anthropic allows, so the history takes one boundary fewer than it would without it: the
+// request carries four marks, the system prompt's, the history's last question and its end, and
+// the newest message's, and not the deepest boundary a run that marks no system prompt reaches.
+func TestAMarkedSystemPromptIsTheSamePrefixOfEveryRun(t *testing.T) {
+	t.Parallel()
+	const answer = "The migration is still left."
+	s := newStandIn(t,
+		anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5, CacheWrite: 2200}, anthropicText(answer)),
+		anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5, CacheRead: 2200}, anthropicText(answer)),
+	)
+	f := newFixture(t, s, AnthropicMessages, 1)
+	f.req.System = cacheFiller("You answer the question with the tools you are given.")
+	f.req.CacheSystem = true
+	f.req.History = anthropicAnswered()
+	f.req.Input = []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "What does note.txt say?"}}}}
+	if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
+		t.Fatalf("the run of the conversation: %+v, %v", result, err)
+	}
+	f.req.History = nil
+	f.req.Input = []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "And what does other.txt say?"}}}}
+	if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
+		t.Fatalf("the run of the other conversation: %+v, %v", result, err)
+	}
+	got := s.requests()
+	if len(got) != 2 {
+		t.Fatalf("%d model calls, want 2", len(got))
+	}
+	for i, r := range got {
+		blocks, _ := r.decoded(t)["system"].([]any)
+		if len(blocks) == 0 {
+			t.Fatalf("call %d carries no system prompt", i+1)
+		}
+		if marks := systemMarks(t, r); !reflect.DeepEqual(marks, []int{len(blocks) - 1}) {
+			t.Errorf("call %d marks system blocks %v, want the last of its %d alone", i+1, marks, len(blocks))
+		}
+	}
+	if first, second := beforeTheMessages(t, got[0]), beforeTheMessages(t, got[1]); first != second {
+		t.Errorf("the two calls send different bytes before their messages:\n%s\n---\n%s", first, second)
+	}
+	if n := countKey(got[0].decoded(t), "cache_control"); n != 4 {
+		t.Errorf("the first call carries %d cache marks, want 4 (never above 4)", n)
+	}
+	if marks := marked(t, got[0]); !reflect.DeepEqual(marks, []int{2, 3, 4}) {
+		t.Errorf("the first call marks messages %v, want [2 3 4]: the history's last question, its end and the newest message", marks)
+	}
 }
 
 // A second run of a conversation the caller grew by an exchange reads what the run before it
@@ -323,8 +355,6 @@ func TestASecondRunMarksTheBoundariesTheRunBeforeItWrote(t *testing.T) {
 	if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
 		t.Fatalf("the first run: %+v, %v", result, err)
 	}
-	// The caller appends the exchange the first run made and asks the next question, which
-	// is what the answer loop does with a second question to the same agent.
 	f.req.History = append(anthropicAnswered(), question, Message{Role: Assistant, Blocks: []Block{{Kind: TextBlock, Text: answer}}})
 	f.req.Input = []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "And what does other.txt say?"}}}}
 	if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
@@ -334,10 +364,6 @@ func TestASecondRunMarksTheBoundariesTheRunBeforeItWrote(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("%d model calls, want 2", len(got))
 	}
-	// The first call's messages on the wire: the conversation's two exchanges (0, 1, 2, 3)
-	// and the new question (4), marked at the end of the exchange before the last (1), on
-	// the question the earlier run answered (2), at the history's end (3) and on the newest
-	// message (4). The second call carries the same four marks two messages on.
 	wantMarks := [][]int{{1, 2, 3, 4}, {3, 4, 5, 6}}
 	for i, r := range got {
 		if n := countKey(r.decoded(t), "cache_control"); n > 4 || n != len(wantMarks[i]) {
@@ -403,8 +429,6 @@ func TestABreakpointOnAToolResultHoldingAnImageReachesTheWire(t *testing.T) {
 	}
 }
 
-// cacheCall makes a one-call run on kind with that protocol's replayed history, opting out of
-// the cache, and is the request the provider was given.
 func cacheCall(t *testing.T, kind Kind) recorded {
 	t.Helper()
 	var s *standIn

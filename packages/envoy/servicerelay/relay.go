@@ -29,10 +29,10 @@ import (
 
 // Config describes one relay and the session or role whose requests it signs.
 type Config struct {
-	Listen   string               // Loopback IP and port.
-	Upstream *url.URL             // HTTPS origin, without a path, query or fragment.
-	Client   *cipherclient.Client // The caller's credential source.
-	Roots    *x509.CertPool       // Nil uses the system roots.
+	Listen   string
+	Upstream *url.URL
+	Client   *cipherclient.Client
+	Roots    *x509.CertPool
 }
 
 // Serve starts a relay. It reports configuration and bind errors before returning.
@@ -65,7 +65,6 @@ func start(ctx context.Context, cfg Config) (net.Addr, error) {
 		AdditionalInactiveRefusal: gatewayInactiveRefusal,
 		MarkAcquisitionErrors:     true,
 	})
-	// Proxy diagnostics can include values from headers such as Upgrade.
 	errorLog := log.New(io.Discard, "", 0)
 	server := &http.Server{
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -116,7 +115,6 @@ func newRelayProxy(upstream url.URL, transport http.RoundTripper, errorLog *log.
 	}
 }
 
-// LiteLLM puts the hook's refusal in error.message, as a string or a detail object.
 func gatewayInactiveRefusal(body []byte) bool {
 	var gateway struct {
 		Error struct {
@@ -144,7 +142,6 @@ func gatewayInactiveRefusal(body []byte) bool {
 var errOutsideUpstream = errors.New("service relay refused to dial outside its upstream")
 
 func forwardFailureCode(err error) string {
-	// A broker refusal's code and description come from its response body.
 	if refused, ok := errors.AsType[*cipherclient.RefusedError](err); ok {
 		switch refused.Code {
 		case "invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type",

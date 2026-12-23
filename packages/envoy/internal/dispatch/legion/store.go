@@ -388,7 +388,9 @@ func PruneReads(ctx context.Context, pool *store.Pool) (int64, error) {
 // intake's recordEvents) is observed at the daemon's commit time, which can be past Dispatch's
 // clock when the daemon's runs ahead, and a whole read made after it is the newer state all the
 // same; the events follow the same rule the other way round, field by field, so whichever of the
-// two Dispatch writes last is the newest. The read's own legion_reads row keeps the read's time.
+// two Dispatch writes last is the newest. The read's own legion_reads row keeps the read's time,
+// and each row it writes carries that time as its changed_at, the moment the read saw the value
+// change, whatever moment the row's order took.
 //
 // One statement, run under the observations' lock in the same round trip (insertObservations), so a
 // read of some hundreds of fields is one round trip, and Postgres's own jsonb comparison decides
@@ -410,9 +412,9 @@ func recordObservations(ctx context.Context, tx pgx.Tx, project string, at time.
 			from legion_current
 			where project = $1
 		)
-		insert into legion_observations (project, issue_key, field, value, observed_at)
+		insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
 		select $1, coalesce(found.issue_key, newest.issue_key), coalesce(found.field, newest.field),
-			coalesce(found.value, 'null'::jsonb), moment.at
+			coalesce(found.value, 'null'::jsonb), moment.at, $5::timestamptz
 		from found
 		full join newest on newest.issue_key = found.issue_key and newest.field = found.field
 		cross join moment
@@ -436,11 +438,17 @@ func observationColumns(observations []Observation) (issueKeys, fields, values [
 	return issueKeys, fields, values
 }
 
-// Newest is one field's newest value, never `null`, and when Dispatch recorded it: when the
-// field took that value, since a row is written only where a value moved.
+// Newest is one field's newest value, never `null`, when Dispatch recorded it, and when the field
+// took that value. ObservedAt is the newest row's moment, which the intake stamps its next rows
+// after and the metrics order their observations by. ChangedAt is legion_current.changed_at: the
+// moment the intake saw the field take its value, the state message's `at` for a change an event
+// carried (recordEvents) and the read's own time for one a whole read found, a field's first value
+// included, which Dispatch saw at its first sight; ObservedAt where the row holds none, a row of the
+// build before this one. It is the moment a card's phase began (IssueState.Observe takes it).
 type Newest struct {
 	Observation
 	ObservedAt time.Time
+	ChangedAt  time.Time
 }
 
 // Queryer is what ReadCurrent needs of its connection: the pool, or a transaction a reader holds
@@ -522,7 +530,7 @@ type Current struct {
 // so they report nothing.
 func ReadCurrent(ctx context.Context, db Queryer, project string) (Current, error) {
 	return readCurrent(ctx, db, project, `
-		select issue_key, field, nullif(value, 'null'::jsonb), observed_at
+		select issue_key, field, nullif(value, 'null'::jsonb), observed_at, coalesce(changed_at, observed_at)
 		from legion_current
 		where project = $1 and (value <> 'null'::jsonb or field = $2)
 	`, project, FieldPhase)
@@ -535,7 +543,7 @@ func ReadCurrent(ctx context.Context, db Queryer, project string) (Current, erro
 // holds no issue it was not given, whatever the daemon reports of the rest.
 func ReadCurrentOf(ctx context.Context, db Queryer, project string, keys []string) (Current, error) {
 	return readCurrent(ctx, db, project, `
-		select issue_key, field, nullif(value, 'null'::jsonb), observed_at
+		select issue_key, field, nullif(value, 'null'::jsonb), observed_at, coalesce(changed_at, observed_at)
 		from legion_current
 		where project = $1 and issue_key = any($3::text[]) and (value <> 'null'::jsonb or field = $2)
 	`, project, FieldPhase, append(slices.Clip(keys), AdmissionKey))
@@ -553,7 +561,7 @@ func readCurrent(ctx context.Context, db Queryer, project, statement string, arg
 	for rows.Next() {
 		var one Newest
 		var value []byte
-		if err := rows.Scan(&one.IssueKey, &one.Field, &value, &one.ObservedAt); err != nil {
+		if err := rows.Scan(&one.IssueKey, &one.Field, &value, &one.ObservedAt, &one.ChangedAt); err != nil {
 			return Current{}, fmt.Errorf("scan a current Legion observation of %s: %w", project, err)
 		}
 		if one.IssueKey != AdmissionKey {

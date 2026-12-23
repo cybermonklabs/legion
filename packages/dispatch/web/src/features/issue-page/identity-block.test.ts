@@ -3,18 +3,13 @@ import { act, renderHook } from "@testing-library/react";
 
 import { HEADER_SCROLLS_QUERY, useIdentityBlock } from "./identity-block";
 
-/** Leaves the page `y` pixels down, as a scroll leaves `window.scrollY`. */
 function scrolledTo(y: number): void {
   Object.defineProperty(window, "scrollY", { configurable: true, value: y, writable: true });
 }
 
-// R11: the identity block draws its shadow once the page has scrolled more than 40 px, as the
-// prototype's `#hdr-sticky.stuck` does (`scrollY > 40`), and not at the first pixel; a place
-// the page restores past 40 px draws it in the commit that restores it.
 test("the header's shadow appears only after 40 px of scroll", () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const original = globalThis.ResizeObserver;
-  // happy-dom has no `ResizeObserver`, and the block's height is no part of this case.
   globalThis.ResizeObserver = class {
     observe() {}
     unobserve() {}
@@ -51,21 +46,15 @@ test("the header's shadow appears only after 40 px of scroll", () => {
   }
 });
 
-// At 760 px and below the header scrolls away with the page and the filter row is the band that
-// stays, so the header is never stuck there and draws no shadow, however far the page has
-// scrolled; once the width passes 760 px, the same place draws it.
 test("the header draws no shadow where it scrolls away", () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const original = globalThis.ResizeObserver;
   const originalMatchMedia = window.matchMedia;
-  // happy-dom has no `ResizeObserver`, and the block's height is no part of this case.
   globalThis.ResizeObserver = class {
     observe() {}
     unobserve() {}
     disconnect() {}
   } as unknown as typeof ResizeObserver;
-  // A width the test moves while the hook is mounted: happy-dom delivers no `change` to a list
-  // made before its viewport moves, so each list answers the one width and hears it move.
   const changes: ((event: Event) => void)[] = [];
   let narrow = true;
   window.matchMedia = ((query: string) =>

@@ -21,9 +21,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
-// A put is the body whole, under nats.go's default chunks of 128 KiB, with no description,
-// headers or metadata, so its meta record stays under 1,024 bytes, and it refuses a name whose
-// attempt id is absent or longer than 22 bytes, putting nothing.
 func TestAPutIsTheWholeBodyWithNoMetadataAndAnAttemptOfAtMost22Bytes(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))
