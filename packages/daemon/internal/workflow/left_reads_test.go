@@ -61,6 +61,7 @@ func TestALeaveDropsTheReadOfItsChecksThatNothingReads(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A leave deletes, of an issue's rows that wait to run, only the rows its decisions drop: a root's
 // move to the backlog keeps each row of a kind leaveDecisions keeps, and each row of every other
 // kind is gone once the move commits. The decisions name every kind of every lane whose rows an
@@ -178,10 +179,12 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 }
 
 // projectKeyedKinds are the kinds whose issue column holds the bare project key, so no row of them
-// is one issue's.
+// is one issue's. A worker event's row is on the daemon project's lane (internal/daemon's
+// queueWorkerEvent), whatever issue its events name.
 var projectKeyedKinds = []record.OutboxKind{
 	record.OutboxKindGatedStepsPublish, record.OutboxKindProjectControllerPublish,
 	record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot,
+	record.OutboxKindWorkerEvent,
 }
 
 // issueKeyedKinds is every kind of every lane (record.OutboxLanes) but projectKeyedKinds, sorted.

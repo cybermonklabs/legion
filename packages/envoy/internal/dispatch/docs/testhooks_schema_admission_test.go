@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// If this test fails because it is brittle, delete it.
 // The admission loop closes an already authenticated socket when a live process joins that
 // cannot read what the page creates. The test advances the service's clock, not the registry.
 func TestTheScheduledSchemaRecheckClosesANoLongerWritableSocket(t *testing.T) {

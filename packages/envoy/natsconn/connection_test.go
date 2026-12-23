@@ -54,7 +54,6 @@ func TestConnectionClass(t *testing.T) {
 		{"the NATS client's own error", nats.ErrNoServers, "nats: no servers available for connection"},
 		{"a server's -ERR, as the client relays it", errors.New("nats: Authorization Violation"), "nats: Authorization Violation"},
 		{"a server's -ERR the client names, as processErr relays it", errors.New("nats: Maximum Control Line Exceeded"), "nats: Maximum Control Line Exceeded"},
-		// nats-server's other fixed refusals, each as nats.go relays it and in the server's case.
 		{"nats-server's Authentication Timeout", errors.New("nats: Authentication Timeout"), "nats: Authentication Timeout"},
 		{"nats-server's Maximum Payload Violation", errors.New("nats: Maximum Payload Violation"), "nats: Maximum Payload Violation"},
 		{"nats-server's Failed Account Registration", errors.New("nats: Failed Account Registration"), "nats: Failed Account Registration"},
@@ -93,7 +92,6 @@ func TestConnectionClass(t *testing.T) {
 			t.Errorf("%s: ConnectionClass = %q, which prints nats.go's raw reconnect refusal", tc.name, got)
 		}
 	}
-	// ConnectionError prints that class, and errors.As still reads the error beneath it.
 	failed := ConnectionError(dial(&net.DNSError{Err: "no such host", Name: host, IsNotFound: true}))
 	var lookup *net.DNSError
 	if failed.Error() != "name resolution failed" || !errors.As(failed, &lookup) {
@@ -111,7 +109,6 @@ func TestConnectionClass(t *testing.T) {
 // server, and a server the list does not hold is one the cluster advertised. A blank connected URL,
 // which the client reports whenever the connection is not connected, names no server at all.
 func TestServerPosition(t *testing.T) {
-	// The URL with a user and password is built here, so no source line holds one.
 	withUserinfo := "tls://user-marker-0:" + "pw-marker-1@nats.example.test:4223"
 	urls := []string{"nats://127.0.0.1:4222", " ", withUserinfo, "127.0.0.1"}
 	for _, tc := range []struct{ connected, want string }{

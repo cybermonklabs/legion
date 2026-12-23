@@ -49,6 +49,7 @@ func TestPersonPodSettingsLoad(t *testing.T) {
 // API server URL that is no https URL or holds a path, an account that is no user-managed Google
 // service account, a service agent, or an account a secret binds, a roster of the namespace trial
 // and a roster entry not of the form each refuse it naming the setting.
+// If this test fails because it is brittle, delete it.
 func TestPersonPodSettingsRefuseWhatTheyCannotServe(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -112,6 +113,7 @@ func onlyCluster(e map[string]string, setting string) {
 // BROKER_SERVICES or BROKER_VM_SERVICES entry naming it refuses the boot, with person pods and
 // without them. Each row's control is the same entry naming another service, which loads, so the
 // refusal is the name's.
+// If this test fails because it is brittle, delete it.
 func TestNoOtherSettingNamesThePersonLoginService(t *testing.T) {
 	const account = "system:serviceaccount:engineering:robot"
 	for _, tc := range []struct {
@@ -156,6 +158,7 @@ func TestNoOtherSettingNamesThePersonLoginService(t *testing.T) {
 
 // TestThePersonDomainNeedsContainersOrPersonPods: BROKER_PERSON_DOMAIN alone refuses the boot,
 // naming both settings that need it; beside person pods, with no containers, it loads.
+// If this test fails because it is brittle, delete it.
 func TestThePersonDomainNeedsContainersOrPersonPods(t *testing.T) {
 	e := namedIssuersEnv()
 	e["BROKER_PERSON_DOMAIN"] = "example.com"
