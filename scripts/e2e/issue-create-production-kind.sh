@@ -10,10 +10,13 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/kind-broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
 . "$root/scripts/e2e/lib/merge-base.sh"
-if [ "$#" -ne 0 ]; then
-  echo 'usage: issue-create-production-kind.sh' >&2
-  exit 2
-fi
+scope=false
+case "${1:-}" in
+  '') ;;
+  --scope) scope=true; shift ;;
+  *) echo 'usage: issue-create-production-kind.sh [--scope]' >&2; exit 2 ;;
+esac
+[ "$#" -eq 0 ] || exit 2
 [ "$(uname -m)" = x86_64 ] || fail "the proof runs on amd64 (x86_64) only, since the gVisor release it installs and the binaries it builds are amd64; this host is $(uname -m)"
 for tool in docker go git kubectl curl jq bun openssl zstd tar; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
@@ -26,6 +29,7 @@ person=kind-proof-operator@example.com
 control_namespace=legion-control
 controller_pod=legion-$(tr '[:upper:]' '[:lower:]' <<<"$project" | tr -cd 'a-z0-9')-controller
 kind_broker_pod_namespaces="legion $control_namespace"
+if [ "$scope" = true ]; then kind_broker_pod_namespaces+=" legion-other"; fi
 base=${RUNNER_TEMP:-${XDG_RUNTIME_DIR:-$HOME/.cache}}
 mkdir -p "$base"
 work=$(mktemp -d "$base/issue-create-production.XXXXXXXX")
@@ -61,17 +65,34 @@ CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -trimpath -ldfl
   fail 'the broker did not build'
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-candidate" ./cmd/dispatch ||
   fail "this checkout's Dispatch did not build"
-fetch_base_commit "$root" "$control_commit" || fail "cannot fetch the control's commit $control_commit"
-mkdir "$work/control"
-(set -o pipefail; git -C "$root" archive "$control_commit" | tar -x -C "$work/control") ||
-  fail "cannot archive the control's commit $control_commit"
-CGO_ENABLED=0 go -C "$work/control/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-control" ./cmd/dispatch ||
-  fail "the control's Dispatch did not build"
-! grep -rq DISPATCH_ISSUE_CREATE_SCOPE "$work/control/packages/envoy/cmd/dispatch" "$work/control/packages/envoy/internal/dispatch" ||
-  fail "the control's tree at $control_commit already reads DISPATCH_ISSUE_CREATE_SCOPE"
-grep -q DISPATCH_ISSUE_CREATE_SCOPE "$root/packages/envoy/cmd/dispatch/boot_config_features.go" ||
-  fail "this checkout's Dispatch reads no DISPATCH_ISSUE_CREATE_SCOPE"
-note "built the broker and Dispatch from this checkout, and the control's Dispatch from $control_commit, which reads no DISPATCH_ISSUE_CREATE_SCOPE"
+scope_control='' scope_bundle=''
+test=TestIssueCreateProductionKind
+if [ "$scope" = true ]; then
+  test=TestIssueCreateScopeKind
+  scope_bundle=$work/bin/scope.js
+  bun build "$root/scripts/e2e/lib/issue-create-scope-pod.ts" --target=bun --minify --outfile="$scope_bundle"
+  fixture="$root/scripts/e2e/controls/composed-workflows/apply-caller-create-scope.patch"
+  if [ -f "$fixture" ]; then
+    mkdir "$work/control"
+    (set -o pipefail; git -C "$root" archive HEAD | tar -x -C "$work/control")
+    patch --batch --forward --fuzz=0 -p1 -d "$work/control" <"$fixture" || fail 'view control patch did not apply'
+    scope_control=$work/bin/dispatch-inline-control
+    CGO_ENABLED=0 go -C "$work/control/packages/envoy" build -buildvcs=false -tags testhooks -o "$scope_control" ./cmd/dispatch ||
+      fail 'view control did not build; no behavioral result'
+  fi
+else
+  fetch_base_commit "$root" "$control_commit" || fail "cannot fetch the control's commit $control_commit"
+  mkdir "$work/control"
+  (set -o pipefail; git -C "$root" archive "$control_commit" | tar -x -C "$work/control") ||
+    fail "cannot archive the control's commit $control_commit"
+  CGO_ENABLED=0 go -C "$work/control/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-control" ./cmd/dispatch ||
+    fail "the control's Dispatch did not build"
+  ! grep -rq DISPATCH_ISSUE_CREATE_SCOPE "$work/control/packages/envoy/cmd/dispatch" "$work/control/packages/envoy/internal/dispatch" ||
+    fail "the control's tree at $control_commit already reads DISPATCH_ISSUE_CREATE_SCOPE"
+  grep -q DISPATCH_ISSUE_CREATE_SCOPE "$root/packages/envoy/cmd/dispatch/boot_config_features.go" ||
+    fail "this checkout's Dispatch reads no DISPATCH_ISSUE_CREATE_SCOPE"
+  note "built the broker and Dispatch from this checkout, and the control's Dispatch from $control_commit, which reads no DISPATCH_ISSUE_CREATE_SCOPE"
+fi
 
 kind_sandbox_install_kind "$work"
 kind_sandbox_create "issue-create-production-$$" "$work" "$work/storage"
@@ -100,9 +121,20 @@ host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end
 
 accounts='' pods=''
 for ns in $kind_broker_pod_namespaces; do
-  accounts="$accounts system:serviceaccount:$ns:legion-worker=$project=$person"
-  pods="${pods:+$pods }system:serviceaccount:$ns:legion-worker=$controller_pod"
+  account_project=$project
+  account_controller=$controller_pod
+  if [ "$ns" = legion-other ]; then
+    account_project=ICOTHER
+    account_controller=legion-icother-controller
+  fi
+  accounts="$accounts system:serviceaccount:$ns:legion-worker=$account_project=$person"
+  pods="${pods:+$pods }system:serviceaccount:$ns:legion-worker=$account_controller"
 done
+other_daemon_token=''
+if [ "$scope" = true ]; then
+  accounts+=" system:serviceaccount:legion-other:legion-daemon-other=ICOTHER=$person=legion-daemon:ICOTHER"
+  other_daemon_token=$work/other-daemon-exchange
+fi
 (
   umask 077
   {
@@ -112,7 +144,18 @@ done
   } >"$work/broker-settings.env"
 )
 kind_broker_start_cipherd "$root" "$work" "$image" "$work/bin/cipherd" "$work/broker-settings.env"
-note "the broker grants issue-create to the pod $controller_pod of each arm's worker account, and to no other pod of it"
+if [ "$scope" = true ]; then
+  kind_k -n legion-other create serviceaccount legion-daemon-other
+  kind_k -n legion-other run daemon-identity --image "$image" --restart=Never \
+    --overrides='{"spec":{"serviceAccountName":"legion-daemon-other"}}' --command -- sleep infinity
+  other_uid=$(kind_k -n legion-other get pod daemon-identity -o jsonpath='{.metadata.uid}')
+  (
+    umask 077
+    kind_k -n legion-other create token legion-daemon-other --audience "$kind_broker_exchange_audience" --duration 1h \
+      --bound-object-kind Pod --bound-object-name daemon-identity --bound-object-uid "$other_uid" >"$other_daemon_token"
+  )
+fi
+note "broker controller grants: $pods"
 (
   umask 077
   printf 'LEGION_TEST_PG_DSN=postgres://postgres:%s@127.0.0.1:5432/postgres?sslmode=disable\n' "$pg_password" >"$work/driver.env"
@@ -129,19 +172,22 @@ docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "
   -e LEGION_E2E_BROKER_EXCHANGE_TOKEN_FILE="$kind_broker_exchange_token_file" -e LEGION_E2E_BROKER_DISPATCH_TOKEN_FILE="$kind_broker_dispatch_token_file" \
   -e LEGION_E2E_ISSUE_CREATE_PROJECT="$project" -e LEGION_E2E_ISSUE_CREATE_PERSON="$person" \
   -e LEGION_E2E_ISSUE_CREATE_CONTROLLER_POD="$controller_pod" -e LEGION_E2E_ISSUE_CREATE_CONTROL_NAMESPACE="$control_namespace" \
-  -e LEGION_E2E_ISSUE_CREATE_CONTROL_COMMIT="$control_commit" \
   -e LEGION_E2E_ISSUE_CREATE_CONTROL_DISPATCH="$work/bin/dispatch-control" -e LEGION_E2E_ISSUE_CREATE_CANDIDATE_DISPATCH="$work/bin/dispatch-candidate" \
+  -e LEGION_E2E_SCOPE_OTHER_DAEMON_TOKEN_FILE="$other_daemon_token" -e LEGION_E2E_ISSUE_CREATE_SCOPE_BUNDLE="$scope_bundle" \
+  -e LEGION_E2E_ISSUE_CREATE_SCOPE_CONTROL="$scope_control" \
   -e LEGION_E2E_RACE="${LEGION_E2E_RACE:-}" \
   -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$image" -c \
-  'set -euo pipefail; root=$1; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "issue-create production" issue-create-production "^TestIssueCreateProductionKind\$" "$ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR" pass standin' \
-  issue-create-production "$root"
+  'set -euo pipefail; root=$1; test=$2; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "issue-create production" issue-create-production "^$test\$" "$ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR" pass standin' \
+  issue-create-production "$root" "$test"
 proof=$evidence/proof.log
-grep -q '^ISSUE-CREATE control architect-create-refused FAIL: ' "$proof" || fail "the control did not fail architect-create-refused; see $proof"
-grep -q '^ISSUE-CREATE control closed .* with --status done (done): ' "$proof" || fail "the control did not close its probe issue; see $proof"
-for check in architect-create-refused architect-list-holds-no-probe controller-issue-created controller-issue-actor architect-whoami controller-whoami; do
-  grep -q "^ISSUE-CREATE candidate $check PASS: " "$proof" || fail "the candidate did not pass $check; see $proof"
-done
-grep -qx 'CHECK v-issue-create-production candidate: PASS' "$proof" || fail "the candidate's check did not pass; see $proof"
+if [ "$scope" = false ]; then
+  grep -q '^ISSUE-CREATE control architect-create-refused FAIL: ' "$proof" || fail "the control did not fail architect-create-refused; see $proof"
+  grep -q '^ISSUE-CREATE control closed .* with --status done (done): ' "$proof" || fail "the control did not close its probe issue; see $proof"
+  for check in architect-create-refused architect-list-holds-no-probe controller-issue-created controller-issue-actor architect-whoami controller-whoami; do
+    grep -q "^ISSUE-CREATE candidate $check PASS: " "$proof" || fail "the candidate did not pass $check; see $proof"
+  done
+  grep -qx 'CHECK v-issue-create-production candidate: PASS' "$proof" || fail "the candidate's check did not pass; see $proof"
+fi
 registrations=$(kind_broker_registrations)
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"
