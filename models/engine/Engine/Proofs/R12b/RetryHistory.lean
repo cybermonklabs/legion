@@ -436,6 +436,52 @@ theorem retryComparisonPrefixWitness (merge : OpaqueMerge.State) :
     change retryEvent false n = retryEvent true n
     simp only [retryEvent, ite_eq_left early]
 
+private def wrongIdRules (faulty : Bool) : Rules :=
+  rules (if faulty then .removesRetryContract else .original)
+
+private def wrongIdEvent (faulty : Bool) (n : Nat) : RuleRunner.Event :=
+  if faulty ∧ n = 17 then .request (.retry 6) else retryEvent false n
+
+private theorem wrongIdValid (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) (inside : n < 20) :
+    ComposedStep (wrongIdRules faulty) (retryState merge false n) {} (retryOwner false n)
+      (wrongIdEvent faulty n) none (retryState merge false (n + 1)) {} := by
+  by_cases early : n < 17
+  · rw [retryStateBefore merge false n (by omega), retryStateBefore merge false (n + 1) (by omega)]
+    have notFork : n ≠ 17 := by omega
+    simp only [wrongIdEvent, notFork, and_false, ite_false, retryEvent, retryOwner, ite_eq_left early]
+    exact (lostPrefix merge (if faulty then .removesRetryContract else .original)).valid n early
+  · have index : n = 17 ∨ n = 18 ∨ n = 19 := by omega
+    rcases index with rfl | rfl | rfl
+    · cases faulty
+      · exact ⟨(receivesRetriedAuthoredReply merge).1, rfl, Or.inr (Or.inl trivial)⟩
+      · exact ⟨.request _ rfl (.retry _ 6 duty rfl (Or.inr ⟨rfl, Or.inr ⟨rfl, by decide⟩⟩)),
+          rfl, Or.inr (Or.inl trivial)⟩
+    · cases faulty <;> exact ⟨.request _ rfl (.publish _ duty .committed rfl rfl rfl rfl rfl),
+        rfl, Or.inr (Or.inl trivial)⟩
+    · cases faulty <;> exact ⟨.request _ rfl (.receive _ .committed rfl rfl),
+        rfl, Or.inr (Or.inl trivial)⟩
+
+/-- The same authored request, wire loss, and durable reply occur in both
+arms; the faulty arm retries a different transport ID at the common fork. -/
+def wrongIdPrefix (merge : OpaqueMerge.State) (faulty : Bool) :
+    FairContinuation.Prefix (wrongIdRules faulty) 20 :=
+  ⟨retryState merge false, fun _ => {}, retryOwner false, wrongIdEvent faulty, fun _ => none,
+    wrongIdValid merge faulty⟩
+
+theorem wrongIdPrefixWitness (merge : OpaqueMerge.State) :
+    (∀ n, (wrongIdPrefix merge false).state n = (wrongIdPrefix merge true).state n) ∧
+    (∀ n < 17, (wrongIdPrefix merge false).event n = (wrongIdPrefix merge true).event n) ∧
+    (wrongIdPrefix merge false).event 17 = .request (.retry 5) ∧
+    (wrongIdPrefix merge true).event 17 = .request (.retry 6) ∧
+    ∀ faulty, ((wrongIdPrefix merge faulty).state 20).request = some { id := 5, receipt := some .committed } := by
+  refine ⟨fun _ => rfl, ?_, rfl, rfl, fun _ => rfl⟩
+  intro n early
+  have notFork : n ≠ 17 := by omega
+  simp [wrongIdPrefix, wrongIdEvent, notFork]
+
+#print axioms wrongIdPrefix
+#print axioms wrongIdPrefixWitness
+
 #print axioms retryComparisonPrefix
 #print axioms retryComparisonPrefixWitness
 
