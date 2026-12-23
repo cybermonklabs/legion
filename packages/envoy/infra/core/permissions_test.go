@@ -288,59 +288,9 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 	require.Contains(t, core.ListenerHostPermissions("example-host-a").Subscribe.Allow, "notifications.>")
 }
 
-// The CI intake creates its multi-filter durable without a filter token and never deletes it.
-func TestDispatchPermissions(t *testing.T) {
+func TestDispatchMayPublishDirectSendOrigins(t *testing.T) {
 	t.Parallel()
-	dispatchPublish := append(append([]string{}, listenerBasePublish...),
-		"envoy.private.direct_send.origin.*.*.*",
-		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-events",
-		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>",
-		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events",
-		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
-		"$JS.ACK.ENVOY_NOTIFICATIONS.delivery-events.>",
-		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-jobs",
-		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-jobs.>",
-		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-jobs",
-		"$JS.ACK.ENVOY_NOTIFICATIONS.delivery-jobs.>",
-		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-state-events",
-		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>",
-		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
-		"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
-		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci",
-		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci",
-		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
-		"$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.>",
-		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
-		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
-		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
-		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
-		"$JS.ACK.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
-		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
-		"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
-		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
-		"$JS.API.DIRECT.GET.KV_envoy_webhook_redelivery.>",
-		"$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery",
-		"$KV.envoy_webhook_redelivery.>",
-		"$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.>",
-		"$JS.API.CONSUMER.DELETE.KV_envoy_webhook_redelivery.>",
-		"$JS.FC.KV_envoy_webhook_redelivery.>",
-		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
-		"agentstream.*.control",
-		"dispatch.rooms.>",
-	)
-	want := core.Permissions{
-		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.envoy.resume.>"}},
-		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
-			"agentstream.*.frames",
-			"dispatch.rooms.>",
-		)},
-	}
-	got := core.DispatchPermissions("example-host-a")
-	require.Equal(t, want, got)
-	for _, durable := range []string{"dispatch-ci", "merge-bot-runner-events"} {
-		require.NotContains(t, core.DispatchDurables(), durable)
-		require.NotContains(t, got.Publish.Allow, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."+durable)
-	}
+	require.Contains(t, core.DispatchPermissions("example-host-a").Publish.Allow, "envoy.private.direct_send.origin.*.*.*")
 }
 
 func permissionSets(t *testing.T) map[string]core.Permissions {

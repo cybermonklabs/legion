@@ -136,10 +136,6 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 	}
 }
 
-// A pub on a forwarded frame's receipt subject whose body is no reply word the relay reads
-// (received, progress, done, nak) is refused publish_not_granted and published nothing, so a
-// client publishes nothing on the receipt family but receipts a word long. Control, in the same
-// row: the same subject with done is published, and the owner acks the message.
 func TestARelaySocketPublishesOnlyAReceiptsWord(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t)
