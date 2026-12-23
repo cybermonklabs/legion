@@ -70,8 +70,34 @@ func TestTheReporterSkipsUnsupportedPushRefs(t *testing.T) {
 		condition := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(step.If, "${{"), "}}"))
 		condition = strings.TrimPrefix(strings.TrimPrefix(condition, "always() && "), "!cancelled() && ")
 		const eligible = "steps.eligible.outputs.report == 'true'"
-		if condition != eligible && !strings.HasPrefix(condition, eligible+" && ") {
+		if (condition != eligible && !strings.HasPrefix(condition, eligible+" && ")) || hasTopLevelDisjunction(condition) {
 			t.Errorf("step %d does not require eligible report: %q", i+2, step.If)
 		}
 	}
+}
+
+// A disjunction within parentheses cannot bypass the eligibility conjunction.
+func hasTopLevelDisjunction(condition string) bool {
+	depth := 0
+	quoted := false
+	for i := range len(condition) {
+		if condition[i] == '\'' {
+			quoted = !quoted
+			continue
+		}
+		if quoted {
+			continue
+		}
+		switch condition[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case '|':
+			if depth == 0 && i+1 < len(condition) && condition[i+1] == '|' {
+				return true
+			}
+		}
+	}
+	return false
 }
