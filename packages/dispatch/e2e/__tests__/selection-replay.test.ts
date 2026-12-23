@@ -57,8 +57,9 @@ const scratch = () => {
 /** The git binary `git` on PATH runs (`gitBinary`), read under this process's HOME. Each
  *  repository below runs git under a HOME of the row's, and so does the replay, which runs on this
  *  process's own Bun (`process.execPath`) and takes this git as `--git`: under such a HOME a
- *  version manager's shim of either finds no version and exits before the program runs. Only the
- *  describes whose rows run git read it (`readRealGit`), so a host with no git fails those alone. */
+ *  version manager's shim of either finds no version and exits before the program runs. Only
+ *  the describes whose rows run git read it (`readRealGit`), so a host with no git fails those
+ *  alone. */
 let realGit = "";
 const readRealGit = () =>
   beforeAll(async () => {
@@ -735,6 +736,28 @@ describe("the command line", () => {
       });
       expect(ran.code).toBe(2);
       expect(ran.stderr).toContain("--base abc is not a 40-hex commit");
+    },
+    rowLimit("short")
+  );
+
+  test(
+    "a --git that names no program exits 2 and names it, before the run makes anything",
+    async () => {
+      const out = join(scratch(), "out");
+      const missing = join(scratch(), "no-git");
+      const ran = await runBounded({
+        argv: [
+          "bun",
+          tool,
+          ...["--base", "a".repeat(40), "--changes", join(fixtures, "changes.json")],
+          ...["--git", missing, "--out", out],
+        ],
+        bound: "short",
+        from: import.meta.url,
+      });
+      expect(ran.code).toBe(2);
+      expect(ran.stderr).toContain(`--git ${missing}: no such program`);
+      expect(existsSync(out)).toBe(false);
     },
     rowLimit("short")
   );

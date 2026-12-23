@@ -71,7 +71,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, normalize, resolve } from "node:path";
+import { dirname, join, normalize, resolve as resolvePath } from "node:path";
 import { parseArgs } from "node:util";
 import type { Subprocess } from "bun";
 
@@ -845,9 +845,10 @@ async function main(argv: readonly string[]): Promise<number> {
   const tools = dirname(new URL(import.meta.url).pathname);
   const script = join(tools, "browser-job.sh");
   const gitName = option("git") ?? "git";
-  // Resolved here, so a git the run cannot start refuses the command line before the fill, whose
-  // deadline is hours, rather than failing at the controls after it.
-  const gitProgram = gitName.includes("/") ? resolve(gitName) : Bun.which(gitName);
+  // Absolute, since gitIn runs git in the worktree, where a relative --git names another file;
+  // checked here, so a missing one refuses the command line before the fill, whose deadline is
+  // hours.
+  const gitProgram = gitName.includes("/") ? resolvePath(gitName) : Bun.which(gitName);
   if (gitProgram === null || !existsSync(gitProgram))
     return refuse(`--git ${gitName}: no such program`);
   const repo = Bun.spawnSync([gitProgram, "-C", tools, "rev-parse", "--show-toplevel"], {
