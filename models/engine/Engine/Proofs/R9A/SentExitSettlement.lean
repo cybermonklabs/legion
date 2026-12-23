@@ -127,7 +127,7 @@ theorem unsentPendingExactExitSettles (r : Runner Original) (input : InputTrace)
 
 #print axioms unsentPendingExactExitSettles
 
-private theorem exactSentExit (r : Runner Original) (input : InputTrace) (boot : Boots r) (causal : CausalInputs r input)
+theorem exactSentExit (r : Runner Original) (input : InputTrace) (boot : Boots r) (causal : CausalInputs r input)
     {limits : Limits} (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (ticket : StartClock)
     (pending : (timed (r.state n)).pending id ticket) (sent : (timed (r.state n)).sent id = some ())
     (exit : PendingExit id ticket (r.event n)) : StartSettled r (project r input) n id ticket := by
@@ -158,10 +158,11 @@ private theorem exactSentExit (r : Runner Original) (input : InputTrace) (boot :
 /-- If a sent ticket ever stops being pending, its first departure was
 one of the exact settlement transitions. Late input cannot substitute an
 ordinary end or a different attempt's result. -/
-theorem sentPendingExitSettles (r : Runner Original) (input : InputTrace) (boot : Boots r) (causal : CausalInputs r input)
+theorem sentPendingExactExitCut (r : Runner Original) (input : InputTrace) (boot : Boots r) (causal : CausalInputs r input)
     {limits : Limits} (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (ticket : StartClock)
     (pending : (timed (r.state n)).pending id ticket) (sent : (timed (r.state n)).sent id = some ())
-    (leaves : ∃ j ≥ n, ¬ (timed (r.state j)).pending id ticket) : ∃ m ≥ n, StartSettled r (project r input) m id ticket := by
+    (leaves : ∃ j ≥ n, ¬ (timed (r.state j)).pending id ticket) :
+    ∃ m ≥ n, (timed (r.state m)).pending id ticket ∧ StartSettled r (project r input) m id ticket := by
   apply Classical.byContradiction
   intro no
   obtain ⟨j, later, ended⟩ := leaves
@@ -171,11 +172,20 @@ theorem sentPendingExitSettles (r : Runner Original) (input : InputTrace) (boot 
     | succ d prior =>
       rcases pendingOrExactExit r (n+d) id ticket prior with still | lost
       · exact still
-      · exact (no ⟨n+d, Nat.le_add_right _ _, exactSentExit r input boot causal cfg _ _ ticket prior
+      · exact (no ⟨n+d, Nat.le_add_right _ _, prior, exactSentExit r input boot causal cfg _ _ ticket prior
           (sentBitPersists r n id sent _ (Nat.le_add_right _ _)) lost⟩).elim
   obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le later
   exact ended (stays d)
 
+theorem sentPendingExitSettles (r : Runner Original) (input : InputTrace) (boot : Boots r) (causal : CausalInputs r input)
+    {limits : Limits} (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (ticket : StartClock)
+    (pending : (timed (r.state n)).pending id ticket) (sent : (timed (r.state n)).sent id = some ())
+    (leaves : ∃ j ≥ n, ¬ (timed (r.state j)).pending id ticket) : ∃ m ≥ n, StartSettled r (project r input) m id ticket := by
+  obtain ⟨m, later, _, settled⟩ := sentPendingExactExitCut r input boot causal cfg n id ticket pending sent leaves
+  exact ⟨m, later, settled⟩
+
+#print axioms exactSentExit
+#print axioms sentPendingExactExitCut
 #print axioms sentPendingExitSettles
 
 end Engine.V7.Contracts.Proofs.R9A
