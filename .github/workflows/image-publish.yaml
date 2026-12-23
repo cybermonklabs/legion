@@ -45,10 +45,9 @@ name: Image Publish
 #                              with its recipe (ci_images.recipe_tag), which a later push to main
 #                              reuses while the row still pins an older recipe's image.
 #
-# The worker image is not here: .github/workflows/release.yaml publishes it on each push to main
-# that reaches its inputs, and .github/workflows/worker-image.yaml publishes it on a dispatch, as
-# before; ci.yaml's call of that file only ever built it, which //packages/daemon:worker_image now
-# does.
+# Release Packages publishes the worker image for admitted main commits that reach its inputs.
+# worker-image.yaml also publishes it on a dispatch. //packages/daemon:worker_image builds it
+# for CI without publishing.
 #
 # On every push to main, with no path filter: an unchanged recipe pushes nothing (the recipe hash
 # says so) and a package that holds every row copies nothing, so a run that has nothing to publish

@@ -3,6 +3,7 @@ package release_test
 import (
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -57,7 +58,7 @@ func baselineWindow(t *testing.T, w workflows) string {
 
 func TestProductionSlotCoversAllPublishersBeforeAnyBuild(t *testing.T) {
 	w := loadWorkflows(t)
-	s, finalCtx := w.productionSlot(t, finalPush, nil, nil)
+	s, finalCtx := w.productionSlot(t, finalDispatch, nil, nil)
 	gates, native, calls := w.releaseJobs(t)
 	files := slices.Sorted(maps.Values(calls))
 	if (!slices.Contains(files, listenerFile) || !slices.Contains(files, infraFile)) && s != production {
@@ -104,50 +105,84 @@ func TestProductionSlotCoversAllPublishersBeforeAnyBuild(t *testing.T) {
 		_, called := w.docs[file].On["workflow_call"]
 		want(t, file+" reusable trigger", called, true)
 	}
-	if packageDoc.Jobs["dispatch_release"] != nil {
-		t.Fatal("production requires a second, synthetic dispatch")
-	}
+	admission := w.docs[arrivalFile]
+	gateName, _ := oneCall(t, admission, treeGateFile)
+	w.assertReadOnly(t, arrivalFile, gateName)
 	stageIntent := finalPush.as(-2, "workflow_run")
 	bypassIntent := bypassPush.as(-3, "workflow_dispatch")
-	stageSlot, stageCtx := w.productionSlot(t, stageIntent, &stage, nil)
-	bypassSlot, bypassCtx := w.productionSlot(t, bypassIntent, nil, bypassCI.input())
+	stageCtx := w.arrivalContext(t, stageIntent, &stage)
+	bypassSlot, bypassCtx := w.productionSlot(t, bypassIntent, nil, nil)
 	want(t, "staging SHA differs from landed SHA", stageIntent.sha != stage.sha, true)
 	want(t, "prefix and shared trees differ", prefixTree != sharedTree, true)
-	want(t, "staging completion slot", stageSlot, s)
-	failed := stage.ended("failure")
-	failureSlot, _ := w.productionSlot(t, stageIntent, &failed, nil)
-	want(t, "failed staging completion requests production", failureSlot.group == s.group, false)
+	want(t, "admission receives staging completion", receives(t, admission, stageCtx), true)
+	repo := newGitReceipts(t, w)
+	for _, source := range []recordedRun{stage.ended("failure"), nativeCI.on(stage.branch), stage.on(nativeCI.branch)} {
+		ctx := w.arrivalContext(t, stageIntent.at(repo.newest), &source)
+		d := repo.preflight(t, repo.newest, ctx, gateEvidence{})
+		got, _ := repo.admitted(t, ctx, d, stageIntent.id, repo.newest)
+		want(t, "failed or mismatched stage completion requests no slot", got, slot{})
+	}
 	want(t, "bypass dispatch slot", bypassSlot, s)
-	candidateSlot, _ := w.productionSlot(t, candidateReceiver, &candidateBuild, nil)
-	want(t, "candidate completion release slot", candidateSlot, slot{})
+	want(t, "candidate completion is not a production arrival",
+		receives(t, admission, w.arrivalContext(t, candidateReceiver, &candidateBuild)), false)
 	manualSlot, _ := w.productionSlot(t, finalDispatch, nil, nil)
 	want(t, "manual dispatch slot", manualSlot, s)
-	mergeSlot, _ := w.productionSlot(t, stageIntent, &nativeCI, nil)
-	want(t, "native merge group slot", mergeSlot, s)
-	for _, source := range []recordedRun{nativeCI.on(stage.branch), stage.on(nativeCI.branch)} {
-		wrong, _ := w.productionSlot(t, stageIntent, &source, nil)
-		want(t, "mismatched event and branch prefix requests production", wrong == s, false)
-	}
-	for _, tc := range []struct {
-		name   string
-		source recordedRun
-	}{
-		{"full CI dispatch completion", bypassCI},
-		{"synthetic partial CI dispatch completion", bypassCI.as(-7, "workflow_dispatch")},
-	} {
-		t.Run("completion="+tc.name, func(t *testing.T) {
-			completion, _ := w.productionSlot(t, stageIntent, &tc.source, nil)
-			want(t, "CI dispatch completion can replace a production waiter", completion == s, false)
-			if completion.group != "" {
-				r := newGitReceipts(t, w)
-				_, ctx := w.productionSlot(t, stageIntent.at(r.newest), &tc.source, nil)
-				wantNames(t, w.reachedBuilds(t, ctx, gates, builds, r.preflight(t, r.newest, ctx, gateEvidence{})), nil)
-			}
-		})
-	}
-	_, prefixCtx := w.productionSlot(t, prefixPush, nil, nil)
-	_, laterCtx := w.productionSlot(t, finalPush.at(candidateReceiver.sha), nil, nil)
-	_, divergentCtx := w.productionSlot(t, finalPush.at(candidateBuild.sha), nil, nil)
+	mainBeforeCI := w.arrivalContext(t, finalPush.at(repo.older), nil)
+	before := repo.preflight(t, repo.older, mainBeforeCI, gateEvidence{failedBypass: true})
+	beforeSlot, _ := repo.admitted(t, mainBeforeCI, before, finalPush.id, repo.older)
+	want(t, "direct main push without a passing CI receipt is not relayed", beforeSlot, slot{})
+	t.Run("main completion requires its own exact full CI receipt", func(t *testing.T) {
+		repo := newGitReceipts(t, w)
+		for _, tc := range []struct {
+			name     string
+			run      recordedRun
+			source   recordedRun
+			evidence gateEvidence
+			field    string
+			value    any
+			pin      string
+		}{
+			{name: "full", run: finalPush.at(repo.older), source: bypassCI.at(repo.older), pin: repo.older},
+			{name: "failed", run: finalPush.at(repo.older), source: bypassCI.at(repo.older).ended("failure")},
+			{name: "cancelled", run: finalPush.at(repo.older), source: bypassCI.at(repo.older).ended("cancelled")},
+			{name: "stale SHA", run: finalPush.at(repo.newest), source: bypassCI.at(repo.older)},
+			{name: "stale attempt", run: finalPush.at(repo.older), source: bypassCI.at(repo.older), field: "run_attempt", value: 2},
+			{name: "foreign repository", run: finalPush.at(repo.older), source: bypassCI.at(repo.older), field: "head_repository", value: object{"full_name": "other/legion"}},
+			{name: "other workflow", run: finalPush.at(repo.older), source: bypassCI.at(repo.older), field: "path", value: ".github/workflows/other.yaml"},
+			{name: "run not completed", run: finalPush.at(repo.older), source: bypassCI.at(repo.older), evidence: gateEvidence{mainCIRun: object{"status": "in_progress"}}},
+			{name: "run from other repository", run: finalPush.at(repo.older), source: bypassCI.at(repo.older), evidence: gateEvidence{mainCIRun: object{"repository": object{"full_name": "other/legion"}}}},
+			{name: "stale event receipt", run: finalPush.at(repo.older), source: bypassCI.at(repo.older), evidence: gateEvidence{mainCIFields: object{"sha": repo.newest}}},
+			{name: "missing input receipt", run: finalPush.at(repo.older), source: bypassCI.at(repo.older), evidence: gateEvidence{mainCIFields: object{"inputs": nil}}},
+			{name: "own suite failed", run: finalPush.at(repo.older), source: bypassCI.at(repo.older), evidence: gateEvidence{failedBypass: true, foreignBypass: true}},
+			{name: "one job", run: finalPush.at(repo.older), source: bypassCI.at(repo.older), evidence: gateEvidence{bypassInputs: object{"job": "test-arm64"}, foreignBypass: true}},
+			{name: "release comparison", run: finalPush.at(repo.older), source: bypassCI.at(repo.older), evidence: gateEvidence{bypassInputs: object{"two-builds-previous": "1.0.0"}, foreignBypass: true}},
+			{name: "formal models", run: finalPush.at(repo.older), source: bypassCI.at(repo.older), evidence: gateEvidence{bypassInputs: object{"formal-models-deep": true}, foreignBypass: true}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := w.arrivalContext(t, tc.run.as(-7, "workflow_run"), &tc.source)
+				event := ctx["github"].(object)["event"].(object)
+				if tc.field != "" {
+					event["workflow_run"].(object)[tc.field] = tc.value
+				}
+				want(t, "release receives the real main completion event", receives(t, w.docs[arrivalFile], ctx), true)
+				d := repo.preflight(t, tc.run.sha, ctx, tc.evidence)
+				want(t, "main CI completion release pin", expressionText(d.outputs["release_sha"]), tc.pin)
+				got, publisher := repo.admitted(t, ctx, d, -11, tc.run.sha)
+				want(t, "main CI completion can request production", got == production, tc.pin != "")
+				if tc.pin != "" {
+					inputs := publisher["inputs"].(object)
+					want(t, "publisher receives the completion run id", inputs["main_ci_run_id"], any(fmt.Sprint(bypassCI.id)))
+					want(t, "publisher receives the completion attempt", inputs["main_ci_attempt"], any("1"))
+					published := repo.preflight(t, tc.run.sha, publisher, tc.evidence)
+					want(t, "publisher rechecks the receiving SHA", published.outputs["release_sha"], any(tc.pin))
+					wantNames(t, w.reachedBuilds(t, publisher, gates, roots, published), roots)
+				}
+			})
+		}
+	})
+	prefixCtx := w.arrivalContext(t, prefixPush, nil)
+	_, laterCtx := w.productionSlot(t, finalDispatch.at(candidateReceiver.sha), nil, nil)
+	_, divergentCtx := w.productionSlot(t, finalDispatch.at(candidateBuild.sha), nil, nil)
 	for _, tc := range []struct {
 		name string
 		ctx  object
@@ -160,39 +195,31 @@ func TestProductionSlotCoversAllPublishersBeforeAnyBuild(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { wantNames(t, w.reachedBuilds(t, tc.ctx, gates, builds, tc.gate), nil) })
 	}
 
-	repo := newGitReceipts(t, w)
-	replayRelay(t, w, repo, gates, roots, builds)
-	t.Run("bypass dispatch with a named job", func(t *testing.T) {
-		_, receiver := w.productionSlot(t, finalDispatch.at(repo.older), nil, bypassCI.input())
-		d := repo.preflight(t, repo.older, receiver, gateEvidence{bypassInputs: object{"job": "test-arm64"}})
-		want(t, "named-job dispatch does not prevent validating the source run", d.steps["relay"]["match"], any("true"))
-		want(t, "named-job CI does not test the whole tree", d.steps["check"]["tested"], any("false"))
-		want(t, "release pin", expressionText(d.outputs["release_sha"]), "")
-		wantNames(t, w.reachedBuilds(t, receiver, gates, builds, d), nil)
-		want(t, "read the dispatch input artifact", slices.Contains(repo.trace(t), fmt.Sprintf("fields:%d", bypassCI.id)), true)
-	})
 	older, latest := repo.older, repo.newest
 	t.Run("243 requests while a publisher holds the slot", func(t *testing.T) {
-		_, runningCtx := w.productionSlot(t, bypassIntent.at(older), nil, bypassCI.input())
+		_, runningCtx := w.productionSlot(t, bypassIntent.at(older), nil, nil)
 		running := repo.preflight(t, older, runningCtx, gateEvidence{})
 		want(t, "active bypass pin", running.outputs["release_sha"], any(older))
 		wantNames(t, w.reachedBuilds(t, runningCtx, gates, roots, running), roots)
 		q := newQueue()
 		want(t, "bypass starts", q.enter(bypassSlot, bypassCI.id), "running")
-		prefixes := make([]int64, 242)
-		for i := range prefixes {
+		prefix := w.arrivalContext(t, prefixPush.at(latest), nil)
+		noPin := repo.preflight(t, latest, prefix, gateEvidence{untestedTip: true})
+		want(t, "the prefix has no pin", expressionText(noPin.outputs["release_sha"]), "")
+		for i := range 242 {
 			id := prefixPush.id + int64(i)
-			prefixes[i] = id
-			prefixSlot, _ := w.productionSlot(t, prefixPush.as(id, prefixPush.event), nil, nil)
-			want(t, "prefix slot", prefixSlot, s)
-			want(t, "prefix waits", q.enter(prefixSlot, id), "pending")
-			wantSlice(t, "sole pending prefix", q.pending[s.group], []int64{id})
+			ctx := w.arrivalContext(t, prefixPush.at(latest).as(id, "push"), nil)
+			got, _ := repo.admitted(t, ctx, noPin, id, latest)
+			want(t, "prefix requests no slot", got, slot{})
 		}
+		stageArrival := w.arrivalContext(t, stageIntent.at(latest), &stage)
+		stageGate := repo.preflight(t, latest, stageArrival, gateEvidence{})
+		stageSlot, landed := repo.admitted(t, stageArrival, stageGate, stageIntent.id, latest)
+		want(t, "staging completion requests production", stageSlot, s)
 		want(t, "final tested arrival waits", q.enter(stageSlot, stageIntent.id), "pending")
 		want(t, "bypass still active", q.active[s.group], bypassCI.id)
-		wantSlice(t, "all superseded prefixes cancelled", q.cancelled, prefixes)
+		wantSlice(t, "no prefixes displaced a publisher", q.cancelled, nil)
 		wantPromoted(t, q, s, stageIntent.id)
-		_, landed := w.productionSlot(t, stageIntent.at(latest), &stage, nil)
 		admitted := repo.preflight(t, latest, landed, gateEvidence{})
 		want(t, "promoted staging pin", admitted.outputs["release_sha"], any(latest))
 		wantNames(t, w.reachedBuilds(t, landed, gates, roots, admitted), roots)
@@ -204,36 +231,79 @@ func TestProductionSlotCoversAllPublishersBeforeAnyBuild(t *testing.T) {
 		wantFinished(t, q, s)
 	})
 	t.Run("native CI must pass in its own suite", func(t *testing.T) {
-		_, ctx := w.productionSlot(t, stageIntent.at(latest), &nativeCI, nil)
+		ctx := w.arrivalContext(t, stageIntent.at(latest), &nativeCI)
 		d := repo.preflight(t, latest, ctx, gateEvidence{untestedTip: true, nativeSuite: "success"})
 		want(t, "native CI pin", d.outputs["release_sha"], any(latest))
+		got, _ := repo.admitted(t, ctx, d, stageIntent.id, latest)
+		want(t, "native merge group requests production", got, s)
 		wantNames(t, w.reachedBuilds(t, ctx, gates, roots, d), roots)
 		d = repo.preflight(t, latest, ctx, gateEvidence{untestedTip: true, nativeSuite: "failure"})
 		want(t, "foreign suite pin", expressionText(d.outputs["release_sha"]), "")
+		got, _ = repo.admitted(t, ctx, d, stageIntent.id, latest)
+		want(t, "foreign suite cannot request production", got, slot{})
 		wantNames(t, w.reachedBuilds(t, ctx, gates, builds, d), nil)
 	})
-	t.Run("untested replacement and manual rerun", func(t *testing.T) {
+	t.Run("untested arrival cannot replace a tested waiter", func(t *testing.T) {
 		q := newQueue()
 		const activePublisher = int64(-10)
-		want(t, "publisher still running", q.enter(s, activePublisher), "running")
+		want(t, "publisher still running", q.enter(production, activePublisher), "running")
 		verified := finalPush.at(older)
-		verifiedSlot, verifiedCtx := w.productionSlot(t, verified, nil, nil)
-		want(t, "superseded tested pin", repo.preflight(t, older, verifiedCtx, gateEvidence{untestedTip: true}).outputs["release_sha"], any(older))
+		verifiedCtx := w.arrivalContext(t, verified, nil)
+		gate := repo.preflight(t, older, verifiedCtx, gateEvidence{untestedTip: true})
+		want(t, "superseded tested pin", gate.outputs["release_sha"], any(older))
+		verifiedSlot, publisherCtx := repo.admitted(t, verifiedCtx, gate, verified.id, older)
+		want(t, "tested arrival requests production", verifiedSlot, production)
 		want(t, "tested arrival waits", q.enter(verifiedSlot, verified.id), "pending")
-		stoppedSlot, stoppedCtx := w.productionSlot(t, abortedTip.at(latest), nil, nil)
-		want(t, "untested arrival replaces waiter", q.enter(stoppedSlot, abortedTip.id), "pending")
-		wantSlice(t, "superseded tested arrival", q.cancelled, []int64{verified.id})
-		want(t, "publisher still active", q.active[s.group], activePublisher)
-		wantPromoted(t, q, s, abortedTip.id)
+		stoppedCtx := w.arrivalContext(t, abortedTip.at(latest), nil)
 		stopped := repo.preflight(t, latest, stoppedCtx, gateEvidence{untestedTip: true})
-		want(t, "untested replacement pin", expressionText(stopped.outputs["release_sha"]), "")
+		want(t, "untested arrival has no pin", expressionText(stopped.outputs["release_sha"]), "")
+		stoppedSlot, _ := repo.admitted(t, stoppedCtx, stopped, abortedTip.id, latest)
+		want(t, "untested arrival has no slot", stoppedSlot, slot{})
+		for _, verdict := range []string{"failure", "cancelled"} {
+			source := bypassCI.at(older).ended(verdict)
+			failedCtx := w.arrivalContext(t, verified.as(source.id, "workflow_run"), &source)
+			failed := repo.preflight(t, older, failedCtx, gateEvidence{})
+			failedSlot, _ := repo.admitted(t, failedCtx, failed, source.id, older)
+			want(t, verdict+" main CI completion has no slot", failedSlot, slot{})
+		}
+		legacy := newQueue()
+		want(t, "legacy publisher running", legacy.enter(production, activePublisher), "running")
+		want(t, "legacy tested push waits", legacy.enter(production, verified.id), "pending")
+		want(t, "legacy failed CI event replaces waiter before its jobs decide",
+			legacy.enter(production, bypassCI.id), "pending")
+		wantSlice(t, "legacy cancels the tested push", legacy.cancelled, []int64{verified.id})
+		wantSlice(t, "no cancellations", q.cancelled, nil)
+		want(t, "publisher still active", q.active[production.group], activePublisher)
+		wantPromoted(t, q, production, verified.id)
+		wantNames(t, w.reachedBuilds(t, verifiedCtx, gates, roots, gate), roots)
 		wantNames(t, w.reachedBuilds(t, stoppedCtx, gates, builds, stopped), nil)
-		wantFinished(t, q, s)
-		// A rerun keeps the original event SHA instead of capturing the now-untested tip.
-		want(t, "manual rerun starts", q.enter(verifiedSlot, verified.id), "running")
-		retry := repo.preflight(t, older, verifiedCtx, gateEvidence{untestedTip: true})
+		wantFinished(t, q, production)
+		// A rerun keeps the original publisher's event SHA, not the current main tip.
+		retry := repo.preflight(t, older, publisherCtx, gateEvidence{untestedTip: true})
 		want(t, "manual rerun pin", retry.outputs["release_sha"], any(older))
-		wantNames(t, w.reachedBuilds(t, verifiedCtx, gates, roots, retry), roots)
+		wantNames(t, w.reachedBuilds(t, publisherCtx, gates, roots, retry), roots)
+	})
+	t.Run("main moves between admission and dispatch", func(t *testing.T) {
+		// Both trees have passing tests. A dispatcher missing the pin would publish latest.
+		_, unpinned := w.productionSlot(t, finalDispatch.at(latest), nil, nil)
+		control := repo.preflight(t, latest, unpinned, gateEvidence{})
+		want(t, "unpinned control can release the new tip", control.outputs["release_sha"], any(latest))
+		wantNames(t, w.reachedBuilds(t, unpinned, gates, roots, control), roots)
+		ctx := w.arrivalContext(t, finalPush.at(older), nil)
+		d := repo.preflight(t, older, ctx, gateEvidence{})
+		want(t, "old tip was admitted", d.outputs["release_sha"], any(older))
+		ignored, stale := repo.admitted(t, ctx, d, -12, latest)
+		want(t, "moved dispatch uses a unique slot", ignored.group, "release-ignored--12")
+		refused := repo.preflight(t, latest, stale, gateEvidence{})
+		wantNames(t, w.reachedBuilds(t, stale, gates, builds, refused), nil)
+		job := jobNamed(t, packageDoc, "stale_dispatch")
+		want(t, "stale dispatch is reported", jobEnabled(t, job, stale), true)
+		step := oneStep(t, job, "stale dispatch diagnostic", func(step workflowStep) bool { return step.Run != "" })
+		repo.shellStep(t, step, latest, true, nil, stale)
+		summary, err := os.ReadFile(repo.env["GITHUB_STEP_SUMMARY"])
+		must(t, err)
+		want(t, "summary names both exact SHAs", string(summary),
+			fmt.Sprintf("Main moved before release dispatch: expected `%s`, received `%s`. No release queued.\n", older, latest))
 	})
 
 	finished := object{"id": overlapDispatch.id, "head_branch": "main", "head_sha": older, "run_attempt": 1, "status": "completed", "conclusion": "success"}
@@ -280,6 +350,13 @@ func TestProductionPushAndDispatchOverlap(t *testing.T) {
 				ctx  object
 			}
 			makeRequest := func(run recordedRun) request {
+				if run.event == "push" {
+					ctx := w.arrivalContext(t, run, nil)
+					want(t, "admission receives push", receives(t, w.docs[arrivalFile], ctx), true)
+					d := repo.preflight(t, run.sha, ctx, gateEvidence{})
+					s, publisher := repo.admitted(t, ctx, d, run.id, run.sha)
+					return request{run, s, publisher}
+				}
 				s, ctx := w.productionSlot(t, run, nil, nil)
 				return request{run, s, ctx}
 			}
@@ -341,103 +418,6 @@ func TestProductionPushAndDispatchOverlap(t *testing.T) {
 	}
 }
 
-func replayRelay(t *testing.T, w workflows, repo gitReceipts, gates, roots, builds names) {
-	t.Helper()
-	_, receiver := w.productionSlot(t, finalDispatch.at(repo.older), nil, bypassCI.input())
-	t.Run("relay=matched run", func(t *testing.T) {
-		matched := repo.preflight(t, repo.older, receiver, gateEvidence{})
-		want(t, "relay match", matched.steps["relay"]["match"], any("true"))
-		want(t, "relay pin", matched.outputs["release_sha"], any(repo.older))
-		want(t, "receiving tree tested", matched.steps["check"]["tested"], any("true"))
-		wantNames(t, w.reachedBuilds(t, receiver, gates, roots, matched), roots)
-	})
-	t.Run("relay=foreign same-tree suite cannot authorize this relay", func(t *testing.T) {
-		_, manual := w.productionSlot(t, finalDispatch.at(repo.older), nil, nil)
-		evidence := gateEvidence{failedBypass: true, foreignBypass: true}
-		general := repo.preflight(t, repo.older, manual, evidence)
-		want(t, "plain dispatch pin from foreign suite", general.outputs["release_sha"], any(repo.older))
-		wantNames(t, w.reachedBuilds(t, manual, gates, roots, general), roots)
-		foreign := repo.preflight(t, repo.older, receiver, evidence)
-		wantNames(t, w.reachedBuilds(t, receiver, gates, builds, foreign), nil)
-		want(t, "relay borrowed a different CI run's passing suite on the same tree", foreign.steps["relay"]["match"] == "true", false)
-	})
-	t.Run("relay=cancelled source at receiving SHA", func(t *testing.T) {
-		_, ctx := w.productionSlot(t, finalDispatch.at(repo.older), nil, bypassCancelled.input())
-		d := repo.preflight(t, repo.older, ctx, gateEvidence{})
-		want(t, "cancelled relay result", d.status, "failure")
-		want(t, "cancelled relay emitted no output", len(d.steps["relay"]), 0)
-		_, checked := d.steps["check"]
-		want(t, "cancelled relay reached tree check", checked, false)
-		wantNames(t, w.reachedBuilds(t, ctx, gates, builds, d), nil)
-	})
-	moved := finalDispatch.at(repo.newest).as(-8, "workflow_dispatch")
-	movedSlot, movedCtx := w.productionSlot(t, moved, nil, bypassCI.input())
-	holder := finalPush.at(repo.seed).as(-9, "push")
-	holderSlot, _ := w.productionSlot(t, holder, nil, nil)
-	for _, tc := range []struct {
-		name, push, pin, tested string
-		untested                bool
-	}{
-		{"tested receiver", repo.newest, repo.newest, "true", false},
-		{"untested receiver", repo.older, "", "false", true},
-	} {
-		t.Run("moved_relay="+tc.name, func(t *testing.T) {
-			push := finalPush.at(tc.push)
-			pushSlot, pushCtx := w.productionSlot(t, push, nil, nil)
-			evidence := gateEvidence{untestedTip: tc.untested}
-			control := repo.preflight(t, push.sha, pushCtx, evidence)
-			want(t, "queued push independently qualifies", control.outputs["release_sha"], any(push.sha))
-			wantNames(t, w.reachedBuilds(t, pushCtx, gates, roots, control), roots)
-			q := newQueue()
-			want(t, "holder starts", q.enter(holderSlot, holder.id), "running")
-			want(t, "push waits", q.enter(pushSlot, push.id), "pending")
-			want(t, "moved relay replaces push", q.enter(movedSlot, moved.id), "pending")
-			wantSlice(t, "cancelled push", q.cancelled, []int64{push.id})
-			want(t, "holder still active", q.active[holderSlot.group], holder.id)
-			wantPromoted(t, q, holderSlot, moved.id)
-			d := repo.preflight(t, repo.newest, movedCtx, evidence)
-			want(t, "promoted relay pin requires receiving tree to pass CI", expressionText(d.outputs["release_sha"]), tc.pin)
-			reads := repo.trace(t)
-			if len(reads) > 2 {
-				reads = reads[:2]
-			}
-			wantSlice(t, "the older source run's suite is validated first", reads, []string{fmt.Sprintf("run:%d", bypassCI.id), "checks:" + repo.older})
-			want(t, "moved relay completes", d.status, "success")
-			want(t, "moved relay validates source", d.steps["relay"]["match"], any("true"))
-			want(t, "receiving source tested", d.steps["check"]["tested"], any(tc.tested))
-			if tc.untested {
-				wantNames(t, w.reachedBuilds(t, movedCtx, gates, builds, d), nil)
-			} else {
-				wantNames(t, w.reachedBuilds(t, movedCtx, gates, roots, d), roots)
-			}
-			wantFinished(t, q, movedSlot)
-		})
-	}
-	for _, tc := range []struct {
-		name     string
-		source   recordedRun
-		evidence gateEvidence
-	}{
-		{"failed own suite", bypassCI, gateEvidence{failedBypass: true}},
-		{"foreign passing suite", bypassCI, gateEvidence{failedBypass: true, foreignBypass: true}},
-		{"cancelled source run", bypassCancelled, gateEvidence{}},
-	} {
-		t.Run("moved_relay="+tc.name, func(t *testing.T) {
-			_, invalid := w.productionSlot(t, moved, nil, tc.source.input())
-			d := repo.preflight(t, repo.newest, invalid, tc.evidence)
-			want(t, "moving main must not hide an invalid relay receipt", d.status, "failure")
-			_, checked := d.steps["check"]
-			want(t, "invalid relay reached tree check", checked, false)
-			for _, read := range repo.trace(t) {
-				if strings.HasPrefix(read, "ci:") {
-					t.Fatalf("invalid relay listed CI runs: %s", read)
-				}
-			}
-			wantNames(t, w.reachedBuilds(t, invalid, gates, builds, d), nil)
-		})
-	}
-}
-
 func TestRealOffMainCandidateReceiverHasNoProductionSlot(t *testing.T) {
 	w := loadWorkflows(t)
 	doc := w.docs[candidateFile]
@@ -456,18 +436,17 @@ func TestRealOffMainCandidateReceiverHasNoProductionSlot(t *testing.T) {
 	bad := candidateBuild.ended("failure")
 	want(t, "candidate job can consume main dispatch", jobEnabled(t, job, w.context(t, candidateReceiver, candidateFile, &overlapDispatch)), false)
 	want(t, "candidate job can consume failed dispatch", jobEnabled(t, job, w.context(t, candidateReceiver, candidateFile, &bad)), false)
-	prod, _ := w.productionSlot(t, finalPush, nil, nil)
-	if prod.group == production.group {
-		q := newQueue()
-		want(t, "production starts", q.enter(prod, finalPush.id), "running")
-		for _, holder := range []struct {
-			raw any
-			ctx object
-		}{{w.docs[listenerFile].Concurrency, listenerCtx}, {doc.Concurrency, ctx}, {job.Concurrency, ctx}} {
-			candidate := readSlot(t, holder.raw, holder.ctx)
-			want(t, "candidate does not wait for production", q.enter(candidate, candidateReceiver.id), "running")
-			want(t, "candidate does not cancel production", q.active[prod.group], finalPush.id)
-		}
+	prod, _ := w.productionSlot(t, finalDispatch, nil, nil)
+	want(t, "production slot configured", prod, production)
+	q := newQueue()
+	want(t, "production starts", q.enter(prod, finalDispatch.id), "running")
+	for _, holder := range []struct {
+		raw any
+		ctx object
+	}{{w.docs[listenerFile].Concurrency, listenerCtx}, {doc.Concurrency, ctx}, {job.Concurrency, ctx}} {
+		candidate := readSlot(t, holder.raw, holder.ctx)
+		want(t, "candidate does not wait for production", q.enter(candidate, candidateReceiver.id), "running")
+		want(t, "candidate does not cancel production", q.active[prod.group], finalDispatch.id)
 	}
 }
 

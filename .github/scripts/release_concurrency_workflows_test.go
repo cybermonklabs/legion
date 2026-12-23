@@ -1,7 +1,6 @@
 package release_test
 
 import (
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 const (
 	repository    = "cybermonklabs/legion"
 	packagesFile  = "release.yaml"
+	arrivalFile   = "release-admission.yaml"
 	listenerFile  = "release-envoy-listener.yaml"
 	infraFile     = "release-envoy-infra.yaml"
 	providerFile  = "aws-provider.yaml"
@@ -46,7 +46,6 @@ var (
 	prefixPush        = recordedRun{50700736581, "Release Envoy Listener", listenerFile, "push", "main", prefixSHA, "success"}
 	bypassPush        = recordedRun{50568622432, "CI (main bypass check)", "main-bypass-check.yaml", "push", "main", bypassHead, "success"}
 	bypassCI          = recordedRun{50568649894, "CI", ciFile, "workflow_dispatch", "main", bypassHead, "success"}
-	bypassCancelled   = recordedRun{50568654781, "CI", ciFile, "workflow_dispatch", "main", bypassHead, "cancelled"}
 	candidateBuild    = recordedRun{50752719042, "Release Envoy Listener · 6b2d01490e963327", listenerFile, "workflow_dispatch", "legion/INFRA-7159.reach", "6428ea7f0a32da1d56f36b5bf06ce59cab7d1da0", "success"}
 	candidateReceiver = recordedRun{50753867730, "Image Candidate", candidateFile, "workflow_run", "main", "b1ddce75e431fa459907f78c64122907951dd86b", "success"}
 	overlapPush       = recordedRun{50458772296, prefixPush.name, listenerFile, "push", "main", overlapHead, "success"}
@@ -61,7 +60,8 @@ func (r recordedRun) ended(conclusion string) recordedRun   { r.conclusion = con
 func (r recordedRun) on(branch string) recordedRun          { r.branch = branch; return r }
 func (r recordedRun) payload() object {
 	return object{"id": r.id, "name": r.name, "path": ".github/workflows/" + r.file, "event": r.event,
-		"head_branch": r.branch, "head_sha": r.sha, "conclusion": r.conclusion, "head_repository": object{"full_name": repository}}
+		"head_branch": r.branch, "head_sha": r.sha, "conclusion": r.conclusion, "run_attempt": 1,
+		"head_repository": object{"full_name": repository}}
 }
 
 type stringList []string
@@ -157,7 +157,7 @@ func loadWorkflows(t *testing.T) workflows {
 	root, err := filepath.Abs(root)
 	must(t, err)
 	w := workflows{root: root, docs: make(map[string]workflow)}
-	for _, file := range []string{packagesFile, listenerFile, infraFile, providerFile, treeGateFile, candidateFile, workerFile, ciFile} {
+	for _, file := range []string{packagesFile, arrivalFile, listenerFile, infraFile, providerFile, treeGateFile, candidateFile, workerFile, ciFile} {
 		data, err := os.ReadFile(filepath.Join(root, ".github", "workflows", file))
 		must(t, err)
 		if file == ciFile {
@@ -304,6 +304,11 @@ func (w workflows) productionSlot(t *testing.T, run recordedRun, source *recorde
 		return slot{}, ctx
 	}
 	return readSlot(t, doc.Concurrency, ctx), ctx
+}
+
+func (w workflows) arrivalContext(t *testing.T, run recordedRun, source *recordedRun) object {
+	t.Helper()
+	return w.context(t, run, arrivalFile, source)
 }
 
 type slot struct {
@@ -682,5 +687,3 @@ func wantPromoted(t *testing.T, q *queue, s slot, expected int64) {
 		t.Fatalf("promoted run: got %d (present: %v), want %d", id, ok, expected)
 	}
 }
-
-func (r recordedRun) input() object { return object{"ci_run_id": fmt.Sprint(r.id)} }

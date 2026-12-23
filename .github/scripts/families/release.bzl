@@ -160,6 +160,7 @@ def release_targets():
             "//:.github/workflows/aws-provider.yaml",
             "//:.github/workflows/ci.yaml",
             "//:.github/workflows/image-candidate.yaml",
+            "//:.github/workflows/release-admission.yaml",
             "//:.github/workflows/release-envoy-infra.yaml",
             "//:.github/workflows/release-envoy-listener.yaml",
             "//:.github/workflows/release-tree-tested.yaml",
