@@ -92,7 +92,7 @@ func TestTheConnectorSignsInAsTheServiceAccountItImpersonates(t *testing.T) {
 func TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire(t *testing.T) {
 	usePodCredentials(t)
 	const account = "legion-sessions@example-project.iam.gserviceaccount.com"
-	iam := &iamCredentialsFake{t: t, lifetime: 12 * time.Second}
+	iam := &iamCredentialsFake{t: t, lifetime: time.Second}
 	admin := newAdminAPIFake(t)
 	opts, err := connectorOptions(context.Background(), Signer{Account: account}, googleEndpoints{iam: handlerTransport{iam}}, nil)
 	if err != nil {
@@ -126,7 +126,6 @@ func TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire(t *testing.T) {
 			t.Fatal("Dial returned neither a connection nor an error")
 		}
 		cancel()
-		time.Sleep(time.Second)
 	}
 
 	checkAdminCalls(t, admin, impersonatedAPIToken, impersonatedLoginToken, " after its token expired")
@@ -161,8 +160,8 @@ func TestTheWriterTokenFileIsReadAgainAtEachExchange(t *testing.T) {
 	const account = "legion-sessions@example-project.iam.gserviceaccount.com"
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	writeWriterToken(t, tokenFile, "writer-token-1")
-	sts := newSTSFake(t, int((writerTokenEarlyRefresh+2*time.Second)/time.Second))
-	iam := &iamCredentialsFake{t: t, lifetime: 12 * time.Second}
+	sts := newSTSFake(t, 1)
+	iam := &iamCredentialsFake{t: t, lifetime: time.Second}
 	admin := newAdminAPIFake(t)
 	opts, err := connectorOptions(context.Background(), Signer{Account: account, WriterAudience: testWriterAudience, WriterTokenFile: tokenFile},
 		googleEndpoints{iam: handlerTransport{iam}, stsURL: sts.url}, nil)
@@ -195,7 +194,6 @@ func TestTheWriterTokenFileIsReadAgainAtEachExchange(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("after 20 s of dials, the exchanges sent the subject tokens %q, want the token file's new contents: a source that keeps what it read first sends an expired token", sts.exchanged())
 		}
-		time.Sleep(time.Second)
 		dial()
 	}
 

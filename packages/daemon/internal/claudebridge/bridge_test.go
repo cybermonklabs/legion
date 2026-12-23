@@ -647,7 +647,6 @@ func newRigOn(t *testing.T, clock Clock, args ...string) *rig {
 func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Helper()
 	dir := t.TempDir()
-	t.Setenv("TMPDIR", testtmp.Dir(t, InboxLongestPath))
 	record, gate := filepath.Join(dir, "record"), filepath.Join(dir, "gate")
 	argv := append([]string{fakeClaudeCopy(t)}, args...)
 	env := append(rigEnviron(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate,
@@ -662,6 +661,7 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	outR, outW := io.Pipe()
 	logged := &lockedBuffer{}
 	cfg.Stdin, cfg.Stdout, cfg.Log, cfg.Clock = inR, outW, logged, clock
+	cfg.TempDir = testtmp.Dir(t, InboxLongestPath)
 	r := &rig{t: t, daemon: inW, frames: make(chan map[string]any, 100), record: record, gate: gate,
 		log: logged, done: make(chan int, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -903,6 +903,7 @@ func (r *rig) state(id string) bool {
 const sessionID = "11111111-2222-4333-8444-555555555555"
 
 func TestAFreshSessionIsSeededBeforeTheDaemonsFirstPrompt(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--session-id", sessionID)
 	r.send(shimwire.NegotiateProtocol{ID: "n1", ProtocolVersion: 2})
 	r.expect("response", map[string]any{"id": "n1", "command": "negotiate_protocol", "success": true})
@@ -925,6 +926,7 @@ func TestAFreshSessionIsSeededBeforeTheDaemonsFirstPrompt(t *testing.T) {
 }
 
 func TestAResumedSessionIsNotSeeded(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "say WAITING for CI")
 	r.expect("agent_start", nil)
@@ -935,6 +937,7 @@ func TestAResumedSessionIsNotSeeded(t *testing.T) {
 }
 
 func TestATurnIsOneUserMessageWhenTheHandoffSucceeds(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	if r.state("g1") {
 		t.Fatal("isStreaming before any turn")
@@ -948,6 +951,7 @@ func TestATurnIsOneUserMessageWhenTheHandoffSucceeds(t *testing.T) {
 }
 
 func TestAPromptDuringATurnIsRefusedBusy(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundDuringPrompt)
 	r.expect("agent_start", nil)
@@ -968,6 +972,7 @@ func TestAPromptDuringATurnIsRefusedBusy(t *testing.T) {
 }
 
 func TestAFailedStepIsOhMyPisFailedMessage(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "fail WAITING on the provider")
 	r.expect("agent_start", nil)
@@ -984,6 +989,7 @@ func TestAFailedStepIsOhMyPisFailedMessage(t *testing.T) {
 }
 
 func TestOnlyAProviderFailureFillsThePromptResultsError(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		script  string
@@ -998,6 +1004,7 @@ func TestOnlyAProviderFailureFillsThePromptResultsError(t *testing.T) {
 		{name: "a turn Claude Code's own limit ended", script: "max-turns"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, "-p", "--resume", sessionID)
 			r.prompt("p1", tc.script)
 			r.expect("agent_start", nil)
@@ -1031,6 +1038,7 @@ func TestOnlyAProviderFailureFillsThePromptResultsError(t *testing.T) {
 }
 
 func TestEnvoyDeliveriesBecomeUserTurns(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "wait r1")
 	r.expect("agent_start", nil)
@@ -1063,6 +1071,7 @@ func TestEnvoyDeliveriesBecomeUserTurns(t *testing.T) {
 }
 
 func TestTheInboxAnswersOnceClaudeCodeTakesTheDelivery(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
 	inbox.deliver("ev1", "held h1")
@@ -1077,6 +1086,7 @@ func TestTheInboxAnswersOnceClaudeCodeTakesTheDelivery(t *testing.T) {
 }
 
 func TestDeliveriesQueuedInATurnAreAnsweredAsEachIsTaken(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "wait r1")
 	r.expect("agent_start", nil)
@@ -1102,6 +1112,7 @@ func TestDeliveriesQueuedInATurnAreAnsweredAsEachIsTaken(t *testing.T) {
 }
 
 func TestADeliveryClaudeCodeNeverTakesIsAnsweredWithAnError(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "wait r1")
 	r.expect("agent_start", nil)
@@ -1119,6 +1130,7 @@ func TestADeliveryClaudeCodeNeverTakesIsAnsweredWithAnError(t *testing.T) {
 }
 
 func TestAPromptsEchoAnswersNoDelivery(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "held same")
 	r.expect("agent_start", nil)
@@ -1140,6 +1152,7 @@ const (
 )
 
 func TestATurnClaudeCodeStartsByItselfIsATurnOfTheDaemons(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundTurn)
 	r.open()
@@ -1160,6 +1173,7 @@ func TestATurnClaudeCodeStartsByItselfIsATurnOfTheDaemons(t *testing.T) {
 }
 
 func TestTheBridgeNamesClaudesModel(t *testing.T) {
+	t.Parallel()
 	framesUntilResult := func(r *rig) []map[string]any {
 		var frames []map[string]any
 		for {
@@ -1226,6 +1240,7 @@ func TestTheBridgeNamesClaudesModel(t *testing.T) {
 }
 
 func TestABackgroundTaskFinishingDuringATurnDoesNotEndIt(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundDuringPrompt)
 	r.expect("agent_start", nil)
@@ -1243,6 +1258,7 @@ func TestABackgroundTaskFinishingDuringATurnDoesNotEndIt(t *testing.T) {
 }
 
 func TestAPromptDuringAClaudeStartedTurnIsRefusedBusy(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundTurn)
 	r.expect("agent_start", nil)
@@ -1267,6 +1283,7 @@ func TestAPromptDuringAClaudeStartedTurnIsRefusedBusy(t *testing.T) {
 }
 
 func TestAnEnvoyDeliveryDuringAClaudeStartedTurnFollowsIt(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundTurn)
 	r.expect("agent_start", nil)
@@ -1301,6 +1318,7 @@ const (
 )
 
 func TestACommandsBlockBetweenTurnsIsNoTurn(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", commandBlock)
 	r.expect("agent_start", nil)
@@ -1314,6 +1332,7 @@ func TestACommandsBlockBetweenTurnsIsNoTurn(t *testing.T) {
 }
 
 func TestACommandsBlockInsideATurnEndsNoStep(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", commandBlockInTurn)
 	r.expect("agent_start", nil)
@@ -1333,11 +1352,13 @@ func TestACommandsBlockInsideATurnEndsNoStep(t *testing.T) {
 }
 
 func TestATornCommandBlockLeavesALaterTurnWorking(t *testing.T) {
+	t.Parallel()
 	for _, torn := range []struct{ name, stream string }{
 		{"a completed row for a command that never started", commandBlockUnstarted},
 		{"a started row whose completed never came", commandBlockUnfinished},
 	} {
 		t.Run(torn.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, "-p", "--resume", sessionID)
 			r.prompt("p1", torn.stream)
 			r.expect("agent_start", nil)
@@ -1354,7 +1375,9 @@ func TestATornCommandBlockLeavesALaterTurnWorking(t *testing.T) {
 }
 
 func TestACommandStillRunningEndsNoStepTheBridgeStarted(t *testing.T) {
+	t.Parallel()
 	t.Run("an Envoy delivery arrives inside the block", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t, "-p", "--resume", sessionID)
 		r.prompt("p1", commandBlockUnfinished)
 		r.expect("agent_start", nil)
@@ -1377,6 +1400,7 @@ func TestACommandStillRunningEndsNoStepTheBridgeStarted(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("the daemon's prompt arrives inside the block", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t, "-p", "--resume", sessionID)
 		r.prompt("p1", commandBlockUnfinished)
 		r.expect("agent_start", nil)
@@ -1395,6 +1419,7 @@ func TestACommandStillRunningEndsNoStepTheBridgeStarted(t *testing.T) {
 }
 
 func TestADeliveryWithPicturesIsSentAsItsBlocks(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
 	inbox.deliverBlocks("ev1", "say what this is", []json.RawMessage{
@@ -1482,9 +1507,9 @@ func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 }
 
 func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
+	t.Parallel()
 	controlRequest := `{"type":"control_request","request_id":"` + strings.Repeat("r", 1000) + `","request":{"subtype":"can_use_tool"}}`
 	tmp := testtmp.Dir(t, InboxLongestPath)
-	t.Setenv("TMPDIR", tmp)
 	dir := t.TempDir()
 	stream := filepath.Join(dir, "stream")
 	if err := os.WriteFile(stream, []byte(strings.Repeat(controlRequest+"\n", 2*claudeQueueLength)), 0o600); err != nil {
@@ -1494,7 +1519,7 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	t.Cleanup(func() { _ = daemon.Close() })
 	logged := &lockedBuffer{}
 	cfg := Config{Argv: []string{"/bin/sh", "-c", "cat " + shellprefix.Literal(stream) + "\nexec sleep 86400\n"}, Env: os.Environ(),
-		SessionID: sessionID, Stdin: stdin, Stdout: io.Discard, Log: logged}
+		SessionID: sessionID, Stdin: stdin, Stdout: io.Discard, Log: logged, TempDir: tmp}
 	done := make(chan int, 1)
 	go func() {
 		code, err := Run(context.Background(), cfg)
@@ -1561,6 +1586,7 @@ func inboxPathOf(t *testing.T, r *rig) string {
 }
 
 func TestUnknownRequestsAreRefusedByName(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.send(shimwire.Raw{Type: "steer", JSON: []byte(`{"type":"steer","id":"s1","message":"x"}`)})
 	frame := r.expect("response", map[string]any{"id": "s1", "command": "steer", "success": false})
@@ -1573,6 +1599,7 @@ func TestUnknownRequestsAreRefusedByName(t *testing.T) {
 }
 
 func TestTheShimClosingInputEndsClaudeCode(t *testing.T) {
+	t.Parallel()
 	r := newRigOn(t, &stopClock{}, "-p", "--resume", sessionID)
 	r.prompt("p1", "say WAITING")
 	r.expect("agent_start", nil)

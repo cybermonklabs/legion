@@ -149,7 +149,10 @@ func TestABurstOfRelaunchesThroughAThrottlingAPIServerConvergesUncharged(t *test
 		"the feeds refused with 429":        apierrors.NewTooManyRequests("the request has been limited by the API server's flow control", 1),
 		"the feeds refused with etcd's 500": apierrors.NewInternalError(errors.New(etcdThrottle)),
 	} {
-		t.Run(name, func(t *testing.T) { burstOfRelaunches(t, refusal) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			burstOfRelaunches(t, refusal)
+		})
 	}
 }
 

@@ -260,6 +260,8 @@ const (
 	VirtualStateDir = "/legion"
 )
 
+var virtualRoot, virtualStateDir = VirtualRoot, VirtualStateDir
+
 func Location(stateDir string, repository ghrepo.Repository, issue string) (Workspace, error) {
 	return LocationIn(WorkspaceRoot(stateDir), stateDir, repository, issue)
 }
@@ -306,8 +308,8 @@ func stateDirOf(dir string) string {
 }
 
 func locationOf(dir string) (Workspace, error) {
-	root, stateDir := filepath.Dir(filepath.Dir(filepath.Dir(dir))), VirtualStateDir
-	if root != VirtualRoot {
+	root, stateDir := filepath.Dir(filepath.Dir(filepath.Dir(dir))), virtualStateDir
+	if root != virtualRoot {
 		stateDir = stateDirOf(dir)
 		root = WorkspaceRoot(stateDir)
 	}

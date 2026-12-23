@@ -742,6 +742,7 @@ func TestAstraStaleIncarnationAfterAGenerationChange(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAstraSuspensionNotYetComplete(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)

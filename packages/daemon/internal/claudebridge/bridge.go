@@ -120,7 +120,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	b.toShim = newOutput("the shim", cfg.Stdout, stop, b.log)
 	events := make(chan event)
 	inboxStop := make(chan struct{})
-	inbox, err := listenInbox(events, inboxStop, cfg.clock(), b.log)
+	inbox, err := listenInbox(cfg.TempDir, events, inboxStop, cfg.clock(), b.log)
 	if err != nil {
 		return 1, err
 	}

@@ -177,7 +177,7 @@ func WorkspaceOf(dir string) (Workspace, error) {
 	if len(own) > 0 || errors.As(unread, &unreadable) {
 		return workspace, nil
 	}
-	if rel, err := filepath.Rel(VirtualRoot, dir); err == nil && filepath.IsLocal(rel) {
+	if rel, err := filepath.Rel(virtualRoot, dir); err == nil && filepath.IsLocal(rel) {
 		if err := verifyVirtualGitBackend(workspace); err != nil {
 			return Workspace{}, err
 		}

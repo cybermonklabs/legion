@@ -514,7 +514,8 @@ func (h helperRun) start(t *testing.T, role, who, branch string, env ...string) 
 	t.Helper()
 	command := exec.Command(os.Args[0], "-test.run=^TestHelperProvision$", "-test.count=1")
 	command.Env = append(os.Environ(), helperRoleEnv+"="+role, helperWhoEnv+"="+who, helperHomeEnv+"="+os.Getenv("HOME"), helperLogEnv+"="+h.log,
-		helperReleaseEnv+"="+h.release, helperIssueEnv+"="+h.issue, helperBranchEnv+"="+branch)
+		helperReleaseEnv+"="+h.release, helperIssueEnv+"="+h.issue, helperBranchEnv+"="+branch,
+		"TEST_TOTAL_SHARDS=", "TEST_SHARD_INDEX=", "TEST_SHARD_STATUS_FILE=")
 	command.Env = append(command.Env, env...)
 	command.Stdout, command.Stderr = os.Stdout, os.Stderr
 	if err := command.Start(); err != nil {

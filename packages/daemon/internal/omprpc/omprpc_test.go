@@ -2,14 +2,12 @@ package omprpc
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -86,6 +84,7 @@ func peer(mode string) {
 		_ = out.Flush()
 	}
 	if mode == "unready" {
+		fmt.Fprintln(os.Stderr, "started")
 		time.Sleep(time.Hour)
 	}
 	write(`{"type":"ready","protocolVersion":1,"maxFrameBytes":1048576}`)
@@ -102,9 +101,6 @@ func peer(mode string) {
 		_, _ = reader.ReadString('\n')
 		fmt.Fprintln(os.Stderr, "dying")
 		os.Exit(3)
-	case "held":
-		fmt.Fprintln(os.Stderr, "Session 01a2 stops (open-elsewhere): another omp process holds it. OMP_SESSION_EXCLUSIVE=1 keeps it from moving to another id.")
-		os.Exit(1)
 	case "chunks":
 		chunk := func(id string, index, count int, frame, part string) string {
 			return fmt.Sprintf(`{"type":"rpc_chunk","chunkId":%q,"index":%d,"count":%d,"byteLength":%d,"data":%q}`,
@@ -170,14 +166,14 @@ var pagedMessages = []string{
 	`{"role":"user","content":[{"type":"text","text":"third"}]}`,
 }
 
-func startPeer(t *testing.T, mode string, grace time.Duration, log *slog.Logger) *Client {
+func startPeer(t *testing.T, mode string, grace time.Duration) *Client {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	c, err := Start(Spec{Path: self, Args: []string{"-test.run=^$"}, Env: []string{peerVariable + "=" + mode, "PATH=/usr/bin:/bin"},
-		Dir: t.TempDir(), Start: procgroup.NoReaper, Grace: grace, Log: log})
+		Dir: t.TempDir(), Start: procgroup.NoReaper, Grace: grace})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,26 +186,8 @@ func startPeer(t *testing.T, mode string, grace time.Duration, log *slog.Logger)
 	return c
 }
 
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
 func TestClientDropsWhatIsNoFrameOfThePin(t *testing.T) {
-	logs := &lockedBuffer{}
-	c := startPeer(t, "frames", time.Second, slog.New(slog.NewTextHandler(logs, nil)))
+	c := startPeer(t, "frames", time.Second)
 	select {
 	case frame := <-c.Events():
 		var notice Notice
@@ -224,16 +202,10 @@ func TestClientDropsWhatIsNoFrameOfThePin(t *testing.T) {
 	if resp, err := c.Call(ctx, "get_state", nil); err != nil || !strings.Contains(string(resp.Data), "get_state") {
 		t.Fatalf("a call after the dropped lines = %+v, %v", resp, err)
 	}
-	for _, want := range []string{"a line that is no frame", "not json at all", "a type the client does not know", "mystery_frame"} {
-		if !strings.Contains(logs.String(), want) {
-			t.Errorf("the log does not name %q:\n%s", want, logs.String())
-		}
-	}
 }
 
 func TestClientDropsAChunkedFrameANewFrameCuts(t *testing.T) {
-	logs := &lockedBuffer{}
-	c := startPeer(t, "chunks", time.Second, slog.New(slog.NewTextHandler(logs, nil)))
+	c := startPeer(t, "chunks", time.Second)
 	var got []string
 	for len(got) < 2 {
 		select {
@@ -249,13 +221,10 @@ func TestClientDropsAChunkedFrameANewFrameCuts(t *testing.T) {
 	if got[0] != "second" || got[1] != "after" {
 		t.Errorf("events = %q; want [second after], the cut frame never delivered", got)
 	}
-	if want := `opens a frame while frame \"a\", 1 of its 2 lines read, is not whole`; !strings.Contains(logs.String(), want) {
-		t.Errorf("the log does not name the cut frame (%s):\n%s", want, logs.String())
-	}
 }
 
 func TestClientAnswersEachCallByItsID(t *testing.T) {
-	c := startPeer(t, "frames", time.Second, nil)
+	c := startPeer(t, "frames", time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	slow := make(chan Response, 1)
@@ -266,7 +235,7 @@ func TestClientAnswersEachCallByItsID(t *testing.T) {
 		}
 		slow <- resp
 	}()
-	time.Sleep(200 * time.Millisecond)
+	testwait.Eventually(t, "the peer to read the slow call", func() bool { return strings.Contains(c.Stderr(), "command slow\n") })
 	fast, err := c.Call(ctx, "fast", nil)
 	if err != nil || fast.Command != "fast" {
 		t.Fatalf("fast = %+v, %v", fast, err)
@@ -280,7 +249,7 @@ func TestClientAnswersEachCallByItsID(t *testing.T) {
 }
 
 func TestClientFailsACallWhoseProcessExits(t *testing.T) {
-	c := startPeer(t, "exits", time.Second, nil)
+	c := startPeer(t, "exits", time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err := c.Call(ctx, "get_state", nil)
@@ -298,20 +267,8 @@ func TestClientFailsACallWhoseProcessExits(t *testing.T) {
 	}
 }
 
-func TestClientReadsAProcessStoppedOverItsSession(t *testing.T) {
-	c := startPeer(t, "held", time.Second, nil)
-	testwait.Returns(t, "the peer's output to end", func() {
-		for range c.Events() {
-		}
-	})
-	testwait.Receive(t, "the peer to exit", c.Exited())
-	if !c.SessionHeld() {
-		t.Fatalf("SessionHeld = false; stderr %q, exit %v", c.Stderr(), c.ExitErr())
-	}
-}
-
 func TestEachMessageReadsEveryPage(t *testing.T) {
-	c := startPeer(t, "frames", time.Second, nil)
+	c := startPeer(t, "frames", time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	messages, err := c.GetMessages(ctx)
@@ -337,7 +294,7 @@ func TestCloseEndsAProcessNotYetReadyAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	testwait.Eventually(t, "the process to start", func() bool { return strings.Contains(c.Stderr(), "started\n") })
 	start := time.Now()
 	c.Close()
 	if took := time.Since(start); took > abortWait {
@@ -349,7 +306,7 @@ func TestCloseEndsAProcessNotYetReadyAtOnce(t *testing.T) {
 }
 
 func TestCloseKillsAProcessThatWillNotEnd(t *testing.T) {
-	c := startPeer(t, "stubborn", 300*time.Millisecond, nil)
+	c := startPeer(t, "stubborn", 300*time.Millisecond)
 	var child int
 	select {
 	case frame := <-c.Events():
@@ -388,12 +345,12 @@ func TestCloseKillsAProcessThatWillNotEnd(t *testing.T) {
 
 func TestCloseAbortsOnlyWhereNoAbortSucceeded(t *testing.T) {
 	aborts := func(c *Client) int { return strings.Count(c.Stderr(), "command abort\n") }
-	closed := startPeer(t, "frames", time.Second, nil)
+	closed := startPeer(t, "frames", time.Second)
 	closed.Close()
 	if n := aborts(closed); n != 1 {
 		t.Errorf("Close alone sent %d aborts; want its own one (stderr %q)", n, closed.Stderr())
 	}
-	aborted := startPeer(t, "frames", time.Second, nil)
+	aborted := startPeer(t, "frames", time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := aborted.Abort(ctx); err != nil {

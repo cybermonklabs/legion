@@ -182,17 +182,17 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 
 func TestAClaudeSaveEndsAtANewline(t *testing.T) {
 	t.Parallel()
-	c := newClaudeRig(t, Config{})
-	c.launch(1, "exec sleep 600", false)
+	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
+	c := newKeeperRig(t, dsnFile)
 	write(t, c.transcript, "{\"n\":1}\n{\"n\":", time.Now())
-	c.awaitRow(c.transcript, "{\"n\":1}\n")
-	time.Sleep(saveInterval + saveInterval/2)
-	if got, _ := c.row(c.transcript); got != "{\"n\":1}\n" {
-		t.Fatalf("with a line half written the table holds %q, want the lines before it alone", got)
-	}
+	c.save()
+	c.wantRow(c.transcript, "{\"n\":1}\n", "with a line half written")
+	c.save()
+	c.wantRow(c.transcript, "{\"n\":1}\n", "after a second save with the line still half written")
 	appendTo(t, c.transcript, "2}\n")
-	c.awaitRow(c.transcript, "{\"n\":1}\n{\"n\":2}\n")
-	c.stop(1)
+	c.save()
+	c.wantRow(c.transcript, "{\"n\":1}\n{\"n\":2}\n", "once the line was finished")
+	c.finish()
 }
 
 func TestAClaudeSaveStopsWhenAnotherWriterMovedTheRow(t *testing.T) {
@@ -271,13 +271,11 @@ func TestAClaudeResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheLastSave(t *t
 
 func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 	t.Parallel()
-	c := newClaudeRig(t, Config{})
-	pidFile := filepath.Join(t.TempDir(), "pid")
-	c.launch(1, sleeping(pidFile), false)
-	pid := pidOf(t, pidFile)
+	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
+	c := newKeeperRig(t, dsnFile)
 	marker := c.transcript + SavedMarkerSuffix
 	ctx := context.Background()
-	dsn, err := ompsessions.ReadDSN(c.dsnFile)
+	dsn, err := ompsessions.ReadDSN(dsnFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,21 +292,30 @@ func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, c.transcript, "{\"n\":1}\n", time.Now())
-	time.Sleep(saveInterval + saveInterval/2)
+	saved := make(chan struct{})
+	go func() {
+		defer close(saved)
+		c.save()
+	}()
+	testwait.Eventually(t, "the save to wait on the test's lock", func() bool {
+		var waiting bool
+		if err := tx.QueryRow(ctx, `select exists(select from pg_locks where relation = 'omp_session_files'::regclass and not granted)`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the transcript was marked saved while no save could commit (%v)", err)
-	}
-	if !alive(pid) {
-		t.Fatal("the child is not running while its save waits")
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	waitForFile(t, marker)
-	if got, ok := c.row(c.transcript); !ok || got != "{\"n\":1}\n" {
-		t.Errorf("once the transcript is marked saved the table holds %q (row %t), want the transcript", got, ok)
+	<-saved
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the transcript is not marked saved once its save committed: %v; the keeper logged %q", err, c.log.String())
 	}
-	c.stop(1)
+	c.wantRow(c.transcript, "{\"n\":1}\n", "once the transcript is marked saved")
+	c.finish()
 }
 
 func sleeping(file string) string {

@@ -486,27 +486,60 @@ func TestARefusedRenewalLeavesTheHeldCredentialIssued(t *testing.T) {
 
 func TestRefusedRenewalsKeepTheirWaitPastTheCredentialsExpiry(t *testing.T) {
 	withUnansweredRetry(t, 200*time.Millisecond, 400*time.Millisecond)
-	broker, server := newFakeBroker(t)
-	broker.lifetime = time.Second
+	clock := clocktest.New(outageStart)
+	var mu sync.Mutex
+	var logins []time.Time
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		logins = append(logins, clock.Now())
+		first := len(logins) == 1
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if !first {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"code":"RATE_LIMITED","error":"slow down"}`)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"credential_id": "cred-1", "expires_at": clock.Now().Add(time.Second).UTC().Format(time.RFC3339Nano),
+		})
+	}))
+	t.Cleanup(server.Close)
+	taken := func() []time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(logins)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "token"), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "token"), Log: slog.New(slog.NewTextHandler(io.Discard, nil)), clock: clock}
 	if err := c.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	refusals := make([]enrollAnswer, 10000)
-	for i := range refusals {
-		refusals[i] = enrollAnswer{http.StatusTooManyRequests, `{"code":"RATE_LIMITED","error":"slow down"}`}
+	at := func(ms int) time.Time { return outageStart.Add(time.Duration(ms) * time.Millisecond) }
+	expires := at(1000)
+	want := []time.Time{outageStart}
+	for _, due := range []time.Time{at(500), at(700), at(1100), at(1500), at(1900), at(2300)} {
+		armed := clock.AwaitArmed(t, fmt.Sprintf("the login loop's wait after the login at %v", want[len(want)-1]), 1)
+		if got := taken(); !slices.EqualFunc(got, want, time.Time.Equal) {
+			t.Fatalf("logins reached the broker at %v on the client's clock, want %v", got, want)
+		}
+		if !slices.EqualFunc(armed, []time.Time{due}, time.Time.Equal) {
+			t.Fatalf("after the login at %v the loop waits until %v, want %v", want[len(want)-1], armed, due)
+		}
+		state := "issued"
+		if !clock.Now().Before(expires) {
+			state = "failed"
+		}
+		if got := c.LoginStatus().State; got != state {
+			t.Fatalf("state at %v under refused renewals of a credential expiring at %v = %q, want %q", clock.Now(), expires, got, state)
+		}
+		clock.Set(due)
+		want = append(want, due)
 	}
-	broker.mu.Lock()
-	broker.refuseLogins = refusals
-	broker.mu.Unlock()
-	time.Sleep(2500 * time.Millisecond)
-	if n := broker.loginCount(); n > 12 {
-		t.Fatalf("%d logins in 2.5 s of refused renewals, want at most 12: a renewal waits 200 ms doubling to 400 ms after each refusal", n)
-	}
-	if got := c.LoginStatus().State; got != "failed" {
-		t.Fatalf("state after the credential expired under refused renewals = %q, want failed", got)
+	clock.AwaitArmed(t, "the login loop's wait after the last refused renewal", 1)
+	if got := taken(); !slices.EqualFunc(got, want, time.Time.Equal) {
+		t.Fatalf("logins reached the broker at %v on the client's clock, want %v", got, want)
 	}
 }
 

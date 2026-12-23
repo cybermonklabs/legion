@@ -197,17 +197,6 @@ func LossyScans(t testing.TB, plan json.RawMessage, relation string) []Node {
 	return lossy
 }
 
-func ParallelNodes(t testing.TB, plan json.RawMessage) []Node {
-	t.Helper()
-	var gathers []Node
-	for _, node := range Nodes(t, plan) {
-		if node.Type == "Gather" || node.Type == "Gather Merge" {
-			gathers = append(gathers, node)
-		}
-	}
-	return gathers
-}
-
 func ConflictArbiters(t testing.TB, plan json.RawMessage) []string {
 	t.Helper()
 	var arbiters []string

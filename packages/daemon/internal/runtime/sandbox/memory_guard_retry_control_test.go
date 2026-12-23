@@ -21,6 +21,7 @@ func TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt(t *test
 		{"controller_pod", "", controllerToken},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var logs lockedLog
 			calls := make(chan memoryKillCall, 4)
 			attempt := 0

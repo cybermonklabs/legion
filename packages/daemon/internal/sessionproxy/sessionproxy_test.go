@@ -934,10 +934,16 @@ func TestCancellingTheContextLeavesAStartedProxyServingUntilClose(t *testing.T) 
 	dialer := &fakeDialer{addr: up.listener.Addr().String()}
 	socket := socketPath(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	proxy := startProxy(ctx, t, up, dialer, socket)
+	var serving context.Context
+	proxy := startConfigured(ctx, t, up, Config{Socket: socket, NewDialer: func(ctx context.Context, signer Signer) (Dialer, error) {
+		serving = ctx
+		return dialer.build(ctx, signer)
+	}})
 
 	cancel()
-	time.Sleep(100 * time.Millisecond)
+	if err := serving.Err(); err != nil {
+		t.Fatalf("the proxy's serving context ended with its start context: %v", err)
+	}
 
 	client, err := net.Dial("unix", socket)
 	if err != nil {
@@ -967,6 +973,9 @@ func TestCancellingTheContextLeavesAStartedProxyServingUntilClose(t *testing.T) 
 	}
 	if got := dialer.closeCount(); got != 1 {
 		t.Fatalf("Close closed the dialer %d times", got)
+	}
+	if serving.Err() == nil {
+		t.Fatal("the proxy's serving context outlived Close")
 	}
 }
 

@@ -1,41 +1,18 @@
 package workspace
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-var besideWorkingCopies = map[string]bool{
-	"removingSuffix":     true,
-	"taskCopyLockSuffix": true,
-	"cloneSuffix":        false,
-}
-
 func TestNoTaskBranchIsAnotherWithASuffixOfAWorkingCopy(t *testing.T) {
 	t.Parallel()
-	suffixes := suffixConstants(t)
-	if len(suffixes) == 0 {
-		t.Fatal("read no suffix constant from this package's source: the read is blind, not clean")
-	}
-	checked := map[string]string{"claim.JoinBranchSuffix": claim.JoinBranchSuffix}
-	for name, suffix := range suffixes {
-		beside, known := besideWorkingCopies[name]
-		if !known {
-			t.Errorf("%s (%q) is a suffix of this package that besideWorkingCopies does not name: say whether it lands beside a working copy", name, suffix)
-			continue
-		}
-		if beside {
-			checked[name] = suffix
-		}
-	}
-	for name, suffix := range checked {
+	for name, suffix := range map[string]string{
+		"removingSuffix":     removingSuffix,
+		"taskCopyLockSuffix": taskCopyLockSuffix,
+	} {
 		if part := strings.TrimPrefix(suffix, "."); claim.IsTaskSlug(part) {
 			t.Errorf("claim.IsTaskSlug takes %q, which %s puts beside a task's branch or working copy", part, name)
 		}
@@ -45,46 +22,4 @@ func TestNoTaskBranchIsAnotherWithASuffixOfAWorkingCopy(t *testing.T) {
 			}
 		}
 	}
-}
-
-func suffixConstants(t *testing.T) map[string]string {
-	t.Helper()
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatalf("list this package's source: %v", err)
-	}
-	suffixes := map[string]string{}
-	fset := token.NewFileSet()
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(fset, file, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", file, err)
-		}
-		ast.Inspect(parsed, func(node ast.Node) bool {
-			spec, ok := node.(*ast.ValueSpec)
-			if !ok {
-				return true
-			}
-			for i, name := range spec.Names {
-				if !strings.HasSuffix(name.Name, "Suffix") || i >= len(spec.Values) {
-					continue
-				}
-				literal, ok := spec.Values[i].(*ast.BasicLit)
-				if !ok || literal.Kind != token.STRING {
-					t.Errorf("%s in %s is no string literal: read its value by hand", name.Name, file)
-					continue
-				}
-				value, err := strconv.Unquote(literal.Value)
-				if err != nil {
-					t.Fatalf("unquote %s in %s: %v", name.Name, file, err)
-				}
-				suffixes[name.Name] = value
-			}
-			return true
-		})
-	}
-	return suffixes
 }

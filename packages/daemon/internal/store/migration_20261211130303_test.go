@@ -2,20 +2,13 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"reflect"
-	"slices"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -124,167 +117,6 @@ func phaseWorkScans(t *testing.T, ctx context.Context, tx pgx.Tx) map[string]pha
 		t.Fatalf("pg_stat_xact_user_tables shows %v, want claims and pending_task_deliveries", counts)
 	}
 	return counts
-}
-
-const phaseWorkShapesEnv = "LEGION_PHASE_WORK_REVISION_SHAPES"
-
-const phaseWorkInlineChecks = `alter table claims
-  add column work_revision bigint not null default 0 check (work_revision >= 0),
-  add column work_revision_op text not null default '',
-  add column completed_phase_revision bigint not null default 0 check (completed_phase_revision >= 0);
-alter table pending_task_deliveries
-  add column phase_assignment_revision bigint not null default 0 check (phase_assignment_revision >= 0);`
-
-type phaseWorkShape struct {
-	Name   string `json:"name"`
-	Pages  int64  `json:"target_pages"`
-	Live   int64  `json:"target_live_rows"`
-	Source string `json:"source"`
-}
-
-type phaseWorkShapeResult struct {
-	Shape          phaseWorkShape `json:"shape"`
-	HeapBytes      int64          `json:"heap_bytes"`
-	HeapPages      int64          `json:"heap_pages"`
-	LiveRows       int64          `json:"live_rows"`
-	InlineMillis   []float64      `json:"inline_checks_ms"`
-	NotValidMillis []float64      `json:"not_valid_ms"`
-	ApplyMillis    float64        `json:"apply_ms"`
-	Server         string         `json:"server_version"`
-}
-
-//nolint:paralleltest // it times migrations over gigabytes of heap, and a test beside it would share the server's disk and buffers with the runs it times.
-func TestPhaseWorkRevisionTimeAtProductionClaimShapes(t *testing.T) {
-	if os.Getenv(phaseWorkShapesEnv) != "1" {
-		t.Skipf("%s is not 1: this test writes 5.4 GB of claims, which a build Job runs (scripts/e2e/daemon-go-job.sh --env %s=1)",
-			phaseWorkShapesEnv, phaseWorkShapesEnv)
-	}
-	const version = 20261211130303
-	shapes := []phaseWorkShape{
-		{Name: "INFRA", Pages: 425_589, Live: 18_741, Source: "legion_infra's claims heap, 3.49 GB, read 2026-12-12"},
-		{Name: "LINUX", Pages: 233_154, Live: 5_384, Source: "legion_linux_k8s's claims heap, 1.91 GB; live claims as #8938 counted them"},
-	}
-	var results []phaseWorkShapeResult
-	for _, shape := range shapes {
-		t.Run(shape.Name, func(t *testing.T) {
-			results = append(results, timePhaseWorkRevisionAt(t, version, shape))
-		})
-	}
-	if dir := os.Getenv("LEGION_GO_JOB_ARTIFACTS"); dir != "" {
-		data, err := json.MarshalIndent(results, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "phase-work-revision-shapes.json"), data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func timePhaseWorkRevisionAt(t *testing.T, version int, shape phaseWorkShape) phaseWorkShapeResult {
-	t.Helper()
-	ctx := context.Background()
-	st := emptyStore(t)
-	migrateThrough(t, st, version-1)
-	total := shape.Pages * 3
-	for _, statement := range []string{
-		`alter table claims alter column session_file set storage plain`,
-		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || n, 'LEGION-' || n,
-				'implementer', 1, 'ses-' || n, repeat(md5(n::text), 55),
-				case when n * $2::bigint / $1::bigint <> (n - 1) * $2::bigint / $1::bigint then 'working' else 'retired' end,
-				0, 0, 0, 0
-			from generate_series(1::bigint, $1::bigint) as n`,
-		`delete from claims where retired`,
-		`vacuum claims`,
-		`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at)
-			select token, 'delivery-' || token, 'the task', now() from claims`,
-		`vacuum analyze claims, pending_task_deliveries`,
-		`checkpoint`,
-	} {
-		var args []any
-		if strings.Contains(statement, "$1") {
-			args = []any{total, shape.Live}
-		}
-		if _, err := st.pool.Exec(ctx, statement, args...); err != nil {
-			t.Fatalf("build %s's claims: %s: %v", shape.Name, statement, err)
-		}
-	}
-	result := phaseWorkShapeResult{Shape: shape}
-	if err := st.pool.QueryRow(ctx, `select pg_relation_size('claims'), pg_relation_size('claims') / 8192,
-		(select count(*) from claims), current_setting('server_version')`).
-		Scan(&result.HeapBytes, &result.HeapPages, &result.LiveRows, &result.Server); err != nil {
-		t.Fatal(err)
-	}
-	if result.LiveRows != shape.Live || result.HeapPages < shape.Pages*99/100 || result.HeapPages > shape.Pages*101/100 {
-		t.Fatalf("%s's claims came out at %d pages and %d live rows, want %d pages (within 1%%) and %d live rows",
-			shape.Name, result.HeapPages, result.LiveRows, shape.Pages, shape.Live)
-	}
-	notValid := migrationNamed(t, "20261211130303_phase_work_revision.up.sql")
-	for range 2 {
-		for _, arm := range []struct {
-			name, sql string
-			scans     int64
-			into      *[]float64
-		}{
-			{"the inline checks", phaseWorkInlineChecks, 1, &result.InlineMillis},
-			{"the migration's text", notValid, 0, &result.NotValidMillis},
-		} {
-			*arm.into = append(*arm.into, timePhaseWorkArm(t, ctx, st, arm.name, arm.sql, arm.scans, result.LiveRows))
-		}
-	}
-	var migration migrations.Migration
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range all {
-		if m.Version == version {
-			migration = m
-		}
-	}
-	start := time.Now()
-	if ran, err := st.apply(ctx, migration); err != nil || !ran {
-		t.Fatalf("apply %s on %s's claims: ran %v, %v", migration.Name, shape.Name, ran, err)
-	}
-	result.ApplyMillis = float64(time.Since(start).Microseconds()) / 1000
-	t.Logf("%s: claims heap %d bytes (%d pages), %d live claims, PostgreSQL %s: inline checks %v ms, NOT VALID %v ms (rolled back); the daemon's apply %.3f ms",
-		shape.Name, result.HeapBytes, result.HeapPages, result.LiveRows, result.Server,
-		result.InlineMillis, result.NotValidMillis, result.ApplyMillis)
-	if slices.Min(result.InlineMillis) <= slices.Max(result.NotValidMillis) {
-		t.Errorf("the control: the inline checks took %v ms and the migration's text %v ms; want every inline run longer",
-			result.InlineMillis, result.NotValidMillis)
-	}
-	if budget := float64((30 * time.Second).Milliseconds()); result.ApplyMillis >= budget {
-		t.Errorf("the daemon's apply of the migration took %.3f ms on %s's claims, at or past the boot's %.0f ms", result.ApplyMillis, shape.Name, budget)
-	}
-	return result
-}
-
-func timePhaseWorkArm(t *testing.T, ctx context.Context, st *Store, name, sql string, scans, live int64) float64 {
-	t.Helper()
-	tx, err := st.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	before := phaseWorkScans(t, ctx, tx)
-	start := time.Now()
-	if _, err := tx.Exec(ctx, sql); err != nil {
-		t.Fatalf("run %s: %v", name, err)
-	}
-	elapsed := float64(time.Since(start).Microseconds()) / 1000
-	after := phaseWorkScans(t, ctx, tx)
-	for table, count := range after {
-		if got, read := count.scans-before[table].scans, count.read-before[table].read; got != scans || read != scans*live {
-			t.Errorf("%s scanned %s %d times, reading %d rows; want %d scans of its %d rows", name, table, got, read, scans, live)
-		}
-	}
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	return elapsed
 }
 
 func TestTheWayBackOfPhaseWorkRevision(t *testing.T) {

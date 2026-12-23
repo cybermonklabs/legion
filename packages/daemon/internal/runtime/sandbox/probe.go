@@ -21,6 +21,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -161,14 +162,15 @@ func NewProber(ctx context.Context, rc *rest.Config, opts Options) (*Prober, err
 	if err != nil {
 		return nil, err
 	}
-	return newProber(ctx, c, opts)
+	return newProber(ctx, c, opts, clock.Real())
 }
 
-func newProber(ctx context.Context, c runtimeClients, opts Options) (*Prober, error) {
+func newProber(ctx context.Context, c runtimeClients, opts Options, clk clock.Clock) (*Prober, error) {
 	r, err := configureProber(opts)
 	if err != nil {
 		return nil, err
 	}
+	r.clock = clk
 	run := make([]byte, 4)
 	if _, err := rand.Read(run); err != nil {
 		return nil, fmt.Errorf("sandbox runtime: draw the probe run: %w", err)

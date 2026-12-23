@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -33,7 +34,10 @@ var resumeLookupTimeout = 30 * time.Second
 
 var resumeLookupBackoff = []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
 
-type sessionDial struct{ clientURL, dsnFile string }
+type sessionDial struct {
+	clientURL, dsnFile string
+	clock              clock.Clock
+}
 
 func newSessionDial(env []string, clientURL string) (sessionDial, error) {
 	if clientURL != "" {
@@ -61,7 +65,11 @@ func (d sessionDial) connect(ctx context.Context) (*ompsessions.Conn, error) {
 }
 
 func (d sessionDial) dial(parent context.Context, ready func(context.Context, *ompsessions.Conn) error) (*ompsessions.Conn, error) {
-	ctx, cancel := context.WithTimeout(parent, resumeLookupTimeout)
+	clk := d.clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	ctx, cancel := clk.WithTimeout(parent, resumeLookupTimeout)
 	defer cancel()
 	for attempt := 0; ; attempt++ {
 		dsn, err := d.url()
@@ -78,7 +86,7 @@ func (d sessionDial) dial(parent context.Context, ready func(context.Context, *o
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("%v (after %d attempts in %s)", err, attempt+1, resumeLookupTimeout)
-		case <-time.After(resumeLookupBackoff[min(attempt, len(resumeLookupBackoff)-1)]):
+		case <-clk.After(resumeLookupBackoff[min(attempt, len(resumeLookupBackoff)-1)]):
 		}
 	}
 }

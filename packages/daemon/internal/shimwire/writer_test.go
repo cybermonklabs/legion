@@ -42,7 +42,6 @@ func TestALineLargerThanTheSocketBufferIsDeliveredWhole(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer conn.Close()
-	time.Sleep(100 * time.Millisecond)
 	got, err := NewReader(conn).ReadLine()
 	if err != nil {
 		t.Fatalf("ReadLine: %v", err)

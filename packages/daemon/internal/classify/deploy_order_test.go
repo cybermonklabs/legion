@@ -33,6 +33,7 @@ var noSenderNamedDigests = map[string]string{
 }
 
 func TestAnArrivalThatNamesNoSenderIsJudgedAsRecorded(t *testing.T) {
+	t.Parallel()
 	got := fuzzDigests(t, 2000, func(f runFact) runFact {
 		f.sender = ""
 		return f
@@ -46,6 +47,7 @@ func TestAnArrivalThatNamesNoSenderIsJudgedAsRecorded(t *testing.T) {
 }
 
 func TestAnArrivalThatNamesNoMoveIsJudgedAsRecorded(t *testing.T) {
+	t.Parallel()
 	got := noMoveDigests(t, 2000)
 	printDigests(t, got)
 	for kind, want := range noMoveNamedDigests {

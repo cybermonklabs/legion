@@ -22,6 +22,7 @@ type Config struct {
 	Stdout        io.Writer
 	Log           io.Writer
 	Clock         Clock
+	TempDir       string
 }
 
 type Clock interface {

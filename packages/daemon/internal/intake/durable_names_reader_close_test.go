@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testnatsinprocess"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -25,6 +26,7 @@ type readerCloseRig struct {
 	d       *durableNames
 	github  jetstream.ConsumerConfig
 	logical string
+	clock   *clocktest.Fake
 }
 
 func newReaderCloseRig(t *testing.T) readerCloseRig {
@@ -36,13 +38,15 @@ func newReaderCloseRig(t *testing.T) readerCloseRig {
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	spec := freshSpec(t, &lockedBuffer{}, js)
+	clock := clocktest.New(time.Now())
+	spec.Clock = clock
 	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
 	if err != nil {
 		t.Fatalf("the daemon's creator: %v", err)
 	}
 	t.Cleanup(d.close)
 	github := githubConsumerConfig(spec, spec.Repositories)
-	return readerCloseRig{server: server, hooks: hooks, pool: pool, d: d, github: github, logical: github.Durable}
+	return readerCloseRig{server: server, hooks: hooks, pool: pool, d: d, github: github, logical: github.Durable, clock: clock}
 }
 
 func (r readerCloseRig) requireOpenConnection(t *testing.T, candidate, after string) {
@@ -103,7 +107,7 @@ func TestForcedOrderARepositoriesChangeOutlivesTwoReadersAfterItsCreateOutlivesT
 	}()
 	parked := held.Reached(t)
 	candidate := strings.Split(strings.TrimPrefix(parked.Subject, "$JS.API.CONSUMER.CREATE."+notificationStream+"."), ".")[0]
-	time.Sleep(2500 * time.Millisecond)
+	r.clock.Advance(2500 * time.Millisecond)
 	if _, err := r.d.info(context.Background(), r.logical); err == nil {
 		t.Fatalf("the first reader's info of %s, whose record selects no consumer, answered", r.logical)
 	}

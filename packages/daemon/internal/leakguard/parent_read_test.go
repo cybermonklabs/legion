@@ -358,6 +358,7 @@ func TestADestinationWithNoPublicParentReadsAsAtMain(t *testing.T) {
 	t.Parallel()
 	for _, capture := range []string{"not-a-fork.http", "fork-of-a-private-parent.http", "fork-of-an-internal-parent.http"} {
 		t.Run(capture, func(t *testing.T) {
+			t.Parallel()
 			p := newParentReadProbe(t, "sha1")
 			if capture == "not-a-fork.http" {
 				p.req.URL = forkLibraryURL
@@ -441,6 +442,7 @@ func TestNoConfigurationOfTheCloneChangesWhichParentIsRead(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			p := newParentReadProbe(t, "sha1")
 			parent := forkFileURL(p.parent)
 			key := "url." + forkFileURL(p.library) + ".insteadOf"
@@ -538,6 +540,7 @@ func TestTheParentIsReadWithNoCredential(t *testing.T) {
 	t.Parallel()
 	for _, verb := range []string{"ls-remote", "fetch"} {
 		t.Run("the "+verb, func(t *testing.T) {
+			t.Parallel()
 			p := newParentReadProbe(t, "sha1")
 			home := value(p.opts.Env, "HOME")
 			p.run(p.clone, "config", "--local", "credential.helper", "!invented-clone-helper")
@@ -590,6 +593,7 @@ func TestTheParentIsReadAtTheOriginOfTheGuardsReadsWithNoCredential(t *testing.T
 func TestAParentTagTheCloneLacksIsNotFetched(t *testing.T) {
 	t.Parallel()
 	t.Run("a blob tag beside a missing branch tip", func(t *testing.T) {
+		t.Parallel()
 		h := newForkHarness(t)
 		line, _ := parentProbeLine("parent-base.md", "the parent's push base")
 		h.commit(t, h.clone, "parent-base.md", line)
@@ -628,6 +632,7 @@ func TestAParentTagTheCloneLacksIsNotFetched(t *testing.T) {
 	})
 
 	t.Run("an annotated tag whose commit alone reaches a pushed commit", func(t *testing.T) {
+		t.Parallel()
 		h := newForkHarness(t)
 		line, report := parentProbeLine("push-base.md", "a commit of the push")
 		h.commit(t, h.clone, "push-base.md", line)
@@ -749,6 +754,7 @@ func TestTheParentReadLeavesTheCloneAsItWas(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			p := newParentReadProbe(t, "sha1")
 			ctx, check := row.setup(t, p, bound(t))
 			before := p.cloneState(t)

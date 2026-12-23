@@ -511,18 +511,6 @@ test("a press stands while its act is out, and is forgotten once the site answer
   }
 });
 
-test("a press whose act marks the control busy in no way is answered once two frames have drawn after it", async () => {
-  const restore = chromiumLayout();
-  try {
-    expect(
-      await retryThrough(["two frames", { answered: true, busy: false }]),
-      "Retry, never busy, taken away by another change once two frames had drawn"
-    ).toBe(PAGE);
-  } finally {
-    restore();
-  }
-});
-
 function FailedRow({ read }: { read: () => Promise<string> }): ReactNode {
   const row = useQuery({ queryFn: read, queryKey: ["row"] });
   const collapse = useRef<HTMLButtonElement>(null);

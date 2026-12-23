@@ -186,6 +186,7 @@ func TestTheSameMoveMadeThreeTimesInAHeadRun(t *testing.T) {
 }
 
 func TestEveryOrderOfAMoveMadeAgainIsJudgedAsOnAFreshCommit(t *testing.T) {
+	t.Parallel()
 	truth := func(by [3]bool) string {
 		return judged(delivered(t, redAtH0(), moveAgain(by, false, "h1b")...), "h1b", "h1")
 	}

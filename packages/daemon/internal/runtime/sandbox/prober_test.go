@@ -13,7 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 )
 
 func proberOptions() Options {
@@ -73,11 +74,11 @@ func TestAProberBuildsTheProbeSandboxTheDaemonBuilds(t *testing.T) {
 	}
 	opts := goldenOptions()
 	opts.Tokens, opts.GitHubBundles, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
-	prober, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts)
+	prober, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts, clock.Real())
 	if err != nil {
 		t.Fatal(err)
 	}
-	another, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts)
+	another, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts, clock.Real())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +140,7 @@ func TestAProberAndABootingDaemonEachKeepTheirOwnProbeSandbox(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := newProbeRig(t, nil).succeeds(okLine(3))
 			var prober *Prober
-			g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, g.opts); return err })
+			g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, g.opts, clock.Real()); return err })
 			proberName := probeName(testProject, testDigestHex, prober.r.probeRun)
 			daemon := func() error { _, err := g.r.ProbeImage(g.ctx, probeOptions(t)); return err }
 			probe := func() error { _, err := prober.ProbeImage(g.ctx, probeOptions(t)); return err }
@@ -187,41 +188,33 @@ func TestAProberAndABootingDaemonEachKeepTheirOwnProbeSandbox(t *testing.T) {
 
 func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 	t.Parallel()
-	g := newProbeRig(t, nil).succeeds(okLine(3))
+	g := newProbeRig(t, nil)
 	g.autoStart.Store(true)
 	g.spawn(rootSpec(t))
 	g.autoStart.Store(false)
-	tick := 5 * time.Millisecond
 	opts := g.opts
-	opts.GitHubRefreshInterval = tick
-	var prober *Prober
-	g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, opts); return err })
-	if prober.r.gitHubRefresh != tick {
-		t.Fatalf("the Prober's refresh interval is %s, want the %s its Options set", prober.r.gitHubRefresh, tick)
-	}
-	proberName := probeName(testProject, testDigestHex, prober.r.probeRun)
+	opts.GitHubRefreshInterval = gitHubRefreshInterval
 	g.clearActions()
-	g.with(func() { g.held = func(name string) bool { return name == proberName } })
-	done := make(chan error, 1)
-	go func() { _, err := prober.ProbeImage(g.ctx, probeOptions(t)); done <- err }()
-	g.eventually("the prober's probe to have its pod", func() bool { return g.pod(proberName) != nil })
-	time.Sleep(40 * tick)
-
+	proberClock := clocktest.New(rigNow)
+	g.startWatched(func() error { _, err := newProber(g.ctx, g.clients, opts, proberClock); return err })
+	if armed := proberClock.Armed(); len(armed) != 0 {
+		t.Fatalf("the Prober armed %v on its clock, want nothing: it starts no refresher", armed)
+	}
 	if reads := secretReads(g.rig); reads != 0 {
-		t.Fatalf("the Prober read %d Secrets while its probe was held past 40 refresh ticks; it starts no refresher", reads)
+		t.Fatalf("the Prober read %d Secrets, want none: it starts no refresher", reads)
 	}
-	g.with(func() { g.held = nil })
-	if err := testwait.Receive(t, "the Prober's probe", done); err != nil {
-		t.Fatalf("ProbeImage = %v, want a pass", err)
-	}
+
 	control, err := configure(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if control.gitHubRefresh != tick {
-		t.Fatalf("the control's refresh interval is %s, want the %s its Options set", control.gitHubRefresh, tick)
-	}
+	controlClock := clocktest.New(rigNow)
+	control.clock = controlClock
 	g.startWatched(func() error { return control.start(g.ctx, g.clients) })
+	if armed := controlClock.Armed(); !slices.EqualFunc(armed, []time.Time{rigNow.Add(gitHubRefreshInterval)}, time.Time.Equal) {
+		t.Fatalf("the control armed %v on its clock, want its refresher's tick at %s", armed, rigNow.Add(gitHubRefreshInterval))
+	}
+	controlClock.Advance(gitHubRefreshInterval)
 	g.eventually("the control's refresher to read the issue pod's role Secrets", func() bool { return secretReads(g.rig) > 0 })
 }
 

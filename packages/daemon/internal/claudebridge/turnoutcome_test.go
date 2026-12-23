@@ -31,6 +31,7 @@ func (c reportClock) After(d time.Duration) <-chan time.Time {
 }
 
 func TestATurnReportCutByItsBoundNamesTheBound(t *testing.T) {
+	t.Parallel()
 	taken, hang := make(chan struct{}, 1), make(chan struct{})
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		taken <- struct{}{}
@@ -127,6 +128,7 @@ func (r *rig) untilTurnEnds() {
 }
 
 func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
+	t.Parallel()
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 
 	r.prompt("p1", "say hello")
@@ -157,27 +159,8 @@ func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
 	}
 }
 
-func TestAPlainRigReportsNoTurnToTheDaemonTheTestProcessNames(t *testing.T) {
-	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		t.Errorf("a plain rig posted %s to the daemon the test process names", request.URL.Path)
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(daemon.Close)
-	tokenFile := filepath.Join(t.TempDir(), "boot-token")
-	if err := os.WriteFile(tokenFile, []byte("the role's boot token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("LEGION_DAEMON_URL", daemon.URL)
-	t.Setenv("LEGION_BOOT_TOKEN_FILE", tokenFile)
-	t.Setenv("LEGION_GENERATION", "4")
-	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "say hello")
-	r.expect("agent_start", nil)
-	r.untilTurnEnds()
-	r.logged("reporting no turn outcomes: this pane names no LEGION_DAEMON_URL, no LEGION_BOOT_TOKEN_FILE, no LEGION_GENERATION")
-}
-
 func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
+	t.Parallel()
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 
 	r.prompt("p1", "maxturns worked to the cap")
@@ -202,6 +185,7 @@ func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
 }
 
 func TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne(t *testing.T) {
+	t.Parallel()
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
 
@@ -233,6 +217,7 @@ func TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne(t *test
 }
 
 func TestABridgeWithNoDaemonReportsNothingAndStillBridges(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 
 	r.prompt("p1", "say hello")

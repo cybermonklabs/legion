@@ -49,8 +49,8 @@ const (
 
 const InboxLongestPath = inboxDirPrefix + "0123456789" + "/" + inboxSocketName
 
-func listenInbox(events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) (*inbox, error) {
-	dir, err := os.MkdirTemp("", inboxDirPrefix)
+func listenInbox(tempDir string, events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) (*inbox, error) {
+	dir, err := os.MkdirTemp(tempDir, inboxDirPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("make the inbox directory: %w", err)
 	}

@@ -228,28 +228,9 @@ func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews boo
 			" Write no handoff and make no completion for this message.",
 			issue, p.Base, p.Head, pull, p.Phase, p.Head, p.Base)
 	default:
-		tell := "the architect what you decided, on its role topic"
-		if worker := p.tells(); worker != "" {
-			tell = fmt.Sprintf("the architect and the %s what you decided, each on its own role topic", worker)
-		}
-		return fmt.Sprintf("%s: the merge of %s forward landed on %s, and the issue stands in %s. The old head is %s, and the new head is %s."+
-			" Read what the merge changed since the old head: %s"+
-			" Then approve the new head %s, or request changes, with submit_review, which the daemon posts at the head its record holds."+
-			" Write no handoff and make no completion for this review. Then tell %s.",
-			issue, p.Base, pull, p.Phase, p.Head, p.Landed, p.readMerge(reviews), p.Landed, tell)
+		return fmt.Sprintf("%s: the merge of %s forward landed on %s, and the issue stands in %s. The old head is %s, and the new head is %s.",
+			issue, p.Base, pull, p.Phase, p.Head, p.Landed)
 	}
-}
-
-func (p MergeForwardMessage) tells() claim.Role {
-	if p.Step != MergeForwardReview {
-		return ""
-	}
-	for _, worker := range claim.Roles {
-		if worker != claim.RoleArchitect && worker != p.Role && roleRunsAs(worker, p.Phase) {
-			return worker
-		}
-	}
-	return ""
 }
 
 func roleRunsAs(role claim.Role, p phase.Phase) bool {
@@ -263,7 +244,6 @@ func (p MergeForwardMessage) readMerge(reviews bool) string {
 	if reviews {
 		return fmt.Sprintf("use ordinary Git after the relaunch at recorded head %s."+
 			" Read `git diff %s %s` and, for a base merge, `git show --remerge-diff %s`."+
-			" Read the full pull request with `git diff \"$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD\"`."+
 			" Name the recorded base, head and range in your evidence."+
 			" Distinguish recorded-commit reads from local edits and name the source commit and edits for builds, tests and debugging.",
 			p.Landed, p.Head, p.Landed, p.Landed)

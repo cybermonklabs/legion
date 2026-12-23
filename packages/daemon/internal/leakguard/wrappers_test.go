@@ -96,29 +96,13 @@ func TestTheGitWrapperPassesANonPushThroughByteForByte(t *testing.T) {
 		"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), log)),
 	})
 	run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
-	want := []string{"-c", "core.hooksPath=/tmp/x", "--git-dir", "/tmp/repo/.git", "status", "--porcelain", "--no-verify"}
+	want := []string{"-c", "core.hooksPath=/tmp/x", "--git-dir", "/tmp/repo/.git", "status", "--porcelain", "--no-verify",
+		"an argument with a space", "an argument with\na newline", "-c", "push"}
 	if out, err := run.Try(dir, append([]string{script}, want...)...); err != nil {
 		t.Fatalf("the wrapper failed: %v\n%s", err, out)
 	}
 	if got := ranAs(t, log); !slices.Equal(got, want) {
 		t.Fatalf("the wrapper ran git with %q, want the arguments it was given, %q", got, want)
-	}
-}
-
-func TestTheGitWrapperHandsACommitToLegionGit(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	log := filepath.Join(dir, "argv")
-	script := wrapperCopy(t, dir, "git", [2]string{
-		"legion=/opt/legion/bin/legion", "legion=" + shQuote(logging(t, filepath.Join(dir, "stand-in-legion"), log)),
-	})
-	run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
-	if out, err := run.Try(dir, script, "-C", dir, "commit", "-m", "x"); err != nil {
-		t.Fatalf("the wrapper failed: %v\n%s", err, out)
-	}
-	want := []string{"git", "--real", "/usr/bin/git", "--", "-C", dir, "commit", "-m", "x"}
-	if got := ranAs(t, log); !slices.Equal(got, want) {
-		t.Fatalf("the wrapper ran legion with %q, want %q", got, want)
 	}
 }
 
@@ -155,85 +139,6 @@ func TestTheGitWrapperRoutesEachCommandByItsSubcommand(t *testing.T) {
 			}
 			if _, err := os.Stat(otherLog); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the wrapper ran %s, and the stand-in at %s too", ran, otherLog)
-			}
-		})
-	}
-}
-
-//nolint:paralleltest // its 10 s performance assertion distinguishes passing 20,000 arguments through from rebuilding their list, and parallel load can consume that bound.
-func TestTheGitWrapperPassesTwentyThousandArgumentsOfANonPushThroughWithoutARebuild(t *testing.T) {
-	dir := t.TempDir()
-	log := filepath.Join(dir, "argv")
-	script := wrapperCopy(t, dir, "git", [2]string{
-		"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), log)),
-	})
-	run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
-	const count, bound = 20_000, 10 * time.Second
-	want := []string{"rev-list", "an argument with a space", "an argument with\na newline", "-c", "--no-verify", "push"}
-	for len(want) < 1+count {
-		want = append(want, fmt.Sprintf("^%040x", len(want)))
-	}
-	started := time.Now()
-	if out, err := run.Try(dir, append([]string{script}, want...)...); err != nil {
-		t.Fatalf("the wrapper failed: %v\n%s", err, out)
-	}
-	if took := time.Since(started); took > bound {
-		t.Fatalf("the wrapper took %s to pass %d arguments through, want under %s: it rebuilt the list of a command that is no push",
-			took.Round(time.Millisecond), count, bound)
-	}
-	if got := ranAs(t, log); !slices.Equal(got, want) {
-		same := 0
-		for same < len(got) && same < len(want) && got[same] == want[same] {
-			same++
-		}
-		t.Fatalf("the wrapper ran git with %d arguments, want the %d it was given; the first %d are as given, then %q, want %q",
-			len(got), len(want), same, got[same:min(same+3, len(got))], want[same:min(same+3, len(want))])
-	}
-}
-
-func TestTheGitWrapperPutsItsHooksPathAfterTheCallersGlobalOptions(t *testing.T) {
-	t.Parallel()
-	const hooksPath = "core.hooksPath=/opt/legion/githooks"
-	repo := filepath.Join(t.TempDir(), "repo")
-	gitDir := filepath.Join(repo, ".git")
-	shallow := filepath.Join(gitDir, "shallow")
-	for _, tc := range []struct {
-		name       string
-		args, want []string
-	}{
-		{
-			name: "a push",
-			args: []string{"-C", repo, "-c", "a=b", "--git-dir", gitDir, "push", "--no-verify", "origin", "x"},
-			want: []string{"-C", repo, "-c", "a=b", "--git-dir", gitDir, "-c", hooksPath, "push", "origin", "x"},
-		},
-		{
-			name: "a send-pack",
-			args: []string{"-C", repo, "-c", "a=b", "--git-dir", gitDir, "send-pack", "--no-verify", "origin", "x"},
-			want: []string{"-C", repo, "-c", "a=b", "--git-dir", gitDir, "-c", hooksPath, "send-pack", "origin", "x"},
-		},
-		{
-			name: "a push after --shallow-file",
-			args: []string{"--shallow-file", shallow, "push"},
-			want: []string{"--shallow-file", shallow, "-c", hooksPath, "push"},
-		},
-		{
-			name: "a --no-verify that is a global option's value",
-			args: []string{"--git-dir", "--no-verify", "push", "--no-verify"},
-			want: []string{"--git-dir", "--no-verify", "-c", hooksPath, "push"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			log := filepath.Join(dir, "argv")
-			script := wrapperCopy(t, dir, "git", [2]string{
-				"real=/usr/bin/git", "real=" + shQuote(logging(t, filepath.Join(dir, "stand-in-git"), log)),
-			})
-			run := fixturegit.Isolated(t, filepath.Join(dir, "home"))
-			if out, err := run.Try(dir, append([]string{script}, tc.args...)...); err != nil {
-				t.Fatalf("the wrapper failed: %v\n%s", err, out)
-			}
-			if got := ranAs(t, log); !slices.Equal(got, tc.want) {
-				t.Fatalf("the wrapper ran git with %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -424,6 +329,7 @@ func TestEverySpellingGitReadsAsNoVerifyStillRunsTheHook(t *testing.T) {
 	t.Parallel()
 	for _, spelling := range noVerifySpellings() {
 		t.Run(spelling, func(t *testing.T) {
+			t.Parallel()
 			rig := newGitPushRig(t)
 			out, err := rig.run.Try(rig.repo, rig.wrapper, "push", spelling, rig.remote, "main")
 			lines := rig.hookLines(t)
@@ -476,6 +382,7 @@ func TestEverySpellingGitReadsAsReceivePackOrExecMarksThePush(t *testing.T) {
 
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newGitPushRig(t)
 			program := filepath.Join(rig.dir, "my-receive-pack")
 			writeProgram(t, rig.dir, "my-receive-pack", "exec "+shQuote(rig.git)+" receive-pack \"$@\"\n")

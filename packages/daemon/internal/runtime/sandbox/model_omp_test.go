@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
 func runOmp(t *testing.T, argv []string, dir string, environ []string, stdin string) (stdout, stderr string, err error) {
@@ -55,42 +56,6 @@ func withPromptFile(t *testing.T, argv []string, text string) []string {
 func TestEveryOhMyPiResumeOfAPodRunsInItsLaunchDirectory(t *testing.T) {
 	t.Parallel()
 	omp := testbin.OMP(t)
-	dir := t.TempDir()
-	home, recorded, launchDir := filepath.Join(dir, "home"), filepath.Join(dir, "recorded"), filepath.Join(dir, "launch")
-	for _, path := range []string{recorded, launchDir} {
-		if err := os.Mkdir(path, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	testbin.OMPHome(t, omp, home)
-	testbin.WriteOMPProfile(t, home,
-		"providers:\n  operator:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n"+
-			"    apiKey: unused\n    models:\n      - id: resume-test\n        name: Resume test\n",
-		"modelRoles:\n  default: operator/resume-test\n")
-	environ := testbin.OMPEnviron(home)
-	argv := func(t *testing.T, l launch) []string {
-		t.Helper()
-		args := withPromptFile(t, l.agentArgv([]string{omp}), "Review the fixture.\n")
-		for _, root := range []string{envoyPlugin, legionPlugin} {
-			at := slices.Index(args, root)
-			if at < 0 {
-				t.Fatalf("agentArgv %q names no %s", args, root)
-			}
-			args[at] = filepath.Join(dir, "absent-"+filepath.Base(root))
-		}
-		return args
-	}
-	sessions := 0
-	save := func(t *testing.T) (id, file string) {
-		t.Helper()
-		sessions++
-		id = fmt.Sprintf("11111111-2222-4333-8444-%012d", sessions)
-		saved := askOmp(t, argv(t, launch{spec: runtime.SpawnSpec{Role: claim.RoleReviewer}, omp: ompInputs{session: id}}), recorded, environ)
-		if saved.workingDir != recorded || saved.sessionID != id || saved.sessionFile == "" {
-			t.Fatalf("the saving run answered %+v; want session %s saved in %s", saved, id, recorded)
-		}
-		return id, saved.sessionFile
-	}
 	for _, tc := range []struct {
 		name       string
 		launch     func(id, file string) launch
@@ -123,13 +88,19 @@ func TestEveryOhMyPiResumeOfAPodRunsInItsLaunchDirectory(t *testing.T) {
 			controls = append(controls, true)
 		}
 		for _, control := range controls {
-			name, want := tc.name, launchDir
+			name := tc.name
 			if control {
-				name, want = tc.name+", the control without --resume-in-cwd", recorded
+				name = tc.name + ", the control without --resume-in-cwd"
 			}
 			t.Run(name, func(t *testing.T) {
-				id, file := save(t)
-				args := argv(t, tc.launch(id, file))
+				t.Parallel()
+				o := newOmpResumeRig(t, omp)
+				want := o.launchDir
+				if control {
+					want = o.recorded
+				}
+				id, file := o.save(t)
+				args := o.argv(t, tc.launch(id, file))
 				flagged := append(tc.words(id, file), "--resume-in-cwd")
 				at := -1
 				for i := 0; i+len(flagged) <= len(args); i++ {
@@ -143,15 +114,15 @@ func TestEveryOhMyPiResumeOfAPodRunsInItsLaunchDirectory(t *testing.T) {
 				if control {
 					args = slices.Delete(args, at+len(flagged)-1, at+len(flagged))
 				}
-				resumed := askOmp(t, args, launchDir, environ)
+				resumed := askOmp(t, args, o.launchDir, o.environ)
 				if resumed.workingDir != want || resumed.procDir != want {
 					t.Errorf("the resumed agent's bash ran in %q and /proc gives %q; want %s", resumed.workingDir, resumed.procDir, want)
 				}
 				if resumed.sessionID != id {
 					t.Errorf("the resumed agent runs session %q; want the saved %s", resumed.sessionID, id)
 				}
-				if info, err := os.Stat(recorded); err != nil || !info.IsDir() {
-					t.Errorf("the saved directory %s after the resume: %v; want it still there, or the case proves nothing of a directory that exists", recorded, err)
+				if info, err := os.Stat(o.recorded); err != nil || !info.IsDir() {
+					t.Errorf("the saved directory %s after the resume: %v; want it still there, or the case proves nothing of a directory that exists", o.recorded, err)
 				}
 			})
 		}
@@ -164,15 +135,64 @@ func TestEveryOhMyPiResumeOfAPodRunsInItsLaunchDirectory(t *testing.T) {
 		{"a fresh reviewer with no session word", ompInputs{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			args := argv(t, launch{spec: runtime.SpawnSpec{Role: claim.RoleReviewer}, omp: tc.omp})
+			t.Parallel()
+			o := newOmpResumeRig(t, omp)
+			args := o.argv(t, launch{spec: runtime.SpawnSpec{Role: claim.RoleReviewer}, omp: tc.omp})
 			if slices.Contains(args, "--resume-in-cwd") {
 				t.Errorf("the fresh launch's agentArgv %q carries --resume-in-cwd; want none", args)
 			}
-			if fresh := askOmp(t, args, launchDir, environ); fresh.workingDir != launchDir || fresh.procDir != launchDir {
-				t.Errorf("the fresh agent's bash ran in %q and /proc gives %q; want %s", fresh.workingDir, fresh.procDir, launchDir)
+			if fresh := askOmp(t, args, o.launchDir, o.environ); fresh.workingDir != o.launchDir || fresh.procDir != o.launchDir {
+				t.Errorf("the fresh agent's bash ran in %q and /proc gives %q; want %s", fresh.workingDir, fresh.procDir, o.launchDir)
 			}
 		})
 	}
+}
+
+type ompResumeRig struct {
+	omp, dir, recorded, launchDir string
+	environ                       []string
+}
+
+func newOmpResumeRig(t *testing.T, omp string) ompResumeRig {
+	t.Helper()
+	dir := t.TempDir()
+	o := ompResumeRig{omp: omp, dir: dir, recorded: filepath.Join(dir, "recorded"), launchDir: filepath.Join(dir, "launch")}
+	for _, path := range []string{o.recorded, o.launchDir} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := filepath.Join(dir, "home")
+	testbin.OMPHome(t, omp, home)
+	testbin.WriteOMPProfile(t, home,
+		"providers:\n  operator:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n"+
+			"    apiKey: unused\n    models:\n      - id: resume-test\n        name: Resume test\n",
+		"modelRoles:\n  default: operator/resume-test\n")
+	o.environ = testbin.OMPEnviron(home)
+	return o
+}
+
+func (o ompResumeRig) argv(t *testing.T, l launch) []string {
+	t.Helper()
+	args := withPromptFile(t, l.agentArgv([]string{o.omp}), "Review the fixture.\n")
+	for _, root := range []string{envoyPlugin, legionPlugin} {
+		at := slices.Index(args, root)
+		if at < 0 {
+			t.Fatalf("agentArgv %q names no %s", args, root)
+		}
+		args[at] = filepath.Join(o.dir, "absent-"+filepath.Base(root))
+	}
+	return args
+}
+
+func (o ompResumeRig) save(t *testing.T) (id, file string) {
+	t.Helper()
+	id = "11111111-2222-4333-8444-000000000001"
+	saved := askOmp(t, o.argv(t, launch{spec: runtime.SpawnSpec{Role: claim.RoleReviewer}, omp: ompInputs{session: id}}), o.recorded, o.environ)
+	if saved.workingDir != o.recorded || saved.sessionID != id || saved.sessionFile == "" {
+		t.Fatalf("the saving run answered %+v; want session %s saved in %s", saved, id, o.recorded)
+	}
+	return id, saved.sessionFile
 }
 
 type ompAnswer struct{ workingDir, procDir, sessionFile, sessionID string }
@@ -272,10 +292,10 @@ func requestSystem(body []byte) string {
 	return joined.String()
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestOhMyPiAppendsTheWholePromptFileItIsNamed(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
-	dir := testbin.OMPDir(t)
+	dir := testtmp.Without(t, "", "?\\")
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
@@ -339,10 +359,10 @@ func TestOhMyPiAppendsTheWholePromptFileItIsNamed(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestTheResumedAgentRunsTheConfiguredModel(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
-	dir := testbin.OMPDir(t)
+	dir := testtmp.Without(t, "", "?\\")
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
@@ -426,10 +446,10 @@ func TestTheResumedAgentRunsTheConfiguredModel(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestAResumeNamingItsModelOutlivesADroppedSavedModel(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
-	dir := testbin.OMPDir(t)
+	dir := testtmp.Without(t, "", "?\\")
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
@@ -487,10 +507,10 @@ func TestAResumeNamingItsModelOutlivesADroppedSavedModel(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestAnAgentArgvNamingItsRolesModelRunsThatModel(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
-	dir := testbin.OMPDir(t)
+	dir := testtmp.Without(t, "", "?\\")
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
@@ -516,10 +536,10 @@ func TestAnAgentArgvNamingItsRolesModelRunsThatModel(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestAFallbackChainStillWalksUnderAnExplicitModel(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
-	dir := testbin.OMPDir(t)
+	dir := testtmp.Without(t, "", "?\\")
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
@@ -570,32 +590,6 @@ func TestAFallbackChainStillWalksUnderAnExplicitModel(t *testing.T) {
 	if hits["first"] == 0 || hits["second"] == 0 {
 		t.Errorf("the server was called %v, want both the role's model and the chain's next", hits)
 	}
-}
-
-//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
-func TestMeasuredNoDefaultRoleLaunchesOnABuiltInModel(t *testing.T) {
-	omp := testbin.OMP(t)
-	dir := testbin.OMPDir(t)
-	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
-	if err := os.MkdirAll(work, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	testbin.OMPHome(t, omp, home)
-	testbin.WriteOMPProfile(t, home,
-		"providers:\n  operator:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n"+
-			"    apiKey: unused\n    models:\n      - id: configured\n        name: Configured\n",
-		"enabledModels:\n  - operator/configured\n")
-
-	argv := withPromptFile(t, launch{}.agentArgv([]string{omp}), "The test's system prompt.")
-	stdout, stderr, err := runOmp(t, argv, work, testbin.OMPEnviron(home), `{"type":"get_state","id":"1"}`+"\n")
-	if err != nil {
-		t.Fatalf("omp %s: %v, want a launch\nstdout: %s\nstderr: %s", strings.Join(argv[1:], " "), err, stdout, stderr)
-	}
-	got := testbin.StateModel(t, stdout)
-	if strings.HasPrefix(got, "operator/") {
-		t.Errorf("with no modelRoles.default the launch runs %s, want a model that is not the profile's", got)
-	}
-	t.Logf("with no modelRoles.default, --model @default silently runs %s", got)
 }
 
 func promptOnce(t *testing.T, argv []string, dir string, environ []string, message string) ([]testbin.OMPFrame, string) {

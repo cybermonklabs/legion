@@ -121,8 +121,8 @@ func TestACommitsIdentityReadInABloblessCloneFetchesNoFile(t *testing.T) {
 
 func TestAPushReadWhosePromisorSendsSlowlyIsNotStopped(t *testing.T) {
 	t.Parallel()
-	const stall = 30 * time.Second
-	noise := make([]byte, 416<<10)
+	const stall = 8 * time.Second
+	noise := make([]byte, 512<<10)
 	if _, err := rand.Read(noise); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ exec 3>&1
 %[2]s "$@" | while :; do
 	said=$(dd bs=4096 count=1 2>&1 >&3)
 	case $said in "0+0 records in"*) break ;; esac
-	sleep 1
+	sleep 0.2
 done
 date +%%s%%N >> %[1]s
 `, shQuote(times), shQuote(uploadPack(fixture, req.Dir))))
@@ -165,7 +165,7 @@ date +%%s%%N >> %[1]s
 
 func TestAPushReadWhosePromisorNeverAnswersIsRefusedAtTheStallBound(t *testing.T) {
 	t.Parallel()
-	const stall, margin = 30 * time.Second, 15 * time.Second
+	const stall, margin = 8 * time.Second, 15 * time.Second
 	for _, row := range []struct {
 		name       string
 		failsFirst bool

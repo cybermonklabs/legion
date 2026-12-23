@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-//nolint:paralleltest // it sets the package variable turnTLSTimeouts.
+//nolint:paralleltest // it sets the package variable turnTLSTimeouts and http.DefaultTransport.
 func TestTheClaudeBridgesTurnReportClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	var stderr testlog.Buffer
 	dir := t.TempDir()
@@ -27,6 +27,14 @@ func TestTheClaudeBridgesTurnReportClientRecordsATLSHandshakeTimeout(t *testing.
 		StampDir: filepath.Join(dir, "stamps"), Curl: filepath.Join(dir, "no-curl"),
 	}
 	t.Cleanup(func() { turnTLSTimeouts = previous })
+	original, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		t.Fatalf("http.DefaultTransport is a %T, not the *http.Transport this test clones", http.DefaultTransport)
+	}
+	quick := original.Clone()
+	quick.TLSHandshakeTimeout = 500 * time.Millisecond
+	http.DefaultTransport = quick
+	t.Cleanup(func() { http.DefaultTransport = original })
 	host := tlstimeouttest.Silent(t)
 	const bootToken = "invented-boot-token-not-a-secret"
 	tokenFile := filepath.Join(dir, "boot-token")

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/commitfixture"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -224,6 +225,8 @@ func TestAnUnreachableStoreLeavesTheOutcomeUnknownUntilItAnswers(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
 	log := captureLog(t, rig.pool)
+	waits := clocktest.New(time.Now())
+	rig.pool.clock = waits
 	parent := poolguard.WithTransactionTracking(context.Background())
 	child, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -272,7 +275,12 @@ func TestAnUnreachableStoreLeavesTheOutcomeUnknownUntilItAnswers(t *testing.T) {
 	if !poolguard.HoldsPooledConnection(parent) {
 		t.Fatal("the control transaction does not hold the caller's mark")
 	}
+	waits.AwaitArmed(t, "the watcher's first wait", 1)
+	waits.Advance(outcomeRetryFirst)
+	waits.AwaitArmed(t, "the watcher's wait after the store refused its read", 1)
+	rig.wantHooks(t, 0)
 	rig.fault.Refuse(false)
+	waits.Advance(2 * outcomeRetryFirst)
 
 	testwait.Eventually(t, "the watcher runs the hooks while the caller's mark holds a connection", func() bool {
 		return rig.hooks.Load() == 1
@@ -288,7 +296,9 @@ func TestAnUnreachableStoreLeavesTheOutcomeUnknownUntilItAnswers(t *testing.T) {
 		t.Fatalf("commit the control transaction: %v", err)
 	}
 
-	time.Sleep(2 * outcomeRetryFirst)
+	if armed := waits.Armed(); len(armed) != 0 {
+		t.Fatalf("the watcher waits for another read at %v after the store said the transaction committed, want none", armed)
+	}
 	rig.wantHooks(t, 1)
 	if n := logged(log, lostReplyUnknown); n != 1 {
 		t.Fatalf("the log holds %d lines %q, want 1", n, lostReplyUnknown)

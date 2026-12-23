@@ -163,6 +163,7 @@ func TestCensusRootsACommandTreeAtEachProcessUnderAProtectedOneOrAnUnlistedOne(t
 }
 
 func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
+	t.Parallel()
 	const base = 1 << 22
 	const (
 		roleInit, shim, agentPID, broker, mux     = base + 1000, base + 1001, base + 1002, base + 1003, base + 1004

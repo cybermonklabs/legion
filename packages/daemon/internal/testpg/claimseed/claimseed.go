@@ -1,9 +1,6 @@
 package claimseed
 
-import (
-	"fmt"
-	"strings"
-)
+import "fmt"
 
 const ClaimColumns = `token, project, tree, issue, role, generation, session, session_file, state, failure,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by`
@@ -37,36 +34,6 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 select distinct issue, tree, 'INFRA', 'issue', 'implementing', 1, 'in_progress', lpad(substr(issue, 7), 8, '0'), 0 from claims;
 analyze claims;
 analyze issues`
-
-const (
-	Rounds   = 20
-	Copies   = 13
-	DeadBulk = 1630000
-)
-
-func Round(r, bulk int) string {
-	var parts []string
-	if r < Copies {
-		parts = append(parts, fmt.Sprintf(`select format('%%s~%%s', token, %d), project, tree, issue, role, session, state, failure, suspended_by
-		from claims where not retired and token not like '%%~%%' and issue <> 'INFRA-0'`, r+1))
-	}
-	if bulk > 0 {
-		parts = append(parts, fmt.Sprintf(`select 'legion-infra-infra-0-bulk-' || n, 'infra', 'INFRA-0', 'INFRA-0', 'planner', '', 'retired', repeat(md5(n::text), 56), ''
-		from generate_series(%d, %d, %d) as n`, r+1, bulk, Rounds))
-	}
-	insert := ""
-	if len(parts) > 0 {
-		insert = `insert into claims (` + ClaimColumns + `)
-select token, project, tree, issue, role, 1, session, '', state, failure, 0, 0, 0, 0, suspended_by from (
-	` + strings.Join(parts, "\n\tunion all\n\t") + `
-) as dead (token, project, tree, issue, role, session, state, failure, suspended_by) order by md5(token);
-`
-	}
-	return insert + fmt.Sprintf(`update claims set generation = generation + 1
-	where token not like '%%~%%' and issue <> 'INFRA-0' and abs(hashtext(token)) %% %d = %d`, Rounds, r)
-}
-
-const DeleteDead = `delete from claims where token like '%~%' or issue = 'INFRA-0'`
 
 func Retired(count int) string {
 	return fmt.Sprintf(`insert into claims (`+ClaimColumns+`)

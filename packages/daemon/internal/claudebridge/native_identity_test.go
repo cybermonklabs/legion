@@ -310,6 +310,7 @@ func TestNativeBackgroundResultBeforeQueuedLifecycle(t *testing.T) {
 }
 
 func TestNativeInboxDeliveryIsWrittenWithANativeUUID(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	c := r.dialInbox()
 	c.writeLine(map[string]string{"id": "provided", "content": "say native identity"})
@@ -662,8 +663,10 @@ func TestNativeTakeAndStopWithdrawalAreExclusive(t *testing.T) {
 }
 
 func TestNativeForeignResultsAndStopBoundThroughRun(t *testing.T) {
+	t.Parallel()
 	for _, body := range []string{"foreign-result-queued-named", "foreign-result-queued-unnamed", "foreign-result-started-named"} {
 		t.Run(body, func(t *testing.T) {
+			t.Parallel()
 			clock := &stopClock{}
 			r := newRigOn(t, clock, "-p", "--resume", sessionID)
 			watch := r.idleWatch()
@@ -694,9 +697,11 @@ func TestNativeForeignResultsAndStopBoundThroughRun(t *testing.T) {
 }
 
 func TestNativeOwnFinalRowEndsStepThroughRun(t *testing.T) {
+	t.Parallel()
 	for _, final := range []string{"completed", "cancelled"} {
 		for _, stop := range []bool{false, true} {
 			t.Run(final+map[bool]string{false: "", true: "_with_stop"}[stop], func(t *testing.T) {
+				t.Parallel()
 				clock := &stopClock{}
 				r := newRigOn(t, clock, "-p", "--resume", sessionID)
 				watch := r.idleWatch()
@@ -731,8 +736,10 @@ func TestNativeOwnFinalRowEndsStepThroughRun(t *testing.T) {
 }
 
 func TestNativePromptAfterBackgroundFailureThroughRun(t *testing.T) {
+	t.Parallel()
 	for _, own := range append(append([]string(nil), finalStates...), "runs") {
 		t.Run(own, func(t *testing.T) {
+			t.Parallel()
 			r := newReportingRig(t, "-p", "--resume", sessionID)
 			body := "background-first failure queued " + own
 			if own == "runs" {
@@ -776,6 +783,7 @@ func TestNativePromptAfterBackgroundFailureThroughRun(t *testing.T) {
 }
 
 func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, prompt, foreign string
 		stop                  bool
@@ -789,6 +797,7 @@ func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
 		{"own_clean_stop_foreign_interrupted", "wait p-own", "aborted", true, "aborted", claim.TurnClean, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			clock := &stopClock{}
 			r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 			watch := r.idleWatch()
@@ -859,7 +868,9 @@ func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
 }
 
 func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
+	t.Parallel()
 	t.Run("prompt_own_clean_send_own_529_foreign_clean", func(t *testing.T) {
+		t.Parallel()
 		r := newReportingRig(t, "-p", "--resume", sessionID)
 		r.prompt("p1", "wait p-own")
 		r.expect("agent_start", nil)
@@ -894,6 +905,7 @@ func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("send_own_clean_foreign_529", func(t *testing.T) {
+		t.Parallel()
 		r := newReportingRig(t, "-p", "--resume", sessionID)
 		d := r.dialInbox()
 		d.person("s1", "dispatch-s1", "wait s1-own")
@@ -922,7 +934,9 @@ func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 }
 
 func TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun(t *testing.T) {
+	t.Parallel()
 	t.Run("a_newer_own_result_leaves_the_reservation_unused", func(t *testing.T) {
+		t.Parallel()
 		r := newReportingRig(t, "-p", "--resume", sessionID)
 		r.prompt("p1", "wait p-own")
 		r.expect("agent_start", nil)
@@ -953,6 +967,7 @@ func TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun(t *testing.T) 
 		r.quiet()
 	})
 	t.Run("an_exit_with_a_reservation_reports_nothing_more", func(t *testing.T) {
+		t.Parallel()
 		r := newReportingRig(t, "-p", "--resume", sessionID)
 		r.prompt("p1", "wait p-own")
 		r.expect("agent_start", nil)
@@ -995,6 +1010,7 @@ func expectNoExtraReport(t *testing.T, r *reportingRig) {
 }
 
 func TestNativeStopAtHeldInterruptedResultThroughRun(t *testing.T) {
+	t.Parallel()
 	clock := &stopClock{}
 	r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 	watch := r.idleWatch()
@@ -1024,7 +1040,9 @@ func TestNativeStopAtHeldInterruptedResultThroughRun(t *testing.T) {
 }
 
 func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
+	t.Parallel()
 	t.Run("pending_stop_own_clean", func(t *testing.T) {
+		t.Parallel()
 		clock := &stopClock{}
 		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 		watch := r.idleWatch()
@@ -1055,6 +1073,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("expired_stop_own_clean", func(t *testing.T) {
+		t.Parallel()
 		clock := &stopClock{}
 		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 		watch := r.idleWatch()
@@ -1082,6 +1101,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("pending_stop_exit", func(t *testing.T) {
+		t.Parallel()
 		clock := &stopClock{}
 		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 		watch := r.idleWatch()
@@ -1108,6 +1128,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("no_stop_keeps_error", func(t *testing.T) {
+		t.Parallel()
 		r := newReportingRig(t, "-p", "--resume", sessionID)
 		d := r.dialInbox()
 		d.deliver("waiting", "background-first aborted runs completed")
@@ -1132,6 +1153,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("clean_background_control", func(t *testing.T) {
+		t.Parallel()
 		r := newReportingRig(t, "-p", "--resume", sessionID)
 		d := r.dialInbox()
 		d.deliver("waiting", "background-first success runs completed")
@@ -1150,6 +1172,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("own_provider_failure_control", func(t *testing.T) {
+		t.Parallel()
 		clock := &stopClock{}
 		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 		watch := r.idleWatch()
@@ -1183,12 +1206,14 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 }
 
 func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
+	t.Parallel()
 	for _, expire := range []bool{false, true} {
 		name := "pending_stop_own_clean"
 		if expire {
 			name = "expired_stop_own_clean"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			clock := &stopClock{}
 			r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 			watch := r.idleWatch()
@@ -1223,6 +1248,7 @@ func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
 		})
 	}
 	t.Run("pending_stop_own_final", func(t *testing.T) {
+		t.Parallel()
 		clock := &stopClock{}
 		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 		watch := r.idleWatch()
@@ -1248,6 +1274,7 @@ func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("pending_stop_exit", func(t *testing.T) {
+		t.Parallel()
 		clock := &stopClock{}
 		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 		watch := r.idleWatch()

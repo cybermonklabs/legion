@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -38,6 +39,8 @@ const (
 )
 
 const leftBound = 10 * time.Second
+
+const leftShards = 3
 
 const leftServerPort = 5432
 
@@ -552,6 +555,7 @@ func temporaryFailure(ctx context.Context, conn *pgx.Conn) string {
 type leftRun struct {
 	name                             string
 	pooled                           bool
+	shard                            int
 	server                           leftServer
 	noRights                         string
 	admin, watcher, adminRO, console *pgx.Conn
@@ -1225,32 +1229,69 @@ func TestTheClientHoldsUnderEveryLeftSetting(t *testing.T) {
 }
 
 func runLeftSettings(t *testing.T, fixture postgresFixture) {
-	direct, pooled := &leftRun{name: "direct"}, &leftRun{name: "pooled", pooled: true}
+	var runs []*leftRun
+	for _, pooled := range []bool{false, true} {
+		for shard := range leftShards {
+			name := "direct"
+			if pooled {
+				name = "pooled"
+			}
+			runs = append(runs, &leftRun{name: fmt.Sprintf("%s-%d", name, shard+1), pooled: pooled, shard: shard})
+		}
+	}
 	t.Cleanup(func() {
-		for _, r := range []*leftRun{direct, pooled} {
+		var direct, pooled leftRun
+		for _, r := range runs {
 			if want := r.entries + r.fixed; r.cases != want {
 				t.Errorf("the %s run ran %d cases, want %d: %d entries the server has and %d fixed cases", r.name, r.cases, want, r.entries, r.fixed)
 			}
+			total := &direct
+			if r.pooled {
+				total = &pooled
+			}
+			total.cases, total.failed, total.skipped = total.cases+r.cases, total.failed+r.failed, total.skipped+r.skipped
+			total.statements, total.other = total.statements+r.statements, total.other+r.other
+			total.postgres, total.pgbouncer = cmp.Or(total.postgres, r.postgres), cmp.Or(total.pgbouncer, r.pgbouncer)
 		}
 		t.Logf("left-setting summary postgresql=%s pgbouncer=%s direct cases=%d failed=%d skipped=%d statements=%d other-name=%d "+
 			"pooled cases=%d failed=%d skipped=%d statements=%d other-name=%d", cmp.Or(direct.postgres, pooled.postgres), pooled.pgbouncer,
 			direct.cases, direct.failed, direct.skipped, direct.statements, direct.other,
 			pooled.cases, pooled.failed, pooled.skipped, pooled.statements, pooled.other)
 	})
-	for _, r := range []*leftRun{direct, pooled} {
-		t.Run(r.name, func(t *testing.T) {
+	for _, kind := range []string{"direct", "pooled"} {
+		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			has, timed := r.start(t, fixture)
-			cases, lacks, resets := leftCases(has, timed, r.pooled)
-			fixed := r.fixedCases()
-			r.entries, r.fixed = len(cases), len(fixed)
-			for _, name := range lacks {
-				t.Logf("left-setting server lacks %s", name)
+			var shards sync.WaitGroup
+			for _, r := range runs {
+				if r.pooled != (kind == "pooled") {
+					continue
+				}
+				shards.Go(func() {
+					t.Run(strconv.Itoa(r.shard+1), func(t *testing.T) {
+						has, timed := r.start(t, fixture)
+						all, lacks, resets := leftCases(has, timed, r.pooled)
+						var cases []leftCase
+						for i, c := range all {
+							if i%leftShards == r.shard {
+								cases = append(cases, c)
+							}
+						}
+						var fixed []leftFixed
+						if r.shard == 0 {
+							fixed = r.fixedCases()
+						}
+						r.entries, r.fixed = len(cases), len(fixed)
+						for _, name := range lacks {
+							t.Logf("left-setting server lacks %s", name)
+						}
+						for _, name := range resets {
+							t.Logf("left-setting pooler resets %s", name)
+						}
+						r.run(t, cases, fixed)
+					})
+				})
 			}
-			for _, name := range resets {
-				t.Logf("left-setting pooler resets %s", name)
-			}
-			r.run(t, cases, fixed)
+			shards.Wait()
 		})
 	}
 }

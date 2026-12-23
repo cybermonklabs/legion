@@ -175,6 +175,7 @@ func TestClaudePluginLayoutInventory(t *testing.T) {
 					name = strings.TrimSuffix(name, "/fresh") + "/resumed"
 				}
 				t.Run(name, func(t *testing.T) {
+					t.Parallel()
 					checkClaudePluginLayout(t, row, role, resume)
 				})
 			}

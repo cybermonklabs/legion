@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -259,8 +260,8 @@ func TestAResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheTableWroteItsSessio
 	}
 }
 
-//nolint:paralleltest // it writes the package variable resumeLookupBackoff (shortenResumeLookup), which parallel tests read.
 func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T) {
+	t.Parallel()
 	dsn, dsnFile := testdb.DSNFile(t, "legion_launcher_retry_test")
 	sessionFile := filepath.Join(t.TempDir(), "sessions", "2026-10-08T12-00-00-000Z_0003.jsonl")
 	conn, err := ompsessions.Connect(context.Background(), dsnFile)
@@ -271,7 +272,6 @@ func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T
 	if _, err := ompsessions.Import(context.Background(), conn, sessionFile, []byte("{}\n"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	shortenResumeLookup(t)
 	writeURL := func(url string) {
 		staged := dsnFile + ".staged"
 		if err := os.WriteFile(staged, []byte(url+"\n"), 0o600); err != nil {
@@ -289,27 +289,40 @@ func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	back := make(chan struct{})
-	go func() {
-		defer close(back)
-		time.Sleep(300 * time.Millisecond)
-		writeURL(dsn)
-	}()
-	_, found, err := sessionWritten(context.Background(), sessions, sessionFile)
-	if err != nil {
+	clock := clocktest.New(time.Now())
+	sessions.clock = clock
+	lookup := func() <-chan error {
+		looked := make(chan error, 1)
+		go func() {
+			_, found, err := sessionWritten(context.Background(), sessions, sessionFile)
+			closeSessions(found)
+			looked <- err
+		}()
+		return looked
+	}
+	looked := lookup()
+	armed := clock.AwaitArmed(t, "the lookup's deadline and its wait after the first attempt failed", 2)
+	writeURL(dsn)
+	clock.Set(armed[0])
+	if err := <-looked; err != nil {
 		t.Fatalf("a lookup whose database came back during the backoff = %v, want the session found", err)
 	}
-	closeSessions(found)
-	<-back
 
 	writeURL(unreachable)
-	started := time.Now()
-	_, _, err = sessionWritten(context.Background(), sessions, sessionFile)
+	deadline := clock.Now().Add(resumeLookupTimeout)
+	looked = lookup()
+	for clock.Now().Before(deadline) {
+		armed := clock.AwaitArmed(t, "the lookup's deadline and its wait after a failed attempt", 2)
+		select {
+		case err := <-looked:
+			t.Fatalf("the lookup gave up at %v with %v, want it to keep asking until %v", clock.Now(), err, deadline)
+		default:
+		}
+		clock.Set(armed[0])
+	}
+	err = <-looked
 	if err == nil || !strings.Contains(err.Error(), "resume session "+sessionFile) || !strings.Contains(err.Error(), "attempts in "+resumeLookupTimeout.String()) {
 		t.Fatalf("a lookup whose database never came back = %v, want the refusal naming the session and the attempts", err)
-	}
-	if waited := time.Since(started); waited < resumeLookupTimeout-time.Second {
-		t.Fatalf("the lookup gave up after %s, want it to keep asking for %s", waited, resumeLookupTimeout)
 	}
 }
 

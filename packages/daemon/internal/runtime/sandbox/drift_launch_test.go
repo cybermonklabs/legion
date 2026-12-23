@@ -99,6 +99,7 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var options []rigOption
 			if tc.was != nil {
 				options = append(options, withOptions(tc.was))

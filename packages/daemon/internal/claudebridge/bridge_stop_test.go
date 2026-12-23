@@ -148,8 +148,10 @@ func (r *rig) startWatchedPrompt(w *inboxClient, body string) string {
 }
 
 func TestTheBridgeTellsClaudeCodeItReadsAStopLine(t *testing.T) {
+	t.Parallel()
 	for _, inherited := range []string{"", "/different/inbox.sock"} {
 		t.Run("inherited="+inherited, func(t *testing.T) {
+			t.Parallel()
 			r := newRigWithEnv(t, []string{"LEGION_CLAUDE_INBOX_STOP=" + inherited}, "--resume", sessionID)
 			r.sawInput(`"subtype":"initialize"`)
 			path := inboxPathOf(t, r)
@@ -161,6 +163,7 @@ func TestTheBridgeTellsClaudeCodeItReadsAStopLine(t *testing.T) {
 }
 
 func TestALineWithNoKindIsADeliveryWhateverElseItCarries(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "--resume", sessionID)
 	c := r.dialInbox()
 	c.writeLine(map[string]string{"id": "delivery", "content": "say legacy shape", "message": "dispatch-id", "unknown": "ignored"})
@@ -173,8 +176,10 @@ func TestALineWithNoKindIsADeliveryWhateverElseItCarries(t *testing.T) {
 }
 
 func TestAStopLineInEachBridgeState(t *testing.T) {
+	t.Parallel()
 	for _, command := range []bool{false, true} {
 		t.Run(fmt.Sprintf("idle command=%t", command), func(t *testing.T) {
+			t.Parallel()
 			var env []string
 			if command {
 				env = append(env, "FAKE_CLAUDE_OPEN_COMMAND=idle")
@@ -198,6 +203,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 		})
 	}
 	t.Run("another turn runs", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t, "--resume", sessionID)
 		w := r.idleWatch()
 		r.prompt("first", "say first")
@@ -217,6 +223,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 		r.expectInterrupts(0)
 	})
 	t.Run("self-started", func(t *testing.T) {
+		t.Parallel()
 		r := newRigWithEnv(t, []string{"FAKE_CLAUDE_SELF_STARTED=interrupt-self-started.jsonl"}, "--resume", sessionID)
 		w := r.idleWatch()
 		r.release("self-start")
@@ -232,6 +239,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 		r.expectInterrupts(1)
 	})
 	t.Run("shim holds Claude output", func(t *testing.T) {
+		t.Parallel()
 		clock := &stopClock{}
 		r := startRig(t, []string{"FAKE_CLAUDE_STOP_BURST=1"}, clock, "--resume", sessionID)
 		turn := r.beginStopPrompt(toolStop)
@@ -250,6 +258,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 		r.endPrompt("prompt", true)
 	})
 	t.Run("result already written while the shim is behind", func(t *testing.T) {
+		t.Parallel()
 		r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 		turn := r.beginStopPrompt("stop-backpressure")
 		r.logged("Claude Code's output waits")
@@ -267,6 +276,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 }
 
 func TestADeferredStopWaitsForTheLineClaudeCodeIsWriting(t *testing.T) {
+	t.Parallel()
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	turn := r.beginStopPrompt("stop-split-result")
 	r.logged("Claude Code's output waits")
@@ -322,9 +332,17 @@ func testEarlyStop(t *testing.T, command bool) {
 }
 
 func TestAStopBeforeTheStepsInitIsWrittenAgainAtThatInit(t *testing.T) {
-	t.Run("a dropped interrupt is written again at the step's init", func(t *testing.T) { testEarlyStop(t, false) })
-	t.Run("command init is not the step's", func(t *testing.T) { testEarlyStop(t, true) })
+	t.Parallel()
+	t.Run("a dropped interrupt is written again at the step's init", func(t *testing.T) {
+		t.Parallel()
+		testEarlyStop(t, false)
+	})
+	t.Run("command init is not the step's", func(t *testing.T) {
+		t.Parallel()
+		testEarlyStop(t, true)
+	})
 	t.Run("a result disarms the retry", func(t *testing.T) {
+		t.Parallel()
 		r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 		turn := r.beginStopPrompt("stop-no-init")
 		c := r.requestStop("stop", turn)
@@ -338,6 +356,7 @@ func TestAStopBeforeTheStepsInitIsWrittenAgainAtThatInit(t *testing.T) {
 		r.expectInterrupts(1)
 	})
 	t.Run("a timeout disarms the retry", func(t *testing.T) {
+		t.Parallel()
 		clock := &stopClock{}
 		r := newRigOn(t, clock, "--resume", sessionID)
 		turn := r.beginStopPrompt("stoppable interrupt-dropped-before-init.jsonl")
@@ -371,6 +390,7 @@ func testAbortedResult(t *testing.T, body string, interrupts int) {
 }
 
 func TestAStopIsAnsweredStoppedOnlyAtTheAbortedResult(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		file       string
 		interrupts int
@@ -379,11 +399,15 @@ func TestAStopIsAnsweredStoppedOnlyAtTheAbortedResult(t *testing.T) {
 		{"interrupt-race-success.jsonl", 1}, {"interrupt-in-stop-hook.jsonl", 1},
 		{"interrupt-before-prompt-check.jsonl", 2},
 	} {
-		t.Run(tc.file, func(t *testing.T) { testAbortedResult(t, "stoppable "+tc.file, tc.interrupts) })
+		t.Run(tc.file, func(t *testing.T) {
+			t.Parallel()
+			testAbortedResult(t, "stoppable "+tc.file, tc.interrupts)
+		})
 	}
 }
 
 func TestAStoppedTurnEndsOnceWithNoProviderFailure(t *testing.T) {
+	t.Parallel()
 	r := newReportingRig(t, "--resume", sessionID)
 	turn := r.beginStopPrompt(toolStop)
 	c := r.requestStop("stop", turn)
@@ -421,8 +445,10 @@ func TestAStoppedTurnEndsOnceWithNoProviderFailure(t *testing.T) {
 }
 
 func TestAStopWithdrawsThePersonsDeliveriesItHeld(t *testing.T) {
+	t.Parallel()
 	for _, person := range []bool{true, false} {
 		t.Run(fmt.Sprintf("taking is a person=%t", person), func(t *testing.T) {
+			t.Parallel()
 			r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 			w, inbox := r.idleWatch(), r.dialInbox()
 			if person {
@@ -457,6 +483,7 @@ func TestAStopWithdrawsThePersonsDeliveriesItHeld(t *testing.T) {
 }
 
 func TestAStopLeavesAnAgentsDeliveryToStartTheNextTurn(t *testing.T) {
+	t.Parallel()
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	w := r.idleWatch()
 	turn := r.startWatchedPrompt(w, toolStop)
@@ -480,6 +507,7 @@ func TestAStopLeavesAnAgentsDeliveryToStartTheNextTurn(t *testing.T) {
 }
 
 func TestADeliveryAfterTheStopLineIsNotTheStops(t *testing.T) {
+	t.Parallel()
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	turn := r.beginStopPrompt(toolStop)
 	inbox := r.dialInbox()
@@ -502,8 +530,10 @@ func TestADeliveryAfterTheStopLineIsNotTheStops(t *testing.T) {
 }
 
 func TestAStepThatEndsBeforeTheInterruptTakes(t *testing.T) {
+	t.Parallel()
 	for _, queue := range []string{"none", "person", "agent"} {
 		t.Run(queue, func(t *testing.T) {
+			t.Parallel()
 			r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 			w := r.idleWatch()
 			turn := r.startWatchedPrompt(w, "stop-no-init")
@@ -543,6 +573,7 @@ func TestAStepThatEndsBeforeTheInterruptTakes(t *testing.T) {
 		})
 	}
 	t.Run("provider failure keeps its outcome", func(t *testing.T) {
+		t.Parallel()
 		r := newReportingRig(t, "--resume", sessionID)
 		turn := r.beginStopPrompt("stop-provider")
 		inbox := r.dialInbox()
@@ -564,6 +595,7 @@ func TestAStepThatEndsBeforeTheInterruptTakes(t *testing.T) {
 		}
 	})
 	t.Run("a self-started turn keeps its queue", func(t *testing.T) {
+		t.Parallel()
 		r := startRig(t, []string{"FAKE_CLAUDE_SELF_STARTED=ends-by-itself"}, &stopClock{}, "--resume", sessionID)
 		w := r.idleWatch()
 		r.release("self-start")
@@ -589,8 +621,10 @@ func TestAStepThatEndsBeforeTheInterruptTakes(t *testing.T) {
 }
 
 func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
+	t.Parallel()
 	for _, backpressure := range []bool{false, true} {
 		t.Run(fmt.Sprintf("backpressure=%t", backpressure), func(t *testing.T) {
+			t.Parallel()
 			clock := &stopClock{}
 			r := newRigOn(t, clock, "--resume", sessionID)
 			body := "stop-no-init"
@@ -634,6 +668,7 @@ func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
 }
 
 func TestASecondStopOfATurnGetsTheFirstsAnswer(t *testing.T) {
+	t.Parallel()
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	turn := r.beginStopPrompt(toolStop)
 	c := r.requestStop("first", turn)
@@ -648,6 +683,7 @@ func TestASecondStopOfATurnGetsTheFirstsAnswer(t *testing.T) {
 }
 
 func TestAStopLineIsAnsweredOnItsOwnConnection(t *testing.T) {
+	t.Parallel()
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	turn := r.beginStopPrompt(toolStop)
 	d := r.dialInbox()
@@ -665,8 +701,10 @@ func TestAStopLineIsAnsweredOnItsOwnConnection(t *testing.T) {
 }
 
 func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
+	t.Parallel()
 	for _, delivery := range []bool{true, false} {
 		t.Run(fmt.Sprintf("delivery=%t", delivery), func(t *testing.T) {
+			t.Parallel()
 			r := newRigWithEnv(t, []string{"FAKE_CLAUDE_INITIALIZE=before-user"}, "--resume", sessionID)
 			a, b := r.idleWatch(), r.watch("second")
 			b.turnState("second", false)
@@ -704,6 +742,7 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 		})
 	}
 	t.Run("self-started", func(t *testing.T) {
+		t.Parallel()
 		r := newRigWithEnv(t, []string{"FAKE_CLAUDE_SELF_STARTED=interrupt-self-started.jsonl"}, "--resume", sessionID)
 		a, b := r.idleWatch(), r.watch("second")
 		b.turnState("second", false)
@@ -723,6 +762,7 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 		b.turnState("second", false)
 	})
 	t.Run("a closed watch releases its connection", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t, "--resume", sessionID)
 		w := r.idleWatch()
 		_ = w.conn.Close()
@@ -732,6 +772,7 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 		r.endPrompt("next", false)
 	})
 	t.Run("an unread watch cannot hold shutdown", func(t *testing.T) {
+		t.Parallel()
 		clock := &stopClock{}
 		r := newRigOn(t, clock, "--resume", sessionID)
 		w := r.watch(strings.Repeat("w", 1<<20))
@@ -755,6 +796,7 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 		}
 	})
 	t.Run("a lagging watch is disconnected during the session", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t, "--resume", sessionID)
 		w := r.watch(strings.Repeat("w", 1<<20))
 		r.logged("turn watch subscribed")
@@ -774,6 +816,7 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 }
 
 func TestAnInboxLineOfAnUnknownKindIsRefused(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "--resume", sessionID)
 	c := r.dialInbox()
 	c.writeLine(map[string]string{"id": "other", "kind": "other", "content": "say not a delivery"})
@@ -784,6 +827,7 @@ func TestAnInboxLineOfAnUnknownKindIsRefused(t *testing.T) {
 }
 
 func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "--resume", sessionID)
 	turn := r.beginStopPrompt("wait finish")
 	c := r.dialInbox()
@@ -810,6 +854,7 @@ func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 }
 
 func TestTheBridgeStillRefusesClaudeCodesControlRequests(t *testing.T) {
+	t.Parallel()
 	r := startRig(t, []string{"FAKE_CLAUDE_CONTROL_ON_STOP=1"}, &stopClock{}, "--resume", sessionID)
 	turn := r.beginStopPrompt(toolStop)
 	c := r.requestStop("stop", turn)
@@ -823,6 +868,7 @@ func TestTheBridgeStillRefusesClaudeCodesControlRequests(t *testing.T) {
 }
 
 func TestAStopWhenClaudeCodeHasExitedIsAnError(t *testing.T) {
+	t.Parallel()
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	turn := r.beginStopPrompt(toolStop)
 	c := r.requestStop("exited", turn)
@@ -833,8 +879,10 @@ func TestAStopWhenClaudeCodeHasExitedIsAnError(t *testing.T) {
 }
 
 func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"hold", "error", "timeout", "fresh"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			clock := &stopClock{}
 			env, flag := []string{"FAKE_CLAUDE_INITIALIZE=" + mode}, "--resume"
 			if mode == "fresh" {
@@ -894,6 +942,7 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 		})
 	}
 	t.Run("first delivery stopped before the prompt check", func(t *testing.T) {
+		t.Parallel()
 		r := startRig(t, []string{"FAKE_CLAUDE_INITIALIZE=hold"}, &stopClock{}, "--resume", sessionID)
 		w, inbox := r.idleWatch(), r.dialInbox()
 		inbox.person("first", "dispatch-first", "stoppable resume-initialize.jsonl")

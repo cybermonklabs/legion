@@ -12,6 +12,7 @@ import (
 const rolledBackBusyWords = "Agent is already processing a turn; the Claude Code bridge takes a prompt only between turns"
 
 func TestTheBridgesBusyRefusalCarriesTheBusyCodeAndTheEarlierWords(t *testing.T) {
+	t.Parallel()
 	decode := func(t *testing.T, frame map[string]any) shimwire.Response {
 		t.Helper()
 		line, err := json.Marshal(frame)

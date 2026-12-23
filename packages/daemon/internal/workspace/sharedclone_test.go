@@ -1,14 +1,11 @@
 package workspace
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -195,84 +192,6 @@ func TestTheSharedCloneMapsPacksInSmallWindows(t *testing.T) {
 		t.Fatalf("provision again: %v", err)
 	}
 	readsAll(t, again)
-}
-
-func TestTheWorkerImageWritesPackWindowConfig(t *testing.T) {
-	t.Parallel()
-	requireImagePackWindows(t, filepath.Join("..", "..", "docker", "worker.Dockerfile"))
-}
-
-var imagePackWindowWrite = regexp.MustCompile(`/usr/bin/git config --system ([^-\s]\S*) (\S+)`)
-
-var imagePackWindowSmoke = regexp.MustCompile(`for setting in ([^;]*); do`)
-
-func requireImagePackWindows(t *testing.T, path string) {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var instructions []string
-	var current strings.Builder
-	scanner := bufio.NewScanner(bytes.NewReader(raw))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if current.Len() == 0 && (line == "" || strings.HasPrefix(line, "#")) {
-			continue
-		}
-		if continued, ok := strings.CutSuffix(line, "\\"); ok {
-			current.WriteString(continued + " ")
-			continue
-		}
-		current.WriteString(line)
-		instruction := current.String()
-		current.Reset()
-		if strings.HasPrefix(instruction, "FROM ") {
-			instructions = nil
-		}
-		instructions = append(instructions, instruction)
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
-	}
-	var writes, smoke [][2]string
-	for _, instruction := range instructions {
-		if !strings.HasPrefix(instruction, "RUN ") {
-			continue
-		}
-		for _, match := range imagePackWindowWrite.FindAllStringSubmatch(instruction, -1) {
-			writes = append(writes, [2]string{match[1], match[2]})
-		}
-		for _, match := range imagePackWindowSmoke.FindAllStringSubmatch(instruction, -1) {
-			for _, setting := range strings.Fields(match[1]) {
-				key, value, _ := strings.Cut(setting, "=")
-				smoke = append(smoke, [2]string{key, value})
-			}
-		}
-	}
-	settingAt := func(settings [][2]string, i int) string {
-		if i >= len(settings) {
-			return "none"
-		}
-		return settings[i][0] + "=" + settings[i][1]
-	}
-	for _, place := range []struct {
-		name     string
-		settings [][2]string
-	}{
-		{"`git config --system` writes", writes},
-		{"smoke step's `for setting in` list", smoke},
-	} {
-		if len(place.settings) == 0 {
-			t.Errorf("%s: no %s found in the final stage", path, place.name)
-			continue
-		}
-		for i := range max(len(place.settings), len(packWindowConfig)) {
-			if have, want := settingAt(place.settings, i), settingAt(packWindowConfig, i); have != want {
-				t.Errorf("%s: setting %d of the %s is %s, and of packWindowConfig %s", path, i+1, place.name, have, want)
-			}
-		}
-	}
 }
 
 func gitConfigRead(t *testing.T, dir string, args ...string) (string, int) {

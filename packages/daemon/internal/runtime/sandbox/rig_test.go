@@ -47,6 +47,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -966,7 +967,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
 	opened := g.openedWatches()
 	if g.prober {
-		p, err := newProber(ctx, g.clients, opts)
+		p, err := newProber(ctx, g.clients, opts, clock.Real())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -987,7 +988,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	g.awaitWatches(opened)
 	if !g.noController {
-		go g.control()
+		go g.control(g.trackerChanges())
 	}
 	return g
 }
@@ -1206,11 +1207,12 @@ func (g *rig) clearActions() {
 	g.actions = nil
 }
 
-func (g *rig) control() {
+func (g *rig) control(changed <-chan struct{}) {
 	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
 	terminating := map[types.UID]time.Time{}
 	services := map[string]types.UID{}
+	settled, settledHold := false, false
 	for {
 		select {
 		case <-g.ctx.Done():
@@ -1218,20 +1220,62 @@ func (g *rig) control() {
 		case <-tick.C:
 		}
 		pass := g.started.Add(1)
-		g.reconcile(g.hold.Load(), terminating, services)
+		hold := g.hold.Load()
+		select {
+		case <-changed:
+			settled = false
+		default:
+		}
+		if !settled || hold != settledHold || len(terminating) > 0 {
+			settled, settledHold = g.reconcile(hold, terminating, services), hold
+		}
 		g.passed.Store(pass)
 	}
 }
 
-func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services map[string]types.UID) {
+func (g *rig) trackerChanges() <-chan struct{} {
+	g.t.Helper()
+	changed := make(chan struct{}, 1)
+	for _, watched := range []struct {
+		tracker k8stesting.ObjectTracker
+		gvr     schema.GroupVersionResource
+	}{{g.dyn.Tracker(), sandboxGVR}, {g.kube.Tracker(), podsGVR}, {g.kube.Tracker(), servicesGVR}} {
+		w, err := watched.tracker.Watch(watched.gvr, testNamespace)
+		if err != nil {
+			g.t.Fatal(err)
+		}
+		go func() {
+			defer w.Stop()
+			for {
+				select {
+				case <-g.ctx.Done():
+					return
+				case _, ok := <-w.ResultChan():
+					if !ok {
+						return
+					}
+					select {
+					case changed <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}()
+	}
+	return changed
+}
+
+func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services map[string]types.UID) bool {
 	list, err := g.dyn.Tracker().List(sandboxGVR, sandboxGVR.GroupVersion().WithKind("Sandbox"), testNamespace)
 	if err != nil {
-		return
+		return false
 	}
 	items, _ := list.(*unstructured.UnstructuredList)
 	if items == nil {
-		return
+		return false
 	}
+	settled := true
+	seen := map[types.UID]bool{}
 	live := map[types.UID]bool{}
 	for i := range items.Items {
 		s, err := decodeSandbox(&items.Items[i])
@@ -1247,6 +1291,9 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 			}
 		}
 		pod := g.pod(s.Name)
+		if pod != nil {
+			seen[pod.UID] = true
+		}
 		owned := ownedBy(pod, s.UID)
 		switch {
 		case owned && pod.DeletionTimestamp != nil:
@@ -1259,15 +1306,20 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 				g.update(pod, func(p *corev1.Pod) { now := metav1.Now(); p.DeletionTimestamp = &now })
 			}
 		case s.mode() == modeSuspended && pod == nil:
-			g.reportSuspended(s, items.GetResourceVersion())
+			settled = g.reportSuspended(s, items.GetResourceVersion()) && settled
 		case s.mode() == modeRunning && pod == nil && !hold && g.stillMode(s, modeRunning):
 			if g.beforePodCreate != nil {
 				g.beforePodCreate(s)
 				if g.ctx.Err() != nil {
-					return
+					return false
 				}
 			}
 			g.createPod(s)
+		}
+	}
+	for uid := range terminating {
+		if !seen[uid] {
+			delete(terminating, uid)
 		}
 	}
 	for name, uid := range services {
@@ -1276,6 +1328,7 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 			delete(services, name)
 		}
 	}
+	return settled
 }
 
 func (g *rig) stillMode(s *sandbox, mode string) bool {
@@ -1283,12 +1336,12 @@ func (g *rig) stillMode(s *sandbox, mode string) bool {
 	return current != nil && current.UID == s.UID && current.DeletionTimestamp == nil && current.mode() == mode
 }
 
-func (g *rig) reportSuspended(s *sandbox, listVersion string) {
+func (g *rig) reportSuspended(s *sandbox, listVersion string) bool {
 	if c := s.condition(conditionSuspended); c != nil && c.Status == metav1.ConditionTrue {
-		return
+		return true
 	}
 	if !g.dyn.TryLock() {
-		return
+		return false
 	}
 	defer g.dyn.Unlock()
 	g.trackerEdits.Lock()
@@ -1296,21 +1349,21 @@ func (g *rig) reportSuspended(s *sandbox, listVersion string) {
 	tracker := g.dyn.Tracker()
 	object, err := tracker.Get(sandboxGVR, testNamespace, s.Name)
 	if err != nil {
-		return
+		return true
 	}
 	u := object.(*unstructured.Unstructured)
 	if u.GetUID() != s.UID || u.GetGeneration() != s.Generation || u.GetDeletionTimestamp() != nil {
-		return
+		return true
 	}
 	mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode")
 	if mode != modeSuspended {
-		return
+		return true
 	}
 	var status sandboxStatus
 	if fields, ok := u.Object["status"].(map[string]any); ok {
 		if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(fields, &status); err != nil {
 			g.t.Errorf("read Sandbox %s status: %v", s.Name, err)
-			return
+			return true
 		}
 	}
 	if !meta.SetStatusCondition(&status.Conditions, metav1.Condition{
@@ -1318,18 +1371,19 @@ func (g *rig) reportSuspended(s *sandbox, listVersion string) {
 		LastTransitionTime: metav1.NewTime(*g.now.Load()), Reason: "PodTerminated",
 		Message: "Pod has been terminated. Sandbox is suspended",
 	}) {
-		return
+		return true
 	}
 	fields, err := k8sruntime.DefaultUnstructuredConverter.ToUnstructured(&status)
 	if err != nil {
 		g.t.Errorf("encode Sandbox %s status: %v", s.Name, err)
-		return
+		return true
 	}
 	u.Object["status"] = fields
 	u.SetResourceVersion(listVersion)
 	if err := tracker.Update(sandboxGVR, u, testNamespace); err != nil && !apierrors.IsNotFound(err) {
 		g.t.Errorf("report Sandbox %s suspended: %v", s.Name, err)
 	}
+	return true
 }
 
 func (g *rig) setHold(on bool) {

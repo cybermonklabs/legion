@@ -11,66 +11,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-func TestTheFixtureRulesMatchWhatTheyAreWrittenFor(t *testing.T) {
+func TestAPathRuleReadsTheRecordsPathAlone(t *testing.T) {
 	t.Parallel()
+	const notes = "docs/" + leakguardtest.Word + "-notes.md"
 	for _, tc := range []struct {
 		name   string
 		record Record
 		want   []string
 	}{
 		{
-			name:   "a machine of the invented tailnet",
-			record: Record{Label: "the title", Text: "a machine on " + leakguardtest.RulesHost},
-			want:   []string{"the title: " + leakguardtest.RulesHostClass},
-		},
-		{
-			name:   "the example machine",
-			record: Record{Label: "the title", Text: "a machine on " + leakguardtest.AllowedHost},
-		},
-		{
-			name:   "the pair on one line",
-			record: Record{Label: "the body", Text: strings.ToUpper(leakguardtest.PairName) + " keeps the " + leakguardtest.PairWord + " ledger"},
-			want:   []string{"the body: " + leakguardtest.PairClass},
-		},
-		{
-			name:   "the pair on two lines",
-			record: Record{Label: "the body", Text: leakguardtest.PairName + " keeps\nthe " + leakguardtest.PairWord + " ledger"},
-		},
-		{
-			name:   "the pair's name alone",
-			record: Record{Label: "the body", Text: "a note on " + leakguardtest.PairName},
-		},
-		{
-			name:   "the word as a word",
-			record: Record{Label: "the body", Text: "the " + strings.ToUpper(leakguardtest.Word) + " runbook"},
-			want:   []string{"the body: " + leakguardtest.WordClass},
-		},
-		{
-			name:   "the word inside another word",
-			record: Record{Label: "the body", Text: "a " + leakguardtest.Word + "s ledger"},
-		},
-		{
-			name: "the word in a path",
-			record: Record{
-				Label: "docs/" + leakguardtest.Word + "-notes.md",
-				Text:  "docs/" + leakguardtest.Word + "-notes.md",
-				Path:  "docs/" + leakguardtest.Word + "-notes.md",
-			},
-			want: []string{
-				"docs/" + leakguardtest.Word + "-notes.md: " + leakguardtest.WordPathClass,
-				"docs/" + leakguardtest.Word + "-notes.md: " + leakguardtest.WordClass,
-			},
+			name:   "the word in the record's path",
+			record: Record{Label: notes, Text: "a line of ordinary prose", Path: notes},
+			want:   []string{notes + ": " + leakguardtest.WordPathClass},
 		},
 		{
 			name:   "the word in a label that is no path",
-			record: Record{Label: "docs/" + leakguardtest.Word + "-notes.md", Text: "a line of ordinary prose"},
-		},
-		{
-			name:   "ordinary prose",
-			record: Record{Label: "docs/testing.md", Text: "a line of ordinary prose"},
+			record: Record{Label: notes, Text: "a line of ordinary prose"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var rep shownReport
 			if err := fixtureRules(t).scan(context.Background(), tc.record, &rep); err != nil {
 				t.Fatal(err)

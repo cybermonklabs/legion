@@ -3,6 +3,7 @@ package claudebridge
 import "testing"
 
 func TestInterruptedResultNeverReportsCompleted(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "replay interrupt-race-success.jsonl")
 	r.open()

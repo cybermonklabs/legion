@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func stopBound(t *testing.T, err error) time.Duration {
@@ -177,6 +179,115 @@ func whenWritten(ctx context.Context, path string, then func()) {
 			}
 		}
 	}()
+}
+
+type heldGhBound struct {
+	made   chan struct{}
+	bound  time.Duration
+	madeAt time.Time
+	pass   func(cause error)
+}
+
+func holdGhReadBound(rig *transportRig) *heldGhBound {
+	held := &heldGhBound{made: make(chan struct{})}
+	var taken atomic.Bool
+	rig.guard.ghReadDeadline = func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		if !taken.CompareAndSwap(false, true) {
+			return context.WithTimeout(parent, bound)
+		}
+		ctx, pass, cancel := testwait.StandInDeadline(parent)
+		held.bound, held.madeAt, held.pass = bound, time.Now(), pass
+		close(held.made)
+		return ctx, cancel
+	}
+	return held
+}
+
+func (h *heldGhBound) isMade() bool {
+	select {
+	case <-h.made:
+		return true
+	default:
+		return false
+	}
+}
+
+type heldRead struct {
+	bound            time.Duration
+	madeAt, passedAt time.Time
+	visibility       Visibility
+	err              error
+}
+
+func readHeld(t *testing.T, rig *transportRig, passAt, fact string, read func() (Visibility, error)) heldRead {
+	t.Helper()
+	held := holdGhReadBound(rig)
+	var r heldRead
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.visibility, r.err = read()
+	}()
+	waitBeforeAnswer := func(what string, so func() bool) {
+		testwait.Eventually(t, what, func() bool {
+			select {
+			case <-done:
+				if !so() {
+					t.Fatalf("the read answered %q, %v before %s", r.visibility, r.err, what)
+				}
+				return true
+			default:
+				return so()
+			}
+		})
+	}
+	waitBeforeAnswer("the guard's bound on gh's REST read", held.isMade)
+	r.bound, r.madeAt = held.bound, held.madeAt
+	if passAt != "" {
+		waitBeforeAnswer(fact, func() bool {
+			_, err := os.Stat(passAt)
+			return err == nil
+		})
+		r.passedAt = time.Now()
+		held.pass(nil)
+	}
+	testwait.Receive(t, "the visibility read's answer", done)
+	return r
+}
+
+func readWhole(t *testing.T, rig *transportRig, passAt, fact string, read func() (Visibility, error)) heldRead {
+	t.Helper()
+	r := readHeld(t, rig, passAt, fact, read)
+	if r.bound != ghReadBound {
+		t.Errorf("the guard bounded gh's read at %s, want its whole ghReadBound, %s", r.bound, ghReadBound)
+	}
+	return r
+}
+
+type ghReadHold int
+
+const (
+	heldWhole ghReadHold = iota + 1
+	noneMade
+)
+
+func readHolding(t *testing.T, rig *transportRig, hold ghReadHold, passAt, fact string, read func() (Visibility, error)) (Visibility, error) {
+	t.Helper()
+	if hold == heldWhole {
+		r := readWhole(t, rig, passAt, fact, read)
+		return r.visibility, r.err
+	}
+	var held *heldGhBound
+	if hold == noneMade {
+		held = holdGhReadBound(rig)
+	}
+	var visibility Visibility
+	var err error
+	answered(t, "the visibility read's answer", func() { visibility, err = read() })
+	if held != nil && held.isMade() {
+		t.Errorf("the guard bounded gh's read at %s, want no bound of its own", held.bound)
+	}
+	return visibility, err
 }
 
 type deadlineOnceStarted struct {

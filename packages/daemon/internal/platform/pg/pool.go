@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -54,6 +55,7 @@ type Pool struct {
 	log      *slog.Logger
 	refused  refusalSites
 	counts   classCounters
+	clock    clock.Clock
 }
 
 func Wrap(pool *pgxpool.Pool, opts ...Option) *Pool {

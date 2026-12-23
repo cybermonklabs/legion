@@ -62,6 +62,7 @@ func holdsSetModel(t *testing.T, frames []map[string]any, want string) {
 }
 
 func TestTheBridgeEndsEachResponseOfBackgroundTurnOnce(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundTurn)
 	frames := framesThrough(r, 2, "agent_end")
@@ -78,6 +79,7 @@ func TestTheBridgeEndsEachResponseOfBackgroundTurnOnce(t *testing.T) {
 }
 
 func TestARefusalTurnEndsOnlyTheResponseAModelWrote(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "replay refusal-turn.jsonl")
 	frames := framesThrough(r, 1, "prompt_result")
@@ -102,6 +104,7 @@ func TestARefusalTurnEndsOnlyTheResponseAModelWrote(t *testing.T) {
 }
 
 func TestASubagentLineEndsNoResponse(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "replay subagent-turn.jsonl")
 	frames := framesThrough(r, 1, "prompt_result")
@@ -118,6 +121,7 @@ func TestASubagentLineEndsNoResponse(t *testing.T) {
 }
 
 func TestAResponseThatAToolResultSplitsEndsOnce(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundDuringPrompt)
 	if answers := answersOf(framesThrough(r, 1, "prompt_result")); len(answers) != 2 {
@@ -126,6 +130,7 @@ func TestAResponseThatAToolResultSplitsEndsOnce(t *testing.T) {
 }
 
 func TestACommandsInitBeforeAnyTurnNamesTheSetModel(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "replay command-init-first.jsonl")
 	holdsSetModel(t, framesThrough(r, 1, "prompt_result"), "anthropic/claude-command-stand-in")

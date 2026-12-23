@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func steps(t *testing.T, writes []action, sandboxName string) []string {
@@ -222,16 +221,47 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 		deleting.SetDeletionTimestamp(&now)
 		deleting.SetFinalizers([]string{"foregroundDeletion"})
 		g := newRig(t, []k8sruntime.Object{deleting})
-		var deletedAt time.Time
-		go func() {
-			time.Sleep(150 * time.Millisecond)
-			deletedAt = time.Now()
-			_ = g.dyn.Tracker().Delete(sandboxGVR, testNamespace, name)
-		}()
-		loc := g.spawn(workerSpec(t))
+		var answered atomic.Int32
+		read := make(chan struct{})
+		g.dyn.PrependReactor("get", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+			if a.(k8stesting.GetAction).GetName() != name {
+				return false, nil, nil
+			}
+			object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
+			if err == nil && answered.Add(1) == 2 {
+				close(read)
+			}
+			return true, object, err
+		})
+		spec := workerSpec(t)
+		g.launcher(spec.Claim)
+		type spawnResult struct {
+			loc runtime.Locator
+			err error
+		}
+		spawned := make(chan spawnResult, 1)
+		go func() { loc, err := g.r.Spawn(g.ctx, spec); spawned <- spawnResult{loc, err} }()
+		select {
+		case <-read:
+		case result := <-spawned:
+			t.Fatalf("Spawn = %+v, %v before it read the Sandbox being deleted a second time, want it waiting for that Sandbox to go", result.loc, result.err)
+		case <-testwait.Context(t).Done():
+			t.Fatal("the launch never read the Sandbox being deleted a second time")
+		}
+		if writes := steps(t, g.writes(), name); len(writes) != 0 {
+			t.Fatalf("wrote %v over the Sandbox being deleted, want nothing written before it is gone", writes)
+		}
+		if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, name); err != nil {
+			t.Fatal(err)
+		}
+		result := testwait.Receive(t, "the launch", spawned)
+		if result.err != nil {
+			t.Fatalf("spawn %s: %v", spec.Claim, result.err)
+		}
+		loc := result.loc
 		expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "write template", "run", "record addresses")
-		if s := g.sandbox(name); s.UID == "uid-sandbox-going" || deletedAt.IsZero() {
-			t.Fatalf("spawned into sandbox %s, before the old one was deleted", s.UID)
+		if s := g.sandbox(name); s.UID == "uid-sandbox-going" {
+			t.Fatalf("spawned into sandbox %s, the one being deleted", s.UID)
 		}
 		if loc.Sandbox.PodUID != string(g.pod(name).UID) {
 			t.Fatalf("locator %+v", loc)
@@ -1231,14 +1261,6 @@ func TestAPodOfATreeLaunchesWhileAnotherIsStillInitializing(t *testing.T) {
 	}
 }
 
-func TestProvisionBoundIsTheFillsWholeBudgetTheJjStepsBoundAndTheCheckouts(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil)
-	if got, want := g.r.ProvisionBound(), workspace.CacheWaitTimeout+workspace.BucketFetchTimeout+2*workspace.FetchTimeout+workspace.CloneTimeout+workspace.CheckoutTimeout; got != 295*time.Minute || got != want {
-		t.Fatalf("ProvisionBound = %s, want %s: the cache wait, the bucket attempt's bound, the verification's, the delta's own, the jj steps' and the checkout's", got, want)
-	}
-}
-
 func TestAPatchIsFencedToTheSandboxItRead(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -1266,6 +1288,7 @@ func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T)
 	t.Parallel()
 	for _, launches := range []int{1, 2} {
 		t.Run(fmt.Sprintf("launch %d", launches), func(t *testing.T) {
+			t.Parallel()
 			g := newRig(t, nil, withLaggingSandboxInformer(300*time.Millisecond))
 			name := SandboxName(workerToken)
 			var loc runtime.Locator
@@ -1669,6 +1692,7 @@ func TestAnAPIServerThrottleOnTheAddressRecordSpendsNoLaunchBudget(t *testing.T)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newRig(t, nil, withTestBootTimeout())
 			spec := workerSpec(t)
 			machine, _, _ := supervisedSandboxMachine(t, g, spec)

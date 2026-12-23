@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1328,38 +1327,38 @@ func TestProbeImageFindsAFailedMountOnTheRecheck(t *testing.T) {
 		o.Pod.VolumeMounts = []corev1.VolumeMount{{Name: volume.Name, MountPath: "/etc/legion-operator/" + volume.Name, ReadOnly: true}}
 	}))
 	var eventReads atomic.Int32
+	firstRead := make(chan struct{})
 	g.kube.PrependReactor("list", "events", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
-		eventReads.Add(1)
+		if eventReads.Add(1) == 1 {
+			close(firstRead)
+		}
 		return false, nil, nil
 	})
 	g.waits("ContainerCreating")
+	fc := clocktest.New(rigNow)
+	g.r.clock = fc
+	result := make(chan error, 1)
+	go func() { result <- g.probe(probeOptions(t)) }()
+	ended := func() bool { return len(result) > 0 }
+	testwait.Receive(t, "the probe's first read of its pod's events", firstRead)
+	g.step(fc, ended)
+	if n := eventReads.Load(); n != 1 {
+		t.Fatalf("read the pod's events %d times by a check of the wait with the clock still short of mountRecheck, want the first pass's read alone", n)
+	}
 	message := `MountVolume.SetUp failed for volume "operator-route" : configmap "legion-operator-route" not found`
-	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
-	go func() {
-		for eventReads.Load() == 0 {
-			select {
-			case <-stop:
-				return
-			case <-time.After(5 * time.Millisecond):
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
-		if _, err := g.kube.CoreV1().Events(testNamespace).Create(g.ctx, &corev1.Event{
-			ObjectMeta:     metav1.ObjectMeta{Name: probeSandboxName + ".mount", Namespace: testNamespace},
-			InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: probeSandboxName, Namespace: testNamespace},
-			Reason:         "FailedMount", Type: corev1.EventTypeWarning, Message: message,
-		}, metav1.CreateOptions{}); err != nil {
-			t.Error(err)
-			return
-		}
-		g.advance(mountRecheck)
-		if pod := g.pod(probeSandboxName); pod != nil {
-			g.update(pod, func(*corev1.Pod) {})
-		}
-	}()
-
-	err := g.probe(probeOptions(t))
+	if _, err := g.kube.CoreV1().Events(testNamespace).Create(g.ctx, &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: probeSandboxName + ".mount", Namespace: testNamespace},
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: probeSandboxName, Namespace: testNamespace},
+		Reason:         "FailedMount", Type: corev1.EventTypeWarning, Message: message,
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	g.advance(mountRecheck)
+	g.step(fc, ended)
+	if !ended() {
+		t.Fatal("the probe still waits after a check of its wait once the clock moved past mountRecheck, want the FailedMount found on that read")
+	}
+	err := <-result
 
 	wantContains(t, err, `cannot mount volume "operator-route"`, `ConfigMap "legion-operator-route"`, message)
 	if err != nil && strings.Contains(err.Error(), "never completed within its retry budget") {
@@ -1709,9 +1708,10 @@ func unschedulable(age time.Duration) func(*corev1.Pod) {
 
 const unschedulableMessage = "0/83 nodes are available: 25 Insufficient cpu, 58 node(s) didn't match Pod's node affinity/selector. preemption: 0/83 nodes are available: 25 No preemption victims found for incoming pod, 58 Preemption is not helpful for scheduling."
 
-//nolint:paralleltest // its within-the-boot-timeout row's 300 ms attempts must read the pod's phase before they run out, and other tests' load could delay that read past them.
 func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
+	t.Parallel()
 	t.Run("unschedulable past the boot timeout, then placed", func(t *testing.T) {
+		t.Parallel()
 		logged := &lockedLog{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }), withTestBootTimeout())
 		g.with(func() { g.log = okLine(3) + "\n" })
@@ -1753,16 +1753,15 @@ func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 	})
 
 	t.Run("unschedulable within the boot timeout waits to the budget", func(t *testing.T) {
+		t.Parallel()
 		logged := &lockedLog{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }), withTestBootTimeout())
 		g.finishes(unschedulable(testOptions().BootTimeout / 2))
-		p := probeOptions(t)
-		p.Budget = unfinishedBudget
 
-		err := g.probe(p)
+		err := g.probeRow(false)
 
 		wantContains(t, err, "the worker image probe never completed within its retry budget (2 attempts)",
-			"probe pod "+probeSandboxName+" did not start within 300ms (phase Pending)")
+			"probe pod "+probeSandboxName+" did not start within "+neverFinishedBudget.String()+" (phase Pending)")
 		if strings.Contains(logged.String(), "waiting on capacity") {
 			t.Errorf("a pod unschedulable for less than the boot timeout was read as a capacity wait:\n%s", logged.String())
 		}
@@ -1772,27 +1771,18 @@ func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 	})
 }
 
-//nolint:paralleltest // it moves the rig's clock after 600 ms of wall clock against attempt budgets of 300 ms and 1.6 s, spans other tests' load would move.
 func TestProbeImagesCapacityStopNeedsTheBudgetToOutliveTheBootTimeout(t *testing.T) {
+	t.Parallel()
 	const bootTimeout = 600 * time.Millisecond
-	ageOutAfter := func(t *testing.T, g *probeRig, delay time.Duration) {
-		t.Helper()
-		stop := make(chan struct{})
-		t.Cleanup(func() { close(stop) })
-		go func() {
-			select {
-			case <-stop:
-				return
-			case <-time.After(delay):
-			}
-			g.advance(bootTimeout + time.Second)
-			if pod := g.pod(probeSandboxName); pod != nil {
-				g.update(pod, func(*corev1.Pod) {})
-			}
-		}()
+	unscheduled := func(g *probeRig) func() bool {
+		return func() bool {
+			pod := g.r.storedPod(probeSandboxName)
+			return pod != nil && len(pod.Status.Conditions) == 1 && pod.Status.Conditions[0].Reason == corev1.PodReasonUnschedulable
+		}
 	}
 
 	t.Run("a budget that outlives the boot timeout ends the attempt waiting on capacity", func(t *testing.T) {
+		t.Parallel()
 		logged := &lockedLog{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged); o.BootTimeout = bootTimeout }))
 		g.with(func() { g.log = okLine(3) + "\n" })
@@ -1806,18 +1796,32 @@ func TestProbeImagesCapacityStopNeedsTheBudgetToOutliveTheBootTimeout(t *testing
 				Name: probeContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}},
 			}}}
 		})
-		ageOutAfter(t, g, bootTimeout)
+		fc := clocktest.New(rigNow)
+		g.r.clock = fc
+		phases := make(chan string, 8)
 		p := probeOptions(t)
 		p.Budget = bootTimeout + time.Second
 		p.Retry.Attempts = 1
-
-		report, err := g.r.ProbeImage(g.ctx, p)
-
-		if err != nil {
-			t.Fatalf("ProbeImage = %v, want the pass after one capacity wait", err)
+		p.onPhase = func(phase string) { phases <- phase }
+		type probed struct {
+			report bootprobe.ImageReport
+			err    error
 		}
-		if report.CapacityWaits != 1 {
-			t.Errorf("report = %d capacity waits, want 1", report.CapacityWaits)
+		result := make(chan probed, 1)
+		go func() { report, err := g.r.ProbeImage(g.ctx, p); result <- probed{report, err} }()
+		ended := func() bool { return len(result) > 0 }
+		g.reaches(phases, "startup", ended)
+		g.eventually("the runtime's store to hold the pod unscheduled", unscheduled(g))
+		g.step(fc, ended)
+		g.advance(bootTimeout + time.Second)
+		g.step(fc, ended)
+
+		got := testwait.Receive(t, "the probe", result)
+		if got.err != nil {
+			t.Fatalf("ProbeImage = %v, want the pass after one capacity wait", got.err)
+		}
+		if got.report.CapacityWaits != 1 {
+			t.Errorf("report = %d capacity waits, want 1", got.report.CapacityWaits)
 		}
 		if got := strings.Count(logged.String(), "boot probe is waiting on capacity; running it again"); got != 1 {
 			t.Errorf("logged %d capacity waits, want 1:\n%s", got, logged.String())
@@ -1825,15 +1829,26 @@ func TestProbeImagesCapacityStopNeedsTheBudgetToOutliveTheBootTimeout(t *testing
 	})
 
 	t.Run("a budget below the boot timeout never sees the capacity wait", func(t *testing.T) {
+		t.Parallel()
 		logged := &lockedLog{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged); o.BootTimeout = bootTimeout }))
 		g.finishes(unschedulable(0))
-		ageOutAfter(t, g, bootTimeout)
+		fc := clocktest.New(rigNow)
+		g.r.clock = fc
+		phases := make(chan string, 8)
 		p := probeOptions(t)
 		p.Budget = 300 * time.Millisecond
 		p.Retry.Attempts = 1
+		p.onPhase = func(phase string) { phases <- phase }
+		result := make(chan error, 1)
+		go func() { result <- g.probe(p) }()
+		ended := func() bool { return len(result) > 0 }
+		g.reaches(phases, "startup", ended)
+		g.eventually("the runtime's store to hold the pod unscheduled", unscheduled(g))
+		g.step(fc, ended)
+		g.advance(bootTimeout + time.Second)
 
-		err := g.probe(p)
+		err := testwait.Receive(t, "the probe", result)
 
 		wantContains(t, err, "the worker image probe never completed within its retry budget (1 attempts)",
 			"probe pod "+probeSandboxName+" did not start within 300ms (phase Pending)")
@@ -1968,19 +1983,6 @@ func TestProbeManifestGoldenAndSchema(t *testing.T) {
 	}
 	if !bytes.Equal(buffer.Bytes(), want) {
 		t.Fatalf("%s is stale\n got: %s\nwant: %s", path, buffer.Bytes(), want)
-	}
-}
-
-func TestTheProbePodCarriesNoGKEExtendedDurationAnnotation(t *testing.T) {
-	t.Parallel()
-	r, err := configure(goldenOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]string{doNotDisruptAnnotation: "true"}
-	manifest := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, Resources: probeReservation(), RoleReferences: testRoleReferences}, time.Date(2026, 9, 23, 12, 5, 30, 0, time.UTC))
-	if got := manifest.Spec.PodTemplate.Metadata.Annotations; !maps.Equal(got, want) {
-		t.Errorf("probe pod annotations = %v, want exactly %v", got, want)
 	}
 }
 

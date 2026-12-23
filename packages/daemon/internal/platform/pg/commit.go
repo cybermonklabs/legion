@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/puddle/v2"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -25,6 +26,13 @@ func logOf(pool BeginPool) *slog.Logger {
 		return layer.logger()
 	}
 	return slog.Default()
+}
+
+func clockOf(pool BeginPool) clock.Clock {
+	if layer := layerOf(pool); layer != nil && layer.clock != nil {
+		return layer.clock
+	}
+	return clock.Real()
 }
 
 var ErrCommitOutcomeUnknown = errors.New("the store did not say whether the transaction committed")
@@ -475,14 +483,15 @@ func watchOutcome(ctx context.Context, pool BeginPool, xid string, hooks []func(
 }
 
 func pollOutcome(ctx context.Context, pool BeginPool, xid string, first time.Duration) (outcome, error) {
+	waits := clockOf(pool)
 	for wait := first; ; wait = min(max(2*wait, outcomeRetryFirst), outcomeRetryMax) {
 		if wait > 0 {
-			timer := time.NewTimer(wait)
+			timer := waits.NewTimer(wait)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
 				return outcomeUnknown, ctx.Err()
-			case <-timer.C:
+			case <-timer.C():
 			}
 		}
 		reading, cancel := context.WithTimeout(ctx, outcomeReadBound)

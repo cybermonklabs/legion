@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
@@ -69,8 +68,7 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 
 	t.Run("a server silent on BEGIN", func(t *testing.T) {
 		t.Parallel()
-		outage := testdb.Outage(t, testDSN(t))
-		pool := poolOn(t, outage.DSN)
+		outage, pool := outagePool(t)
 		if _, _, err := bounded(ctx, pool, 3*time.Second, 500*time.Millisecond); err != nil {
 			t.Fatalf("a transaction before the server went silent: %v", err)
 		}
@@ -87,12 +85,10 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 
 	t.Run("a server silent once a connection sits idle past the ping threshold", func(t *testing.T) {
 		t.Parallel()
-		outage := testdb.Outage(t, testDSN(t))
-		pool := poolOn(t, outage.DSN)
+		outage, pool := outagePool(t, idledPastPing)
 		if _, _, err := bounded(ctx, pool, 3*time.Second, 500*time.Millisecond); err != nil {
 			t.Fatalf("a transaction before the server went silent: %v", err)
 		}
-		time.Sleep(pingAfterIdle + 200*time.Millisecond)
 		outage.Silence()
 		_, took, err := bounded(ctx, pool, 3*time.Second, 500*time.Millisecond)
 		if err == nil || errors.Is(err, pg.ErrAcquireBound) {
@@ -106,15 +102,15 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 
 	for _, closed := range []struct {
 		name  string
-		conns int
+		conns int32
 	}{
 		{"a server that closed the pool's one connection while it sat idle", 1},
 		{"a server that closed every connection of a pool of three while they sat idle", 3},
 	} {
 		t.Run(closed.name, func(t *testing.T) {
 			t.Parallel()
-			pool := storeWith(t, map[string]string{"pool_max_conns": strconv.Itoa(closed.conns)}).Pool()
-			ended := idleBackends(t, pool, closed.conns)
+			pool := poolOn(t, testDSN(t), idledPastPing, func(config *pgxpool.Config) { config.MaxConns = closed.conns })
+			ended := idleBackends(t, pool, int(closed.conns))
 			closer, err := pgxpool.New(ctx, testDSN(t))
 			if err != nil {
 				t.Fatal(err)
@@ -126,7 +122,6 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 					t.Fatalf("terminate the pool's connection (backend %d) = %t (%v), want it ended", backend, terminated, err)
 				}
 			}
-			time.Sleep(pingAfterIdle + 500*time.Millisecond)
 			backend, took, err := bounded(ctx, pool, 3*time.Second, 2*time.Second)
 			if err != nil {
 				t.Fatalf("a bounded transaction handed the pool's %d closed connections = %v after %s, want it begun on another connection", len(ended), err, took)
@@ -167,17 +162,46 @@ func idleBackends(t *testing.T, pool *Pool, n int) []int {
 	return backends
 }
 
-func poolOn(t *testing.T, dsn string) *Pool {
+func poolOn(t *testing.T, dsn string, configure ...func(*pgxpool.Config)) *Pool {
+	t.Helper()
+	pool := openPool(t, dsn, configure...)
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+func outagePool(t *testing.T, configure ...func(*pgxpool.Config)) (*testdb.OutageProxy, *Pool) {
+	t.Helper()
+	var pool *Pool
+	t.Cleanup(func() {
+		if pool != nil {
+			pool.Close()
+		}
+	})
+	outage := testdb.Outage(t, testDSN(t))
+	pool = openPool(t, outage.DSN, configure...)
+	return outage, pool
+}
+
+func openPool(t *testing.T, dsn string, configure ...func(*pgxpool.Config)) *Pool {
 	t.Helper()
 	config, err := pg.PoolConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, change := range configure {
+		change(config)
+	}
 	raw, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := NewPool(raw)
-	t.Cleanup(pool.Close)
-	return pool
+	return NewPool(raw)
+}
+
+func idledPastPing(config *pgxpool.Config) {
+	shouldPing := config.ShouldPing
+	config.ShouldPing = func(ctx context.Context, params pgxpool.ShouldPingParams) bool {
+		params.IdleDuration += pingAfterIdle + time.Millisecond
+		return shouldPing(ctx, params)
+	}
 }

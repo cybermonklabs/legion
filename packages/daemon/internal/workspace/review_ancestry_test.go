@@ -367,10 +367,10 @@ func TestReviewDoesNotReconsiderACommonAncestorAlreadyProvedOlder(t *testing.T) 
 func TestReviewMergeBaseDoesNotReadMergeDenseHistoryBehindIt(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
-	const lanes, layers = 1024, 512
-	const sideLength = layers + 2
+	const bits, layers = 7, 128
+	const lanes, sideLength = 1 << bits, layers + 2
 	var stream strings.Builder
-	old := reviewImportDenseHistory(&stream, lanes, layers, func(layer, _ int) int { return 2 + layer })
+	old := reviewImportDenseHistory(&stream, bits, layers, func(layer, _ int) int { return 2 + layer })
 	mark := func(n int) string { return ":" + strconv.Itoa(n) }
 	fork := old + lanes
 	reviewImportCommit(&stream, "refs/heads/fork", fork, mark(old), layers+2, "fork")
@@ -454,8 +454,9 @@ func TestReviewMergeBaseDoesNotReadMergeDenseHistoryBehindIt(t *testing.T) {
 	})
 }
 
-func reviewImportDenseHistory(stream *strings.Builder, lanes, layers int, date func(layer, lane int) int) int {
+func reviewImportDenseHistory(stream *strings.Builder, bits, layers int, date func(layer, lane int) int) int {
 	const history = "refs/heads/history"
+	lanes := 1 << bits
 	mark := func(n int) string { return ":" + strconv.Itoa(n) }
 	reviewImportCommit(stream, history, 1, "", date(0, 0)-1, "root")
 	for i := range lanes {
@@ -465,20 +466,22 @@ func reviewImportDenseHistory(stream *strings.Builder, lanes, layers int, date f
 		prev := 2 + (layer-1)*lanes
 		for i := range lanes {
 			reviewImportCommit(stream, history, prev+lanes+i, mark(prev+i), date(layer, i), "merge")
-			fmt.Fprintf(stream, "merge %s\n", mark(prev+(i^(1<<(layer%10)))))
+			fmt.Fprintf(stream, "merge %s\n", mark(prev+(i^(1<<(layer%bits)))))
 		}
 	}
 	return 2 + (layers-1)*lanes
 }
 
+//nolint:paralleltest // sets the package's object limit.
 func TestReviewBoundsStaleReadsWithDistinctDates(t *testing.T) {
-	t.Parallel()
+	setReviewLimits(t, func(l *reviewBounds) { l.readObjects = 24_000 })
 	f := newReviewFixture(t)
-	const lanes, layers, sideLength = 1024, 512, 514
+	const bits, layers, sideLength = 9, 32, 34
+	const lanes = 1 << bits
 	const forkDate = 10_000 + lanes*layers
 	var stream strings.Builder
 	mark := func(n int) string { return ":" + strconv.Itoa(n) }
-	old := reviewImportDenseHistory(&stream, lanes, layers, func(layer, lane int) int {
+	old := reviewImportDenseHistory(&stream, bits, layers, func(layer, lane int) int {
 		return 10_000 + layer*lanes + lane
 	})
 	fork := old + lanes

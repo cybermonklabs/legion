@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -360,19 +361,20 @@ func TestTheGuardTellsItsOwnBoundStoppingAGhReadThatHeardNothingAndNoOtherStop(t
 	callersMinute := func(t *testing.T, _ string) context.Context { return bound(t) }
 	for _, tc := range []struct {
 		name    string
-		rest    string
+		prints  string
 		caller  func(t *testing.T, started string) context.Context
+		hold    ghReadHold
 		told    []string
 		events  []tlstimeout.Event
 		refused bool
 	}{
 		{
-			name: "the guard's bound, before GitHub sent anything", rest: "exec sleep 30\n", caller: callersMinute,
+			name: "the guard's bound, before GitHub sent anything", caller: callersMinute,
 			told: []string{"api.github.com"}, events: []tlstimeout.Event{tlstimeout.GuardBound},
 		},
-		{name: "the guard's bound, after GitHub's status line", rest: "printf 'HTTP/2.0 200 OK\\r\\n'\nexec sleep 30\n", caller: callersMinute, refused: true},
+		{name: "the guard's bound, after GitHub's status line", prints: "printf 'HTTP/2.0 200 OK\\r\\n'\n", caller: callersMinute, hold: heldWhole, refused: true},
 		{
-			name: "the guard's bound shortened by the caller's deadline", rest: "exec sleep 30\n",
+			name: "the guard's bound shortened by the caller's deadline",
 			caller: func(t *testing.T, _ string) context.Context {
 				ctx, cancel := context.WithTimeout(context.Background(), ghReadBound)
 				t.Cleanup(cancel)
@@ -380,24 +382,30 @@ func TestTheGuardTellsItsOwnBoundStoppingAGhReadThatHeardNothingAndNoOtherStop(t
 			},
 		},
 		{
-			name: "the caller's deadline, shorter than curlReserve", rest: "exec sleep 30\n", refused: true,
+			name: "the caller's deadline, shorter than curlReserve", refused: true,
 			caller: func(t *testing.T, started string) context.Context {
 				return deadlineOnceWritten(t, started, 2*time.Second)
 			},
 		},
-		{name: "the caller's cancel", rest: "exec sleep 30\n", caller: cancelsOnceWritten, refused: true},
+		{name: "the caller's cancel", caller: cancelsOnceWritten, hold: heldWhole, refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			started := filepath.Join(t.TempDir(), "started")
-			rig := newTransportRig(t, ": > "+shQuote(started)+"\n"+tc.rest, noGraphQL, curlAnswers("private"), answersTheRefs)
+			dir := t.TempDir()
+			started, printed := filepath.Join(dir, "started"), filepath.Join(dir, "printed")
+			rig := newTransportRig(t, ": > "+shQuote(started)+"\n"+tc.prints+": > "+shQuote(printed)+"\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
 			var told []string
 			var events []tlstimeout.Event
 			rig.guard.opts.OnTLSTimeout = func(host string, event tlstimeout.Event) { told, events = append(told, host), append(events, event) }
 			ctx := tc.caller(t, started)
-			var visibility Visibility
-			var err error
-			answered(t, "the visibility read whose gh stalls", func() { visibility, err = rig.guard.Visibility(ctx, theRepo) })
+			passAt := ""
+			if tc.prints != "" {
+				passAt = printed
+			}
+			visibility, err := readHolding(t, rig, tc.hold, passAt, "the stand-in gh's status line", func() (Visibility, error) { return rig.guard.Visibility(ctx, theRepo) })
+			if tc.hold == heldWhole && !errors.As(err, new(*stoppedError)) {
+				t.Errorf("read %q, %v; want the call refused with gh's stop", visibility, err)
+			}
 			switch {
 			case tc.refused && err == nil:
 				t.Errorf("read %q, want the call refused", visibility)
@@ -813,11 +821,13 @@ func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		caller func(t *testing.T, started string) context.Context
+		hold   ghReadHold
 		stop   func(t *testing.T, err error)
 	}{
 		{
 			name:   "the caller cancels",
 			caller: cancelsOnceWritten,
+			hold:   heldWhole,
 			stop: func(t *testing.T, err error) {
 				if want := "and was stopped by a cancel"; !strings.Contains(err.Error(), want) {
 					t.Errorf("the failure %q does not say %q", err, want)
@@ -826,6 +836,7 @@ func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
 		},
 		{
 			name: "the caller's deadline comes first",
+			hold: noneMade,
 			caller: func(t *testing.T, started string) context.Context {
 				return deadlineOnceWritten(t, started, 2*time.Second)
 			},
@@ -840,9 +851,7 @@ func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
 			started := filepath.Join(t.TempDir(), "started")
 			rig := newTransportRig(t, ": > "+shQuote(started)+"\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
 			ctx := tc.caller(t, started)
-			var visibility Visibility
-			var err error
-			answered(t, "the visibility read whose gh never answers", func() { visibility, err = rig.guard.Visibility(ctx, theRepo) })
+			visibility, err := readHolding(t, rig, tc.hold, "", "", func() (Visibility, error) { return rig.guard.Visibility(ctx, theRepo) })
 			if err == nil {
 				t.Fatalf("read %q, want the call refused", visibility)
 			}
@@ -861,21 +870,30 @@ func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
 func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                                string
-		caller, ghBound, reserve, stoppedAt time.Duration
+		name                     string
+		caller, ghBound, reserve time.Duration
 	}{
-		{name: "the read's own cap", caller: 15 * time.Second, ghBound: time.Second, reserve: curlReserve, stoppedAt: time.Second},
-		{name: "the caller's deadline less the reserve", caller: 12 * time.Second, ghBound: time.Minute, reserve: 9 * time.Second, stoppedAt: 3 * time.Second},
-		{name: "the caller's deadline less a reserve longer than the package's", caller: 16 * time.Second, ghBound: time.Minute, reserve: 13 * time.Second, stoppedAt: 3 * time.Second},
+		{name: "the read's own cap", caller: 15 * time.Second, ghBound: time.Second, reserve: curlReserve},
+		{name: "the caller's deadline less the reserve", caller: 12 * time.Second, ghBound: time.Minute, reserve: 9 * time.Second},
+		{name: "the caller's deadline less a reserve longer than the package's", caller: 16 * time.Second, ghBound: time.Minute, reserve: 13 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newTransportRig(t, "sleep 30\n", noGraphQL, curlAnswers("private"), answersTheRefs)
+			dir := t.TempDir()
+			started, curlStarted := filepath.Join(dir, "started"), filepath.Join(dir, "curl-started")
+			rig := newTransportRig(t, ": >"+shQuote(started)+"\nexec sleep 30\n", noGraphQL,
+				"date +%s%N >"+shQuote(curlStarted)+"\n"+curlAnswers("private"), answersTheRefs)
 			rig.guard.ghReadBound, rig.guard.curlReserve = tc.ghBound, tc.reserve
 			ctx, cancel := context.WithTimeout(context.Background(), tc.caller)
 			t.Cleanup(cancel)
+			deadline, _ := ctx.Deadline()
 			began := time.Now()
-			visibility, err := rig.guard.Visibility(ctx, theRepo)
+			read := readHeld(t, rig, started, "the stand-in gh's start", func() (Visibility, error) { return rig.guard.Visibility(ctx, theRepo) })
+			if most, least := min(tc.ghBound, tc.caller-tc.reserve), min(tc.ghBound, deadline.Sub(read.madeAt)-tc.reserve); read.bound > most || read.bound < least {
+				t.Errorf("the guard bounded gh's read at %s, want at most %s, the lesser of ghReadBound and the caller's deadline less the reserve, and at least %s, the lesser of ghReadBound and what the deadline had left less the reserve when the guard made the bound",
+					read.bound, most, least)
+			}
+			visibility, err := read.visibility, read.err
 			if took := time.Since(began); took >= tc.caller {
 				t.Errorf("the call answered after %s, want within the caller's %s", took.Round(time.Millisecond), tc.caller)
 			}
@@ -898,30 +916,35 @@ func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("curl ran with --max-time %q: %v", word, err)
 			}
-			if left := tc.caller - tc.stoppedAt; maxTime < curlLeast || maxTime >= left || maxTime <= left-curlMargin-postStopAllowance {
-				t.Errorf("curl ran with --max-time %s, want at least %s, less than the %s the caller's bound has left after gh's stop at %s, and more than that less %s and %s: a guard that stopped gh later left curl less",
-					maxTime, curlLeast, left, tc.stoppedAt, curlMargin, postStopAllowance)
+			text, err := os.ReadFile(curlStarted)
+			nanoseconds, parseErr := strconv.ParseInt(strings.TrimSpace(string(text)), 10, 64)
+			if err != nil || parseErr != nil {
+				t.Fatalf("the stand-in curl wrote %q as its start (%v, %v), want the nanoseconds `date +%%s%%N` writes", text, err, parseErr)
+			}
+			atStop, atCurl := deadline.Sub(read.passedAt)-curlMargin, deadline.Sub(time.Unix(0, nanoseconds))-curlMargin
+			if maxTime < curlLeast || maxTime > atStop+maxTimeRounding || maxTime < atCurl-maxTimeRounding {
+				t.Errorf("curl ran with --max-time %s, want at least %s, at most the %s the caller's deadline had left less %s when gh was stopped, and at least the %s it had left less %s when curl started",
+					maxTime, curlLeast, atStop, curlMargin, atCurl, curlMargin)
 			}
 		})
 	}
 }
 
-const postStopAllowance = 6 * time.Second
+const maxTimeRounding = 50 * time.Millisecond
 
 func TestTransportBoundRefusesAGhThatHeardGitHub(t *testing.T) {
 	t.Parallel()
-	rig := newTransportRig(t, "printf 'HTTP/2.0 200 OK\\r\\n'\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
-	rig.guard.ghReadBound = time.Second
+	heard := filepath.Join(t.TempDir(), "heard")
+	rig := newTransportRig(t, "printf 'HTTP/2.0 200 OK\\r\\n'\n: >"+shQuote(heard)+"\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
 	ctx := bound(t)
-	var visibility Visibility
-	var err error
-	answered(t, "the visibility read whose gh heard GitHub and then hung", func() { visibility, err = rig.guard.Visibility(ctx, theRepo) })
-	if err == nil {
-		t.Fatalf("read %q, want the call refused", visibility)
+	read := readWhole(t, rig, heard, "the stand-in gh's status line", func() (Visibility, error) { return rig.guard.Visibility(ctx, theRepo) })
+	if read.err == nil {
+		t.Fatalf("read %q, want the call refused", read.visibility)
 	}
-	if got := stopBound(t, err); got > rig.guard.ghReadBound {
-		t.Errorf("gh was stopped by a bound of %s, want the guard's own %s", spoken(got), spoken(rig.guard.ghReadBound))
+	if ended := ctx.Err(); ended != nil {
+		t.Errorf("the caller's context had ended (%v) when the read answered, want gh stopped by the guard's own bound before it", ended)
 	}
+	stopBound(t, read.err)
 	if _, graphql, curl, git := rig.runs(t); curl != 0 || graphql != 0 || git != 0 {
 		t.Errorf("curl ran %d times, GraphQL %d and git %d, want none", curl, graphql, git)
 	}
@@ -931,26 +954,16 @@ const ghUpdateNotice = "A new release of gh is available: 2.98.0 → 2.99.0"
 
 func TestARefusalAfterAShortenedBoundsStopSaysGitHubAnswered(t *testing.T) {
 	t.Parallel()
-	answers := "printf 'HTTP/2.0 200 OK\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\n'\nexec sleep 30\n"
 	for _, tc := range []struct {
-		name string
-		rest string
+		name   string
+		before string
 	}{
-		{name: "gh printed GitHub's status line first", rest: answers},
-		{name: "gh printed a line of its own before GitHub's status line", rest: printsToStderr(ghUpdateNotice) + answers},
+		{name: "gh printed GitHub's status line first"},
+		{name: "gh printed a line of its own before GitHub's status line", before: printsToStderr(ghUpdateNotice)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			caller := 12 * time.Second
-			rig := newTransportRig(t, tc.rest, noGraphQL, curlTimesOut, cannotConnect)
-			rig.guard.ghReadBound, rig.guard.curlReserve = time.Minute, 9*time.Second
-			ctx, cancel := context.WithTimeout(context.Background(), caller)
-			t.Cleanup(cancel)
-			began := time.Now()
-			visibility, err := rig.guard.Visibility(ctx, theRepo)
-			if took := time.Since(began); took >= caller {
-				t.Errorf("the call answered after %s, want within the caller's %s", took.Round(time.Millisecond), caller)
-			}
+			rig, visibility, err := readAfterAShortenedBoundsStop(t, tc.before, curlTimesOut, cannotConnect)
 			if err == nil {
 				t.Fatalf("read %q, want the call refused", visibility)
 			}

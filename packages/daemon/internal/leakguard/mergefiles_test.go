@@ -19,6 +19,7 @@ func TestAnOctopusMergeIsReadFromItsFiles(t *testing.T) {
 	const notes = "docs/" + leakguardtest.Word + "-notes.md"
 	for _, parents := range []int{2, 33, 52, 64, 65} {
 		t.Run("a merge of "+strconv.Itoa(parents)+" parents", func(t *testing.T) {
+			t.Parallel()
 			named := "the runner of parent " + strconv.Itoa(min(17, parents)) + " answers at " + host
 			repo, base, every, destination, octopus := octopusRepo(t, parents, named)
 			for _, tc := range []struct {

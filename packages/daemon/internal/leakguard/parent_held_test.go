@@ -316,6 +316,7 @@ func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
 	t.Parallel()
 	const host = leakguardtest.RulesHost
 	t.Run("a tag of the parent that the clone has", func(t *testing.T) {
+		t.Parallel()
 		h := newForkHarness(t)
 		h.commit(t, h.clone, "parent-tag.md", "the parent's tag names "+host+"\n")
 		h.run(h.clone, "tag", "--annotate", "--message", "a parent release", "v1")
@@ -324,6 +325,7 @@ func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
 		wantReport(t, New(h.options(t)).Push(bound(t), h.request()))
 	})
 	t.Run("the parent's main that the clone lacks", func(t *testing.T) {
+		t.Parallel()
 		h := newForkHarness(t)
 		h.commit(t, h.clone, "parent-ancestor.md", "the parent's earlier commit names "+host+"\n")
 		h.commit(t, h.clone, "parent-base.md", "the parent's push base names "+host+"\n")
@@ -332,6 +334,7 @@ func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
 		wantReport(t, New(h.options(t)).Push(bound(t), h.request()))
 	})
 	t.Run("a commit the destination holds and one the parent holds", func(t *testing.T) {
+		t.Parallel()
 		h := newForkHarness(t)
 		destination := h.commit(t, h.clone, "destination.md", "the destination's main names "+host+"\n")
 		h.run(h.clone, "push", "--quiet", h.fork, "main")
@@ -360,6 +363,7 @@ func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
 		}
 	})
 	t.Run("the push's own commit with a refused line", func(t *testing.T) {
+		t.Parallel()
 		h := newForkHarness(t)
 		h.commit(t, h.clone, "parent-side.md", "the parent's main names "+host+"\n")
 		h.run(h.clone, "push", "--quiet", h.parent, "main")
