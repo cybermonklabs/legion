@@ -40,11 +40,13 @@ type linkRig struct {
 }
 
 // newLinkRig starts a predecessor case's rig, whose session account holds the rig session and
-// sessions, and its replica a with config.
+// sessions, and its replica a with config, which covers its rate slots so that the stored and
+// daemon reads reach it.
 func newLinkRig(t *testing.T, config replicaConfig, sessions ...string) *linkRig {
 	t.Helper()
 	r := newRig(t, rigConfig{daemonTokens: []string{infraToken}, sessions: sessions, storeRoom: linkStoreRoom})
 	a := r.start("a", 0, config)
+	r.cover(a)
 	daemon := &daemonCase{t: t, r: r, a: a, daemons: map[string]*natsgo.Conn{infraToken: r.cluster.Connect(t, 2, r.cluster.Daemon(t, infraToken))}}
 	return &linkRig{t: t, r: r, a: a, daemon: daemon}
 }
