@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "acceptance.go",
         "attestations.go",
+        "daemon_proof_census.go",
         "plans.go",
         "pull_request_acceptance.go",
         "read.go",

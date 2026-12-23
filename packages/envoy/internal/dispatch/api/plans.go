@@ -105,14 +105,10 @@ func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	s.putIssuePlanFrom(w, r, input, nil)
 }
 
-// putIssuePlanFrom is the write both versions make of the plan of one run of an issue, input its
-// body: the writer held to the issue's daemon's session (requireIssueDaemon), then the write,
-// answering the plan. unchanged is /api/v2's no-op rule (dispatch://INFRA-4071/spec R8), asked of
-// the plan the issue already holds under the id, read on the pool before the write: where it
-// answers true, the plan is answered as it stands and nothing is written. /api/v1 passes nil, and
-// writes.
+// putIssuePlanFrom requires a proven daemon before writing or answering an unchanged plan.
+// unchanged is the v2 no-op rule; v1 passes nil and uses the store's write path.
 func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input planRecordInput, unchanged func(workflowstore.Plan) bool) {
-	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "a plan")
+	actor, key, ok := s.requireProvenIssueDaemon(w, r, input.Actor, "a plan record")
 	if !ok {
 		return
 	}

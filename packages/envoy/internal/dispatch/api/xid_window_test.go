@@ -186,7 +186,13 @@ func (f *xidFixture) uploadVerification(t *testing.T) {
 //
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).
 func TestXidWindowsOnTheLargeSpec(t *testing.T) {
-	runXidSteps(t, newXidFixture(t, testServerOptions{}, ""), false, []xidStep{
+	var daemon *daemonStepHandler
+	fixture := newXidFixtureOn(t, testServerOptions{}, "", func(_ testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps) {
+		handler, database, deps, _ := newStepTestServer(t, options)
+		daemon = handler
+		return handler, database, deps
+	})
+	runXidSteps(t, fixture, false, []xidStep{
 		{"comment create anchored", xidWindowCommentCreateAnchored},
 		{"comment create reply on anchored thread", xidWindowCommentCreateReplyOnAnchoredThread},
 		{"ask create anchored", xidWindowAskCreateAnchored},
@@ -202,8 +208,8 @@ func TestXidWindowsOnTheLargeSpec(t *testing.T) {
 		{"message delete", xidWindowMessageDelete},
 		{"user issue state", xidWindowUserIssueState},
 		{"user thread read", xidWindowUserThreadRead},
-		{"result recorded", xidWindowResultRecorded},
-		{"result retracted", xidWindowResultRetracted},
+		{"result recorded", func(t *testing.T, f *xidFixture) { xidWindowResultRecorded(t, f, daemon) }},
+		{"result retracted", func(t *testing.T, f *xidFixture) { xidWindowResultRetracted(t, f, daemon) }},
 		{"plan review", xidWindowPlanReview},
 		{"issue create with spec", xidWindowIssueCreateWithSpec},
 		{"existing external issue", xidWindowExistingExternalIssue},
@@ -732,12 +738,12 @@ func xidWindowIssueCloseUnderTheRule(t *testing.T, f *xidFixture) {
 // moved version or digest needs runs with those locks given back (recordResultWithFreshWords),
 // so no read of a document is inside this window or behind these locks. The session is given its
 // role before the measure, since that publication is a transaction of its own.
-func xidWindowResultRecorded(t *testing.T, f *xidFixture) {
+func xidWindowResultRecorded(t *testing.T, f *xidFixture, daemon *daemonStepHandler) {
 	f.uploadVerification(t)
-	holdRole(t, f.handler, f.issueKey, "implementer", "ses-implementer")
+	holdRole(t, daemon, f.issueKey, "implementer", "ses-implementer")
 	f.measure(t, http.StatusCreated, xidwindowtest.XidWindowOf(3,
 		"the batch appending result.recorded, the result row's insert and the COMMIT ending them"), func(h http.Handler) *httptest.ResponseRecorder {
-		return recordResult(t, h, f.issueKey, resultBody("k1", "pass", headCommit, map[string]any{
+		return recordResultFromHolder(t, h, f.issueKey, resultBody("k1", "pass", headCommit, map[string]any{
 			"observed": "41 passed", "negative_control": "Cut the route and the row fails.",
 		}))
 	})
@@ -753,9 +759,9 @@ func xidWindowResultRecorded(t *testing.T, f *xidFixture) {
 // (store.LockOwner); the claim of the issue the result was recorded on, which decides a session
 // caller (refuseRetractionBy); and whether a retraction of this result stands already
 // (resultIsRetracted), both read under that lock.
-func xidWindowResultRetracted(t *testing.T, f *xidFixture) {
+func xidWindowResultRetracted(t *testing.T, f *xidFixture, daemon *daemonStepHandler) {
 	f.uploadVerification(t)
-	recorded := recordResult(t, f.handler, f.issueKey, resultBody("k1", "pass", headCommit, map[string]any{
+	recorded := recordResult(t, daemon, f.issueKey, resultBody("k1", "pass", headCommit, map[string]any{
 		"observed": "41 passed", "negative_control": "Cut the route and the row fails.",
 	}))
 	if recorded.Code != http.StatusCreated {

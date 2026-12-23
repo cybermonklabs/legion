@@ -12,17 +12,12 @@ var _ = declareRoute(routeDecl{
 	Auth:    authAny,
 	Sight:   sightPath,
 	Description: "Turn on the project's proven-sessions setting. A new project has the setting off. " +
-		"With it on, a role-holder publication needs a credential that proves legion-daemon:<project>, or " +
-		"legion-daemon:<P> of another project's daemon on a broker token that names P (403 ROLE_HOLDER_NOT_PROVEN " +
-		"otherwise). Where the child-status rule applies, setting a child to todo as architect requires both the " +
-		"architect's own credential and a holder published with the daemon's proof. The same proof is needed for " +
-		"the architect exception when a child inherits priority zero, and to record a result with a role. " +
-		"Turn it on during the project's rollout after the daemon and pods use their own tokens. " +
-		"While it is on, Dispatch refuses shared-token role-holder publications without changing the holders. " +
-		"Results recorded with the shared token have no role until a person turns the setting off. " +
+		"Daemon role-holder publications always need session proof. With the setting on, setting a child to todo " +
+		"as architect where the child-status rule applies, filing a child with no priority under a P0 parent " +
+		"without the p0 scope, and recording a result with a role require proof of both the acting session and " +
+		"the daemon that published its holder. Existing holders without proof stay listed but grant no authority. " +
 		"After every Dispatch replica runs this release, restart the project's Legion daemon with its own broker " +
-		"token. Wait for its boot publications to record proof for each issue with a live role claim before " +
-		"enabling the setting. Existing holders without proof stay listed but grant no authority. " +
+		"token and wait for its boot publications to prove the holders of live claims before enabling the setting. " +
 		"Any credential that may write the project's issues can turn the setting on; PUT needs no OAuth scope. " +
 		"A bearer names its session in actor. A credential scoped to one project gets 403 PROJECT_SCOPE for an " +
 		"unknown project or a private project it does not name. Other callers get 404 PROJECT_NOT_FOUND for an " +

@@ -286,9 +286,8 @@ export const ProjectSchema = z
      *  `PUT /api/v1/projects/{key}/default-repository` sets and clears it. Absent when the
      *  project has none, and from a Dispatch older than the field. */
     default_repo: z.string().optional(),
-    /** Whether the project needs a credential that proves the session: when it is on, a
-     *  role-holder publication passes only on a credential that proves
-     *  `legion-daemon:<project>`. Off by default. Dispatch always answers it. */
+    /** Whether result roles and the architect's P0 child-filing exception require session proof.
+     *  Off by default. Daemon role-holder publications need proof in either case. */
     proven_sessions: z.boolean(),
     /** The project's delivery-rank revision, which a change of its visibility, or of the rank
      *  setting the delivery-rank cutover stores, advances: 0 for a project whose setting and

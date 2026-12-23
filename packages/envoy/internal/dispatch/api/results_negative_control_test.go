@@ -95,7 +95,7 @@ func storedCheckResultRow(t *testing.T, database *store.Store, id string) string
 // (requireNoMigrationRewritesAPassStoredBeforeTheRule).
 func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "RESNC", "Negative controls", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", negativeControlChecks)
@@ -240,7 +240,7 @@ func requireNoMigrationRewritesAPassStoredBeforeTheRule(t *testing.T) {
 // checks with the field empty.
 func TestAClosedIssueRefusesABeforeMergeResultFirst(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RESNX", "Closed negative controls", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 	uploadDocument(t, handler, owner, "verification.md", negativeControlChecks)
@@ -287,7 +287,7 @@ type negativeControlRoute struct {
 }
 
 // negativeControlRoutes are the record and the dry run of a result on issueKey, in that order.
-func negativeControlRoutes(handler http.Handler, issueKey string) []negativeControlRoute {
+func negativeControlRoutes(handler *daemonStepHandler, issueKey string) []negativeControlRoute {
 	return []negativeControlRoute{
 		{prefix: "", status: http.StatusCreated, stores: true,
 			send: func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {

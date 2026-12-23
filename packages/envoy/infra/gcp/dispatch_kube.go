@@ -950,6 +950,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeBotStacks) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_STACKS", dispatchMergeBotStacks(args.MergeBotStacks)))
 	}
+	if args.DaemonProofCensusRun != "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_DAEMON_PROOF_CENSUS", args.DaemonProofCensusRun))
+	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)
 	// and one without it names no client, no issuer and no domain. DISPATCH_SIGNIN_WORKSPACE_DOMAINS

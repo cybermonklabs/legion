@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -133,11 +134,21 @@ func (startup *startupState) startGitHubLoops() {
 		slog.Error("dispatch: start the merge bot", "error", err)
 		startup.exitBoot()
 	}
+	var census *censusInventories
+	var readDirectInventory func(context.Context, string) (delivery.OpenPullInventory, error)
 	switch {
 	case len(mergeWindow) > 0:
+		every, inventories := planWindowInventories(boot, mergeWindow)
+		census = inventories
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), startup.windowReconcileRecords, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
+			WithEveryPullRequest(every)
+		if census != nil {
+			readDirectInventory = window.CensusOpenInventory
+			if len(every) > 0 {
+				window.WithOpenPullInventory(census.done, census.observe)
+			}
+		}
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
 		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.
@@ -180,6 +191,14 @@ func (startup *startupState) startGitHubLoops() {
 		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
 	case len(boot.MergeWindowRepos) > 0:
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
+	}
+	if boot.DaemonProofCensus != "" {
+		reader := api.NewGateReader(appCtx.APIDeps(), appCtx.ConflictWorker())
+		go runDaemonProofCensus(ctx, boot.DaemonProofCensus, cmp.Or(buildCommit, buildversion.String()), boot.MergeWindowRepos,
+			slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+			func(ctx context.Context) api.DaemonProofCensusReport {
+				return reader.DaemonProofCensus(ctx, boot.MergeWindowRepos, census.await(ctx, readDirectInventory))
+			})
 	}
 
 	// The merge-group cancel's own App client (DISPATCH_MERGE_GROUP_CANCELS, DISPATCH_CANCEL_APP_*),

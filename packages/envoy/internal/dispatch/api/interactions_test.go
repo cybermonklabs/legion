@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -78,6 +79,15 @@ func newInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API, ad
 	srv.referencesBound = testReferencesClosureBound
 	testcleanup.Add(t, srv.waitBackground)
 	return mux, database, deps, srv
+}
+
+func newDaemonInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API) (*daemonStepHandler, *store.Store, *server) {
+	t.Helper()
+	broker := ciphertokentest.NewStubBroker(t)
+	handler, database, _, served := newInteractionServer(t, makeDocs, func(deps *DepsInput) {
+		deps.BrokerTokens = stubBrokerTokens(t, broker)(deps.Store)
+	})
+	return &daemonStepHandler{Handler: handler, broker: broker, caller: newBrokerCaller(t)}, database, served
 }
 
 // shutDownAtEnd registers the cleanup that shuts service down through the shared wait

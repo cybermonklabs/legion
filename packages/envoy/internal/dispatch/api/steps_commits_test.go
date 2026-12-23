@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // The commits of a run, as the Legion daemon writes them onto the run's record through a route of
@@ -38,12 +39,12 @@ func commitSetPath(version, issue, id string) string {
 
 // putCommits writes body as the commits of the step record id of issue, at the commits row's path
 // under version.
-func putCommits(t *testing.T, handler http.Handler, version, issue, id string, body any) *httptest.ResponseRecorder {
+func putCommits(t *testing.T, handler *daemonStepHandler, version, issue, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return sessionRequest(t, handler, http.MethodPut, commitSetPath(version, issue, id), body)
+	return daemonStepRequest(t, handler, commitSetPath(version, issue, id), body)
 }
 
-func putCommitsOK(t *testing.T, handler http.Handler, version, issue, id string, body any) model.StepRecord {
+func putCommitsOK(t *testing.T, handler *daemonStepHandler, version, issue, id string, body any) model.StepRecord {
 	t.Helper()
 	response := putCommits(t, handler, version, issue, id, body)
 	if response.Code != http.StatusOK {
@@ -79,7 +80,7 @@ func TestTheCommitsRouteWritesEachFieldOnce(t *testing.T) {
 	daemon := daemonSessionOf("LEG")
 	for _, version := range commitSetVersions {
 		t.Run(version, func(t *testing.T) {
-			handler := newTestHandler(t)
+			handler := newStepTestHandler(t)
 			issue := createTestIssue(t, handler, "LEG", "A run of steps written at "+version)
 			first, fix, tester := uuid.NewString(), uuid.NewString(), uuid.NewString()
 
@@ -169,7 +170,7 @@ func TestACommitsWriteRefusesItsBadValues(t *testing.T) {
 	}
 	for _, version := range commitSetVersions {
 		t.Run(version, func(t *testing.T) {
-			handler := newTestHandler(t)
+			handler := newStepTestHandler(t)
 			if declared[version] == nil {
 				t.Fatalf("the table mounts no PUT %s", commitSetPath(version, "{key}", "{id}"))
 			}
@@ -211,7 +212,15 @@ func TestACommitsWriteRefusesItsBadValues(t *testing.T) {
 					map[string]any{"actor": daemon, "start_commit": headX}, apicode.StepNotFound, nil},
 			} {
 				t.Run(row.name, func(t *testing.T) {
-					response := sessionRequest(t, handler, http.MethodPut, row.target, row.body)
+					var response *httptest.ResponseRecorder
+					switch row.code {
+					case apicode.IssueNotFound:
+						response = dispatchRequest(t, handler, http.MethodPut, row.target, row.body, "alice")
+					case apicode.StepWriter:
+						response = sessionRequest(t, handler, http.MethodPut, row.target, row.body)
+					default:
+						response = daemonStepRequest(t, handler, row.target, row.body)
+					}
 					expectRefusal(t, row.name, response, row.code.Status(), row.code.Name(), row.says...)
 				})
 				drawn[row.code.Name()] = true
@@ -251,7 +260,7 @@ func TestTheCommitsRouteRefusesAnotherWriter(t *testing.T) {
 	commits := map[string]any{"start_commit": headX, "fix_check": "k-ci"}
 	for _, version := range commitSetVersions {
 		t.Run(version, func(t *testing.T) {
-			handler := newTestHandler(t)
+			handler := newStepTestHandler(t)
 			issue := createTestIssue(t, handler, "LEG", "A run of steps written at "+version)
 			recorded := uuid.NewString()
 			putStepOK(t, handler, issue, recorded, implementerStart(daemonSessionOf("LEG")))
@@ -260,7 +269,7 @@ func TestTheCommitsRouteRefusesAnotherWriter(t *testing.T) {
 				person := dispatchRequest(t, handler, http.MethodPut, commitSetPath(version, issue, id), withFields(stepIdentity(nil), commits), "alice")
 				expectRefusal(t, "a person's commits of "+id, person, http.StatusForbidden, apicode.StepWriter.Name(), "legion-daemon:LEG", issue)
 				for _, session := range []string{legionDaemonSessionPrefix + "OTHER", "ses_agent"} {
-					refused := putCommits(t, handler, version, issue, id, withFields(stepIdentity(map[string]any{"kind": "session", "id": session}), commits))
+					refused := sessionRequest(t, handler, http.MethodPut, commitSetPath(version, issue, id), withFields(stepIdentity(map[string]any{"kind": "session", "id": session}), commits))
 					expectRefusal(t, "the commits of "+id+" as "+session, refused, http.StatusForbidden, apicode.StepWriter.Name(), "legion-daemon:LEG", issue)
 				}
 			}
@@ -274,6 +283,19 @@ func TestTheCommitsRouteRefusesAnotherWriter(t *testing.T) {
 			}
 		})
 	}
+
+	checkStepRouteRequiresProof(t, "", map[string]any{"result": "passed", "ended_at": stepEnd},
+		func(t *testing.T, run workflowstore.StepRead) {
+			if run.Result != "passed" || run.EndedAt == nil || !run.EndedAt.Equal(stepEnd) {
+				t.Errorf("proven step did not store the passing result: %s", asJSON(t, run))
+			}
+		})
+	checkStepRouteRequiresProof(t, "/commit-set", map[string]any{"start_commit": headX, "end_commit": headY},
+		func(t *testing.T, run workflowstore.StepRead) {
+			if run.StartCommit != headX || run.EndCommit != headY {
+				t.Errorf("proven commit-set did not store start and end commits: %s", asJSON(t, run))
+			}
+		})
 }
 
 // The reads of a project count each finished issue's fixes, its step records that name a
@@ -294,7 +316,7 @@ func TestTheProjectReadCountsFixes(t *testing.T) {
 		{"the control: one of them names none", false, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			handler, database := newTestHandlerWithStore(t)
+			handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 			issues := createListedIssues(t, handler, "LEG", 2)
 			fixed, plain := issues[0], issues[1]
 			daemon := daemonSessionOf("LEG")

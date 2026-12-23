@@ -331,7 +331,7 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 	baseURL, token := startScratchDispatch(t)
 	issue := createScratchDispatchIssue(t, baseURL)
 	r := newRoleHoldersRig(t)
-	r.runner.dispatch = dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	r.runner.dispatch = dispatch.New(baseURL, api.DaemonAPIVersion(), scratchDaemonProof(t, gatePublishProject, baseURL))
 	logs := &syncBuffer{}
 	r.runner.log = slog.New(slog.NewTextHandler(logs, nil))
 	tester := r.seedClaim(issue, claim.RoleTester, "ses-tester", "ready", time.Minute)
@@ -430,7 +430,7 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 			"The scratch Dispatch records a result against the check.\n:::\n",
 	}, nil)
 	r := newRoleHoldersRig(t)
-	r.runner.dispatch = dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	r.runner.dispatch = dispatch.New(baseURL, api.DaemonAPIVersion(), scratchDaemonProof(t, gatePublishProject, baseURL))
 	tester := r.seedClaim(issue, claim.RoleTester, "ses-tester", "ready", time.Minute)
 
 	publish := func() {

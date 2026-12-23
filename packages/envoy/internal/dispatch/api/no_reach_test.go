@@ -477,7 +477,7 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 func threeBadRequests(t *testing.T) {
 	// The store of the dashboard builds' files holds one source map, which the traversal probe's
 	// read of GET /api/v2/source-maps/{file} answers (seededProbePath).
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+	handler, database, _, served := newStepTestServer(t, testServerOptions{
 		dashboardAssets: holdingSourceMap(storedSourceMapName),
 		ciStamps:        stampedCIStamps{},
 	})
@@ -1045,7 +1045,7 @@ func (node lensOrConstraint) storeAddress() string {
 // of a project document, the message to the message read, the run of a step to the step write, the
 // retro's run to the rating write, the architecture source's repository to the source's removal
 // and its sync, and the spec source's repository to its removal.
-func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) crossProject {
+func seedTwoProjects(t *testing.T, handler *daemonStepHandler, database *store.Store) crossProject {
 	t.Helper()
 	createDuplicateTestProject(t, handler, "OTH")
 	other := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
@@ -1387,31 +1387,25 @@ func ownedNamed(answer string, owned crossProject) string {
 // as alice, a person, with its probe body (routeProbeBody), but these, read by their version-free
 // pattern (unversionedRoute):
 //
-//   - the step write, its commits write, its rating, its experiment and the plan write each record
-//     only for the session of the Legion daemon of the key's project and refuse any other writer
-//     403 STEP_WRITER before they read the id (putIssueStep, putIssueStepCommits, the rating's,
-//     the experiment's and putIssuePlan's requireIssueDaemon, and the /api/v2 handlers alike),
-//     so each is sent over the deployment's shared agent credential, which proves no session,
-//     naming the session of the other project's daemon, with a body each accepts: the rating
-//     carries one, the experiment write an experiment and its variant, and the plan write the
-//     default plan of a run (defaultPlanBody);
+//   - step, commit-set, experiment and plan require a proven daemon;
+//   - rating still admits the shared bearer naming the key's daemon;
 //   - a named version requires a summary and refuses a body without one 400 INVALID_VERSION before
 //     it reads the slug (createNamedVersion), so its body carries one.
-func crossProjectRequest(t *testing.T, handler http.Handler, route apiRoute, target string, owned crossProject) *httptest.ResponseRecorder {
+func crossProjectRequest(t *testing.T, handler *daemonStepHandler, route apiRoute, target string, owned crossProject) *httptest.ResponseRecorder {
 	t.Helper()
 	switch unversionedRoute(route) {
 	case "PUT /issues/{key}/steps/{id}", "PUT /issues/{key}/steps/{id}/commit-set":
-		return sessionRequest(t, handler, route.Method, target, map[string]any{"actor": daemonSessionOf(owned.otherKey)})
+		return daemonStepRequest(t, handler, target, map[string]any{"actor": daemonSessionOf(owned.otherKey)})
 	case "PUT /issues/{key}/steps/{id}/rating":
 		return sessionRequest(t, handler, route.Method, target, map[string]any{
 			"actor": daemonSessionOf(owned.otherKey), "rating": 3, "rating_reason": "A rating under another project's key.",
 		})
 	case "PUT /issues/{key}/steps/{id}/experiment":
-		return sessionRequest(t, handler, route.Method, target, map[string]any{
+		return daemonStepRequest(t, handler, target, map[string]any{
 			"actor": daemonSessionOf(owned.otherKey), "experiment": "planning", "variant": "b",
 		})
 	case "PUT /issues/{key}/plans/{id}":
-		return sessionRequest(t, handler, route.Method, target, defaultPlanBody(daemonSessionOf(owned.otherKey), 1))
+		return daemonStepRequest(t, handler, target, defaultPlanBody(daemonSessionOf(owned.otherKey), 1))
 	case "POST /issues/{key}/artifacts/{slug}/versions", "POST /projects/{key}/artifacts/{slug}/versions":
 		return dispatchRequest(t, handler, route.Method, target, map[string]any{"summary": "A version under another project's key."}, "alice")
 	}

@@ -43,8 +43,7 @@
 #
 # Dispatch stores, as a result's role, the role its recording session holds on the issue, so
 # before its first result the run gives its own session the tester role of k1's issue, as the
-# Legion daemon of PROJECT publishes it (`hold_roles`, lib.sh), which the shared bearer may write
-# only on a PROJECT with proven sessions off.
+# Legion daemon of PROJECT publishes it with the local harness's fake broker (`hold_roles`, lib.sh).
 #
 # It writes nine issues in PROJECT and closes every one of them, also when a check fails; on exit
 # it deletes the pull_request_heads rows it staged and empties the fake GitHub. Nothing it writes
@@ -59,11 +58,11 @@ set +x
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
-         FAKE_GITHUB_PORT=9022 DATABASE_URL=postgres://… DEV_SIGNIN_LOGIN=alice ci-check.sh
+Usage: DISPATCH_URL=http://127.0.0.1:$DISPATCH_E2E_PORT DISPATCH_TOKEN=e2e-token PROJECT=CORE \
+         DEV_SIGNIN_LOGIN=alice ci-check.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; the server must
-       read the fake GitHub on FAKE_GITHUB_PORT, whose repositories the run replaces, and
-       DATABASE_URL must be the server's own database, where the run stages pull request heads)
+       run inside e2e/acceptance/with-harness.sh with the fake broker and fake GitHub enabled;
+       DATABASE_URL must be the harness database, where the run stages pull request heads)
 USAGE
 }
 
@@ -86,6 +85,7 @@ require_commands bun curl jq psql sha1sum cut
 read_bearer
 
 readonly base="${DISPATCH_URL%/}"
+require_role_holder_harness
 # shellcheck disable=SC2153 # PROJECT is the caller's input, checked by name above
 readonly project="$PROJECT"
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"

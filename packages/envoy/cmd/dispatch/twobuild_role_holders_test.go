@@ -8,14 +8,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 )
 
-// roleHolderAgent is the header of a session's request on the shared agent token.
-func roleHolderAgent() http.Header {
-	return http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
-}
+const twoBuildRoleHolderOrigin = "http://127.0.0.1:6901"
 
-// roleHolderBody is body with actor naming session, as an agent on the shared token names it.
+// roleHolderBody adds the daemon session to the publication body.
 func roleHolderBody(t *testing.T, session string, body map[string]any) string {
 	t.Helper()
 	named := map[string]any{"actor": map[string]string{"kind": "session", "id": session}}
@@ -25,12 +26,20 @@ func roleHolderBody(t *testing.T, session string, body map[string]any) string {
 	return jsonBody(t, named)
 }
 
-// publishRoleHolders publishes issue's role holders through p as the daemon of project, on the
-// shared token (PUT /api/v1/issues/{key}/role-holders), and requires 200.
-func publishRoleHolders(t *testing.T, p *dispatchProcess, project, issue string, holders []map[string]string) {
+// Both builds receive proof from the same test broker. The stored proof fields can still differ.
+func publishRoleHolders(t *testing.T, p *dispatchProcess, broker *ciphertokentest.StubBroker, project, issue string, holders []map[string]string) {
 	t.Helper()
-	answer := p.send(t, http.MethodPut, "/api/v1/issues/"+issue+"/role-holders",
-		roleHolderBody(t, "legion-daemon:"+project, map[string]any{"holders": holders}), roleHolderAgent())
+	path := "/api/v1/issues/" + issue + "/role-holders"
+	daemon := "legion-daemon:" + project
+	caller := ciphertokentest.NewCaller(t)
+	token := "two-build-role-holders-" + caller.JKT()
+	broker.Says(token, ciphertoken.Introspection{
+		Active: true, ClientID: ciphertoken.ExchangeClientID, ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		Person: dispatchTestLogin, Session: daemon, Scope: "legion-status",
+		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}, Thumbprint: caller.JKT(),
+	})
+	answer := p.send(t, http.MethodPut, path, roleHolderBody(t, daemon, map[string]any{"holders": holders}),
+		caller.Signed(t, http.MethodPut, twoBuildRoleHolderOrigin+path, token).Header)
 	if answer.status != http.StatusOK {
 		t.Fatalf("the daemon of %s publishes %v on %s: %s", project, holders, issue, answer)
 	}
@@ -57,12 +66,18 @@ func TestRoleHoldersAcrossBuilds(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
-	previous := builds.startPrevious(t, nil)
-	current := builds.startCurrent(t, nil)
+	broker := ciphertokentest.NewStubBroker(t)
+	env := map[string]string{
+		"DISPATCH_AGENT_SECRETS_URL":                broker.Server.URL,
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "role-holder-account", "fixture-account"),
+		"DISPATCH_SERVER_URL":                       twoBuildRoleHolderOrigin,
+	}
+	previous := builds.startPrevious(t, env)
+	current := builds.startCurrent(t, env)
 	project := uniqueProjectKey(t, "RHM")
 	current.createProject(t, project, "A project the previous build publishes to")
 	root := createLegionIssue(t, current, project, "R")
-	publishRoleHolders(t, previous, project, root, []map[string]string{{"role": "architect", "session": "ses-old"}})
+	publishRoleHolders(t, previous, broker, project, root, []map[string]string{{"role": "architect", "session": "ses-old"}})
 	requireArchitect := func(build *dispatchProcess, name, session string) {
 		t.Helper()
 		var read struct {
@@ -77,6 +92,6 @@ func TestRoleHoldersAcrossBuilds(t *testing.T) {
 		}
 	}
 	requireArchitect(current, builds.currentName(), "ses-old")
-	publishRoleHolders(t, current, project, root, []map[string]string{{"role": "architect", "session": "ses-new"}})
+	publishRoleHolders(t, current, broker, project, root, []map[string]string{{"role": "architect", "session": "ses-new"}})
 	requireArchitect(previous, builds.previousName(), "ses-new")
 }

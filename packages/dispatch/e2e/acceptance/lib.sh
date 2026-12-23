@@ -7,8 +7,7 @@
 # The functions below read what the run sets: `token` (read_bearer), `work` (work_dir), and
 # `bun_bin`, `saved_path`, `saved_tmpdir` and the `home` and `state` directories under $work
 # (cli_env). `cli` needs three more, which each driver sets itself and nothing here sets: the
-# `base` URL it talks to, the driver's own `session` and its `cli_entry`. `hold_roles` sends
-# through the driver's own `send` function, which nothing here defines either.
+# `base` URL it talks to, the driver's own `session` and its `cli_entry`.
 #
 # The check vocabulary below (body, want_status, expect, query) reads the caller's own `work`,
 # `status`, `base` and `database_url`, which every driver sets after sourcing this file and before
@@ -401,23 +400,33 @@ another_project() {
   pass "$1" "created the project $other_project, whose default assignee is $2"
 }
 
-# hold_roles SECTION ISSUE ROLE=SESSION...: publishes the session that holds each named Legion role
-# of ISSUE, the issue's whole set, as the Legion daemon of ISSUE's project publishes it: PUT
-# /api/v1/issues/ISSUE/role-holders through the caller's own `send` (METHOD PATH JSON, over the
-# agent bearer), naming the session legion-daemon:<PROJECT>, <PROJECT> the key up to its first `-`.
-# Dispatch stores, as a result's role, the role its recording session holds on the issue it is
-# recorded on, so a driver that reads a role back gives its session that role before its first
-# result there. A project with proven_sessions on takes the write only from a credential that
-# proves that session, so the shared bearer publishes only where it is off, as on the local
-# harness.
+# The fake daemon credential is only for the loopback Dispatch stack that started the fake broker.
+require_role_holder_harness() {
+  if [[ ! "${DISPATCH_E2E_PORT:-}" =~ ^[0-9]+$ ||
+        ! "${FAKE_BROKER_PORT:-}" =~ ^[0-9]+$ ||
+        "${DISPATCH_E2E_AGENT_SECRETS_URL+x}" == x ||
+        "$base" != "http://127.0.0.1:$DISPATCH_E2E_PORT" ]]; then
+    printf 'Role-holder fixtures require the loopback Dispatch harness with its fake broker.\n' >&2
+    exit 2
+  fi
+}
+
+# hold_roles SECTION ISSUE ROLE=SESSION...: publishes the issue's whole role-holder set as
+# its broker-proven project daemon, before a driver records results that must carry a role.
 # shellcheck disable=SC2016 # the jq filter names jq variables, not shell ones
 hold_roles() {
-  local section="$1" issue="$2"
+  local section="$1" issue="$2" json fixture_dir
   shift 2
-  send PUT "/api/v1/issues/$issue/role-holders" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
-    '{actor: {kind: "session", id: $d},
-      holders: [$ARGS.positional[] | split("=") | {role: .[0], session: (.[1:] | join("="))}]}' \
+  fixture_dir="$(dirname -- "${BASH_SOURCE[0]}")"
+  json="$(jq -nc \
+    '{holders: [$ARGS.positional[] | split("=") | {role: .[0], session: (.[1:] | join("="))}]}' \
     --args "$@")"
+  bun "$fixture_dir/writer-refusals-broker.ts" "$work/broker.daemon.key" "${issue%%-*}" alice \
+    >"$work/broker.daemon.token" 2>"$work/curl" ||
+    fail "$section" "mint the daemon credential for $issue" "$(<"$work/curl")"
+  status="$(bun "$fixture_dir/broker-session.ts" send "$work/broker.daemon.key" \
+    "$work/broker.daemon.token" PUT "$base/api/v1/issues/$issue/role-holders" \
+    "$work/body" "$json" 2>"$work/curl")" || status="broker send failed: $(<"$work/curl")"
   want_status 200 "$section" "give the roles of $issue: $*"
   pass "$section" "gave the roles of $issue: $*"
 }
@@ -658,7 +667,7 @@ fleet_waits() {
 # `fleet_serves_merge` read. `send_probe` refuses a first answer of a form that is not 200, which
 # ends the look as one that cannot measure, and checks the rest of that answer through the look's
 # own `probe_first_answer FORM`, which nothing here defines. `probe_log_wait` calls the read and
-# the test of completeness it is given, as `hold_roles` calls the look's `send`.
+# the test of completeness it is given.
 
 # probe_numbers: sets the probe's numbers, which each look takes from here. Each look calls it
 # before `probe_inputs`, its first step of the probe, so no other script that sources this file

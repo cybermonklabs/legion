@@ -95,6 +95,11 @@ type xidFixture struct {
 // that seeded the template also says how long the seeding took.
 func newXidFixture(t *testing.T, options testServerOptions, spec string) *xidFixture {
 	t.Helper()
+	return newXidFixtureOn(t, options, spec, newTestServer)
+}
+
+func newXidFixtureOn(t *testing.T, options testServerOptions, spec string, serve func(testing.TB, testServerOptions) (http.Handler, *store.Store, Deps)) *xidFixture {
+	t.Helper()
 	started := time.Now()
 	fixture := &xidFixture{tracer: xidwindowtest.NewXidTracer()}
 	if options.settle == 0 {
@@ -115,7 +120,7 @@ func newXidFixture(t *testing.T, options testServerOptions, spec string) *xidFix
 	fixture.issueKey, fixture.specID = seed.issueKey, seed.specID
 	fixture.comments, fixture.asks, fixture.spare = slices.Clone(seed.comments), slices.Clone(seed.asks), slices.Clone(seed.spare)
 	options.tracer = fixture.tracer
-	fixture.handler, fixture.database, fixture.deps = newTestServer(t, options)
+	fixture.handler, fixture.database, fixture.deps = serve(t, options)
 	awaitQuietDatabase(t, fixture.database, false)
 	fixture.deps.Docs.(*docs.Service).ScheduleSettlement(fixture.specID)
 	t.Logf("xid fixture: spec of %d bytes, %d requirement cells, %d open anchored comments and %d open anchored asks, seeded in %s from template %q",

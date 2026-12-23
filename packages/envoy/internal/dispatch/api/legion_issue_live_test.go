@@ -289,7 +289,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	// (terminateListener), and a switch that keeps it from dialing again until the test says.
 	var blind atomic.Bool
 	var dials listenerDials
-	handlerA, databaseA, depsA := newTestServer(t, testServerOptions{})
+	handlerA, databaseA, depsA, _ := newStepTestServer(t, testServerOptions{})
 	rig := hubOn(t, handlerA, databaseA, depsA, legionLiveHubClock(lane), func(hub *deliveryHub) {
 		dial := hub.dial
 		hub.dial = dials.wrap(func(ctx context.Context) (*pgx.Conn, error) {
@@ -467,7 +467,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 
 	// L-8: a run's step write through hub A's process.
 	from = notesAt()
-	putStepOK(t, rig.handler, "LIVE-1", uuid.NewString(), implementerStart(daemonSessionOf("LIVE")))
+	putStepOK(t, handlerA, "LIVE-1", uuid.NewString(), implementerStart(daemonSessionOf("LIVE")))
 	stored = time.Now()
 	passQuietWindow(from, workflowstore.RunsChannel, "LIVE-1")
 	for _, page := range pages {
@@ -503,7 +503,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	for _, page := range pages {
 		marks[page] = page.mark(t)
 	}
-	putStepOK(t, rig.handler, "LIVE-2", uuid.NewString(), implementerStart(daemonSessionOf("LIVE")))
+	putStepOK(t, handlerA, "LIVE-2", uuid.NewString(), implementerStart(daemonSessionOf("LIVE")))
 	for _, page := range pages {
 		page.unread(t, marks[page], "L-11, a run of another issue", workflowstore.RunsChannel, "LIVE-2")
 	}
@@ -529,7 +529,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 		t.Fatalf("L-12: write run A: %v", err)
 	}
 	from = notesAt()
-	putStepOK(t, rig.handler, "LIVE-1", uuid.NewString(), implementerStart(daemonSessionOf("LIVE")))
+	putStepOK(t, handlerA, "LIVE-1", uuid.NewString(), implementerStart(daemonSessionOf("LIVE")))
 	stored = time.Now()
 	passQuietWindow(from, workflowstore.RunsChannel, "LIVE-1")
 	for _, page := range pages {
@@ -559,7 +559,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 
 	// L-16: a run of it.
 	from = notesAt()
-	putStepOK(t, rig.handler, "BARE-1", uuid.NewString(), implementerStart(daemonSessionOf("BARE")))
+	putStepOK(t, handlerA, "BARE-1", uuid.NewString(), implementerStart(daemonSessionOf("BARE")))
 	stored = time.Now()
 	passQuietWindow(from, workflowstore.RunsChannel, "BARE-1")
 	for _, page := range barePages {
@@ -599,7 +599,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 
 	// L-19: another run, with no daemon again.
 	from = notesAt()
-	putStepOK(t, rig.handler, "BARE-1", uuid.NewString(), implementerStart(daemonSessionOf("BARE")))
+	putStepOK(t, handlerA, "BARE-1", uuid.NewString(), implementerStart(daemonSessionOf("BARE")))
 	stored = time.Now()
 	passQuietWindow(from, workflowstore.RunsChannel, "BARE-1")
 	for _, page := range barePages {

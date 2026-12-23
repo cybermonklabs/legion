@@ -207,7 +207,7 @@ func TestMergeBotStagingAndTreeChecksRefuseInvalidReads(t *testing.T) {
 	for _, route := range []string{"staging", "tree-checks"} {
 		assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/"+route+"?repo=acme/widgets&day=2026-12-07", nil, "alice"), http.StatusNotFound, "FEATURE_OFF")
 	}
-	handler, _ = newTestHandlerWithStore(t)
+	enabled, _ := newTestHandlerWithStore(t)
 	for _, route := range []string{"staging", "tree-checks"} {
 		for _, bad := range []struct {
 			query, login, code string
@@ -217,7 +217,7 @@ func TestMergeBotStagingAndTreeChecksRefuseInvalidReads(t *testing.T) {
 			{"repo=acme/widgets&day=no-date", "alice", "INVALID_QUERY", 400},
 			{"repo=acme&day=2026-12-07", "alice", "INVALID_REPOSITORY", 400},
 		} {
-			assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/"+route+"?"+bad.query, nil, bad.login), bad.status, bad.code)
+			assertRankRouteRefusal(t, dispatchRequest(t, enabled, http.MethodGet, "/api/v2/merge-bot/"+route+"?"+bad.query, nil, bad.login), bad.status, bad.code)
 		}
 	}
 }

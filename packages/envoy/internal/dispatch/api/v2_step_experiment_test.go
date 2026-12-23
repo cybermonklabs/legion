@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
@@ -30,7 +31,7 @@ import (
 // has. No refused write leaves a record or moves a run's pair.
 func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of an experiment")
 	other := createAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "A run of another issue", "force": true}, "alice").Key
 	daemon := daemonSessionOf("LEG")
@@ -54,11 +55,11 @@ func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 	}
 
 	for key, id := range map[string]string{issue: run, other: elsewhere} {
-		if started := sessionRequest(t, handler, http.MethodPut, "/api/v2/issues/"+key+"/steps/"+id, implementerStart(daemon)); started.Code != http.StatusOK {
+		if started := daemonStepRequest(t, handler, "/api/v2/issues/"+key+"/steps/"+id, implementerStart(daemon)); started.Code != http.StatusOK {
 			t.Fatalf("start the run %s of %s on /api/v2: status=%d body=%s, want 200", id, key, started.Code, started.Body.String())
 		}
 	}
-	written := sessionRequest(t, handler, http.MethodPut, experimentOf(issue, run), pair("planning", "b"))
+	written := daemonStepRequest(t, handler, experimentOf(issue, run), pair("planning", "b"))
 	if written.Code != http.StatusOK {
 		t.Fatalf("write the variant of %s on /api/v2: status=%d body=%s, want 200", run, written.Code, written.Body.String())
 	}
@@ -82,7 +83,7 @@ func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 	requireTheRun("after the write")
 
 	for _, again := range []struct{ name, variant string }{{"the same pair again", "b"}, {"a second variant", "a"}} {
-		response := sessionRequest(t, handler, http.MethodPut, experimentOf(issue, run), pair("planning", again.variant))
+		response := daemonStepRequest(t, handler, experimentOf(issue, run), pair("planning", again.variant))
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s, want 200", again.name, response.Code, response.Body.String())
 		}
@@ -120,7 +121,15 @@ func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 		{"a run of another issue", experimentOf(issue, elsewhere), pair("planning", "c"), apicode.StepOtherIssue},
 		{"a pair with no identity to an id no record has", experimentOf(issue, uuid.NewString()), pair("planning", "c"), apicode.StepNotFound},
 	} {
-		response := sessionRequest(t, handler, http.MethodPut, refused.target, refused.body)
+		var response *httptest.ResponseRecorder
+		switch refused.want {
+		case apicode.IssueNotFound:
+			response = dispatchRequest(t, handler, http.MethodPut, refused.target, refused.body, "alice")
+		case apicode.StepWriter:
+			response = sessionRequest(t, handler, http.MethodPut, refused.target, refused.body)
+		default:
+			response = daemonStepRequest(t, handler, refused.target, refused.body)
+		}
 		code, text := refusalOf(t, response)
 		if response.Code != refused.want.Status() || code != refused.want.Name() {
 			t.Errorf("%s: status=%d code=%s error=%q, want %d %s", refused.name, response.Code, code, text, refused.want.Status(), refused.want.Name())

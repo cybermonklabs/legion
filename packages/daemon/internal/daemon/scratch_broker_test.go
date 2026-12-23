@@ -13,10 +13,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -178,6 +180,22 @@ func (b *scratchBroker) presented(r *http.Request) (ciphertest.Introspection, bo
 	}
 	answer := b.answer(token)
 	return answer, answer.Active
+}
+
+// scratchDaemonProof trades the fixture identity and signs requests to a real scratch Dispatch.
+func scratchDaemonProof(t *testing.T, project, base string) http.RoundTripper {
+	t.Helper()
+	env := make(map[string]string)
+	for _, entry := range sharedScratchBroker().withDaemonIdentity(nil) {
+		name, value, _ := strings.Cut(entry, "=")
+		env[name] = value
+	}
+	cfg := config.Config{Project: project, DispatchURL: base, DispatchTokenBroker: true}
+	client, _, err := tradeBrokerCredential(t.Context(), cfg, func(name string) string { return env[name] }, quietLogger())
+	if err != nil {
+		t.Fatalf("trade a fixture credential for the daemon of %s: %v", project, err)
+	}
+	return cipherclient.NewTokenTransport(client, http.DefaultTransport)
 }
 
 // daemonTransport is next, presenting the token the broker mints for project's daemon,

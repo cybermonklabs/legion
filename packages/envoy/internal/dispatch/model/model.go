@@ -581,14 +581,11 @@ type Project struct {
 	// and cleared by PUT /api/v1/projects/{key}/default-repository. A project with none
 	// carries no member, so a client that does not know the member reads the same project.
 	DefaultRepo *string `json:"default_repo,omitempty"`
-	// ProvenSessions is the project's setting that a session's credential must prove the
-	// session: when it is on, a role-holder publication passes only on a credential that proves
-	// legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a broker token
-	// that names P, a recorded result stores its session's role only on a credential that proves
-	// that session, and a parent's architect files a child with no priority under a P0 issue
-	// without the p0 scope only on a credential that proves its session
-	// (PUT and DELETE /api/v1/projects/{key}/proven-sessions). Off by default, and always
-	// present, so a reader never has to tell an absent setting from one that is off.
+	// ProvenSessions requires session proof for a result to store its recorder's role and
+	// for the architect's exception to file a child without priority or the p0 scope under
+	// a P0 parent. Daemon role-holder publications require proof with the setting on or off.
+	// PUT and DELETE /api/v1/projects/{key}/proven-sessions change it. Off by default and
+	// always present in the response.
 	ProvenSessions bool `json:"proven_sessions"`
 	// RankRevision is the project's delivery-rank revision, which a change of its visibility, or
 	// of the rank setting that the delivery-rank cutover stores, advances; a project whose setting

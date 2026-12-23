@@ -21,7 +21,7 @@ import (
 // the result is recorded (201) and the position is stored (200).
 func TestABodyNumberAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler := newStepTestHandler(t)
 	issue := createInteractionIssue(t, handler, "RESB", "Body bounds", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 

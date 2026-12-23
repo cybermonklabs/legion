@@ -81,6 +81,11 @@ type marksRig struct {
 func newMarksRig(t *testing.T, issues int) *marksRig {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{})
+	return seedMarksRig(t, handler, database, issues)
+}
+
+func seedMarksRig(t *testing.T, handler http.Handler, database *store.Store, issues int) *marksRig {
+	t.Helper()
 	r := &marksRig{handler: handler, database: database}
 	r.project(t, marksProject, marksOwnRepo)
 	for n := 1; n <= issues; n++ {

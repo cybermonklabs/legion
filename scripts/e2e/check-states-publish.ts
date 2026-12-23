@@ -1,7 +1,7 @@
-// The driver of check-states-publish.sh: it drives a real envoy-dispatch over HTTP as one session
-// (the run's agent token, each write naming the session as `actor`) and one person (the dev
-// sign-in cookie), records each result and writes each handoff with the real `dispatch` command
-// (packages/envoy-client/bin/dispatch.ts), publishes each pull-request event as the normalized
+// The driver of check-states-publish.sh. It acts as a session with the shared agent token or a
+// person with the dev sign-in cookie. The role-holder seed uses the local broker instead.
+// The driver records each result and handoff with the real `dispatch` command
+// (packages/envoy-client/bin/dispatch.ts) and publishes each pull-request event as the normalized
 // `pull_request` envelope on the run's own NATS, the one path Dispatch's delivery intake reads,
 // reads every envelope Dispatch's outbox publishes on `notifications.dispatch.issue.ACME-1.>`,
 // which holds the subject the Legion daemon's durable consumes (`notifications.dispatch.issue.>`),
@@ -9,6 +9,7 @@
 //
 //   CHECK_STATES_PUBLISH_E2E_AGENT_TOKEN=<token> \
 //     CHECK_STATES_PUBLISH_E2E_DATABASE_URL=<dsn> \
+//     AGENT_SECRETS_URL=<local-broker> AGENT_SECRETS_MACHINE_TOKEN_FILE=<fixture-identity> \
 //     [CHECK_STATES_PUBLISH_E2E_CASES=<case>[,<case>...]] \
 //     bun scripts/e2e/check-states-publish.ts <dispatch-url> <nats-url> <fake-github-url>
 //
@@ -121,6 +122,7 @@ import {
   runDatabase,
   type Stored,
 } from "./check-states-publish-processes";
+import { publishRoleHolders } from "./lib/dispatch-results-rig";
 
 const [dispatchUrl, natsUrl, githubUrl] = process.argv.slice(2);
 const agentToken = process.env.CHECK_STATES_PUBLISH_E2E_AGENT_TOKEN ?? "";
@@ -915,8 +917,8 @@ await asSession("PUT", `/api/v1/projects/${project}/default-repository`, { repo 
   }
 }
 
-// ACME-1: a spec that marks one requirement, a Verification document holding k1 and k2, and the
-// run's session as its tester. The project's daemon publishes that role-holder set.
+// ACME-1: a spec that marks one requirement, checks k1 and k2, and the run's session as its tester.
+// The project's daemon publishes that role-holder set with session proof.
 {
   const created = (await asPerson("POST", "/api/v1/issues", {
     force: true,
@@ -931,15 +933,9 @@ await asSession("PUT", `/api/v1/projects/${project}/default-repository`, { repo 
     content: `How ${issue} is proved.\n\n${check("k1")}\n${check("k2")}`,
     name: "verification.md",
   }).catch((error: unknown) => setupFailed(`${issue}'s Verification document`, error));
-  await call(
-    "PUT",
-    issuePath("/role-holders"),
-    { Authorization: `Bearer ${agentToken}` },
-    {
-      actor: { id: `legion-daemon:${project}`, kind: "session" },
-      holders: [{ role: "tester", session }],
-    }
-  ).catch((error: unknown) => setupFailed(`${issue}'s role holders`, error));
+  await publishRoleHolders(dispatchUrl, issue, { tester: session }).catch((error: unknown) =>
+    setupFailed(`${issue}'s role holders`, error)
+  );
 }
 
 console.log(

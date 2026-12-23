@@ -371,10 +371,16 @@ The Envoy listener and the NATS auth service take both shapes too, through the s
 A Legion daemon's own broker token holds the OAuth scope `legion-status` and no other.
 The broker grants that scope only to the token of an account entry whose fixed session is `legion-daemon:<PROJECT>` of the entry's own project, and Dispatch reads it only on a token scoped to one project.
 No other credential holds it: a personal token cannot (`400 TOKEN_SCOPES_INPUT`), and no credential holds it beside `person`.
-Dispatch reads it as the proof of the daemon's own token on each write of an issue's records that asks [`isIssueDaemon`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_role_holders.go), itself or through `requireIssueDaemon`, such as its step records, their ratings and experiments, its plans, its attestation records, its role holders and its handoffs' `step_session`.
-`isIssueDaemon` is the check each of those writes makes of its writer, and two writes ask more: a handoff's `step_session` takes only the issue's own daemon on its own broker token, which proves its session (`handoffStepSession` in `internal/dispatch/api/handoffs.go`, `403 HANDOFF_FORBIDDEN`), and where the project's `proven_sessions` is on, a write of role holders takes only a proven session (`403 ROLE_HOLDER_NOT_PROVEN`, `internal/dispatch/api/issue_role_holders.go`).
-A step record and its commits, for a run of role `acceptance` alone, may also be written by the issue's assignee on a credential that holds the `person` scope (`requireStepWriter`, `refuseAllButTheAssignee` in `internal/dispatch/api/steps.go`).
-A broker token that proves the daemon's session but holds no `legion-status` writes none of those records as the daemon.
+[`isIssueDaemon`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_role_holders.go) checks the scope and project of a proven daemon token for workflow record writes.
+
+Daemon writes of steps, commits, experiments, plan records, role holders, and attestations require a credential that proves the daemon session. This applies on both API versions, with `proven_sessions` on or off, even when the write would change nothing. The issue's assignee can still record their own acceptance.
+
+Dispatch returns `403 STEP_WRITER` for an otherwise authorized step, commit, experiment, plan, or attestation write that lacks proof. Role-holder publication returns `403 ROLE_HOLDER_NOT_PROVEN`. Both errors name the missing session proof. The refused write changes no records and adds no events.
+
+On a run created by a proven Legion daemon, only a credential that proves that same session may supply a repository and pull-request number that differ from the stored values. This also applies to `/rating`. Other writers receive `403 STEP_WRITER` for a different pair. An exact replay still succeeds if the route admits the writer. The run keeps the first pair even when its proven maker sends a different one. The rating score and reason keep their existing authorization.
+
+A handoff's `step_session` takes only the issue's own daemon on its own broker token, which proves its session (`403 HANDOFF_FORBIDDEN` otherwise). The issue assignee's acceptance requires the `person` scope. A broker token that lacks `legion-status` cannot write these records as the daemon.
+
 A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
 
 ## Project scope

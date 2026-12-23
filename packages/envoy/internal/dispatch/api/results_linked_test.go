@@ -40,7 +40,7 @@ func storedCommitRepo(t *testing.T, database *store.Store, result displaymodel.C
 
 // recordStored records one pass of check at commit on issue and fails the test unless it is
 // stored.
-func recordStored(t *testing.T, handler http.Handler, issue, check, commit string) displaymodel.CheckResult {
+func recordStored(t *testing.T, handler *daemonStepHandler, issue, check, commit string) displaymodel.CheckResult {
 	t.Helper()
 	recorded := recordResult(t, handler, issue, resultBody(check, "pass", commit, nil))
 	if recorded.Code != http.StatusCreated {

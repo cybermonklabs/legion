@@ -281,6 +281,9 @@ type DispatchArgs struct {
 	// mergeWindowRepos, compared without case and named once. Empty by default, it renders no
 	// variable. Refused with clusterOnly.
 	MergeBotStacks []string `pulumi:"mergeBotStacks,optional"`
+	// DaemonProofCensusRun is a request identifier so operators can start a fresh census without
+	// changing the application image.
+	DaemonProofCensusRun string `pulumi:"daemonProofCensusRun,optional"`
 	// MergeBotRunnerGoogleServiceAccount is the email of a project-owned Google IAM service account
 	// that the merge bot runner's Kubernetes ServiceAccount, merge-bot-runner in the component's
 	// namespace, acts as through Workload Identity Federation for GKE. Set, that ServiceAccount
@@ -1004,6 +1007,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage},
 		{"frontDoorToolsImage", args.FrontDoorToolsImage},
 		{"mergeWindowImage", args.MergeWindowImage},
+		{"daemonProofCensusRun", args.DaemonProofCensusRun},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
 		{"signInClientId", args.SignInClientId},
@@ -1594,6 +1598,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
+		{"daemonProofCensusRun", args.DaemonProofCensusRun != ""},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},

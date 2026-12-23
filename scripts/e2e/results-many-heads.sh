@@ -92,9 +92,11 @@ registry=https://registry.npmjs.org
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
-    DISPATCH_* | ENVOY_* | NATS_* | FAKE_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
+    DISPATCH_* | ENVOY_* | NATS_* | FAKE_* | AGENT_SECRETS_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
   esac
 done
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
+. "$root/scripts/e2e/lib/dispatch-broker.sh"
 
 work=''
 seed_db=''
@@ -140,6 +142,7 @@ cleanup() {
   set +e
   stop_stack
   stop_pid "$dispatch_port_keeper_pid"
+  stop_pid "$dispatch_broker_pid"
   if run_passed "$rc"; then
     [ -z "$cell_db" ] || admin_sql "drop database if exists $cell_db with (force)"
     [ -z "$seed_db" ] || admin_sql "drop database if exists $seed_db with (force)"
@@ -189,6 +192,7 @@ note "database host $db_host (URL not printed); the run's databases are $seed_db
 pass
 
 begin build
+umask 077
 work=$(mktemp -d "${TMPDIR:-/tmp}/results-many-heads.XXXXXXXX")
 if [ -z "$evidence_root" ]; then
   evidence_root=$(mktemp -d "${TMPDIR:-/tmp}/results-many-heads-evidence.XXXXXXXX")
@@ -266,13 +270,14 @@ pass
 
 begin identity
 agent_token=$(openssl rand -hex 24)
+evidence=$work
+mkdir -p "$work/logs"
+dispatch_broker_start
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
 # The server's port is one for the whole run, so every stack's server, the seed's and each cell's,
 # is the same URL: a keeper holds it from here to the end (keep_port, lib/rig.sh), and between two
 # stacks it still listens and nothing answers, so every poll of it carries a timeout.
 if [ -z "$dispatch_port" ]; then
-  mkdir -p "$work/logs"
-  evidence=$work
   keep_port dispatch_port_keeper dispatch_port
   dispatch_kept=yes
 fi
@@ -341,6 +346,7 @@ start_stack() {
     XDG_DATA_HOME=/nonexistent
     DATABASE_URL="$db"
     DISPATCH_AGENT_TOKEN="$agent_token"
+    "${dispatch_broker_dispatch_env[@]}"
     DISPATCH_APP_CLIENT_ID=Iv1.e2efake
     DISPATCH_APP_PEM_B64="$app_pem"
     DISPATCH_DEV_SIGNIN=1
@@ -388,7 +394,7 @@ driver() {
     RESULTS_MANY_HEADS_DATABASE_URL=$driver_db \
     RESULTS_MANY_HEADS_WORK=$work \
     RESULTS_MANY_HEADS_EVIDENCE=$evidence_root \
-    bun "$root/scripts/e2e/results-many-heads.ts" "$@"
+    env "${dispatch_broker_daemon_env[@]}" bun "$root/scripts/e2e/results-many-heads.ts" "$@"
 }
 
 begin seed

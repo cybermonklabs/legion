@@ -27,7 +27,7 @@ import (
 // daemon's rating of it lands, which is the control.
 func TestARatingIsTheDaemonsAlone(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	retro := uuid.NewString()
 	putStepOK(t, handler, issue, retro, withFields(retroIdentity(daemonSessionOf("LEG"), 1), map[string]any{"started_at": stepStart}))
@@ -70,7 +70,7 @@ func (exactLogin) Login(r *http.Request) (string, error) {
 // is the control.
 func TestTheDaemonsIDIsNoWriterButAsASession(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{identity: exactLogin{}})
+	handler, _, _, _ := newStepTestServer(t, testServerOptions{identity: exactLogin{}})
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	writer := legionDaemonSessionPrefix + "LEG"
 	plan, retro, run := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -109,24 +109,22 @@ func workflowRows(t *testing.T, database *store.Store) int {
 	return rows
 }
 
-// Under a credential that proves no session, only the daemon of the issue's project writes its
-// plan, as it writes its steps (403 STEP_WRITER); an issue Dispatch does not hold is 404
-// ISSUE_NOT_FOUND; a closed issue takes it; the write appends no event of the issue (its
-// plan.recorded is a row no issue owns, TestAPlanWriteAppendsItsEvent) and answers the plan as it
-// stands.
+// A person and an unproven caller naming a different daemon cannot write the issue's plan.
+// An authorized proven daemon can write a closed issue, but not a missing one. A successful
+// write answers the stored plan without appending an event to the issue stream.
 func TestAPlanWriteIsTheDaemonsAlone(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issues := createListedIssues(t, handler, "LEG", 2)
 	issue, closed := issues[0], issues[1]
 	path := "/api/v1/issues/" + issue + "/plans/"
 
 	person := dispatchRequest(t, handler, http.MethodPut, path+uuid.NewString(), defaultPlanBody(nil, 1), "alice")
 	expectRefusal(t, "a person's plan", person, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
-	other := putPlanRecord(t, handler, issue, uuid.NewString(), defaultPlanBody(map[string]any{"kind": "session", "id": legionDaemonSessionPrefix + "OTHER"}, 1))
+	other := sessionRequest(t, handler, http.MethodPut, path+uuid.NewString(), defaultPlanBody(daemonSessionOf("OTHER"), 1))
 	expectRefusal(t, "another daemon's plan", other, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG")
 	missing := putPlanRecord(t, handler, "LEG-999", uuid.NewString(), defaultPlanBody(daemonSessionOf("LEG"), 1))
-	expectRefusal(t, "a plan of LEG-999", missing, http.StatusNotFound, "ISSUE_NOT_FOUND", "LEG-999")
+	expectRefusal(t, "a plan of LEG-999", missing, http.StatusForbidden, "PROJECT_SCOPE", "LEG")
 
 	before := issueEventTypes(t, handler, issue)
 	id := uuid.NewString()

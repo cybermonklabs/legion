@@ -11,8 +11,8 @@
  *        makes a P-256 key and writes it to the file KEY, readable by its owner alone, and prints
  *        a token naming SESSION, acting for PERSON with PROJECT in its list, bound to that key.
  *    send KEY TOKEN METHOD URL OUT [JSON]
- *        sends METHOD URL with JSON as its body, presenting the token in the file TOKEN with a
- *        proof the key in KEY signed for this one request, writes the answer's body to the file
+ *        sends METHOD URL to a loopback listener without following redirects. It presents the
+ *        token in TOKEN with a proof signed by KEY for this request, writes the response body to
  *        OUT and prints its status.
  *
  *  Neither prints the key or, beyond what mint answers on standard output, the token. */
@@ -95,10 +95,18 @@ async function send(
   out: string,
   body: string | undefined
 ) {
-  // The file is mint's own export of the key, and importKey refuses any JWK that is not one.
+  const target = new URL(url);
+  if (
+    !["http:", "https:"].includes(target.protocol) ||
+    !["127.0.0.1", "localhost", "[::1]"].includes(target.hostname) ||
+    target.username !== "" ||
+    target.password !== ""
+  ) {
+    throw new Error("Fake broker tokens are only for loopback Dispatch harnesses");
+  }
   const key = JSON.parse(readFileSync(keyFile, "utf8")) as JsonWebKey;
   const token = readFileSync(tokenFile, "utf8").trim();
-  const response = await fetch(url, {
+  const response = await fetch(target, {
     body,
     headers: {
       Authorization: `DPoP ${token}`,
@@ -106,6 +114,7 @@ async function send(
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     method,
+    redirect: "manual",
   });
   writeFileSync(out, new Uint8Array(await response.arrayBuffer()));
   process.stdout.write(String(response.status));

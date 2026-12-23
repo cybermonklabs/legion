@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The check run every ci_check of these tests names, and the negative control a check CI proves
@@ -226,7 +228,8 @@ func TestEveryDocumentWriteRefusesACICheckNamingCIOK(t *testing.T) {
 // block id of the same document is written.
 func TestACICheckOnACheckHoldingAResultIsRefused(t *testing.T) {
 	t.Parallel()
-	handler, _, broken := newBrokenTestServer(t)
+	var broken *invalidLoadOnceStore
+	handler, _, _, _ := newStepTestServer(t, brokenTestServerOptions(&broken))
 	issue := createInteractionIssue(t, handler, "CIR", "CI checks", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckOrdinary))
 	id := verification.Artifact.ID
@@ -302,7 +305,7 @@ func TestAnEditBesideABrokenCICheckIsNotRefused(t *testing.T) {
 // serves none for any of them.
 func TestACheckWithNeitherCICheckNorRunStoresAsToday(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler := newStepTestHandler(t)
 	issue := createInteractionIssue(t, handler, "CIN", "Ordinary checks", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		":::check{#c1}\nThe server builds at the head.\n:::\n\n"+ciCheckBlock("c2", `run="go test ./..." ci_check=" "`)+"\n"+
@@ -358,7 +361,11 @@ func ciCheckRefusalEvents(t *testing.T, handler http.Handler, issueKey string) [
 // elsewhere, repairs nothing again.
 func TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites(t *testing.T) {
 	t.Parallel()
-	documents, handler, _ := browserDocumentService(t)
+	var documents *docs.Service
+	handler, _, _ := newDaemonInteractionServer(t, func(database *store.Store) docs.API {
+		documents = newBrowserDocumentService(t, database, nil)
+		return documents
+	})
 	issue := createInteractionIssue(t, handler, "CIS", "CI checks", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckOrdinary))
 	id := verification.Artifact.ID

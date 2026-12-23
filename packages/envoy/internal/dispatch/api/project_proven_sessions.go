@@ -9,11 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// With proven sessions on, Dispatch accepts only a proven publishing daemon's credential
-// (isIssueDaemon). The stored holder must have that proof before it can grant authority to a
-// session, even if the session proves its own identity. The status rule for a child, the
-// architect exception for a new child under a P0 parent, and result role attribution all
-// read the setting and publication proof together.
+// Daemon role-holder publications require proof regardless of proven_sessions. With the
+// setting on, the child status rule, the architect's P0 exception, and result role
+// attribution require proof of both the publishing daemon and the acting session.
+// A stored holder without publisher proof stays listed but grants no authority.
 //
 // The two writes are not alike, on purpose. Turning the setting on makes a check stronger, so any
 // credential that may write the project's issues may turn it on: PUT
@@ -25,8 +24,8 @@ import (
 // needs it by the row's authority rule. Both record the person (actingPerson). No credential the
 // deployment configured holds that scope, so no machine turns the setting off.
 //
-// Turning the setting on does not delete role holders. A publication that proves the daemon's
-// identity makes its holders eligible without changing their roles or their recorded times.
+// Before enabling the setting, restart the daemon with its broker token after every
+// Dispatch replica has the update so it can prove the publications for live holders.
 
 // putProjectProvenSessions answers PUT /api/v1/projects/{key}/proven-sessions: it turns the
 // project's setting on. A bearer names its session in actor; a cookie caller sends no body.

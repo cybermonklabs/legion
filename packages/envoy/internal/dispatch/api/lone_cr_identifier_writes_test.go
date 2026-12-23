@@ -125,8 +125,8 @@ func identifierWrite(t *testing.T, logs *logtest.Buffer, route, field, sent stri
 //nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	logs := identifierWarnings(t)
-	handler, database := newTestHandlerWithStore(t)
-	handler = eachIdentifierCaller(handler)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
+	handler.Handler = eachIdentifierCaller(handler.Handler)
 	projects := 0
 	issue := func(t *testing.T) string {
 		t.Helper()

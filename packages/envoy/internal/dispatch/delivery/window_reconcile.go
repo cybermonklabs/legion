@@ -104,8 +104,10 @@ type WindowReconcile struct {
 	repos  []string
 	// every is the repositories whose window judges every open pull request that is not a draft
 	// (WithEveryPullRequest), each as repos names it.
-	every  []string
-	logger *slog.Logger
+	every         []string
+	openInventory func(OpenPullInventory)
+	inventoryDone <-chan struct{}
+	logger        *slog.Logger
 	// attributor and broker write the head row of a pull request no event reached (headRow), and
 	// read a pull request an issue link changed (readLinkedHeads): the process's own, which
 	// WithHeads hands over, else an attributor of its own and no broker.
@@ -184,6 +186,14 @@ func (r *WindowReconcile) WithApprovalCheck(check mergewindow.ApprovalCheck) *Wi
 // its head, draft flag, mergeable answer and stack.
 func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile {
 	r.every = slices.Clone(repos)
+	return r
+}
+
+// WithOpenPullInventory observes completed repository passes in every-pull-request mode.
+// It does not change which repositories or pull requests the reconciler reads.
+func (r *WindowReconcile) WithOpenPullInventory(done <-chan struct{}, observe func(OpenPullInventory)) *WindowReconcile {
+	r.openInventory = observe
+	r.inventoryDone = done
 	return r
 }
 
@@ -815,7 +825,16 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 		return err
 	}
 	stage = "open pull requests"
-	seen, err := r.readOpen(ctx, repo, cost)
+	var inventory OpenPullInventory
+	if r.openInventory != nil && slices.Contains(r.every, full) {
+		select {
+		case <-r.inventoryDone:
+			r.openInventory, r.inventoryDone = nil, nil
+		default:
+			inventory.Heads = make(map[int]string)
+		}
+	}
+	seen, err := r.readOpen(ctx, repo, cost, &inventory)
 	if ctx.Err() != nil {
 		if err == nil {
 			err = ctx.Err()
@@ -882,6 +901,10 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 			required_reviewers = excluded.required_reviewers, reviews_read = true, private = excluded.private`,
 		full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
 		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, queue.private)
+	if err == nil && inventory.Heads != nil && ctx.Err() == nil {
+		inventory.Repo, inventory.PassAt, inventory.ClaimsOnly = full, readAt, true
+		r.openInventory(inventory)
+	}
 	return err
 }
 
@@ -1250,11 +1273,83 @@ func (p *windowGitHubPull) leave(fact, cause string) {
 type windowOpenRead struct {
 	Repository *struct {
 		NameWithOwner string `json:"nameWithOwner"`
-		PullRequests  *struct {
-			PageInfo windowPage         `json:"pageInfo"`
-			Nodes    []windowGitHubPull `json:"nodes"`
+		DefaultBranch *struct {
+			Target *struct {
+				OID string `json:"oid"`
+			} `json:"target"`
+		} `json:"defaultBranchRef"`
+		PullRequests *struct {
+			PageInfo struct {
+				HasNextPage *bool  `json:"hasNextPage"`
+				EndCursor   string `json:"endCursor"`
+			} `json:"pageInfo"`
+			Nodes []windowGitHubPull `json:"nodes"`
 		} `json:"pullRequests"`
 	} `json:"repository"`
+}
+
+func (r *WindowReconcile) openListQuery(repositoryFields string) string {
+	return `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner ` + repositoryFields + `pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + r.selection + `}}}rateLimit{cost}}`
+}
+
+// censusOpenPage uses the live list's response shape but rejects all GraphQL errors, including
+// partial responses whose usable fields the live pass would keep.
+type censusOpenPage windowOpenRead
+
+// CensusOpenInventory reads the complete open pull request list without recording window facts.
+func (r *WindowReconcile) CensusOpenInventory(ctx context.Context, repo string) (OpenPullInventory, error) {
+	target, err := settingRepo(repo)
+	if err != nil {
+		return OpenPullInventory{}, err
+	}
+	var base string
+	inventory := OpenPullInventory{Repo: repo, Heads: make(map[int]string), DirectBase: &base}
+	query := r.openListQuery("defaultBranchRef{target{oid}} ")
+	var cost windowPassCost
+	var cursor *string
+	for {
+		var data censusOpenPage
+		started, err := r.query(ctx, target, query,
+			map[string]any{"owner": target.owner, "name": target.name, "cursor": cursor}, &data, &cost)
+		if err != nil {
+			return OpenPullInventory{}, err
+		}
+		repository := data.Repository
+		if repository == nil || repository.PullRequests == nil || !strings.EqualFold(repository.NameWithOwner, repo) {
+			return OpenPullInventory{}, fmt.Errorf("the open pull request list did not answer for %s", repo)
+		}
+		if cursor == nil {
+			inventory.PassAt = started
+			if branch := repository.DefaultBranch; branch != nil && branch.Target != nil {
+				base = branch.Target.OID
+			}
+		}
+		pulls := repository.PullRequests
+		if pulls.PageInfo.HasNextPage == nil || pulls.Nodes == nil {
+			return OpenPullInventory{}, errors.New("the open pull request list returned an incomplete page")
+		}
+		for _, pull := range pulls.Nodes {
+			if pull.Number <= 0 || pull.State != "OPEN" || pull.Head == "" {
+				return OpenPullInventory{}, fmt.Errorf("the open pull request list returned an incomplete open head for #%d", pull.Number)
+			}
+			if _, duplicate := inventory.Heads[pull.Number]; duplicate {
+				return OpenPullInventory{}, fmt.Errorf("the open pull request list returned #%d more than once", pull.Number)
+			}
+			inventory.Heads[pull.Number] = pull.Head
+		}
+		if err := ctx.Err(); err != nil {
+			return OpenPullInventory{}, err
+		}
+		if !*pulls.PageInfo.HasNextPage {
+			return inventory, nil
+		}
+		if cursor == nil {
+			query = r.openListQuery("")
+		}
+		if cursor, err = nextWindowCursor(cursor, windowPage{EndCursor: pulls.PageInfo.EndCursor}); err != nil {
+			return OpenPullInventory{}, err
+		}
+	}
 }
 
 // windowDirectRead is a direct read's answer: the repository's name as GitHub spells it, and each
@@ -1319,8 +1414,8 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 // list at the pull request whose read met it, since every read after it would meet it too, and a
 // page of the list that fails stops it there, answering no numbers; either answers the failures
 // before it first, then its own.
-func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *windowPassCost) (seen map[int]bool, err error) {
-	query := `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + r.selection + `}}}rateLimit{cost}}`
+func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *windowPassCost, inventory *OpenPullInventory) (seen map[int]bool, err error) {
+	query := r.openListQuery("")
 	seen = map[int]bool{}
 	every := slices.Contains(r.every, repo.full)
 	// failed holds the error of each pull request whose read failed and that the list went on past.
@@ -1347,6 +1442,11 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 			return nil, err
 		}
 		pulls := data.Repository.PullRequests
+		// A missing field cannot prove the census saw a complete inventory. The ordinary
+		// reconcile still uses the data the way it does when no census is requested.
+		if pulls.PageInfo.HasNextPage == nil || pulls.Nodes == nil {
+			inventory.Heads = nil
+		}
 		for _, pull := range pulls.Nodes {
 			if pull.Refused != "" {
 				if pull.Number <= 0 {
@@ -1368,6 +1468,13 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 			}
 			if !every && !pull.approved() && !pull.Reviews.PageInfo.HasNextPage {
 				continue
+			}
+			if inventory.Heads != nil {
+				if _, duplicate := inventory.Heads[pull.Number]; duplicate || pull.State != "OPEN" || pull.Head == "" {
+					inventory.Heads = nil
+				} else {
+					inventory.Heads[pull.Number] = pull.Head
+				}
 			}
 			wrote, err := r.readPull(ctx, answered, pull, started, cost)
 			if !wrote && err == nil {
@@ -1394,10 +1501,10 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 			}
 			failed = append(failed, err)
 		}
-		if !pulls.PageInfo.HasNextPage {
+		if pulls.PageInfo.HasNextPage == nil || !*pulls.PageInfo.HasNextPage {
 			return seen, nil
 		}
-		if cursor, err = nextWindowCursor(cursor, pulls.PageInfo); err != nil {
+		if cursor, err = nextWindowCursor(cursor, windowPage{EndCursor: pulls.PageInfo.EndCursor}); err != nil {
 			return nil, err
 		}
 	}

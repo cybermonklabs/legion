@@ -186,7 +186,7 @@ func afterMergePull(issue string, number int, head, headRef, base, merge, merged
 // afterMergeRig is a Dispatch holding an App key whose GitHub is github: every repository is
 // installed and answers main as its default branch, and holds every commit asked about.
 type afterMergeRig struct {
-	handler  http.Handler
+	handler  *daemonStepHandler
 	database *store.Store
 	github   *afterMergeGitHub
 	issues   int
@@ -227,7 +227,7 @@ func newAfterMergeRig(t *testing.T) *afterMergeRig {
 		fmt.Fprint(w, `[]`)
 	})
 	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream,
 	})
@@ -261,7 +261,7 @@ func (r *afterMergeRig) read(t *testing.T, issue string) map[string]afterMergeCh
 
 // recordAfterMerge records role's verdict of check of issue at commit through handler, and answers
 // the stored result's id.
-func recordAfterMerge(t *testing.T, handler http.Handler, issue, check, role, verdict, commit string) string {
+func recordAfterMerge(t *testing.T, handler *daemonStepHandler, issue, check, role, verdict, commit string) string {
 	t.Helper()
 	fields := map[string]any{"role": role}
 	if verdict == "fail" {

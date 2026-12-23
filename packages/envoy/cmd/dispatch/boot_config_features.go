@@ -91,6 +91,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeBotStacksWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
+	boot.DaemonProofCensus = env.get("DISPATCH_DAEMON_PROOF_CENSUS")
 	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
 	case "", "off":
 		boot.MergeBotRetryRecord = "off"

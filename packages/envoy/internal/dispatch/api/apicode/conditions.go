@@ -302,9 +302,9 @@ var (
 	// ControllerClearNotTheDaemonOrAPerson is a project controller's binding cleared by any
 	// credential but its project's Legion daemon's and a person's.
 	ControllerClearNotTheDaemonOrAPerson = Condition{"controller clear from another than the project's daemon or a person"}
-	// RoleHolderSessionUnproven is a role-holder set written, on a project whose proven-sessions
-	// setting is on, by a credential that does not prove the daemon's session.
-	RoleHolderSessionUnproven = Condition{"role holders on a credential that does not prove the daemon's session"}
+	// RoleHolderSessionUnproven is a publication whose credential does not prove the daemon's session.
+	RoleHolderSessionUnproven   = Condition{"role holders on a credential that does not prove the daemon's session"}
+	DaemonRecordSessionUnproven = Condition{"workflow record on a credential that does not prove the daemon's session"}
 	// IssueCreateWithoutScope is issue creation under enforcement by a credential holding
 	// neither person nor issue-create, or holding issue-create but not person and naming a project
 	// other than the create's, independent of the actor the request body names.

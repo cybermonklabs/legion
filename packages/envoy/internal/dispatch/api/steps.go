@@ -41,17 +41,15 @@ import (
 // them live in internal/dispatch/workflowstore, the one writer of the nodes and tuples that hold
 // them.
 //
-// Each write names as its actor legion-daemon:<PROJECT>, the session of the issue's project's
-// daemon, or the session of another project's daemon that the request's broker token proves while
-// it holds legion-status (isIssueDaemon). Dispatch refuses any other writer 403 STEP_WRITER. That
-// holds the session the body names, which a bearer bound to a session cannot make another's (403
-// ACTOR_SESSION_MISMATCH); a credential that proves no session and acts for no person, such as
-// the shared agent token or a service account's, can name the session of the issue's project's
-// daemon and write, as the role-holders publish can (issue_role_holders.go). A credential that
-// acts for a person cannot, a personal agent token
-// among them, whatever scopes it holds, and a broker token that proves the daemon's session writes
-// only while it holds legion-status. A write that sets a field appends one step.recorded in the
-// write's own transaction, carrying the record the read of the issue's steps answers, but for its
+// The step, commits and experiment writes require a credential that proves the daemon's
+// session and holds legion-status, even when the request changes nothing. A token for another
+// project's daemon must also name that project (isIssueDaemon). Naming the session in the body
+// is not proof. Rating keeps the issue project's daemon path without session proof, but adding
+// or changing repo or pull_request on an existing run made by a proven daemon requires proof of
+// that same session, whichever route sets the fields (workflowstore.PutStep).
+//
+// A write that sets a field appends one step.recorded in the write's own transaction,
+// carrying the record the read of the issue's steps answers, but for its
 // plan_document, which is null since the write does not read the plan, and the fields that write
 // set (model.StepRecordedEventPayload); a write that sets no field appends none. The
 // event is a row no issue owns, which the outbox publishes on the record family alone
@@ -75,7 +73,7 @@ import (
 // are each the code contracts gives it, which the Legion daemon reads to end a row on:
 // apicode.StepInput, a value outside its form, or a first write of a run that does not name its
 // identity, the message naming the field (workflowstore.ErrStepInput); apicode.StepWriter, a
-// writer that is not a daemon that writes the issue's records (isIssueDaemon); and
+// writer who does not meet the route's authorization or the run's pull-request field protection; and
 // apicode.StepOtherIssue, an id whose record is a run of another issue. /api/v2 answers the write
 // that names no identity to an id no record has 404 STEP_NOT_FOUND instead (putIssueStepV2,
 // putIssueStepRatingV2, putIssueStepExperimentV2), and so does the commits write at both of its
@@ -225,15 +223,18 @@ func (s *server) putIssueStep(w http.ResponseWriter, r *http.Request) {
 }
 
 // putIssueStepFrom is the write both versions make of one run of one step, input its body: the
-// writer held to the issue's daemon's session or, for an acceptance, to its assignee
-// (requireStepWriter), then the write (writeIssueStep), answering the record. unmade and unchanged
-// are writeIssueStep's: /api/v1 passes 400 STEP_INPUT and nil, and /api/v2 404 STEP_NOT_FOUND and
+// writer held to a proven daemon session or, for an acceptance, to the issue's assignee
+// (requireStepWriter, requireDaemonStepProof). The write answers the record (writeIssueStep).
+// /api/v1 passes 400 STEP_INPUT and no no-op rule; /api/v2 passes 404 STEP_NOT_FOUND and
 // its no-op rule (putIssueStepV2). The body's end_commit is taken from a person's acceptance
 // alone, which names the head it accepts in the write that makes it; the daemon's write leaves it
 // to the commits route, which sets a run's commits, as it leaves start_commit and fix_check.
 func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input stepWriteInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
 	actor, key, assignee, ok := s.requireStepWriter(w, r, input.Actor)
 	if !ok {
+		return
+	}
+	if !assignee && !requireDaemonStepProof(w, r, actor) {
 		return
 	}
 	write := input.write()
@@ -301,8 +302,16 @@ func (s *server) putIssueStepExperiment(w http.ResponseWriter, r *http.Request) 
 // required. The one of the two the body leaves out is "", which the store refuses as one stated
 // without the other, after it has checked the write's other fields.
 func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Request, input stepExperimentInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "a step record")
+	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
+		return
+	}
+	key := r.PathValue("key")
+	if !s.isIssueDaemon(r, actor, key) {
+		writeError(w, r, apicode.StepWriter, provenStepWriterText(key))
+		return
+	}
+	if !requireDaemonStepProof(w, r, actor) {
 		return
 	}
 	if input.Experiment == nil && input.Variant == nil {
@@ -327,9 +336,9 @@ func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 // body states, written as putIssueStep writes its fields: each is set once, by the first write
 // that names it, and the record is made where the run's start and end have not landed yet. Any run
 // takes its commits, and only a run of kind step a fix_check (workflowstore.PutStep). The issue is
-// held to exist first (404 ISSUE_NOT_FOUND), the writer to the issue's daemon or, for an
-// acceptance, to its assignee (requireStepWriter), and a write that names no identity to an id no
-// record has is 404 STEP_NOT_FOUND; a body every member of which the record holds as sent answers
+// held to exist first (404 ISSUE_NOT_FOUND), the writer to a proven daemon session or, for an
+// acceptance, to the issue's assignee. A write that names no identity to an id no record has
+// is 404 STEP_NOT_FOUND; a body every member of which the record holds as sent answers
 // the record and writes nothing (commitsHeld).
 func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
@@ -338,6 +347,9 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[stepCommitsInput](r)
 	actor, key, assignee, ok := s.requireStepWriter(w, r, input.Actor)
 	if !ok {
+		return
+	}
+	if !assignee && !requireDaemonStepProof(w, r, actor) {
 		return
 	}
 	if input.FixCheck != nil {
@@ -414,7 +426,11 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		writeError(w, r, apicode.StepOtherIssue, err.Error())
 		return
 	case errors.Is(err, workflowstore.ErrStepOtherWriter):
-		writeError(w, r, apicode.StepWriter, err.Error()+"; otherwise "+issueDaemonText("a step record", key))
+		reason := err.Error()
+		if assignee {
+			reason += fmt.Sprintf(". The daemon session for %s is %s.", key, legionDaemonSessionOf(key))
+		}
+		writeError(w, r, apicode.StepWriter, reason)
 		return
 	case err != nil:
 		s.writeHandlerError(w, r, err)
@@ -465,12 +481,19 @@ func (s *server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pg
 	WriteJSON(w, http.StatusOK, record)
 }
 
-// requireIssueDaemon is the prelude of every record write: the caller's actor (requireActor) and
-// the issue key of the path, where the actor is a writer of the records of that issue
-// (isIssueDaemon). That writer is the session of its project's Legion daemon, on a credential that
-// acts for no person or on the daemon's own broker token, or the session of another project's
-// daemon that the request's broker token proves while it holds legion-status. It refuses any other
-// writer 403 STEP_WRITER, naming what record and whose, and what credential writes it.
+func requireDaemonStepProof(w http.ResponseWriter, r *http.Request, actor model.Actor) bool {
+	return requireDaemonRecordProof(w, r, actor, "this step record")
+}
+
+func requireDaemonRecordProof(w http.ResponseWriter, r *http.Request, actor model.Actor, record string) bool {
+	if actor.Proven {
+		return true
+	}
+	writeError(w, r, apicode.StepWriter, fmt.Sprintf("the credential must prove the daemon session %s to write %s", actor.ID, record))
+	return false
+}
+
+// requireIssueDaemon checks that the actor is an authorized daemon. Rating does not require proof.
 func (s *server) requireIssueDaemon(w http.ResponseWriter, r *http.Request, supplied *model.Actor, record string) (model.Actor, string, bool) {
 	actor, ok := s.requireActor(w, r, supplied)
 	if !ok {
@@ -484,12 +507,37 @@ func (s *server) requireIssueDaemon(w http.ResponseWriter, r *http.Request, supp
 	return actor, key, true
 }
 
+func (s *server) requireProvenIssueDaemon(w http.ResponseWriter, r *http.Request, supplied *model.Actor, record string) (model.Actor, string, bool) {
+	actor, ok := s.requireActor(w, r, supplied)
+	if !ok {
+		return model.Actor{}, "", false
+	}
+	key := r.PathValue("key")
+	if !s.isIssueDaemon(r, actor, key) {
+		writeError(w, r, apicode.StepWriter, fmt.Sprintf(
+			"to write %s of %s, use a broker token with the %s scope that proves %s, or proves legion-daemon:<P> and names project P.",
+			record, key, model.ScopeLegionStatus, legionDaemonSessionOf(key)))
+		return model.Actor{}, "", false
+	}
+	if !requireDaemonRecordProof(w, r, actor, record) {
+		return model.Actor{}, "", false
+	}
+	return actor, key, true
+}
+
 // issueDaemonText names the writer isIssueDaemon admits of record of the issue key, and the
 // credential it writes with, for a refusal's words.
 func issueDaemonText(record, key string) string {
 	return fmt.Sprintf(
 		"a Legion daemon writes %s of %s: the session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds %s, names P and proves that session",
 		record, key, legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus)
+}
+
+func provenStepWriterText(key string) string {
+	return fmt.Sprintf(
+		"to write a daemon step record of %s, the credential must prove the daemon session and hold the %s scope. "+
+			"Use a credential that proves %s, or a broker token that proves legion-daemon:<P> and names project P.",
+		key, model.ScopeLegionStatus, legionDaemonSessionOf(key))
 }
 
 // stepAssigneeText is what the step write's and the commits write's descriptions say of their
@@ -513,8 +561,8 @@ const stepAssigneeText = "A credential that acts for a person, a sign-in, a pers
 // through recorded beside it, the body's actor naming that session where the credential proves
 // none (actSessionFromBody), and only an acceptance of an issue whose assignee that person is,
 // which the write's transaction holds it to (writeIssueStep): assignee answers true. Any other
-// credential writes as requireIssueDaemon admits it, and a writer neither admits is refused 403
-// STEP_WRITER naming both.
+// credential must meet isIssueDaemon; the caller then requires proof (requireDaemonStepProof)
+// before it checks for a no-change request or starts a write.
 func (s *server) requireStepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, key string, assignee, ok bool) {
 	key = r.PathValue("key")
 	if s.callerHoldsScope(r, model.ScopePerson) {
@@ -530,8 +578,8 @@ func (s *server) requireStepWriter(w http.ResponseWriter, r *http.Request, suppl
 	}
 	if !s.isIssueDaemon(r, actor, key) {
 		writeError(w, r, apicode.StepWriter, fmt.Sprintf(
-			"only %s; or, for a run of role %s alone, the issue's assignee, on a credential that holds the %s scope",
-			issueDaemonText("a step record", key), workflowstore.RoleAcceptance, model.ScopePerson))
+			"%s The issue's assignee can write only an acceptance run, with a credential that holds the %s scope.",
+			provenStepWriterText(key), model.ScopePerson))
 		return model.Actor{}, "", false, false
 	}
 	return actor, key, false, true
@@ -551,8 +599,8 @@ func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor m
 			held = "the assignee " + *assignee
 		}
 		return errorf(apicode.StepWriter,
-			"a person records an acceptance only of an issue it is the assignee of, and %s has %s; %s is not that person; otherwise %s",
-			key, held, actor.ID, issueDaemonText("a step record", key))
+			"a person records an acceptance only of an issue it is the assignee of, and %s has %s; %s is not that person",
+			key, held, actor.ID)
 	}
 	return nil
 }

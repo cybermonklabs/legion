@@ -1,17 +1,11 @@
-import type {
-  ArtifactWithTrees,
-  PlanRecordInput,
-  PlanTaskInput,
-  StepExperimentInput,
-} from "@legion/contracts";
+import type { ArtifactWithTrees, PlanTaskInput } from "@legion/contracts";
 import { expect, type Locator, type Page, type Request, type Response } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
 import type { GraphReferences, HandoffBodies } from "../web/src/api/types";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
-import { issueProject } from "../web/src/lib/issue-key";
-import { baseUrl, e2eAgentToken, getIssue } from "./api";
+import { baseUrl, e2eAgentToken, getIssue, putIssuePlanRecord } from "./api";
 import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
 import { expectOpeningLanded, focusRow, nodeRow, unfoldEveryBranch } from "./issue-page-g";
 import { focusedNodeId, openEveryDeeperBranch } from "./issue-page-i";
@@ -20,8 +14,8 @@ import { settledState } from "./settled";
 /**
  * What the rows of `e2e/issue-page-m.e2e.ts` read of Details on the new issue page: the
  * history, the runs and the handoffs it holds, the facts of the focused row, and the way to them;
- * `putStepExperiment` and `putPlan`, the two writes of their seeds that `e2e/api.ts` has no
- * wrapper for; `referencesTo`, the read of what references a node that a seed waits on;
+ * `putPlan`, the plan write their seeds need, and `referencesTo`, the read of what references a
+ * node that a seed waits on;
  * `daemonOf`, the Legion daemon of a project as their seed's writes name it;
  * `expectDashboardDrawn`, the check that the new page stands with Dashboard drawn in it; and
  * `expectHandoffLanded`, the check that Details stands at the handoff a page address names.
@@ -700,10 +694,7 @@ export function fieldsPastTheirEntry(page: Page): Promise<string[]> {
   });
 }
 
-/** The Legion daemon of `project`, which writes on the project's issues as the session
- *  `legion-daemon:<PROJECT>`: a message it writes with no target begins a thread the history
- *  holds whole, whoever writes in it (`agents-only.ts`), and it is the one writer the steps'
- *  routes admit for that project's issues. */
+/** The Legion daemon session of `project`, used by fixture writes that admit the shared bearer. */
 export function daemonOf(project: string) {
   return {
     actor: { id: `legion-daemon:${project}`, kind: "session" as const },
@@ -712,73 +703,22 @@ export function daemonOf(project: string) {
 }
 
 /**
- * Sends `input` to the route `route` of issue `key` (`params` holding the rest of its path) as the
- * Legion daemon of the issue's project writes there: a PUT under the agent bearer, `input`
- * naming the session of `daemonOf`, the one writer the steps' routes admit for that project's
- * issues. It throws, naming `what`, the status and the body, where the answer is not ok.
- */
-async function putAsDaemon(
-  route: string,
-  params: { readonly id: string; readonly key: string },
-  input: object,
-  what: string
-): Promise<void> {
-  const response = await fetch(new URL(routeUrl(route, params), baseUrl), {
-    body: JSON.stringify(input),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
-    method: "PUT",
-  });
-  if (!response.ok) {
-    throw new Error(`${what} failed: ${response.status} ${await response.text()}`);
-  }
-}
-
-/**
- * Writes the experiment and the variant of run `id` of issue `key`, as the Legion daemon of the
- * issue's project writes them after it has written the run
- * (`PUT /api/v1/issues/{key}/steps/{id}/experiment`, `putAsDaemon`).
- */
-export async function putStepExperiment(
-  key: string,
-  id: string,
-  drawn: Pick<StepExperimentInput, "experiment" | "variant">
-): Promise<void> {
-  const input: StepExperimentInput = {
-    actor: daemonOf(issueProject(key)).actor,
-    ...drawn,
-  };
-  await putAsDaemon(
-    "/api/v1/issues/{key}/steps/{id}/experiment",
-    { id, key },
-    input,
-    `write the experiment of run ${id} of ${key}`
-  );
-}
-
-/**
  * Writes the plan the first run of issue `key` ran from, with its tasks `tasks` in their order,
  * as the Legion daemon of the issue's project writes it when the run's work starts
- * (`PUT /api/v1/issues/{key}/plans/{id}`, `putAsDaemon`): an owner's plan at version 1 of its
+ * (`putIssuePlanRecord`): an owner's plan at version 1 of its
  * document. The read of the steps takes each task's steps and needs from the plan alone and opens
  * no document, so the plan names a document id no artifact holds, as the server's own tests of
  * that read do. A task written with no `needs` has them not recorded, as a daemon of the release
  * before writes it.
  */
 export async function putPlan(key: string, tasks: PlanTaskInput[]): Promise<void> {
-  const input: PlanRecordInput = {
-    actor: daemonOf(issueProject(key)).actor,
+  await putIssuePlanRecord(key, crypto.randomUUID(), {
     artifact_id: crypto.randomUUID(),
     generation: 1,
     source: "owner",
     tasks,
     version: 1,
-  };
-  await putAsDaemon(
-    "/api/v1/issues/{key}/plans/{id}",
-    { id: crypto.randomUUID(), key },
-    input,
-    `write the plan of ${key}`
-  );
+  });
 }
 
 /**

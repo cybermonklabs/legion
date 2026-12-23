@@ -765,7 +765,7 @@ func NewAttributor() *Attributor {
 		batchQuery:        attributionBatchQuery(),
 		resolvedQuery:     resolvedCandidatesQuery(),
 		headQuery:         headAttributedQuery(),
-		windowQuery:       windowPullRequestsQuery("case when h.issue_key is null then merge_bot_linked_issue(h.url) end", false),
+		windowQuery:       windowPullRequestsQuery(windowLinkedIssue, false),
 		windowClaimsQuery: windowPullRequestsQuery("null::text", true),
 		mergeInRead:       mergeInRead(),
 		waits:             clock.Real(),

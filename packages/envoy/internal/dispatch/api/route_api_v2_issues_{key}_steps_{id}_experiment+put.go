@@ -10,19 +10,17 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/experiment", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "Write the experiment and the variant of a run's issue, a bearer naming its session in actor: experiment is the experiment a " +
+		Description: "Write the experiment and the variant of a run's issue: experiment is the experiment a " +
 			"draw put the issue in and variant the variant it drew there, each a name of 1 to 32 characters of a-z, " +
 			"0-9 and -. The Legion daemon writes it under the id of the run, after the run's own write, with the fields PUT " +
 			"/api/v2/issues/{key}/steps/{id} takes, which make the record where the run's start and end have not " +
 			"landed yet; each field the record does not hold yet is set and every field it holds is left, but " +
 			"returned_to, which only the write that sets the result sets, so the experiment and the variant are " +
-			"written once. The actor must be session legion-daemon:<PROJECT> of the issue's project, or session " +
-			"legion-daemon:<P> of another project's daemon whose broker token holds legion-status, names P and proves that session (403 " +
-			"STEP_WRITER otherwise). Before the airlock a bearer caller names its own session, so a caller whose " +
-			"credential proves no session and acts for no person, such as the shared token, can name the session of " +
-			"the issue's project's daemon; a credential that acts for a person, a sign-in, a personal agent token or a " +
-			"broker token that holds person, is 403 STEP_WRITER whatever session it names. A broker token that proves " +
-			"the session of the issue's project's daemon writes only while it holds legion-status. " + stepEventText + " " +
+			"written once. Only a daemon may write, as session legion-daemon:<PROJECT> using a broker token that " +
+			"proves that session and holds legion-status, even if the request changes nothing. If PROJECT is not the " +
+			"issue's project, the token must also name PROJECT. Dispatch refuses an unauthorized writer with 403 " +
+			"STEP_WRITER. Only a credential proving the same daemon session can add or change repo or pull_request " +
+			"on a run made by a proven daemon session (403 STEP_WRITER otherwise). " + stepEventText + " " +
 			"Answers 200 the record as it stands after the write, " + stepRecordText + "; a body every field of " +
 			"which the record holds as sent answers the record and writes nothing. A body naming neither, one naming " +
 			"one alone, and a name outside its form are 400 STEP_INPUT naming the field, an id whose record is a run " +

@@ -151,6 +151,8 @@ var (
 	stepWriterRefusal         = apicode.Refusal{Condition: apicode.StepWriterNotTheDaemon, Code: apicode.StepWriter}
 )
 
+var daemonRecordProofRefusal = apicode.Refusal{Condition: apicode.DaemonRecordSessionUnproven, Code: apicode.StepWriter}
+
 // stepWriteRefusals are the refusals of the step write routes
 // (requireIssueDaemon, writeIssueStep).
 func stepWriteRefusals() []apicode.Refusal {
@@ -163,7 +165,7 @@ func stepWriteRefusals() []apicode.Refusal {
 // attestationWriteRefusals are the refusals of the attestation write (requireIssueDaemon,
 // putIssueAttestation): a value outside its form under a step write's code, and its writer.
 func attestationWriteRefusals() []apicode.Refusal {
-	return []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
+	return []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal, daemonRecordProofRefusal}
 }
 
 // issuePinnedAuthority is the authority of GET /api/v2/issues's pinned=true (authorities_v2.go):

@@ -87,7 +87,7 @@ func (g *otherRepositoryGitHub) reads(repo, sha string) (commits, runs int) {
 }
 
 // serve is a Dispatch whose GitHub App's GitHub is g, and the database it runs on.
-func (g *otherRepositoryGitHub) serve(t *testing.T) (http.Handler, *store.Store) {
+func (g *otherRepositoryGitHub) serve(t *testing.T) (*daemonStepHandler, *store.Store) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -152,7 +152,7 @@ func (g *otherRepositoryGitHub) serve(t *testing.T) (http.Handler, *store.Store)
 		fmt.Fprint(w, `{"status":"diverged"}`)
 	})
 	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream,
 	})
@@ -213,7 +213,7 @@ func otherRepositoryRead(t *testing.T, handler http.Handler, issue, blockID stri
 }
 
 // otherRepositoryRecord records a pass of k1 at commit and answers the status and the body.
-func otherRepositoryRecord(t *testing.T, handler http.Handler, issue, commit string) (int, string) {
+func otherRepositoryRecord(t *testing.T, handler *daemonStepHandler, issue, commit string) (int, string) {
 	t.Helper()
 	response := recordResult(t, handler, issue, resultBody("k1", "pass", commit, nil))
 	return response.Code, response.Body.String()

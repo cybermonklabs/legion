@@ -94,7 +94,7 @@ func eachHeadAt(t *testing.T, check eachHeadCheck, commit string) eachHeadSubjec
 
 // eachHeadResult records role's verdict of check at commit on issue, failing the test unless the
 // route takes it, and answers the stored result's id.
-func eachHeadResult(t *testing.T, handler http.Handler, issue, check, role, verdict, commit string) string {
+func eachHeadResult(t *testing.T, handler *daemonStepHandler, issue, check, role, verdict, commit string) string {
 	t.Helper()
 	fields := map[string]any{"role": role}
 	if verdict == "fail" {

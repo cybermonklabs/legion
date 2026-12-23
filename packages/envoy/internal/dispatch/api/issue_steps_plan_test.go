@@ -51,7 +51,7 @@ func notStarted(names ...string) []string {
 
 // startRun writes the start of a run of step place of task, in generation, at started, and
 // answers its id.
-func startRun(t *testing.T, handler http.Handler, project, issue, task, role string, place int, generation int, started time.Time) string {
+func startRun(t *testing.T, handler *daemonStepHandler, project, issue, task, role string, place int, generation int, started time.Time) string {
 	t.Helper()
 	id := uuid.NewString()
 	putStepOK(t, handler, issue, id, map[string]any{
@@ -76,7 +76,7 @@ func startRun(t *testing.T, handler http.Handler, project, issue, task, role str
 // a node with none (the default task's needs are not null).
 func TestTheStepsOfAnIssueListThePlansTasks(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	owner := createTestIssue(t, handler, "LEG", "A run of steps")
 	defaults := createAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "Another run of steps"}, "alice").Key
 	none := createAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "A third run of steps"}, "alice").Key
@@ -139,7 +139,7 @@ func TestTheStepsOfAnIssueListThePlansTasks(t *testing.T) {
 // of generation 2 reads passed.
 func TestAPlannedStepStandsWhereTheRunsOfItsOwnGenerationStand(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	daemon := daemonSessionOf("LEG")
 	node := func(generation int, steps ...string) {
@@ -190,7 +190,7 @@ func TestAPlannedStepStandsWhereTheRunsOfItsOwnGenerationStand(t *testing.T) {
 // sequence with that run's role the tester's, under which the tester reads stopped.
 func TestAPlannedStepReadsOnlyItsOwnRunsAfterAVersionChangesItsSteps(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	daemon := daemonSessionOf("LEG")
 	planned := func(issue, stoppedRole string) []string {
 		t.Helper()
@@ -233,7 +233,7 @@ func TestAPlannedStepReadsOnlyItsOwnRunsAfterAVersionChangesItsSteps(t *testing.
 // role is, so the step reads not started after it passed.
 func TestAPlannedKeyedStepReadsTheRunsOfItsRole(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	daemon := daemonSessionOf("LEG")
 	issue := createTestIssue(t, handler, "LEG", "A plan whose owner accepts the work")
 	putPlanRecordOK(t, handler, issue, uuid.NewString(), map[string]any{
@@ -262,7 +262,7 @@ func TestAPlannedKeyedStepReadsTheRunsOfItsRole(t *testing.T) {
 // word uncut, under which the read answers three planned steps, the second not started).
 func TestAPlannedJoinIsEachOfItsStepsAtAPlaceOfItsOwn(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	daemon := daemonSessionOf("LEG")
 	issue := createTestIssue(t, handler, "LEG", "A plan whose tester and reviewer run together")
 	putPlanRecordOK(t, handler, issue, uuid.NewString(), map[string]any{
@@ -291,7 +291,7 @@ func TestAPlannedJoinIsEachOfItsStepsAtAPlaceOfItsOwn(t *testing.T) {
 // write that stores the needs it is given unread.
 func TestAPlanWriteRecordsEachTasksNeeds(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	daemon := daemonSessionOf("LEG")
 	id := uuid.NewString()

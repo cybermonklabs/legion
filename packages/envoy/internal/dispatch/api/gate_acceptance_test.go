@@ -36,15 +36,16 @@ import (
 func newAcceptanceGateRig(t *testing.T, acceptance bool) (gateRig, *mergewindowtest.Harness) {
 	t.Helper()
 	github := newCIEachHeadGitHub()
-	handler, database, served := resultsGitHubServed(t, map[string]bool{mergewindowtest.Repo: true}, nil, "main",
+	options := resultsGitHubOptions(t, map[string]bool{mergewindowtest.Repo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, _, served := newStepTestServer(t, options)
 	issue := issueInRepository(t, handler, "GATE", mergewindowtest.Repo, "The owner's acceptance at a head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n")
 	h := mergewindowtest.NewHarness(t, database)
 	writeHead(t, database, mergewindowtest.Repo, 70, h.Origin.SHA("p11"), "open", issue.Key)
 	deps := served.deps
 	deps.GitHub = h.GitHubClient()
-	r := gateRig{handler: handler, served: served, gate: NewGateReader(deps, h.Evaluator.Worker), github: github, issue: issue.Key,
+	r := gateRig{handler: handler, stepHandler: handler, served: served, gate: NewGateReader(deps, h.Evaluator.Worker), github: github, issue: issue.Key,
 		repo: mergewindowtest.Repo, base: h.Origin.SHA("main")}
 	steps := []string{"implementer"}
 	if acceptance {
@@ -56,7 +57,7 @@ func newAcceptanceGateRig(t *testing.T, acceptance bool) (gateRig, *mergewindowt
 
 func acceptancePlan(t *testing.T, r gateRig, steps []string, generation int) {
 	t.Helper()
-	putPlanRecordOK(t, r.handler, r.issue, uuid.NewString(), map[string]any{
+	putPlanRecordOK(t, r.stepHandler, r.issue, uuid.NewString(), map[string]any{
 		"actor": daemonSessionOf("GATE"), "generation": generation, "source": "default",
 		"tasks": []map[string]any{{"id": "a", "steps": steps, "needs": []string{}}},
 	})
@@ -316,7 +317,10 @@ func TestTheMergeBotLeavesOutAnIssueWhoseAcceptanceHasNotPassed(t *testing.T) {
 	requireAcceptanceReadiness(t, r, head, false)
 	id := passOwnerAcceptance(t, r, "")
 	requireAcceptanceReadiness(t, r, head, false)
-	putCommitsOK(t, r.handler, "/api/v1", r.issue, id, map[string]any{"actor": daemonSessionOf("GATE"), "end_commit": head})
+	putCommitsOK(t, r.stepHandler, "/api/v1", r.issue, id, map[string]any{"actor": daemonSessionOf("GATE"), "end_commit": head})
+	if run := storedStep(t, r.served.deps.Store, r.issue, id); !run.MadeBy.Proven || run.MadeBy.ID != "legion-daemon:GATE" || run.EndCommit != head {
+		t.Fatalf("gate control must hold the proven daemon's acceptance at %s: %s", head, asJSON(t, run))
+	}
 	requireAcceptanceReadiness(t, r, head, true)
 }
 

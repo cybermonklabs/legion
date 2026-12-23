@@ -1,8 +1,7 @@
 // The driver of verification-results.sh: it drives a real envoy-dispatch over HTTP as one session
-// (the run's agent token, each write naming the session as `actor`, but for the role holders it
-// publishes as the Legion daemon of the issue's project, `publishRoleHolders`) and one person
-// (the dev sign-in cookie), seeds the run's fake GitHub, publishes each pull-request event as the
-// normalized `pull_request` envelope on the run's own NATS, the one path Dispatch's delivery
+// (the run's shared agent token) and one person (the dev sign-in cookie). Its role-holder seeds
+// use a broker-proven daemon. The driver seeds the run's fake GitHub and publishes pull-request
+// events as normalized `pull_request` envelopes on the run's own NATS, the one path Dispatch's
 // intake reads, and reads two of its answers back through the `dispatch results` command as well
 // as through the API. Three more cases run the `dispatch` command as a process against the same
 // server: a bare `-` given to a text flag is refused, on every text flag the command's help
@@ -10,6 +9,7 @@
 //
 //   VERIFICATION_RESULTS_E2E_AGENT_TOKEN=<token> \
 //     VERIFICATION_RESULTS_E2E_DATABASE_URL=<dsn> \
+//     AGENT_SECRETS_URL=<local-broker> AGENT_SECRETS_MACHINE_TOKEN_FILE=<fixture-identity> \
 //     [VERIFICATION_RESULTS_E2E_DISPATCH_CLI=<bin/dispatch.ts>] \
 //     [VERIFICATION_RESULTS_E2E_CASES=<case>[,<case>...]] \
 //     bun scripts/e2e/verification-results.ts <dispatch-url> <nats-url> <fake-github-url>
@@ -799,7 +799,7 @@ async function seedIssue(
     content: `How ${key} is proved.\n\n${checks.replaceAll("%KEY%", key)}`,
     name: "verification.md",
   });
-  await publishRoleHolders(dispatchUrl, agentToken, key, { tester: session });
+  await publishRoleHolders(dispatchUrl, key, { tester: session });
   return key;
 }
 

@@ -133,7 +133,7 @@ func newSettlerServer(t *testing.T, database *store.Store, options settlerServer
 // built of the deps of a second server on the same database (newSettlerServer), on a lease
 // connection of the rig's own lease pool.
 type checkStatesRig struct {
-	handler      http.Handler
+	handler      *daemonStepHandler
 	database     *store.Store
 	served       *server
 	github       *gitHubTrap
@@ -164,7 +164,7 @@ func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
 func newCheckStatesRigWith(t *testing.T, verification string, options checkStatesRigOptions) *checkStatesRig {
 	t.Helper()
 	ci := newCIRecordRigOf(t, options.ciVerify)
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	// The settler's reader of the record reads each head under every case spelling of its
 	// repository's name, as the process's own does (cmd/dispatch, cistore.WithSettlerLookup).
 	ci.reader = ci.settlerReader()

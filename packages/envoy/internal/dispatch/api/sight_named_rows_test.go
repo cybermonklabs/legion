@@ -813,7 +813,7 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 		return fixture.lookup(`select count(*)::text from check_results where issue_key = $1 or check_issue_key = $1`, fixture.hidden.issue)
 	}
 	before := results()
-	recorded := recordResult(t, handler, child, resultBody("k1", "pass", headCommit, nil))
+	recorded := recordResult(t, fixture.rig.daemon, child, resultBody("k1", "pass", headCommit, nil))
 	if code, _ := refusalOf(t, recorded); recorded.Code != http.StatusBadRequest || code != apicode.UnknownCheck.Name() ||
 		strings.Contains(recorded.Body.String(), sightHidden) {
 		t.Errorf("a result on %s naming HIDDEN's check k1: %d %s, want 400 %s naming nothing of HIDDEN",
@@ -823,7 +823,7 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 		t.Fatalf("HIDDEN's issue holds %s results, %s before", after, before)
 	}
 	fixture.hiddenNoLonger(t)
-	if taken := recordResult(t, handler, child, resultBody("k1", "pass", headCommit, nil)); taken.Code != http.StatusCreated {
+	if taken := recordResult(t, fixture.rig.daemon, child, resultBody("k1", "pass", headCommit, nil)); taken.Code != http.StatusCreated {
 		t.Errorf("the same result once no project is private: %d %s, want 201", taken.Code, taken.Body.String())
 	}
 }

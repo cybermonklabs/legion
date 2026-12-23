@@ -28,7 +28,7 @@ var headRuleVerification = ciCheckBlock("k1", `negative_control="A build whose s
 // headRuleRig is a Dispatch, its database and the key of its one issue, ACME-1, which resolves
 // to ciJobRepository and holds no pull request until a test writes one.
 type headRuleRig struct {
-	handler  http.Handler
+	handler  *daemonStepHandler
 	database *store.Store
 	issue    string
 }

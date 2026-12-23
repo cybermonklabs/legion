@@ -33,9 +33,7 @@
 #
 # Dispatch stores, as a result's role, the role its recording session holds on the issue, so the
 # run gives its own session the tester role of each issue it records a result on, as the Legion
-# daemon of PROJECT publishes it (`hold_roles`, lib.sh). The shared bearer may publish that only on
-# a PROJECT with proven sessions off, as on the local harness; elsewhere the write is refused 403
-# and the run fails there.
+# daemon of PROJECT publishes it with the local harness's fake broker (`hold_roles`, lib.sh).
 #
 # The server must be a Dispatch release that lists `default_repo` on GET /api/v1/projects and
 # serves PUT /api/v1/projects/{key}/default-repository (dispatch://INFRA-4402). An earlier release
@@ -76,9 +74,10 @@ set +x
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
-         [FAKE_GITHUB_PORT=9022] [DEV_SIGNIN_LOGIN=alice] verification.sh
+Usage: DISPATCH_URL=http://127.0.0.1:$DISPATCH_E2E_PORT DISPATCH_TOKEN=e2e-token PROJECT=CORE \
+         [DEV_SIGNIN_LOGIN=alice] verification.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN;
+       run inside e2e/acceptance/with-harness.sh with the fake broker enabled;
        FAKE_GITHUB_PORT, on a server reading the harness's fake GitHub alone, runs the reading
        section, which replaces every repository that fake served; unset, it is skipped;
        DEV_SIGNIN_LOGIN, on a server with dev sign-in alone, records the two human reviews as that
@@ -107,6 +106,7 @@ read_bearer
 
 # shellcheck disable=SC2031 # the DISPATCH_URL `cli` exports is its own; this one is the caller's
 readonly base="${DISPATCH_URL%/}"
+require_role_holder_harness
 # The dashboard's origin, the scheme and host of DISPATCH_URL: a write the person's cookie
 # authenticates must name it (enforceCookieOrigin).
 base_host="${base#*://}"

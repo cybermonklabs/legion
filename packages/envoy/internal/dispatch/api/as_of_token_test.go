@@ -102,11 +102,11 @@ const malformedAsOf = "yesterday"
 func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
-	world := seedAsOfWorld(t, rig.handler, rig.database)
+	world := seedAsOfWorld(t, rig.daemon, rig.database)
 	rig.settle(t)
 	cut := rig.cut(t)
 	awaitDatabasePast(t, rig.database, cut.Time())
-	world.writeAfterTheCut(t, rig.handler)
+	world.writeAfterTheCut(t, rig.daemon)
 	rig.settle(t)
 	fillTextVersionsPast(t, rig.database, cut)
 	later := rig.cut(t)

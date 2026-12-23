@@ -113,7 +113,7 @@ func writeMergeWithNoTime(t *testing.T, database *store.Store, number int, head,
 // stored with no time of merge (writeMergeWithNoTime). GitHub says #71 merged at mergedOrderT1
 // and #70 at mergedOrderT2, and its check runs pass c1 at each head (runs).
 type mergedOrderRig struct {
-	handler http.Handler
+	handler *daemonStepHandler
 	runs    *checkRunsFake
 	issue   string
 }

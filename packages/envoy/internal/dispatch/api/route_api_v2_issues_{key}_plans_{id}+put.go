@@ -11,9 +11,8 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "Write the plan one run of the issue ran from, " +
-			"a bearer naming its session in actor: the Legion daemon writes it under the " +
-			"uuid it derives for the run's plan, when the run's work starts and again at each later version of " +
+		Description: "Write the plan one run of the issue ran from. The Legion daemon writes it under the " +
+			"ID it derives for the run's plan, when the run's work starts and again at each later version of " +
 			"the owner's plan that Legion takes. source is owner, with the document artifact_id and the version " +
 			"of it Legion took, or default, the default steps of an issue whose owner gave no plan or whose " +
 			"experiment's group takes none from its owner, with neither; each task's id is unique in the plan and " +
@@ -29,14 +28,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"default plan counting as version 0, so a write that arrives late, twice or out of order changes " +
 			"nothing; the generation is the first write's. A body every member of which the plan holds as sent " +
 			"answers the plan and writes nothing. The write makes the plan whatever id it names, so no plan is " +
-			"missing to it. The actor " +
-			"must be session legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another " +
-			"project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). Before " +
-			"the airlock a bearer caller names its own session, so a caller whose credential proves no session and " +
-			"acts for no person, such as the shared token, can name the session of the issue's project's daemon; a " +
-			"credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, " +
-			"is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's " +
-			"project's daemon writes only while it holds legion-status. " + planEventText + " Answers 200 the plan " +
+			"missing to it. An authorized Legion daemon must use a broker token with legion-status that proves " +
+			"its session. A daemon from another project must use a token that also names its own project. " +
+			"Dispatch refuses unauthorized writers and credentials without the required session proof with " +
+			"403 STEP_WRITER, even when the plan is unchanged. The project setting proven_sessions does not " +
+			"change this requirement. " + planEventText + " Answers 200 the plan " +
 			"as it stands after the write, artifact_id " +
 			"and version null for a default plan. A value outside its form, a need or an attester that names no task " +
 			"of the plan, an attester's place below 1 and an attester named twice among them, is 400 PLAN_INPUT naming the field, a " +
@@ -49,7 +45,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		IDs: &idRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, issueMissingRefusal, stepWriterRefusal,
+			undeclaredKeyRefusal, issueMissingRefusal, stepWriterRefusal, daemonRecordProofRefusal,
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},
 		},

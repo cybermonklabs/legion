@@ -73,7 +73,7 @@ func rawStepRecords(t *testing.T, handler http.Handler, issue string) map[string
 // the read gives each null, never a guess.
 func TestAStepRecordHoldsItsSetModelAndAnswers(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "ACME", "A step record's models")
 	daemon := daemonSessionOf("ACME")
 
@@ -138,7 +138,7 @@ func TestAStepRecordHoldsItsSetModelAndAnswers(t *testing.T) {
 // refused as the agent, the session and the model are.
 func TestAStepWriteRefusesAnswersOutsideTheirRules(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "ACME", "A step record's answers")
 	end := withFields(stepIdentity(daemonSessionOf("ACME")), map[string]any{
 		"agent": modelsAgent, "result": "passed", "ended_at": stepEnd, "model": modelA, "set_model": modelA,

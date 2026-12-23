@@ -437,20 +437,21 @@ func (w *driveWorld) seed(t *testing.T) {
 		"project": driveProject, "title": "Finished work with a plan",
 	}, http.StatusCreated)).Key
 	daemonActor := daemonSessionOf(driveProject)
-	putPlanRecordOK(t, w.rig.handler, finished, uuid.NewString(), defaultPlanBody(daemonActor, 1))
-	recordRuns(t, w.rig.handler, driveProject, finished,
+	stepHandler := w.rig.daemon
+	putPlanRecordOK(t, stepHandler, finished, uuid.NewString(), defaultPlanBody(daemonActor, 1))
+	recordRuns(t, stepHandler, driveProject, finished,
 		run{"step", "planner", 1, new(at(0)), new(at(5)), "passed"},
 		run{"step", "implementer", 2, new(at(5)), new(at(20)), "passed"},
 	)
 	closeIssue(t, w.rig.handler, finished)
 
 	// The drive issue's steps, handoff and role holders.
-	putStepOK(t, w.rig.handler, issue.Key, uuid.NewString(), implementerStart(daemonActor))
+	putStepOK(t, stepHandler, issue.Key, uuid.NewString(), implementerStart(daemonActor))
 	w.values["phase"] = "planning"
 	handoff := w.asSession(t, driveSession, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/planning",
 		map[string]any{"body": `{"plan":"handed on"}`}, http.StatusCreated)
 	w.values["handoff"] = idOf(t, "handoff", handoff)
-	if published := putRoleHoldersAs(t, w.rig.handler, issue.Key, map[string]any{
+	if published := daemonStepRequest(t, stepHandler, "/api/v1/issues/"+issue.Key+"/role-holders", map[string]any{
 		"holders": []issueRoleHolder{{Role: "implementer", Session: driveSession}}, "actor": daemonActor,
 	}); published.Code != http.StatusOK {
 		t.Fatalf("publish the drive issue's role holders: status=%d body=%s", published.Code, published.Body.String())
@@ -590,7 +591,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	for _, result := range []struct{ check, commit string }{
 		{"k1", headCommit}, {"k4", baseMergeCommit}, {"k4", integrationCommit}, {"k5", mergeCommit},
 	} {
-		if recorded := recordResult(t, w.rig.handler, issue.Key, resultBody(result.check, "pass", result.commit, nil)); recorded.Code != http.StatusCreated {
+		if recorded := recordResult(t, w.rig.daemon, issue.Key, resultBody(result.check, "pass", result.commit, nil)); recorded.Code != http.StatusCreated {
 			t.Fatalf("record %s at %s: status=%d body=%s", result.check, result.commit, recorded.Code, recorded.Body.String())
 		}
 	}

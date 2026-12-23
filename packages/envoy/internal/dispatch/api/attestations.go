@@ -19,12 +19,10 @@ import (
 // holds. The daemon writes each under its key, PUT
 // /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, a row /api/v1 and /api/v2
 // both serve, and every reader of the project reads them, GET /issues/{key}/attestations, served
-// at both too. The write's writer is the issue's daemon alone, as the step records' is
-// (requireIssueDaemon): an issue no daemon runs has no attestations. A value outside its form is
-// 400 STEP_INPUT, naming the field, as a step write's is; another writer 403 STEP_WRITER; an issue
-// Dispatch does not hold 404 ISSUE_NOT_FOUND. The write appends no issue event, as a step write
-// appends none, and reads the issue with no open check, since the daemon records the evidence of
-// a task whose issue the merge closed.
+// at both too. An authorized daemon must prove its session to write, even for an unchanged record.
+// Missing proof or another writer is 403 STEP_WRITER; invalid input is 400 STEP_INPUT; an unknown
+// issue is 404 ISSUE_NOT_FOUND. The write appends no issue event and accepts closed issues so
+// their task evidence can still be recorded.
 
 // attestationInput is the body PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
 // takes: the writer, and the attestation's fact, every member of which each write names: step, the
@@ -78,8 +76,8 @@ func (input attestationInput) write(r *http.Request) (workflowstore.AttestationW
 }
 
 // putIssueAttestation answers PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}:
-// the issue held to exist first (404 ISSUE_NOT_FOUND), the writer to its daemon
-// (requireIssueDaemon), then the write under the issue's lock (lockRecordedIssue), answering the
+// the issue held to exist first (404 ISSUE_NOT_FOUND), the writer to a proven daemon
+// (requireProvenIssueDaemon), then the write under the issue's lock (lockRecordedIssue), answering the
 // attestation as it stands after it. A write whose attempt and entry are below the ones the
 // attestation holds answers it as it stands and writes nothing.
 func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +85,7 @@ func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[attestationInput](r)
-	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "an attestation record")
+	actor, key, ok := s.requireProvenIssueDaemon(w, r, input.Actor, "an attestation record")
 	if !ok {
 		return
 	}

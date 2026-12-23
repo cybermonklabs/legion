@@ -124,7 +124,7 @@ func cutShort(t *testing.T, handler http.Handler, request *http.Request, held <-
 // cutShortIssue makes an issue of project in parityRepo on handler whose one before_merge check
 // holds cutShortCommits results, each at a commit of its own, and answers the issue's key, the
 // commits and the results' ids.
-func cutShortIssue(t *testing.T, handler http.Handler, served *server, project string) (string, []string, []string) {
+func cutShortIssue(t *testing.T, handler *daemonStepHandler, served *server, project string) (string, []string, []string) {
 	t.Helper()
 	issue := issueInRepository(t, handler, project, parityRepo, "A read its caller leaves")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", parityBeforeMergeCheck)
@@ -224,7 +224,7 @@ func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
 	rig.broker.Says(parityWriterToken, pair.writing)
 	rig.broker.Says(parityReadOnlyToken, pair.narrowed)
 	standingResultsClock(rig.served)
-	issue, _, _ := cutShortIssue(t, rig.handler, rig.served, "NARROW")
+	issue, _, _ := cutShortIssue(t, rig.daemon, rig.served, "NARROW")
 	github := newCutShortGitHub(t, issue, resultsReadConcurrency)
 	standIn.fake.answers(github.answer(t.Context()))
 	found := parityStored(t, rig.database)

@@ -161,6 +161,50 @@ func TestMergeWindowRepositoriesRender(t *testing.T) {
 	}
 }
 
+func TestDispatchDaemonProofCensusRequestRenders(t *testing.T) {
+	t.Parallel()
+	const input = "daemonProofCensusRun"
+	const variable = "DISPATCH_DAEMON_PROOF_CENSUS"
+	const firstRequest, secondRequest = "infra-9412-first", "infra-9412-after-remediation"
+
+	inputs := dispatchConstructBaseInputs()
+	t.Run("default", func(t *testing.T) {
+		m, _, err := constructDispatch(t, inputs, false)
+		require.NoError(t, err)
+		require.NotContains(t, appEnv(t, m), variable)
+	})
+
+	inputs[input] = property.New(firstRequest)
+	first, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	t.Run("first_request", func(t *testing.T) {
+		env := appEnv(t, first)
+		require.Contains(t, env, variable, "first census request is missing from the Dispatch app environment")
+		require.Equal(t, firstRequest, env[variable])
+	})
+
+	inputs[input] = property.New(secondRequest)
+	t.Run("changed_request", func(t *testing.T) {
+		second, _, err := constructDispatch(t, inputs, false)
+		require.NoError(t, err)
+		env := appEnv(t, second)
+		require.Contains(t, env, variable, "second census request is missing from the Dispatch app environment")
+		firstTemplate := deploymentPodTemplate(t, first, "example-dispatch")
+		secondTemplate := deploymentPodTemplate(t, second, "example-dispatch")
+		require.Equal(t, dispatchEnvoyImage, podContainer(t, firstTemplate, "envoy-dispatch")["image"])
+		require.Equal(t, dispatchEnvoyImage, podContainer(t, secondTemplate, "envoy-dispatch")["image"])
+		require.NotEqual(t, firstTemplate, secondTemplate, "changing only the census request must change the pod template")
+		require.Equal(t, secondRequest, env[variable])
+	})
+
+	delete(inputs, input)
+	t.Run("removed_request", func(t *testing.T) {
+		m, _, err := constructDispatch(t, inputs, false)
+		require.NoError(t, err)
+		require.NotContains(t, appEnv(t, m), variable)
+	})
+}
+
 // mergeWindowQueueCaps renders DISPATCH_MERGE_WINDOW_QUEUE_CAPS only where it names a cap: each
 // repository's `owner/name=<cap>`, in the order of their names, joined by commas. Each repository
 // is one of mergeWindowRepos, compared as Dispatch compares them, without case, named once, and

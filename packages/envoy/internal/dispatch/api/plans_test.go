@@ -20,6 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The plan of an issue's run and the rating of its retro, as the Legion daemon writes them
@@ -42,20 +45,91 @@ func defaultPlanBody(actor map[string]any, generation int) map[string]any {
 	}
 }
 
-// putPlanRecord writes body as the plan id of issue over the credential the deployment configured
-// for its daemon, which proves no session, so the body names the writer.
-func putPlanRecord(t *testing.T, handler http.Handler, issue, id string, body any) *httptest.ResponseRecorder {
+func putPlanRecord(t *testing.T, handler *daemonStepHandler, issue, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/plans/"+id, body)
+	return daemonStepRequest(t, handler, "/api/v1/issues/"+issue+"/plans/"+id, body)
 }
 
-func putPlanRecordOK(t *testing.T, handler http.Handler, issue, id string, body any) model.PlanRecord {
+func putPlanRecordOK(t *testing.T, handler *daemonStepHandler, issue, id string, body any) model.PlanRecord {
 	t.Helper()
 	response := putPlanRecord(t, handler, issue, id, body)
 	if response.Code != http.StatusOK {
 		t.Fatalf("write plan %s of %s: status=%d body=%s, want 200", id, issue, response.Code, response.Body.String())
 	}
 	return decodeBody[model.PlanRecord](t, response)
+}
+
+func TestPlanRecordRequiresProvenDaemonSession(t *testing.T) {
+	t.Parallel()
+	for _, version := range commitSetVersions {
+		for _, provenSessions := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/proven_sessions=%t", strings.TrimPrefix(version, "/api/"), provenSessions), func(t *testing.T) {
+				handler, database, _, _ := newStepTestServer(t, testServerOptions{})
+				issue := createTestIssue(t, handler, "LEG", "Plan record proof")
+				setDaemonWriteTestProvenSessions(t, handler, "LEG", provenSessions)
+				current, next := uuid.NewString(), uuid.NewString()
+				path := func(id string) string { return version + "/issues/" + issue + "/plans/" + id }
+				daemon := daemonSessionOf("LEG")
+				currentBody, nextBody := defaultPlanBody(daemon, 1), defaultPlanBody(daemon, 2)
+				requireTaken(t, "seed plan generation 1", daemonStepRequest(t, handler, path(current), currentBody), http.StatusOK)
+				newest := func(t *testing.T) *workflowstore.Plan {
+					t.Helper()
+					got, err := workflowstore.NewestPlan(t.Context(), database.Pool, issue)
+					if err != nil || got == nil {
+						t.Fatalf("read newest plan: %+v, %v", got, err)
+					}
+					return got
+				}
+				before := newest(t)
+				if before.ID != current || before.Generation != 1 {
+					t.Fatalf("seeded newest plan = %+v, want %s at generation 1", before, current)
+				}
+				t.Run("replay", func(t *testing.T) {
+					events := daemonProofIssueEvents(t, database, issue)
+					expectStepProofRefusal(t, sessionRequest(t, handler, http.MethodPut, path(current), currentBody), "legion-daemon:LEG")
+					requireUnchangedDaemonProofIssueEvents(t, database, issue, events)
+					if after := newest(t); !reflect.DeepEqual(after, before) {
+						t.Errorf("shared replay changed the newest plan: before %+v, after %+v", before, after)
+					}
+					requireTaken(t, "proven replay", daemonStepRequest(t, handler, path(current), currentBody), http.StatusOK)
+					if after := newest(t); !reflect.DeepEqual(after, before) {
+						t.Errorf("proven replay changed the newest plan: before %+v, after %+v", before, after)
+					}
+				})
+				t.Run("new_generation", func(t *testing.T) {
+					events := daemonProofIssueEvents(t, database, issue)
+					expectStepProofRefusal(t, sessionRequest(t, handler, http.MethodPut, path(next), nextBody), "legion-daemon:LEG")
+					requireUnchangedDaemonProofIssueEvents(t, database, issue, events)
+					if nodes := countRows(t, database, `select count(*) from workflow_nodes where id = $1`, next); nodes != 0 {
+						t.Errorf("shared write created %d nodes for plan %s, want 0", nodes, next)
+					}
+					if after := newest(t); !reflect.DeepEqual(after, before) {
+						t.Errorf("shared write changed the newest plan: before %+v, after %+v", before, after)
+					}
+					requireTaken(t, "proven generation 2 write", daemonStepRequest(t, handler, path(next), nextBody), http.StatusOK)
+					if after := newest(t); after.ID != next || after.Generation != 2 || after.Source != "default" ||
+						len(after.Tasks) != 1 || after.Tasks[0].ID != "default" ||
+						!slices.Equal(after.Tasks[0].Steps, defaultStepLine) {
+						t.Errorf("proven write stored %+v, want plan %s at generation 2 with the default task", after, next)
+					}
+				})
+			})
+		}
+	}
+}
+
+func setDaemonWriteTestProvenSessions(t *testing.T, handler http.Handler, project string, enabled bool) {
+	t.Helper()
+	if enabled {
+		response := sessionRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/proven-sessions",
+			map[string]any{"actor": daemonSessionOf(project)})
+		if !answeredProvenSessions(t, "enable proven sessions", http.StatusOK, response) {
+			t.Fatal("project still has proven_sessions disabled")
+		}
+	}
+	if got := listedProvenSessions(t, handler, project); got != enabled {
+		t.Fatalf("project proven_sessions=%t, want %t", got, enabled)
+	}
 }
 
 // retroIdentity is what every write of the retro of an issue's run names.
@@ -111,7 +185,7 @@ type run struct {
 
 // recordRuns writes each run of issue's first generation, start and end, as the daemon writes them,
 // and answers their ids in order.
-func recordRuns(t *testing.T, handler http.Handler, project, issue string, runs ...run) []string {
+func recordRuns(t *testing.T, handler *daemonStepHandler, project, issue string, runs ...run) []string {
 	t.Helper()
 	ids := make([]string, len(runs))
 	for index, each := range runs {
@@ -153,7 +227,7 @@ func rateRetro(t *testing.T, handler http.Handler, project, issue, id string, ge
 // not minutes.
 func TestTheReadOfAProjectListsEachFinishedIssue(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issues := createListedIssues(t, handler, "LEG", 4)
 	reviewed, fitted, hurried, running := issues[0], issues[1], issues[2], issues[3]
 	daemon := daemonSessionOf("LEG")
@@ -285,10 +359,107 @@ func TestTheReadOfAProjectListsEachFinishedIssue(t *testing.T) {
 // one is written without it.
 func TestARatingBelongsToARetroRecordAlone(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	daemon := daemonSessionOf("LEG")
 	rating := map[string]any{"rating": 3, "rating_reason": "The plan was late."}
+
+	for _, version := range commitSetVersions {
+		for _, paired := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/shared rating on a proven retro/paired=%t", version, paired), func(t *testing.T) {
+				issue := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
+					"project": "LEG", "title": "Retro with a shared rating", "force": true,
+				})).Key
+				id := uuid.NewString()
+				start := retroIdentity(daemon, 1)
+				wantTuples := int64(0)
+				if paired {
+					start["repo"], start["pull_request"] = "acme/widgets", 12
+					wantTuples = 2
+				}
+				putStepOK(t, handler, issue, id, start)
+				before := storedStep(t, database, issue, id)
+				if !before.MadeBy.Proven || before.Rating != nil {
+					t.Fatalf("control must be an unrated run from a proven maker: %+v", before)
+				}
+				tuples := func() int64 {
+					return countRows(t, database, `select count(*) from workflow_tuples where from_id = $1 and kind in ('repo', 'pull_request')`, id)
+				}
+				if got := tuples(); got != wantTuples {
+					t.Fatalf("control starts with %d pull-request tuples, want %d", got, wantTuples)
+				}
+				path := version + "/issues/" + issue + "/steps/" + id + "/rating"
+				requireStepWrite(t, sessionRequest(t, handler, http.MethodPut, path, withFields(map[string]any{"actor": daemon}, rating)))
+				read := storedStep(t, database, issue, id)
+				if read.Rating == nil || read.Rating.Rating != 3 || read.Rating.Reason != "The plan was late." ||
+					!reflect.DeepEqual(read.PullRequest, before.PullRequest) || tuples() != wantTuples {
+					t.Errorf("rating without pull-request fields changed something other than the score and reason: %s", asJSON(t, read))
+				}
+			})
+		}
+	}
+
+	t.Run("shared ratings race the proven maker's pull request", func(t *testing.T) {
+		rig := newBrokerTokenRig(t)
+		createAdviceProject(t, rig.handler, "LEG")
+		issue := createAdviceIssue(t, rig.handler, "LEG", "Ratings queued behind a proven writer", nil).Key
+		id := uuid.NewString()
+		ctx := t.Context()
+		tx, err := rig.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.Background())
+		_, _, err = workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+			ID: id, Issue: issue, Task: new("default"), Place: new(0), Generation: new(int64(1)),
+			Kind: new(workflowstore.StepKindRetro), Role: new("implementer"),
+			PullRequest: &workflowstore.StepPullRequest{Repo: "acme/widgets", Number: 12},
+		}, model.Actor{Kind: "session", ID: "legion-daemon:LEG", Proven: true}, at(0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		input, err := json.Marshal(withFields(retroIdentity(daemon, 1), withFields(rating, map[string]any{
+			"repo": "acme/widgets", "pull_request": 99,
+		})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		const writers = 16
+		replies := make(chan *httptest.ResponseRecorder, writers)
+		for range writers {
+			go func() {
+				path := "/api/v1/issues/" + issue + "/steps/" + id + "/rating"
+				req := httptest.NewRequestWithContext(ctx, http.MethodPut, path, bytes.NewReader(input))
+				req.Header.Set("Authorization", "Bearer agent-token")
+				req.Header.Set("Content-Type", "application/json")
+				replies <- rig.serve(req)
+			}()
+		}
+		// A reader outside the lock cannot see the maker's uncommitted record.
+		testwait.Until(t, "a shared-token rating to wait for the maker's transaction", func() (int, bool) {
+			select {
+			case early := <-replies:
+				t.Fatalf("a rating returned before reading the locked maker: %d %s", early.Code, early.Body.String())
+			default:
+			}
+			waiters, err := storetest.LockWaiters(ctx, tx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return waiters, waiters > 0
+		})
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for range writers {
+			expectStepProofRefusal(t, <-replies, "legion-daemon:LEG")
+		}
+		stored := storedStep(t, rig.database, issue, id)
+		assertProofTestPullRequest(t, stored)
+		if stored.Rating != nil || !stored.MadeBy.Proven {
+			t.Fatalf("a refused rating changed the proven maker's run: %s", asJSON(t, stored))
+		}
+	})
 
 	step := putRating(t, handler, issue, uuid.NewString(), withFields(stepIdentity(daemon), rating))
 	expectRefusal(t, "a rating of a step", step, http.StatusBadRequest, contracts.StepInputCode, "rating")
@@ -322,6 +493,128 @@ func TestARatingBelongsToARetroRecordAlone(t *testing.T) {
 			}
 		}
 	}
+
+	for _, version := range commitSetVersions {
+		t.Run(version, func(t *testing.T) {
+			rig := newBrokerTokenRig(t)
+			createAdviceProject(t, rig.handler, "LEG")
+			createAdviceProject(t, rig.handler, brokerTestProject)
+			maker := daemonStepSender(t, rig, "LEG")
+			other := daemonStepSender(t, rig, brokerTestProject)
+			rating := withFields(retroIdentity(daemon, 1), rating)
+			pair := map[string]any{"repo": "acme/widgets", "pull_request": 12}
+
+			newOffLegionIssue := func(t *testing.T) (issue, assigneeRun string) {
+				t.Helper()
+				issue = createAdviceIssue(t, rig.handler, "LEG", t.Name(), nil).Key
+				if _, err := rig.database.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, issue); err != nil {
+					t.Fatalf("set assignee on %s: %v", issue, err)
+				}
+				requireTaken(t, "write the rated issue's plan", maker(t, "/api/v1/issues/"+issue+"/plans/"+uuid.NewString(), defaultPlanBody(daemon, 1)), http.StatusOK)
+				assigneeRun = uuid.NewString()
+				path := version + "/issues/" + issue + "/steps/" + assigneeRun
+				requireStepWrite(t, dispatchRequest(t, rig.handler, http.MethodPut, path, acceptanceBody(), "alice"))
+				requireStepWrite(t, dispatchRequest(t, rig.handler, http.MethodPut, path+"/commit-set", map[string]any{"end_commit": headX}, "alice"))
+				assertLegionPR(t, rig.database, issue, false)
+				assertAssigneeAcceptance(t, rig.database, issue, assigneeRun)
+				if t.Failed() {
+					t.FailNow()
+				}
+				return issue, assigneeRun
+			}
+
+			t.Run("unproven retro does not classify", func(t *testing.T) {
+				issue, assigneeRun := newOffLegionIssue(t)
+				id := uuid.NewString()
+				path := version + "/issues/" + issue + "/steps/" + id + "/rating"
+				requireStepWrite(t, sessionRequest(t, rig.handler, http.MethodPut, path, withFields(rating, pair)))
+				run := storedStep(t, rig.database, issue, id)
+				if run.Kind != "retro" || run.MadeBy.ID != "legion-daemon:LEG" || run.MadeBy.Kind != "session" || run.MadeBy.Proven {
+					t.Errorf("rating made the wrong kind or maker: %s", asJSON(t, run))
+				}
+				assertProofTestPullRequest(t, run)
+				assertLegionPR(t, rig.database, issue, false)
+				assertAssigneeAcceptance(t, rig.database, issue, assigneeRun)
+			})
+
+			for _, writer := range []string{"shared bearer", "assignee", "another proven daemon"} {
+				t.Run("proven retro/"+writer, func(t *testing.T) {
+					issue, assigneeRun := newOffLegionIssue(t)
+					id := uuid.NewString()
+					path := version + "/issues/" + issue + "/steps/" + id
+					requireStepWrite(t, maker(t, path, retroIdentity(daemon, 1)))
+					before := storedStep(t, rig.database, issue, id)
+					if !before.MadeBy.Proven || before.MadeBy.ID != "legion-daemon:LEG" || before.PullRequest != nil {
+						t.Fatalf("retro must start with proof and no pull request: %s", asJSON(t, before))
+					}
+					body := withFields(rating, pair)
+					switch writer {
+					case "shared bearer":
+						refused := sessionRequest(t, rig.handler, http.MethodPut, path+"/rating", body)
+						expectStepProofRefusal(t, refused, "legion-daemon:LEG")
+					case "assignee":
+						refused := dispatchRequest(t, rig.handler, http.MethodPut, path+"/rating", body, "alice")
+						expectRefusal(t, "the assignee cannot write a retro rating", refused, http.StatusForbidden, contracts.StepWriterCode, "only a Legion daemon writes", issue)
+					case "another proven daemon":
+						refused := other(t, path+"/rating", withFields(body, map[string]any{"actor": daemonSessionOf(brokerTestProject)}))
+						expectStepProofRefusal(t, refused, "legion-daemon:LEG")
+					}
+					if after := storedStep(t, rig.database, issue, id); !reflect.DeepEqual(after, before) {
+						t.Errorf("refused rating changed the run: before=%s after=%s", asJSON(t, before), asJSON(t, after))
+					}
+					assertLegionPR(t, rig.database, issue, false)
+					assertAssigneeAcceptance(t, rig.database, issue, assigneeRun)
+
+					requireStepWrite(t, maker(t, path+"/rating", body))
+					attached := storedStep(t, rig.database, issue, id)
+					assertProofTestPullRequest(t, attached)
+					if writer == "shared bearer" {
+						requireStepWrite(t, sessionRequest(t, rig.handler, http.MethodPut, path+"/rating", body))
+						if after := storedStep(t, rig.database, issue, id); !reflect.DeepEqual(after, attached) {
+							t.Errorf("rating replay changed the attached run: before=%s after=%s", asJSON(t, attached), asJSON(t, after))
+						}
+						for _, pairChange := range []map[string]any{
+							{"repo": "acme/other", "pull_request": 12},
+							{"repo": "acme/widgets", "pull_request": 99},
+						} {
+							conflict := withFields(rating, pairChange)
+							refused := sessionRequest(t, rig.handler, http.MethodPut, path+"/rating", conflict)
+							expectStepProofRefusal(t, refused, "legion-daemon:LEG")
+							requireStepWrite(t, maker(t, path+"/rating", conflict))
+							if after := storedStep(t, rig.database, issue, id); !reflect.DeepEqual(after, attached) {
+								t.Errorf("a conflicting pair changed the write-once pull request: before=%s after=%s", asJSON(t, attached), asJSON(t, after))
+							}
+						}
+					}
+					assertLegionPR(t, rig.database, issue, true)
+					got, found, err := workflowstore.AcceptanceForPR(t.Context(), rig.database.Pool, issue, "acme/widgets", 12, ratingTestHeadBranch)
+					if err != nil || found {
+						t.Errorf("a proven retro must classify but cannot supply acceptance: found=%t run=%q err=%v", found, got.ID, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+const ratingTestHeadBranch = "feature/rating"
+
+func assertLegionPR(t *testing.T, database *store.Store, issue string, want bool) {
+	t.Helper()
+	got, err := workflowstore.IsLegionPR(t.Context(), database.Pool, issue, "acme/widgets", 12, ratingTestHeadBranch)
+	if err != nil || got != want {
+		t.Errorf("Legion classification of acme/widgets#12 on %s = %t, err=%v; want %t", issue, got, err, want)
+	}
+}
+
+func assertAssigneeAcceptance(t *testing.T, database *store.Store, issue, wantID string) {
+	t.Helper()
+	got, found, err := workflowstore.AcceptanceForPR(t.Context(), database.Pool, issue, "acme/widgets", 12, ratingTestHeadBranch)
+	commit, accepted := workflowstore.AcceptedCommit(got)
+	if err != nil || !found || !accepted || got.ID != wantID || commit != headX || got.MadeBy.Kind != "user" || got.MadeBy.ID != "alice" {
+		t.Errorf("acceptance of acme/widgets#12 on %s = %q at %q by %+v (found=%t accepted=%t err=%v); want Alice's run %q at %s",
+			issue, got.ID, commit, got.MadeBy, found, accepted, err, wantID, headX)
+	}
 }
 
 // Each rating outside its form is refused 400 STEP_INPUT in the words of the check that refuses it,
@@ -337,7 +630,7 @@ func TestARatingBelongsToARetroRecordAlone(t *testing.T) {
 // bound.
 func TestARatingWriteRefusesItsBadValues(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	retro := retroIdentity(daemonSessionOf("LEG"), 1)
 	noReason := withFields(retro, map[string]any{"rating": 3})
@@ -407,7 +700,9 @@ func TestARatingReasonHoldingANulIsRefused(t *testing.T) {
 // with the NUL taken out lands, which is the control.
 func TestARepeatedMemberHidesNoNulFromAPlanOrARating(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	rig := newBrokerTokenRigOn(t, testServerOptions{settle: time.Hour})
+	handler, database, served := rig.handler, rig.database, rig.served
+	proven := daemonStepSender(t, rig, "LEG")
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	awaitBackgroundWrites(t, served)
 	daemon := `{"kind":"session","id":"legion-daemon:LEG"`
@@ -436,7 +731,13 @@ func TestARepeatedMemberHidesNoNulFromAPlanOrARating(t *testing.T) {
 				refused := sessionRequest(t, handler, http.MethodPut, target, body(`a\u0000b`))
 				assertRefusal(t, "PUT "+target, refused.Code, refused.Body.Bytes(), "NUL_CHARACTER", "actor.origin.cwd")
 				assertUnchanged(t, "PUT "+target, before, databaseFingerprint(t, database))
-				if clean := sessionRequest(t, handler, http.MethodPut, target, body("ab")); clean.Code != http.StatusOK {
+				var clean *httptest.ResponseRecorder
+				if route.name == "plan" {
+					clean = proven(t, target, body("ab"))
+				} else {
+					clean = sessionRequest(t, handler, http.MethodPut, target, body("ab"))
+				}
+				if clean.Code != http.StatusOK {
 					t.Fatalf("the body with no NUL: status=%d body=%s, want 200", clean.Code, clean.Body.String())
 				}
 			})
@@ -448,7 +749,7 @@ func TestARepeatedMemberHidesNoNulFromAPlanOrARating(t *testing.T) {
 // for one retro land in either order.
 func TestARatingIsWrittenOnceInEitherOrder(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	daemon := daemonSessionOf("LEG")
 	id := uuid.NewString()
@@ -478,7 +779,7 @@ func TestARatingIsWrittenOnceInEitherOrder(t *testing.T) {
 // seen; with two retros one direction of each always matches the order they ran in.
 func TestAnIssueWithThreeRetrosHasThreeRatings(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	daemon := daemonSessionOf("LEG")
 	document, version := uuid.NewString(), 7
@@ -558,7 +859,7 @@ func planRatingsText(ratings []model.PlanRating) []string {
 // the issue's time starts at the earliest start the records hold.
 func TestAnUnknownStartCountsNoTime(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	recordRuns(t, handler, "LEG", issue,
 		run{"step", "planner", 1, nil, new(at(5)), "passed"},
@@ -587,7 +888,7 @@ func TestAnUnknownStartCountsNoTime(t *testing.T) {
 // the difference would be negative, and the start and the end as the records hold them.
 func TestAStartAfterTheLastEndCountsNoTime(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	recordRuns(t, handler, "LEG", issue,
 		run{"step", "planner", 1, nil, new(at(5)), "passed"},
@@ -615,7 +916,7 @@ func TestAStartAfterTheLastEndCountsNoTime(t *testing.T) {
 // moment the records hold.
 func TestAStartAtTheLastEndCountsZeroTime(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	recordRuns(t, handler, "LEG", issue,
 		run{"step", "planner", 1, nil, new(at(10)), "passed"},
@@ -726,7 +1027,7 @@ func TestTheReadOfPlansKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 // among them, neither a plan nor a rating. It answers the keys in order.
 func plannedOrRatedProject(t *testing.T) (http.Handler, []string) {
 	t.Helper()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issues := createListedIssues(t, handler, "LEG", 7)
 	daemon := daemonSessionOf("LEG")
 	putPlanRecordOK(t, handler, issues[1], uuid.NewString(), defaultPlanBody(daemon, 1))
@@ -862,7 +1163,7 @@ func TestTheReadOfPlansRefusesAPlannedOrRatedOtherThanTrueOrFalse(t *testing.T) 
 // write that arrives late, is answered 200 with the plan as it stands and changes nothing.
 func TestALaterVersionOfAnOwnersPlanReplacesThePlanOfItsRun(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	id, document := uuid.NewString(), uuid.NewString()
 	owner := func(version int, tasks []model.PlanTask) map[string]any {
@@ -920,7 +1221,7 @@ func planRecordLine(plan *model.PlanRecord) string {
 // 409 PLAN_OTHER_ISSUE.
 func TestAPlanWriteRefusesItsBadValues(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issues := createListedIssues(t, handler, "LEG", 2)
 	daemon := daemonSessionOf("LEG")
 	plan := defaultPlanBody(daemon, 1)
@@ -995,7 +1296,7 @@ func holdsPlan(t *testing.T, handler http.Handler, issue string) bool {
 // records name none.
 func TestTheReadOfAProjectNamesEachIssuesVariant(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	drawn := createTestIssue(t, handler, "LEG", "An issue of an experiment")
 	plain := createAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "Rotate the signing key"}, "alice").Key
 	id := recordRuns(t, handler, "LEG", drawn, run{kind: "step", role: "implementer", place: 2, started: new(at(0))})[0]

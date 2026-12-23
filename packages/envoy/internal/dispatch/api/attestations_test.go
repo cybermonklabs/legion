@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -62,9 +63,68 @@ func attestationBody(actor map[string]any, step, verdict string) map[string]any 
 	}
 }
 
-func putAttestationAt(t *testing.T, handler http.Handler, prefix, issue, key string, body any) *httptest.ResponseRecorder {
+func putAttestationAt(t *testing.T, handler *daemonStepHandler, prefix, issue, key string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return sessionRequest(t, handler, http.MethodPut, prefix+"/issues/"+issue+"/attestations/"+key, body)
+	return daemonStepRequest(t, handler, prefix+"/issues/"+issue+"/attestations/"+key, body)
+}
+
+func TestAttestationWriteRequiresProvenDaemonSession(t *testing.T) {
+	t.Parallel()
+	for _, version := range commitSetVersions {
+		for _, provenSessions := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/proven_sessions=%t", strings.TrimPrefix(version, "/api/"), provenSessions), func(t *testing.T) {
+				handler, database, _, _ := newStepTestServer(t, testServerOptions{})
+				createAdviceProject(t, handler, "LEG")
+				setDaemonWriteTestProvenSessions(t, handler, "LEG", provenSessions)
+				for _, name := range []string{"create", "replay"} {
+					t.Run(name, func(t *testing.T) {
+						issue := createAdviceIssue(t, handler, "LEG", "Attestation "+name, nil).Key
+						target := version + "/issues/" + issue + "/attestations/1/a/c/1"
+						read := func() []workflowstore.Attestation {
+							t.Helper()
+							got, err := workflowstore.IssueAttestations(t.Context(), database.Pool, issue)
+							if err != nil {
+								t.Fatalf("read stored attestations: %v", err)
+							}
+							return got
+						}
+						step := uuid.NewString()
+						body := attestationBody(daemonSessionOf("LEG"), step, "pass")
+						writeProven := func() {
+							t.Helper()
+							requireTaken(t, "proven attestation write", daemonStepRequest(t, handler, target, body), http.StatusOK)
+							for _, got := range read() {
+								if got.Task == "a" && got.Issue == issue && got.Generation == 1 && got.Attester == "c" &&
+									got.Place == 1 && got.Step == step && got.Entry == 1 && got.Attempt == 1 &&
+									got.SourceHead == hexOf("a") && got.ReadHead == hexOf("c") && got.Verdict == "pass" &&
+									got.Report == body["report"] && got.Writer.Proven && got.Writer.ID == "legion-daemon:LEG" &&
+									!got.WrittenAt.IsZero() {
+									return
+								}
+							}
+							t.Errorf("proven write did not store the attestation for task a, step %s, with its facts and proven writer: %+v", step, read())
+						}
+						if name == "replay" {
+							writeProven()
+						}
+						before := read()
+						if name == "create" && len(before) != 0 {
+							t.Fatalf("creation fixture already holds an attestation: %+v", before)
+						}
+						events := daemonProofIssueEvents(t, database, issue)
+						expectStepProofRefusal(t, sessionRequest(t, handler, http.MethodPut, target, body), "legion-daemon:LEG")
+						requireUnchangedDaemonProofIssueEvents(t, database, issue, events)
+						if after := read(); !reflect.DeepEqual(after, before) {
+							t.Errorf("shared attestation write changed storage: before %+v, after %+v", before, after)
+						}
+						if name == "create" {
+							writeProven()
+						}
+					})
+				}
+			})
+		}
+	}
 }
 
 // The daemon writes an attestation at /api/v1 and at /api/v2, each answering it as it stands, and a
@@ -73,7 +133,7 @@ func putAttestationAt(t *testing.T, handler http.Handler, prefix, issue, key str
 // each; an issue Dispatch does not hold is 404 ISSUE_NOT_FOUND.
 func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "Attested work")
 	v1Step, v2Step := uuid.NewString(), uuid.NewString()
 
@@ -130,7 +190,8 @@ func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 			}
 		}
 	}
-	missing := putAttestationAt(t, handler, "/api/v1", "LEG-999", "1/a/c/1", attestationBody(daemonSessionOf("LEG"), v1Step, "pass"))
+	missing := dispatchRequest(t, handler, http.MethodPut, "/api/v1/issues/LEG-999/attestations/1/a/c/1",
+		attestationBody(nil, uuid.NewString(), "pass"), "alice")
 	if code, _ := refusalOf(t, missing); missing.Code != http.StatusNotFound || code != apicode.IssueNotFound.V1Name() {
 		t.Fatalf("an issue Dispatch does not hold: status=%d body=%s, want 404 ISSUE_NOT_FOUND", missing.Code, missing.Body.String())
 	}
@@ -268,7 +329,7 @@ func TestAnAcceptanceTakesTheSessionTheBodyNames(t *testing.T) {
 // not; the rating route, which stays the daemon's, keeps its words.
 func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, "LEG", "Accepted by nobody else")
 	daemons := uuid.NewString()
 	daemonAcceptance := withFields(acceptanceBody(), map[string]any{"actor": daemonSessionOf("LEG")})
@@ -288,8 +349,12 @@ func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 		{"the rating route", "alice", under + uuid.NewString() + "/rating", withFields(acceptanceBody(), map[string]any{"rating": 3, "rating_reason": "A reason."}), http.StatusForbidden, apicode.StepWriter.V1Name(), ""},
 	} {
 		refused := dispatchRequest(t, handler, http.MethodPut, tc.target, tc.body, tc.login)
-		if code, text := refusalOf(t, refused); refused.Code != tc.status || code != tc.code || !strings.Contains(text, tc.said) {
+		code, text := refusalOf(t, refused)
+		if refused.Code != tc.status || code != tc.code || !strings.Contains(text, tc.said) {
 			t.Errorf("%s: status=%d body=%s, want %d %s saying %q", tc.name, refused.Code, refused.Body.String(), tc.status, tc.code, tc.said)
+		}
+		if (tc.name == "another person" || tc.name == "the daemon's run") && strings.Contains(text, "must prove the daemon session") {
+			t.Errorf("%s: the assignee refusal gives daemon credential guidance: %s", tc.name, text)
 		}
 	}
 	if record := stepOf(t, handler, issue, daemons); record.EndCommit != nil {
@@ -311,7 +376,7 @@ func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 // appends none, and so do the refused writes: bob's acceptance and her commits on the daemon's run.
 func TestAnAssigneesAcceptanceAppendsItsStepRecorded(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, "LEG", "Accepted with an event")
 	daemons := uuid.NewString()
 	if written := putStep(t, handler, issue, daemons, withFields(acceptanceBody(), map[string]any{"actor": daemonSessionOf("LEG")})); written.Code != http.StatusOK {
@@ -399,7 +464,7 @@ func TestAnAcceptanceUnderItsAcceptanceIDIsOneRecordAcrossRetries(t *testing.T) 
 // route, which sets it.
 func TestTheDaemonsRatingAndExperimentWritesSetNoEndCommit(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "Commits through their own route")
 	daemon := daemonSessionOf("LEG")
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -410,7 +475,7 @@ func TestTheDaemonsRatingAndExperimentWritesSetNoEndCommit(t *testing.T) {
 			t.Fatalf("the rating at %s: status=%d body=%s, want 200", prefix, ratedAt.Code, ratedAt.Body.String())
 		}
 		drawn := uuid.NewString()
-		drawnAt := sessionRequest(t, handler, http.MethodPut, prefix+"/issues/"+issue+"/steps/"+drawn+"/experiment",
+		drawnAt := daemonStepRequest(t, handler, prefix+"/issues/"+issue+"/steps/"+drawn+"/experiment",
 			withFields(implementerStart(daemon), map[string]any{"experiment": "pace", "variant": "fast", "end_commit": hexOf("b")}))
 		if drawnAt.Code != http.StatusOK {
 			t.Fatalf("the experiment at %s: status=%d body=%s, want 200", prefix, drawnAt.Code, drawnAt.Body.String())
@@ -434,7 +499,7 @@ func TestTheDaemonsRatingAndExperimentWritesSetNoEndCommit(t *testing.T) {
 // and each is refused 403 STEP_WRITER rather than answered with another writer's record.
 func TestAPersonsWriteOfAnotherWritersRunIsRefusedThoughItChangesNothing(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "Records no other person changes")
 	hers := uuid.NewString()
 	if written := dispatchRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+hers, acceptanceBody(), "alice"); written.Code != http.StatusOK {
@@ -459,7 +524,7 @@ func TestAPersonsWriteOfAnotherWritersRunIsRefusedThoughItChangesNothing(t *test
 // too, whose no-op rule reads the attesters as a change.
 func TestThePlanRouteTakesEachTasksAttesters(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A plan with attesters")
 	body := func(attesters bool) map[string]any {
 		tasks := []map[string]any{
@@ -473,18 +538,18 @@ func TestThePlanRouteTakesEachTasksAttesters(t *testing.T) {
 		return map[string]any{"actor": daemonSessionOf("LEG"), "generation": 1, "source": "default", "tasks": tasks}
 	}
 	id := uuid.NewString()
-	without := sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/plans/"+id, body(false))
+	without := daemonStepRequest(t, handler, "/api/v1/issues/"+issue+"/plans/"+id, body(false))
 	if without.Code != http.StatusOK || !strings.Contains(without.Body.String(), `"attesters":null`) {
 		t.Fatalf("a plan written without attesters: status=%d body=%s, want 200 with attesters null", without.Code, without.Body.String())
 	}
-	filled := sessionRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+id, body(true))
+	filled := daemonStepRequest(t, handler, "/api/v2/issues/"+issue+"/plans/"+id, body(true))
 	plan := decodeBody[model.PlanRecord](t, filled)
 	if filled.Code != http.StatusOK || len(plan.Tasks) != 2 || plan.Tasks[0].Attesters == nil ||
 		!slices.Equal(*plan.Tasks[0].Attesters, []model.PlanAttester{{Task: "a", Place: 2}, {Task: "c", Place: 1}}) ||
 		plan.Tasks[1].Attesters == nil || len(*plan.Tasks[1].Attesters) != 0 {
 		t.Fatalf("the write at the plan's version: status=%d body=%s, want its attesters filled in", filled.Code, filled.Body.String())
 	}
-	refused := sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/plans/"+uuid.NewString(), func() map[string]any {
+	refused := daemonStepRequest(t, handler, "/api/v1/issues/"+issue+"/plans/"+uuid.NewString(), func() map[string]any {
 		written := body(true)
 		written["tasks"].([]map[string]any)[0]["attesters"] = []map[string]any{{"task": "z", "place": 1}}
 		return written

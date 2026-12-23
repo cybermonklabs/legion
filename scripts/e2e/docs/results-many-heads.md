@@ -95,15 +95,18 @@ None of them is set until a fixture sets it.
 It also answers a seeded pull request's commits from its `messages` list, an empty list when unset, and 404 for an unseeded pull request.
 
 The run keeps `verification-results.sh`'s isolation.
-It drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything.
-Each stack gets a NATS of its own, the fake Envoy, the fake GitHub, the server with only the settings it names, given through its environment (`start_with_settings`), with an agent token minted for the run and a throwaway RSA App key, and the proxy.
-No credential is printed or written.
+It drops inherited Dispatch, Envoy, NATS, fixture and `AGENT_SECRETS_*` settings, along with `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`.
+One [local secrets broker](./lib/dispatch-broker.md) serves the baseline seed stack and every test cell, whether Dispatch listens on a kept or an explicit port.
+Each stack gets its own NATS, fake Envoy, fake GitHub and proxy. Its Dispatch gets only the settings the script passes, including the broker settings, a test agent token and a throwaway App key.
+The broker's fixture identity file and log stay in the private work directory, outside the cell evidence.
 
 Every cell starts cold: the cell's database is dropped and copied again from the seeded one (`CREATE DATABASE … TEMPLATE`), and a new NATS, fakes, server and proxy start for it, so no cell takes another's claims, branch answers or learned heads.
 
 ## The represented case
 
 The driver, `results-many-heads.ts`, seeds it once, on the baseline server, through Dispatch's routes and the normalized `pull_request` envelopes, as `verification-results.ts` seeds its cases; `results-many-heads-fixture.ts` is its one definition, and every name and commit in it is synthetic.
+It seeds the tester roles with a broker token for each issue's project daemon and a proof for the direct Dispatch origin, not the capturing proxy.
+If a role-holder write fails, no test cell runs.
 The head migrates each copy forward as it boots, as a release that rolls over the baseline's database does.
 
 - The issue's project resolves to `acme/many-heads-own`.
@@ -212,9 +215,9 @@ The driver's `cells` list is the order they run in.
   both head reads exit 0 under 60 s, and each answer and each printed text equals the oracle's; any difference fails the cell.
   The fake cannot tell which read made a request, so the cell records the fetches and the requests of the two reads together, the baseline's beside the head's, claims no count for either read alone, and gates nothing on them
 
-- 7, credentials (`c7-base`, `c7-head`) — the person mints a personal token of scope `person`, a read-only one and one it revokes at once; then each class `credentialOf` (`packages/envoy/internal/dispatch/api/server.go`) resolves without a broker or an OIDC issuer reads the issue's results through the proxy, the read-only token's read first, with the rows of `pull_request_heads`, `branch_commits` and `events` counted on both sides of it
+- 7, credentials (`c7-base`, `c7-head`) — the person mints a personal token of scope `person`, a read-only one and one it revokes at once. Each credential then tries to read the issue's results through the proxy. The read-only token goes first, with `pull_request_heads`, `branch_commits` and `events` counted before and after its read.
 
-  the head answers each row as the base does (`credentialProblems`): the sign-in cookie 200, no credential 401, a Basic header and an empty bearer 401, the shared agent token 200, the personal token 200, the read-only token 200 with the three counts unchanged and 403 `READ_ONLY_TOKEN` on a write route, a revoked token, an unknown bearer and a JWT-shaped bearer 401, and a `DPoP` presentation with no broker 401 `UNAUTHORIZED`
+  the head answers each row as the base does (`credentialProblems`): the sign-in cookie 200, no credential 401, a Basic header and an empty bearer 401, the shared agent token 200, the personal token 200, the read-only token 200 with the three counts unchanged and 403 `READ_ONLY_TOKEN` on a write route, a revoked token, an unknown bearer and a JWT-shaped bearer 401, and a `DPoP` presentation for a token the fixture broker does not know 401 `BROKER_TOKEN_NOT_ACTIVE`.
 
 - 8, the checker's own negative controls, run by the report over what the cells kept
 

@@ -175,7 +175,7 @@ func deadlineResults(t *testing.T, handler http.Handler, issue, path string) iss
 	return read
 }
 
-func latencyResults(t *testing.T, handler http.Handler, issue, check string, count int) ([]string, []string) {
+func latencyResults(t *testing.T, handler *daemonStepHandler, issue, check string, count int) ([]string, []string) {
 	t.Helper()
 	var commits, ids []string
 	for index := range count {
@@ -255,7 +255,7 @@ func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
 		t.Run(fmt.Sprintf("branch=%t", branch), func(t *testing.T) {
 			t.Parallel()
 			held, arrived, free := heldFetches(t)
-			var handler http.Handler
+			var handler *daemonStepHandler
 			var database *store.Store
 			var served *server
 			var github *commitPullsFake

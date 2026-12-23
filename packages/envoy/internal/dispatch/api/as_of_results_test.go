@@ -60,7 +60,7 @@ func (g *pastResultsGitHub) serve(mux *http.ServeMux) http.HandlerFunc {
 
 // newPastResultsRig is the package's test server on a traced store, holding an App key whose
 // GitHub is a pastResultsGitHub.
-func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler, *pastResultsGitHub, *server) {
+func newPastResultsRig(t *testing.T, statements *markedStatements) (*daemonStepHandler, *pastResultsGitHub, *server) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -102,7 +102,7 @@ func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler
 		body, _ := json.Marshal(map[string]any{"total_count": 1, "check_runs": []any{completedRun(81, ciCheckRun, "success")}})
 		_, _ = w.Write(body)
 	})
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+	handler, _, _, served := newStepTestServer(t, testServerOptions{
 		store:         storetest.TracedStore(t, storetest.Open(t), statements),
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.serve(mux)}),
@@ -450,7 +450,7 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
 	options.deferBlockIndexBlocks = indexedAfterTheCutBlockBound
-	handler, database, _, served := newRegisteredTestServer(t, options)
+	handler, database, _, served := newStepTestServer(t, options)
 	issue := issueInRepository(t, handler, "RLTX", "acme/widgets", "Indexed after the cut")
 	owner := "/api/v1/issues/" + issue.Key
 	document := uploadDocument(t, handler, owner, "verification.md", pastResultsChecks).Artifact.ID

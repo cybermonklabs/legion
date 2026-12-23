@@ -1562,6 +1562,13 @@ Each name must be one of `mergeWindowRepos`, named once without regard to case; 
 
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and landing.
 
+`daemonProofCensusRun` is an optional request identifier for Dispatch's read-only census.
+The census reports which open pull requests would lose Legion classification or daemon acceptance if records without session proof stopped counting.
+A non-empty identifier sets `DISPATCH_DAEMON_PROOF_CENSUS` in the application pod template. Each Dispatch process runs the census once at startup and logs the identifier.
+Changing the identifier rolls the application pods even when the image stays the same.
+Remove the input after the run to disable the census. By default the input is empty and the component omits the variable.
+The component refuses a non-empty request with `clusterOnly`, which does not deploy the Dispatch application.
+
 `mergeBotRunnerGoogleServiceAccount` is an optional email of a project-owned Google IAM service account, `<account>@<project>.iam.gserviceaccount.com`.
 The component renders the merge bot runner's ServiceAccount `merge-bot-runner` in its namespace whatever this input holds.
 Set, that ServiceAccount carries `iam.gke.io/gcp-service-account` naming the account, so a pod that runs as it acts as that account through Workload Identity Federation for GKE.

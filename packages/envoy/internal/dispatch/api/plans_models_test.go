@@ -20,7 +20,7 @@ import (
 // for the second, read as the bytes the route sent.
 func TestTheReadOfAProjectCountsStepsOnTheirSetModel(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	daemon := daemonSessionOf("ACME")
 	// recordSteps writes one finished implementer run of issue for each entry of models, holding
 	// its fields.

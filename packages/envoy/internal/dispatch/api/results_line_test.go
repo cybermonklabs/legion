@@ -46,7 +46,7 @@ func requireNoPrivateReference(t *testing.T, line string) {
 // that is not this Dispatch's own stays, one below or ending in `.internal` among them.
 func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler := newStepTestHandler(t)
 	issue := createInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
 	createTestProject(t, handler, "ACME", "KERNEL")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
@@ -275,7 +275,7 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 // address stopped serving. A host that is no address of this Dispatch stays, which is the control.
 func TestAResultLineDropsAWordHoldingAServedOrFormerHost(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{
+	handler, _, _, _ := newStepTestServer(t, testServerOptions{
 		servedOrigins: []string{"https://b.example.test"}, formerOrigins: []string{"https://old.example.test"},
 	})
 	issue := createInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
@@ -306,7 +306,7 @@ func TestAResultLineDropsAWordHoldingAServedOrFormerHost(t *testing.T) {
 // either reaches no pull request through it.
 func TestThePullRequestLineCarriesNoRunAndNoNegativeControl(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler := newStepTestHandler(t)
 	issue := createInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
 	createTestProject(t, handler, "ACME")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
@@ -336,7 +336,7 @@ type resultDryRun struct {
 // it answers marks the same dropped runs as the record's line.
 func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler := newStepTestHandler(t)
 	issue := createInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 	target := "/api/v1/issues/" + issue.Key + "/results/dry-run"

@@ -1677,7 +1677,7 @@ func (p *parityPair) issue(t *testing.T, project, verification string) string {
 func (p *parityPair) record(t *testing.T, issueKey, check, commit string) {
 	t.Helper()
 	p.each(func(stack *parityStack) {
-		response := recordResult(t, stack.rig.handler, issueKey, resultBody(check, "pass", commit, nil))
+		response := recordResult(t, stack.rig.daemon, issueKey, resultBody(check, "pass", commit, nil))
 		if response.Code != http.StatusCreated {
 			t.Fatalf("record %s at %s on %s's stack: status=%d body=%s", check, commit, stack.who, response.Code, response.Body.String())
 		}

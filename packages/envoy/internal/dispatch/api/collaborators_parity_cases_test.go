@@ -198,15 +198,11 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 // collaboratorsParityKey, and then every publication and every event of c is written by SQL at its
 // own time, in the order of their times, each event taking the issue's next sequence.
 //
-// The role holders are written as putIssueRoleHoldersFrom writes them, on the shared token where a
-// daemon names its session in the body: each publication replaces the whole set, a pair it names
-// again keeps the time it was first stored, and the set is held in the order the routes answer it
-// (legionclaim.CompareRoles, as compareRoleHolderOrder orders it). A publication that changes
-// the set appends one issue.role_holders_changed event as the issue's daemon
-// (legionDaemonSessionOf), at the publication's time, whose payload is issueRoleHoldersChange; one
-// that names the set already stored appends none (sameRoleHolders). The last set is left in
-// issue_role_holders, each pair with its time; a publication records nothing of its credential on
-// a pair and marks no project, so nothing else is written.
+// The fixture models historical publications whose events named an unproven daemon session.
+// Each publication replaces the whole set. It keeps the first timestamp of each retained pair
+// and sorts the pairs in workflow order (legionclaim.CompareRoles).
+// A change appends one issue.role_holders_changed event at the publication's time. The fixture
+// leaves the last set in issue_role_holders and does not seed project marks or pair proof.
 func seedCollaboratorsParityCase(t *testing.T, c collaboratorsParityCase, options testServerOptions) (http.Handler, string) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, options)

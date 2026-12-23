@@ -69,7 +69,8 @@ type bootConfig struct {
 	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
 	// the intake records, the merge window reconcile reads and the window's evaluator judges
 	// (mergeWindowRepos); empty turns the window off.
-	MergeWindowRepos []string
+	MergeWindowRepos  []string
+	DaemonProofCensus string
 	// MergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL, the conflict worker shared by the
 	// merge window's evaluator and the forward-merge API read (mergeWindowWorkerURL); set whenever
 	// MergeWindowRepos names a repository.

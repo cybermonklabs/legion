@@ -10,8 +10,8 @@
 #     bash e2e/acceptance/writer-refusals.sh <section>
 #
 # Sections:
-#   close       c-close: as `ses-other` on a fresh Legion-labelled tree whose project was marked by
-#               role-holder publication (architect `ses-architect`):
+#   close       c-close: as `ses-other` on a fresh Legion-labelled tree whose root's architect
+#               is `ses-architect`:
 #                 v1-patch-close                        PATCH /api/v1/issues/{key} close with reason
 #                 v1-patch-reopen                       PATCH /api/v1/issues/{key} reopen
 #                 v2-patch-close                        PATCH /api/v2/issues/{key} close with reason
@@ -161,12 +161,11 @@
 #                 read-only-token                       that post on alice's personal token holding
 #                                                       read: 403 READ_ONLY_TOKEN; on one that writes
 #                 role-holder-forbidden                 PUT /api/v1/issues/{key}/role-holders naming
-#                                                       ses-other: 403 ROLE_HOLDER_FORBIDDEN; the
-#                                                       shared bearer naming legion-daemon:<project>
-#                 role-holder-not-proven                that publication on a project whose
-#                                                       proven_sessions is on, the shared bearer naming
-#                                                       the daemon: 403 ROLE_HOLDER_NOT_PROVEN; the
-#                                                       daemon's own broker token
+#                                                       ses-other: 403 ROLE_HOLDER_FORBIDDEN;
+#                                                       a proven project daemon can publish
+#                 role-holder-not-proven                a shared bearer naming the daemon: 403
+#                                                       ROLE_HOLDER_NOT_PROVEN with proven_sessions
+#                                                       off or on; the daemon's own broker token
 #                                                       (writer-refusals-broker.ts)
 #                 subscription-other                    ses-other cannot remove ses-watcher from an
 #                                                       issue (403, person); alice's cookie can.
@@ -490,6 +489,7 @@ mint_personal_token() {
 # $work/broker.daemon.token and the key to $work/broker.daemon.key, for `request broker:daemon`,
 # replacing any daemon token minted before. Neither is printed.
 mint_daemon_token() {
+  require_role_holder_harness
   bun "$script_dir/writer-refusals-broker.ts" "$work/broker.daemon.key" "$1" "$dev_login" \
     >"$work/broker.daemon.token" 2>"$work/curl" || fixture_fail "mint the daemon token of $1" "$(<"$work/curl")"
 }
@@ -616,17 +616,39 @@ make_unmarked_tree() {
   fi
 }
 
-# mark_tree ROOT_KEY: adds label `legion` to ROOT_KEY and publishes ses-architect as its architect
-# via PUT /api/v1/issues/{key}/role-holders as legion-daemon:<project>. At the base commit this
-# publication marks the project so base refusals are live.
+# Only the pinned baseline may seed a project mark using its legacy shared credential.
+legacy_role_holder_base=""
+uses_legacy_role_holder_base() {
+  if [[ -z "$legacy_role_holder_base" ]]; then
+    local served baseline
+    get /healthz
+    fixture_want_status 200 "read the serving build for the role-holder fixture"
+    served="$(jq -er '.commit // ""' "$work/body")" ||
+      fixture_fail "read the serving build for the role-holder fixture" "$(body)"
+    legacy_role_holder_base=no
+    if [[ "$served" == "$base_commit"* ]]; then
+      baseline="$(git -C "$head_tree" rev-parse --verify "${base_commit}^{commit}")" ||
+        fixture_fail "resolve the pinned role-holder baseline" "$base_commit"
+      if [[ "$served" == "$baseline" ]]; then
+        legacy_role_holder_base=yes
+      fi
+    fi
+  fi
+  [[ "$legacy_role_holder_base" == yes ]]
+}
+
+# mark_tree ROOT_KEY: adds the legion label and publishes ses-architect as the root's architect.
 mark_tree() {
   local root_key="$1"
   person_send PATCH "/api/v1/issues/${root_key}" '{"labels":["legion"]}'
   fixture_want_status 200 "add legion label to ${root_key}"
 
-  send PUT "/api/v1/issues/${root_key}/role-holders" "$(jq -cn \
-    --arg d "legion-daemon:${project}" --arg arch "$architect_session" \
-    '{actor: {kind: "session", id: $d}, holders: [{role: "architect", session: $arch}]}')"
+  if uses_legacy_role_holder_base; then
+    send PUT "/api/v1/issues/${root_key}/role-holders" "$(role_holders_body "legion-daemon:${project}")"
+  else
+    mint_daemon_token "$project"
+    request broker:daemon PUT "/api/v1/issues/${root_key}/role-holders" "$(role_holders_body)"
+  fi
   fixture_want_status 200 "publish role holders on ${root_key}"
 }
 
@@ -2781,7 +2803,8 @@ kept_p0_child() {
   parent="$plain_issue"
   person_send PATCH "/api/v1/issues/${parent}" '{"priority":0}'
   fixture_want_status 200 "alice makes ${parent} P0"
-  send PUT "/api/v1/issues/${parent}/role-holders" "$(role_holders_body "legion-daemon:${project}")"
+  mint_daemon_token "$project"
+  request broker:daemon PUT "/api/v1/issues/${parent}/role-holders" "$(role_holders_body)"
   fixture_want_status 200 "publish ${architect_session} as the architect of ${parent}"
   send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg parent "$parent" --argjson a "$(actor_json)" \
     '{project: $p, title: "A child of a P0 issue", parent: $parent, force: true, actor: $a}')"
@@ -2846,15 +2869,15 @@ kept_read_only_token() {
   row_pass "$row"
 }
 
-# role-holder-forbidden: the shared bearer naming ses-other publishes role holders, refused 403
-# ROLE_HOLDER_FORBIDDEN, and naming legion-daemon:<project>, as make_tree publishes.
+# A shared bearer naming a non-daemon cannot publish role holders; the proven daemon can.
 kept_role_holder_forbidden() {
   local row="role-holder-forbidden"
   make_issue
   send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "$session")"
   kept_refused "$row" 403 ROLE_HOLDER_FORBIDDEN || return 0
   kept_holds "$row" "/api/v1/issues/${plain_issue}/role-holders" '.holders == []' || return 0
-  send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "legion-daemon:${project}")"
+  mint_daemon_token "$project"
+  request broker:daemon PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body)"
   kept_admitted "$row" 200 || return 0
   get "/api/v1/issues/${plain_issue}/role-holders"
   if [[ "$status" != "200" ]] || ! holds_architect; then
@@ -2864,13 +2887,14 @@ kept_role_holder_forbidden() {
   row_pass "$row"
 }
 
-# role-holder-not-proven: on a project whose proven_sessions is on, the shared bearer naming
-# legion-daemon:<project> is refused 403 ROLE_HOLDER_NOT_PROVEN, and the daemon's own broker token
-# (writer-refusals-broker.ts), which proves that session, publishes.
+# Naming the daemon without proof is refused whether or not proven_sessions is on.
 kept_role_holder_not_proven() {
   local row="role-holder-not-proven"
   make_project B
   make_issue "$side_project"
+  send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "legion-daemon:${side_project}")"
+  kept_refused "$row" 403 ROLE_HOLDER_NOT_PROVEN || return 0
+  kept_holds "$row" "/api/v1/issues/${plain_issue}/role-holders" '.holders == []' || return 0
   person_send PUT "/api/v1/projects/${side_project}/proven-sessions"
   fixture_want_status 200 "turn proven_sessions on in ${side_project}"
   send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "legion-daemon:${side_project}")"

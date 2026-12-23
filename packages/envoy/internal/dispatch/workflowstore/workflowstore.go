@@ -188,8 +188,7 @@ var (
 	ErrStepUnmade = errors.New("no step of this id, and the write does not name its identity")
 	// ErrStepOtherIssue is a write of an id whose node is part of another issue.
 	ErrStepOtherIssue = errors.New("the step is a step of another issue")
-	// ErrStepOtherWriter is a write that may touch only a run its own writer made
-	// (PutOwnAcceptance), of an id whose node another writer made.
+	// ErrStepOtherWriter identifies a writer that cannot change the run or the pull request it names.
 	ErrStepOtherWriter = errors.New("the step is a record another writer made")
 	// ErrAttestationInput is an attestation's value outside its form, or a write that leaves out a
 	// field every attestation write names. The error's text names the field and the rule.

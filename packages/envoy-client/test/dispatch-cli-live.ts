@@ -127,14 +127,6 @@ export interface DispatchCliLive {
    * answer here, not an error: the row reads the exit status and both streams itself.
    */
   runAs(session: string, command: string, args: readonly string[]): Promise<DispatchRun>;
-  /**
-   * Publishes which session holds each Legion role of the issue, `holders` from role to session,
-   * as the Legion daemon of the issue's project publishes it: PUT /api/v1/issues/{key}/role-holders
-   * over the machine credential, as session `legion-daemon:<project>`, where `<project>` is the
-   * key up to its first `-`. The map is the issue's whole set: a session it does not name holds no
-   * role of the issue afterwards, and `{}` clears every role.
-   */
-  holdRoles(issue: string, holders: Readonly<Record<string, string>>): Promise<void>;
 }
 
 /**
@@ -237,16 +229,5 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
   const read = (issue: string, artifact: string): Promise<string> =>
     cli("read", issue, ["--artifact", artifact]);
 
-  const holdRoles = async (
-    issue: string,
-    holders: Readonly<Record<string, string>>
-  ): Promise<void> => {
-    const project = issue.split("-", 1)[0];
-    await asMachine("PUT", `/api/v1/issues/${issue}/role-holders`, {
-      holders: Object.entries(holders).map(([role, holder]) => ({ role, session: holder })),
-      actor: { kind: "session", id: `legion-daemon:${project}` },
-    });
-  };
-
-  return { asPerson, asMachine, createIssue, upload, docEdit, docEditOps, read, runAs, holdRoles };
+  return { asPerson, asMachine, createIssue, upload, docEdit, docEditOps, read, runAs };
 }

@@ -299,7 +299,7 @@ func TestIssueDetailsPullRequest(t *testing.T) {
 
 func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	const project, repo, linkedRepo = "PULL", "acme/widgets", "acme/tools"
 	createReferenceAPIProject(t, handler, project)
 	key := createOutcomeIssue(t, handler, project, "A code dependency")
@@ -470,7 +470,7 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 
 func TestIssueBlockerEvidenceReadsObservedGenerationBeforeItsFirstStep(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	const project = "PULL"
 	createReferenceAPIProject(t, handler, project)
 	createReferenceAPIProject(t, handler, "OTHER")

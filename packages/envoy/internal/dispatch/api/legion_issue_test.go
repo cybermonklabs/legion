@@ -413,7 +413,7 @@ func legionCardDisagreements(card legionBoardCard, answer wireLegionIssue) []str
 // of NODAEMON is not.
 func TestAnIssuesLegionRead(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	seedLegionProjects(t, handler, "FULL", "FAILED", "NOLINE", "UNREAD", "NEVERREAD", "NODAEMON")
 	for _, project := range []string{"FULL", "FAILED", "NOLINE", "UNREAD", "NEVERREAD", "NODAEMON"} {
 		nameLegionDaemon(t, handler, project, "http://legion-"+strings.ToLower(project)+".internal:13370")
@@ -852,7 +852,7 @@ func TestAnIssuesLegionReadLogsAWaitItCannotRead(t *testing.T) {
 // with a rating write that alone makes a retro's record.
 func TestAnIssuesLegionReadCountsTheRunsRevision(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	seedLegionProjects(t, handler, "RUNS")
 	nameLegionDaemon(t, handler, "RUNS", "http://legion-runs.internal:13370")
 	key := seedLegionIssue(t, database, "RUNS", 1, "An issue the daemon runs", "a", nil, "")

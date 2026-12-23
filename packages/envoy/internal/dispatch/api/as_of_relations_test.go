@@ -371,12 +371,12 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 		config.ConnConfig.Tracer = probe
 		config.PrepareConn = probe.prepare
 	}))
-	world := seedAsOfWorld(t, rig.handler, rig.database)
+	world := seedAsOfWorld(t, rig.daemon, rig.database)
 	callers := rig.callers(t)
 	rig.settle(t)
 	cut := rig.cut(t)
 	awaitDatabasePast(t, rig.database, cut.Time())
-	world.writeAfterTheCut(t, rig.handler)
+	world.writeAfterTheCut(t, rig.daemon)
 	rig.settle(t)
 	fillTextVersionsPast(t, rig.database, cut)
 	cutCaller := rig.cutCaller(t, cut)

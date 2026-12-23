@@ -3945,12 +3945,11 @@ export const dispatchToolSpecs = [
     name: "dispatch_project_update",
     example: { project: "CORE", proven_sessions: "on" },
     description:
-      "Turn a project's proven-sessions setting on or off. With it on, a role-holder publication " +
-      "passes only on a credential that " +
-      "proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a " +
-      "broker token that names P. A result recorded on an issue of the project then stores the " +
-      "role its session holds only on a credential that proves that session, and no role on any " +
-      "other. on sends PUT /api/v1/projects/{key}/proven-sessions, which " +
+      "Turn a project's proven-sessions setting on or off. When it is on, a result stores the " +
+      "recorder's role only if the credential proves the recorder's session. The architect of a " +
+      "P0 parent can file a child with no priority and without the p0 scope only with proof of " +
+      "the architect's session. A daemon must prove its session to publish role holders, whether " +
+      "the setting is on or off. on sends PUT /api/v1/projects/{key}/proven-sessions, which " +
       "any credential that may write the project's issues may send. off sends DELETE on the same " +
       "path, which needs the person scope: a credential without it is refused with 403 " +
       "OAUTH_SCOPE_REQUIRED, and the shared token and a pod's token hold none. A token scoped to " +
@@ -3958,10 +3957,8 @@ export const dispatchToolSpecs = [
       "person scope. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +
       "does not exist and for a private project that it does not name. Only the project's " +
       "roll-out issue turns it on, once the project's daemon and pods write with their own " +
-      "tokens. Turned on before that, it stops every role-holder publication on the shared " +
-      "token, and stores every result recorded on the shared token " +
-      "with no role, until a person turns it off. The answer names the " +
-      "project and the setting as Dispatch stored it.",
+      "tokens. Without proof, results then store no role until a person turns the setting off. " +
+      "The answer names the project and the stored setting.",
     arguments: (z) => ({
       project: z.string().describe("Project key whose setting to change, such as CORE."),
       proven_sessions: z

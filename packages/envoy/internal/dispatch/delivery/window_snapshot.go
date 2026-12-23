@@ -63,6 +63,55 @@ func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue stri
 	return heads, rows.Err()
 }
 
+const windowLinkReadOwed = `exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number)`
+const windowLinkedIssue = `case when h.issue_key is null then merge_bot_linked_issue(h.url) end`
+const windowClaimedIssue = `merge_bot_claimed_issue(h)`
+const windowClaimDeclared = `exists (select from merge_bot_pull_request_claims k
+	where k.repo = h.repo and k.number = h.number and k.body_issue_key <> '')`
+
+type CensusOpenHead struct {
+	Number                      int
+	Head, Branch, Base          string
+	GateIssue, PullRequestIssue string
+	AttributionUnread           bool
+}
+
+// ReadOpenCensusHeads uses the same head attribution as the window without its admission filters.
+// Pull-request readers also use canonical external links to issues outside the repository.
+func ReadOpenCensusHeads(ctx context.Context, q store.Queryer, repo string, claimsOnly bool) ([]CensusOpenHead, error) {
+	rows, err := q.Query(ctx, `
+		select h.number, h.head_sha, h.head_ref, coalesce(w.base_sha, ''), h.issue_key, h.checked_at, `+windowLinkReadOwed+`,
+			case when not $2 then `+windowLinkedIssue+` end,
+			case when $2 then `+windowClaimedIssue+` end,
+			case when $2 then `+windowClaimDeclared+` else false end, coalesce(h.issue_key, (select holder
+				from check_states_link_holders(check_states_repo_spellings(h.repo), h.number) holder
+				where h.issue_key is null order by holder collate "C" limit 1))
+		from pull_request_heads h
+		left join merge_window_repositories w on w.repo = lower(h.repo)
+		where lower(h.repo) = lower($1) and h.state = 'open'
+		order by h.number, h.repo`, repo, claimsOnly)
+	if err != nil {
+		return nil, err
+	}
+	var heads []CensusOpenHead
+	var head CensusOpenHead
+	var p WindowPullRequest
+	var perPR *string
+	_, err = pgx.ForEachRow(rows, []any{&head.Number, &head.Head, &head.Branch, &head.Base, &p.Head.IssueKey, &p.Head.CheckedAt,
+		&p.LinkReadOwed, &p.linkedFrom, &p.claimIssue, &p.claimDeclared, &perPR}, func() error {
+		var claimMissing bool
+		head.GateIssue, p.Head.CheckedAt, claimMissing = windowSnapshotIssue(p, claimsOnly)
+		head.PullRequestIssue = ""
+		head.AttributionUnread = claimMissing || p.LinkReadOwed || p.Head.CheckedAt == nil && (claimsOnly || p.Head.IssueKey == nil)
+		if perPR != nil {
+			head.PullRequestIssue = *perPR
+		}
+		heads = append(heads, head)
+		return nil
+	})
+	return heads, err
+}
+
 // windowStore is what LoadWindowSnapshot and ReadWindowTail read from: anything that opens
 // transactions, a pool or a connection.
 type windowStore interface {
@@ -202,19 +251,22 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 			pull = withWindowApprovalCheck(pull, p, check)
 		}
 		pr := mergewindow.SnapshotPullRequest{PullRequest: pull, CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
-		switch {
-		case !read.claimsOnly:
-			pr.IssueKey = windowIssueKey(p)
-		case p.claimIssue == nil || pr.CheckedAt == nil:
-			pr.CheckedAt = nil
-		default:
-			pr.IssueKey = *p.claimIssue
-			pr.ClaimIssueMissing = pr.IssueKey == "" && p.claimDeclared && !p.LinkReadOwed
-		}
+		pr.IssueKey, pr.CheckedAt, pr.ClaimIssueMissing = windowSnapshotIssue(p, read.claimsOnly)
 		pr.QueueStay = read.Repository != nil && p.Facts != nil && p.Facts.queueStay
 		in.PullRequests = append(in.PullRequests, pr)
 	}
 	return in
+}
+
+// windowSnapshotIssue selects issue attribution and reports a declared claim with no matching issue.
+func windowSnapshotIssue(p WindowPullRequest, claimsOnly bool) (string, *time.Time, bool) {
+	if !claimsOnly {
+		return windowIssueKey(p), p.Head.CheckedAt, false
+	}
+	if p.claimIssue == nil || p.Head.CheckedAt == nil {
+		return "", nil, false
+	}
+	return *p.claimIssue, p.Head.CheckedAt, *p.claimIssue == "" && p.claimDeclared && !p.LinkReadOwed
 }
 
 // withWindowApprovalCheck is pr, windowPullRequest's answer for p, in a repository in check mode

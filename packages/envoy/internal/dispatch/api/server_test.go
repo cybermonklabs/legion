@@ -239,11 +239,8 @@ type testServerOptions struct {
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
 	oidc ServiceTokenVerifier
-	// brokerTokens decides a caller presenting an access token the secrets broker issued, under
-	// the DPoP scheme. It is built from the test's own database, as the persistence seam below
-	// is, because the verifier's DPoP replay store is a table of it (dpopreplay.NewDPoPProofs); nil
-	// is the deployment with no broker, which is every test but broker_token_test.go's and
-	// project_scope_test.go's, and answers such a presentation 401 UNAUTHORIZED.
+	// brokerTokens overrides the fixture broker. A factory returning nil models the deployment
+	// without a broker. Other factories can use the test database for replay checks.
 	brokerTokens func(*store.Store) *ciphertoken.Verifier
 	// agentSecretsURL points Deps' broker relay for the credential pages at a fake secrets broker
 	// (DISPATCH_AGENT_SECRETS_URL), and the server presents the account token

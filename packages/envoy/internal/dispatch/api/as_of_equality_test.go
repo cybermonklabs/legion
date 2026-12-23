@@ -180,7 +180,7 @@ func asOfUpload(t *testing.T, handler http.Handler, owner, name, content string)
 // a check and a result, and an empty document removed after the cut; a project document with a
 // comment and an ask; and an agent upload. The answers row's since and the snooze's end are taken
 // from the database's clock, which stamps the world's writes and ends a snooze.
-func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *asOfWorld {
+func seedAsOfWorld(t *testing.T, handler *daemonStepHandler, database *store.Store) *asOfWorld {
 	t.Helper()
 	w := &asOfWorld{deleted: map[string]string{}, since: databaseClock(t, database).Add(-time.Hour).Format(time.RFC3339)}
 
@@ -394,7 +394,7 @@ func (w *asOfWorld) seedAnsweredThenResolved(t *testing.T, handler http.Handler,
 // deleted by their author, the issue message edited before the cut edited again, text that
 // matches the search queries, an advance asserted and one retracted, and a project's default
 // assignee moved.
-func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
+func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler *daemonStepHandler) {
 	t.Helper()
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+w.threadRoot,
 		map[string]any{"body": "The " + asOfSearchWord + " keeps its log, corrected after the cut."}, "alice")
@@ -849,7 +849,7 @@ func withAsOfValue(t *testing.T, target, value string) string {
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
-	world := seedAsOfWorld(t, rig.handler, rig.database)
+	world := seedAsOfWorld(t, rig.daemon, rig.database)
 	world.seedHiddenComment(t, rig.handler, rig.database)
 	world.seedAnsweredThenResolved(t, rig.handler, rig.database)
 	callers := rig.callers(t)
@@ -888,7 +888,7 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	}
 	cut := rig.cut(t)
 	awaitDatabasePast(t, rig.database, cut.Time())
-	world.writeAfterTheCut(t, rig.handler)
+	world.writeAfterTheCut(t, rig.daemon)
 	rig.settle(t)
 	fillTextVersionsPast(t, rig.database, cut)
 	// Every read at the cut below must run more than a second after the cut so openAsksWindow

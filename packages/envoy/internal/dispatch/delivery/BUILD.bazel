@@ -65,6 +65,7 @@ go_library(
         "window_events.go",
         "window_facts.go",
         "window_mergeable.go",
+        "window_open_inventory.go",
         "window_queue.go",
         "window_reconcile.go",
         "window_snapshot.go",

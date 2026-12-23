@@ -118,9 +118,11 @@ cases=${CHECK_STATES_PUBLISH_E2E_CASES:-}
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
-    DISPATCH_* | ENVOY_* | NATS_* | FAKE_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
+    DISPATCH_* | ENVOY_* | NATS_* | FAKE_* | AGENT_SECRETS_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
   esac
 done
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
+. "$root/scripts/e2e/lib/dispatch-broker.sh"
 
 # The work directory is made once the prerequisites hold, so a refused run leaves nothing behind.
 work=''
@@ -141,6 +143,7 @@ cleanup() {
   stop_pid "$fake_github_pid"
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
+  stop_pid "$dispatch_broker_pid"
   if [ -n "$work" ]; then
     if run_passed "$rc"; then
       rm -rf "$work"
@@ -196,6 +199,10 @@ begin reset-database
 # this checkout's each start from a database of their own migrations. empty_public_schema
 # (lib/loopback-dsn.sh) says what goes and why the schema's extensions stay.
 empty_public_schema "$database_url" || fail "could not empty the database's public schema"
+pass
+
+begin broker
+dispatch_broker_start
 pass
 
 begin nats
@@ -259,7 +266,9 @@ begin dispatch
 # command line; start_held sets dispatch_port once the socket is held.
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
+setting_flags "${dispatch_broker_dispatch_env[@]}"
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD \
+  "${setting_flags[@]}" \
   --setting PATH="$PATH" \
   --setting TMPDIR="$work" \
   --setting HOME=/nonexistent \
@@ -292,7 +301,8 @@ status=0
 CHECK_STATES_PUBLISH_E2E_AGENT_TOKEN=$agent_token \
   CHECK_STATES_PUBLISH_E2E_DATABASE_URL=$database_url \
   CHECK_STATES_PUBLISH_E2E_CASES=$cases \
-  bun "$root/scripts/e2e/check-states-publish.ts" "$dispatch_url" "$nats_url" "$github_url" ||
+  env "${dispatch_broker_daemon_env[@]}" \
+    bun "$root/scripts/e2e/check-states-publish.ts" "$dispatch_url" "$nats_url" "$github_url" ||
   status=$?
 kill -0 "$dispatch_pid" 2>/dev/null || fail "envoy-dispatch exited during the run; see $work/logs/dispatch.log"
 case "$status" in

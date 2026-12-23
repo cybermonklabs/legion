@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -131,15 +132,22 @@ func resultBody(check, verdict, commit string, fields map[string]any) map[string
 // it is given the role through the Legion daemon's own route (holdRole). A body whose role is no
 // Legion role, such as the refusals of a malformed one, is recorded as person alice, who holds no
 // role, as before.
-func recordResult(t *testing.T, handler http.Handler, issue string, body map[string]any) *httptest.ResponseRecorder {
+func recordResult(t *testing.T, handler *daemonStepHandler, issue string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	role, _ := body["role"].(string)
+	if slices.Contains(legionclaim.Roles, role) {
+		holdRole(t, handler, issue, role, "ses-"+role)
+	}
+	return recordResultFromHolder(t, handler, issue, body)
+}
+
+func recordResultFromHolder(t *testing.T, handler http.Handler, issue string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	role, _ := body["role"].(string)
 	if !slices.Contains(legionclaim.Roles, role) {
 		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body, "alice")
 	}
-	session := "ses-" + role
-	holdRole(t, handler, issue, role, session)
-	body["actor"] = map[string]any{"kind": "session", "id": session}
+	body["actor"] = map[string]any{"kind": "session", "id": "ses-" + role}
 	return bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
 }
 
@@ -148,7 +156,7 @@ func recordResult(t *testing.T, handler http.Handler, issue string, body map[str
 // PUT of the one pair would take every other role of the issue away, and a result recorded after
 // it by another role's session would store no role: holdRole reads the stored set, adds or moves
 // the one pair, and publishes the whole set again. A role already held by session is left alone.
-func holdRole(t *testing.T, handler http.Handler, issue, role, session string) {
+func holdRole(t *testing.T, handler *daemonStepHandler, issue, role, session string) {
 	t.Helper()
 	holders := []issueRoleHolder{{Role: role, Session: session}}
 	for _, stored := range readRoleHolders(t, handler, issue).Holders {
@@ -159,8 +167,8 @@ func holdRole(t *testing.T, handler http.Handler, issue, role, session string) {
 			holders = append(holders, issueRoleHolder{Role: stored.Role, Session: stored.Session})
 		}
 	}
-	response := putRoleHoldersAs(t, handler, issue, map[string]any{
-		"holders": holders, "actor": map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue)},
+	response := daemonStepRequest(t, handler, "/api/v1/issues/"+issue+"/role-holders", map[string]any{
+		"holders": holders, "actor": daemonSessionOf(legionProjectOf(issue)),
 	})
 	if response.Code != http.StatusOK {
 		t.Fatalf("give %s the role %s on %s: status=%d body=%s", session, role, issue, response.Code, response.Body.String())
@@ -172,7 +180,7 @@ func holdRole(t *testing.T, handler http.Handler, issue, role, session string) {
 // per role, so a reader of the fold would store "" for the dropped session.
 func TestAResultTakesItsRoleFromTheBySessionSet(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := roleHolderIssue(t, handler)
 	tok := claimTokenOf(issue, "tester")
 	// Two sessions hold the tester: ses-keyed works the step, the fold's winner; ses-own does not,
@@ -324,7 +332,7 @@ func writeBranchAnswer(t *testing.T, database *store.Store, repo, branch, sha st
 // word boundary and marked, a short one prints whole, and a result with no reading says so.
 func TestThePullRequestLineCarriesTheReading(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler := newStepTestHandler(t)
 	issue := createInteractionIssue(t, handler, "RESL", "Line", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 
@@ -373,7 +381,7 @@ func TestThePullRequestLineCarriesTheReading(t *testing.T) {
 
 func TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded(t *testing.T) {
 	t.Parallel()
-	handler, db, _ := newTestServer(t, testServerOptions{})
+	handler, db, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RESROLE", "Result role", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 	uploadDocument(t, handler, owner, "verification.md", twoChecks)
@@ -408,7 +416,7 @@ func TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded(t *testing.T) {
 // refused until the caller names which document it means.
 func TestResultRecordsAgainstAChecksOfTheIssueAndOfAnAncestor(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	parent := createInteractionIssue(t, handler, "RES", "Parent", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", twoChecks)
 	child := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
@@ -487,7 +495,7 @@ func TestResultRecordsAgainstAChecksOfTheIssueAndOfAnAncestor(t *testing.T) {
 // rather than the first.
 func TestCheckResultsComeBackNewestFirst(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler := newStepTestHandler(t)
 	issue := createInteractionIssue(t, handler, "RESN", "Newest first", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 
@@ -516,7 +524,7 @@ func TestCheckResultsComeBackNewestFirst(t *testing.T) {
 // A pass that counts a skipped case contradicts itself.
 func TestResultRefusesAPassThatCountsASkippedCase(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler := newStepTestHandler(t)
 	issue := createInteractionIssue(t, handler, "RESC", "Contradiction", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 
@@ -537,7 +545,7 @@ func TestResultRefusesAPassThatCountsASkippedCase(t *testing.T) {
 // result route's exemption is not what lets it through.
 func TestClosedIssueTakesAnAfterMergeResultAndStillRefusesADocumentWrite(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	handler := newStepTestHandler(t)
 	issue := createInteractionIssue(t, handler, "RESX", "Closed", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 	uploadDocument(t, handler, owner, "verification.md", twoChecks)
@@ -699,7 +707,7 @@ func issueInRepository(t *testing.T, handler http.Handler, project, repo, title 
 // resultsGitHub is a Dispatch holding an App key whose GitHub answers `handler`, with the
 // installation lookup and token mint every read needs already served. Its GitHub holds every
 // commit asked about: resultsGitHubHolding is the same fixture with the commits named.
-func resultsGitHub(t *testing.T, repos map[string]bool, compare func(base, head string) string) (http.Handler, *store.Store) {
+func resultsGitHub(t *testing.T, repos map[string]bool, compare func(base, head string) string) (*daemonStepHandler, *store.Store) {
 	t.Helper()
 	return resultsGitHubHolding(t, repos, nil, compare)
 }
@@ -717,7 +725,7 @@ func resultsGitHub(t *testing.T, repos map[string]bool, compare func(base, head 
 //
 // Every repository's default branch is `main`: resultsGitHubWithDefaultBranch is the same
 // fixture with that branch named.
-func resultsGitHubHolding(t *testing.T, repos, held map[string]bool, compare func(base, head string) string) (http.Handler, *store.Store) {
+func resultsGitHubHolding(t *testing.T, repos, held map[string]bool, compare func(base, head string) string) (*daemonStepHandler, *store.Store) {
 	t.Helper()
 	return resultsGitHubWithDefaultBranch(t, repos, held, "main", compare)
 }
@@ -732,7 +740,7 @@ func resultsGitHubWithDefaultBranch(
 	repos, held map[string]bool,
 	defaultBranch string,
 	compare func(base, head string) string,
-) (http.Handler, *store.Store) {
+) (*daemonStepHandler, *store.Store) {
 	t.Helper()
 	return resultsGitHubWithDeletedBranch(t, repos, held, defaultBranch, noDeletedBranch, compare)
 }
@@ -759,7 +767,7 @@ func resultsGitHubWithDeletedBranch(
 	repos, held map[string]bool,
 	defaultBranch, deletedBranch string,
 	compare func(base, head string) string,
-) (http.Handler, *store.Store) {
+) (*daemonStepHandler, *store.Store) {
 	t.Helper()
 	return resultsGitHubAnswering(t, repos, held, defaultBranch, func(base, head string) (int, string) {
 		if deletedBranch != noDeletedBranch && base == deletedBranch {
@@ -780,7 +788,7 @@ func resultsGitHubAnswering(
 	repos, held map[string]bool,
 	defaultBranch string,
 	answer func(base, head string) (int, string),
-) (http.Handler, *store.Store) {
+) (*daemonStepHandler, *store.Store) {
 	t.Helper()
 	handler, database, _ := resultsGitHubServed(t, repos, held, defaultBranch, answer, nil)
 	return handler, database
@@ -801,9 +809,9 @@ func resultsGitHubServed(
 	answer func(base, head string) (int, string),
 	checkRuns http.HandlerFunc,
 	routes ...gitHubRoute,
-) (http.Handler, *store.Store, *server) {
+) (*daemonStepHandler, *store.Store, *server) {
 	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, resultsGitHubOptions(t, repos, held, defaultBranch, answer, checkRuns, routes...))
+	handler, database, _, served := newStepTestServer(t, resultsGitHubOptions(t, repos, held, defaultBranch, answer, checkRuns, routes...))
 	return handler, database, served
 }
 
@@ -1176,7 +1184,7 @@ const rateLimitWait = time.Minute
 // branch, so a commit heading no pull request is `other_commit` rather than `unknown`. A pull
 // request the read-through names has no title, branch or link that names an issue of its own
 // repository, so the row it writes is attributed to no issue.
-func linkedRepositoriesGitHub(t *testing.T, linked *linkedGitHub) (http.Handler, *store.Store) {
+func linkedRepositoriesGitHub(t *testing.T, linked *linkedGitHub) (*daemonStepHandler, *store.Store) {
 	t.Helper()
 	handler, database, _ := linkedRepositoriesGitHubWith(t, linked, testServerOptions{})
 	return handler, database
@@ -1184,7 +1192,7 @@ func linkedRepositoriesGitHub(t *testing.T, linked *linkedGitHub) (http.Handler,
 
 // linkedRepositoriesGitHubWith shares the repository-keyed GitHub fixture with document
 // persistence and browser-peer tests; no response is simulated by the Dispatch handler.
-func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options testServerOptions) (http.Handler, *store.Store, Deps) {
+func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options testServerOptions) (*daemonStepHandler, *store.Store, Deps) {
 	t.Helper()
 	pemText := fixtureAppPEM(t)
 	linked.stateReads, linked.readThroughs, linked.compares = map[string]int{}, map[string]int{}, map[string]int{}
@@ -1321,7 +1329,7 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 	}})
 	options.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
 	options.githubAPIBase = upstream
-	handler, database, deps, _ := newRegisteredTestServer(t, options)
+	handler, database, deps, _ := newStepTestServer(t, options)
 	return handler, database, deps
 }
 
@@ -2196,7 +2204,7 @@ func TestAfterMergeResultStandsAtItsMergedBranchWithNoDefaultBranchNamed(t *test
 // newer result, which leaves the check unknown rather than reviving the older pass.
 func TestAfterMergeResultStandsAtItsMergedBranchWithNoAppKey(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, database, deps, _ := newStepTestServer(t, testServerOptions{})
 	if deps.GitHub != nil {
 		t.Fatalf("the fixture holds a GitHub client, want the deployment that holds no App key")
 	}
@@ -2382,7 +2390,7 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 	})
 	upstream := httptest.NewServer(mux)
 	testcleanup.Add(t, upstream.Close)
-	handler, database, _ := newTestServer(t, testServerOptions{
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,
 	})
@@ -2446,7 +2454,7 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 	})
 	upstream := httptest.NewServer(mux)
 	testcleanup.Add(t, upstream.Close)
-	handler, _, _ := newTestServer(t, testServerOptions{
+	handler, _, _, _ := newStepTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,
 	})
@@ -2466,7 +2474,7 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 // is a declared field of the contract, and a reader takes it for when the run happened.
 func TestRecordedResultAnswersTheTimeItWasStored(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RESA", "Stored at", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 
@@ -2552,7 +2560,7 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 	})
 	upstream := httptest.NewServer(mux)
 	testcleanup.Add(t, upstream.Close)
-	handler, database, _ := newTestServer(t, testServerOptions{
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: upstream.URL,
 	})
@@ -2799,7 +2807,7 @@ func heardPullRequestEvent(t *testing.T, database *store.Store) {
 // readThroughGitHub is resultsGitHub's twin for the read-time read-through: a Dispatch holding
 // an App key, the server its handler mounts — whose commitPulls cache a test moves — and the
 // GitHub it reads (readThroughStandIn).
-func readThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Store, *server, *commitPullsFake) {
+func readThroughGitHub(t *testing.T, repos ...string) (*daemonStepHandler, *store.Store, *server, *commitPullsFake) {
 	t.Helper()
 	standIn := newReadThroughStandIn(t, repos...)
 	handler, database, served := standIn.process(t, nil)
@@ -2854,9 +2862,9 @@ func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
 // process is a Dispatch process holding the stand-in's App key and reading its GitHub, on
 // database, or on a database of its own where database is nil: a process whose claims, GitHub
 // client and default-branch cache start empty, as another pod's do.
-func (s readThroughStandIn) process(t *testing.T, database *store.Store) (http.Handler, *store.Store, *server) {
+func (s readThroughStandIn) process(t *testing.T, database *store.Store) (*daemonStepHandler, *store.Store, *server) {
 	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+	handler, database, _, served := newStepTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: s.pem},
 		githubAPIBase: s.upstream,
 		store:         database,
@@ -3671,7 +3679,11 @@ func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
 // naming the fourth rule, and keeps its sibling's.
 func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
 	t.Parallel()
-	documents, handler, _ := browserDocumentService(t)
+	var documents *docs.Service
+	handler, _, _ := newDaemonInteractionServer(t, func(database *store.Store) docs.API {
+		documents = newBrowserDocumentService(t, database, nil)
+		return documents
+	})
 	issue := createInteractionIssue(t, handler, "RESCR", "Raced", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		ciCheckBlock("c1", ciCheckOrdinary)+"\n"+ciCheckBlock("c2", ciCheckOrdinary))
@@ -3817,7 +3829,7 @@ func (f *checkRunsFake) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // resultsGitHubCheckRuns is resultsGitHub over acme/widgets whose check runs fake lists.
-func resultsGitHubCheckRuns(t *testing.T) (http.Handler, *store.Store, *checkRunsFake) {
+func resultsGitHubCheckRuns(t *testing.T) (*daemonStepHandler, *store.Store, *checkRunsFake) {
 	t.Helper()
 	handler, database, fake, _ := resultsGitHubCheckRunsServed(t)
 	return handler, database, fake
@@ -3825,7 +3837,7 @@ func resultsGitHubCheckRuns(t *testing.T) (http.Handler, *store.Store, *checkRun
 
 // resultsGitHubCheckRunsServed is resultsGitHubCheckRuns answering also the server its handler
 // mounts, for a test that holds that server's reads of GitHub (holdCIReadBounds).
-func resultsGitHubCheckRunsServed(t *testing.T) (http.Handler, *store.Store, *checkRunsFake, *server) {
+func resultsGitHubCheckRunsServed(t *testing.T) (*daemonStepHandler, *store.Store, *checkRunsFake, *server) {
 	t.Helper()
 	fake := newCheckRunsFake()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
@@ -4413,7 +4425,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		rig, github := fixture.rig, fixture.github
 		issue := issueInRepository(t, rig.handler, "RORP", "acme/widgets", "Opened after the record")
 		uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
-		recorded := decodeBody[recordedResult](t, recordResult(t, rig.handler, issue.Key, resultBody("k1", "pass", headCommit, nil)))
+		recorded := decodeBody[recordedResult](t, recordResult(t, rig.daemon, issue.Key, resultBody("k1", "pass", headCommit, nil)))
 		// The pull request opens at the result's commit after the record, and nothing tells
 		// Dispatch: no row heads the commit, and the read asks GitHub.
 		github.answersPulls(openPullAt(91, issue.Key))
@@ -4445,7 +4457,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n"+
 				afterMergeAndDefaultChecks)
 		record := func(check, commit string) string {
-			return decodeBody[recordedResult](t, recordResult(t, rig.handler, issue.Key, resultBody(check, "pass", commit, nil))).Result.ID
+			return decodeBody[recordedResult](t, recordResult(t, rig.daemon, issue.Key, resultBody(check, "pass", commit, nil))).Result.ID
 		}
 		atHead := record("k1", headCommit)
 		atMerge := record("k4", baseMergeCommit)

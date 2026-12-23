@@ -46,7 +46,7 @@ func requireStepsDocument(t *testing.T, label string, raw json.RawMessage, want 
 // Ignoring the run's start when choosing the plan makes this test fail on that run.
 func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, "LEG", "Plans of runs")
 	artifact, firstPlan := uuid.NewString(), uuid.NewString()
 	daemon := daemonSessionOf("LEG")
@@ -188,7 +188,7 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 // A run without a start uses the newest plan of its own generation, not the newest generation.
 func TestIssueStepsRunWithoutStartTakesItsGenerationsNewestPlan(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "Run with no start")
 	artifact, node := uuid.NewString(), uuid.NewString()
 	daemon := daemonSessionOf("LEG")

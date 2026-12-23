@@ -499,7 +499,7 @@ async function seed(stack: Stack): Promise<void> {
       content: verificationOf(issue, role),
       name: "verification.md",
     });
-    await publishRoleHolders(base, agentToken, issue, { tester: session });
+    await publishRoleHolders(base, issue, { tester: session });
   }
   // A person links the six pull requests of the two linked repositories: the attribution never
   // gives an issue a pull request of a repository it does not resolve to.
@@ -958,7 +958,7 @@ const credentialWants: readonly CredentialWant[] = [
   { credential: "a revoked personal token", status: 401 },
   { credential: "an unknown bearer", status: 401 },
   { credential: "a JWT-shaped bearer with no OIDC issuer", status: 401 },
-  { code: "UNAUTHORIZED", credential: "a DPoP presentation with no broker", status: 401 },
+  { code: "BROKER_TOKEN_NOT_ACTIVE", credential: "a DPoP presentation with an unknown token", status: 401 },
 ];
 
 /** The credential table of cell 7 on a cold stack: three personal tokens the person mints (one
@@ -1042,7 +1042,7 @@ async function credentialRows(stack: Stack, manifest: Manifest): Promise<Credent
     await ask("a JWT-shaped bearer with no OIDC issuer", {
       Authorization: `Bearer ${jwtShaped({ alg: "RS256" }, { sub: "results-many-heads" })}`,
     }),
-    await ask("a DPoP presentation with no broker", {
+    await ask("a DPoP presentation with an unknown token", {
       Authorization: "DPoP a-token-nobody-here-decides",
       DPoP: jwtShaped({ typ: "dpop+jwt", alg: "ES256" }, {}),
     })

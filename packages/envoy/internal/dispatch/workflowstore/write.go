@@ -407,6 +407,11 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []st
 			return writtenNode{}, nil, err
 		}
 	}
+	if !made && write.kind == KindStep {
+		if err := checkProposedStepPullRequest(write, node, held); err != nil {
+			return writtenNode{}, nil, err
+		}
+	}
 
 	setting := map[string]any{}
 	texts := map[string]string{}
@@ -449,6 +454,35 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []st
 		return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
 	}
 	return node, set, nil
+}
+
+// Check the proposal before write-once fields are discarded from the update.
+func checkProposedStepPullRequest(write nodeWrite, node writtenNode, held map[string]json.RawMessage) error {
+	for _, attribute := range write.stated {
+		if attribute.name != AttributeRepo && attribute.name != AttributePullRequest {
+			continue
+		}
+		stored, err := heldValueText(held, attribute.name)
+		if err != nil {
+			return fmt.Errorf("decode %s of step %s: %w", attribute.name, write.id, err)
+		}
+		if stored != attribute.text {
+			return requireStepPullRequestWriter(write.id, node.madeBy, write.actor)
+		}
+	}
+	return nil
+}
+
+func requireStepPullRequestWriter(id string, madeBy []byte, actor model.Actor) error {
+	var maker model.Actor
+	if err := json.Unmarshal(madeBy, &maker); err != nil {
+		return fmt.Errorf("decode the maker of step %s: %w", id, err)
+	}
+	if (Step{MadeBy: maker}).MadeByDaemon() && (!actor.Proven || !maker.SameAs(actor)) {
+		return fmt.Errorf("%w: to add or change repo or pull_request on step %s, the credential must prove the maker's daemon session %s",
+			ErrStepOtherWriter, id, maker.ID)
+	}
+	return nil
 }
 
 // sameMaker reports whether the maker a node row holds, madeBy, is actor (model.Actor.SameAs): a

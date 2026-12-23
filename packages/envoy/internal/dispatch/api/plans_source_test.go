@@ -19,7 +19,7 @@ import (
 // source the store gains and a tag lacks fails here rather than in a client the schema refuses it to.
 func TestThePlanSourceTagsNameTheStoresSources(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler := newStepTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
 	response := putPlanRecord(t, handler, issue, uuid.NewString(),
 		withFields(defaultPlanBody(daemonSessionOf("LEG"), 1), map[string]any{"source": "no-such-source"}))

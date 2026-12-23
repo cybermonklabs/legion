@@ -144,20 +144,26 @@ func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, bas
 	if err != nil {
 		return false, err
 	}
-	return g.daemonAcceptanceAt(ctx, issueKey, head, repo, base, steps, pairs)
+	pairs, accepted = acceptancePairs(pairs, steps, head)
+	if !accepted {
+		return false, nil
+	}
+	return g.acceptanceCarries(ctx, issueKey, repo, base, pairs)
 }
 
-func (g *GateReader) daemonAcceptanceAt(ctx context.Context, issueKey, head, repo, base string, steps []workflowstore.StepRead, pairs []conflicts.ForwardMergePair) (bool, error) {
-	for _, planned := range steps {
-		commit, accepted := workflowstore.AcceptedCommit(planned.Step)
+// acceptancePairs appends the distinct merges from each run's accepted commit to head.
+// It reports false when a run has not passed at a valid commit.
+func acceptancePairs(pairs []conflicts.ForwardMergePair, steps []workflowstore.StepRead, head string) ([]conflicts.ForwardMergePair, bool) {
+	for _, step := range steps {
+		commit, accepted := workflowstore.AcceptedCommit(step.Step)
 		if !accepted {
-			return false, nil
+			return nil, false
 		}
 		if pair := (conflicts.ForwardMergePair{From: commit, To: head}); commit != head && !slices.Contains(pairs, pair) {
 			pairs = append(pairs, pair)
 		}
 	}
-	return g.acceptanceCarries(ctx, issueKey, repo, base, pairs)
+	return pairs, true
 }
 
 func (g *GateReader) acceptanceCarries(ctx context.Context, issueKey, repo, base string, pairs []conflicts.ForwardMergePair) (bool, error) {

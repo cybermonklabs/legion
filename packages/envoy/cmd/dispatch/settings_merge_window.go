@@ -5,6 +5,8 @@ var _ = declareSettingGroup(settingGroup{
 	Settings: []setting{
 		{Name: "DISPATCH_MERGE_WINDOW_REPOS", Required: "no",
 			Description: "Comma-separated owner/name repositories whose merge-window facts Dispatch records and reconciles; empty turns the window off. Requires NATS; an invalid repository or DISPATCH_NATS_DISABLED=1 refuses startup."},
+		{Name: "DISPATCH_DAEMON_PROOF_CENSUS", Required: "no",
+			Description: "An operator request identifier. Nonempty starts one read-only daemon proof census per process. Unset or empty disables it."},
 		{Name: "DISPATCH_MERGE_WINDOW_WORKER_URL", Required: "when DISPATCH_MERGE_WINDOW_REPOS is set",
 			Description: "Base URL of the merge window's conflict worker (`cmd/merge-window`), an absolute http(s) URL. Required when DISPATCH_MERGE_WINDOW_REPOS names a repository. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", Default: "no repository has a queue cap", Required: "no",
