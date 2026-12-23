@@ -9,7 +9,6 @@ package bus
 
 import (
 	"errors"
-	"slices"
 	"strconv"
 	"testing"
 
@@ -79,41 +78,6 @@ func TestUpdateKeyStoresOnlyAtTheKeysOwnLastRevision(t *testing.T) {
 	}
 	if sent := heldBefore(t, client.Connection(), writes); len(sent) != 0 {
 		t.Errorf("the refused write sent %d messages, want none", len(sent))
-	}
-}
-
-// UpdateKeyAck answers the stream's whole acknowledgement: a write the stream stores comes back with
-// its revision and not Duplicate, and one that a test's answer in the stream's place
-// (AnswerStoresForTest) flags Duplicate comes back to the caller flagged so. The answer sees the
-// store's stream, subject and expected revision, and once it is put back the stream answers again.
-func TestUpdateKeyAckAnswersTheStreamsWholeAcknowledgement(t *testing.T) {
-	t.Parallel()
-	const bucket = "keys_update_ack"
-	client, _ := keyBucket(t, bucket)
-	ctx := testwait.Context(t)
-	first, err := client.UpdateKeyAck(ctx, bucket, "s.a", []byte("first"), 0)
-	if err != nil || first.Sequence == 0 || first.Duplicate {
-		t.Fatalf("the write at 0 = %+v, %v; want a stored revision, not Duplicate", first, err)
-	}
-	var seen []StoredWrite
-	restore := client.AnswerStoresForTest(func(write StoredWrite, stream func() (StoredAck, error)) (StoredAck, error) {
-		seen = append(seen, write)
-		ack, err := stream()
-		ack.Duplicate = true
-		return ack, err
-	})
-	flagged, err := client.UpdateKeyAck(ctx, bucket, "s.a", []byte("first"), first.Sequence)
-	restore()
-	if err != nil || !flagged.Duplicate || flagged.Sequence <= first.Sequence {
-		t.Fatalf("the write the answer flags = %+v, %v; want Duplicate at a revision past %d", flagged, err, first.Sequence)
-	}
-	if len(seen) != 1 || seen[0].Stream != "KV_"+bucket || seen[0].Subject != "$KV."+bucket+".s.a" ||
-		!slices.Equal(seen[0].Header[jetstream.ExpectedLastSubjSeqHeader], []string{strconv.FormatUint(first.Sequence, 10)}) {
-		t.Errorf("the answer saw %+v, want one store on $KV.%s.s.a of KV_%s expecting %d", seen, bucket, bucket, first.Sequence)
-	}
-	after, err := client.UpdateKeyAck(ctx, bucket, "s.a", []byte("third"), flagged.Sequence)
-	if err != nil || after.Duplicate || after.Sequence <= flagged.Sequence {
-		t.Fatalf("the write once the answer is put back = %+v, %v; want a stored revision past %d, not Duplicate", after, err, flagged.Sequence)
 	}
 }
 

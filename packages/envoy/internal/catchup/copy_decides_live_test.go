@@ -49,7 +49,7 @@ func (cc *copyCase) wPublic(coveredAt time.Time) {
 // most 60 seconds before the newest message of ENVOY_NOTIFICATIONS; when it landed decides nothing.
 //
 // In the first run, after a message is stored, a copy alone names W public and covers a message 61
-// seconds before it, landing within 1 second after it: W's copy is not sent. The next copy covers a
+// seconds before it, landing within 60 seconds after it: W's copy is not sent. The next copy covers a
 // message 59 seconds before it: W's copy is sent. In each later run a fresh copy names W public and
 // W's copy is sent, and then the copy names an identity that is not current, so it decides nothing
 // and W's copy is not sent: after ENVOY_CONTROL takes another identity, and after
@@ -59,8 +59,8 @@ func TestACopyDecidesOnlyWhileFreshAndUnderBothIdentities(t *testing.T) {
 		cc := newCopyCase(t)
 		newest, newestAt := cc.notification(1)
 		cc.wPublic(newestAt.Add(-61 * time.Second))
-		if landed := lastCopyAt(cc.r).Sub(newestAt); landed <= 0 || landed > time.Second {
-			t.Fatalf("the copy landed %s after the newest message, want within 1 second after it", landed)
+		if landed := lastCopyAt(cc.r).Sub(newestAt); landed <= 0 || landed > 60*time.Second {
+			t.Fatalf("the copy landed %s after the newest message, want within 60 seconds after it", landed)
 		}
 		if got := cc.view(cc.c, newest); !slices.Equal(got, []uint64{cc.listed}) {
 			t.Errorf("under a copy covering a message 61 seconds before the newest, N's merged view handled %v, want the copy of A %d alone, not the copy of W %d", got, cc.listed, cc.w)

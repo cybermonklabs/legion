@@ -408,7 +408,6 @@ func (c *Client) storeOnce(ctx context.Context, stream string, msg *nats.Msg, na
 	return c.sendOnce(ctx, stream, msg, named)
 }
 
-// sendOnce is storeOnce's send to the stream.
 func (c *Client) sendOnce(ctx context.Context, stream string, msg *nats.Msg, named func(error) error) (StoredAck, error) {
 	conn, err := c.liveConnection()
 	if err != nil {
