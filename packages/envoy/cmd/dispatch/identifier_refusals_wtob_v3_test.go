@@ -260,7 +260,10 @@ func wtobHeldRoleAttempt(c *identifierWToBCase, item expectedRecipientItem) bool
 // in B's rows after the window (restoreNotAvailable, api/artifact_removal.go:541-543 at
 // ccd91893). The refusal changes no row, appends no event and makes no call; of B's rows only the
 // keyed layer's copy of the answer under the request's own key may change, which WB-11b's own rule
-// holds to the answer B sent and to being the only row (wtobFxRefusedWrite.requestKey). Any other
+// holds to the answer B sent and to being the only row (wtobFxRefusedWrite.requestKey), and the
+// personal token's last_used_at, which B's authentication stamps before the handler
+// (agentTokenUse, api/agent_tokens.go:59-63 at ccd91893) and the comparison takes out where W's
+// router 404, which reads no credential, left the token alone (dropOneSidedTokenUses). Any other
 // effect is an error naming it.
 func wtobWB14aRefusal(c *identifierWToBCase) (any, error) {
 	d := c.B.RequestEffects
@@ -270,7 +273,8 @@ func wtobWB14aRefusal(c *identifierWToBCase) (any, error) {
 	for _, table := range slices.Sorted(maps.Keys(d.Tables)) {
 		for _, row := range d.Tables[table] {
 			if table == "request_keys" && c.Request.IdempotencyKey != "" && wtobFxOperation(row) == "added" &&
-				strings.HasSuffix(row.Key, "idempotency_key="+c.Request.IdempotencyKey) {
+				strings.HasSuffix(row.Key, "idempotency_key="+c.Request.IdempotencyKey) ||
+				slices.Contains(identifierTokenTables, table) && identifierTokenUseOnly(row) {
 				continue
 			}
 			return nil, fmt.Errorf("WB-14a: B's refused restore changed %s row %s", table, row.Key)
