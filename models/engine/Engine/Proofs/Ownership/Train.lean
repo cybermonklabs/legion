@@ -12,8 +12,8 @@ private def trainLabel : RuleRunner.Event → Option NativeFinalization.Event
 
 /-- Lift the only three runner routes that can update the train records. The
 fleet state in a duties commit also includes its separately owned obligation. -/
-private theorem nativeFinalizationFrame {rules : Rules} {s t : RuleRunner.State} {p e}
-    (edge : RuleRunner.Step rules s p e t) :
+private theorem nativeFinalizationFrame {s t : RuleRunner.State} {p e}
+    (edge : RuleRunner.Step Original s p e t) :
     t.native.finalization = s.native.finalization ∨
     ∃ event f, trainLabel e = some event ∧
       NativeFinalization.Step s.native.finalization s.fleet p event t.native.finalization f := by
@@ -39,6 +39,7 @@ private theorem nativeFinalizationFrame {rules : Rules} {s t : RuleRunner.State}
   case releaseEndInput =>
     unfold RuleRunner.NativeState.recordReleaseEnd
     split <;> exact Or.inl rfl
+  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault
 
 private theorem finalizationFrame (r : Runner Original) (n : Nat) :
     (r.state (n+1)).native.finalization = (r.state n).native.finalization ∨
@@ -143,6 +144,7 @@ private theorem outcomeHasInput {s t : RuleRunner.State} {rules : Rules} {p e}
   case finalization =>
     subst_vars
     contradiction
+  all_goals simp [NativeDuties.Event.finalizationEvent] at label
 
 private theorem recordHasInput {s t : RuleRunner.State} {rules : Rules} {p e}
     (step : RuleRunner.Step rules s p e t) {key result}
@@ -158,6 +160,10 @@ private theorem recordHasInput {s t : RuleRunner.State} {rules : Rules} {p e}
   case finalization =>
     subst_vars
     contradiction
+  all_goals
+    simp [NativeDuties.Event.finalizationEvent] at label
+    obtain ⟨rfl, rfl⟩ := label
+    exact ⟨_, rfl⟩
 
 private theorem firstStored {α : Type} (row : Nat → Option α)
     (initial : row 0 = none) (retained : ∀ k value, row k = some value → row (k+1) = some value)
@@ -242,6 +248,7 @@ private theorem publishHasLabel {s t : RuleRunner.State} {rules : Rules} {p e}
   case duties =>
     cases ‹NativeDuties.Event› <;> simp [NativeDuties.Event.finalizationEvent] at label
   case finalization => rw [label]
+  all_goals simp [NativeDuties.Event.finalizationEvent] at label
 
 private theorem publishedPreserved {s t : NativeFinalization.State} {f next p e}
     (step : NativeFinalization.Step s f p e t next) (key : DeliveryKey) (result : NativeFinalization.Result)
