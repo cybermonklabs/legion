@@ -614,7 +614,7 @@ func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number 
 	if err != nil {
 		return err
 	}
-	if baseRef != "" {
+	if baseRef != "" && repo == "" {
 		if _, err := tx.Exec(ctx, `
 			insert into merge_window_base_moves_owed (repo, base_ref, owed_at) values ($1, $2, clock_timestamp())
 			on conflict (repo, base_ref) do nothing`, repo, baseRef); err != nil {
