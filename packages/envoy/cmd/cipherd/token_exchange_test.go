@@ -1893,7 +1893,10 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 		register(t, controllerPod, uid, session, "")
 		answer := live.introspected(t, live.exchanged(t, trade(t, controllerPod, uid, session)), apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: session, Person: person,
-			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor, IssuedAt: answer.IssuedAt}
+		if answer.IssuedAt <= 0 {
+			t.Errorf("unbound controller introspection omitted the token issuance time")
+		}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("unbound controller introspection answered %+v, want %+v: no scope", answer, want)
 		}
