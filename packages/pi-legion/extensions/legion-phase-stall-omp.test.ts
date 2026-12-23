@@ -1178,16 +1178,73 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-// Where the daemon's answer does not arrive the worker is reminded of nothing (`UNREAD_CHECK` in
-// packages/pi-shared/src/phase-reminder.ts): a stalled worker is sent its task again by the
-// daemon's own silence sweep. The stand-in answers the continuation reminder's question that the
-// claim owes its phase, and every later `claims/owed` as a proxy does for a daemon it cannot
-// reach: a 503 whose body is not the daemon's (`daemonUnreachable` in
-// packages/pi-shared/src/daemon-client.ts). The turn after that reminder arms the next reminder's
-// timer, whose read fails: the timer clears the wake it armed, and the session reports at once
-// that no reminder is due, so no wake past its time holds the pod from its idle release.
+// The daemon confirms a task it answered with its delivery id only on the plugin's word that a turn
+// carries the task's text (`carried`, p-plugin-resend). On Oh My Pi that word comes from the
+// `message_start` of the steered `legion-phase-reminder` card inside the turn that takes it, and
+// is sent only where the card's real content matches the text the reminder sent
+// (`reminderCardText` in legion.ts, `inputStarted` in pi-shared's phase-reminder.ts). Only the
+// real host can say what that content is. The stand-in answers the claim owes its phase, answers
+// the first task read with a task and its delivery id, and records each `carried` word.
 test.skipIf(skip)(
-  "with the daemon unreachable when the reminder's timer is due, nothing more is sent and the session reports no reminder wake",
+  "a task the daemon answers with its delivery id is steered in as a card whose turn names it to the daemon as carried",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const run = setup();
+    const carried: unknown[] = [];
+    let asks = 0;
+    const pane = await stallPane(
+      run,
+      [
+        [{ type: "text", text: "Pushed the change." }],
+        [{ type: "text", text: "Still pushing." }],
+        [{ type: "text", text: "Read the task the daemon records." }],
+        [{ type: "text", text: "A turn that should never start." }],
+      ],
+      {
+        // Longer than a cold pane's turn start, so the post-send timer does not ask again before
+        // the card's turn has begun.
+        env: { LEGION_STALL_REMINDER_MS: "20000" },
+        settledWhen: {
+          what: "the card's turn naming its delivery to the daemon as carried",
+          done: () => carried.length >= 1,
+        },
+        answer: (url, body) => {
+          if (url.pathname === "/legion/v1/claims/owed") {
+            return Response.json({ owes: true, work: STALL_WORK });
+          }
+          if (url.pathname !== "/legion/v1/claims/task") return undefined;
+          const fields = typeof body === "object" && body !== null ? body : {};
+          if ("carried" in fields) {
+            carried.push(fields.carried);
+            return Response.json({ task: "" });
+          }
+          if ("forget" in fields) return Response.json({ task: "" });
+          asks += 1;
+          return Response.json(
+            asks === 1
+              ? { task: "Implement task a of STALL-2's plan.", deliveryId: "outbox:card" }
+              : { task: "" }
+          );
+        },
+      }
+    );
+
+    expect(carried).toEqual(["outbox:card"]);
+    expect(pane.turns().length).toBeGreaterThan(0);
+  },
+  COLD_PANE_GUARD_MS
+);
+
+// Where the daemon's answer does not arrive the worker is reminded of nothing then (`UNREAD_CHECK`
+// in packages/pi-shared/src/phase-reminder.ts), and the reminder asks again at its interval
+// (p-plugin-resend P2, dispatch://INFRA-3570). The stand-in answers the continuation reminder's
+// question that the claim owes its phase, and every later `claims/owed` as a proxy does for a
+// daemon it cannot reach: a 503 whose body is not the daemon's (`daemonUnreachable` in
+// packages/pi-shared/src/daemon-client.ts). The turn after that reminder arms the next reminder's
+// timer, whose read fails: that timer arms the next one at the reminder's interval and the session
+// reports its wake at once, and the next timer asks the daemon again.
+test.skipIf(skip)(
+  "with the daemon unreachable when the reminder's timer is due, nothing more is sent, and the next timer asks again with its wake reported",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
@@ -1202,9 +1259,9 @@ test.skipIf(skip)(
       {
         env: { LEGION_STALL_REMINDER_MS: "500" },
         settledWhen: {
-          what: "the timer's failed owed read after the continuation reminder's turn, and the report that it cleared the wake",
+          what: "two timers' failed owed reads after the continuation reminder's turn, each reporting the next timer's wake",
           done: (progress) =>
-            asked >= 2 && progress.turns().length >= 2 && wakeClearedAfter(progress, 2),
+            asked >= 3 && progress.turns().length >= 2 && wakesAfter(progress, 2).length >= 3,
         },
         answer: (url) => {
           if (url.pathname !== OWED_ROUTE) return undefined;
@@ -1217,16 +1274,18 @@ test.skipIf(skip)(
     );
 
     // Two turns: the prompt's and the continuation reminder's. The timer the second settle armed
-    // asked the daemon, read no answer and sent nothing: the second turn's settle reported the
-    // reminders' half second, and the last report names no wake.
+    // asked the daemon, read no answer, sent nothing and armed the next timer, which asked again:
+    // every report after the second turn names a live wake inside the reminders' half second, and
+    // none clears it.
     expect(pane.turns()).toHaveLength(2);
-    expect(asked).toBe(2);
+    expect(asked).toBeGreaterThanOrEqual(3);
     expect(pane.publishes()).toEqual([]);
     expect(stallCounts(await pane.phaseEntries())).toEqual([0, 1]);
     const wakes = wakesAfter(pane, 2);
-    expect(wakes.length).toBeGreaterThan(0);
+    expect(wakes.length).toBeGreaterThanOrEqual(3);
     for (const wake of wakes) expect(wake).toBeLessThanOrEqual(500);
-    expect(wakeReportsAfter(pane, 2).at(-1)).toBeNull();
+    expect(wakeClearedAfter(pane, 2)).toBe(false);
+    expect(wakeReportsAfter(pane, 2).at(-1)).not.toBeNull();
   },
   COLD_PANE_GUARD_MS
 );

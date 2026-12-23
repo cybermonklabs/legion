@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto"
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import type { LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api"
+import type { LegionClaimTask, LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api"
 import { messageFor } from "@legion/envoy-client/errors"
-import type { ActivityInput, OwedInput, WaitNewsInput } from "@legion/pi-shared/daemon-client"
+import type {
+  ActivityInput,
+  OwedInput,
+  TaskInput,
+  WaitNewsInput,
+} from "@legion/pi-shared/daemon-client"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import {
   createPhaseReminder,
@@ -40,7 +45,9 @@ import { clearUpdateAnswered } from "./update-answered-marker"
  * `packages/pi-legion/extensions/legion.ts` drives from Oh My Pi's session hooks — is driven here
  * instead, from Claude Code's own hooks: each fires an `mcp_tool` hook against `legion_phase_hook`
  * on the pane's `legion` MCP server, the server this file's endpoint is registered on
- * (`./envoy-channel-server`). Nothing of the machine is re-decided here.
+ * (`./envoy-channel-server`). Nothing of the machine is re-decided here. It runs for an
+ * architect's claim as for a phase worker's: an architect's timer asks the daemon for the task it
+ * records for the architect (p-plugin-resend P4, dispatch://INFRA-3570).
  *
  * The record lives in a file rather than a transcript entry, `<CLAUDE_CONFIG_DIR>/
  * legion-phase-stall-<session id>.json`. Nothing else writes that file: the Go bridge, which
@@ -176,8 +183,12 @@ export interface PhaseHookDeps {
    * whether a reminder goes out, aborted with `signal` once the check's bound passes
    * (`PhaseReminderDeps.readOwed`). An answer that does not arrive is the shared reminder's to
    * decide (`UNREAD_CHECK`, `@legion/pi-shared/phase-reminder`), as it is on Oh My Pi: it reminds
-   * no one. */
+   * no one then, and the reminder asks again at its interval. */
   readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>
+  /** The task the daemon records for this session's claim's step (`LegionDaemonClient.task`),
+   * which a due timer sends (`PhaseReminderDeps.readTask`), aborted with `signal` once the task
+   * read's bound passes. */
+  readonly readTask: (input: TaskInput, signal: AbortSignal) => Promise<LegionClaimTask>
   readonly reportNews: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>
   /** Sends this session's activity report to the daemon (`LegionDaemonClient.activity`), so the
    * idle rule can decide whether the pane's pod may be released (INFRA-945). The endpoint sends one
@@ -192,9 +203,11 @@ export interface PhaseHookDeps {
    * (`reportActivityBetweenTurns`), both in `@legion/pi-shared/session-activity`. */
   readonly reportActivity: (input: ActivityInput, signal: AbortSignal) => Promise<void>
   /** Writes one line into the session over the bridge's inbox, which turns it into a user turn,
-   * and resolves once the bridge has queued it. Undefined for a session outside a Legion pane,
-   * where nothing can reach the worker between its turns. */
-  readonly inbox: ((text: string) => Promise<void>) | undefined
+   * and resolves once the bridge has queued it. `carried`, where given, is the delivery id of the
+   * answered task the line is: the bridge names it in the turn-outcome report of the turn the line
+   * starts or joins, so a refusal of that turn alone takes the task back at the daemon. Undefined
+   * for a session outside a Legion pane, where nothing can reach the worker between its turns. */
+  readonly inbox: ((text: string, carried?: string) => Promise<void>) | undefined
   /** The clock an owed task's bound reads (`UNREPORTED_TASK_BOUND_MS`); `Date.now` when absent. */
   readonly now?: () => number
   /** The bound itself, `UNREPORTED_TASK_BOUND_MS` when absent; a test sets it short. */
@@ -463,7 +476,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   /** Writes `text` into the session over the bridge's inbox, and settles as the inbox does: it
    * rejects when the bridge did not queue the line. A session with no inbox says so and writes
    * nothing, and that is no failure: no later attempt could reach the worker either. */
-  const writeToSession = async (text: string, what: string): Promise<void> => {
+  const writeToSession = async (text: string, what: string, carried?: string): Promise<void> => {
     const { inbox } = deps
     if (inbox === undefined) {
       deps.log.warn(`legion: ${what} has no way to reach this worker: this session has no inbox`, {
@@ -471,14 +484,19 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       })
       return
     }
-    await inbox(text)
+    await inbox(text, carried)
   }
 
   // The inbox's failure goes back to the runner, which logs it, uncounts the reminder and arms
-  // the next one: no turn starts on a line the bridge did not take, so no `Stop` would.
-  const sendReminder = (text: string): Promise<void> => {
+  // the next one: no turn starts on a line the bridge did not take, so no `Stop` would. A task the
+  // daemon answered with its delivery id names it on the line (`carried`).
+  const sendReminder = (
+    text: string,
+    _failed: (error: unknown) => void,
+    deliveryId: string | undefined,
+  ): Promise<void> => {
     lastReminder = text
-    return writeToSession(text, "a phase reminder")
+    return writeToSession(text, "a phase reminder", deliveryId)
   }
 
   /**
@@ -570,6 +588,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     saveEntry: saveRecord,
     claim: deps.claim,
     readOwed: deps.readOwed,
+    readTask: deps.readTask,
     reportNews: deps.reportNews,
     // A timer whose check decided not to remind has cleared the wake. This host otherwise reports
     // only at `Stop`, and no turn starts whose `Stop` would carry the change, so the report goes
@@ -670,16 +689,15 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     armOwedBound()
     sendRecreatedNotice(claim.issue)
     // D10: a worker the daemon relaunched is reminded from a timer, since nothing else would wake
-    // it, and the daemon's answer when it is due says whether anything is owed. The guard drops
-    // that timer when a turn started meanwhile, which is exactly the case to drop — the daemon
-    // re-sending an interrupted task arrives as a `UserPromptSubmit`.
-    if (claim.role !== "architect") {
-      await reminder.armResumeReminder()
-      // An armed timer reports when its owed check clears the wake. Only a wait that leaves no
-      // timer needs a boot report of its own, so a quiet claim is not left unreported.
-      if (turnEvents === 0 && !closed && reminder.phaseWake().nextReminderAt === null) {
-        await sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
-      }
+    // it, and the daemon's answer when it is due says whether anything is owed; an architect's
+    // timer asks for the task the daemon records for it. The guard drops that timer when a turn
+    // started meanwhile, which is exactly the case to drop — the daemon re-sending an interrupted
+    // task arrives as a `UserPromptSubmit`.
+    await reminder.armResumeReminder()
+    // An armed timer reports when its owed check clears the wake. Only a wait that leaves no
+    // timer needs a boot report of its own, so a quiet claim is not left unreported.
+    if (turnEvents === 0 && !closed && reminder.phaseWake().nextReminderAt === null) {
+      await sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
     }
   })
 
@@ -722,7 +740,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     bridgeStopSettled(outcome) {
       if (outcome !== "stopped" || closed) return
       const claim = deps.claim()
-      if (claim === undefined || claim.role === "architect") return
+      if (claim === undefined) return
       const backgroundWork = retainBackgroundReading(claim)
       // Settle as StopFailure does: no continuation, just the ordinary timer. The report
       // includes that wake and runs separately so a slow daemon cannot hold the Stop answer.
@@ -764,13 +782,13 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           )
         }
       }
-      // The same gate as `phaseWorkerSession` in `packages/pi-legion/extensions/legion.ts`: the
-      // machine runs for a phase worker whose claim has booted, and for nobody else. The bridge's
-      // seeding `/rename` turn is what writes the transcript the claim boot waits for
-      // (`waitForTranscript`, `./legion-claim`), so it runs before any claim exists, answers `{}`
-      // here, and is never reminded.
+      // The same gate as `reminderSession` in `packages/pi-legion/extensions/legion.ts`: the
+      // machine runs for a claim that has booted, an architect's as much as a phase worker's, and
+      // for nobody else. The bridge's seeding `/rename` turn is what writes the transcript the claim
+      // boot waits for (`waitForTranscript`, `./legion-claim`), so it runs before any claim exists,
+      // answers `{}` here, and is never reminded.
       const claim = deps.claim()
-      if (claim === undefined || claim.role === "architect") return {}
+      if (claim === undefined) return {}
       turnEvents += 1
       switch (event.event) {
         case "Stop": {
@@ -913,7 +931,13 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
             keepReading(claim, { ...before, unreported })
             armOwedBound()
           }
-          if (prompt === lastReminder) return {}
+          // This endpoint's own line taking its turn: where it is a task the daemon answered with
+          // its delivery id, the daemon is told this turn carries it. Not awaited: Claude Code
+          // waits on this hook, and the word's read has a bound of its own.
+          if (prompt === lastReminder) {
+            void reminder.inputStarted(prompt)
+            return {}
+          }
           reminder.apply({ kind: "inbound" })
           return {}
         }

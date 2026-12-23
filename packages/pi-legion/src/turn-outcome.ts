@@ -129,6 +129,12 @@ export interface TurnOutcomeReporterDeps {
    * asked about the assistant message that ended a refused turn. The entry reads the host's module
    * lazily, so the answer is a promise, and a failure to read it is this reporter's to absorb. */
   readonly cyberPolicyRefusal: (message: unknown) => Promise<boolean>;
+  /** Takes the delivery id of the answered task the turn carried, as the phase reminder saw it
+   * start or join it (`PhaseReminder.turnCarried`), or undefined. The reporter takes it once, at
+   * the turn's settled end, so a retried or fallback run of the same turn, whose own start comes
+   * before the end it retries, still reports it; a run of no prompt of the daemon's names it
+   * (`carried`), so a refusal of that turn alone takes the task back. */
+  readonly carried?: () => string | undefined;
 }
 
 export interface TurnOutcomeReporter {
@@ -229,6 +235,11 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
       passed = false;
       const goesOn = turnGoesOn(event);
       const unprompted = !prompted;
+      // Taken at the turn's settled end alone, before any await: a run the host goes on from is
+      // no end of the turn, and the retry's own start comes before it. A prompted turn's is taken
+      // too, so it names no later turn, and reported by none.
+      const taken = goesOn ? undefined : deps.carried?.();
+      const carried = unprompted ? taken : undefined;
       // Even a skipped terminal end closes the prompt. The next run belongs to no prompt
       // unless another one arrived.
       if (!goesOn) prompted = false;
@@ -300,6 +311,7 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
         ...(status === undefined ? {} : { httpStatus: status }),
         ...(unprompted ? { unprompted: true } : {}),
         ...(cyberPolicy ? { code: "cyber_policy" as const } : {}),
+        ...(carried === undefined ? {} : { carried }),
       };
       try {
         // A send that fails on nothing but a restarting daemon is retried until it lands: the

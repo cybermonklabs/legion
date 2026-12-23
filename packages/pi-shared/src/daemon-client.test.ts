@@ -389,6 +389,47 @@ test("owed posts the claim's question and reads the daemon's answer through its 
   expect(requests).toHaveLength(1);
 });
 
+// p-plugin-resend: the phase reminder asks the daemon, between the claim's turns, for the task it
+// records for the claim's step (`POST /legion/v1/claims/task`), authenticated as `owed` is. The
+// golden is the Go route's own answer; a delivery id with no task, and an answer with no task, are
+// refused, and the reminder reads either as a read that failed.
+test("task posts the claim's question and reads the task the daemon records through its contract", async () => {
+  const recorded = legionApi.LegionClaimTaskResponse.parse(daemonFixture("claim-task.json"));
+  const { fetch, requests } = daemon(() => Response.json(recorded));
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch,
+  });
+  const question = {
+    claimToken: "legion-legion-legion-208-implementer",
+    sessionId: "ses_implementer_208",
+    secret: CLAIM_SECRET,
+  };
+
+  await expect(client.task(question)).resolves.toEqual(recorded);
+  expect(requests).toEqual([
+    { method: "POST", url: "http://daemon.test/legion/v1/claims/task", body: question },
+  ]);
+  await expect(
+    createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() => Response.json({ task: "" })).fetch,
+    }).task(question)
+  ).resolves.toEqual({ task: "" });
+
+  for (const body of [{ task: "", deliveryId: "delivery-208" }, {}, { task: 7 }]) {
+    const refused = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() => Response.json(body)).fetch,
+    });
+    await expect(refused.task(question)).rejects.toBeInstanceOf(LegionDaemonContractError);
+  }
+
+  // The request is the claim wire's own: a blank field is refused before it leaves the pane.
+  await expect(client.task({ ...question, secret: "" })).rejects.toThrow();
+  expect(requests).toHaveLength(1);
+});
+
 test("the release records are read by a POST carrying the claim's token and secret, and a list the daemon left out is refused", async () => {
   const records = {
     releases: [

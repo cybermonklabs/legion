@@ -159,13 +159,15 @@ export function createInboxNotifier(socketPath: string): {
       const settle = Promise.withResolvers<ChannelNotificationOutcome>()
       const connection = connected()
       connection.waiting.push({ id, settle })
-      // The text stays on every line. Older bridges ignore the optional blocks and message id.
+      // The text stays on every line. Older bridges ignore the optional blocks, message id and
+      // carried delivery.
       connection.socket.write(
         `${JSON.stringify({
           id,
           content: notification.content,
           blocks: notification.blocks,
           message: notification.messageId,
+          carried: notification.carried,
         })}\n`,
       )
       return settle.promise
