@@ -33,6 +33,29 @@ test("tracks distinct creating versions, normalizes leading zeros and reads only
   expect(creators.has("never_created")).toBe(false);
 });
 
+test("reads no baseline, whose first line marks it, as the creator of the tables it builds again", () => {
+  const path = directory();
+  for (const [name, text] of [
+    ["0001_first.up.sql", "CREATE TABLE first (id int);"],
+    ["0002_second.up.sql", "CREATE TABLE second (id int);"],
+    [
+      "0003_baseline.up.sql",
+      "-- pgmigrate:baseline\nCREATE TABLE public.first (id int);\nCREATE TABLE public.second (id int);",
+    ],
+    ["0004_crlf_baseline.up.sql", "-- pgmigrate:baseline\r\nCREATE TABLE public.first (id int);"],
+    ["0005_marker_later.up.sql", "SELECT 1;\n-- pgmigrate:baseline\nCREATE TABLE later (id int);"],
+  ]) {
+    writeFileSync(join(path, name), text);
+  }
+  expect(scanMigrationTableCreators(path)).toEqual(
+    new Map([
+      ["first", 1n],
+      ["second", 2n],
+      ["later", 5n],
+    ])
+  );
+});
+
 test("finds the lasting tables in the checked-out Dispatch migrations", () => {
   const creators = scanMigrationTableCreators();
   expect(creators.get("kept_delivery_expiries")).toBe(20261127073000n);

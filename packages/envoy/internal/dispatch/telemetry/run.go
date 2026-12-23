@@ -17,17 +17,24 @@ import (
 // ClickHouse every few seconds.
 const RetryInterval = 5 * time.Minute
 
-// Config is ClickHouse as Dispatch's server reaches it for the schema (DISPATCH_CLICKHOUSE_*). A
-// Config with no URL is a deployment without ClickHouse.
+// Config is ClickHouse as Dispatch's server reaches it (DISPATCH_CLICKHOUSE_*): for the schema, and
+// for the reads of the numbers it shows. A Config with no URL is a deployment without ClickHouse.
 type Config struct {
 	// URL is the base URL of ClickHouse's HTTP interface.
 	URL string
 	// Schema is the login the migrations run as.
 	Schema Login
+	// Read is the login Dispatch's reads of the views run as (Reader), a user of the role
+	// legion_dispatch_reader; with no user, Dispatch reads no view and shows no flow number.
+	Read Login
 }
 
 // Enabled reports whether the deployment configures ClickHouse.
 func (c Config) Enabled() bool { return c.URL != "" }
+
+// Reads reports whether Dispatch reads the views: the deployment configures ClickHouse and a read
+// login.
+func (c Config) Reads() bool { return c.URL != "" && c.Read.User != "" }
 
 // The log lines of a run: the store at the embedded set's newest version; the boot snapshot of
 // each project's visibility stored; a run whose migrations did not all apply, and one whose

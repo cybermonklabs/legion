@@ -1,0 +1,94 @@
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "baseline_lib",
+    srcs = [
+        "compare.go",
+        "cut.go",
+        "driver.go",
+        "inventory.go",
+        "main.go",
+        "prove.go",
+        "varying.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/baseline",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/dbcompare",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/pgdsn",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_pmezard_go_difflib//difflib",
+    ],
+)
+
+go_binary(
+    name = "baseline",
+    embed = [":baseline_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "baseline_test",
+    srcs = [
+        "compare_test.go",
+        "cut_test.go",
+        "driver_fixture_test.go",
+        "driver_test.go",
+        "helpers_test.go",
+        "inventory_test.go",
+        "main_test.go",
+        "prove_test.go",
+        "source_driver_test.go",
+        "source_metadata_test.go",
+        "varying_test.go",
+    ],
+    # The pinned-history builds run only in the proof part below.
+    args = [
+        "-test.skip",
+        anchored([
+            "TestTheBaselineEqualsItsHistory",
+            "TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated",
+        ]),
+    ],  # keep
+    embed = [":baseline_lib"],
+    services = ["postgres"],  # keep
+    # Crafted source commits compile a standard-library-only driver; schema comparisons use pg_dump.
+    tools = [
+        "go",
+        "postgresql",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
+    ],
+)
+
+# The proof reads the checkout's history and builds its pinned commits with the host Go cache.
+# It runs in every merge group, not on each pull request that reaches the store.
+# keep
+go_test_part(
+    name = "baseline_prove_test",
+    of = "baseline_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheBaselineEqualsItsHistory",
+            "TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated",
+        ]),
+    ],
+    deadline = 1800,
+    tags = [
+        "no-sandbox",
+        "x86_64",
+    ],
+    tools = [
+        "go",
+        "postgresql",
+    ],
+)

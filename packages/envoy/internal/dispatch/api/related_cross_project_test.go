@@ -160,10 +160,14 @@ func crossProjectInput(project string) relatedInput {
 
 // crossProjectCheckOnTheSide runs one check whose write is a question (crossProjectInput) on ctx,
 // on a goroutine of its own, so the case can move the check's clock while it waits, and answers
-// the channel its answer comes on.
+// the channel its answer comes on. The check runs past every route, so ctx is given the viewer each
+// of its transactions reads (snapshotViewerOf), held for no credential: everyProjectViewer, the
+// viewer crossProjectInput names.
 func crossProjectCheckOnTheSide(ctx context.Context, srv *server, project string) <-chan *displaymodel.Suggestions {
 	answered := make(chan *displaymodel.Suggestions, 1)
-	go func() { answered <- srv.relatedCheck(ctx, crossProjectInput(project)) }()
+	go func() {
+		answered <- srv.relatedCheck(withHeldViewer(ctx, everyProjectViewer), crossProjectInput(project))
+	}()
 	return answered
 }
 
@@ -729,7 +733,7 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	}
 	answered := make(chan checked, 1)
 	go func() {
-		suggestions, record := silent.runRelatedCheck(context.Background(), crossProjectInput("XQUIET"), checkStart)
+		suggestions, record := silent.runRelatedCheck(withHeldViewer(context.Background(), everyProjectViewer), crossProjectInput("XQUIET"), checkStart)
 		answered <- checked{suggestions: suggestions, record: record}
 	}()
 	testwait.Receive(t, "the check's call of the embedder", called)

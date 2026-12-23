@@ -325,15 +325,23 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 // of all of them. It searches as the run's author, the credential that asked the question and the
 // only one the stream serves, so the answer is drawn from what that credential may read and no
 // more: author is that credential as the record holds it, which the author rule compares, and
-// caller the credential itself, which each search resolves again (access.Resolve), so the
-// projects it reads are the ones that credential reads when the search runs. Each search is one
+// caller the credential itself, whose grants each transaction of each search reads again in its own
+// snapshot (snapshotViewerOf, in runKeywordSearch and runMeaningSearch), so the projects it reads
+// are the ones that credential reads when the search runs. Each search is one
 // record of the answerer's, for origin, the asking request's caller and client
 // (searchorigin.ForAnswerRun), which runSearch stores when it returns, with its time and status:
 // a statement its bound ended is the bare errSearchTimedOut here, and the record names it
 // timed_out, the status a route's search records with its 503 SEARCH_TIMEOUT.
 func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {
-		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
+		// caller is the asking request's own credential (goingAsker), and the run's context is made
+		// from that request's, so it carries the read of what caller sees that the sight gate made
+		// (withRequestViewer answers it as it stands); a context made apart from a request is given
+		// a carrier of its own, and one that carries another caller's fails every read of it
+		// (errViewerCallerMismatch). That read holds the search to a resolved caller
+		// (requireSearchViewer); no statement binds it.
+		ctx = withRequestViewer(ctx, caller)
+		viewer, err := s.requestViewer(ctx)
 		if err != nil {
 			return nil, err
 		}

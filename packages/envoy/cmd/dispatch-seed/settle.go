@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -25,8 +26,8 @@ import (
 // A server that drained owed work would rewrite the seeded rows: its boot's document_search fill
 // (store.FillDocumentSearch) would rewrite every document's document_search row and so queue
 // every document for the search table again, RunBlockIndexReconciliation would reindex every
-// document, RunTaskProgressReconciliation would count every issue again,
-// RunReferenceExcerptReconciliation would rewrite every mention's excerpt and
+// document, RunTaskProgressReconciliation would read the spec of every issue left owed its task
+// count, RunReferenceExcerptReconciliation would rewrite every mention's excerpt and
 // RunSearchItemsWorker would write the search table's row of every item. A before-and-after
 // measurement taken across that churn would be two readings of two data sets. And a release step
 // (envoy-dispatch migrate, or a step-off boot) that found an asks or ask_followers row naming no
@@ -59,6 +60,11 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	}
 	if r.searchItems {
 		if err := r.settleSearchItems(ctx); err != nil {
+			return err
+		}
+	}
+	if r.taskProgressOwed {
+		if err := r.settleTaskProgressOwed(ctx); err != nil {
 			return err
 		}
 	}
@@ -227,6 +233,27 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	}
 }
 
+// taskProgressOwedSettled deletes every row of task_progress_owed whose issue's count is current
+// (docs.TaskProgressDrift), or whose issue is gone: the issue inserts' trigger (20261222175308) owes
+// each issue the seed writes, since its spec comes in a later transaction, and the spec's writer then
+// records the count and its stamp, which leaves the issue owed and its count current. A server's
+// loop would read each such issue's spec once and delete its rows, however many owe it. A row whose
+// issue is still drift stays, for checkNoOwedWork to refuse.
+const taskProgressOwedSettled = `
+	delete from task_progress_owed o
+	where not exists (select 1 from issues i where i.key = o.issue_key and ` + docs.TaskProgressDrift + `)`
+
+// settleTaskProgressOwed runs taskProgressOwedSettled and reports how many rows it deleted.
+func (r *seedRun) settleTaskProgressOwed(ctx context.Context) error {
+	started := time.Now()
+	tag, err := r.database.Pool.Exec(ctx, taskProgressOwedSettled)
+	if err != nil {
+		return fmt.Errorf("settle the issues owed their task count: %w", err)
+	}
+	fmt.Fprintf(r.out, "  task progress owed rows settled %d in %s\n", tag.RowsAffected(), time.Since(started).Round(time.Millisecond))
+	return nil
+}
+
 // owedWorkCounts is five of the counts that must all be zero for the data set to be settled: the
 // documents owed a block index, the bodies owed a grammar pass, the items owed a block index,
 // the mentions owed an excerpt, and the document_search fill records not done. The third reads
@@ -302,12 +329,18 @@ const staleExcerptCountsBeforeFreshness = `
 // is not there fails whole.
 const searchItemsOwed = `select count(*) from search_items_queue`
 
+// taskProgressOwedIssues is the issues owed their task count, each of which a server's loop
+// would count (docs.Service.RunTaskProgressReconciliation) however many rows owe it, a statement
+// of its own for the same reason as searchItemsOwed (seedRun.taskProgressOwed).
+const taskProgressOwedIssues = `select count(distinct issue_key) from task_progress_owed`
+
 // checkNoOwedWork holds the database to the counts of owedWorkCounts, to staleExcerptCounts or,
 // where the run found no reference_excerpt_freshness (seedRun.excerptFreshness),
-// staleExcerptCountsBeforeFreshness, and to searchItemsOwed where the run found the search table's
-// queue (seedRun.searchItems).
+// staleExcerptCountsBeforeFreshness, to searchItemsOwed where the run found the search table's
+// queue (seedRun.searchItems), and to taskProgressOwedIssues where it found task_progress_owed
+// (seedRun.taskProgressOwed).
 func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
-	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search int
+	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, tasks int
 	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
@@ -323,9 +356,14 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 			return fmt.Errorf("count the items owed a search table row: %w", err)
 		}
 	}
-	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version and %d items owed a search table row",
-			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search)
+	if r.taskProgressOwed {
+		if err := r.database.Pool.QueryRow(ctx, taskProgressOwedIssues).Scan(&tasks); err != nil {
+			return fmt.Errorf("count the issues owed their task count: %w", err)
+		}
+	}
+	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search|tasks != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d items owed a search table row and %d issues owed their task count",
+			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, tasks)
 	}
 	return nil
 }

@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -35,7 +37,7 @@ func TestAMalformedReplyIsAskedAgainAndEachTryIsRecorded(t *testing.T) {
 	)
 	m := chatModel(stand.URL, "rewriter")
 	m.Model.Price = agentloop.Price{Input: 2, Output: 10}
-	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +57,11 @@ func TestAMalformedReplyIsAskedAgainAndEachTryIsRecorded(t *testing.T) {
 	}
 	got := rewritten.Calls[0]
 	cost := got.Usage.CostUSD
-	got.Usage.CostUSD, got.Elapsed = 0, 0
+	// The first try's reply is no JSON, so it gave no piece; the try that answered did.
+	if got.FirstPiece.IsZero() {
+		t.Error("the call holds no moment for the first piece of a reply")
+	}
+	got.Usage.CostUSD, got.Elapsed, got.FirstPiece = 0, 0, time.Time{}
 	if got != want {
 		t.Errorf("call = %+v, want %+v", got, want)
 	}
@@ -68,7 +74,7 @@ func TestAMalformedReplyIsAskedAgainAndEachTryIsRecorded(t *testing.T) {
 // the three tries recorded.
 func TestAMalformedReplyIsAskedAgainTwiceAtMost(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: "No object here."}})
-	rewritten, err := Rewrite(t.Context(), chatModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{})
+	rewritten, err := Rewrite(t.Context(), chatModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{}, nil)
 	var failure *ModelError
 	if !errors.As(err, &failure) || failure.Fault != agentloop.FaultMalformed {
 		t.Fatalf("err = %v, want a malformed reply", err)
@@ -85,7 +91,7 @@ func TestAMalformedReplyIsAskedAgainTwiceAtMost(t *testing.T) {
 		modeltest.Rule{Contains: defineMarker, Once: true, Reply: modeltest.Reply{Text: `{"definitions":[]}`}},
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"store","meaning":"The database.","links":[]}]}`}},
 	)
-	defined, err := Define(t.Context(), chatModel(stand.URL, "definer"), []RuleSet{RuleNoslop}, askRecord(), []string{"store"}, Answer{})
+	defined, err := Define(t.Context(), chatModel(stand.URL, "definer"), []RuleSet{RuleNoslop}, askRecord(), []string{"store"}, Answer{}, nil)
 	if err != nil || len(defined.Definitions) != 1 {
 		t.Fatalf("Define = %+v, %v, want the second try's definition", defined, err)
 	}
@@ -102,12 +108,39 @@ func TestAStreamThatBrokeIsAskedAgain(t *testing.T) {
 		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: `{"rewritten":`, CutBeforeStop: true}},
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite())}},
 	)
-	rewritten, err := Rewrite(t.Context(), anthropicModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{})
+	rewritten, err := Rewrite(t.Context(), anthropicModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rewritten.Calls) != 1 || rewritten.Calls[0].Attempts != 2 || len(stand.Requests()) != 2 {
 		t.Fatalf("calls = %+v over %d requests, want one call of two tries", rewritten.Calls, len(stand.Requests()))
+	}
+}
+
+// A call whose first try streamed part of its reply and broke, and whose retry streamed too, keeps
+// the first try's first piece: the run's first words are its first draft's (first_text_at), so
+// the model's first piece is that try's too, and never later than those words.
+func TestACallKeepsTheFirstPieceOfItsFirstTry(t *testing.T) {
+	full := rewriteReply(t, keptRewrite())
+	stand := modeltest.New(t,
+		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: full[:len(full)/2], CutBeforeStop: true}},
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: full}},
+	)
+	// The draft callback gets the zero Text as each try starts, on the call's own goroutine.
+	var starts []time.Time
+	rewritten, err := Rewrite(t.Context(), anthropicModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{}, func(text Text) {
+		if reflect.ValueOf(text).IsZero() {
+			starts = append(starts, time.Now())
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rewritten.Calls) != 1 || rewritten.Calls[0].Attempts != 2 || len(starts) != 2 {
+		t.Fatalf("calls = %+v over %d tries started, want one call of two tries", rewritten.Calls, len(starts))
+	}
+	if piece := rewritten.Calls[0].FirstPiece; piece.IsZero() || !piece.Before(starts[1]) {
+		t.Errorf("the call's first piece came at %v, the retry started at %v: want the first try's piece, before the retry", piece, starts[1])
 	}
 }
 
@@ -126,7 +159,7 @@ func TestOnlyAMalformedReplyIsAskedAgain(t *testing.T) {
 			stand := modeltest.New(t, modeltest.Rule{Reply: test.reply})
 			m := chatModel(stand.URL, "rewriter")
 			m.Timeout = 500 * time.Millisecond
-			rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+			rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{}, nil)
 			var failure *ModelError
 			if !errors.As(err, &failure) {
 				t.Fatalf("err = %v, want a *ModelError", err)
@@ -151,7 +184,7 @@ func TestATryAgainEndsAtTheCallsBound(t *testing.T) {
 	m := chatModel(stand.URL, "rewriter")
 	m.Timeout = time.Second
 	started := time.Now()
-	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{}, nil)
 	took := time.Since(started)
 	var failure *ModelError
 	if !errors.As(err, &failure) {
@@ -178,7 +211,7 @@ func TestATryAgainThatCannotStartInsideTheBoundIsNotMade(t *testing.T) {
 	// about 20 s later, well past the call's bound; nothing moves the pacer's clock.
 	tokens := rewriteCharge(t)
 	m = pacedOn(m, clocktest.New(time.Now()), tokens+tokens/2)
-	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{}, nil)
 	var failure *ModelError
 	if !errors.As(err, &failure) || failure.Fault != agentloop.FaultMalformed {
 		t.Fatalf("err = %v, want the first try's malformed reply", err)
@@ -279,8 +312,13 @@ func TestATryRecordsItsQueueAndModelTimes(t *testing.T) {
 	if _, err := m.Pace.Reserve(t.Context(), 0, 2*charge); err != nil {
 		t.Fatalf("spend the minute's quota: %v", err)
 	}
-	fake.MoveAtEachArm(t)
-	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+	// The test moves the fake through the pacer's wait alone: the call's own deadline is armed on
+	// the fake too, and a move to it would end the call.
+	done := rewriteAside(t, m)
+	fake.AwaitArmedAt(t, "the try's wait for the pacer", fake.Now().Add(30*time.Second))
+	fake.Advance(30 * time.Second)
+	got := testwait.Receive(t, "the rewrite's end", done)
+	rewritten, err := got.rewritten, got.err
 	if err != nil || len(rewritten.Calls) != 1 {
 		t.Fatalf("Rewrite = %+v, %v, want the one rewrite call", rewritten.Calls, err)
 	}
@@ -307,7 +345,7 @@ func TestATryRefusedAfterItWaitedRecordsItsQueue(t *testing.T) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+		rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{}, nil)
 		done <- outcome{rewritten, err}
 	}()
 	fake.AwaitArmed(t, "the try's wait for the minute's quota", 1)
@@ -333,7 +371,7 @@ func TestAMeteredTrySettlesToItsUsage(t *testing.T) {
 	charge := rewriteCharge(t)
 	fake := clocktest.New(time.Now())
 	m := pacedOn(chatModel(stand.URL, "rewriter"), fake, charge)
-	if _, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{}); err != nil {
+	if _, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	requests := stand.Requests()
@@ -385,7 +423,7 @@ func TestAnAnthropicTrySettlesToItsCacheCountsToo(t *testing.T) {
 		map[string]int{"output_tokens": 400})
 	fake := clocktest.New(time.Now())
 	m := pacedOn(anthropicModel(url, "rewriter"), fake, charge)
-	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{}, nil)
 	if err != nil || len(rewritten.Calls) != 1 {
 		t.Fatalf("Rewrite = %+v, %v, want one call", rewritten.Calls, err)
 	}
@@ -424,7 +462,7 @@ func TestATrySettlesOnlyToReportedUsage(t *testing.T) {
 			charge := rewriteCharge(t)
 			fake := clocktest.New(time.Now())
 			m := pacedOn(chatModel(serve(t, chatHandler(row.reply, row.usage, row.cut)), "rewriter"), fake, charge)
-			rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+			rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{}, nil)
 			var failure *ModelError
 			if (err != nil) != row.cut || (row.cut && !errors.As(err, &failure)) || len(rewritten.Calls) != 1 || rewritten.Calls[0].Usage.Metered == row.keeps {
 				t.Fatalf("Rewrite = %+v, %v, want one call, metered %t, failed %t", rewritten.Calls, err, !row.keeps, row.cut)
@@ -451,7 +489,7 @@ func TestATryThatIsNeverSentGivesBackItsCharge(t *testing.T) {
 		t.Fatalf("spend the minute's quota: %v", err)
 	}
 	fake.MoveAtEachArm(t)
-	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{}, nil)
 	if !errors.Is(err, context.DeadlineExceeded) || len(rewritten.Calls) != 1 || rewritten.Calls[0].Attempts != 0 {
 		t.Fatalf("Rewrite = %+v, %v, want one call of no try, ended on its deadline", rewritten.Calls, err)
 	}
@@ -460,5 +498,197 @@ func TestATryThatIsNeverSentGivesBackItsCharge(t *testing.T) {
 	}
 	if !holds(t, m.Pace, fake, charge) {
 		t.Errorf("the deployment does not serve its whole quota of %d after a try that was never sent", charge)
+	}
+}
+
+// rewriteResult is what one Rewrite answered.
+type rewriteResult struct {
+	rewritten Rewritten
+	err       error
+}
+
+// rewriteAside runs a Rewrite of askRecord with m on a goroutine of its own, and answers on the
+// channel it returns.
+func rewriteAside(t *testing.T, m Model) <-chan rewriteResult {
+	done := make(chan rewriteResult, 1)
+	go func() {
+		rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{}, nil)
+		done <- rewriteResult{rewritten, err}
+	}()
+	return done
+}
+
+// heldStandIn is a stand-in that holds every reply open until the test ends, so a call to it ends
+// only on its own bound.
+func heldStandIn(t *testing.T) *modeltest.Model {
+	hold := make(chan struct{})
+	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite()), Hold: hold}})
+	t.Cleanup(func() { close(hold) })
+	return stand
+}
+
+// endedOnItsBound fails t unless err is a call that ended on its time bound: a *ModelError whose
+// run ended because the call's context reached its deadline, as a call past its bound ends.
+func endedOnItsBound(t *testing.T, err error) {
+	t.Helper()
+	var failure *ModelError
+	if !errors.As(err, &failure) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Rewrite = %v, want a *ModelError of a call that ended on its deadline", err)
+	}
+}
+
+// A call's time bound runs on the model's clock: under a fake clock, a call whose model holds its
+// reply ends on its bound as soon as the test moves the clock past it, and does not wait for the
+// wall clock to get there.
+func TestACallsDeadlineFollowsTheInjectedClock(t *testing.T) {
+	stand := heldStandIn(t)
+	fake := clocktest.New(time.Now())
+	m := chatModel(stand.URL, "rewriter")
+	m.Clock, m.Timeout = fake, time.Hour
+	done := rewriteAside(t, m)
+	testwait.Until(t, "the try's request to reach the stand-in", func() (int, bool) {
+		n := len(stand.Requests())
+		return n, n == 1
+	})
+	fake.Advance(time.Hour)
+	got := testwait.Receive(t, "the rewrite's end on its time bound", done)
+	endedOnItsBound(t, got.err)
+	if len(got.rewritten.Calls) != 1 || got.rewritten.Calls[0].Attempts != 1 {
+		t.Errorf("calls = %+v, want one call of one try", got.rewritten.Calls)
+	}
+}
+
+// A call the pacer cannot serve before the call's deadline is refused at once under a fake clock
+// too, whose deadline contexts report no deadline: the pacer weighs the call's own deadline, and
+// never sleeps on the fake for a wait that would pass it.
+func TestAReservationPastTheCallsDeadlineIsRefusedUnderAFakeClock(t *testing.T) {
+	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite())}})
+	charge := rewriteCharge(t)
+	fake := clocktest.New(time.Now())
+	var slept atomic.Int32
+	sleep := func(ctx context.Context, d time.Duration) error {
+		slept.Add(1)
+		return fake.Sleep(ctx, d)
+	}
+	m := chatModel(stand.URL, "rewriter")
+	m.Clock, m.Timeout = fake, 30*time.Second
+	m.Pace = modelpace.New(modelpace.Config{Quotas: map[string]int{"rewriter": charge}, Now: fake.Now, Sleep: sleep}).Join(modelpace.Share{
+		Deployment: modelpace.Deployment{Kind: "azure", Host: "stand-in", Name: "rewriter"},
+	})
+	if _, err := m.Pace.Reserve(t.Context(), 0, charge); err != nil {
+		t.Fatalf("spend the minute's quota: %v", err)
+	}
+	// The try needs the whole minute's quota again, a minute's refill, and the call has 30 s.
+	got := testwait.Receive(t, "the rewrite's end", rewriteAside(t, m))
+	if !errors.Is(got.err, modelpace.ErrPastDeadline) || len(got.rewritten.Calls) != 1 || got.rewritten.Calls[0].Attempts != 0 {
+		t.Fatalf("Rewrite = %+v, %v, want one call of no try, refused by the pacer with ErrPastDeadline", got.rewritten.Calls, got.err)
+	}
+	if n := slept.Load(); n != 0 {
+		t.Errorf("the pacer slept %d times on the fake clock, want none: it waited for a call it could not serve in time", n)
+	}
+	if requests := len(stand.Requests()); requests != 0 {
+		t.Errorf("the stand-in got %d requests, want none", requests)
+	}
+}
+
+// A try gives its model run the time the call has left on the model's clock: after a pacer wait of
+// 10 s on a fake clock, the run's own bound, which it arms on that clock, ends with the call's
+// deadline, the call's Timeout less those 10 s after the run starts.
+func TestATriesTimeLeftIsTheCallsDeadlineUnderAFakeClock(t *testing.T) {
+	const timeout, wait = 2 * time.Minute, 10 * time.Second
+	stand := heldStandIn(t)
+	charge := rewriteCharge(t)
+	fake := clocktest.New(time.Now())
+	m := chatModel(stand.URL, "rewriter")
+	m.Timeout = timeout
+	// A quota of six tries a minute, all spent: the try's charge refills in 10 s.
+	m = pacedOn(m, fake, 6*charge)
+	if _, err := m.Pace.Reserve(t.Context(), 0, 6*charge); err != nil {
+		t.Fatalf("spend the minute's quota: %v", err)
+	}
+	deadline := fake.Now().Add(timeout)
+	done := rewriteAside(t, m)
+	fake.AwaitArmedAt(t, "the try's wait for the pacer", fake.Now().Add(wait))
+	fake.Advance(wait)
+	testwait.Until(t, "the try's request to reach the stand-in", func() (int, bool) {
+		n := len(stand.Requests())
+		return n, n == 1
+	})
+	// The call's deadline is armed before the try; the run's own bound is the second deadline.
+	armed := fake.AwaitArmedWhere(t, "the run's own bound beside the call's deadline", func(armed []time.Time) bool { return len(armed) >= 2 })
+	if last := armed[len(armed)-1]; !last.Equal(deadline) {
+		t.Errorf("the run's own bound ends %s after the call's deadline, want it to end there: the run got %s, the %s the call had left after the pacer's wait",
+			last.Sub(deadline), last.Sub(fake.Now()), timeout-wait)
+	}
+	fake.Advance(timeout)
+	endedOnItsBound(t, testwait.Receive(t, "the rewrite's end on its time bound", done).err)
+}
+
+// Each try first hands the draft callback the zero value, so words a try streamed before it failed
+// never stay: a first try whose stream breaks after part of its rewrite, and a second that writes
+// the whole, hand on the zero rewrite, the first try's part, the zero rewrite again, and then only
+// the second try's drafts, the last of them the rewrite itself.
+func TestADraftStartsAgainWithEachTry(t *testing.T) {
+	stand := modeltest.New(t,
+		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: `{"body":"MARK-FIRST-TRY`, CutBeforeStop: true}},
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite())}},
+	)
+	var drafts []Text
+	rewritten, err := Rewrite(t.Context(), anthropicModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{}, func(draft Text) {
+		drafts = append(drafts, draft)
+	})
+	if err != nil || rewritten.Calls[0].Attempts != 2 {
+		t.Fatalf("Rewrite = %+v, %v, want the second try's rewrite", rewritten.Calls, err)
+	}
+	var starts []int
+	for i, draft := range drafts {
+		if reflect.DeepEqual(draft, Text{}) {
+			starts = append(starts, i)
+		}
+	}
+	if len(starts) != 2 || starts[0] != 0 {
+		t.Fatalf("the drafts %+v start again at %v, want the zero rewrite first in each of the two tries", drafts, starts)
+	}
+	first, second := drafts[1:starts[1]], drafts[starts[1]+1:]
+	holdsFirst := func(draft Text) bool { return strings.Contains(draft.Body, "MARK-FIRST-TRY") }
+	if !slices.ContainsFunc(first, holdsFirst) {
+		t.Errorf("the first try's drafts %+v hold none of its words", first)
+	}
+	if slices.ContainsFunc(second, holdsFirst) || len(second) == 0 || !reflect.DeepEqual(second[len(second)-1], rewritten.Text) {
+		t.Errorf("the second try's drafts %+v, want none of the first try's words and the rewrite %+v last", second, rewritten.Text)
+	}
+}
+
+// A draft is read as the final reply is: a reply that writes the message's escape of a tag, as a
+// model copies the text's words, reads back the text's own words, in the last draft as in the
+// answer, for a rewrite and for a definition.
+func TestADraftIsReadAsTheFinalReplyIs(t *testing.T) {
+	const words = "The page writes </text> for </words>."
+	reply := keptRewrite()
+	reply.Body = embedded(reply.Body + "\n" + words)
+	stand := modeltest.New(t,
+		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteReply(t, reply)}},
+		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: asJSON(t, map[string]any{
+			"definitions": []map[string]any{{"words": "store", "meaning": embedded(words), "links": []string{}}},
+		})}},
+	)
+	m := anthropicModel(stand.URL, "reviewer")
+	var texts []Text
+	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{}, func(draft Text) { texts = append(texts, draft) })
+	if err != nil || !strings.Contains(rewritten.Text.Body, words) {
+		t.Fatalf("Rewrite = %+v, %v, want the text's own words back", rewritten.Text, err)
+	}
+	if len(texts) == 0 || !reflect.DeepEqual(texts[len(texts)-1], rewritten.Text) {
+		t.Errorf("the last draft of the rewrite is %+v, want the rewrite %+v", texts[max(len(texts)-1, 0):], rewritten.Text)
+	}
+	var definitions [][]Definition
+	defined, err := Define(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), []string{"store"}, Answer{}, func(draft []Definition) {
+		definitions = append(definitions, draft)
+	})
+	if err != nil || len(defined.Definitions) != 1 || defined.Definitions[0].Meaning != words {
+		t.Fatalf("Define = %+v, %v, want the text's own words back", defined.Definitions, err)
+	}
+	if len(definitions) == 0 || !reflect.DeepEqual(definitions[len(definitions)-1], defined.Definitions) {
+		t.Errorf("the last draft of the definition is %+v, want the definitions %+v", definitions[max(len(definitions)-1, 0):], defined.Definitions)
 	}
 }

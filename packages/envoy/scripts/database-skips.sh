@@ -46,6 +46,11 @@
 # `--- SKIP`) and the build output. Each of those is read per run of a test, so a test a binary
 # runs twice under one name - with -count, or a TestMain that calls m.Run twice - that fails in
 # one run and passes in the other still has its failure's lines printed.
+#
+# The Go Job uses --selected or --excluded FILE (whole test names), --expected-skips FILE (rows from the
+# tested tree), and --result FILE. The result is JSON: state is complete, no-completed-tests,
+# or error; rejected names and a failed-test flag accompany a complete check. These options
+# do not change the checker text or exit status.
 set -euo pipefail
 # sort and comm compare the test lists under one collation, whatever the caller's locale.
 export LC_ALL=C
@@ -76,6 +81,8 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 report=""
+result_file=""
+expected_file=""
 
 # by_run is the report's events in order, each event of a test given `_run`: its package, its name
 # and which run of it this is. A test binary can run a test more than once under one name (-count,
@@ -129,16 +136,16 @@ unknown() {
   exit 1
 }
 
-usage() {
-  echo "database-skips.sh: $1 (usage: database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] --package IMPORT_PATH)" >&2
-  exit 1
+write_result() {
+  [ -n "$result_file" ] || return 0
+  jq -n --arg state "$1" --rawfile rejected "${2:-/dev/null}" --argjson failed "${3:-false}" \
+    '{state:$state, rejected:($rejected | split("\n") | map(select(length > 0))), failed:$failed}' >"$result_file"
 }
 
-while IFS= read -r line; do
-  [ -n "$line" ] || continue
-  read -r _ _ reason <<<"$line"
-  [ -n "$reason" ] || unknown "EXPECTED_SKIPS line \"$line\" gives no reason it skips"
-done <<<"$EXPECTED_SKIPS"
+usage() {
+  echo "database-skips.sh: $1 (usage: database-skips.sh --report FILE --package IMPORT_PATH [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] [--selected FILE] [--excluded FILE] [--expected-skips FILE] [--result FILE])" >&2
+  exit 1
+}
 
 # test_names FLAG PATTERN FILE: the names of PATTERN, which must be an anchored alternation of
 # whole test names, ^(Name|Name|...)$, one a line into FILE, sorted; any other shape is refused,
@@ -176,6 +183,27 @@ while [ $# -gt 0 ]; do
       report="$2"
       shift 2
       ;;
+    --selected|--excluded)
+      [ -n "${2:-}" ] && [ -s "$2" ] || usage "$1 needs a nonempty file of test names"
+      if [ "$1" = --selected ]; then
+        sort -u "$2" >"$work/selected"
+        selected=yes
+      else
+        sort -u "$2" >"$work/left-out"
+        left_out=yes
+      fi
+      shift 2
+      ;;
+    --expected-skips)
+      [ -n "${2:-}" ] && [ -r "$2" ] || usage "--expected-skips needs a readable file"
+      expected_file="$2"
+      shift 2
+      ;;
+    --result)
+      [ -n "${2:-}" ] || usage "--result needs a file path"
+      result_file="$2"
+      shift 2
+      ;;
     -run=*)
       test_names -run "${1#-run=}" "$work/selected"
       selected=yes
@@ -204,6 +232,16 @@ done
 [ -n "$report" ] || usage "--report names the report to read, and is required"
 [ -n "$package" ] || usage "--package names the report's package, and is required"
 
+write_result error
+if [ -n "$expected_file" ]; then
+  EXPECTED_SKIPS=$(cat "$expected_file")
+fi
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  read -r _ _ reason <<<"$line"
+  [ -n "$reason" ] || unknown "EXPECTED_SKIPS line \"$line\" gives no reason it skips"
+done <<<"$EXPECTED_SKIPS"
+
 [ -e "$report" ] || unknown "the report $report does not exist"
 [ -s "$report" ] || unknown "the report $report is empty"
 # One line per test or package that ended: `ACTION PACKAGE TEST`, or `ACTION PACKAGE` for the
@@ -215,7 +253,10 @@ jq -r --arg pkg "$package" 'select(.Package == $pkg and (.Action == "pass" or .A
 # counts, so a package whose tests all skipped shows none ran, and so does a package whose TestMain
 # returned before it ran them, which passes with no test.
 awk 'NF == 3 && $1 != "skip"' "$work/ended" >"$work/evidenced"
-[ -s "$work/evidenced" ] || unknown "the report $report holds no test of $package that passed or failed"
+if [ ! -s "$work/evidenced" ]; then
+  write_result no-completed-tests
+  unknown "the report $report holds no test of $package that passed or failed"
+fi
 
 awk 'NF == 3 && $1 == "skip" { print $3 }' "$work/ended" | sort -u >"$work/skipped"
 awk 'NF == 3 { print $3 }' "$work/ended" | sort -u >"$work/held"
@@ -253,8 +294,11 @@ status=0
 
 # A failed test or package fails the count too.
 awk '$1 == "fail"' "$work/ended" >"$work/failed"
+test_failed=false
 if [ -s "$work/failed" ]; then
   status=1
+  test_failed=true
   failures
 fi
+write_result complete "$work/counted" "$test_failed"
 exit "$status"

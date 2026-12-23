@@ -1263,7 +1263,7 @@ func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
 		switch compact := compactSQL(statement.SQL); {
 		case compact == "selectkey,parent_key,created_at,closed_atfromissueswhereproject_key=$1orderbykey":
 			wholeIssues++
-		case strings.HasPrefix(compact, "selectissue_key,field,nullif(value,'null'::jsonb),observed_atfromlegion_currentwhereproject=$1and(value"):
+		case strings.HasPrefix(compact, "selectissue_key,field,nullif(value,'null'::jsonb),observed_at,coalesce(changed_at,observed_at)fromlegion_currentwhereproject=$1and(value"):
 			wholeCurrent++
 		case strings.HasPrefix(compact, "withrecursiveclimbed") && strings.HasSuffix(compact, "fromparentsorderbykey"):
 			walked++

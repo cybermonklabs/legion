@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -217,6 +219,102 @@ func requireUncounted(t *testing.T, database *store.Store, key string) {
 	}
 }
 
+// taskOwedKeys is every issue key task_progress_owed holds, each once, in key order.
+func taskOwedKeys(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select distinct issue_key from task_progress_owed order by issue_key`)
+	if err != nil {
+		t.Fatalf("read the owed issues: %v", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the owed issues: %v", err)
+	}
+	return keys
+}
+
+// requireTaskOwed fails unless the issues task_progress_owed owes are exactly keys, in key order,
+// however many rows owe each.
+func requireTaskOwed(t *testing.T, database *store.Store, what string, keys ...string) {
+	t.Helper()
+	if got := taskOwedKeys(t, database); !slices.Equal(got, keys) {
+		t.Fatalf("%s task_progress_owed owes %v, want %v", what, got, keys)
+	}
+}
+
+// taskOwedRowsOf is the id of every row of task_progress_owed that owes issue key, in id order.
+func taskOwedRowsOf(ctx context.Context, database *store.Store, key string) ([]int64, error) {
+	rows, err := database.Pool.Query(ctx, `select id from task_progress_owed where issue_key = $1 order by id`, key)
+	if err != nil {
+		return nil, fmt.Errorf("read the owed rows of %s: %w", key, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("read the owed rows of %s: %w", key, err)
+	}
+	return ids, nil
+}
+
+// oweAgain appends a row to task_progress_owed that owes issue key, as an owing trigger, the
+// migration that owed the drift standing before them, or another process's step that owes the
+// stamps of another rule writes one, and answers its id.
+func oweAgain(t *testing.T, database *store.Store, key string) int64 {
+	t.Helper()
+	var id int64
+	if err := database.Pool.QueryRow(context.Background(),
+		`insert into task_progress_owed (issue_key) values ($1) returning id`, key).Scan(&id); err != nil {
+		t.Fatalf("owe %s again: %v", key, err)
+	}
+	return id
+}
+
+// seedCountedIssues commits issues TP-1 to TP-<n> in one transaction, each with a primary document
+// whose version 1 is oneOfTwo, counted 1 of 2 at that version and stamped by this build's rule, so
+// none is drift and the commit owes none, and reads the statistics of the tables the reconciliation
+// reads, as a database that has served a while holds them. It answers the keys.
+func seedCountedIssues(t *testing.T, database *store.Store, n int) []string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	for _, step := range []struct {
+		what, sql string
+		args      []any
+	}{
+		{"create the project", `insert into projects (key, name, default_assignee) values ('TP', 'Task progress', 'alice') on conflict (key) do nothing`, nil},
+		{"create the issues", `
+			insert into issues (key, project_key, number, title, created_by, rank, tasks_done, tasks_total, tasks_version)
+			select 'TP-' || g, 'TP', g, 'Issue', '{"kind":"user","id":"alice"}', 'U', 1, 2, 1 from generate_series(1, $1::int) g`, []any{n}},
+		{"create their primary documents", `
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select 'TP-' || g, 'TP', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}' from generate_series(1, $1::int) g`, []any{n}},
+		{"write version 1 of each", `
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			select a.id, 1, $1, '[]' from artifacts a where a.project_key = 'TP' and a.is_primary`, []any{oneOfTwo}},
+		{"stamp each count", `
+			insert into issue_task_progress_rules (issue_key, counted_version, rule)
+			select 'TP-' || g, 1, $2 from generate_series(1, $1::int) g`, []any{n, TaskProgressRule}},
+	} {
+		if _, err := tx.Exec(ctx, step.sql, step.args...); err != nil {
+			t.Fatalf("%s: %v", step.what, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the counted issues: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze issues, artifacts, artifact_versions, issue_task_progress_rules`); err != nil {
+		t.Fatalf("read the statistics of the counted issues: %v", err)
+	}
+	keys := make([]string, n)
+	for index := range keys {
+		keys[index] = fmt.Sprintf("TP-%d", index+1)
+	}
+	return keys
+}
+
 // rowXmin is the transaction that last wrote the row of table whose column holds key.
 func rowXmin(t *testing.T, database *store.Store, table, column, key string) string {
 	t.Helper()
@@ -256,18 +354,6 @@ func taskProgressService(t *testing.T, database *store.Store) (*Service, *storet
 	return service, logs
 }
 
-// tracedTaskProgressService is a document service with the test hooks on a pool of database's
-// own, every statement of which the counter it answers counts, and on the fake clock it answers
-// (Deps.Clock), shut down when the test ends. Only the service is given that pool, so every
-// statement counted is the service's.
-func tracedTaskProgressService(t *testing.T, database *store.Store) (*Service, *storetest.StatementCounter, *clocktest.Fake) {
-	t.Helper()
-	counter := &storetest.StatementCounter{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
-	service, fake := newTaskProgressServiceOn(t, traced)
-	return service, counter, fake
-}
-
 func newTaskProgressServiceOn(t *testing.T, database *store.Store) (*Service, *clocktest.Fake) {
 	t.Helper()
 	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
@@ -277,29 +363,65 @@ func newTaskProgressServiceOn(t *testing.T, database *store.Store) (*Service, *c
 	return service, fake
 }
 
-// taskProgressLoop is a service's reconciliation (RunTaskProgressReconciliation), run as a server
-// runs it: its boot round, then its rest until its context ends. The test hooks' worker counts the
-// rounds it has ended.
+// taskProgressLoop is a reconciliation loop (RunTaskProgressReconciliation) whose wakes are the
+// test's own channels, so no notification of the database reaches it: it runs a round at its boot,
+// when the test wakes it, and at each due time a pass of it asked for. The test hooks' worker counts
+// the rounds it has ended.
 type taskProgressLoop struct {
-	service *Service
-	cancel  context.CancelFunc
-	done    chan struct{}
+	service    *Service
+	owed       chan struct{}
+	membership chan struct{}
+	cancel     context.CancelFunc
+	done       chan struct{}
 }
 
-// runTaskProgressLoop starts service's reconciliation and stops it when the test ends.
+// runTaskProgressLoop starts service's loop and stops it when the test ends.
 func runTaskProgressLoop(t *testing.T, service *Service) *taskProgressLoop {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	loop := &taskProgressLoop{service: service, cancel: cancel, done: make(chan struct{})}
+	return runTaskProgressLoopIn(t, context.Background(), service)
+}
+
+// runTaskProgressLoopIn is runTaskProgressLoop on a context of parent, whose values every
+// statement the loop sends carries.
+func runTaskProgressLoopIn(t *testing.T, parent context.Context, service *Service) *taskProgressLoop {
+	t.Helper()
+	ctx, cancel := context.WithCancel(parent)
+	loop := &taskProgressLoop{
+		service: service, owed: make(chan struct{}, 1), membership: make(chan struct{}, 1),
+		cancel: cancel, done: make(chan struct{}),
+	}
 	go func() {
 		defer close(loop.done)
-		service.RunTaskProgressReconciliation(ctx)
+		service.RunTaskProgressReconciliation(ctx, loop.owed, loop.membership)
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
 		<-loop.done
 	})
 	return loop
+}
+
+// taskProgressWakes registers the loop's two wakes on hub, as cmd/dispatch's configureWakes
+// registers them on the process's hub before it runs.
+func taskProgressWakes(hub *hubtest.Hub) (owed, membership <-chan struct{}) {
+	return hub.Wake(TaskProgressOwedChannel), hub.Wake(processes.MembershipChannel)
+}
+
+// runServedTaskProgress starts service's loop as the server starts it
+// (RunTaskProgressReconciliation) on owed and membership, the wakes of a listener hub
+// (taskProgressWakes), and stops it when the test ends.
+func runServedTaskProgress(t *testing.T, service *Service, owed, membership <-chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.RunTaskProgressReconciliation(ctx, owed, membership)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		<-done
+	})
 }
 
 // awaitRounds waits until the worker has ended n rounds.
@@ -311,11 +433,49 @@ func (l *taskProgressLoop) awaitRounds(t *testing.T, n int, what string) {
 	})
 }
 
+// wake signals the loop's owed wake, as a notification on TaskProgressOwedChannel does.
+func (l *taskProgressLoop) wake() {
+	select {
+	case l.owed <- struct{}{}:
+	default:
+	}
+}
+
 // stop cancels the loop's context and waits for it to return.
 func (l *taskProgressLoop) stop(t *testing.T) {
 	t.Helper()
 	l.cancel()
 	testwait.Receive(t, "the loop to return once its context ended", l.done)
+}
+
+// loopWait is one wait of a loop (duty.WokenLoop.Waiting): the moment its timer is armed for and
+// whether it armed one, a rest where it did not, and how many rounds its worker had ended by then.
+type loopWait struct {
+	at     time.Time
+	ok     bool
+	rounds int
+}
+
+// recordWaits is a taskProgressTest.waiting for service's loop that sends each of its waits on
+// waits without blocking the loop: a wait the full channel has no room for is dropped.
+func recordWaits(service *Service, waits chan<- loopWait) func(time.Time, bool) {
+	return func(at time.Time, ok bool) {
+		state, _ := service.ReadTaskProgressWorker()
+		select {
+		case waits <- loopWait{at: at, ok: ok, rounds: state.Rounds}:
+		default:
+		}
+	}
+}
+
+// awaitRest receives the loop's waits until one is a rest, and answers it.
+func awaitRest(t *testing.T, waits <-chan loopWait, what string) loopWait {
+	t.Helper()
+	for {
+		if wait := testwait.Receive(t, what, waits); !wait.ok {
+			return wait
+		}
+	}
 }
 
 // An issue whose count already names its spec's latest version is counted again where no stamp
@@ -383,6 +543,38 @@ func TestTaskProgressRecountsAnAlreadyCountedVersion(t *testing.T) {
 	}
 }
 
+// A count an earlier build writes late - of the latest version, which it wrote with no count, after
+// this build had counted and stamped the version before it - leaves the stamp on that earlier
+// version, so the count is drift although it names the latest version. The version's commit owed
+// the issue, and the earlier build's count leaves it owed: the loop, at rest until it is woken,
+// counts it again on its wake and deletes the owed row.
+func TestTaskProgressCountsALateOldCountOnItsWake(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	key := seedUncountedIssue(t, database, 1, oneOfTwo)
+	service, _ := hookedTaskProgressService(t, database, Deps{})
+	loop := runTaskProgressLoop(t, service)
+	loop.awaitRounds(t, 1, "the loop to end its boot round")
+	requireCounted(t, database, key, 1, 2, 1)
+	requireTaskOwed(t, database, "after the boot round,")
+
+	// The earlier build writes version 2 with no count, and its boot pass counts it by its own
+	// reading, writing no stamp.
+	appendSpecVersion(t, database, key, 2, headingBox)
+	storeCount(t, database, key, 2, 3, 2)
+	if !taskDrift(t, database, key) {
+		t.Fatal("a count of the latest version whose stamp names the version before it is not drift")
+	}
+	requireTaskOwed(t, database, "after the earlier build's version and its late count,", key)
+	if rounds := readWorker(t, service).Rounds; rounds != 1 {
+		t.Fatalf("the loop ended %d rounds with no wake, want one", rounds)
+	}
+	loop.wake()
+	loop.awaitRounds(t, 2, "the loop to end the round its wake ran")
+	requireCounted(t, database, key, 1, 2, 2)
+	requireTaskOwed(t, database, "after the round the wake ran,")
+}
+
 // The reconciliation counts on boot. Drift written after that must survive both a ten-minute
 // jump on the injected clock and the first minute of Go time: the old worker used a real
 // time.NewTicker and would recount both issues. Run the worker inside synctest so that ticker
@@ -404,9 +596,18 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		service, fake := newTaskProgressServiceOn(t, traced)
+		var waited, armed bool
+		service.taskProgressTest = &taskProgressTest{waiting: func(_ time.Time, ok bool) {
+			// RunWoken arms an immediate timer to start the boot pass. Observe only later waits.
+			if state, _ := service.ReadTaskProgressWorker(); state.Rounds == 0 {
+				return
+			}
+			waited = true
+			armed = armed || ok
+		}}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		go service.RunTaskProgressReconciliation(ctx)
+		go service.RunTaskProgressReconciliation(ctx, nil, nil)
 		synctest.Wait()
 		requireCounted(t, database, late, 1, 2, 1)
 
@@ -432,8 +633,8 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 		if got, want := workerShape(readWorker(t, service)), "boot_done=true pause=running rounds=1 last=1:boot:no drift"; got != want {
 			t.Errorf("after the span the worker reads %s, want %s: a round ran after the boot round", got, want)
 		}
-		if maintenance := readWorker(t, service).Maintenance; maintenance != "" {
-			t.Errorf("the worker names maintenance period %q, want none", maintenance)
+		if !waited || armed {
+			t.Errorf("after the boot round the worker waited=%t, armed a timer=%t; want a wait with no timer", waited, armed)
 		}
 		for _, count := range []struct {
 			key                  string
@@ -608,11 +809,12 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	}
 }
 
-// A row another writer holds through the boot round's first pass - that pass's own retries
-// included - is left to the round's retries after it, and the first of those after the writer
-// lets go counts it. The reconciliation then comes to rest: it returns only when its context ends,
-// since it runs for the life of the service.
-func TestTaskProgressLockedThroughTheBootPassIsCountedByARetry(t *testing.T) {
+// An owed issue whose owner lock a writer holds through the boot round - its pass's own retries
+// included - stays owed, and the round ends with drift left and a due time. The writer then lets
+// go and writes nothing, which no notification announces: the pass at that due time counts the
+// issue and deletes its owed row, with no wake. The loop then rests and runs on: it returns only
+// when its context ends, since it runs for the life of the service.
+func TestAnOwedIssueAWriterHoldsIsCountedOnceItsLockFrees(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -628,25 +830,23 @@ func TestTaskProgressLockedThroughTheBootPassIsCountedByARetry(t *testing.T) {
 	if err := store.LockOwner(ctx, writer, store.IssueOwner(held)); err != nil {
 		t.Fatalf("hold %s: %v", held, err)
 	}
-	service, logs := hookedTaskProgressService(t, database, Deps{})
+	service, _ := hookedTaskProgressService(t, database, Deps{})
 
 	loop := runTaskProgressLoop(t, service)
-	waitFor(t, 20*time.Second, "the boot pass to give up on the held row", func() bool {
-		return strings.Contains(logs.String(), "issue task progress reconciliation pass left drift")
-	})
+	loop.awaitRounds(t, 1, "the boot round to end with the held issue left")
+	if got, want := workerShape(readWorker(t, service)), "boot_done=true pause=running rounds=1 last=1:boot:drift left"; got != want {
+		t.Fatalf("after the boot round the worker reads %s, want %s", got, want)
+	}
 	requireCounted(t, database, free, 1, 2, 1)
-	if _, _, version := taskCount(t, database, held); version != -1 {
-		t.Fatalf("%s counted at version %d while held; want no count", held, version)
-	}
-	if rounds := readWorker(t, service).Rounds; rounds != 0 {
-		t.Fatalf("the loop ended %d rounds with a held row still uncounted, want its round still retrying", rounds)
-	}
+	requireUncounted(t, database, held)
+	requireTaskOwed(t, database, "while the writer holds it,", held)
 
 	if err := writer.Rollback(ctx); err != nil {
 		t.Fatalf("release %s: %v", held, err)
 	}
 	awaitCounted(t, database, held, 2, 3, 1)
-	loop.awaitRounds(t, 1, "the loop to end its round once no drift was left")
+	requireTaskOwed(t, database, "once the held issue is counted,")
+	loop.awaitRounds(t, 2, "the loop to end the round its due time ran")
 	loop.stop(t)
 }
 
@@ -785,9 +985,9 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 	}
 }
 
-// Every wait of the reconciliation ends with its context, and none of them holds a transaction or
-// an owner lock: the wait for the boot round's retry, which a held issue starts - an hour here,
-// past any bound of the test - and the rest after the boot round.
+// Every wait of the loop ends with its context, and none of them holds a transaction or an owner
+// lock: the wait for the retry of an issue a writer held - an hour here, past any bound of the
+// test - and the rest after a round that left nothing owed.
 func TestTaskProgressCancellationReleasesItsWait(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -813,17 +1013,15 @@ func TestTaskProgressCancellationReleasesItsWait(t *testing.T) {
 
 	rig.test.firstRetry = time.Hour
 	retrying := runTaskProgressLoop(t, rig.service)
-	waitFor(t, 20*time.Second, "the round's first pass to give up on the held issue", func() bool {
-		return strings.Contains(rig.logs.String(), "issue task progress reconciliation pass left drift")
-	})
-	requireHoldsNothing("while the round waits for its retry")
+	retrying.awaitRounds(t, 1, "the boot round to give up on the held issue")
+	requireHoldsNothing("while the loop waits for its retry")
 	retrying.stop(t)
 	requireUncounted(t, database, keys[0])
 	requireCounted(t, database, keys[1], 2, 3, 1)
 
 	held.Release()
 	resting := runTaskProgressLoop(t, rig.service)
-	resting.awaitRounds(t, 1, "the loop to end its boot round")
+	resting.awaitRounds(t, 2, "the second loop to end its boot round")
 	requireCounted(t, database, keys[0], 1, 2, 1)
 	requireHoldsNothing("while the loop rests")
 	resting.stop(t)

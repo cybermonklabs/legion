@@ -181,7 +181,7 @@
 #
 # --serve leaves the stack running instead of driving the windows, so a browser can open it. It
 # serves Dispatch's web app, the build SESSION_DELIVERY_WEB_DIST names or else one it builds
-# (`bun run build:web` in packages/dispatch), writes each session --sessions names an envoy.json
+# (`bun --bun run build:web` in packages/dispatch), writes each session --sessions names an envoy.json
 # naming this run's own Dispatch and its agent token (a person's Send from the Agents page becomes
 # that person's own turn only after the session's plugin asks Dispatch to accept the delivery
 # attempt, which a session with Dispatch off never does), and, once each of those sessions has
@@ -1142,9 +1142,10 @@ if [[ -n "$codex" ]]; then
 fi
 # Dispatch's web app, for --serve alone: a run that drives the windows needs no page, and the
 # build takes a minute. It is the caller's build SESSION_DELIVERY_WEB_DIST names, served where it
-# is, or else `bun run build:web` here: from this checkout into packages/dispatch/web/dist, or,
-# under --conversation-fixtures, from the plugins tree into this run's own directory, so the
-# conversation driver can compare two builds without changing the working tree's web/dist.
+# is, or else `bun --bun run build:web` here, on Bun as the image builds it, whichever tree it
+# builds: from this checkout into packages/dispatch/web/dist, or, under --conversation-fixtures,
+# from the plugins tree into this run's own directory, so the conversation driver can compare two
+# builds without changing the working tree's web/dist.
 # DISPATCH_WEB_DIST then names it.
 web_dist="$work/web-dist"
 if [[ -n "$prebuilt_web" ]]; then
@@ -1158,7 +1159,7 @@ elif [[ -n "$serve" ]]; then
     web_dist="$work/web-dist"
     web_args=(--outDir "$web_dist")
   fi
-  (cd "$web_tree/packages/dispatch" && bun run build:web "${web_args[@]}") >"$work/logs/build-web.log" 2>&1 ||
+  (cd "$web_tree/packages/dispatch" && bun --bun run build:web "${web_args[@]}") >"$work/logs/build-web.log" 2>&1 ||
     fail "Dispatch's web app did not build; see $work/logs/build-web.log"
 fi
 if [[ -n "$serve" ]]; then

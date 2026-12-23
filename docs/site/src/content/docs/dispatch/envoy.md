@@ -89,6 +89,10 @@ copies. A session following `notifications.github.<owner>.<repo>.>` does not rec
 The copy's `source_event_id` is GitHub's delivery GUID and its deduplication key is
 `github-ci.<GUID>`. A normalized envelope of the same delivery uses `github.<GUID>`.
 
+The GitHub push payload's optional `forced` field carries the strings `"true"` or `"false"`,
+from GitHub's Boolean flag.
+A push from an older listener can omit it.
+
 The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`.
 `stack_read: "true"` means the listener read stack membership: a stack supplies
 `stack_number`, `stack_base_ref`, `stack_position` and `stack_size`, while absent

@@ -666,9 +666,10 @@ func askSource(source string) (kind, id string, err error) {
 }
 
 // listAsksV2 answers GET /api/v2/asks: the asks the filters keep, across projects, one page of
-// them and the counts beside it, read in one snapshot; with a source, the question map of that
-// source's document, one row per question block, paged in memory, since one document's questions
-// are few.
+// them and the counts beside it, read in one snapshot and held to the grants read in it; with a
+// source, the question map of that source's document, read in the same snapshot and held to the
+// same grants, one row per question block, paged in memory, since one document's questions are
+// few.
 func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
@@ -683,25 +684,20 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	read := askV2Read{order: askListOrder(query.Sort), markOf: include.markOf}
 	state := query.State
-	var questions *referenceQuestions
+	// A source's kind and its id written whole (questionSourceID), which reads on the pool and so
+	// before the snapshot below opens; its question map is read in that snapshot (readQuestionMap).
+	var sourceKind, sourceID string
 	if query.Source != "" {
 		kind, id, err := askSource(query.Source)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		answer, ok := s.readQuestionMap(w, r, actor, kind, id, human)
+		whole, ok := s.questionSourceID(w, r, actor, kind, id, human)
 		if !ok {
 			return
 		}
-		questions = &answer
-		ids := make([]string, 0, len(answer.Questions))
-		for _, question := range answer.Questions {
-			if !slices.Contains(ids, question.Ask) {
-				ids = append(ids, question.Ask)
-			}
-		}
-		read.where("a.id = any(" + read.argument(ids) + "::uuid[])")
+		sourceKind, sourceID = kind, whole
 		state = cmp.Or(state, "all")
 	}
 	if condition := askStateCondition(cmp.Or(state, "open"), true); condition != "" {
@@ -742,6 +738,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 
 	answer := askListV2{}
+	var questions *referenceQuestions
 	var rows []askV2
 	var asOf time.Time
 	ctx := r.Context()
@@ -753,6 +750,24 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		viewer, err := access.Resolve(r.Context(), tx, actor)
 		if err != nil {
 			return err
+		}
+		if sourceKind != "" {
+			// The source's question map is read in this snapshot and held to the grants just read
+			// in it, the ones the asks are held to below: a caller who lost the map's project after
+			// the sight gate's read is answered the 404 of a source on no document, and the request
+			// reads what its caller sees twice in all, the gate's read and this snapshot's.
+			mapped, err := s.readQuestionMap(ctx, tx, viewer, who, sourceKind, sourceID)
+			if err != nil {
+				return err
+			}
+			questions = &mapped
+			ids := make([]string, 0, len(mapped.Questions))
+			for _, question := range mapped.Questions {
+				if !slices.Contains(ids, question.Ask) {
+					ids = append(ids, question.Ask)
+				}
+			}
+			read.where("a.id = any(" + read.argument(ids) + "::uuid[])")
 		}
 		read.where(inboxsql.InboxAskVisible(read.argument(access.VisibilityArgument(viewer))))
 		// A question map is paged by block below, after every matching ask has been read.

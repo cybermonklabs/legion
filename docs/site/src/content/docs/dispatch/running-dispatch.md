@@ -418,13 +418,14 @@ Sign in, then open **Settings**:
   together. Saving checks that the GitHub App can read the repository.
 - **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check
   workflows, the job whose success is a production deploy, and whose merged pull requests count.
-  Three job names are optional and feed the [Pipeline](/legion/dispatch/delivery/#pipeline) page:
+  Three job names are optional and feed `GET /api/v2/delivery/pipeline`
+  ([Delivery](/legion/dispatch/delivery/#a-projects-delivery-and-pipeline-tabs)):
   the deploy workflow's staging end-to-end job and staging deploy job (each left empty when the
-  pipeline has no such step, and the page then omits its card), and the PR-checks workflow's
-  roll-up job, which only reports the other jobs' result and which the failing-jobs table leaves
-  out. Saving checks that the GitHub App can read the repository. Until it is set, the
+  pipeline has no such step, and the route then answers no timing for it), and the PR-checks
+  workflow's roll-up job, which only reports the other jobs' result and which the failing-jobs
+  list leaves out. Saving checks that the GitHub App can read the repository. Until it is set, the
   [Delivery](/legion/dispatch/delivery/) page shows the same form. Every save, of any field,
-  starts the delivery import over: what is already stored stays on both pages, the freshness line
+  starts the delivery import over: what is already stored stays on the page, the freshness line
   reads "never checked" until the next five-minute pass, that pass lists the last 28 days from
   GitHub again, and two re-listings walk those 28 days a day per pass, about 28 passes in all:
   one of each run's branch and event, and one of each deploy run's creation time, which decides
@@ -513,7 +514,7 @@ privilege) and the rest of class `53`, such as `53200` (out of memory). Any othe
 error ends a step-on start too. A server with the step off exits on a connection error during
 registration and does not try again.
 
-A server with the step off serves before it builds three optional indexes
+A server with the step off serves before it builds six optional indexes
 ([Migrations](#migrations)), so until one read finds nothing missing its `/readyz` reads the
 release prerequisites on the server's shared pool, within one second, and answers `503` naming
 what is missing as the list above does (`migration <version>_<name>` for each optional index not
@@ -1278,13 +1279,13 @@ Each attempt waits for a lock up to the [default migration lock timeout](/legion
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
-With the step off or unset, a server starts serving before three optional indexes are built, for unread threads, dismissed threads, and the Legion facts tree walk, and builds them after it starts serving.
+With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and builds them after it starts serving.
 `envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.
 A step-off server's `/readyz` names each one's migration until it is built.
 While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
 A failed build in a step-off server leaves its migration pending and does not prevent the other builds.
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
-Before rolling back to a release that builds them at startup, wait until all three migration versions are recorded.
+Before rolling back to a release that builds them at startup, wait until all their migration versions are recorded.
 
 What the release passes leave, and how each one fails:
 
@@ -1332,9 +1333,10 @@ is. Dispatch judges every recorded migration again before each one it applies, s
 finds such a row only then, because another server recorded it meanwhile, stops before that
 migration and keeps the ones it applied. A database that ran another branch's or an earlier
 commit's migration, or an edit of one, such as a test or preview database, is reset: drop it,
-create it empty, and start Dispatch, which migrates it from the first file. This includes a fresh
-preview or development database that a newer build created and an older build then starts on:
-the older build refuses it, and you reset it. It includes too a development or preview database
+create it empty, and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
+or a start with the step off. This includes a
+fresh preview or development database that a newer build created and an older build then starts
+on: the older build refuses it, and you reset it. It includes too a development or preview database
 whose rows recorded no name when a branch's build first started on it under this check, where that
 branch edits a migration in place and its file does not yet declare the main branch's identity of
 it in a replaces line: that start recorded the branch's own identity, not the main branch's, and
