@@ -685,20 +685,21 @@ func idleRigAwaitCopyWake(t *testing.T, wakes *nats.Subscription, session string
 	t.Helper()
 	event, ok := idleRigAgentWakeOf(t, wakes, session, copied)
 	if !ok {
-		t.Fatalf("the listener held %s for the consumer of %s, which it still read live, and no wake report keyed legion.wake.agent.%s.%s followed within %s",
-			what, session, session, copied.DedupeKey, idleRigHoldBound)
+		t.Fatalf("the listener held %s for the consumer of %s, which it still read live, and no agent wake for key %s followed within %s",
+			what, session, copied.DedupeKey, idleRigHoldBound)
 	}
 	return event
 }
 
-// idleRigAgentWakeOf waits on wakes, within idleRigHoldBound and the test's own deadline, for the
-// agent wake report of session the listener raises for item, a message on the session's agent
-// subject, and reports whether it came. Only that report ends the wait: it is keyed on the
-// message's own dedupe key (cmd/listener's agentWakeID, legion.wake.agent.<session>.<dedupe key>),
-// where a followed topic's report and another message's name the session too.
+// The daemon module cannot import bus, so this rig mirrors MsgIDKey for the agent and Dispatch
+// envelopes it sends through the checkout's listener.
 func idleRigAgentWakeOf(t *testing.T, wakes *nats.Subscription, session string, item listenerwire.Envelope) (listenerwire.Envelope, bool) {
 	t.Helper()
-	key := "legion.wake.agent." + session + "." + item.DedupeKey
+	base := item.DedupeKey
+	if item.Source != "dispatch" {
+		base = "envoy.caller." + base
+	}
+	key := "legion.wake.agent." + session + "." + base
 	var event listenerwire.Envelope
 	came := testwait.Holds(min(idleRigHoldBound, testwait.Remaining(t)), testwait.Poll, func() bool {
 		msg, err := wakes.NextMsg(100 * time.Millisecond)

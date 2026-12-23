@@ -116,6 +116,7 @@ go_test(
         "bounded_panic_test.go",
         "bucket_grant_test.go",
         "callback_lines_test.go",
+        "caller_key_test.go",
         "callers_loss_recovery_test.go",
         "cas_conflict_replicated_test.go",
         "ci_publish_test.go",

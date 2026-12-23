@@ -149,21 +149,18 @@ func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetS
 	return c.publishAckOn(ctx, item, jetStream, nil)
 }
 
-// PublishAckByKeyWithinKeptFor publishes like PublishAckWithinKeptFor, under the message id of
-// item's own dedupe key on its topic (ForwardMsgID), whatever that key's form. A caller that named
-// the key promises one message under it, so every repeat of it inside the stream's duplicate window
-// is stored once and answered as a duplicate of the first copy; under StoredMsgID's rule only a
-// key that names its event earns that. The listener's send route publishes a send that names its
-// idempotency_key through it.
+// PublishAckByKeyWithinKeptFor publishes like PublishAckWithinKeptFor, using MsgIDKey even when
+// the dedupe key does not name its event. A caller-supplied idempotency key promises one message,
+// so the listener's send route needs key-based deduplication for arbitrary key forms.
 func (c *Client) PublishAckByKeyWithinKeptFor(ctx context.Context, item contracts.Envelope, keep Keep) (StoredAck, error) {
-	return c.publishAckOnAs(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), keep.header(), ForwardMsgID(item.DedupeKey, item.Topic))
+	return c.publishAckOnAs(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), keep.header(), ForwardMsgID(MsgIDKey(item).String(), item.Topic))
 }
 
 // PublishAckByKeyOn publishes like PublishAckOn, under the message id of item's own dedupe key as
 // PublishAckByKeyWithinKeptFor does. The listener's publish route publishes a publish that names its
 // idempotency_key through it.
 func (c *Client) PublishAckByKeyOn(ctx context.Context, item contracts.Envelope, jetStream bool) (StoredAck, error) {
-	return c.publishAckOnAs(ctx, item, jetStream, nil, ForwardMsgID(item.DedupeKey, item.Topic))
+	return c.publishAckOnAs(ctx, item, jetStream, nil, ForwardMsgID(MsgIDKey(item).String(), item.Topic))
 }
 
 func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header) (StoredAck, error) {

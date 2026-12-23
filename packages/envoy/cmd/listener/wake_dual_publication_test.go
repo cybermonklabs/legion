@@ -203,7 +203,7 @@ type dualMessage struct {
 }
 
 func (m dualMessage) key() string {
-	return "legion.wake.agent." + m.session + "." + m.item.DedupeKey
+	return "legion.wake.agent." + m.session + "." + bus.MsgIDKey(m.item).String()
 }
 
 func (l dualListener) send(t *testing.T, ctx context.Context, js natsgo.JetStreamContext, sessionID string) dualMessage {

@@ -243,6 +243,7 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
+        "fixtures/takeover-host-frames.json",
         # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
         # @legion/envoy-client/test/route-answers reads.
         ":api_documents",
@@ -596,6 +597,7 @@ exports_files(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/relay-too-large-notice.json",
+        "fixtures/takeover-host-frames.json",
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",

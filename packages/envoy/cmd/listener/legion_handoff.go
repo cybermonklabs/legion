@@ -128,7 +128,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		return nil, fmt.Errorf("encode legion hand-off: %w", err)
 	}
 	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
-	msgID := "legion.handoff." + handoff.Envelope.DedupeKey + ":" + subject
+	msgID := "legion.handoff." + bus.MsgIDKey(handoff.Envelope).String() + ":" + subject
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 		return h.client.PublishRetained(ctx, subject, data, msgID)
 	})

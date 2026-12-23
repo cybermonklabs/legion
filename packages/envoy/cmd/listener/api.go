@@ -525,6 +525,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		body = request.MessageBody
 		targetSession = strings.TrimSpace(request.TargetSession)
+		if strings.HasPrefix(contracts.AgentSendDedupeKey(targetSession, ""), takenFrameKeyPrefix) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "target_session is reserved for the listener's takeover copies", "target_session")
+			return
+		}
 		record.lane = targetSession
 		record.role = request.Role
 		record.source, record.sourceSession = body.Source, body.SourceSession
@@ -625,7 +629,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if request.ConnectedOnly {
 				msgID = bus.StoredMsgID(item)
 				if body.IdempotencyKey != "" {
-					msgID = bus.ForwardMsgID(item.DedupeKey, item.Topic)
+					msgID = bus.ForwardMsgID(bus.MsgIDKey(item).String(), item.Topic)
 				}
 			}
 			if err := d.client.TooLargeToStore(item, msgID); err != nil {
@@ -721,7 +725,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		var entryRead legionEntryRead
 		wake := func() {
 			if wakeOwed {
-				reportAgentWake(d, logger, targetSession, item.DedupeKey, entryRead)
+				reportAgentWake(d, logger, targetSession, bus.MsgIDKey(item), entryRead)
 				charge.woke()
 			}
 		}
@@ -971,15 +975,9 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 
 var publisherLanes = []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix}
 
-var publisherSources = map[string]string{
-	"dispatch":      "Dispatch",
-	"github":        "the listener that receives GitHub's webhook",
-	"legion-daemon": "a Legion daemon, on its own NATS connection,",
-}
-
 func publisherSourceRefusal(source string) string {
 	source = strings.TrimSpace(source)
-	if publisher, ok := publisherSources[source]; ok {
+	if publisher, ok := contracts.PublisherOf(source); ok {
 		return "source " + source + " is refused: only " + publisher + " writes it, and a session reads a message under it as that publisher's own; name source agent, or none"
 	}
 	return ""
@@ -1098,6 +1096,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		if strings.HasPrefix(request.DedupeKey, roleForwardDedupePrefix) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+roleForwardDedupePrefix, "dedupe_key")
+			return
+		}
+		if strings.HasPrefix(request.DedupeKey, takenFrameKeyPrefix) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+takenFrameKeyPrefix, "dedupe_key")
 			return
 		}
 		if request.DedupeKey != "" && request.Source == "dispatch" {

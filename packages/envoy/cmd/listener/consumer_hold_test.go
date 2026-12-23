@@ -163,7 +163,7 @@ func (r *holdRig) requireWake(t *testing.T) {
 		if err := json.Unmarshal(msg.Data, &item); err != nil {
 			t.Fatalf("decode the wake report of %s: %v", r.target, err)
 		}
-		if want := agentWakeID(r.target, r.item.DedupeKey); item.DedupeKey != want {
+		if want := agentWakeID(r.target, bus.MsgIDKey(r.item)); item.DedupeKey != want {
 			t.Fatalf("the wake report of %s is keyed %q, want the copy's own key %q", r.target, item.DedupeKey, want)
 		}
 		break

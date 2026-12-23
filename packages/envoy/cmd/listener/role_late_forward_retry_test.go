@@ -275,7 +275,7 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 	defer cancel()
 	for i := range copies {
 		item := newEnvelope("agent", contracts.RoleTopicPrefix+role, "a kept copy "+strconv.Itoa(i))
-		if err := rig.harness.client.PublishStoredAs(ctx, lane, item, bus.KeptMsgID(item.DedupeKey, role)); err != nil {
+		if err := rig.harness.client.PublishStoredAs(ctx, lane, item, bus.KeptMsgID(bus.MsgIDKey(item).String(), role)); err != nil {
 			t.Fatalf("store kept copy %d: %v", i, err)
 		}
 	}
@@ -393,7 +393,7 @@ func plantForwardOnRowClock(t *testing.T, rig *crashRig, a, role, body string) s
 	subject := contracts.LegacyAgentSubject(a)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	ack, err := rig.harness.client.PublishStoredAck(ctx, subject, item, bus.ForwardMsgID(item.DedupeKey, subject))
+	ack, err := rig.harness.client.PublishStoredAck(ctx, subject, item, bus.ForwardMsgID(bus.MsgIDKey(item).String(), subject))
 	if err != nil || ack.Duplicate {
 		t.Fatalf("store the forward of another request on %s: %+v, %v; want it stored", subject, ack, err)
 	}
@@ -714,13 +714,13 @@ func TestADeadLetterNamesTheMessagesKeyAndAsksForANewOne(t *testing.T) {
 		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+idempotencyKey)
 	const frameSeq = 3
 	copied := item
-	copied.DedupeKey = takenFrameDedupeKey(item.DedupeKey, frameSeq)
+	copied.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, frameSeq)
 	for _, tc := range []struct {
 		name  string
 		item  contracts.Envelope
 		msgID string
 	}{
-		{"a copy the publish route kept", item, bus.KeptMsgID(item.DedupeKey, role)},
+		{"a copy the publish route kept", item, bus.KeptMsgID(bus.MsgIDKey(item).String(), role)},
 		{"a takeover's copy of a frame the publish route forwarded", copied, takenFrameMsgID(item.DedupeKey, role, frameSeq)},
 	} {
 		at := stored

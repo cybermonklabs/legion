@@ -11,6 +11,42 @@ import (
 // envelope carrying it is never arbitrated again.
 const RoleForwardDedupePrefix = "envoy.role.forward."
 
+// CallerKeyPrefix separates caller-derived storage ids from publisher-owned ids.
+// No publisher writes a dedupe key beginning with this prefix.
+const CallerKeyPrefix = "envoy.caller."
+
+// The listener refuses these sources from callers other than their own publishers.
+var publisherSources = map[string]string{
+	"dispatch":      "Dispatch",
+	"github":        "the listener that receives GitHub's webhook",
+	"legion-daemon": "a Legion daemon, on its own NATS connection,",
+}
+
+// PublisherOf names the publisher that alone writes source, and whether source is such a source.
+func PublisherOf(source string) (publisher string, ok bool) {
+	publisher, ok = publisherSources[source]
+	return publisher, ok
+}
+
+// PublisherOwnsKey distinguishes publisher-owned keys from keys a route caller can choose.
+// A minted form alone does not establish ownership.
+func PublisherOwnsKey(item Envelope) bool {
+	if _, ok := PublisherOf(item.Source); ok {
+		return true
+	}
+	return item.Source == "slack" && slackKeyNamesItsDelivery(item)
+}
+
+// legionDaemonKeyPrefix begins every dedupe key of the Legion daemon's own key family:
+// legion-outbox:, legion-update-ask: and legion-answer:.
+const legionDaemonKeyPrefix = "legion-"
+
+// IsLegionDaemonKey reports whether key is of the Legion daemon's key family: it begins with
+// legion-, alone or behind RoleForwardDedupePrefix.
+func IsLegionDaemonKey(key string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(key, RoleForwardDedupePrefix), legionDaemonKeyPrefix)
+}
+
 var mintedDedupeKey = regexp.MustCompile(MintedDedupeKeyPattern)
 
 // legionOutboxKeyPrefix begins the dedupe key the Legion daemon publishes an outbox row under,
@@ -53,12 +89,8 @@ func AgentSendDedupeKey(sessionID, idempotencyKey string) string {
 // decided after the copy is stored, so the key of that holder's own mention is chosen here, by
 // whoever forwards the copy on, rather than stored with it.
 //
-// Both forwarders of a role message ask it - the listener's role lane and the drain of a role's
-// kept lane (roleForward.forwarded in cmd/listener/role_lane.go), and Dispatch's outbox, for a
-// route's own forward and for the handover behind a keep (roleForward.forward in
-// internal/dispatch/outbox/role.go) - so one message reaches one holder under one key, and so
-// under one bus.ForwardMsgID of that key and the holder's agent subject, which is what keeps the
-// stream to one stored copy of it however often it is forwarded.
+// Both the listener's role forwarders and Dispatch's outbox use this key so a publisher's
+// copies collapse to one stored message per holder through bus.MsgIDKey and bus.ForwardMsgID.
 func RoleForwardDedupeKey(item Envelope, holder string) string {
 	if key := item.MentionDedupeKeys[holder]; key != "" {
 		return key
@@ -90,8 +122,12 @@ func DedupeKeyNamesTheUpstreamEvent(item Envelope) bool {
 		return item.SourceEventID != "" && (item.DedupeKey == "github."+item.SourceEventID ||
 			item.DedupeKey == GithubCICopyDedupeKey(item.SourceEventID))
 	case "slack":
-		return item.SourceEventID != "" && item.DedupeKey == "slack."+item.SourceEventID
+		return slackKeyNamesItsDelivery(item)
 	default:
 		return false
 	}
+}
+
+func slackKeyNamesItsDelivery(item Envelope) bool {
+	return item.SourceEventID != "" && item.DedupeKey == "slack."+item.SourceEventID
 }

@@ -69,13 +69,11 @@ func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
 	return c.tooLargeUnder(item, StoredMsgID(item))
 }
 
-// TooLargeToPublishByKey is TooLargeToPublish for an envelope published under the message id of
-// its own dedupe key (PublishAckByKeyWithinKeptFor, PublishAckByKeyOn), which it measures in place
-// of StoredMsgID's: for a key of the caller's own form that id is longer than the event id
-// StoredMsgID would give it, so the shorter measure would let an envelope within that difference
-// of the bound reach the send's own refusal after the route charged it.
+// TooLargeToPublishByKey measures the same id as PublishAckByKeyWithinKeptFor and PublishAckByKeyOn.
+// Measuring StoredMsgID instead could admit a message whose longer caller-chosen key exceeds the
+// physical limit only after the route charges the sender.
 func (c *Client) TooLargeToPublishByKey(item contracts.Envelope) error {
-	return c.tooLargeUnder(item, ForwardMsgID(item.DedupeKey, item.Topic))
+	return c.tooLargeUnder(item, ForwardMsgID(MsgIDKey(item).String(), item.Topic))
 }
 
 func (c *Client) tooLargeUnder(item contracts.Envelope, msgID string) error {

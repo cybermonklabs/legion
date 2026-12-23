@@ -3280,41 +3280,34 @@ func ForwardMsgID(key, subject string) string {
 	return key + ":" + subject
 }
 
-// MsgKey is the key a Nats-Msg-Id of an envelope is made from where the id is made from its key
-// (MsgIDKey), and the key the listener's delivery caches and the publish route's record hold the
-// envelope's delivery entries under. Its field is unexported, so MsgIDKey is the only thing that
-// builds a key with a value (any package can still write the zero MsgKey{}): such an entry cannot
-// be handed an envelope's raw dedupe key, which for a Legion daemon outbox key would put two
-// distinct messages under one key, or one message under two. The route's record of a forward is
-// keyed by a string of its own (forwardRequest in cmd/listener).
+// MsgKey prevents delivery records from accidentally using raw dedupe keys instead of MsgIDKey's
+// publisher-separated base and outbox content digest.
 type MsgKey struct{ key string }
 
 // String is the key's text, as a Nats-Msg-Id is made from it (ForwardMsgID, KeptMsgID).
 func (k MsgKey) String() string { return k.key }
 
-// MsgIDKey is the key a Nats-Msg-Id of item is made from where the id is made from item's key, not
-// its event id (ForwardMsgID, KeptMsgID), except a takeover's kept copy of a role forward and the
-// withdrawal mark of a late forward, whose id is made from the forward's dedupe key without its
-// forward mark and the forward's stream sequence (takenFrameMsgID in cmd/listener); and it is the
-// key the listener's records of what a session took hold item under: item's dedupe key, and for a
-// Legion daemon outbox key (contracts.IsLegionOutboxKey) that key, '#' and the hex SHA-256 of the
-// content its sender chose, its payload_summary and payload.
+// MsgIDKey supplies the base for key-derived storage ids and the listener's delivery records.
+// Publisher-owned keys and the daemon's legion- family retain their existing bases.
+// Other keys get CallerKeyPrefix so a route caller cannot occupy a publisher's id.
 //
-// The entire outbox key is retained, whether it is a legacy row id or also carries the row's
-// creation time. A new store can reuse a legacy row id, and any caller of the publish route can
-// choose an outbox key, so the id also includes the content. A retry under the same key and with
-// the same row bytes gets the same id. The summary's byte length goes first, so splitting the
-// same bytes differently between the summary and the payload gives a different digest.
+// An outbox key also includes the content digest because a new store can reuse a legacy row id.
+// The summary length prevents different summary/payload splits from sharing a digest.
+// A takeover copy and its withdrawal mark instead use the raw key and the original stream
+// sequence; their matching ids must remain readable across a rolling release.
 func MsgIDKey(item contracts.Envelope) MsgKey {
-	if !contracts.IsLegionOutboxKey(item.DedupeKey) {
+	if contracts.IsLegionOutboxKey(item.DedupeKey) {
+		content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
+		content = append(content, ':')
+		content = append(content, item.PayloadSummary...)
+		content = append(content, item.Payload...)
+		sum := sha256.Sum256(content)
+		return MsgKey{key: item.DedupeKey + "#" + hex.EncodeToString(sum[:])}
+	}
+	if contracts.IsLegionDaemonKey(item.DedupeKey) || contracts.PublisherOwnsKey(item) {
 		return MsgKey{key: item.DedupeKey}
 	}
-	content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
-	content = append(content, ':')
-	content = append(content, item.PayloadSummary...)
-	content = append(content, item.Payload...)
-	sum := sha256.Sum256(content)
-	return MsgKey{key: item.DedupeKey + "#" + hex.EncodeToString(sum[:])}
+	return MsgKey{key: contracts.CallerKeyPrefix + item.DedupeKey}
 }
 
 // KeyNamesTheMessage is whether a Nats-Msg-Id of item is made from its key (MsgIDKey) rather than
@@ -3327,12 +3320,8 @@ func KeyNamesTheMessage(item contracts.Envelope) bool {
 	return contracts.DedupeKeyNamesTheUpstreamEvent(item) || contracts.IsLegionOutboxKey(item.DedupeKey)
 }
 
-// KeptMsgID is the Nats-Msg-Id of the kept copy of a role message whose dedupe key is dedupeKey:
-// its forward id on that role's kept subject (ForwardMsgID, KeptRoleSubject). Every
-// listener of the deployment takes the same raw role publish on its own role-lane subscription,
-// so each of them may find the role undeliverable and write a kept copy of that one message.
-// Under one id the stream's duplicate window collapses those copies into the single stored copy
-// the next holder of the role is handed.
+// KeptMsgID gives every listener the same id for its kept copy of one role message.
+// dedupeKey is MsgIDKey's base, or the raw key for a sequence-qualified takeover copy.
 func KeptMsgID(dedupeKey, role string) string {
 	return ForwardMsgID(dedupeKey, KeptRoleSubject(role))
 }
