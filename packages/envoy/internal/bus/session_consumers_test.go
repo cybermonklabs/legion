@@ -1682,8 +1682,8 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		t.Fatalf("the fixtures' page limit is %d; the rows below lay out pages of 256", shapes.limit)
 	}
 	for _, tc := range []struct {
-		name     string
-		complete bool
+		name        string
+		complete    bool
 		total, held int
 		at          func(t *testing.T, i int) listPosition
 		offsets     []int
