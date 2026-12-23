@@ -84,12 +84,11 @@ private theorem handoverProvenance (s : NativeDrain.State) (f : TimedFleet.State
   refine ⟨(congrFun (s.handoverGrantKeepsReceipts f owner i target generation) addr).trans receipt, ?_⟩
   by_cases same : i = owner
   · subst i
-    simp only [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, ite_eq_left rfl]
-    split
-    · rename_i selected
+    have notSelected : ¬ (addr = s.oldGrantAddr f owner addr.2 ∧ s.canHandoverGrant f owner generation addr.2) := by
+      intro selected
       rw [selected.1] at before
-      exact (selected.2.2.1 before).elim
-    · exact disposition
+      exact selected.2.2.1 before
+    simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, notSelected, disposition]
   · simpa only [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, ite_eq_right same] using disposition
 
 private theorem drainProvenance {s t : NativeDrain.State} {f g : TimedFleet.State} {p e}
