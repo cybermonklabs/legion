@@ -156,8 +156,6 @@ func TestACommentOfAThreadInARetiredDocumentTakesAnEditAndWritesTheDocumentNothi
 	}
 }
 
-// A reply posts on its thread's owner: an issue's thread on POST /api/v1/issues/{key}/comments, a
-// project document's on POST /api/v1/artifacts/{id}/comments.
 func TestAReplyToAThreadInARetiredDocumentIsTakenAndWritesTheDocumentNothing(t *testing.T) {
 	t.Parallel()
 	f := newRetiredThreads(t, false)
@@ -176,11 +174,6 @@ func TestAReplyToAThreadInARetiredDocumentIsTakenAndWritesTheDocumentNothing(t *
 	}
 }
 
-// A reword of a block ask writes its `:::ask` block (docs.Service.SetAskBlockText), and a block in
-// a retired document takes no new text: the reword is refused as an edit of that document is
-// (retiredDocumentRefusal), 409 DOCUMENT_RETIRED naming the document, or 409 DECISIONS_ARE_NODES
-// naming the issue's spec for its decisions.md, and not 500. Neither the ask nor the document is
-// written.
 func TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -242,12 +235,6 @@ func refusedOnRetired(t *testing.T, handler http.Handler, database *store.Store,
 	}
 }
 
-// A named version writes a version of the document (docs.Service.NamedVersion), and a retired
-// document takes none: the version write reads the retirement under the owner's lock it takes and
-// refuses it (docs' retiredWriteRefusal), and api answers that refusal as it answers an edit of the
-// document (retiredDocumentRefusal), 409 DOCUMENT_RETIRED naming it, or 409 DECISIONS_ARE_NODES
-// naming the issue's spec for its decisions.md, on each route that names a version: by the
-// document's id, by an issue document's slug and by a project document's slug.
 func TestANamedVersionOfARetiredDocumentIsRefusedAndWritesNoVersion(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -270,13 +257,6 @@ func TestANamedVersionOfARetiredDocumentIsRefusedAndWritesNoVersion(t *testing.T
 	})
 }
 
-// A rebuild replaces a document's history that does not load with one seed update and, from
-// supplied markdown, writes that markdown's version (docs.Service.RebuildDocument), and a retired
-// document takes neither: the rebuild reads the retirement under the owner's lock it takes and
-// refuses it (docs' retiredWriteRefusal), and api answers 409 DOCUMENT_RETIRED naming the
-// document, or 409 DECISIONS_ARE_NODES naming the issue's spec for its decisions.md. Each
-// document's stored history is made to fail its next load, the one state a rebuild repairs, so the
-// retirement is what refuses it, and the history stays as it was.
 func TestARebuildOfARetiredDocumentIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	var broken *invalidLoadOnceStore

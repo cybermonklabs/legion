@@ -23,11 +23,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// A resolution of an open ask and the close of its issue, released together, serialise on the
-// issue's row. Either the resolution commits first, so the ask keeps the resolver's record and the
-// close has nothing of it to withdraw, or the close commits first, so the resolution is refused
-// 409 ISSUE_CLOSED and the ask reads withdrawn naming the closer. Either way the ask has exactly
-// one ask.resolved event, and an ask block's block reads resolved, as its row does.
 func TestClosingAnIssueAgainstAConcurrentResolveLeavesOneRecord(t *testing.T) {
 	t.Parallel()
 	resolver := model.Actor{Kind: "session", ID: sessionActor()["id"].(string)}
@@ -113,12 +108,6 @@ func (d *afterCloseSettlementDocs) SettleIssueDocuments(ctx context.Context, iss
 	return err
 }
 
-// A decision resolved after the close's settlement ran and before the close took the issue's row
-// is the order a resolve released beside a close commits in when it wins. The resolution marks
-// the decision's copy in the issue's other document owed a settlement, which the settle delay of
-// an hour keeps from running here, and the close withdraws nothing of an ask already resolved.
-// The close's sweep writes the copy from its source's row instead, so it reads resolved, as the
-// source does, without waiting for that settlement.
 func TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved(t *testing.T) {
 	t.Parallel()
 	var documents *docs.Service
@@ -143,13 +132,6 @@ func TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved(t
 	requireResolvedDecisionAndCopy(t, handler, database, issue.PrimaryArtifactID, decision, copied)
 }
 
-// A decision resolved within the settle delay before a release older than the withdrawal closed
-// its issue leaves its copy in the issue's other document owing the settlement that shows the
-// resolution, which the settle delay of an hour keeps from running here. The repair's sweep of
-// that closed issue writes the copy from its source's row, as the close's own sweep does, so it
-// reads resolved without waiting for that settlement. A block holds its ask's state only while
-// another build serves, for that build's pages (docs' rollWindowAskAttributes), so the test
-// registers a process of each of two builds and reads the copy's live tree.
 func TestTheRepairSweepLeavesTheCopyOfAResolvedDecisionResolved(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
@@ -169,18 +151,6 @@ func TestTheRepairSweepLeavesTheCopyOfAResolvedDecisionResolved(t *testing.T) {
 	requireLiveTree(t, f.documents, copied, `#close-decision urgency="med" multiple="false" state="resolved" copied_from="`+decision+`"`)
 }
 
-// A decision answered after the close's settlement ran and before the close took the issue's row
-// is the order an answer released beside a close commits in when it wins. While another build
-// serves, the answer writes the decision's own block and marks its copy in the issue's other
-// document owed a settlement, which the settle delay of an hour keeps from running here, and the
-// close withdraws nothing of an ask already answered. The close's sweep writes the copy from its
-// source's row instead, as settlement keeps any copy in step with its source
-// (docs' rollWindowAskAttributes), so it reads answered, naming who answered and when, without
-// waiting for that settlement; the answer's words, which no write of the sweep weighs for size,
-// are left to the copy's own settlement (docs' answeredCopyWrite), which writes them once it
-// runs. The decision's own block is left as the answer route wrote it. A block holds its ask's
-// state only while another build serves, so the test registers a process of each of two builds and
-// reads the copy's live tree.
 func TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered(t *testing.T) {
 	t.Parallel()
 	var documents *docs.Service
@@ -213,15 +183,6 @@ func TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered(t
 	requireLiveTree(t, documents, copied, `state="answered"`, `answered_by="alice"`, decisionSelected, `answer="`+decisionAnswer+`"`, `copied_from="`+decision+`"`)
 }
 
-// A decision answered within the settle delay before a release older than the withdrawal closed
-// its issue leaves its copy in the issue's other document owing the settlement that shows the
-// answer, which the settle delay of an hour keeps from running here. The repair's sweep of that
-// closed issue writes the copy from its source's row, as the close's own sweep does, so it reads
-// answered, naming who answered and when, and leaves the decision's own block as the answer route
-// wrote it; the copy's own settlement then writes the answer's words, which the sweep leaves out
-// (docs' answeredCopyWrite). A block holds its ask's state only while another build serves (docs'
-// rollWindowAskAttributes), so the test registers a process of each of two builds and reads the
-// copy's live tree.
 func TestTheRepairSweepLeavesTheCopyOfAnAnsweredDecisionAnswered(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
@@ -242,9 +203,6 @@ func TestTheRepairSweepLeavesTheCopyOfAnAnsweredDecisionAnswered(t *testing.T) {
 	requireLiveTree(t, f.documents, copied, `state="answered"`, `answered_by="alice"`, decisionSelected, `answer="`+decisionAnswer+`"`, `copied_from="`+decision+`"`)
 }
 
-// A decision answered and settled before its issue's close has a copy reading the answer in full,
-// as the asks member of the text an agent reads shows it from the store, and the close leaves that
-// text as it was.
 func TestClosingAnIssueLeavesTheSettledAnswerInADecisionsCopy(t *testing.T) {
 	t.Parallel()
 	var documents *docs.Service
@@ -359,14 +317,6 @@ func requireResolvedDecisionAndCopy(t *testing.T, handler http.Handler, database
 	requireLiveText(t, handler, copied, `#close-decision state="resolved" copied_from="`+decision+`"`)
 }
 
-// An ask block written within the settle delay, whose settlement is in flight - holding the
-// issue's owner lock - when the issue is closed: the close waits for that lock, so the settlement
-// indexes the block as an ask credited to its writer, and the close then withdraws that ask,
-// naming the closer. The close's own settlement, behind it, finds the document settled. The
-// withdrawal is held on the ask's node and its row, and a version keeps the state of an ask that
-// is not open for the release before's readers, so the withdrawal settles into one version: the
-// edit's own version holds none of the block's state, the next differs from it only in the
-// block's opener showing it resolved, and the text an agent reads shows the block resolved.
 func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) {
 	t.Parallel()
 	var documents *docs.Service
@@ -466,10 +416,6 @@ func versionMarkdowns(t *testing.T, database *store.Store, document string) []st
 	return markdowns
 }
 
-// A client that hangs up on its close while the close's own settlement of a document runs does not
-// cut that settlement short: it runs on without the client's cancellation, so the ask block
-// written a moment before is indexed as an ask credited to its writer, and the document owes no
-// settlement afterwards, whatever becomes of the close.
 func TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle(t *testing.T) {
 	t.Parallel()
 	var cancelOn atomic.Pointer[string]

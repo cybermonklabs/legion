@@ -196,8 +196,6 @@ func applicabilityBranchGitHub() *linkedGitHub {
 	}
 }
 
-// A live check selects deployments and probes standing in its declared repository. In
-// particular, an identically named program and SHA in the primary cannot supply its proof.
 func TestRepositoryScopedLiveChecksUseTheirOwnDeploy(t *testing.T) {
 	t.Parallel()
 	github := applicabilityBranchGitHub()
@@ -236,7 +234,6 @@ func TestRepositoryScopedLiveChecksUseTheirOwnDeploy(t *testing.T) {
 	}
 }
 
-// A failed own-repository branch read leaves scoped checks unknown, even with a stored pass.
 func TestRepositoryScopedOwnBranchPreservesReadFailures(t *testing.T) {
 	t.Parallel()
 	for _, when := range []string{checkWhenAfterMerge, checkWhenDefaultBranch} {

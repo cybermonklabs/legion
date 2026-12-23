@@ -1,4 +1,3 @@
-// Package pgdsnflag checks PostgreSQL connection strings passed as command-line flags.
 package pgdsnflag
 
 import (
@@ -11,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-// CheckFlag checks a required DSN without connecting. Errors name the flag, including
-// its leading dashes, rather than the store's environment setting.
 func CheckFlag(name, dsn string) error {
 	if strings.TrimSpace(dsn) == "" {
 		return fmt.Errorf("%s is required", name)
@@ -26,8 +23,6 @@ func CheckFlag(name, dsn string) error {
 	return nil
 }
 
-// FlagRefusal describes a parse error from Go's flag package without quoting the
-// refused value. A misspelled flag can also be a DSN, so only flag-shaped names are printed.
 func FlagRefusal(command string, err error) string {
 	text := err.Error()
 	if strings.HasPrefix(text, "invalid value ") || strings.HasPrefix(text, "invalid boolean value ") {

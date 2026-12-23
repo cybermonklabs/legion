@@ -190,13 +190,6 @@ func unreadThreads(t *testing.T, handler http.Handler, login string) []string {
 	return threads
 }
 
-// One request marks every unread thread the list route would answer, loaded on a page or not,
-// whose newest reply is at or before the mark: the Reply threads of every owner and the Agent
-// thread, whose replies are marked by id. What it leaves alone: a thread written in since the
-// mark, an open ask on an open issue assigned to the caller (no Reply row of theirs: the Inbox
-// lists it in Waiting on you), a thread already read past the mark, and every session's own read
-// mark. It answers the number of threads it marked and appends one event per project and one per
-// session it touched; a second request, which moves nothing, answers 0 and appends none.
 func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
@@ -263,11 +256,6 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 	}
 }
 
-// Each narrowing marks what the list route would answer under the same one, and nothing else. An
-// Agent thread has no issue, no document, no project and no priority, so every narrowing but kind
-// leaves it unread; a Reply thread has no urgency, so an urgency the Inbox can filter by marks
-// nothing at all. Each narrowing marks a seed of its own, on a server and a database of its own,
-// so the five run in parallel.
 func TestInboxReadMarksOnlyWhatTheNarrowingNames(t *testing.T) {
 	t.Parallel()
 	t.Run("kind", func(t *testing.T) {
@@ -334,12 +322,6 @@ func TestInboxReadMarksOnlyWhatTheNarrowingNames(t *testing.T) {
 	})
 }
 
-// Every refusal, by status and code: the mark itself - the one ahead of the server's clock is a
-// second past the minute the product allows (agentStateCutoffSkew) on that clock, a fake that
-// stands still an hour behind the wall clock, so it stays past it however late the request reaches
-// the server - the two owner narrowings together, an unknown value in any list - the empty kind
-// among them, which only the list route's own split of an absent ?kind= stands for - a document id
-// that is not one, and a session, for whom the Inbox is nobody's.
 func TestInboxReadRefusesWhatItCannotMark(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now().Add(-time.Hour))
@@ -373,12 +355,6 @@ func TestInboxReadRefusesWhatItCannotMark(t *testing.T) {
 	}
 }
 
-// A mark-all and a session's reply in one of the threads it marks, at once: neither waits on the
-// other forever, the mark is never lost and the reply's time is never lost either. The owner is
-// what orders this pair (the lock order is markInboxReadThreads'): the mark-all takes the
-// thread's issue in shared mode before it touches any user_threads row, and the comment writer
-// holds that issue's lock exclusively while its trigger moves those rows, so one of the two
-// waits at the issue holding nothing the other wants.
 // If this test fails because it is brittle, delete it.
 func TestInboxReadRacingASessionReply(t *testing.T) {
 	t.Parallel()
@@ -420,19 +396,6 @@ func TestInboxReadRacingASessionReply(t *testing.T) {
 	}
 }
 
-// A mark-all and one thread's own PUT /api/v1/me/threads/{id}/read, for the same person and a
-// thread the mark-all marks, at once. Both move that user_threads row and both append under its
-// project, and the two take those in opposite orders: the mark-all its rows and then their
-// projects, the one-thread mark the project and then its row, so that it waits for the project
-// holding no transaction id (putThreadRead, api/replies.go). What orders them is the thread's
-// owner, which the mark-all takes in shared mode and the one-thread mark exclusively
-// (markInboxReadThreads), so one of the two waits there holding neither the row nor the
-// project. Without that, a round where one held the row while the other held the project would
-// die of a deadlock (40P01) its caller answers 500.
-//
-// A second unread thread in the same project keeps the mark-all on its write path whichever of
-// the two reaches the shared row first: it marks that thread every round, so it takes the
-// project lock every round, which is the lock the pair would cross on.
 // If this test fails because it is brittle, delete it.
 func TestInboxReadRacingOneThreadsOwnMark(t *testing.T) {
 	t.Parallel()
@@ -654,24 +617,6 @@ func raceBehindGate(
 	return requests[0].response, requests[1].response, queue.waiting
 }
 
-// Two Mark all read presses by one person over the same threads, at once, with their query
-// plans forced apart (markAllOnPlan): two tabs, two devices, or a narrowed press racing an
-// unfiltered one. Both take the same owner's lock in shared mode, which orders nothing, and
-// both move the same user_threads rows, so those rows are all that can order the pair - which
-// is what the lock pass in thread_id order does (markInboxReadThreads, inboxReadLockThreads).
-//
-// The crossing is made rather than waited for. Each round picks the row both presses wait on
-// and the threads they mark (raceGate), holds that row on a connection of the test's own and
-// lets both presses queue behind it (raceBehindGate): the press reading through the primary key
-// reaches it first, holding nothing, and the press reading in heap order reaches it holding rows
-// of the set. Rolling the hold back then starts the first press inside the second's scan.
-// Without the lock pass the first walks up into rows the second holds while the second waits for
-// the row the first was just given, and Postgres breaks the cycle with a 40P01 its caller answers
-// 500. With it the two queue at the same row in the same order, and one simply follows the other.
-//
-// The two presses carry marks a millisecond apart, so one of them moves every row whichever
-// order they commit in. The marks are read off the database's clock (databaseNow), the one each
-// press's now() reads, so the earlier is never later than the now() of either press.
 func TestInboxReadRacingAnotherMarkAll(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -727,14 +672,6 @@ func TestInboxReadRacingAnotherMarkAll(t *testing.T) {
 	}
 }
 
-// A Mark all read that moved threads of two projects appends one event on each, and takes both
-// projects' owner locks in one statement, sorted by lock key, before the first append
-// (commitInboxMarks, events.Broker.LockOwners). It never holds one project's lock while it waits
-// for the other's against a writer that takes them in that order. The test is that writer: the two
-// projects are named so that their events are appended in the opposite order to their lock keys',
-// it holds the project whose lock sorts first, and once the press waits it takes the other. A press
-// whose appends took the projects as they reached them would hold the second project's lock while
-// it waited for the first's, and Postgres would break the cycle as a deadlock.
 func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})

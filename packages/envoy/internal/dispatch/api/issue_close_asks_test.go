@@ -145,19 +145,6 @@ func sessionCloser(name, id string) closer {
 	}
 }
 
-// Closing an issue withdraws its open asks, on each ask's node and its row, and the documents'
-// text, which renders each ask's state from the store, shows their blocks resolved. The close
-// writes the withdrawn blocks' resolved state into each document, as a version keeps the state of
-// an ask that is not open for the release before's readers, so the settlement after it, on the
-// closed issue, saves one version of each document, differing from the one before only in those
-// blocks' openers and appending only its quiet artifact.version event; it changes no ask row, no
-// answer or review, and appends no ask event. Reopening restores exactly the withdrawn asks, the
-// text shows their blocks open again, and the settlement after the reopen saves one more version
-// of each document, the blocks' state taken off again and a copy keeping its source. The settle
-// delay is an hour, so the test runs each settlement itself (SettleIssueDocuments, as the timer,
-// the room's next load or the resumption would), and each read in between meets the issue as the
-// write before it left it. The reopen is sent against a read taken after the closed issue's
-// settlement, as a client that reads the issue before it writes sends it.
 func TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem(t *testing.T) {
 	t.Parallel()
 	for _, closer := range closers {
@@ -348,15 +335,6 @@ func (failingSettlement) SettleIssueDocuments(context.Context, string) error {
 	return errors.New("settlement failed")
 }
 
-// An ask block written a moment before the close, which its settlement (an hour away) has not
-// indexed, is still withdrawn by the close: the close settles the issue's documents first, so the
-// block is an ask, credited to whoever wrote it. When that settlement fails, the block is no ask
-// to withdraw, and the asks member of the text an agent reads, which the decision card reads a
-// block with no ask from, still shows it resolved on the closed issue: while another build serves,
-// the close's sweep writes it resolved for that build's pages (docs.WriteIssueAskStates); on a
-// fleet of one build the sweep writes nothing, the block holds no state, and the asks member reads
-// it resolved from the issue's close (docs.TextWithAsks). The reopen's settlement opens it as its
-// author's ask.
 func TestClosingAnIssueWithdrawsADecisionBlockNotYetSettled(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -437,14 +415,6 @@ func TestClosingAnIssueWithdrawsADecisionBlockNotYetSettled(t *testing.T) {
 	}
 }
 
-// While another build serves, the close's final sweep writes each copy of an answered ask with its
-// state, its answerer and its time, and leaves the answer's words out (docs' answeredCopyWrite):
-// the sweep's write is weighed by no size bound, since a document's growth check passes over
-// server attributes, so words written there could take a document past what one upload may hold.
-// The settlement the sweep leaves owed writes the words into each copy whose document has room for
-// them, and leaves them out of one whose document has none, as it writes any copy. Here the close's
-// own settlement fails, so the copies still show the ask open when the sweep reaches them: one in
-// a short document, one in a document all but full.
 func TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWordsWhileAnotherBuildServes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -520,15 +490,6 @@ func TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWordsWhileAnotherBuil
 
 const pastedCloseDecision = ":::ask{#close-decision urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-// An ask block a browser pasted a moment before the close repeats the id of the block it
-// copies, so it is no ask until a settlement stamps it an id of its own. The close settles the
-// issue's documents first, so the pasted block is an ask under a new id, withdrawn with the block
-// it copies, each with a record naming the closer. When that settlement fails, the pasted block is
-// no ask to withdraw, and a write addressed by its id lands on the block it copies; the close's
-// sweep still leaves it reading resolved beside that block, and the reopen's settlement stamps it
-// and opens it as a new ask, beside the restored one. The blocks read their state from their
-// attributes, which the close's sweep writes only while another build serves
-// (docs.WriteIssueAskStates), so the test registers a process of each of two builds.
 func TestClosingAnIssueWithdrawsADecisionBlockPastedUnderARepeatedID(t *testing.T) {
 	t.Parallel()
 	for _, settlementFails := range []bool{false, true} {
@@ -669,14 +630,6 @@ func otherProcessHandler(t *testing.T, database *store.Store) http.Handler {
 	return mux
 }
 
-// An ask block written a moment before the close is withdrawn by it, with a record naming the
-// closer, even when the agent's next edit landed on another envoy-dispatch process and left this
-// process's room behind the document's durable head (no room sync runs here, so the room hears of
-// nothing). A read is never older than the stored head all the same, and the close's settlement
-// catches the room up under the document's lock and settles, so the block is an ask, credited to
-// the session that wrote it, before the close withdraws it. Settled once and given up on, the
-// block would only be marked resolved by the close's sweep, with no ask and no record of who
-// closed it.
 func TestClosingAnIssueWithdrawsADecisionBlockWhoseRoomAnotherProcessLeftBehind(t *testing.T) {
 	t.Parallel()
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
@@ -738,12 +691,6 @@ func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey strin
 	return written, err
 }
 
-// A browser writing an ask block into a document after the close's transaction forked it and
-// before it committed leaves the block in the room, where it gets no ask on the closed issue: the
-// close's sweep, once the rooms are closed, leaves it reading resolved, and the settlement that
-// then runs on the closed issue saves it so, still with no ask (reconcileAskBlocks). The sweep
-// writes that state only while another build serves (docs.WriteIssueAskStates), so the test
-// registers a process of each of two builds.
 func TestABrowsersDecisionBlockWrittenDuringTheCloseReadsResolved(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -783,7 +730,6 @@ func TestABrowsersDecisionBlockWrittenDuringTheCloseReadsResolved(t *testing.T) 
 	}
 }
 
-// Every close withdraws the asks open at that close, and every reopen restores them, once each.
 func TestEachCloseAndReopenWithdrawsAndRestoresOnce(t *testing.T) {
 	t.Parallel()
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
@@ -1076,11 +1022,6 @@ func (c *countedAskStateWrites) WriteIssueAskStates(ctx context.Context, issueKe
 	return c.API.WriteIssueAskStates(ctx, issueKey, asks, actor, markUnindexed)
 }
 
-// A close's sweep decides whether the issue is still closed under the issue's owner lock
-// (sweepClosedIssueAsksTx): a reopen committed while the sweep waited for that lock leaves the
-// reopened issue's documents alone. The test holds the lock as the reopen does and commits the
-// reopen while the sweep waits; a sweep that read the issue before the lock would write the
-// closed issue's ask states into the documents of an issue that is open again.
 func TestACloseSweepThatWaitedOutAReopenWritesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})

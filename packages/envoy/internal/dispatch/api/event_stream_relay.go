@@ -30,15 +30,8 @@ const (
 	relayLagEvery      = time.Second
 )
 
-// RelayLagMeasurement is the message a generation's read logs with its lag behind the head. A
-// dashboard reads its lag_ms and lag_ids fields; rewording it is a contract change.
 const RelayLagMeasurement = "dispatch: event stream relay lag behind the head"
 
-// EventsChannel carries no payload and is notified as an event commit announces itself
-// (events_notify, migration 0107), whichever process committed it. Of the live paths the relay
-// alone listens on it, while something subscribes to it, and the delivery hub takes the events
-// from the relay's feed; it is also the channel whose pglisten.Hub wake cmd/dispatch passes to
-// RunSuggestionOutcomeSweep.
 const EventsChannel = "dispatch_events"
 
 type eventGapReread struct {

@@ -62,14 +62,6 @@ func keyedPostAnswered(t *testing.T, server *httptest.Server, path, body, key st
 	return keyedReply{status: status, body: body, header: header, err: err}
 }
 
-// INFRA-258. A write the server takes longer to finish than its client waits still lands, once:
-// the handler runs on past the client's giving up, and the client's repeat under its key is told
-// the first run is still going (409 KEY_IN_FLIGHT), then answered the first run's own stored
-// answer. Only after the server observes the client's cancellation and a repeat reports the run
-// still in flight does the test release the first run. The fake holds the server's timers, so the
-// run's renewal does not fire: just before the repeat the test checks the claim's lease, then
-// stamps it at the database's now, as a renewal would, so the repeat reads it inside its window
-// (contracts.IdempotencyLease).
 func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 	t.Parallel()
 	running := make(chan struct{})
@@ -148,11 +140,6 @@ func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 	}
 }
 
-// A run that outlives its key's lease keeps the key: it renews the lease while it runs, so a repeat
-// past the lease is still told the first run is going rather than taking the key over and making
-// the write a second time. Only a run whose renewals stopped - its process died - is taken over.
-// The test ages the lease in PostgreSQL and fires a renewal on the server's fake clock; the
-// repeat reads the lease that renewal stamped, inside its window.
 func TestARunningHandlerRenewsItsKeyPastTheLease(t *testing.T) {
 	t.Parallel()
 	release, releaseOnce := heldUntilReleased(t)
@@ -237,8 +224,6 @@ func requestKeyLeasedAt(t *testing.T, ctx context.Context, rig *keyedRig, key st
 	return leased
 }
 
-// The handler's context is the server's, not the client's: the client's cancellation mid-run does
-// not reach it. The fake clock ends the handler's context at contracts.IdempotencyRunLimit.
 func TestAKeyedHandlerRunsUnderTheServersOwnBound(t *testing.T) {
 	t.Parallel()
 	running := make(chan context.Context, 1)
@@ -281,9 +266,6 @@ func TestAKeyedHandlerRunsUnderTheServersOwnBound(t *testing.T) {
 	}
 }
 
-// A keyed handler still running is part of the server's background work: shutdown's wait does not
-// return before it does. While the handler is held, the work is counted and a wait on it is parked;
-// once the handler alone is let go, the wait returns, so nothing else was counted.
 func TestTheBackgroundWaitWaitsForARunningKeyedHandler(t *testing.T) {
 	t.Parallel()
 	release, releaseOnce := heldUntilReleased(t)
@@ -317,16 +299,7 @@ func (b *countingBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// INFRA-258. A repeat of a keyed write whose first request still
-// runs is never spooled: the key is looked up by its login and key before the body is read, so a
-// slow upload's repeats - the page asks again about once a second - are never written to disk again
-// only to be told to wait. Its body is read to its end, discarded and written only to the digest it
-// is judged by once it has arrived (TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived); here
-// the first still runs, so it is 409 KEY_IN_FLIGHT. With the temporary directory gone, a spool
-// would answer 500.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it sets the environment variable TMPDIR of the whole process (t.Setenv in unspooled).
@@ -359,11 +332,6 @@ func TestAnInFlightRepeatIsJudgedWithoutSpoolingItsBody(t *testing.T) {
 	}
 }
 
-// A client that gives up while its key is being claimed leaves the claim to finish: the claim's
-// statements run on a context the client's cancellation does not reach, so a claim the database
-// made is never left in flight with no handler behind it, holding every repeat at KEY_IN_FLIGHT
-// for a lease. Here the claim waits behind another transaction's hold on the key, the client gives
-// up meanwhile, and once the hold goes the request is claimed, run once and answered under its key.
 func TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
@@ -437,11 +405,6 @@ func (t renewalStopTimer) Stop() bool {
 	return wasArmed
 }
 
-// A handler that runs on past its limit - its context ended and it did not stop - holds its key no
-// longer: the lease is renewed until the limit and no further, so once it lapses a repeat is
-// answered as one whose holder died, here taking over a key the run made nothing under, rather than
-// told KEY_IN_FLIGHT for as long as the handler ignores its context. Drive each renewal
-// on the fake clock and wait for the ticker to stop before aging the lease in PostgreSQL.
 func TestARunPastItsLimitStopsRenewingItsLease(t *testing.T) {
 	t.Parallel()
 	release, releaseOnce := heldUntilReleased(t)
@@ -502,13 +465,6 @@ func settleDocumentNow(t *testing.T, documents *docs.Service, database *store.St
 	})
 }
 
-// A keyed close whose settlement, before its transaction, waits on a lock ends at the keyed run's
-// bound (IdempotencyRunLimit), as every keyed handler does, and releases its key, so the repeat runs it
-// once the lock is free. The close settles the issue's documents before its transaction and
-// sweeps them after it (the next test), on a context that must outlive the client; a keyed
-// request's context already does, and context.WithoutCancel on it dropped the bound with the
-// cancellation, so a close held on the issue's owner lock kept its background-work slot, and the
-// shutdown's wait for it, as long as that lock stayed held.
 func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(fakeClockEpoch)
@@ -575,11 +531,6 @@ func (h *closeCommitHold) Join(ctx context.Context, tx pgx.Tx) (context.Context,
 	return h.API.Join(ctx, tx)
 }
 
-// A keyed close whose sweep, after its commit, waits on the issue's owner lock ends at the keyed
-// run's bound too, and answers the close it committed. The sweep takes that lock in a transaction
-// of its own (sweepClosedIssueAsksTx); on context.WithoutCancel of the keyed request's context it
-// waited for as long as another writer held the lock, past the bound, holding the keyed run's
-// background-work slot all the while.
 func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(fakeClockEpoch)

@@ -38,7 +38,6 @@ func (f fakeSource) State(_ context.Context, _ pgx.Tx) (State, []supervise.Claim
 	return f.state, f.claims, nil
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (f fakeSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
 	return f.State(ctx, tx)
 }
@@ -50,8 +49,6 @@ func (f fakeSource) ObservedState(_ context.Context, _ pgx.Tx) (State, []supervi
 	return f.observed, f.claims, nil
 }
 
-// Claim is the claim of token among the claims the source answers beside its state, and false
-// where none holds token, or claimErr alone where that is set.
 func (f fakeSource) Claim(_ context.Context, _ pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
 	if f.claimErr != nil {
 		return supervise.Claim{}, false, f.claimErr
@@ -118,9 +115,6 @@ func (*fakeTx) Prepare(context.Context, string, string) (*pgconn.StatementDescri
 	return nil, errors.New("unexpected prepare")
 }
 
-// Exec takes the one statement a route runs of its own on this transaction — the state route's
-// bound on its own statements — and refuses every other: those belong to a state source, and the
-// sources here are fakes that run none.
 func (t *fakeTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
 	if strings.HasPrefix(sql, "set local statement_timeout = ") {
 		t.bounded = true
@@ -181,11 +175,6 @@ func TestStateRouteUsesARepeatableReadOnlyTransaction(t *testing.T) {
 	}
 }
 
-// The consumers' lag is read from NATS once the state's snapshot has committed, so no NATS read
-// holds it open, and served beside the state, each consumer's oldest waiting message and its age
-// null when nothing waits or it could not be read, and its last handled null before the first; a
-// read NATS did not answer is the consumer's `unavailable`, and the state is still served. A daemon
-// with no consumers serves an empty list.
 func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
 	t.Parallel()
 	tx := &fakeTx{}
@@ -255,12 +244,6 @@ func TestStateRouteReportsASourceFailure(t *testing.T) {
 	}
 }
 
-// A caller that hangs up mid-read — an operator who interrupts the read, a poll past its own
-// timeout, a proxy that drops the connection — cuts the state read short with its own context,
-// and that says nothing about the daemon: the route answers as it must and logs the read at
-// Debug, never as an ERROR line an operator is meant to act on. The daemon's own tests read its
-// ERROR lines to judge a boot (internal/daemon's every-installation-read-failed boot), so an
-// ERROR logged for a caller's hang-up is a failure reported against the daemon that had none.
 func TestStateRouteLogsNoErrorWhenTheCallerHangsUp(t *testing.T) {
 	t.Parallel()
 	var logged bytes.Buffer
@@ -287,10 +270,6 @@ func TestStateRouteLogsNoErrorWhenTheCallerHangsUp(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// The state route's log line names the step of its transaction that failed, with the words each
-// step logged before the read ran through store.TransactWith: the begin, or the commit of a read
-// that succeeded, which the server answered as not committed. A search for either line still
-// finds it.
 func TestStateRouteLogsWhichStepOfItsTransactionFailed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

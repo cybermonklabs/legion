@@ -137,15 +137,6 @@ func awaitSettledVersionHolding(t *testing.T, handler http.Handler, database *st
 	}, clocks...)
 }
 
-// A settlement that runs after an issue's close leaves every ask of the issue as the close left
-// it (R2). The spec holds a decision the close withdraws and one alice answered before the close,
-// and alice's browser, connected before the close, writes a third decision into the room once the
-// close has swept the documents. Each settlement before then runs at once (settleNow), and the
-// closed issue's documents then settle on the test's goroutine (SettleIssueDocuments). Each ask
-// row is the row the close left, the issue has no ask.* event and no ask row more than after the
-// close, the third block has no ask, the newest version holds the third block and none of the
-// server-owned ask attributes, and the text an agent reads shows the withdrawn decision and the
-// third block resolved, and the answered decision answered.
 func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := newClosedSettlementHandler(t)
@@ -208,20 +199,6 @@ func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 	}
 }
 
-// An ask block that lands in a closed issue's document after the close's sweep, and has no ask
-// row, is resolved while the issue is closed - it opens no ask and gets no row - and the issue's
-// reopen through PATCH makes it an open ask credited to its author (R2). alice's browser,
-// connected before the close, writes the block. The resumption, run once the store holds the
-// block, arms the document's settlement, which the test runs by moving the service's clock past
-// it (awaitSettledOn), on the closed issue: the version holds the block with no state, since on a
-// fleet of one build no stored version holds an ask's state, the asks member of the text an agent
-// reads holds it resolved from the issue's close (docs.TextWithAsks), no ask row names it, and
-// doc_ask_block_authors records its author. The document holds no block of an ask the close
-// withdrew, so the reopen's ask-state write leaves the document's own markdown, as the writes to
-// its live tree left it (liveTree), and its stored updates as they were, and the reopen marks it
-// owing a settlement instead (docs.MarkReopenOwedAskDocuments). The settlement the resumption
-// after the reopen arms opens the block's ask, credited to the recorded author, and the text an
-// agent reads shows it open.
 func TestAnAskBlockWithNoRowIsResolvedWhileClosedAndOpensAtTheReopen(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := newClosedSettlementHandler(t)

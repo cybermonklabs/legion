@@ -116,8 +116,6 @@ func requireCarriedApproval(t *testing.T, ask carriedAsk, review model.ArtifactR
 	}
 }
 
-// A request on a document a human approved at an earlier version names that approval: the version
-// he approved, when, and that it was him.
 func TestARequestOnAnApprovedDocumentCarriesTheApproval(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -136,8 +134,6 @@ func TestARequestOnAnApprovedDocumentCarriesTheApproval(t *testing.T) {
 	requireCarriedApproval(t, readCarriedAsk(t, handler, ask.ID), review)
 }
 
-// A first request, on a document nobody has approved, carries no approved key: not a null value,
-// no key at all.
 func TestAFirstRequestCarriesNoEarlierApproval(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -159,8 +155,6 @@ func TestAFirstRequestCarriesNoEarlierApproval(t *testing.T) {
 	}
 }
 
-// Two humans approved at different versions: the request names the newest approval, whoever gave
-// it, and a later request for changes, which approves nothing, does not displace it.
 func TestARequestCarriesTheNewestApprovalWhoeverGaveIt(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -183,8 +177,6 @@ func TestARequestCarriesTheNewestApprovalWhoeverGaveIt(t *testing.T) {
 	requireCarriedApproval(t, requestApproval(t, handler, issue.PrimaryArtifactID), bobs)
 }
 
-// A version that moves the open request rewords it to the new version and re-encodes its whole
-// approval, so the earlier approval it carries survives the move unchanged.
 func TestAVersionMoveKeepsTheCarriedApproval(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -407,14 +399,6 @@ func requireCarriedByTheAttributeCase(t *testing.T, handler http.Handler, artifa
 	}
 }
 
-// A person's answer is held once, on the ask's node, and writes one version, which changes only
-// the server-owned attributes of the ask's block - its state, who answered and when - and never the
-// answer's words (R3). So his answer to a block the agent wrote since his approval writes that
-// version and carries nothing: the approval stays where it stood, stale, since the blocks
-// themselves are a change he did not approve. Once he approves the version holding the answered
-// block, his change of the answer and the resolution of the other block write the versions of
-// their state, which R5's case carries his approval across: no approval request is opened, and
-// no stored version holds an answer's words.
 func TestAnAnswerWritesOneVersionOfItsStateAndTheApprovalIsCarriedAcrossIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
@@ -461,13 +445,6 @@ func TestAnAnswerWritesOneVersionOfItsStateAndTheApprovalIsCarriedAcrossIt(t *te
 	}
 }
 
-// R3 and R5's turn rule: a person's answer, resolve or decline of an ask writes one version,
-// whose only change from the version an open approval request names is in the server-owned
-// attributes of the ask's block, every block agreeing with its node. So a request that waits on
-// the person moves to that version and still waits on the person, requested at it, and the move's
-// ask.edited is quiet and notifies nobody (docs.MoveApprovalAsk, by the test R5's carry case makes).
-// The reopen's settlement keeps the turn by the same rule
-// (TestAReopenKeepsTheRequestWithThePersonWhenItsVersionDiffersOnlyInTheAskAttributes).
 func TestAnAnswerAResolveAndADeclineLeaveAnApprovalRequestWithThePerson(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
@@ -529,11 +506,6 @@ func TestAnAnswerAResolveAndADeclineLeaveAnApprovalRequestWithThePerson(t *testi
 	}
 }
 
-// An agent's edit through the edits route versions the document in its own transaction, and a
-// person's answer given just before it reaches that version only as its block's kept state - its
-// state, who answered and when (R3) - never its words. So the version the edit writes holds the edit and no answer's words, and the edit, inside
-// another block's question, supersedes the approval as any further character does (R5: "A write
-// that changes one further character supersedes the approval as it does today").
 func TestAnAgentEditBesideAnAnswerSupersedesTheApprovalAndItsVersionHoldsNoAnswer(t *testing.T) {
 	t.Parallel()
 	handler, _, documents := settlingCarryDocuments(t, pastTheRun)
@@ -567,15 +539,6 @@ func versionMarkdown(t *testing.T, handler http.Handler, artifactID string, numb
 	}](t, version).Markdown
 }
 
-// Stale, then restored: the agent rewords a block the human answered. The human answered the first
-// block, whose state the answer writes into the block (R3); the agent added a second, and the human
-// approved that version and answered the second block. The agent's edit of the first block's
-// question, through the edits route, versions in the route's own transaction: it shows his
-// answer's block under wording nobody decided, a further character his approval does not hold, so
-// nothing is carried (R5: "A write that changes one further character supersedes the approval").
-// Settlement then writes the decided wording back, and that version is the one he approved but for
-// what a version keeps of the second answer (its block's state, answerer and time), which carries
-// his approval by R5's case.
 func TestARewordOfAnAnsweredBlockDoesNotCarryAndTheDecidedWordingWrittenBackDoes(t *testing.T) {
 	t.Parallel()
 	handler, _, documents := settlingCarryDocuments(t, pastTheRun)
@@ -604,21 +567,6 @@ func TestARewordOfAnAnsweredBlockDoesNotCarryAndTheDecidedWordingWrittenBackDoes
 	requireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 4, 2, attributeRemovalSentence(2), nil)
 }
 
-// Stale: a server-owned attribute forged on a decided block - each of the eight a block of the
-// release before held (pmdoc.ServerAttributes), forged alone - in a version a person approved
-// the document before. The human answered the first block, whose state the answer writes into the
-// block (R3); the agent added a second, and the human approved that version and answered the
-// second block. A browser's socket edit then puts a value on the first block, and the agent
-// names a version, in the route's own transaction, before settlement runs, while a process of the
-// release before serves: the one fleet whose version writes keep every attribute a version can
-// store, since on a fleet of one build a version written before settlement takes the answer's
-// words off (docs' storableVersionTree). That version's block shows a state its row does not hold,
-// so it does not agree with its node and nothing is carried (R5: "Every ask of the document must
-// still agree with its node"). Once the release before's process has left, settlement writes the
-// block's kept state from its node over the forgery, and that version is the one he approved but
-// for what a version keeps of the second answer, which carries his approval by R5's case; for
-// `invalid`, which no rendering writes and no version write takes off, settlement's repair changes
-// no markdown and versions nothing, so the approval stays stale.
 func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -732,10 +680,6 @@ func settledWithoutVersion(t *testing.T, database *store.Store, documents *docs.
 	waitUntil(t, "the document's settlement to commit (its pending-settlement row gone)", func() bool { return !owed() })
 }
 
-// Stale: the agent changed a paragraph outside the blocks after his approval and before his answer.
-// The paragraph edit supersedes the approval as any further character does (R5), and the answer,
-// which writes one version of its block's state alone (R3), changes nothing of that: the approval
-// stays stale.
 func TestAParagraphEditBeforeTheAnswerDoesNotCarry(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
@@ -749,9 +693,6 @@ func TestAParagraphEditBeforeTheAnswerDoesNotCarry(t *testing.T) {
 	requireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "stale")
 }
 
-// Approved: answers by humans other than the approver - here alice's answer to one block and bob's
-// own to the other, on a document only bob approved - write the versions of their blocks' state
-// alone (R3), and R5's case carries his approval across them, whoever answered.
 func TestAnswersByHumansOtherThanTheApproverWriteTheirStatesVersionsAndTheApprovalIsCarried(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
@@ -771,9 +712,6 @@ func TestAnswersByHumansOtherThanTheApproverWriteTheirStatesVersionsAndTheApprov
 	}
 }
 
-// Changes requested: the answerer's latest review of the document asks for changes, and his answer
-// writes one version of its block's state alone (R3), which carries nothing: the request for
-// changes stands and nothing is approved.
 func TestAnAnswerByAHumanWhoseLatestReviewRequestsChangesDoesNotCarry(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
@@ -787,9 +725,6 @@ func TestAnAnswerByAHumanWhoseLatestReviewRequestsChangesDoesNotCarry(t *testing
 	requireNoCarry(t, handler, issue.PrimaryArtifactID, 2, "changes_requested")
 }
 
-// Changes requested: a second human asked for changes after the answerer's approval, and the
-// answer writes one version of its block's state alone (R3), which carries nothing: the request
-// for changes stands and nothing is approved over it.
 func TestAnAnswerAfterAnotherHumanRequestedChangesDoesNotCarry(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
@@ -803,16 +738,6 @@ func TestAnAnswerAfterAnotherHumanRequestedChangesDoesNotCarry(t *testing.T) {
 	requireNoCarry(t, handler, issue.PrimaryArtifactID, 2, "changes_requested")
 }
 
-// The human deletes a block he answered, whose document he then approved, and the agent inserts it
-// again with its id and wording. Its row stays answered - settlement retracts only an open ask -
-// and his answer wrote one version, its block's kept state (R3), which he approved. The agent's
-// insert writes the block as an agent writes it, with none of the server-owned attributes, so that
-// version differs from the approved one in those alone: R5's case carries his approval to it.
-// Settlement then writes the block's kept state back, from its ask's node, which is the approved
-// version's text byte for byte, and the approval is carried to that version too; the delete's
-// version carried nothing. An agent reading the text reads his answer on the block again, rendered
-// from the store. The agent cannot make the delete itself: no agent takes a person's answered
-// decision out of a document, so its delete is refused and writes no version.
 func TestADeletedAndRestoredAnsweredBlockIsApprovedOnceItsTextIsTheApprovedText(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
@@ -864,13 +789,6 @@ func TestADeletedAndRestoredAnsweredBlockIsApprovedOnceItsTextIsTheApprovedText(
 	}
 }
 
-// A record copy of the spec holds the spec's block as a copy of its ask, which keeps naming its
-// source on its opener for one release (copied_from and copied_from_document, whatever the source's
-// state) beside its block node's copied_from tuple; an agent reading the copy's text reads the block
-// as a copy of the spec's ask, rendered from the store. The human approved both documents; his
-// answer to the spec's ask writes one version of each, which changes only the server-owned
-// attributes of its block (R3), so R5's case carries each approval to it, and the copy's text then
-// shows his answer on its block.
 func TestAnAnswerThroughACopysSourceWritesOneStateVersionOfEachDocumentAndCarriesBothApprovals(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
@@ -901,13 +819,6 @@ func TestAnAnswerThroughACopysSourceWritesOneStateVersionOfEachDocumentAndCarrie
 	requireCarriedByTheAttributeCase(t, handler, copied, "alice", copyLatest, copyAnswered)
 }
 
-// The version write that carries an approval writes one ask's parts twice: it moves the open
-// request to the new version, which rewords its question, and the carry then answers it. The
-// second plan reads the rows the first queued, so each write is a revision of its own: the
-// question moves to revision 2 and the answer arrives at revision 3, and the question's part
-// records the time of the rewording that moved it, not the time of the answer. The version is the
-// agent's undo of its own edit, which holds the approved text (docs.restoresApprovedText); the
-// document holds no ask block, so no answer's version carries here.
 func TestTheCarrysAnswerAndTheRequestsMoveTakeARevisionEach(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
@@ -950,11 +861,6 @@ func requestApprovalWithVerification(t *testing.T, handler http.Handler, artifac
 	}](t, requested).Ask
 }
 
-// A request that covers a spec and its issue's Verification document is answered only once both
-// stand approved at the versions it names. A carry on the spec - here the version that undoes the
-// agent's edit, which holds the approved text (docs.restoresApprovedText) - writes the spec's
-// review in the human's name and leaves the request open, because nobody has approved the
-// Verification document; his approval of that document then answers the request, reviewing both.
 func TestACarryOnOneDocumentOfATwoDocumentRequestLeavesItOpen(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -990,10 +896,6 @@ func TestACarryOnOneDocumentOfATwoDocumentRequestLeavesItOpen(t *testing.T) {
 	}
 }
 
-// The mirror: the spec already stands approved at the version the request names, so a carry on
-// the Verification document - the version undoing the agent's edit to it, which holds the text he
-// approved - answers that request in the same transaction, as a carry on a one-document request
-// does.
 func TestACarryOnTheVerificationDocumentAnswersTheRequestWhenTheSpecStandsApproved(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)

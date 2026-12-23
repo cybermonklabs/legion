@@ -96,8 +96,6 @@ func documentMention(t *testing.T, handler http.Handler, reference, artifactID, 
 	return model.GraphEdge{}
 }
 
-// The references route answers a document's mention with the excerpt stored when the mention was
-// indexed, so it reads no document to cut one.
 // If this test fails because it is brittle, delete it.
 func TestReferencesServeTheStoredExcerptWithoutReadingTheDocument(t *testing.T) {
 	t.Parallel()
@@ -123,9 +121,6 @@ func TestReferencesServeTheStoredExcerptWithoutReadingTheDocument(t *testing.T) 
 	}
 }
 
-// Each excerpt indexed when a version is written is the block the route cut from the rendered
-// document: a heading, a list item and a paragraph, from a spec seeded at issue creation and
-// again from the version an edit writes.
 // If this test fails because it is brittle, delete it.
 func TestAnIndexedExcerptIsTheBlockTheRouteServedForEachBlockKind(t *testing.T) {
 	t.Parallel()
@@ -175,10 +170,6 @@ func TestAnIndexedExcerptIsTheBlockTheRouteServedForEachBlockKind(t *testing.T) 
 	}
 }
 
-// A mention indexed before excerpts were stored (every row migration 0092 found) holds none, so
-// the route answers it with the document's name until the reconciliation stores the excerpt the
-// rendered document gives it; once stored, a tick finds nothing to do. The document's blocks are
-// left unindexed, as the block index has not reached it, so the document's own mention is listed.
 // If this test fails because it is brittle, delete it.
 func TestTheReconciliationStoresTheExcerptOfAMentionIndexedWithout(t *testing.T) {
 	t.Parallel()
@@ -210,11 +201,6 @@ func TestTheReconciliationStoresTheExcerptOfAMentionIndexedWithout(t *testing.T)
 	}
 }
 
-// A version written by the binary a deploy replaces stores no excerpt, so its mentions keep the
-// previous version's block until MarkStaleExcerpts marks them owed. The references route must not
-// serve that stale payload: it falls back to the document's name until the reconciliation records
-// the edited document's block. That older binary indexes no blocks either, so the document's own
-// mention is listed.
 // If this test fails because it is brittle, delete it.
 func TestAnOwedEditedExcerptFallsBackToTheDocumentNameUntilReconciled(t *testing.T) {
 	t.Parallel()

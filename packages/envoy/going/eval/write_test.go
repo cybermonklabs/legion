@@ -29,13 +29,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// TestTheSeededStoreHoldsTheSeed writes the committed seed into an empty database and reads it
-// back as Dispatch stores it: each issue's fields, its close and its claim at the seed's own times,
-// its spec at version 1 (empty where the seed gives it no text), each blocks and relates link, each
-// ask with its answer and its opening event, each comment with its event, each message and file,
-// and the project counters a server's next write takes. Each closed issue reopens as the reopen
-// route reopens it. A second write leaves the store as it is, and a database holding another
-// project is refused.
 // If this test fails because it is brittle, delete it.
 func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 	ctx := context.Background()
@@ -376,11 +369,6 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 	}
 }
 
-// TestASeededClaimNamesItsHolderByTitle reads each claim of the seeded store as the command bar's
-// agent reads it, through the issue read of a server over that store (GET /api/v1/issues/{key}):
-// the claim's actor is its session, with the session's title on the roster in its origin, as a
-// real claim carries the title its session stamped. So the agent names the holder by its title,
-// such as "Implementer of DEMO-15", where a claim that named only the id led it to the id.
 func TestASeededClaimNamesItsHolderByTitle(t *testing.T) {
 	ctx := context.Background()
 	seed, err := LoadSeed(Files)

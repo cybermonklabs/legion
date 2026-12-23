@@ -7,18 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A merge that GitHub made before the run began counts for no leave of that run
-// (dispatch://INFRA-5910 D6, v16), also where the run leaves before its first phase and is then set
-// done. LEGION-209, a child of the running LEGION-208, starts its run and links acme/deploy#6990,
-// which GitHub merges during that run; the first read of the link records the merge. A person moves
-// LEGION-209 to the backlog and back to todo: its next run clears the merged row, and the read of
-// the link that the clear queues records nothing of it (D3, v17). A person then moves it to the
-// backlog before the new run starts its first phase, which leaves the record at phase done, and
-// then sets it done: no check opens, as on main, where the clear deleted the merge for good.
-//
-// The fault it catches: a read the clear queued that records the merged pull request again, under
-// which the done after the park opens the check of the run before's merge, since the record holds
-// no start of the new run and the issue stands past admitted (madeInRun).
 func TestALinkedMergeOfAnEarlierRunOpensNoCheckWhenTheNextRunLeavesBeforeItsFirstPhase(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"

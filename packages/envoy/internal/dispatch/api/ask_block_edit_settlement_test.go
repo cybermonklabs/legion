@@ -175,8 +175,6 @@ func issueAskEvents(t *testing.T, handler http.Handler, issueKey string) []askEv
 const transportAsk = ":::ask{#decision urgency=\"high\" multiple=\"false\"}\nWhich transport?\n\n" +
 	"- REST: Matches the platform\n- gRPC: Adds streaming\n:::\n"
 
-// A block ask keeps its text in two places: the ask row and the `:::ask` block. An edit writes
-// both, so the next settlement agrees with the row and leaves it alone (LEGION-265).
 func TestEditedBlockAskSurvivesTheNextDocumentSettlement(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -229,8 +227,6 @@ func TestEditedBlockAskSurvivesTheNextDocumentSettlement(t *testing.T) {
 	}
 }
 
-// Acceptance 8: the ask's wording is part of the document, so an edit versions it once, crediting
-// the session that edited - never the room's last actor.
 func TestEditedBlockAskWritesOneVersionCreditingTheEditor(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
@@ -266,11 +262,6 @@ func TestEditedBlockAskWritesOneVersionCreditingTheEditor(t *testing.T) {
 	}
 }
 
-// A block ask's edit writes its document inside the handler's transaction, so the events that
-// write produced - an anchor moved under a comment, here - belong to the ledger, and the
-// handler's own ask.edited follows them. A reader watching the live stream applies them in that
-// order: the refreshed anchor, then the question it moved under. Both reach the stream from one
-// commit, and nothing may publish before it.
 // If this test fails because it is brittle, delete it.
 func TestAnEditedBlockAskPublishesItsDocumentEventsBeforeItsOwn(t *testing.T) {
 	t.Parallel()
@@ -327,8 +318,6 @@ func TestAnEditedBlockAskPublishesItsDocumentEventsBeforeItsOwn(t *testing.T) {
 	}
 }
 
-// Acceptance 7, refused half: an option label carrying ": " cannot round-trip through the
-// block's `Label: Description` line, so the edit is refused whole - no row, block or version.
 func TestEditBlockAskRefusesAnOptionLabelTheBlockCannotCarry(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -359,13 +348,6 @@ func TestEditBlockAskRefusesAnOptionLabelTheBlockCannotCarry(t *testing.T) {
 	}
 }
 
-// A spec whose text a renderer might rewrite keeps the caller's bytes, and anchoring a comment in
-// it, the route that snapshots a version, records none. Each paragraph is one the escape rules
-// could misjudge: a block-final backslash, citation-style links with paired brackets - alone,
-// split by formatting or a code span, and beside another link - a label beginning `::`, a heading
-// and table cells holding what would open a block at a line's start. Rewriting any of them would
-// change the document's canonical markdown, minting a version on the next anchor or edit and
-// staling the approval of a spec whose words nobody touched.
 func TestAnchoringInASpecWhoseTextARendererMightRewriteWritesNoVersion(t *testing.T) {
 	t.Parallel()
 	handler, database := blockAskHandler(t)
@@ -412,9 +394,6 @@ func storeLatestVersionMarkdown(t *testing.T, database *store.Store, artifactID,
 	}
 }
 
-// A question's single newline is carried as a hard break, and the line after one read as a block
-// marker - a setext underline, a tilde fence, an HTML block opener, a table delimiter row - so
-// the block refused it. The renderer escapes each now and the route carries the question written.
 func TestEditBlockAskCarriesAQuestionWhoseLineLooksLikeABlock(t *testing.T) {
 	t.Parallel()
 	for _, question := range []string{
@@ -452,10 +431,6 @@ func TestEditBlockAskCarriesAQuestionWhoseLineLooksLikeABlock(t *testing.T) {
 	}
 }
 
-// Acceptance 7, accepted half: everything the block can carry is accepted, normalised exactly as
-// the block parses it back - a description-less option renders as a bare label, a single newline
-// survives as a line break, surrounding whitespace is trimmed rather than refused, and a code span
-// is code in the block, which the row reads as its text (INFRA-4345 R4).
 func TestEditBlockAskAcceptsWhatTheBlockCanCarry(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -494,8 +469,6 @@ func TestEditBlockAskAcceptsWhatTheBlockCanCarry(t *testing.T) {
 	}
 }
 
-// Acceptance 5: a retract by a session is a decision, not a settlement artefact, so no later
-// settlement reopens it.
 func TestRetractedBlockAskSurvivesTheNextDocumentSettlement(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -522,8 +495,6 @@ func TestRetractedBlockAskSurvivesTheNextDocumentSettlement(t *testing.T) {
 	}
 }
 
-// The legacy marker for a settlement-written retraction is its reason, so a caller may not write
-// one that reads like it and be restored the next time the document settles.
 func TestResolveBlockAskRefusesTheSettlementReason(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -564,11 +535,6 @@ func removeBlockAsABrowserDoes(t *testing.T, documentService *docs.Service, arti
 	peer.barrier(t)
 }
 
-// Acceptance 5, second half: when the block leaves the document, settlement retracts its ask in
-// its own name, and undoing the deletion brings the ask back. A person deleting the block in
-// their editor is what takes it out of the document, since the edits route refuses a batch whose
-// result drops a block an open ask points at (R5 of dispatch://INFRA-1520,
-// TestAnEditDroppingABlockAnOpenAskPointsAtIsRefused).
 func TestBlockRemovedFromTheDocumentRetractsAsTheSystemActorAndUndoRestores(t *testing.T) {
 	t.Parallel()
 	handler, _, documentService := blockAskHandlerWithDocuments(t)
@@ -607,8 +573,6 @@ func TestBlockRemovedFromTheDocumentRetractsAsTheSystemActorAndUndoRestores(t *t
 	}
 }
 
-// Acceptance 6: the revision a human reads is the revision they answer, whatever the document
-// does in between.
 func TestAnsweringAfterAnEditAndSettlementSucceeds(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -631,8 +595,6 @@ func TestAnsweringAfterAnEditAndSettlementSucceeds(t *testing.T) {
 	}
 }
 
-// Acceptance 3: the document is still the way a human or `dispatch doc-edit` rewords a block ask,
-// and the row follows it, credited to that editor.
 func TestDocumentEditOfAnAskBlockStillUpdatesTheRow(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -671,9 +633,6 @@ func TestDocumentEditOfAnAskBlockStillUpdatesTheRow(t *testing.T) {
 	}
 }
 
-// Editing takes the document's locks after the ask row while settlement takes them the other way
-// round. They are ordered by the owner row both hold first; if that ever stops being true this
-// deadlocks rather than fails, so it runs under its own deadline.
 // If this test fails because it is brittle, delete it.
 func TestConcurrentBlockAskEditsAndSettlementsDoNotDeadlock(t *testing.T) {
 	t.Parallel()
@@ -723,10 +682,6 @@ func TestConcurrentBlockAskEditsAndSettlementsDoNotDeadlock(t *testing.T) {
 	}
 }
 
-// An ask block written through the document carries formatting the ask row cannot hold: the row
-// is `nodeText`, plain. An edit that names only the urgency must leave every one of those
-// characters, and the links among them, exactly where they were - rebuilding the body from the
-// row would flatten them (LEGION-265 review, PROBE B).
 func TestUrgencyOnlyEditLeavesTheQuestionsFormattingAlone(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -755,8 +710,6 @@ func TestUrgencyOnlyEditLeavesTheQuestionsFormattingAlone(t *testing.T) {
 	}
 }
 
-// The inner paragraph a human's comment is anchored to keeps its block id through an edit that
-// does not rewrite it, so the anchor stays attached (LEGION-265 review, PROBE D).
 func TestUrgencyOnlyEditLeavesAnAnchoredCommentAttached(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -794,9 +747,6 @@ func TestUrgencyOnlyEditLeavesAnAnchoredCommentAttached(t *testing.T) {
 	}
 }
 
-// An idempotent retry re-sends the whole ask. A field it names but does not change is not
-// rewritten: rebuilding nodes that already say the same thing would mint fresh inner block ids
-// and orphan the anchors inside them for no change at all (LEGION-265 review round 3, P3-1).
 func TestIdempotentBlockAskEditRewritesNothing(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -852,11 +802,6 @@ func TestIdempotentBlockAskEditRewritesNothing(t *testing.T) {
 	}
 }
 
-// An options edit that keeps what a person wrote under an option splices that item, which the
-// list's own markdown spaces, into a list the parser built. Get the spread wrong and the block's
-// markdown stops reading back as the block, which leaves the ask reading as changed to the next
-// write and marks it `invalid` at the next settlement. Neither happens: the settlement after the
-// edit rewrites nothing and the ask keeps the options the edit sent.
 func TestAskBlockOptionsEditKeepingContentSettlesUnchanged(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -901,14 +846,6 @@ func TestAskBlockOptionsEditKeepingContentSettlesUnchanged(t *testing.T) {
 	}
 }
 
-// A browser can leave a decision whose question is empty and which holds a second bullet list.
-// An ask edit carrying a question repairs the question, and keeps both lists: the block it leaves
-// still reads as no decision, and what it parses back to joins the options of both lists. The row
-// keeps the options it was indexed with - settlement leaves the row of a block it cannot read as
-// it was, so a row given that reading would offer a person options read out of a stray list until
-// somebody repairs the block - while the question and the urgency the edit named are written. It
-// keeps them whichever fields the request named: a repair that sends the options beside the
-// question sends that joined reading, the only options such a block accepts.
 func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service

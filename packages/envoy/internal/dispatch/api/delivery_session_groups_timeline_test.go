@@ -87,9 +87,6 @@ func (body groupsTimeline) parentAgents() map[string]string {
 	return agents
 }
 
-// TestTimelineShowsAGroupAsTheParentAgentOfItsSessionsPRs: a saved group becomes the Parent agent
-// of every pull request whose first session it holds, in the pull requests, the facet counts, the
-// colours, the facet filter and the measures, while the Session facet keeps each session apart.
 func TestTimelineShowsAGroupAsTheParentAgentOfItsSessionsPRs(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -135,8 +132,6 @@ func TestTimelineShowsAGroupAsTheParentAgentOfItsSessionsPRs(t *testing.T) {
 	}
 }
 
-// TestDeletingAGroupRestoresItsSessionsOwnValues: once its group is gone, each session's pull
-// request shows the session by its title again.
 func TestDeletingAGroupRestoresItsSessionsOwnValues(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -151,9 +146,6 @@ func TestDeletingAGroupRestoresItsSessionsOwnValues(t *testing.T) {
 	}
 }
 
-// TestALaterSessionTakingAGroupsNameStandsApart: a session that takes a group's name as its title
-// after the group was named, without being in it, shows with its id beside the title, so the
-// group and the session count apart.
 func TestALaterSessionTakingAGroupsNameStandsApart(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -172,8 +164,6 @@ func TestALaterSessionTakingAGroupsNameStandsApart(t *testing.T) {
 	}
 }
 
-// TestGroupedMeasuresMatchTheTimelines: the measures route, read for a group's filter, answers what
-// the timeline carries for the same query, as for every other facet.
 func TestGroupedMeasuresMatchTheTimelines(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -9,20 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// AgentActionResponse is what four of the agent door's six agent actions answer — the
-// controller's stop, retry, suspend and resume (stopAgent, retryAgent, suspendAgent, resumeAgent):
-// the claim's state after the request, read from its machine's published view as every operator
-// request on an agent reads it (claimRequest).
-//
-// SuspendedBy and SuspensionHeldBy say who holds a suspension over the agent: `controller` for
-// one the controller placed, which its own resume lifts, and `operator` for the operator's, which
-// only the operator lifts (suspendedByOperator). These four routes are the one session-facing
-// surface that names a suspender. The state does not, and must not: a session parses the state
-// with the schema of its own plugin's contract, and a key added there refuses the whole state in
-// every pod whose plugin predates the stranded-claim reading (StrandedClaim). Only a plugin at the
-// contract that added these routes calls them, so no reader of this body predates the keys that
-// contract gave it; `phaseNotRestarted` came later, with the claim start entry, and a plugin below
-// that entry is served the body without it (shapeAnswer).
 type AgentActionResponse struct {
 	State             string `json:"state"`
 	Claim             string `json:"claim,omitempty"`

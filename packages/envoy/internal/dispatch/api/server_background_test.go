@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// The background wait holds for the work a request left running past its client (detached): a
-// broadcast's remaining deliveries, a keyed write's handler. Production shutdown calls it before
-// it closes the database pool, so a wait that skipped them would close the pool under a worker
-// still writing.
-//
-// A server with no Store dials nothing and reads nothing (register): all it runs is the mention
-// sender's claim refresh and the worker the row detaches, each on a goroutine it starts itself. So
-// the row runs in a testing/synctest bubble, and the absence is proven on the bubble's clock.
 func TestTheBackgroundWaitHoldsForWorkARequestLeftRunning(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
@@ -57,9 +49,6 @@ func TestTheBackgroundWaitHoldsForWorkARequestLeftRunning(t *testing.T) {
 	})
 }
 
-// The background wait holds for every live socket's handler, and so every subscription it ran,
-// until the socket ends: production shutdown waits for it before it closes the database pool,
-// which a subscription still reading would otherwise lose under it.
 // If this test fails because it is brittle, delete it.
 func TestTheBackgroundWaitHoldsForAnOpenLiveSocket(t *testing.T) {
 	t.Parallel()
@@ -72,9 +61,6 @@ func TestTheBackgroundWaitHoldsForAnOpenLiveSocket(t *testing.T) {
 	testwait.Receive(t, "the background wait's return once the live socket closed", waited)
 }
 
-// The background wait holds for the event stream relay while an events subscription reads it, and
-// returns once that subscription leaves: the relay's generation stops with its last subscriber,
-// so nothing of it is left for the lifetime to end.
 // If this test fails because it is brittle, delete it.
 func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 	t.Parallel()
@@ -101,8 +87,6 @@ func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 	})
 }
 
-// The background wait holds for the delivery hub while a view reads it, and returns once that
-// view closes: the hub's generation stops with its last view.
 // If this test fails because it is brittle, delete it.
 func TestTheBackgroundWaitHoldsForTheDeliveryHub(t *testing.T) {
 	t.Parallel()
@@ -130,10 +114,6 @@ func backgroundWaitBlockedIn(t *testing.T, served *server, in, still string) <-c
 	return waitParkedIn(t, "the background wait", served.waitBackground, in, still)
 }
 
-// A server with no lifetime is refused where it is built, not left running the hub, the relay and
-// every live socket on a context that never ends: each would outlive the process's shutdown, or
-// the test that built it, and the background wait would never return once a subscription had
-// started the relay.
 func TestRegisterRefusesANilLifetime(t *testing.T) {
 	t.Parallel()
 	defer func() {

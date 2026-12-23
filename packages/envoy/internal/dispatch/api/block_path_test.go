@@ -132,12 +132,6 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	}
 }
 
-// The position is one derived field of a comment's or ask's read, so a document Dispatch cannot
-// read leaves the read standing: 200, no anchor_block, and anchor_block_error saying why. Each
-// case reads through a second server on the same database, where the document's room is not
-// resident, so the read goes to its store: one that cannot load it (a persistence outage), one
-// whose live tree leaves the schema, or one whose live tree holds an element this build does not
-// know.
 func TestCommentAndAskReadsStandWhenTheAnchorDocumentCannotBeRead(t *testing.T) {
 	t.Parallel()
 	writer, database, _ := newTestServer(t, testServerOptions{})
@@ -190,11 +184,6 @@ func TestCommentAndAskReadsStandWhenTheAnchorDocumentCannotBeRead(t *testing.T) 
 	}
 }
 
-// A room fails with the cause that failed it, and a writer whose client went away during its
-// commit fails the room with a cause that holds context.Canceled. That cancellation is the
-// writer's, so a live read of the same document still answers 200 without the position, while a
-// read whose own request has gone away fails. The two reads meet the same error; only the request
-// differs.
 func TestAnAnchoredReadDecidesCancellationByItsOwnRequest(t *testing.T) {
 	t.Parallel()
 	writer, database, _ := newTestServer(t, testServerOptions{})
@@ -243,14 +232,6 @@ func TestAnAnchoredReadDecidesCancellationByItsOwnRequest(t *testing.T) {
 	}
 }
 
-// A comment's or ask's anchor_block_error names a document error as the block route answers the
-// same error, since both reads place one block and writeHandlerError serves the route's error. A
-// failed room is DOC_SERVICE_UNAVAILABLE on both, whatever failed it: both take that code before
-// any branch that reads a cause, so the cause another operation failed the room with - settlement's
-// schema refusal, an error that wraps a closed issue's refusal, or an error that would name an
-// invalid operation or a missing block on its own - never becomes this request's answer, and the
-// room serves the document again once it is evicted. A live tree outside the schema is DOC_SCHEMA
-// on both, and any other failure INTERNAL.
 func TestAnAnchoredReadNamesADocumentErrorAsTheBlockRouteDoes(t *testing.T) {
 	t.Parallel()
 	writer, database, _ := newTestServer(t, testServerOptions{})
@@ -313,9 +294,6 @@ func TestAnAnchoredReadNamesADocumentErrorAsTheBlockRouteDoes(t *testing.T) {
 	}
 }
 
-// A refusal of the caller's own write keeps its code when its reason wraps a schema refusal the
-// renderer gave, since writeHandlerError takes DOC_SCHEMA only after the refusals that name the
-// caller's input; the same refusal inside a failed room is that room's 503, which comes first.
 func TestAnAskBlockRefusalWhoseReasonIsASchemaRefusalStaysThatRefusal(t *testing.T) {
 	t.Parallel()
 	refusal := &docs.ErrInvalidAskBlock{Reason: fmt.Errorf("%w: ask \"ask-1\" renders outside the schema", docs.ErrDocSchema)}

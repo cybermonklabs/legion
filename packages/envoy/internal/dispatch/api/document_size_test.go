@@ -80,12 +80,6 @@ func requireSize(t *testing.T, read string, version model.Version, want int) {
 	}
 }
 
-// The artifact list, a document's metadata and each version's metadata say how big the stored
-// document is, so a person or a monitor can find one near the cap without the read that renders
-// it. A document 101 bytes under the cap is listed with its markdown's byte size on every route
-// that lists or reads its versions, and none of those reads renders it or loads its stored
-// history: the document service saw no render, and a load failure armed before the reads is still
-// waiting for the first read that loads the document.
 func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testing.T) {
 	t.Parallel()
 	var broken *invalidLoadOnceStore
@@ -187,10 +181,6 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 	}
 }
 
-// Every version a write answers, every version its event carries, and every version a reference
-// read lists carry the version's stored byte size: an upload's, a named version's, an edit's named
-// version and its artifact.version event, and the cited document's versions on an issue's
-// reference closure and on a document's outgoing references.
 func TestEveryVersionAWriteOrAReferenceReadAnswersCarriesItsStoredSize(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

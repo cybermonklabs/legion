@@ -1,11 +1,3 @@
-// version_schema_admission_test.go holds the routes' test of the admission by the stored schema
-// version: a version that declares a schema version this build does not read is refused by that
-// declaration before any parse, and each branch that parses a stored version then answers it as
-// the branch answers an element this build does not know.
-//
-// The test reaches each branch only through a route, the browser editor's socket or a database
-// write: it makes the table of the versions' forms itself (addVersionFormTable) and writes each
-// declaration by SQL, in the version's form row.
 package api
 
 import (
@@ -134,46 +126,6 @@ func declaredIssue(t *testing.T, handler http.Handler, project, spec string) mod
 	return decodeBody[model.Issue](t, response)
 }
 
-// TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse walks each route row of the branches
-// that parse a stored version with each variant of what the version holds and declares
-// (declaredVariants). A version that declares the schema version after this build's and holds
-// known elements alone gets the outcome of unknown content: 409 DOC_NEWER_CONTENT from the changes
-// route, a version's blocks and the reads at a cut (readCutVersion, serveArtifactVersion,
-// artifactBlocksAtTheCut, VersionAskedText, checkBlocksAtTheCut), a write that carries an approval
-// (approvedVersion), the reopen's follow (changesAskAttributesAlone, followVersion), the text
-// routes and the batch text read of an issue's documents over a history that does not load
-// (storedAskedText, documentTexts, askedTexts) and the rebuilds (RebuildDocument); and the
-// answer for unknown content from the branches that read past it: a pinned tree drawn without
-// footnote labels (footnoteParseOf), the tree of a block that the batched reference read, the
-// reference graph's read with no pin and the proposed-node read draw from its document's latest
-// version, served as it is stored where a room of this process holds the state that version was
-// written from (documentVersionAt, TextWithSchemaVersion, storedText), drawn without them too, a
-// decision's version read past the block index that stops at a version it cannot read
-// (decisionread's walker.version), a decision of a document that owes its block index left out
-// of the decisions read, and its Keep 404 TARGET_NOT_FOUND, where that document's newest version
-// cannot be read, and an ask's block there read at the version its block's row names
-// (walker.changed), a decision's link not marked stale (walker.sameWords), an approval not
-// restored (restoresApprovedText), an approval request that a reopen hands back to its agent
-// (restoresApprovedText in the keep-turn rule), a new version written from the live tree
-// (SnapshotVersion, settlement.commitVersion), the spec-form reads' unreadable finding and
-// unread records (specFormJudge.read, approvedSpecTexts, definitionJoins), a Define of a
-// decision block's words at a version of its document that sends no side question, the block's
-// wording there read as empty (blockWordingAt), and a person's Rewrite of a decision block whose
-// record keeps the ask row's wording (blockQuestion) and which fails because the block cannot be
-// read in its document (keepOptionLines). A references read of a block of a document whose block
-// index is owed, which reads the block's text at the owed version (VersionTexts.BlockText,
-// versionBlockOffsets), answers 409 BLOCK_INDEX_OWED, as it answers a version holding an element
-// this build does not know. Each of those differs from what the same known elements get declaring
-// nothing or this build's version, which each row asserts too, so a row fails where the admission
-// is taken out.
-// An unknown element gets the same outcomes by its parse, declared or not. The raw download, the
-// version JSON without blocks and the text at a cut of a version holding no ask block parse
-// nothing, and give every variant its stored bytes.
-// The background passes (the settlement's carry, the ask repair's follow, the block index's
-// window pass and its dating of a block's text, the edit notices, the stored-order check, the
-// decisions step's carry of a Keep across a renderer change and its census) are docs'
-// TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent, and the sizing census's
-// replay is TestTheSizingCensusCountsADeclaredNewerVersionUnreadable.
 func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

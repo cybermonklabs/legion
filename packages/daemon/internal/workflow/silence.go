@@ -238,13 +238,6 @@ func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact in
 	return intake.Result{}, nil
 }
 
-// BackgroundStalledWorker is whether the record shows a claim unpromptedPhaseWorker holds whose
-// session reports background work of its own running, with the stretch of reports that have each
-// said so begun more than bound ago (record.RoleClaim.ActivityBackgroundSince): a session that
-// reports at every turn's end and on each change of what it reads moves its newest report every
-// few minutes, and the work has run since the stretch began. current is the phase of the selected
-// task's step. This is the claim SilentPhaseWorker refuses for that report. The
-// `worker-background-stalled` handler and admission's tick list (admit's silentWorkers) read it.
 func BackgroundStalledWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
 	bound time.Duration, now time.Time,
 ) bool {

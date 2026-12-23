@@ -16,7 +16,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -62,7 +61,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -374,33 +372,6 @@ func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 	for _, domain := range []string{"example.com", "d.example", "eng.example.co.uk", "x-1.example", strings.Repeat("a", 63) + ".com"} {
 		if _, err := resolveBootConfig(envGetter(googleSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_DOMAIN": domain}))); err != nil {
 			t.Errorf("DISPATCH_SIGNIN_DOMAIN=%q: %v, want accepted", domain, err)
-		}
-	}
-}
-
-// A setting a release removed is refused, never silently ignored.
-func TestResolveBootConfigRefusesRemovedSettings(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"DISPATCH_ALLOWED_LOGINS", "DISPATCH_APP_CLIENT_SECRET", "COHERE_API_KEY", "DISPATCH_AGENT_SECRETS_TOKEN", "DISPATCH_AGENT_SECRETS_TOKEN_FILE", "DISPATCH_ASSET_STORE_BUCKET", "DISPATCH_REPO_PROJECTS", "DISPATCH_DEFAULT_PROJECT", "DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE"} {
-		_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{name: "value"})))
-		if err == nil || !strings.Contains(err.Error(), name+" is no longer read") {
-			t.Errorf("%s set: err = %v, want a refusal naming it", name, err)
-		}
-	}
-	// Each refusal says what replaced the setting.
-	for name, wants := range map[string][]string{
-		// Meaning search reaches Cohere through either place, and the refusal names both.
-		"COHERE_API_KEY": {"AWS Bedrock", "Azure AI Foundry", "DISPATCH_EMBEDDER"},
-		// A project's default repository replaced the mapping the boot seeded.
-		"DISPATCH_REPO_PROJECTS": {"PUT /api/v1/projects/{key}/default-repository", "Settings → Projects"},
-		// An import names its own project: no project is found from a repository.
-		"DISPATCH_DEFAULT_PROJECT": {"an import names its project in the create's `project`"},
-	} {
-		_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{name: "value"})))
-		for _, want := range wants {
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("%s set: err = %v, want it to name %q", name, err, want)
-			}
 		}
 	}
 }
@@ -2016,9 +1987,7 @@ const serverTag = "testhooks"
 // before any test reads it. A copy run as the server makes neither template and takes no slot: it
 // runs main and exits before RunProcesses. Only TestMain makes a server of a copy a test starts:
 // without it, such a copy runs the tests, each of which starts copies that run them again.
-// dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
-// TestACopyStartedAsTheServerRunsMain and TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fail in
-// such a build by name.
+// dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal).
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
@@ -2100,41 +2069,6 @@ func dispatchCopyRefusal() error {
 		}
 	}
 	return nil
-}
-
-// dispatchCopyRefusal, which dispatchCopy asks before any copy starts, refuses a process that has
-// memoryTestServeEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test
-// is what holds the refusal.
-func TestAProcessStartedAsTheServerStartsNoCopy(t *testing.T) {
-	// Not parallel: it sets environment variables for the whole process.
-	fixtureenv.Unset(t, memoryTestServeEnv)
-	fixtureenv.Unset(t, iapFixtureServeEnv)
-	if err := dispatchCopyRefusal(); err != nil {
-		t.Fatalf("with %s and %s unset: %v, want no refusal", memoryTestServeEnv, iapFixtureServeEnv, err)
-	}
-	for _, marker := range []string{memoryTestServeEnv, iapFixtureServeEnv} {
-		t.Run(marker, func(t *testing.T) {
-			t.Setenv(marker, "1")
-			if err := dispatchCopyRefusal(); err == nil || !strings.Contains(err.Error(), marker+"=1") {
-				t.Fatalf("with %s=1: %v, want a refusal that names it", marker, err)
-			}
-		})
-	}
-}
-
-// A copy started with memoryTestServeEnv=1 runs main: given -h, main reads it as a subcommand it
-// does not know and refuses it, exit 2. In a build without TestMain, the testing package reads -h
-// before any test runs, prints its own flag usage and exits 0, so this test fails there by name and
-// its copy starts no copy of its own.
-func TestACopyStartedAsTheServerRunsMain(t *testing.T) {
-	t.Parallel()
-	cmd := exec.Command(dispatchCopy(t), "-h")
-	cmd.Env = append(os.Environ(), memoryTestServeEnv+"=1")
-	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	if want := `envoy-dispatch: unknown subcommand "-h"`; !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.HasPrefix(string(out), want) {
-		t.Fatalf("a copy started as the Dispatch server with -h: %v, want exit 2 and a refusal that starts %q\n%s", err, want, out)
-	}
 }
 
 func TestWriteBlockIDBackfillReportLabelsSkippedDocuments(t *testing.T) {

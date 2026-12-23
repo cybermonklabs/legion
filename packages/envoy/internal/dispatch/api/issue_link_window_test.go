@@ -23,32 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A link an issue write adds to a pull request's URL is the first source of that pull request's
-// issue, and the merge window ranks a pull request by its issue, so a change of an issue link is
-// an event the window judges again on. The pull request's head row stores none of the other facts
-// its attribution reads (its body, its commit messages, its
-// head repository), so the link reaches the row through one read of the pull request through the
-// App (delivery.Attributor.RefreshPullRequestHead), and until that read the row keeps the issue its
-// last read gave it.
-//
-// Through the issue PATCH route, with the window's reconcile running as the server runs it (a
-// complete pass at its start, then a refresh on each wake of delivery.MergeWindowRefreshChannel)
-// and no GitHub event after the link: S (#401) names the highest of three issues on the board in
-// its title and holds T (#402, of the middle one), whose change conflicts with S's. The lowest
-// issue then links S. The link wakes the refresh of the repository, which reads S, and S alone,
-// once, with an installation token. While that read is held, S's row keeps its highest issue,
-// which the results and the timeline read, and the window, which the read is owed to, takes S's
-// rank as not read: it posts no new success on the issue the row held before the link, and each
-// head S's rank decides is Not judged. Once the read answers, S's row names the lowest issue and
-// the evaluator posts S held by T and T free. The
-// repository's last complete read stays the one the loop made at its start, so no periodic pass
-// made the read.
-//
-// Negative control: a link that only leaves the row unread
-// wakes nothing and is read by nothing until the delivery reconcile's next pass, which this test
-// does not run: no read of #401 begins, the row still names the highest issue, unread, and the wait
-// fails naming both. A window that takes the row's issue as read while its link's read is owed
-// posts nothing while the read is held, and the step that wants the two Not judged heads fails.
 func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -185,8 +159,6 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 	}
 }
 
-// PATCH owns the destination issue, and the moving head holds its head row while it waits for
-// that owner. PATCH still needs the parked debt row. If the head takes the debt first, both wait.
 func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	const repo = mergewindowtest.Repo

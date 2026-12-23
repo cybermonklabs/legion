@@ -122,17 +122,6 @@ var otherKindAnswers = map[string]string{
 
 const notesSlug = "notes-md"
 
-// TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne: a route that
-// reads or writes an issue's or a project's document by its slug (routeRow.DocumentOwner), given
-// the other kind of owner's key - the private project's key under /issues, its issue's key under
-// /projects - answers each caller exactly as for a key that names nothing, and leaves the private
-// project's documents as they were. Under /projects that key is sent with the slug of the issue's
-// spec and with that of a document of the issue that is not its spec (notesSlug), so a read that
-// told a project's documents from an issue's by is_primary rather than by issue_key would fail. The
-// owner is among the callers because such a key names no document of the kind of owner the path
-// names, whoever reads it. The control is each document's own path: the unlisted person gets the
-// missing answer, but for the existence-only residual (hiddenAnswerFault), and the owner's read
-// gets the document.
 func TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -202,15 +191,6 @@ func TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissing
 	}
 }
 
-// TestASlugPathOfItsOwnKindReachesItsDocument: every route that reads or writes an issue's or a
-// project's document by its slug (routeRow.DocumentOwner) reaches the document its own path names,
-// the issue's spec under /issues and the project's own document under /projects. The private
-// project's owner and the person its access list names read and write the private project's, and
-// each reader of the public project - those two, and the unlisted person at a browser and by their
-// personal token - reads the public project's, which the unlisted person also writes at a browser.
-// Each read answers 200 with the document's own sentence or id, or, for an answer that holds
-// neither (its blocks), the answer the same read by the document's id gives, so an answer about
-// another document does not pass; each write answers its route's success status.
 func TestASlugPathOfItsOwnKindReachesItsDocument(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})

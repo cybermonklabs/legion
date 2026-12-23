@@ -1,9 +1,3 @@
-// results_ci_ok_test.go holds the results read to the end of ci-ok's evidence
-// (contracts.CIOKEvidenceEnd): from that instant a ci-ok check run proves no check, since a check
-// names the job or the test target that proves it and ci-ok, which judges every job of its run,
-// names neither. So a ci-ok check run that started at or after it derives no result for a check CI
-// proves, one that started before it derives as before, and the newest of those decides at a head
-// whatever later ci-ok runs the head holds.
 package api
 
 import (
@@ -71,14 +65,6 @@ func ciOKWants(t *testing.T, what string, derived displaymodel.CheckBlock, state
 	}
 }
 
-// From the end of ci-ok's evidence on, a ci-ok check run proves nothing: one that started at the
-// end or after it derives no result, the case absent, whatever its conclusion, and so do a run of
-// another name ci-ok's job posts its verdict under and a run GitHub gives no start. One that started
-// before the end derives as before, a pass or a fail, even where it completed after the end:
-// GitHub's started_at is when the run began, and a check run carries no created_at. Where the head
-// holds both, the newest run from before the end decides, though a later run of the name has the
-// higher id: the plain ci-ok a pull request's run posts at a head it tested before keeps that pass
-// standing. Another job's run after the end derives as before.
 // If this test fails because it is brittle, delete it.
 func TestACIOKRunFromTheEvidenceEndOnDerivesNoResult(t *testing.T) {
 	t.Parallel()

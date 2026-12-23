@@ -10,7 +10,7 @@ import { movedNote, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
-import { keptWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
+import { reloadKeepingWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -32,7 +32,7 @@ import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { SendExpiredError, SendInterruptedError } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, SendExpiredError, SendInterruptedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { resetWriteStorage } from "../writes/write-storage";
 import { plainWrite, writesOf } from "../writes/write-store";
@@ -232,12 +232,7 @@ function renderSessionRow(agent: Agent, client: QueryClient): RenderResult {
 }
 
 function reloadAfterSend(dialog: RenderedDialog): QueryClient {
-  const previous = keptWrites().map((name) => [name, window.sessionStorage.getItem(name)] as const);
-  dialog.restore();
-  resetWriteStorage();
-  for (const [name, kept] of previous) {
-    if (kept !== null) window.sessionStorage.setItem(name, kept);
-  }
+  reloadKeepingWrites(dialog.restore);
   return new QueryClient();
 }
 
@@ -682,6 +677,47 @@ test("the focus goes to Done once a broadcast's answer lands", async () => {
     await afterFrameAndTasks();
     expect(screen.getByRole("button", { name: "Done" })).toHaveFocus();
   } finally {
+    createBroadcast.mockRestore();
+    getBroadcast.mockRestore();
+    dialog.restore();
+  }
+});
+
+test("the focus goes to Done once a broadcast's answer lands past the write deadline", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<BroadcastCreated>();
+  const createBroadcast = spyOn(api, "createBroadcast").mockReturnValue(answer.promise);
+  const getBroadcast = spyOn(api, "getBroadcast").mockReturnValue(new Promise(() => {}));
+  const dialog = renderDialog();
+  try {
+    await pickRecipients(user, ["Planner", "Reviewer"]);
+    await write(user, "Broadcast message", "Status, please.");
+    const send = screen.getByRole("button", { name: "Send to 2" });
+    act(() => send.focus());
+    jest.useFakeTimers();
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(SEND_DEADLINE_MS + 10_000, 5_000);
+    expect(createBroadcast).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop trying" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Broadcast message" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    expect(screen.getByRole("button", { name: "Sending…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await act(async () =>
+      answer.resolve(
+        broadcast("Status, please.", ["planner-session", "reviewer-session"], () => [])
+      )
+    );
+    await tick(2_000);
+    expect(screen.getByRole("region", { name: "Where your message went" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Done" }));
+  } finally {
+    realClock();
     createBroadcast.mockRestore();
     getBroadcast.mockRestore();
     dialog.restore();

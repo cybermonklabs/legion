@@ -40,20 +40,6 @@ func markdownCorpus(t *testing.T) []string {
 	return paths
 }
 
-// TestMarkdownRoundTripAnswersWhatTheStoreWouldHold is the route's one claim: for every document
-// of the parser's corpus, POST /api/v1/markdown/round-trip answers exactly what a document write
-// of that text stores (docs' ReplaceText). A round trip that is not the store's own would refuse
-// good Markdown wherever the two renderers differ by a byte, which is what `dispatch artifact`
-// reads the route for, so a second rendering written beside the store's is what this test fails.
-//
-// Each corpus document is written over one seed document, a text holding no typed block, in a
-// transaction that is rolled back (replacementRendering): the store's answer is the rendering the
-// write would store, and the seed still holds its own text once every document is compared, so
-// each write saw the seed alone. The ids a write mints are random, so the two renderings are
-// compared with each minted id renamed in the order it first appears (canonicalMintedIDs), a
-// renaming that is one to one, so an id repeated, dropped or moved still tells them apart. An id
-// carried over from the seed would be renamed as a minted one is, so no stored text may hold an id
-// the seed holds.
 func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -161,9 +147,6 @@ func canonicalMintedIDs(markdown, source string) string {
 	})
 }
 
-// TestMarkdownRoundTripNamesWhatTheStoreChanges is the route's answer for the texts the command
-// refuses on: text the store would change comes back changed, and text it would hold as it
-// stands comes back unchanged.
 func TestMarkdownRoundTripNamesWhatTheStoreChanges(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -193,16 +176,6 @@ func TestMarkdownRoundTripNamesWhatTheStoreChanges(t *testing.T) {
 	}
 }
 
-// The route's body limit, which is the largest text an inline upload stores and not a JSON
-// body's megabyte (markdownRoundTripLimit). The text this route is asked about is the text an
-// upload is about to send, and `dispatch artifact` refuses that upload when this route refuses
-// it, so a 413 here for a document the store itself would take would refuse an upload the store
-// takes.
-//
-// A markdown document of maxDocumentMarkdownBytes is that largest text: the upload refuses one
-// byte more (artifacts.go). Its body is longer than the text, by the object around the string
-// and by a byte for every character JSON escapes, so a megabyte of body refuses it
-// (dispatch://INFRA-1522).
 func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -463,27 +436,6 @@ func roundTripOf(t *testing.T, handler http.Handler, kind, text string, newDocum
 	return dispatchRequest(t, handler, http.MethodPost, pattern, body, "alice")
 }
 
-// TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText is the round trip's answer to text an
-// upload of a new markdown document refuses for the text alone (INFRA-4224, R3), asked as
-// `dispatch artifact` asks it for a new document, for a new document's refusals (new_document):
-// each text of roundTripRefusals is refused with the status, code and words the upload of a new
-// document refuses it with, inline (the markdown round trip against a JSON upload's content) and
-// as a file (the file round trip against a multipart upload's file part), and carries the mark of
-// a refusal of the text (contracts.TextRefusalHeader, valued textRefusalMark). `dispatch artifact`
-// and its dry run take a marked answer as the call's refusal, so they refuse it as the upload does.
-//
-// Each text is asked without new_document too, as a client asks that does not ask for a new
-// document's refusals: `dispatch artifact --force`, and a client that does not know the member.
-// That body is answered as the most permissive replacement takes the text (markdownRoundTrip),
-// since a replacement, judged against the document it replaces, need not make a new document's
-// refusals (requireReplacementAnswer). A client that refuses its upload on any failure of the
-// round trip but the route's absence is then refused no replacement the store takes.
-//
-// A body naming no text asks about the empty text, on both routes, and is answered "" with no
-// mark. A text within the limits - 9,000 list items, close below the element limit, in a spelling
-// the store changes - is answered with the markdown the store holds for it, with new_document or
-// without it, which the upload then stores, and text of whitespace alone that the seed takes is
-// answered "" either way.
 func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -614,20 +566,6 @@ func requireReplacementAnswer(t *testing.T, kind string, test roundTripRefusal, 
 	}
 }
 
-// TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementTheUploadStores is the replacement a
-// client that does not ask for a new document's refusals uploads with --force: one that makes the
-// round trip before every inline upload that is not blank, and refuses the upload on any failure
-// of it but the route's absence. The document holds an ask with a paragraph after its options,
-// which breaks the ask's content rule, written as a browser editor writes it: a Yjs update through
-// the document's socket (writeBrowserDocument), which is not held to the checks the server's own
-// writes run. The replacement changes the paragraph beside the ask and leaves the ask as the
-// document holds it. A new document's seed refuses that text - the round trip asked with
-// new_document refuses it, marked, and an upload under a new name refuses it alike -
-// and a replacement takes it, since a write is held to an ask's content rule only where it
-// changes the ask. Without new_document the round trip answers the rendering that replacement
-// stores, which is the text itself here, the document's own rendering with one paragraph changed:
-// that client compares it with what it holds and sends it, and the upload naming the document's
-// token stores it.
 func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementTheUploadStores(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -683,18 +621,6 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementTheUploadStores(t
 	}
 }
 
-// TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementOverARepeatedBlockID is the replacement
-// `dispatch artifact --force` uploads over a document that names one block id, c1, on two check
-// blocks, as a browser editor can leave it until settlement repairs it. A replacement naming c1 on
-// two blocks too is not refused the repeat, which the document holds already, and the round trip
-// without new_document answers as that replacement does. Markdown whose rendering no reader reads
-// back beside the repeat is refused that read-back by both, in the same status and code, the
-// replacement in the round trip's own words, where the round trip with new_document
-// refuses the repeat (roundTripRefusals). The repeat alone is stored, the second block under an
-// id the store mints (pmdoc.EnsureBlockIDs), which is the rendering the round trip answers: the
-// store keeps no text naming one id on two blocks as it is written, so a client that compares the
-// round trip's answer with its text refuses every such replacement for its spelling, where main
-// answered the text itself and the store respelled it.
 func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementOverARepeatedBlockID(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -750,17 +676,6 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementOverARepeatedBloc
 	}
 }
 
-// TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBuildCannotCreate is the
-// round trip of a text holding an element this build reads and cannot create yet: a typed block a
-// newer build writes (pmdoc.UseStagedBlockForTest). Only a new document's seed refuses it; a
-// replacement over a document holding the element already keeps it, and a document comes to hold
-// it through a rebuild from a version that stored it (TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds).
-// With new_document the round trip refuses the text, marked, as the upload of a new
-// document does. Without it, it answers the rendering that replacement stores, where main answered
-// the text itself: a text the store keeps as written is answered with itself, which a client
-// comparing the two passes, and the replacement stores it as written; a text the store respells
-// is answered respelled, which such a client refuses, and the replacement stores that spelling.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest).
 func TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBuildCannotCreate(t *testing.T) {
 	restore, err := pmdoc.UseStagedBlockForTest("staged", false)

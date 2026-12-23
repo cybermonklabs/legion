@@ -35,24 +35,6 @@ func coldFeedFiller() json.RawMessage {
 	return make(json.RawMessage, pmdoc.DisplayTreeLongestKept())
 }
 
-// BenchmarkTheActivityFeedsColdRead measures GET /api/v1/issues/{key}/events as a server answers
-// it when nothing it kept is there to answer from. Every arm goes through the mux Register
-// mounts and takes gzip, exactly as BenchmarkTheActivityFeedsWarmRead's do; what differs is what
-// the read finds waiting:
-//
-//   - with trees: the restart itself. Both caches empty, the table holding the tree of every
-//     text the page carries, which the writes that made them stored. This is the arm the 2x
-//     bound is stated over, against the one below it.
-//   - without trees: the same read by a caller that sends no header, the baseline of the bound.
-//   - with trees, the trees cached: the answer invalidated but the trees still held, which is
-//     every read after the first comment of a session - a write moves both lists' validators and
-//     leaves the bodies this process has already read exactly where they were.
-//   - with trees, the table empty: a deployment between the migration and the end of the fill
-//     pass, where the read finds no stored tree, reads all 200 texts for display and stores what
-//     it read before it returns.
-//
-// It is the cold half of the pair the bound is stated over. The warm benchmark measures what a
-// dashboard's repeat reads cost; this measures what the first one after a deploy costs.
 func BenchmarkTheActivityFeedsColdRead(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
 
@@ -95,15 +77,6 @@ func BenchmarkTheActivityFeedsColdRead(b *testing.B) {
 	}
 }
 
-// BenchmarkTheActivityFeedsColdStages measures each step a cold read with trees pays over a cold
-// read without them, one at a time and on the same page of 200 comment events: the one pass that
-// registers every payload's texts with the request's reader, the query that reads their stored
-// trees, the cache puts that take them, the fill that keys them by path, the JSON encode of the
-// answer and its compression, the last two measured both ways so the difference the trees make
-// in each is what the arm names.
-//
-// The steps are the handler's own calls in the handler's order (listIssueEvents), so what they
-// add up to is the step list of the read itself and not a model of it.
 func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
 

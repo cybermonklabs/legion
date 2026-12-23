@@ -17,23 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The daemon's real switch and the real helper hold an op to its bound when a process of the pane
-// user's stops the helper with SIGSTOP: once with nothing written, and once with a writer that
-// tries to write a line that never ends on the helper's own output from the background. Each is
-// the run op's own child, which runs as the pane user and reaches its parent, the helper, as any
-// process of that user's may. The writer's open of /proc/<pid>/fd/1 lands only where the helper
-// is this test's own user (CI and this pod): under the Job's sudo that output is a pipe of the
-// daemon's user's, which the kernel refuses to open for the pane user, so that row then holds the
-// stopped helper alone. The op fails at its bound naming the op and the bound, and the helper,
-// the child and the writer are gone: ended by the end op (`legion worker-shim host end`), run as
-// the pane user through the same switch.
-//
-// The helper is who paneUserForTheSwitch says: in CI and in this pod a copy of this test binary
-// run as this process's own user, and in the Job of the live check the deployment's own pane user
-// through the operator's sudo rule, where the end op is the one signal the daemon's user has on
-// that user's processes. The helpers run on the product's bounds of their own, so their
-// environment carries no deadline of this test binary's (legionCopyEnviron).
-//
 //nolint:paralleltest // each row gives the run op a bound of its own (paneusertest.Bound).
 func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 	account, sudo, legion := paneUserForTheSwitch(t)
@@ -97,32 +80,6 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A helper that did not stop, whose end fails too, holds no process of the daemon's past the act:
-// the sudo the daemon started for the helper is continued, killed where it does not exit, and
-// reaped before the act answers, through the real sudo rule. The run's child starts a stopper, a
-// process of the pane user's outside the helper's session (setsid), which every 20 ms stops the
-// helper and every `legion worker-shim host end` of that user's, as any process of the pane user's
-// may stop either. So the end's own helper is stopped before it can answer, the end fails at its
-// own bound, and a SIGCONT the daemon's sudo relays to either helper makes it go on for no more
-// than 20 ms: only the kill of each sudo ends the daemon's wait. The end could not answer sooner
-// than the stopper stops it in any case: the run's child ignores SIGTERM, so the end's helper waits
-// out its stop's grace, two seconds, before it kills anything, where the stopper takes 20 ms.
-//
-// The act fails at the run op's bound, naming it and the end that failed, and once it has answered
-// no process the daemon started for it stands, in any state: the pane user's own may outlive the
-// act (docs/deployment.md, "Running panes as their own user"), and the row ends them itself, as
-// that user, through the switch. Unloaded, the whole act takes about ten seconds: the run's bound
-// of 3 s, the stop's read of 0.7 s (paneusertest.Bound's grace and delay) and the wait for the
-// helper to go, 0.5 s; then the end, its bound of 2 s, its read of 0.7 s, its wait of 0.5 s, its
-// SIGCONT's wait of 0.7 s and its kill's of 0.5 s; then the run's SIGCONT's 0.7 s and its kill's
-// 0.5 s. The row waits for its answer with testwait.Receive.
-//
-// It runs only through a real sudo rule, where LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and
-// LEGION_TEST_LEGION are set: as this process's own user the daemon's child is the helper itself,
-// which paneuser's TestHostReapsWhatItStartedWhereTheEndOfAHelperFails reads with a stand-in, and
-// what is read here is whether the daemon's user signals and reaps the sudo between.
-// scripts/e2e/pane-user-sudo.sh runs it as the daemon user in a throwaway container, whose procps
-// is the stopper's pkill (scripts/e2e/lib/pane-user-box.sh).
 //
 //nolint:paralleltest // it gives the run and the end ops bounds of their own (paneusertest.Bound).
 func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {

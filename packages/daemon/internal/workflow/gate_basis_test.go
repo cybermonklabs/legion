@@ -96,14 +96,6 @@ const basisOpenedBody = "Design gate opened on an ancestor's approval.\n" +
 	"\n" +
 	"> LEGION-208 delivers r1 and part of r2 of LEGION-100."
 
-// A registration on a person's approval of the ancestor's latest version opens the root's step at
-// the version registered, as a person's approval of that version would, and records the basis:
-// the row stands open on it, rests on the ancestor, and gives the waiting line the daemon's own time
-// of the registration. The root's issue gets one message that names the approval, its architect a
-// design-approved notice that names the ancestor's document and version as the basis, the
-// ancestor's architect one resting-root notice, and the gate seed is queued. The view fact is
-// written, and admission's pass starts the tree. A second registration of the same reads tells
-// nobody anything again.
 func TestARegistrationOnAnApprovedBasisOpensTheStepAndRecordsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -171,11 +163,6 @@ func TestARegistrationOnAnApprovedBasisOpensTheStepAndRecordsIt(t *testing.T) {
 	}
 }
 
-// A registration of the same step on the same basis again keeps the moment the step first opened
-// (R2): the basis keeps the daemon's time of the first registration, and so the waiting line's
-// moment for the tree (record.TreeGate.OpenedAt) does not move when the architect registers the
-// open step again, at a later sequence and a later time of the daemon's clock. The same holds for a
-// step that waits on the same request of the ancestor.
 func TestARegistrationOfAnOpenBasisStepAgainKeepsTheMomentItOpened(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -208,15 +195,6 @@ func TestARegistrationOfAnOpenBasisStepAgainKeepsTheMomentItOpened(t *testing.T)
 	}
 }
 
-// register_gate reads the ancestor not accepted and builds its fact outside any transaction, so
-// the ancestor's sign-off can commit between that read and the registration's commit. The
-// registration reads the ancestor again in its own transaction, under the lock every fact applies
-// under (the project barrier) and so in one order with the sign-off's read of the roots that rest
-// on the ancestor, finds it accepted, and is refused as register_gate refuses an accepted
-// ancestor: nothing is recorded, no gate row, no mirrored request, no view fact and no outbox row,
-// and its event is left unmarked, so a call made again is judged afresh. The other order is
-// TestRestingRootsHoldTheAncestorSignOff's: the registration first, and the sign-off refused while
-// the root rests on the ancestor.
 func TestARegistrationOnAnAncestorAcceptedSinceItsReadIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -251,14 +229,6 @@ func refusedRegistrationLeftNothing(t *testing.T, pool *pgxpool.Pool, event stri
 	}
 }
 
-// register_gate reads the ancestor open outside any transaction, so the ancestor's close_root can
-// commit between that read and the registration's commit. close_root writes the ancestor's record
-// done and queues Dispatch's status write, so the daemon's mirror of Dispatch and the status the
-// record last read from Dispatch both show the ancestor open until Dispatch's event of the close
-// comes back. The registration reads the record's own status in its transaction, finds the close,
-// and is refused as a registration on an ancestor accepted since its read is: nothing is recorded,
-// and its event is left unmarked. TestARegistrationOnAnAncestorAcceptedSinceItsReadIsRefused is
-// the same race with the ancestor's sign-off.
 func TestARegistrationOnAnAncestorClosedSinceItsReadIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -282,10 +252,6 @@ func TestARegistrationOnAnAncestorClosedSinceItsReadIsRefused(t *testing.T) {
 	refusedRegistrationLeftNothing(t, pool, "register-on-basis")
 }
 
-// A registration on the ancestor's open approval request leaves the step closed and pending on that
-// request, declares no hand-back although the root's own request is open on the person, and keeps
-// the root at admitted in its slot. It queues the pending-basis seed and the resting-root notice of
-// the pending registration, and tells the root's architect nothing and posts nothing.
 func TestARegistrationOnAPendingBasisLeavesTheStepClosed(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -328,12 +294,6 @@ func TestARegistrationOnAPendingBasisLeavesTheStepClosed(t *testing.T) {
 	}
 }
 
-// A root waiting on its design gate is answered by a registration that opens the step on an
-// approved basis, as a person's approval of the version registered answers it, and its architect
-// gets no design-approved notice beside its resume; a pending registration keeps the wait. The
-// architect's own resolve of its approval request after the registration then answers the wait as
-// the registration left the step: an opened step's answer stands, and a pending step's wait is
-// answered by the close, since nothing else of it is with the person.
 func TestARegistrationOnABasisAnswersAWaitingRootAsItLeavesTheStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -377,10 +337,6 @@ func TestARegistrationOnABasisAnswersAWaitingRootAsItLeavesTheStep(t *testing.T)
 	}
 }
 
-// A resting-root notice is queued only where the daemon records the ancestor in a live tree: an
-// ancestor it does not record, and one moved out of the workflow to the backlog, get no row, while
-// the root's own opening is told as ever. Nothing is recorded as told then, so a registration once
-// the ancestor's tree runs tells its architect.
 func TestABasisOnAnAncestorInNoLiveTreeQueuesNoRestingRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -414,10 +370,6 @@ func TestABasisOnAnAncestorInNoLiveTreeQueuesNoRestingRoot(t *testing.T) {
 	}
 }
 
-// A registration with no basis after one on a basis at the same version waits for a person's
-// approval, as a registration did before the basis (R3): an opened step closes and holds no basis,
-// and still rests on the ancestor for the generation (R8); a pending step stops waiting and rests on
-// nothing, and the ancestor's architect is told that wait ended.
 func TestARegistrationWithNoBasisAfterABasisLeavesNoneBehind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -460,9 +412,6 @@ func TestARegistrationWithNoBasisAfterABasisLeavesNoneBehind(t *testing.T) {
 	}
 }
 
-// A person's approval of an earlier version of the root's own document is the approval the step
-// keeps while a basis stands, and the one a later registration carries: never the version the
-// basis opened the step at, which no person approved.
 func TestARegistrationCarriesThePersonsApprovalNotTheBasisVersion(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -489,12 +438,6 @@ func TestARegistrationCarriesThePersonsApprovalNotTheBasisVersion(t *testing.T) 
 	}
 }
 
-// A person's approval of an earlier version of the root's own document reaches the daemon two
-// ways: its live event, and the read of Dispatch a registration makes after the person's act
-// (intake.GateRegistered.OlderApproval). A registration keeps it whichever came first, and keeps
-// it once with both, on a basis (KeptPerson) and with none (the step's approval of an older
-// version): an event that comes after the registration is a review below the step's latest
-// version and changes nothing (artifactIgnored), so the read is its one carrier then.
 func TestARegistrationKeepsThePersonsEarlierApprovalWhicheverWayItCameFirst(t *testing.T) {
 	t.Parallel()
 	approved := record.EventMark{Seq: 3, At: basisApprovedAt.Add(-time.Hour)}
@@ -536,11 +479,6 @@ func TestARegistrationKeepsThePersonsEarlierApprovalWhicheverWayItCameFirst(t *t
 	}
 }
 
-// A person who requested changes on version 1 and then approved version 2 answered that request:
-// a registration at 3 whose read shows the approval keeps it and drops the told record of the
-// request, as the approval's live event would have cleared it (classify.ApplyDesignGateEvent), so
-// the two never stand together on the gate, whether that event came before the registration or
-// after it.
 func TestARegistrationsKeptApprovalAnswersTheChangesRequestBeforeIt(t *testing.T) {
 	t.Parallel()
 	changed := record.EventMark{Seq: 2, At: basisApprovedAt.Add(-2 * time.Hour)}
@@ -577,13 +515,6 @@ func TestARegistrationsKeptApprovalAnswersTheChangesRequestBeforeIt(t *testing.T
 	}
 }
 
-// The other order: the person approves version 2, the daemon applies that event, and the person
-// then asks for changes on version 3, whose event the daemon has not applied when the architect
-// registers version 4. The registration's read shows that request as the document's newest review
-// (intake.GateRegistered.OlderChanges), placed after the approval the gate holds, so the step keeps
-// no approval: the request answered it. The request's own event, applied after the registration,
-// is a review below the step's latest version and changes nothing (artifactIgnored), so the read
-// is its one carrier, as it is the approval's in the row above.
 func TestARegistrationsReadOfAChangesRequestDropsTheApprovalItAnswered(t *testing.T) {
 	t.Parallel()
 	approved := record.EventMark{Seq: 3, At: basisApprovedAt.Add(-2 * time.Hour)}
@@ -606,14 +537,6 @@ func TestARegistrationsReadOfAChangesRequestDropsTheApprovalItAnswered(t *testin
 	}
 }
 
-// A person who approved version 3 and then requested changes on version 5, the newest review, has
-// sent the step back. The registration at 5 carries that request and no older approval, and the
-// step stays closed on it with no basis and nothing kept, whether the approval's live event came
-// before the registration or after it. What the row guards is the order inside the registration:
-// the approval the stored gate holds is taken as the step's approval of an older version first,
-// and the changes request then clears it (classify.ApplyDesignGateEvent), so no earlier approval
-// is kept over a later changes request. The refusal of a basis over that request is api's
-// (ROOT_CHANGES_REQUESTED).
 func TestAChangesRequestAfterAnEarlierApprovalKeepsTheStepClosed(t *testing.T) {
 	t.Parallel()
 	approved := record.EventMark{Seq: 3, At: basisApprovedAt.Add(-2 * time.Hour)}
@@ -645,8 +568,6 @@ func TestAChangesRequestAfterAnEarlierApprovalKeepsTheStepClosed(t *testing.T) {
 	}
 }
 
-// Each registration of the spec step writes the view fact it carries, the newest one standing,
-// and a registration of another step leaves it as it is.
 func TestEachRegistrationOfTheSpecStepWritesItsViewFact(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -669,13 +590,6 @@ func TestEachRegistrationOfTheSpecStepWritesItsViewFact(t *testing.T) {
 	}
 }
 
-// A relaunched architect reads a step on its ancestor's basis from its catch-up as the step stands
-// (dispatch://INFRA-3320, R2). A step a basis opened reads open and registered at the root's
-// version, with no version a person approved, since no person approved it, and the ancestor's
-// approval beside it, so the architect neither asks a person for an approval nor reads one that
-// was never given. A step that waits on the ancestor's open request reads closed and pending,
-// with the person's approval of the root's own earlier version it holds and the request beside
-// it. Once the wait ends, the step reads as registered on the root's own document, with no basis.
 func TestACatchUpStatesAStepOnABasisAsItStands(t *testing.T) {
 	t.Parallel()
 	personal := 2

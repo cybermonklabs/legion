@@ -60,17 +60,6 @@ func serveLiveSockets(t *testing.T, deps Deps) *httptest.Server {
 	return server
 }
 
-// A person whose session ends (logout, a refresh the sign-in pool refuses, a lost group) stops
-// receiving the event feed they subscribed to while signed in: the live socket resolves them again
-// at each credential check (whileCallerResolves) and closes with 1008 at the first of those after
-// they no longer resolve. The checks run on the server's clock, a fake the row moves one check at a
-// time, and the order is read off it and off the lookups the heartbeat makes (countedLogins): the
-// heartbeat the row moves through while the person resolves looks them up and finds them
-// (resolvedThrough); the socket is open once they have ended, with the fake short of the first
-// heartbeat after the end; and it closes once the fake reaches that heartbeat, whose lookup is the
-// one lookup that started after the end (closesAtTheNextLookup). A heartbeat that skips a beat or
-// keeps an answer past one, or a product that waits on the server's clock before it closes a
-// refused socket, leaves the socket open with the fake standing there.
 func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -103,11 +92,6 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	})
 }
 
-// The same holds for a human watching an agent's live conversation: the socket that carries the
-// agent view resolves its person on each heartbeat and closes with 1008 at the first of those
-// after their session has ended, read off the server's clock and the lookups as the event feed's
-// is, so the view stops relaying. The view re-arms the session on the same clock,
-// agentStreamWatchInterval from its start, past the heartbeats the row moves through.
 func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -145,17 +129,6 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	waitUntil(t, "the closed socket's view leaves the session's frames", func() bool { return source.Viewers(plannerSessionID) == 0 })
 }
 
-// A person whose session ends while their editor holds a document open loses the live document
-// too: the document socket resolves them again on every heartbeat, as the live socket does, and
-// closes at the first of those after they no longer resolve, so the editor neither receives the
-// document's edits nor sends its own. Each case ends the session the way it ends in production:
-// the hourly membership check finding the person out of the group, and a sign-out. The heartbeats
-// run on the server's clock, a fake the row moves one heartbeat at a time, and the order is read
-// off it and off the heartbeat's lookups (countedLogins), as the event feed's is: each of the
-// three heartbeats the row moves through while they are a member looks them up and finds them
-// (resolvedThrough); the socket is open once their session has ended, with the fake short of the
-// first heartbeat after the end; and it closes once the fake reaches that heartbeat, whose lookup
-// is the one lookup that started after the end (closesAtTheNextLookup).
 func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]func(*testing.T, *documentSocketRig){
@@ -340,10 +313,6 @@ func newDocumentSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fak
 	return rig
 }
 
-// A person whose confirmation has lapsed while the sign-in issuer cannot answer is refused 503
-// SIGNIN_UNAVAILABLE by the API and by the document socket's handshake, never 401 or 500, and stays
-// signed in: their session generation and refresh token are kept, and once the issuer answers the
-// same cookie is served again after one refresh.
 func TestASignInIssuerOutageAnswersTheAPIAndTheDocumentSocket503AndKeepsTheSession(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketRig(t, time.Hour, clocktest.New(time.Now()))

@@ -59,11 +59,6 @@ func requireTreeOf(t *testing.T, what string, tree json.RawMessage, text string,
 	}
 }
 
-// A person's page names each node by the first line of its text, a cut of a stored text: of a
-// comment's body, a lens's verdict, a finding's text, a risk's heading, a constraint's standard and
-// a run's words. Both versions of the page answer each title beside its display tree when, and
-// only when, the request holds `Dispatch-Trees: 1`, read in the mode of the row's kind - a
-// comment's in the body mode its body is read in - and the emitted document declares it.
 // If this test fails because it is brittle, delete it.
 func TestAPersonsPageTitlesCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
@@ -107,13 +102,6 @@ func TestAPersonsPageTitlesCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	requireTreeInAnswerSchema(t, document, "/api/v1/people/{login}/nodes", "rows.0.title_tree")
 }
 
-// The batched reference read names a lens, a risk, a constraint and a run of the command bar by
-// the head of its stored text - a lens's verdict, a risk's heading, a constraint's standard, a
-// run's words - and a lens kind by its words (nameTreeKinds). Both versions answer each such name
-// beside its display tree when, and only when, the request holds `Dispatch-Trees: 1`, and a read
-// of those members alone is answered an ETag of its own with the trees; a finding, a member of
-// kind block, carries the tree of its whole text instead and none of its name. The emitted
-// document declares the name's tree.
 // If this test fails because it is brittle, delete it.
 func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
@@ -154,14 +142,6 @@ func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testin
 	requireTreeInAnswerSchema(t, document, "/api/v1/reference-targets", "targets.0.name_tree")
 }
 
-// The proposed nodes of an issue are each answered with the excerpt an edge at it shows, the head
-// of the node's stored text: here a lens's verdict, a risk's heading and a paragraph of a document
-// that calls a footnote its document defines outside the paragraph. Each excerpt carries its
-// display tree when, and only when, the request holds `Dispatch-Trees: 1`, read in the mode of the
-// node it was cut from, and the emitted document declares it. The paragraph's excerpt is a cut of
-// its stored text, which holds no definition, and its tree holds the footnote reference right
-// after the words before it, as the reference graph's read answers an edge's excerpt of the same
-// block (TestTheReferencesReadCarriesTheFootnoteReferencesTheDocumentHolds).
 // If this test fails because it is brittle, delete it.
 func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
@@ -211,10 +191,6 @@ func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 	requireTreeInAnswerSchema(t, document, "/api/v1/issues/{key}/proposed", "nodes.0.excerpt.text_tree")
 }
 
-// The lens catalogue the block schema read answers holds stored texts: each kind's words, and each
-// of its sources' standard and reference, the texts of a constraint of the catalogue. Each carries
-// its display tree when, and only when, the request holds `Dispatch-Trees: 1`, and the emitted
-// document declares it.
 // If this test fails because it is brittle, delete it.
 func TestTheLensCataloguesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
@@ -240,9 +216,6 @@ func TestTheLensCataloguesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	}
 }
 
-// A run of the command bar is an interaction node whose text is the words of its question. The
-// POST of either version answers those words beside their display tree when, and only when, the
-// request holds `Dispatch-Trees: 1`, and stores the tree behind its commit either way.
 // If this test fails because it is brittle, delete it.
 func TestAGoingQuestionsWordsCarryTheirTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
