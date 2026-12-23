@@ -6,7 +6,7 @@ import { api, apiErrorMessage } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
-import { StatusDetails, StatusGlyph } from "../../components/list/status";
+import { StatusDetails } from "../../components/list/status";
 import { pageAvatar, pageFailedText, pageHeaderControl, pageRowHoverBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
@@ -57,7 +57,7 @@ import {
   PropertySection,
   Row,
   SMALL_GLYPH,
-  STATUS_ROW_SHAPE,
+  STATUS_ROW_GLYPH,
   useListPages,
 } from "./details-leaves";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
@@ -527,7 +527,7 @@ export function IssueMarginPanel({
         name="development"
         sections={sections}
       >
-        <Row glyph={<StatusGlyph glyph={STATUS_ROW_SHAPE} />} label={PROPERTY_LABELS.status}>
+        <Row glyph={STATUS_ROW_GLYPH} label={PROPERTY_LABELS.status}>
           <StatusDetails status={status} words={PAGE_WORDS} />
         </Row>
         {/* The priority the issue works at, and the issue it inherits it from beside it. */}

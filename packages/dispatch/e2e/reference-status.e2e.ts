@@ -38,10 +38,11 @@ import { asUser } from "./users";
  * and its key on one line, with no title; the title is in the peek that opens on the reference and
  * in its accessible name, `KEY, <status words>, <title>`. A link whose words its author wrote draws
  * the mark and those words in a rendered body, and its words alone in the document editor and in a
- * row of the new issue page. The mark is one of three shapes - a tick for done, a half-filled
- * circle while the work moves, an empty circle for every other status - named by the status's
- * words, and it follows the status with no reload, in a rendered comment, in the document editor
- * and in a row of the new issue page. Plain text writes the key alone.
+ * row of the new issue page. The mark is the status's own rings icon (`components/list/
+ * status-glyph.ts`): a dashed ring before the work is taken on, a ring once it is to do, a pie that
+ * fills a quarter at a time as the work moves, and a check on a filled disc once it is done -
+ * named by the status's words, and it follows the status with no reload, in a rendered comment,
+ * in the document editor and in a row of the new issue page. Plain text writes the key alone.
  *
  * Each row writes its records through the API before the page loads, so the page reads what the
  * server stores and answers - the issue summary, the batched names read and the event that a

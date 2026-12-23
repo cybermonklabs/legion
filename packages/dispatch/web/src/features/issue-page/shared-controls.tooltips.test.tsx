@@ -566,7 +566,7 @@ const MOUNTS: readonly Mount[] = [
         <Pill>3</Pill>
         <LabelPill>api</LabelPill>
         <LabelPill selected>2 unread replies</LabelPill>
-        <StatusPill>In progress</StatusPill>
+        <StatusPill status="in_progress">In progress</StatusPill>
       </>
     ),
   },
@@ -1988,7 +1988,7 @@ const LONG_VALUES: ReadonlyMap<Mount, Mount> = new Map([
         <Pill>3</Pill>
         <LabelPill>{LONG.label}</LabelPill>
         <LabelPill selected>2 unread replies</LabelPill>
-        <StatusPill>In progress</StatusPill>
+        <StatusPill status="in_progress">In progress</StatusPill>
       </>
     ),
     values: [LONG.label],
