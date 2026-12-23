@@ -53,6 +53,22 @@ var (
 	errInterestRowUndecodable = fmt.Errorf("%w: the bucket holds a row for the session that this build cannot decode", errInterestRowMissing)
 )
 
+// interestRowHeldError keeps the record writer's ordered judgement available to a refusal:
+// a later cache probe could disagree about delivery, and judging again could disagree about
+// the row. Generic record writers inspect only the missing-row error it wraps.
+type interestRowHeldError struct {
+	cause, delivery string
+}
+
+func (e *interestRowHeldError) Error() string { return e.Unwrap().Error() }
+
+func (e *interestRowHeldError) Unwrap() error {
+	if e.cause == rowUndecodable {
+		return errInterestRowUndecodable
+	}
+	return errInterestRowAbsent
+}
+
 // rebuildRead is what a rebuild of a session consumer's filter found when it read the session's
 // interest row (readRebuildRow).
 type rebuildRead int
@@ -173,15 +189,19 @@ func (m *sessionDelivery) leaderRow(registry *store.Registry, sessions *session.
 // the listener that answers the session runs, its next registration writes the row again. A read
 // that did not answer is rebuildUnread beside its error.
 func (m *sessionDelivery) holdForMissingRow(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, writer string) ([]string, uint64, rebuildRead, error) {
-	topics, revision, read, cause, err := m.judgeMissingRow(ctx, registry, sessions, sessionID)
+	topics, revision, read, cause, _, err := m.judgeMissingRow(ctx, registry, sessions, sessionID)
 	if read != rebuildHeld {
 		return topics, revision, read, err
 	}
+	m.recordInterestRowHold(sessionID, writer, cause)
+	return nil, 0, rebuildHeld, nil
+}
+
+func (m *sessionDelivery) recordInterestRowHold(sessionID, writer, cause string) {
 	m.logger.Error(interestRowHeldLine, slog.String("session_id", sessionID), slog.String("writer", writer), slog.String("cause", cause))
 	m.interestRowHeld.Inc([2]string{"writer", writer}, [2]string{"cause", cause})
 	m.rowsHeld.add(sessionID, writer, cause)
 	m.filterUnconfirmed(sessionID)
-	return nil, 0, rebuildHeld, nil
 }
 
 // judgeMissingRow judges sessionID's interest row from the leaders and changes nothing: it reads
@@ -192,32 +212,36 @@ func (m *sessionDelivery) holdForMissingRow(ctx context.Context, registry *store
 // gone is a row lost. It answers rebuildSessionGone for a gone session, rebuildStored with the
 // row's topics and revision where the leader holds a row, and rebuildHeld with the cause a hold
 // names (missingRowFromLeader) where the row is missing while the session is not gone; a read that
-// did not answer is rebuildUnread beside its error.
-func (m *sessionDelivery) judgeMissingRow(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID string) ([]string, uint64, rebuildRead, string, error) {
-	if gone, err := m.sessionGone(ctx, sessions, sessionID); err != nil {
-		return nil, 0, rebuildUnread, "", fmt.Errorf("read the record of %s, whose interest row is missing: %w", sessionID, err)
+// did not answer is rebuildUnread beside its error. The delivery belongs to the entry that
+// established the session was not gone, so a caller choosing consumer hold consequences does
+// not decide from a cache probe made before the leader refreshed that entry.
+func (m *sessionDelivery) judgeMissingRow(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID string) ([]string, uint64, rebuildRead, string, string, error) {
+	delivery, gone, err := m.sessionGone(ctx, sessions, sessionID)
+	if err != nil {
+		return nil, 0, rebuildUnread, "", "", fmt.Errorf("read the record of %s, whose interest row is missing: %w", sessionID, err)
 	} else if gone {
-		return nil, 0, rebuildSessionGone, "", nil
+		return nil, 0, rebuildSessionGone, "", "", nil
 	}
 	topics, revision, cause, err := missingRowFromLeader(ctx, registry, sessionID)
 	switch {
 	case err != nil:
-		return nil, 0, rebuildUnread, "", err
+		return nil, 0, rebuildUnread, "", delivery, err
 	case cause == "":
-		return topics, revision, rebuildStored, "", nil
+		return topics, revision, rebuildStored, "", delivery, nil
 	}
-	return nil, 0, rebuildHeld, cause, nil
+	return nil, 0, rebuildHeld, cause, delivery, nil
 }
 
 // sessionGone reports whether sessionID is gone (session.Gone), read as the reapers read it
 // (sessionMayBeLive): the cache's record where it holds one that is not gone, and else the session
-// bucket's leader, whose miss is what says gone.
-func (m *sessionDelivery) sessionGone(ctx context.Context, sessions *session.SessionRegistry, sessionID string) (bool, error) {
-	_, _, err := liveSessionEntry(ctx, m.clk(), sessions, sessionID, roleHolderReadBound(), notGone, sessions.RefreshFromLeader)
+// bucket's leader, whose miss is what says gone. Its delivery comes from that same record, so
+// choosing hold consequences needs no second read that could disagree about the session.
+func (m *sessionDelivery) sessionGone(ctx context.Context, sessions *session.SessionRegistry, sessionID string) (string, bool, error) {
+	entry, _, err := liveSessionEntry(ctx, m.clk(), sessions, sessionID, roleHolderReadBound(), notGone, sessions.RefreshFromLeader)
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return true, nil
+		return "", true, nil
 	}
-	return false, err
+	return entry.Delivery, false, err
 }
 
 // missingRowFromLeader reads sessionID's interest row from the bucket's leader: its topics and
@@ -327,7 +351,7 @@ func (m *sessionDelivery) recheckHeldRows(ctx context.Context, registry *store.R
 // rowStillMissing reports whether a held session stays held: false once the session is gone or
 // its row is stored, and true while it is missing or a read did not answer.
 func (m *sessionDelivery) rowStillMissing(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID string) bool {
-	if gone, err := m.sessionGone(ctx, sessions, sessionID); err != nil || gone {
+	if _, gone, err := m.sessionGone(ctx, sessions, sessionID); err != nil || gone {
 		return err != nil
 	}
 	readCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, roleHolderReadBound())

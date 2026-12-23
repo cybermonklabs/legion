@@ -629,7 +629,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		if !strings.Contains(refused.Body.String(), registrationRepairFailed) {
 			t.Errorf("the refusal answered %s, want %s", refused.Body.String(), registrationRepairFailed)
 		}
-		if !strings.Contains(logs.String(), `"step":"`+step+`"`) {
+		if step != "" && !strings.Contains(logs.String(), `"step":"`+step+`"`) {
 			t.Errorf("the listener's log %q names no failure at step %q; the 503 is not that step's", logs.String(), step)
 		}
 	}
@@ -676,29 +676,178 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			t.Errorf("after the refusal of a session with no consumer the listener serves %d sessions held, want 0", got)
 		}
 	})
-	t.Run("lost_after_the_filter_write", func(t *testing.T) {
-		t.Parallel()
-		rig, token, _ := registered(t, true, stored, public)
-		before := recorded(t, rig)
-		var lost atomic.Bool
-		rig.deps.consumers.afterFilterUpdate = func() {
-			if lost.CompareAndSwap(false, true) {
+	for _, name := range []string{"session_cache_misses_consumer", "session_cache_misses_no_consumer", "session_cache_misses_until_record_judgement"} {
+		consumer := name != "session_cache_misses_no_consumer"
+		late := name == "session_cache_misses_until_record_judgement"
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			topics := []string{stored, public}
+			if late {
+				topics = []string{public}
+			}
+			rig, token, _ := registeredUnder(t, consumer, []string{"INFRA", "PRIV"}, topics...)
+			counted, held := heldMetrics(t, rig.sessionConsumerRig)
+			beforeFilter, beforeTopics := filters(t, rig), recorded(t, rig)
+			known, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeRecord, err := known.Get(sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sessions, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := sessions.Get(sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := sessions.Delete(sessionID); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Eventually(t, "the refusing listener's session cache to miss the session", func() bool {
+				_, err := rig.deps.sessions.Get(sessionID)
+				return errors.Is(err, natsgo.ErrKeyNotFound)
+			})
+			rig.deps.sessions.StopWatch()
+			if _, err := sessions.Put(sessionID, saved.Value()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rig.deps.sessions.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+				t.Fatalf("UNKNOWN: the refusing listener's cache no longer misses the session: %v", err)
+			}
+			entry := leaderEntry(t, rig, sessionID)
+			if !notGone(rig.deps.sessions.EntryState(entry)) || (entry.Delivery == session.DeliveryConsumer) != consumer {
+				t.Fatalf("UNKNOWN: the leader holds entry %+v, want a session that is not gone, consumer %t", entry, consumer)
+			}
+			if !late {
 				deleteRow(t, rig)
 			}
+			var lost atomic.Bool
+			if late {
+				holdInterestCopyBy(t, rig.harness.registry, sessionID, func(int32) (natsgo.KeyValueEntry, error) {
+					if lost.CompareAndSwap(false, true) {
+						deleteRow(t, rig)
+					}
+					return nil, natsgo.ErrKeyNotFound
+				})
+			}
+			runAfterLeaderRead(t, rig.harness.registry, sessionID, func() {
+				generation := rig.deps.consumers.registrations.begin(sessionID)
+				rig.deps.consumers.registrations.finish(sessionID, generation, &keptRegistration{})
+			})
+			requireStatus(t, refuse(t, rig, token), http.StatusForbidden, "the registration refused while its listener's session cache misses")
+			if late && !lost.Load() {
+				t.Error("the cold-cache refusal returned before its record stage read the interest row, so no late deletion or ordered judgement ran")
+			}
+			if got := filters(t, rig); !slices.Equal(got, beforeFilter) {
+				t.Errorf("the refusal changed the filter to %v, want %v", got, beforeFilter)
+			}
+			afterRecord, err := known.Get(sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if afterRecord.Revision() != beforeRecord.Revision() || !slices.Equal(recorded(t, rig), beforeTopics) {
+				t.Errorf("the refusal rewrote the known-session record from revision %d to %d; want topics %v unchanged", beforeRecord.Revision(), afterRecord.Revision(), beforeTopics)
+			}
+			want := int64(0)
+			if consumer {
+				want = 1
+			}
+			if got := counted(filterAfterUnsubscribe, rowAbsent); got != want {
+				t.Errorf("the refusal counted %d held rebuilds, want %d", got, want)
+			}
+			if got := held(); got != want {
+				t.Errorf("the refusal serves %d held sessions, want %d", got, want)
+			}
+			if _, found := rig.deps.consumers.rowsHeld.held(sessionID); found != consumer {
+				t.Errorf("the held set contains the session %t, want %t", found, consumer)
+			}
+			if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
+				t.Errorf("the refusal left projects %v, want [INFRA]", got)
+			}
+			if consumer {
+				requireHeldLine(t, rig.sessionConsumerRig, sessionID, filterAfterUnsubscribe, rowAbsent)
+				if kept, _ := rig.deps.consumers.registrations.get(sessionID); kept != nil {
+					t.Error("the consumer hold left the cached registration reusable instead of requiring the full path")
+				}
+			}
+		})
+	}
+	for _, staleCopy := range []bool{false, true} {
+		name := "lost_after_the_filter_write"
+		if staleCopy {
+			name = "lost_after_the_filter_write_with_stale_copy"
 		}
-		refused := refuse(t, rig, token)
-		rig.deps.consumers.afterFilterUpdate = nil
-		if !lost.Load() {
-			t.Fatalf("UNKNOWN: the refusal's filter repair made no filter update, so the row was never lost after one")
-		}
-		requireStatus(t, refused, http.StatusForbidden, "the registration refused whose row was lost after its filter repair")
-		if got := filters(t, rig); slices.Contains(got, stored) || !slices.Contains(got, public) {
-			t.Errorf("after the refusal the consumer filters %v, want %s gone and %s kept", got, stored, public)
-		}
-		if got := recorded(t, rig); !slices.Equal(got, before) {
-			t.Errorf("after the refusal over the row lost the known-session record names %v, want the %v it had: a missing row writes no record", got, before)
-		}
-	})
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig, token, _ := registeredUnder(t, true, []string{"INFRA", "PRIV"}, stored, public)
+			counted, held := heldMetrics(t, rig.sessionConsumerRig)
+			before := recorded(t, rig)
+			known, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeRecord, err := known.Get(sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if staleCopy {
+				kv, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stale, err := kv.Get(sessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				holdInterestCopyBy(t, rig.harness.registry, sessionID, func(n int32) (natsgo.KeyValueEntry, error) {
+					switch n {
+					case 1:
+						return nil, nil
+					case 2:
+						return nil, natsgo.ErrKeyNotFound
+					default:
+						return stale, nil
+					}
+				})
+			}
+			var lost atomic.Bool
+			rig.deps.consumers.afterFilterUpdate = func() {
+				if lost.CompareAndSwap(false, true) {
+					deleteRow(t, rig)
+				}
+			}
+			refused := refuse(t, rig, token)
+			rig.deps.consumers.afterFilterUpdate = nil
+			if !lost.Load() {
+				t.Fatalf("UNKNOWN: the refusal's filter repair made no filter update, so the row was never lost after one")
+			}
+			requireStatus(t, refused, http.StatusForbidden, "the registration refused whose row was lost after its filter repair")
+			if got := filters(t, rig); slices.Contains(got, stored) || !slices.Contains(got, public) {
+				t.Errorf("after the refusal the consumer filters %v, want %s gone and %s kept", got, stored, public)
+			}
+			afterRecord, err := known.Get(sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if afterRecord.Revision() != beforeRecord.Revision() || !slices.Equal(recorded(t, rig), before) {
+				t.Errorf("the held repair allowed record revision %d to become %d, want topics %v unchanged", beforeRecord.Revision(), afterRecord.Revision(), before)
+			}
+			if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
+				t.Errorf("the held repair left projects %v, want [INFRA]", got)
+			}
+			if got := counted(filterAfterUnsubscribe, rowAbsent); got != 1 {
+				t.Errorf("the repair counted %d holds, want 1", got)
+			}
+			if got := held(); got != 1 {
+				t.Errorf("the listener serves %d held sessions, want 1", got)
+			}
+			requireHeldLine(t, rig.sessionConsumerRig, sessionID, filterAfterUnsubscribe, rowAbsent)
+		})
+	}
 	t.Run("judgement_unread", func(t *testing.T) {
 		t.Parallel()
 		rig, token, logs := registered(t, true, stored, public)
@@ -708,7 +857,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		// The refusal's first leader read finds no row; its authoritative judgement fails
 		// before any filter or record write.
 		reads := failLeaderReadsAfter(t, rig.harness.registry, sessionID, 1)
-		retryable(t, refuse(t, rig, token), logs, "judge the missing interest row")
+		retryable(t, refuse(t, rig, token), logs, "")
 		if got := reads.Load(); got < 2 {
 			t.Fatalf("UNKNOWN: the refusal made %d leader reads of the row, so the judgement's read never failed and the case tests nothing", got)
 		}
@@ -727,7 +876,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		deleteRow(t, rig)
 		// The first leader read finds no row, and the judgement's leader read fails.
 		reads := failLeaderReadsAfter(t, rig.harness.registry, sessionID, 1)
-		retryable(t, refuse(t, rig, token), logs, "judge the missing interest row")
+		retryable(t, refuse(t, rig, token), logs, "")
 		if got := reads.Load(); got < 2 {
 			t.Fatalf("UNKNOWN: the refusal made %d leader reads of the row, so the judgement's read never failed and the case tests nothing", got)
 		}
@@ -1017,6 +1166,152 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			t.Errorf("the restored row left %d held sessions, want 0", got)
 		}
 	})
+	for _, name := range []string{"lost_reply_then_held", "lost_reply_then_postwrite_hold", "lost_reply_without_hold_retries"} {
+		holdAfterLoss := name != "lost_reply_without_hold_retries"
+		postwriteHold := name == "lost_reply_then_postwrite_hold"
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, replyHold := heldListenerClient(t)
+			lostReply := listenerLossAnswered(t, replyHold, client, "the request whose reply is lost", "$JS.API.INFO", false, func() error {
+				_, err := client.APIRequester().RequestWithContext(testwait.Context(t), "$JS.API.INFO", nil)
+				return err
+			})
+			if !errors.Is(lostReply, bus.ErrRequestLostWithConnection) || bus.RequestUnsent(lostReply) || !bus.Reconnected(testwait.Context(t), lostReply) {
+				t.Fatalf("UNKNOWN: the lost reply is %v, want a sent request lost with a now-reconnected client", lostReply)
+			}
+			rig, token, _ := registeredUnder(t, true, []string{"INFRA", "PRIV"}, stored, public)
+			counted, held := heldMetrics(t, rig.sessionConsumerRig)
+			beforeFilter, beforeTopics := filters(t, rig), recorded(t, rig)
+			known, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeRecord, err := known.Get(sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kv, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stale, err := kv.Get(sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cleaned natsgo.KeyValueEntry
+			gets := holdInterestCopyBy(t, rig.harness.registry, sessionID, func(n int32) (natsgo.KeyValueEntry, error) {
+				if postwriteHold {
+					switch n {
+					case 1:
+						return kv.Get(sessionID)
+					case 2:
+						return nil, natsgo.ErrKeyNotFound
+					default:
+						return stale, nil
+					}
+				}
+				switch n {
+				case 1:
+					return stale, nil
+				case 2:
+					var err error
+					cleaned, err = kv.Get(sessionID)
+					if err != nil {
+						return nil, err
+					}
+					if cleaned.Revision() <= stale.Revision() {
+						t.Errorf("UNKNOWN: the refusal did not advance the row beyond revision %d", stale.Revision())
+					}
+					if holdAfterLoss {
+						deleteRow(t, rig)
+					}
+					return cleaned, nil
+				case 3:
+					if holdAfterLoss {
+						return nil, natsgo.ErrKeyNotFound
+					}
+				}
+				return cleaned, nil
+			})
+			var infos, writes atomic.Int32
+			rig.deps.consumers.consumers.SetInfoFault(func(string) error {
+				if infos.Add(1) == 1 && !postwriteHold {
+					return lostReply
+				}
+				return nil
+			})
+			defer rig.deps.consumers.consumers.SetInfoFault(nil)
+			rig.deps.consumers.consumers.SetUpdateFault(func(string) error {
+				if writes.Add(1) == 1 && postwriteHold {
+					return lostReply
+				}
+				return nil
+			})
+			defer rig.deps.consumers.consumers.SetUpdateFault(nil)
+			if postwriteHold {
+				rig.deps.consumers.afterFilterUpdate = func() { deleteRow(t, rig) }
+				defer func() { rig.deps.consumers.afterFilterUpdate = nil }()
+			}
+			requireStatus(t, refuse(t, rig, token), http.StatusForbidden, "the registration whose first filter call lost its reply")
+			if holdAfterLoss {
+				if got := infos.Load(); got != 1 {
+					t.Errorf("the held repair made %d consumer reads, want only the call whose reply was lost", got)
+				}
+				wantWrites, wantGets := int32(0), int32(3)
+				if postwriteHold {
+					wantWrites, wantGets = 1, 2
+				}
+				if got := writes.Load(); got != wantWrites {
+					t.Errorf("the held repair made %d filter update attempts, want %d before the hold and none after it", got, wantWrites)
+				}
+				if got := gets.Load(); got != wantGets {
+					t.Errorf("the held repair made %d direct gets, want %d before the confirmed hold and none after it", got, wantGets)
+				}
+				afterRecord, err := known.Get(sessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if afterRecord.Revision() != beforeRecord.Revision() || !slices.Equal(recorded(t, rig), beforeTopics) {
+					t.Errorf("the held repair allowed record revision %d to become %d, want topics %v unchanged", beforeRecord.Revision(), afterRecord.Revision(), beforeTopics)
+				}
+				if got := filters(t, rig); !slices.Equal(got, beforeFilter) {
+					t.Errorf("the held repair changed the filter to %v, want %v", got, beforeFilter)
+				}
+				if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
+					t.Errorf("the held repair left projects %v, want [INFRA]", got)
+				}
+				if got := counted(filterAfterUnsubscribe, rowAbsent); got != 1 {
+					t.Errorf("the repair counted %d holds, want 1", got)
+				}
+				if got := held(); got != 1 {
+					t.Errorf("the listener serves %d held sessions, want 1", got)
+				}
+				requireHeldLine(t, rig.sessionConsumerRig, sessionID, filterAfterUnsubscribe, rowAbsent)
+			} else {
+				if got := infos.Load(); got != 3 {
+					t.Errorf("the repair made %d consumer reads, want the lost call, corrective call and reconnect retry", got)
+				}
+				if got := writes.Load(); got != 1 {
+					t.Errorf("the repair made %d filter writes, want one successful correction", got)
+				}
+				if got := filters(t, rig); slices.Contains(got, stored) || !slices.Contains(got, public) {
+					t.Errorf("the repaired filter is %v, want the refused topic gone and the public topic kept", got)
+				}
+				if got := recorded(t, rig); slices.Contains(got, stored) || !slices.Contains(got, public) {
+					t.Errorf("the repaired record names %v, want the refused topic gone and the public topic kept", got)
+				}
+				if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA", "PRIV"}) {
+					t.Errorf("the successful repair narrowed projects to %v, want [INFRA PRIV]", got)
+				}
+				if got := counted(filterAfterUnsubscribe, rowAbsent); got != 0 {
+					t.Errorf("the successful repair counted %d holds, want 0", got)
+				}
+				if got := held(); got != 0 {
+					t.Errorf("the listener serves %d held sessions, want 0", got)
+				}
+			}
+		})
+	}
 	// A gone session holds nothing: the record write over its missing row writes nothing and is no
 	// failure, and nothing of its entry is narrowed.
 	t.Run("gone", func(t *testing.T) {

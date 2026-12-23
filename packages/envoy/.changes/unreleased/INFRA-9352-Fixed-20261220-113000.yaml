@@ -20,8 +20,13 @@ body: |-
   the full path, which writes the row, on whichever listener the hold arose. A rebuild over a gone
   session's missing row sends nothing. A private-topic refusal judges an initial leader miss before
   either filter or known-session topic writes, recording the hold and its signals for consumer
-  delivery. A hold confirmed there or by the filter repair keeps the record's topics unchanged and
-  narrows the entry's projects; a stale direct read cannot mask the hold or overwrite those topics.
+  delivery from the entry that established the session is not gone, including a leader read when
+  the refusing listener's session cache misses. The filter repair's read after its own write that
+  misses the row is judged from the leaders too. A hold confirmed at any of these points keeps the
+  record's topics unchanged and narrows the entry's projects; it ends the repair before an earlier
+  pass's lost connection can retry over a stale row and overrule that hold.
+  A refusal's record stage also judges a later missing row when its session cache misses, returning
+  the judged entry's delivery so the refusal records a consumer hold once before narrowing.
   A known-session record write after an interest change (an
   unsubscribe, an administrator's removal, the edge's prune, a role claim's narrowing of the former
   holder, a registration refused for a private project's topic) writes the topics of the row the

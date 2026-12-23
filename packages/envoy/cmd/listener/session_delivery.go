@@ -2027,35 +2027,45 @@ func (m *sessionDelivery) refollowStrict(ctx context.Context, d *listenerDeps, s
 // write did; a route that must answer the failure calls writeFollowedTopics. sent is the caller's
 // series, which the record's write is passed (session.KnownSessions.RecordWithin), nil for none.
 func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, logger *logging.Logger) {
-	if err := writeFollowedTopics(ctx, d, sessionID, sent); err != nil {
+	if err := writeFollowedTopics(ctx, d, sessionID, sent, false); err != nil {
 		logger.Warn("known-session record not written after an interest change",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
 }
 
-// writeFollowedTopics is recordFollowedTopics with its failure answered, not logged: a read of the
-// session's interests or a write of its record that failed is the error.
-func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent) error {
-	entry, err := d.sessions.Get(sessionID)
-	if err != nil {
-		return nil
+// writeFollowedTopics is recordFollowedTopics with its failure answered, not logged. A refusal
+// judges a missing interest row even when the metadata-only entry lookup misses: only the ordered
+// judgement can say whether that session is gone, or a live consumer whose hold needs recording.
+// Other callers keep the record alone and skip an entry their cache does not hold.
+func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, refusal bool) error {
+	var entry session.SessionEntry
+	if !refusal {
+		var err error
+		entry, err = d.sessions.Get(sessionID)
+		if err != nil {
+			return nil
+		}
 	}
 	topics, _, err := storedTopics(ctx, d.registry, sessionID)
 	if errors.Is(err, errInterestRowMissing) {
 		var read rebuildRead
-		var cause string
-		topics, _, read, cause, err = d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
+		var cause, delivery string
+		topics, _, read, cause, delivery, err = d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
 		switch {
 		case read == rebuildSessionGone:
 			return nil
-		case read == rebuildHeld && cause == rowUndecodable:
-			err = errInterestRowUndecodable
 		case read == rebuildHeld:
-			err = errInterestRowAbsent
+			err = &interestRowHeldError{cause: cause, delivery: delivery}
 		}
 	}
 	if err != nil {
 		return fmt.Errorf("read the session's interests: %w", err)
+	}
+	if refusal {
+		entry, err = d.sessions.Get(sessionID)
+		if err != nil {
+			return nil
+		}
 	}
 	return d.known.RecordWithin(ctx, session.KnownSession{
 		SessionID:    sessionID,

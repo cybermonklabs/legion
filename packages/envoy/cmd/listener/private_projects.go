@@ -70,10 +70,10 @@ import (
 // apart.
 //
 // A row missing while the session is not gone is no failure of the refusal, whatever the session's
-// delivery. A missing answer from the refusal's leader read is judged before either write: a
-// consumer session uses holdForMissingRow with the same writer as refollowStrict, which records
-// the hold and requests a full registration; a session with no consumer uses judgeMissingRow and
-// records no consumer hold. A held judgement keeps the filter and known-session topics unchanged,
+// delivery. A missing answer from the refusal's leader read is judged before either write. The
+// delivery of the entry that establishes the session is not gone chooses the consumer hold,
+// including when only the leader knows that entry; a cache probe before that read cannot choose
+// its consequences. A held judgement keeps the filter and known-session topics unchanged,
 // since a direct get could still return the row the leader lost. If the row returned meanwhile,
 // its topics go through the same private rule and repairs as a row the first read found.
 //
@@ -81,6 +81,8 @@ import (
 // direct get must not overwrite the record or overrule that judgement. Either hold, or a record
 // write whose leader read confirms the row missing, narrows the projects the session's entry
 // records to those the refused token names (session.SessionRegistry.NarrowCredentialWithin).
+// The record write returns that judgement's delivery and cause: a hold first found there must
+// record its consumer consequences here, not decide them from another read of the session.
 // Only an admitted registration stores the row again, so answering 503 for a hold would answer
 // every retry alike. Each listener's relay reads that entry through its session cache
 // (privateWithholds), so the refused project's frames are withheld once the cache holds the write,
@@ -107,14 +109,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	stored, _, err := d.registry.FromLeader(ctx, sessionID)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound), errors.Is(err, store.ErrMalformedInterest):
-		var topics []string
-		var read rebuildRead
-		entry, entryErr := d.sessions.Get(sessionID)
-		if entryErr == nil && entry.Delivery == session.DeliveryConsumer {
-			topics, _, read, err = d.consumers.holdForMissingRow(ctx, d.registry, d.sessions, sessionID, filterAfterUnsubscribe)
-		} else {
-			topics, _, read, _, err = d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
-		}
+		topics, _, read, cause, delivery, err := d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
 		if err != nil {
 			return unavailable("judge the missing interest row", err)
 		}
@@ -122,6 +117,9 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		case rebuildSessionGone:
 			return refusedNarrowing{}, nil
 		case rebuildHeld:
+			if delivery == session.DeliveryConsumer {
+				d.consumers.recordInterestRowHold(sessionID, filterAfterUnsubscribe, cause)
+			}
 			filterHeld = true
 		case rebuildStored:
 			stored.Topics = topics
@@ -149,12 +147,16 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		}
 	}
 	if !filterHeld {
-		err = writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+		err = writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), true)
 		if err == nil {
 			return refusedNarrowing{}, nil
 		}
 		if !errors.Is(err, errInterestRowMissing) {
 			return unavailable("write the known-session record's topics", err)
+		}
+		var held *interestRowHeldError
+		if errors.As(err, &held) && held.delivery == session.DeliveryConsumer {
+			d.consumers.recordInterestRowHold(sessionID, filterAfterUnsubscribe, held.cause)
 		}
 	}
 	projects, made, err := d.sessions.NarrowCredentialWithin(ctx, sessionID, hold.private.named)

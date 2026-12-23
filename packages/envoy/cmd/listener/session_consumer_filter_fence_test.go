@@ -772,6 +772,7 @@ func TestAFenceWhoseBucketAnswersNoRowLeavesTheFilterItWroteOnALiveConsumer(t *t
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_fence_row_gone"
+	counted, held := heldMetrics(t, rig)
 	const kept = "notifications.dispatch.issue.FENCEROWGONEKEPT.>"
 	const dropped = "notifications.dispatch.issue.FENCEROWGONEDROP.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept, dropped))
@@ -792,6 +793,12 @@ func TestAFenceWhoseBucketAnswersNoRowLeavesTheFilterItWroteOnALiveConsumer(t *t
 		t.Fatalf("the bucket answers %v for %s's row, want no row at all: the fence judged its write against a row the delete left", err, sessionID)
 	}
 	requireFilters(t, rig, sessionID, kept)
+	if got := counted(filterAfterUnsubscribe, rowAbsent); got != 0 {
+		t.Errorf("the non-strict refollow counted %d holds after its landed write, want 0", got)
+	}
+	if got := held(); got != 0 {
+		t.Errorf("the non-strict refollow serves %d held sessions, want 0", got)
+	}
 	rig.store(t, "notifications.dispatch.issue.FENCEROWGONEKEPT.comment")
 	rig.awaitPending(t, sessionID, 1)
 }
