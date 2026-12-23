@@ -1,9 +1,46 @@
 import Engine.Proofs.R9ADelivery.FreshReady
 import Engine.Proofs.R9A.SendOrigin
+import Engine.Proofs.Ownership.Release
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
 open Engine.V6 TimedFleet
+
+private theorem capturedSend {event : RuleRunner.Event} {id : SessionId}
+    (seen : timedEvent event = some (.send id)) : event.capturedFleet = some (.send id) := by
+  cases event <;> try exact seen
+  case dutyInput duty _ => cases duty <;> cases seen
+  case duties actual =>
+    cases actual <;> try cases seen
+    cases ‹NativeDuties.Duty› <;> cases seen
+
+/-- A composed send queues the execution grant under the exact stamp
+of the pending intent. It does not borrow the reservation's grant stamp
+or the epoch of a later ready receipt. -/
+theorem freshSendQueuesExactExecutionGrant (r : Runner Original) (n id old : Nat) (ticket : StartClock)
+    (config : (r.state n).native.limits.isSome = true)
+    (known : (timed (r.state n)).starts id = some ticket)
+    (sent : StartSent r n id ticket.key)
+    (queued : ((r.state n).native.drain.rows ticket.key.issue).effects (.start, id) =
+      some ⟨id, .start, .a2, old⟩) :
+    ((r.state (n + 1)).native.drain.rows ticket.key.issue).effects (.executionGrant, id) =
+      some ⟨id, .executionGrant, .a2, old⟩ := by
+  obtain ⟨actual, pending, _, _⟩ := Ownership.sendWrites r n id sent.1
+  have same := Option.some.inj (pending.1.symm.trans known)
+  subst actual
+  have label := capturedSend sent.1
+  have edge := r.nativeStepAt n _ rfl (by
+    intro action impossible
+    rw [impossible] at label
+    cases label)
+  rw [(edge.captureEdge config label).2.1]
+  change (NativeDrain.captureQueue (r.state n).native.drain (timed (r.state n))
+    (timed (r.state (n + 1))) (.send id) ticket.key.issue (.executionGrant, id)).orElse _ = _
+  have found : (NativeDrain.world (timed (r.state n))).daemon.attempts id =
+      some ⟨ticket.key, ticket.role, .pending⟩ := pending.2.2
+  simp [NativeDrain.captureQueue, found, queued, sent.2.1]
+
+#print axioms freshSendQueuesExactExecutionGrant
 
 private theorem configuredFromCausal (r : Runner Original) (input : InputTrace)
     (causal : CausalInputs r input) (n : Nat) : (r.state n).native.limits = some input.limits := by

@@ -1,4 +1,6 @@
 import Engine.Proofs.R9A.ReceiptProgress
+import Engine.Proofs.R9A.EndedFrame
+import Engine.Proofs.R9ADelivery.ReceiptHistory
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -20,7 +22,8 @@ private theorem lawfulExactOffer (r : Runner Original) (boot : Boots r) {m : Nat
     (intake : NativeDuties.Intake (r.state m).native.duties (timed (r.state m)) duty.native attempt)
     (quiet : (r.state m).native.pendingInput = none) : DutyDeliveryEnabled r m duty.native attempt := by
   have exactDuty : NativeDuties.Open (timed (r.state m)) key duty.native := by cases duty <;> exact owed
-  obtain ⟨row, found, _⟩ := current
+  obtain ⟨row, found, _⟩ := (show ∃ row, (world (r.state m)).dispatch.issues key.issue = some row ∧
+      key = row.key key.issue ∧ row.active from current)
   have keeps := R9A.existingIssueKeepsMode r boot m key.issue row found
   have deliverKeeps : (r.state m).keepsMode (NativeDuties.deliver (timed (r.state m)) duty.native attempt) := by
     cases duty <;> exact keeps
@@ -91,6 +94,49 @@ theorem deliveryOrFirstReaderCut (r : Runner Original) (input : InputTrace)
     exact firstFailure after missing
   · exact (delivered (stableUnreadReaderSettles r input boot causal fair n key duty attempt
       (fun m after => Classical.byContradiction (fun h => bad ⟨m, after, h⟩)))).elim
+
+/-- For work and refusal, receipt history closes the stable-reader case.
+An old receipt is credited only with its original reader still accountable;
+otherwise the exact same unread attempt enables the handler. -/
+theorem stableWorkOrRefusalDelivers (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (fair : DaemonService r)
+    (n : Nat) (key : EscalationKey) (duty : DutyId) (attempt : SessionId)
+    (kind : ∀ parent, duty ≠ .parent parent)
+    (stable : ∀ m ≥ n, (timed (r.state m)).current key ∧
+      (world (r.state m)).currentArchitect key attempt ∧ ActiveDeliveryReader (r.state m) key attempt)
+    (earlierActive : ∀ h < n, ReadDuty r (project r input) h duty key attempt →
+      ActiveDeliveryReader (r.state h) key attempt) :
+    DeliveryOutcome r (project r input) n key duty := by
+  apply Classical.byContradiction
+  intro denied
+  apply denied
+  apply stableUnreadReaderSettles r input boot causal fair n key duty attempt
+  intro m after
+  obtain ⟨current, reader, active⟩ := stable m after
+  refine ⟨current, reader, active, ?_⟩
+  have unread : (r.state m).native.duties.reads (duty.native, attempt) = none := by
+    cases found : (r.state m).native.duties.reads (duty.native, attempt) with
+    | none => rfl
+    | some observed =>
+      obtain ⟨h, before, openDuty, read⟩ := nativeReceiptHasExactOrigin r input boot m duty attempt observed found
+      have oldReader := read.1.2
+      obtain ⟨carry, held, same, _⟩ := R9A.attemptIdentityPersists r (h + 1) attempt
+        ⟨observed, .architect, .running⟩ oldReader m (Nat.succ_le_of_lt before)
+      have readerEq := Option.some.inj (held.symm.trans reader.2)
+      subst carry
+      change key = observed at same
+      subst observed
+      by_cases old : h < n
+      · exact (denied (Or.inl ⟨h, old, attempt, ⟨read, earlierActive h old read⟩,
+          (stable n (Nat.le_refl _)).2.1, (stable n (Nat.le_refl _)).2.2⟩)).elim
+      · have recent : n ≤ h := Nat.le_of_not_gt old
+        exact (denied (Or.inr ⟨h, recent, Or.inl ⟨attempt, openDuty, read, (stable h recent).2.2⟩⟩)).elim
+  cases duty with
+  | work id => exact ⟨unread, trivial⟩
+  | refusal id => exact ⟨unread, trivial⟩
+  | parent parent => exact (kind parent rfl).elim
+
+#print axioms stableWorkOrRefusalDelivers
 
 #print axioms deliveryOrFirstReaderCut
 
