@@ -434,6 +434,25 @@ check_live_history_proof() (
     fail 'the push did not report its finding as public in the history of a live branch'
 )
 
+# A gitleaks that reports another version is refused before any scan, with the version to install:
+# the hook's metadata layout relies on how 8.30.1 cuts its input. The stand-in runs the real
+# gitleaks for every other command, so a hook that skipped the check would scan and push.
+check_wrong_gitleaks_version() (
+  local public=$scratch/version-$1/github.com/cybermonklabs/legion.git stub=$scratch/version-bin-$1
+  new_guarded_fixture "$scratch/version-source-$1" "$public"
+  mkdir -p "$stub"
+  cat > "$stub/gitleaks" <<SH
+#!/usr/bin/env bash
+if [[ \${1:-} == version ]]; then echo 8.31.0; exit 0; fi
+exec '$gitleaks' "\$@"
+SH
+  chmod +x "$stub/gitleaks"
+  rm -f "$updates" "$args"
+  PATH=$stub:$PATH refused "$public" refs/heads/version-check 'this hook needs Gitleaks 8.30.1 and found 8.31.0'
+  [[ $(<"$push_log") == *'install gitleaks 8.30.1, then push again.'* ]] ||
+    fail 'the version refusal did not name the gitleaks to install'
+)
+
 check_five_cold_merges() (
   local public=$scratch/five-$1/github.com/cybermonklabs/legion.git
   local seed=$scratch/five-source-$1 clone=$scratch/five-clone-$1 trace=$scratch/five-packets-$1
@@ -809,6 +828,7 @@ exercise() {
   check_tags "$mode"
   check_live_proof "$mode"
   check_live_history_proof "$mode"
+  check_wrong_gitleaks_version "$mode"
   check_five_cold_merges "$mode"
   check_cold_conflict_resolution "$mode"
   check_malformed_rules

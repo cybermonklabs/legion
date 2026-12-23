@@ -300,10 +300,8 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 		fault      string
 	}{
 		{"ci and the merge bot required", workflow, nil, 0, ""},
-		{"optional checks from their own Apps", workflow, func(r *requiredSetRecord) {
-			withCheck("private-names", 15368)(r)
-			withCheck("Dispatch verification", 5341305)(r)
-		}, 0, ""},
+		{"optional check from its own App", workflow, withCheck("Dispatch verification", 5341305), 0, ""},
+		{"private-names is no longer posted", workflow, withCheck("private-names", 15368), 1, "extra required check private-names"},
 		{"unreadable YAML does not imply a split workflow", "on: [\n", nil, 3, "UNKNOWN: .github/workflows/ci.yaml: not YAML"},
 		{"unreadable jobs do not imply a split workflow", "on: [push, pull_request]\njobs: []\n", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)

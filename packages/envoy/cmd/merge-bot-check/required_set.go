@@ -42,7 +42,6 @@ var cutoverChecks = map[string]cutoverCheck{
 
 var oneJobCutoverChecks = map[string]cutoverCheck{
 	mergebot.CICheck:                     {app: githubActionsAppID, required: true},
-	"private-names":                      {app: githubActionsAppID},
 	checknames.MergeBotCheck:             {app: legionAppID, required: true},
 	checknames.DispatchVerificationCheck: {app: dispatchAppID},
 }

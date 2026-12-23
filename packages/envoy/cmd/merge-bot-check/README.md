@@ -40,10 +40,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
 - `required-set` checks that ruleset 12331919 is active and that it matches the jobs in
   `.github/workflows/ci.yaml` on `main`.
   - For the one-job workflow, require App 15368's `ci` and App 5341240's `merge-bot`.
-    The ruleset may also require `private-names` from App 15368.
   - For the split workflow, App 15368's `ci-ok` and `pr-title` and App 5341240's
-    `merge-bot` must be required. The ruleset must not require `private-names`.
+    `merge-bot` must be required.
 
+  Neither layout may require `private-names`: no workflow posts it.
   Either layout may require `Dispatch verification` from App 5341305, the App named by
   `DISPATCH_APP_ID`. An unlisted required check fails. So does a check pinned to another
   App or no App. A record with no enforcement, no rules or no required checks gives UNKNOWN.
