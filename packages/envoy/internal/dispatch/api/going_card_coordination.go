@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const shortCardCheck = 100 * time.Millisecond
@@ -79,6 +80,12 @@ func (s *server) holdShortCard(ctx context.Context, cancel context.CancelCauseFu
 }
 
 func (s *server) watchShortCard(ctx context.Context, cancel context.CancelCauseFunc, hold *duty.Hold, id string) func() {
+	// The watcher and answerer acquire database connections concurrently.
+	ctx, err := poolguard.ForConcurrentRead(ctx)
+	if err != nil {
+		cancel(err)
+		return func() {}
+	}
 	watching, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
