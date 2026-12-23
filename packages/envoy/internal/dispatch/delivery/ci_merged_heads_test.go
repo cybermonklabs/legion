@@ -601,12 +601,14 @@ func TestAnOlderArchiveWriterReadsAgainAfterTheNewerWriterCommits(t *testing.T) 
 	head := sha("b")
 	storeMarksHead(t, ctx, pool, repo, 7, head, "merged", "")
 	before := cistore.State{Owner: "Acme", Repo: "Widgets", Number: "7", SHA: head, Generation: 1, Checks: map[string]cistore.Check{
-		name: {Name: name, CheckRunID: 200, AppID: keptAppID, Status: "completed", Conclusion: "failure", Verification: true},
+		name: {Name: name, CheckRunID: 200, AppID: keptAppID, Status: "completed", Conclusion: "failure",
+			ObservedAt: "2026-12-01T09:10:00Z", Verification: true},
 	}}
 	after := before
 	after.Generation++
 	run := before.Checks[name]
-	run.Conclusion, run.ObservedAt = "success", "2026-12-01T09:10:00Z"
+	// At an equal GitHub time only the locked read prevents the stale failure from winning.
+	run.Conclusion = "success"
 	after.Checks = map[string]cistore.Check{name: run}
 	current := &windowTestCI{state: before, present: true}
 	olderStarted, newerCommitted := make(chan struct{}), make(chan struct{})
