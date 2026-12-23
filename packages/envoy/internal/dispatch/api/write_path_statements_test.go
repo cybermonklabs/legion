@@ -73,11 +73,12 @@ func TestWritePathStatementCounts(t *testing.T) {
 		"thread-read":    {8, 11},
 		"issue-state":    {7, 10},
 		"document-read":  {5, 7},
-		// Closing reads whether the issue is open and whether it has a merged pull request,
-		// then checks the pull requests again under the write lock.
-		"close-asks-0":  {62, 70},
-		"close-asks-5":  {76, 110},
-		"close-asks-20": {91, 200},
+		// Closing reads whether the issue is open and has a merged pull request, then
+		// checks the pull requests under the write lock. Owed document settlements
+		// do not run the request's before-commit check.
+		"close-asks-0":  {61, 69},
+		"close-asks-5":  {75, 109},
+		"close-asks-20": {90, 199},
 		"close-docs-50": {530, 585},
 	}
 	got := writePathWrites(t)
