@@ -663,6 +663,56 @@ theorem repeatedReleaseFencesExpiry (merge : OpaqueMerge.State) :
 
 #print axioms repeatedReleaseFencesExpiry
 
+private theorem repeatedOperator (merge : OpaqueMerge.State) : ReleaseOperatorService (repeatedRun merge) := by
+  intro n episode active noEnd
+  let q := n / 5
+  let j := n % 5
+  change (fleet (roundState merge q j)).release = .active episode at active
+  have frame := repeatsFrame merge q
+  have phases : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 := by dsimp [j]; omega
+  have phaseBound : j ≤ 2 := by
+    rcases phases with atPhase | atPhase | atPhase | atPhase | atPhase <;> try omega
+    · have same : episode = 2 + q := by
+        rw [atPhase] at active
+        exact Fleet.Release.active.inj (active.symm.trans frame.active)
+      subst episode
+      have no : (roundState merge q 3).native.releaseEnds (2 + q) = none := by
+        change (roundState merge q j).native.releaseEnds (2 + q) = none at noEnd
+        rwa [atPhase] at noEnd
+      have marked : (roundState merge q 3).native.releaseEnds (2 + q) = some () := by
+        simp [roundState, ended, queueNext, NativeState.recordReleaseEnd, (elapsedFrame frame).active, put]
+      rw [marked] at no
+      cases no
+    · rw [atPhase] at active
+      cases active
+  have same : episode = 2 + q := by
+    rcases phases with atPhase | atPhase | atPhase | atPhase | atPhase <;> try omega
+    all_goals
+      rw [atPhase] at active
+      exact Fleet.Release.active.inj (active.symm.trans frame.active)
+  subst episode
+  have div : (5 * q + 2) / 5 = q := by omega
+  have modEq : (5 * q + 2) % 5 = 2 := by omega
+  refine ⟨5 * q + 2, by dsimp [q, j] at *; omega, ?_, ?_⟩
+  · change (fleet (roundState merge ((5 * q + 2) / 5) ((5 * q + 2) % 5))).release = .active (2 + q)
+    rw [div, modEq]
+    exact frame.active
+  · change roundEvent ((5 * q + 2) / 5) ((5 * q + 2) % 5) = _
+    rw [div, modEq] <;> rfl
+
+private theorem repeatedSuffixClock (merge : OpaqueMerge.State) : ClockRuns (repeatedRun merge) := by
+  intro n deadline
+  let q := max n deadline
+  refine ⟨5 * q, by dsimp [q]; have := Nat.le_max_left n deadline; omega, ?_⟩
+  have div : 5 * q / 5 = q := by omega
+  have modEq : 5 * q % 5 = 0 := by omega
+  change deadline ≤ (timed (roundState merge (5 * q / 5) (5 * q % 5))).now
+  rw [div, modEq]
+  change deadline ≤ (timed (repeats merge q)).now
+  rw [repeatedTime]
+  have limit : deadline ≤ q := Nat.le_max_right _ _
+  omega
+
 /-- The exact mutant suffix has infinitely many matching completions and
 real clock progress. The full control still requires sender and handler
 service and a same-script original from a common prefix. -/
@@ -670,53 +720,7 @@ theorem repeatedReleaseClockAndInputs (merge : OpaqueMerge.State) :
     ∃ r : Runner skipsDrain, r.state 0 = repaused merge ∧ ClockRuns r ∧ ReleaseOperatorService r ∧
       (∀ n, PendingStart (r.state n) 3 ticket) ∧
       ∀ k, ∃ m ≥ k, ∃ episode, Seen r m (.finishRelease episode) := by
-  refine ⟨repeatedRun merge, rfl, ?_, ?_, ?_, ?_⟩
-  · intro n deadline
-    let q := max n deadline
-    refine ⟨5 * q, by dsimp [q]; have := Nat.le_max_left n deadline; omega, ?_⟩
-    have div : 5 * q / 5 = q := by omega
-    have modEq : 5 * q % 5 = 0 := by omega
-    change deadline ≤ (timed (roundState merge (5 * q / 5) (5 * q % 5))).now
-    rw [div, modEq]
-    change deadline ≤ (timed (repeats merge q)).now
-    rw [repeatedTime]
-    have limit : deadline ≤ q := Nat.le_max_right _ _
-    omega
-  · intro n episode active noEnd
-    let q := n / 5
-    let j := n % 5
-    change (fleet (roundState merge q j)).release = .active episode at active
-    have frame := repeatsFrame merge q
-    have phases : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 := by dsimp [j]; omega
-    have phaseBound : j ≤ 2 := by
-      rcases phases with atPhase | atPhase | atPhase | atPhase | atPhase <;> try omega
-      · have same : episode = 2 + q := by
-          rw [atPhase] at active
-          exact Fleet.Release.active.inj (active.symm.trans frame.active)
-        subst episode
-        have no : (roundState merge q 3).native.releaseEnds (2 + q) = none := by
-          change (roundState merge q j).native.releaseEnds (2 + q) = none at noEnd
-          rwa [atPhase] at noEnd
-        have marked : (roundState merge q 3).native.releaseEnds (2 + q) = some () := by
-          simp [roundState, ended, queueNext, NativeState.recordReleaseEnd, (elapsedFrame frame).active, put]
-        rw [marked] at no
-        cases no
-      · rw [atPhase] at active
-        cases active
-    have same : episode = 2 + q := by
-      rcases phases with atPhase | atPhase | atPhase | atPhase | atPhase <;> try omega
-      all_goals
-        rw [atPhase] at active
-        exact Fleet.Release.active.inj (active.symm.trans frame.active)
-    subst episode
-    have div : (5 * q + 2) / 5 = q := by omega
-    have modEq : (5 * q + 2) % 5 = 2 := by omega
-    refine ⟨5 * q + 2, by dsimp [q, j] at *; omega, ?_, ?_⟩
-    · change (fleet (roundState merge ((5 * q + 2) / 5) ((5 * q + 2) % 5))).release = .active (2 + q)
-      rw [div, modEq]
-      exact frame.active
-    · change roundEvent ((5 * q + 2) / 5) ((5 * q + 2) % 5) = _
-      rw [div, modEq] <;> rfl
+  refine ⟨repeatedRun merge, rfl, repeatedSuffixClock merge, repeatedOperator merge, ?_, ?_⟩
   · intro n
     have bound : n % 5 < 5 := by omega
     have frame := repeatsFrame merge (n / 5)
@@ -1110,6 +1114,99 @@ theorem repeatedReleaseFromBootClock (merge : OpaqueMerge.State) : ClockRuns (re
   have := Nat.le_max_right n deadline
   dsimp [q]
   omega
+
+private theorem suffixAtBoot (merge : OpaqueMerge.State) (n : Nat) :
+    (repeatedReleaseFromBoot merge).state (13 + n) = (repeatedRun merge).state n ∧
+    (repeatedReleaseFromBoot merge).event (13 + n) = (repeatedRun merge).event n := by
+  have later : ¬ 13 + n < 13 := by omega
+  simp [repeatedReleaseFromBoot, spliceRelease, later]
+
+theorem repeatedReleaseFromBootOperator (merge : OpaqueMerge.State) :
+    ReleaseOperatorService (repeatedReleaseFromBoot merge) := by
+  intro n episode active unended
+  by_cases prefixSample : n < 13
+  · have during : n = 9 ∨ n = 10 := by
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+      all_goals first
+      | exact Or.inl rfl
+      | exact Or.inr rfl
+      | omega
+      | (cases active <;> cases unended)
+    rcases during with rfl | rfl
+    · have fixed : episode = 1 := (Fleet.Release.active.inj active).symm
+      subst episode
+      exact ⟨10, by decide, rfl, rfl⟩
+    · have fixed : episode = 1 := (Fleet.Release.active.inj active).symm
+      subst episode
+      exact ⟨10, Nat.le_refl _, rfl, rfl⟩
+  · let k := n - 13
+    have atCut : n = 13 + k := by dsimp [k]; omega
+    have observed := (suffixAtBoot merge k).1
+    rw [atCut, observed] at active unended
+    obtain ⟨m, later, stillActive, rawEnd⟩ := repeatedOperator merge k episode active unended
+    have frames := suffixAtBoot merge m
+    exact ⟨13 + m, by omega, by rw [frames.1]; exact stillActive, frames.2.trans rawEnd⟩
+
+theorem repeatedReleaseFromBootKeepsExactTicket (merge : OpaqueMerge.State) (inputs : InputTrace) :
+    ∀ n ≥ 13, ¬ StartSent (repeatedReleaseFromBoot merge) n 3 key ∧
+      ¬ StartNoLongerOwed (repeatedReleaseFromBoot merge) (project (repeatedReleaseFromBoot merge) inputs) n 3 key := by
+  let r := repeatedReleaseFromBoot merge
+  have onlyOrigin (epoch n : Nat) (candidate : StartClock) (row : Issue)
+      (written : StartWritten r n 3 candidate)
+      (found : (world (r.state n)).dispatch.issues candidate.key.issue = some row)
+      (stamp : row.modeEpoch = epoch) : epoch = 0 := by
+    by_cases before : n < 13
+    · rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+      all_goals first
+      | omega
+      | (have missing := written.2.1; cases missing)
+      | (have allocated := written.1; cases allocated)
+      have same : ticket = candidate := Option.some.inj written.2.1
+      subst candidate
+      have fixed : issue = row := Option.some.inj found
+      subst row
+      exact stamp.symm
+    · let k := n - 13
+      have atCut : n = 13 + k := by dsimp [k]; omega
+      have missing := written.1
+      rw [atCut, (suffixAtBoot merge k).1, (repeatedPending merge k).1] at missing
+      cases missing
+  have mode : (project r inputs).attemptMode 3 = 0 := by
+    classical
+    let observed := fun epoch => ∃ n candidate x, StartWritten r n 3 candidate ∧
+      (world (r.state n)).dispatch.issues candidate.key.issue = some x ∧ x.modeEpoch = epoch
+    change (if h : ∃ epoch, observed epoch then some (Classical.choose h) else none).getD 0 = 0
+    split
+    · rename_i origin
+      obtain ⟨n, candidate, row, written, found, stamp⟩ := Classical.choose_spec origin
+      exact onlyOrigin _ n candidate row written found stamp
+    · rfl
+  intro n later
+  let k := n - 13
+  have atCut : n = 13 + k := by dsimp [k]; omega
+  rw [atCut]
+  have frames := suffixAtBoot merge k
+  have known : (world (r.state (13 + k))).dispatch.issues 0 = some issue := by
+    change (world ((repeatedReleaseFromBoot merge).state (13 + k))).dispatch.issues 0 = _
+    rw [frames.1]
+    exact repeatedIssue merge k
+  constructor
+  · intro sent
+    have seen := sent.1
+    change timedEvent ((repeatedReleaseFromBoot merge).event (13 + k)) = some (.send 3) at seen
+    rw [frames.2] at seen
+    exact (neverChoseSendOrCancel merge k).1 seen
+  · rintro (notCurrent | ⟨row, found, different⟩ | ⟨i, cancelled⟩)
+    · exact notCurrent ⟨issue, known, rfl, Or.inl rfl⟩
+    · have same := Option.some.inj (known.symm.trans found)
+      subst row
+      exact different mode.symm
+    · change (repeatedReleaseFromBoot merge).event (13 + k) = .drain (.cancelStart i 3) at cancelled
+      rw [frames.2] at cancelled
+      exact (neverChoseSendOrCancel merge k).2 i cancelled
+
+#print axioms repeatedReleaseFromBootOperator
+#print axioms repeatedReleaseFromBootKeepsExactTicket
 
 #print axioms repeatedReleaseFromBoot
 #print axioms repeatedReleaseBoots
