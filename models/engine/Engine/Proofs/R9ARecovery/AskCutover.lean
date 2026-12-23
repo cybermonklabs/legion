@@ -162,7 +162,7 @@ theorem authoredAskCarriesAtSameRunFence (merge : OpaqueMerge.State) :
     .drain down rfl (.transfer _ _ 0 address stamp 8 { root with modeEpoch := 1 } 1
       ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩
       ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ rfl (by decide) rfl rfl
-      (by intro guarded; rcases guarded with bad | bad <;> cases bad) (by intro impossible; cases impossible)
+      (by intro _ impossible; cases impossible) (by intro guarded; rcases guarded with bad | bad <;> cases bad)
       (by intro _ impossible; cases impossible)) (by intro _ impossible; cases impossible)
       (Or.inr (Or.inl rfl)) trivial
   refine ⟨s, signed, down, done, path 8 (by decide), authorAsk merge, fence, transfer,
