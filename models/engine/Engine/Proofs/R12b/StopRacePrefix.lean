@@ -320,7 +320,7 @@ def input : InputTrace := sampleScript entries (fun _ => true) {}
 theorem matchingInput : MatchedArrivals input input 6 false :=
   sampleScriptMatches (fun _ _ => rfl) (fun _ _ _ _ => rfl)
 
-local macro \"race_samples \" n:Lean.Parser.Tactic.elimTarget : tactic =>
+local macro "race_samples " n:Lean.Parser.Tactic.elimTarget : tactic =>
   `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later)
 
 @[simp] private theorem launchCreateLabel :
@@ -474,6 +474,10 @@ private theorem tailTicks {faulty : Bool} {tail : Runner (rules faulty)} {states
   obtain ⟨_, _, owner, event, sender, _⟩ := follows.2 n
   cases faulty <;> exact ⟨owner, event, sender⟩
 
+private theorem sameRaceStates (n : Nat) (early : n ≤ 6) :
+    sample false n = sample true n ∧ sender false n = sender true n := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | later <;> first | exact ⟨rfl, rfl⟩ | omega
+
 private theorem sharedStates (a : Runner Original) (b : Runner (rules true))
     (aUniform aAt aMail bUniform bAt bMail) :
     let good := (racePrefix false).join a aUniform aAt aMail
@@ -482,8 +486,8 @@ private theorem sharedStates (a : Runner Original) (b : Runner (rules true))
   intro good bad n early
   have ga := ((racePrefix false).joinBefore a aUniform aAt aMail).1 n (by omega)
   have ba := ((racePrefix true).joinBefore b bUniform bAt bMail).1 n (by omega)
-  rcases n with _ | _ | _ | _ | _ | _ | _ | later <;>
-    first | exact ⟨ga.1.trans ba.1.symm, ga.2.trans ba.2.symm⟩ | omega
+  have same := sameRaceStates n early
+  exact ⟨ga.1.trans (same.1.trans ba.1.symm), ga.2.trans (same.2.trans ba.2.symm)⟩
 
 private theorem sharedLabels (a : Runner Original) (b : Runner (rules true))
     (aUniform aAt aMail bUniform bAt bMail) :
@@ -494,6 +498,21 @@ private theorem sharedLabels (a : Runner Original) (b : Runner (rules true))
   have ga := ((racePrefix false).joinBefore a aUniform aAt aMail).2 n (by omega)
   have ba := ((racePrefix true).joinBefore b bUniform bAt bMail).2 n (by omega)
   exact ⟨ga.1.trans ba.1.symm, ga.2.1.trans ba.2.1.symm, ga.2.2.trans ba.2.2.symm⟩
+
+private theorem raceTailMail {faulty : Bool} {tail : Runner (rules faulty)} {states : Nat → Nat} {actions : Nat → Unit}
+    (follows : (policy faulty).Follows tail states actions) : tail.sender 0 = (racePrefix faulty).sender 13 := by
+  cases faulty <;> exact (follows.2 0).2.1
+
+private theorem pairedRaceTails :
+    ∃ (a : Runner Original) (b : Runner (rules true))
+      (aUniform : a.originalUntil = 0) (bUniform : b.originalUntil = 0)
+      (aAt : a.state 0 = (racePrefix false).state 13) (bAt : b.state 0 = (racePrefix true).state 13)
+      (aMail : a.sender 0 = (racePrefix false).sender 13) (bMail : b.sender 0 = (racePrefix true).sender 13),
+      (∀ n, a.owner n = .daemon ∧ a.event n = .fleet .tick ∧ a.senderEvent n = none) ∧
+      (∀ n, b.owner n = .daemon ∧ b.event n = .fleet .tick ∧ b.senderEvent n = none) ∧ Temporal a ∧ Temporal b := by
+  obtain ⟨a, b, _, _, start, ga, ba, aFair, bFair⟩ := Policy.pairedFairRun (policy false) (policy true) rfl 0
+  exact ⟨a, b, ga.1, ba.1, tailStarts start ga, tailStarts start ba, raceTailMail ga, raceTailMail ba,
+    tailTicks ga, tailTicks ba, aFair, bFair⟩
 
 /-- Both arms fulfill the same external inputs and clean up the exact
 obsolete holding. The mutant's old-ID commitment, not a later release,
@@ -509,20 +528,16 @@ theorem stopRaceMatchedRuns :
         (fleet (good.state 7)).grantReplies reservation.id = some (.refused .staleRevisionOrStatus)) ∧
       (Seen bad 6 (.base (.admission (.reply reservation.id))) ∧
         (fleet (bad.state 7)).grantReplies reservation.id = some (.committed ⟨1, 4⟩)) ∧ ¬ GrantSafe bad (project bad input) := by
-  obtain ⟨a, b, _, _, start, ga, ba, aFair, bFair⟩ := Policy.pairedFairRun (policy false) (policy true) rfl 0
-  have aAt := tailStarts start ga
-  have bAt := tailStarts start ba
-  have aMail : a.sender 0 = (racePrefix false).sender 13 := (ga.2 0).2.1
-  have bMail : b.sender 0 = (racePrefix true).sender 13 := (ba.2 0).2.1
-  let good := (racePrefix false).join a ga.1 aAt aMail
-  let bad := (racePrefix true).join b ba.1 bAt bMail
-  refine ⟨good, bad, raceBoots a ga.1 aAt aMail, raceBoots b ba.1 bAt bMail,
-    raceInputsFit a ga.1 aAt aMail (tailTicks ga), raceInputsFit b ba.1 bAt bMail (tailTicks ba),
-    rfl, matchingInput, ?_, sharedStates a b ga.1 aAt aMail ba.1 bAt bMail, sharedLabels a b ga.1 aAt aMail ba.1 bAt bMail,
-    (racePrefix false).temporalJoin a ga.1 aAt aMail (raceCarry false) aFair,
-    (racePrefix true).temporalJoin b ba.1 bAt bMail (raceCarry true) bFair,
-    joinedTrigger a ga.1 aAt aMail, joinedTrigger b ba.1 bAt bMail, joinedReply a ga.1 aAt aMail,
-    joinedReply b ba.1 bAt bMail, obsoleteGrantRefutesSafety b ba.1 bAt bMail⟩
+  obtain ⟨a, b, au, bu, aAt, bAt, aMail, bMail, aTicks, bTicks, aFair, bFair⟩ := pairedRaceTails
+  let good := (racePrefix false).join a au aAt aMail
+  let bad := (racePrefix true).join b bu bAt bMail
+  refine ⟨good, bad, raceBoots a au aAt aMail, raceBoots b bu bAt bMail,
+    raceInputsFit a au aAt aMail aTicks, raceInputsFit b bu bAt bMail bTicks,
+    rfl, matchingInput, ?_, sharedStates a b au aAt aMail bu bAt bMail, sharedLabels a b au aAt aMail bu bAt bMail,
+    (racePrefix false).temporalJoin a au aAt aMail (raceCarry false) aFair,
+    (racePrefix true).temporalJoin b bu bAt bMail (raceCarry true) bFair,
+    joinedTrigger a au aAt aMail, joinedTrigger b bu bAt bMail, joinedReply a au aAt aMail,
+    joinedReply b bu bAt bMail, obsoleteGrantRefutesSafety b bu bAt bMail⟩
   exact ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
     fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
 
