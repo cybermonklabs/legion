@@ -506,6 +506,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("no runtime class for the pods that run in a microVM: the RuntimeClass they run under")
 	case opts.Sandbox.AnyMicroVM() && opts.Sandbox.MicroVM.DefaultMemory <= 0:
 		return refuse("no guest memory for the pods that run in a microVM: %d MiB is not a positive amount", opts.Sandbox.MicroVM.DefaultMemory)
+	case opts.Sandbox.Virtual != nil && opts.Sandbox.Virtual.DiskSize.Sign() <= 0:
+		return refuse("no disk size for the virtual workspaces' block devices: %s is not a positive quantity", opts.Sandbox.Virtual.DiskSize.String())
 	case opts.IssueVolume.Sign() <= 0:
 		return refuse("no issue volume size: %s is not a positive quantity", opts.IssueVolume.String())
 	// An issue pod's disk is the pod's own ephemeral volume, created with the pod and deleted with

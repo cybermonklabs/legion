@@ -355,8 +355,8 @@ func goOutput(t *testing.T, dir string, args ...string) string {
 // line of ../go.mod and every module it requires, at its version, but each module it replaces,
 // since the consumer copies none of its replace directives. The go.sum is the union of the sums
 // the workspace this module is tested in keeps, each line once and in sorted order, as a go.sum
-// is: that workspace is the repository's go.work (four directories up), and it keeps the sums of
-// its modules' graphs in the go.sum of each module it uses and in its go.work.sum.
+// is. The repository's go.work (four directories up) names the modules. A module with no required
+// dependencies has no go.sum to contribute; a missing sum from a module with requirements fails.
 func writeConsumerModule(t *testing.T, dir string) string {
 	t.Helper()
 	var mod struct {
@@ -388,13 +388,21 @@ func writeConsumerModule(t *testing.T, dir string) string {
 	work := goOutput(t, ".", "work", "edit", "-json", filepath.Join(root, "go.work"))
 	var workspace struct{ Use []struct{ DiskPath string } }
 	require.NoError(t, json.Unmarshal([]byte(work), &workspace), "go work edit -json %s:\n%s", filepath.Join(root, "go.work"), work)
-	sumFiles := []string{filepath.Join(root, "go.work.sum")}
+	workSum := filepath.Join(root, "go.work.sum")
+	sumFiles := []string{workSum}
 	for _, use := range workspace.Use {
 		sumFiles = append(sumFiles, filepath.Join(root, use.DiskPath, "go.sum"))
 	}
 	var sums []string
 	for _, file := range sumFiles {
 		b, err := os.ReadFile(file)
+		if os.IsNotExist(err) && file != workSum {
+			modPath := filepath.Join(filepath.Dir(file), "go.mod")
+			var member struct{ Require []json.RawMessage }
+			require.NoError(t, json.Unmarshal([]byte(goOutput(t, ".", "mod", "edit", "-json", modPath)), &member))
+			require.Empty(t, member.Require, "%s is missing but %s declares dependencies", file, modPath)
+			continue
+		}
 		require.NoError(t, err)
 		for line := range strings.Lines(string(b)) {
 			if line = strings.TrimSpace(line); line != "" {
