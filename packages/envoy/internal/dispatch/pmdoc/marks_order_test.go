@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"reflect"
 	"slices"
@@ -262,6 +263,10 @@ var neighbourMarks = []Mark{
 	{Type: "emphasis"},
 	{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}},
 	{Type: "emphasis", Attrs: MarkAttrs{carried: carriedAttrs{"x": "1"}}},
+	{Type: "emphasis", Attrs: MarkAttrs{carried: carriedAttrs{"x": int64(1)}}},
+	{Type: "emphasis", Attrs: MarkAttrs{carried: carriedAttrs{"x": 1.0, "y": nil}}},
+	{Type: "emphasis", Attrs: MarkAttrs{carried: carriedAttrs{"x": map[string]any{"n": int64(1)}}}},
+	{Type: "emphasis", Attrs: MarkAttrs{carried: carriedAttrs{"x": map[string]any{"n": 1.0}}}},
 	{Type: "strike_through"},
 	{Type: "inlineCode"},
 	{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://a.example")}}},
@@ -312,6 +317,7 @@ func TestOrderMarksKeepsMainsOrderForNeighbouringTexts(t *testing.T) {
 		}
 		for _, order := range []markOrder{marksKeptOpen, marksByReach, marksReopened} {
 			spelling := runSpelling{order: order}
+			ahead := &marksAhead{nodes: nodes}
 			var active []Mark
 			for index, node := range nodes {
 				next := spelledMarks(node, false, true, spelling)
@@ -326,7 +332,7 @@ func TestOrderMarksKeepsMainsOrderForNeighbouringTexts(t *testing.T) {
 						equallyFar++
 					}
 				}
-				gotNext, gotFollowing := orderMarks(active, next, nodes, index, false, true, spelling)
+				gotNext, gotFollowing := orderMarks(active, next, ahead, index, true, spelling)
 				wantNext, wantFollowing := mainOrderMarks(active, spelledMarks(node, false, true, spelling), nodes, index, false, true, spelling)
 				if !reflect.DeepEqual(gotNext, wantNext) || !reflect.DeepEqual(gotFollowing, wantFollowing) {
 					t.Fatalf("trial %d, order %d, text %d: orderMarks gave %v then %v, main %v then %v", trial, order, index, gotNext, gotFollowing, wantNext, wantFollowing)
@@ -347,37 +353,53 @@ func TestOrderMarksKeepsMainsOrderForNeighbouringTexts(t *testing.T) {
 	}
 }
 
-// TestRenderWritesATextUnderManyMarksInNLogNWork guards against ordering a text's marks for writing
-// in work that grows faster than n log n in its marks: by the exchange sort that orderByRank keeps
-// for short lists, over the marks of one long text, or by a scan of a neighbour's marks for each
-// mark (orderMarks), over two texts that share thousands of marks.
+// TestRenderWritesATextUnderManyMarksInNLogNWork guards against writing a paragraph under many
+// marks in work that grows faster than n log n: by the exchange sort that orderByRank keeps for
+// short lists, over the marks of one long text; by a lookup of a neighbour's marks that scans the
+// marks under one key, over two texts whose marks each carry a value of their own or alternate
+// between two values a coarser key would merge; by counting, for each text, how far its marks
+// reach by reading the texts after it, over a staircase of texts; and by copying the text merged
+// so far for each run merged, over many one-character texts under one mark.
 func TestRenderWritesATextUnderManyMarksInNLogNWork(t *testing.T) {
 	runLinearRow(t)
 }
 
 // manyMarksShapes renders texts under marks whose type names sort in another order than their
 // ranks, so the ordering must move them: emphasis and strong, and strong, emphasis and
-// strike_through; and a paragraph of two and of three texts under marks alternating emphasis and
-// strong, whose marks the renderer orders against each other's.
+// strike_through; paragraphs of two and of three texts under marks alternating emphasis and
+// strong, whose marks the renderer orders against each other's, with no values, with a value of
+// each mark's own, and with values that alternate between a nested int64 1 and a nested float64
+// 1; a paragraph of one-character texts under one strong mark; and orders a staircase of texts by
+// reach.
 func manyMarksShapes() []countedShape {
 	alternating := []string{"emphasis", "strong"}
 	return withLinearReadings([]countedShape{
-		manyMarksShape("a text under marks alternating emphasis and strong", 1, alternating...),
-		manyMarksShape("a text under marks cycling strong, emphasis and strike_through", 1, "strong", "emphasis", "strike_through"),
-		manyMarksShape("two texts under marks alternating emphasis and strong, the second with a strike_through more", 2, alternating...),
-		manyMarksShape("three texts under marks alternating emphasis and strong, the middle without one strong", 3, alternating...),
+		manyMarksShape("a text under marks alternating emphasis and strong", 1, nil, alternating...),
+		manyMarksShape("a text under marks cycling strong, emphasis and strike_through", 1, nil, "strong", "emphasis", "strike_through"),
+		manyMarksShape("two texts under marks alternating emphasis and strong, the second with a strike_through more", 2, nil, alternating...),
+		manyMarksShape("three texts under marks alternating emphasis and strong, the middle without one strong", 3, nil, alternating...),
+		manyMarksShape("two texts under marks alternating emphasis and strong, each with a value of its own", 2, func(i int) any { return strconv.Itoa(i) }, alternating...),
+		manyMarksShape("two texts under marks alternating emphasis and strong, valued a nested int64 1 or float64 1 in turn", 2, func(i int) any {
+			if i%4 < 2 {
+				return map[string]any{"n": int64(1)}
+			}
+			return map[string]any{"n": 1.0}
+		}, alternating...),
+		sharedMarkShape(),
+		staircaseShape(),
 	}, manyMarksReadings)
 }
 
-// manyMarksShape is a paragraph of texts, each under size marks whose types cycle through types:
-// the tree ReadForRendering reads from live-editor texts whose marks are each its own attribute
-// key, as the editor writes a record mark (`<type>--` and eight characters, which yattrToMarkName
-// reads), with each text's marks sorted as the reader leaves them. With two texts, the second is
-// under one strike_through more; with three, the middle one is under all but its last strong mark.
-// The tree is built here rather than read, because the reader takes a text's keys in Go's map
-// order, and a counted preparation must do the same work in both children. The operation is the
-// server's render; a body character is a character of a key.
-func manyMarksShape(shape string, texts int, types ...string) countedShape {
+// manyMarksShape is a paragraph of texts, each under size marks whose types cycle through types,
+// mark i carrying value(i) as an unrecognized value where value is given: the tree
+// ReadForRendering reads from live-editor texts whose marks are each its own attribute key, as the
+// editor writes a record mark (`<type>--` and eight characters, which yattrToMarkName reads), with
+// each text's marks sorted as the reader leaves them. With two texts, the second is under one
+// strike_through more; with three, the middle one is under all but its last strong mark. The tree
+// is built here rather than read, because the reader takes a text's keys in Go's map order, and a
+// counted preparation must do the same work in both children. The operation is the server's
+// render; a body character is a character of a key.
+func manyMarksShape(shape string, texts int, value func(int) any, types ...string) countedShape {
 	leaf := linearShape(shape, "RenderWithLayout", "mark")
 	leaf.nLogNGrowth = true
 	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
@@ -385,7 +407,11 @@ func manyMarksShape(shape string, texts int, types ...string) countedShape {
 		under := func(extra ...string) []Mark {
 			marks := make([]Mark, 0, size+len(extra))
 			for i := range size {
-				marks = append(marks, Mark{Type: types[i%len(types)]})
+				mark := Mark{Type: types[i%len(types)]}
+				if value != nil {
+					mark.Attrs.carried = carriedAttrs{"x": value(i)}
+				}
+				marks = append(marks, mark)
 			}
 			for _, markType := range extra {
 				marks = append(marks, Mark{Type: markType})
@@ -424,10 +450,75 @@ func manyMarksShape(shape string, texts int, types ...string) countedShape {
 	return leaf
 }
 
+// sharedMarkShape renders a paragraph of size one-character texts, each under one strong mark, as
+// the reader leaves the characters of a live-editor text that each carry the mark under a key of
+// their own. A body character is a text's character.
+func sharedMarkShape() countedShape {
+	leaf := linearShape("one-character texts under one strong mark", "RenderWithLayout", "text")
+	leaf.nLogNGrowth = true
+	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
+		paragraph := &Node{Type: "paragraph"}
+		for i := range size {
+			paragraph.Children = append(paragraph.Children, &Node{Type: "text", Text: string(rune('a' + i%26)), Marks: []Mark{{Type: "strong"}}})
+		}
+		doc := &Node{Type: "doc", Children: []*Node{paragraph}}
+		return size, size, func() countedResult {
+			markdown, _, _, err := RenderWithLayout(doc)
+			if err != nil {
+				t.Fatalf("RenderWithLayout of %d texts under one strong mark: %v", size, err)
+			}
+			return countedResult{text: markdown, rendered: true}
+		}
+	}
+	return leaf
+}
+
+// staircaseShape orders under marksByReach the marks of each text of a paragraph of size texts, as
+// the renderer does when that order is the spelling it tries: a first text under k links, k the
+// square root of size, which end one text apart with the innermost first, and a strong mark from
+// the second text to the last. Each link that ends leaves the strong mark outside the marks kept
+// open, so byReach counts again how far it reaches. A body character is a text's character.
+func staircaseShape() countedShape {
+	leaf := linearShape("a staircase of texts ordered by reach", "orderMarks", "text")
+	leaf.nLogNGrowth = true
+	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
+		steps := int(math.Sqrt(float64(size)))
+		nodes := make([]*Node, size)
+		for at := range nodes {
+			var marks []Mark
+			for step := range steps {
+				if at <= steps-step {
+					marks = append(marks, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(fmt.Sprintf("https://%d.example", step))}}})
+				}
+			}
+			if at > 0 {
+				marks = append(marks, Mark{Type: "strong"})
+			}
+			nodes[at] = &Node{Type: "text", Text: string(rune('a' + at%26)), Marks: marks}
+		}
+		spelling := runSpelling{order: marksByReach}
+		return size, size, func() countedResult {
+			ahead := &marksAhead{nodes: nodes}
+			var active []Mark
+			written := 0
+			for index, node := range nodes {
+				active, _ = orderMarks(active, spelledMarks(node, false, true, spelling), ahead, index, true, spelling)
+				written += len(active)
+			}
+			return countedResult{text: fmt.Sprintf("ordered %d marks over %d texts", written, len(nodes))}
+		}
+	}
+	return leaf
+}
+
 // Many-marks readings (Go 1.27.3).
 var manyMarksReadings = map[string]linearReading{
-	"a text under marks alternating emphasis and strong/RenderWithLayout":                                           {2048, countedReading{past: 700.3799525669643, most: 693.5208740234375, pastMost: 2801.5198102678572, bytesPastMost: 3050.825892857143, targetC: 8.5, bytesTargetC: 8.5}},
-	"a text under marks cycling strong, emphasis and strike_through/RenderWithLayout":                               {2048, countedReading{past: 933.8142438616071, most: 919.9650268554688, pastMost: 3735.2569754464284, bytesPastMost: 3251.6071428571428, targetC: 9.66552734375, bytesTargetC: 9.66552734375}},
-	"two texts under marks alternating emphasis and strong, the second with a strike_through more/RenderWithLayout": {1024, countedReading{past: 12014.20326450893, most: 11840.352416992188, scanMost: 9.01953125, pastMost: 48056.81305803572, bytesPastMost: 49784.71428571428, targetC: 17.01171875, bytesTargetC: 17.01171875}},
-	"three texts under marks alternating emphasis and strong, the middle without one strong/RenderWithLayout":       {512, countedReading{past: 46519.42494419643, most: 46128.418701171875, scanMost: 16.078125, pastMost: 152273.02494419643, bytesPastMost: 162626.70892857143, targetC: 25.5, bytesTargetC: 25.5}},
+	"a text under marks alternating emphasis and strong/RenderWithLayout":                                                  {2048, countedReading{past: 700.3799525669643, most: 693.5208740234375, pastMost: 2801.5198102678572, bytesPastMost: 3050.825892857143, targetC: 8.5, bytesTargetC: 8.5}},
+	"a text under marks cycling strong, emphasis and strike_through/RenderWithLayout":                                      {2048, countedReading{past: 933.8142438616071, most: 919.9650268554688, pastMost: 3735.2569754464284, bytesPastMost: 3251.6071428571428, targetC: 9.66552734375, bytesTargetC: 9.66552734375}},
+	"two texts under marks alternating emphasis and strong, the second with a strike_through more/RenderWithLayout":        {1024, countedReading{past: 12014.20326450893, most: 11840.352416992188, scanMost: 9.01953125, pastMost: 48056.81305803572, bytesPastMost: 49784.71428571428, targetC: 17.01171875, bytesTargetC: 17.01171875}},
+	"three texts under marks alternating emphasis and strong, the middle without one strong/RenderWithLayout":              {512, countedReading{past: 46519.42494419643, most: 46128.418701171875, scanMost: 16.078125, pastMost: 152273.02494419643, bytesPastMost: 162626.70892857143, targetC: 25.5, bytesTargetC: 25.5}},
+	"two texts under marks alternating emphasis and strong, each with a value of its own/RenderWithLayout":                 {256, countedReading{past: 15002.629464285714, most: 14850.841796875, scanMost: 9.078125, pastMost: 50351.02946428572, bytesPastMost: 142290.7330357143, targetC: 17.046875, bytesTargetC: 17.046875}},
+	"two texts under marks alternating emphasis and strong, valued a nested int64 1 or float64 1 in turn/RenderWithLayout": {128, countedReading{past: 62592.45424107143, most: 62371.681640625, scanMost: 36.578125, pastMost: 80315.25424107144, bytesPastMost: 635574.5375, targetC: 17.09375, bytesTargetC: 17.09375}},
+	"one-character texts under one strong mark/RenderWithLayout":                                                           {2048, countedReading{past: 108, most: 108.3662109375, pastMost: 432, bytesPastMost: 56.504464285714285, targetC: 0.5, bytesTargetC: 0.5}},
+	"a staircase of texts ordered by reach/orderMarks":                                                                     {2048, countedReading{past: 1939.539271763393, most: 1859.8696899414062, pastMost: 7758.157087053572, bytesPastMost: 24026.124776785713, targetC: 0.5, bytesTargetC: 0.5}},
 }

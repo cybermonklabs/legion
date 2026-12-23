@@ -1,11 +1,12 @@
 kind: Fixed
 body: |-
-  Dispatch's server orders the marks of a text for writing in time that grows with the count of
-  marks times its logarithm, where it grew with their square: the order by rank of one text's
-  marks, and the order of a text's marks against those of the texts beside it. A text under
-  thousands of marks, alone or beside a text that shares them, no longer takes the square of
-  their count to render or write. The marks keep the order that earlier releases wrote them in,
-  ties included, so no document's Markdown changes.
+  Dispatch's server orders the marks of a paragraph for writing in time that grows with the count
+  of marks times its logarithm, where it grew with their square: the order by rank of one text's
+  marks, and the order of a text's marks against those of the texts beside it, whatever values
+  the marks carry and however far they run across the paragraph's texts. A paragraph of many
+  texts under one mark no longer copies the text merged so far for each text it merges. The
+  marks keep the order that earlier releases wrote them in, ties included, so no document's
+  Markdown changes.
 time: 2026-12-23T05:44:49Z
 custom:
     Issue: LINUX-3417

@@ -450,25 +450,25 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 // is ordered with next as the marks written open before it, so next is ordered first, and each
 // order moves a code span's mark innermost itself (codeInnermost), since the ordering after it
 // reads its result that way.
-func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
+func orderMarks(active, next []Mark, ahead *marksAhead, index int, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
 	var following []Mark
-	if index+1 < len(nodes) {
-		following = spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling)
+	if index+1 < len(ahead.nodes) {
+		following = spelledMarks(ahead.nodes[index+1], ahead.escapePipes, wwwBare, spelling)
 	}
 	switch spelling.order {
 	case marksKeptOpen:
 		next = keepingOpen(active, next, following)
-		if index+1 < len(nodes) {
+		if index+1 < len(ahead.nodes) {
 			var after []Mark
-			if index+2 < len(nodes) {
-				after = spelledMarks(nodes[index+2], escapePipes, wwwBare, spelling)
+			if index+2 < len(ahead.nodes) {
+				after = spelledMarks(ahead.nodes[index+2], ahead.escapePipes, wwwBare, spelling)
 			}
 			following = keepingOpen(next, following, after)
 		}
 	case marksByReach:
-		next = byReach(active, next, nodes, index, escapePipes, wwwBare, spelling)
-		if index+1 < len(nodes) {
-			following = byReach(next, following, nodes, index+1, escapePipes, wwwBare, spelling)
+		next = byReach(active, next, ahead, index, wwwBare, spelling)
+		if index+1 < len(ahead.nodes) {
+			following = byReach(next, following, ahead, index+1, wwwBare, spelling)
 		}
 	case marksReopened:
 		next = reopening(active, next)
@@ -484,59 +484,51 @@ func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwB
 // the rest, each group in its written order, opened inside the one before; and a code span's
 // mark, whose span holds no syntax, innermost (codeInnermost).
 func keepingOpen(active, marks, following []Mark) []Mark {
-	kept := sharedOpenMarks(active, marks)
+	keyedActive, keyed := keyedMarks(active), keyedMarks(marks)
+	kept := sharedOpenMarks(keyedActive, keyed)
 	ordered := append(make([]Mark, 0, len(marks)), active[:kept]...)
-	open, next := lookupOf(active[:kept]), lookupOf(following)
+	open, next := lookupOf(keyedActive[:kept]), lookupOf(keyedMarks(following))
 	for _, carried := range []bool{true, false} {
-		for _, mark := range marks {
-			if !open.has(mark) && next.has(mark) == carried {
-				ordered = append(ordered, mark)
+		for i := range keyed {
+			if !open.has(&keyed[i]) && next.has(&keyed[i]) == carried {
+				ordered = append(ordered, keyed[i].Mark)
 			}
 		}
 	}
 	return codeInnermost(ordered)
 }
 
-func sharedOpenMarks(active, marks []Mark) int {
+func sharedOpenMarks(active, marks []keyedMark) int {
 	if len(active) == 0 {
 		return 0
 	}
 	carried := lookupOf(marks)
 	kept := 0
-	for kept < len(active) && carried.has(active[kept]) {
+	for kept < len(active) && carried.has(&active[kept]) {
 		kept++
 	}
 	return kept
 }
 
-// byReach orders marks, the marks nodes[index] is written under in spelling, so that a mark the
-// texts after it carry further is opened outside one they carry less far, and is not closed and
-// opened again where the nearer one ends (`***a**b*`, never `***a****b*`): the longest run of
+// byReach orders marks, the marks ahead.nodes[index] is written under in spelling, so that a mark
+// the texts after it carry further is opened outside one they carry less far, and is not closed
+// and opened again where the nearer one ends (`***a**b*`, never `***a****b*`): the longest run of
 // active, the marks written open before it, from the outermost, whose every mark it carries comes
 // first, as active holds them; then its other marks, the one carried over the most texts in a row
 // outermost, ties in their written order; and a code span's mark innermost (codeInnermost).
-func byReach(active, marks []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
-	kept := sharedOpenMarks(active, marks)
+func byReach(active, marks []Mark, ahead *marksAhead, index int, wwwBare bool, spelling runSpelling) []Mark {
+	keyedActive, keyed := keyedMarks(active), keyedMarks(marks)
+	kept := sharedOpenMarks(keyedActive, keyed)
 	ordered := append(make([]Mark, 0, len(marks)), active[:kept]...)
 	type reach struct {
 		mark  Mark
 		texts int
 	}
-	open := lookupOf(active[:kept])
+	open := lookupOf(keyedActive[:kept])
 	rest := make([]reach, 0, len(marks))
-	for _, mark := range marks {
-		if !open.has(mark) {
-			rest = append(rest, reach{mark: mark, texts: 1})
-		}
-	}
-	for texts, reaching := 1, len(rest); reaching > 0 && index+texts < len(nodes); texts++ {
-		later := lookupOf(spelledMarks(nodes[index+texts], escapePipes, wwwBare, spelling))
-		reaching = 0
-		for at := range rest {
-			if rest[at].texts == texts && later.has(rest[at].mark) {
-				rest[at].texts++
-				reaching++
-			}
+	for i := range keyed {
+		if !open.has(&keyed[i]) {
+			rest = append(rest, reach{mark: keyed[i].Mark, texts: 1 + ahead.reach(index+1, &keyed[i], wwwBare, spelling)})
 		}
 	}
 	slices.SortStableFunc(rest, func(a, b reach) int { return cmp.Compare(b.texts, a.texts) })
@@ -544,6 +536,75 @@ func byReach(active, marks []Mark, nodes []*Node, index int, escapePipes, wwwBar
 		ordered = append(ordered, carried.mark)
 	}
 	return codeInnermost(ordered)
+}
+
+// marksAhead is a run's texts as byReach reads them after a text: for each text and each mark it
+// is written under, how many texts in a row from it are written under that mark. It is counted
+// once for each spelling, from the last text back, so that ordering a run reads each text's marks
+// once, not once for each earlier text whose marks reach it.
+type marksAhead struct {
+	nodes       []*Node
+	escapePipes bool
+	counted     map[spelledAs][]textAhead
+}
+
+type spelledAs struct {
+	spelling runSpelling
+	wwwBare  bool
+}
+
+// textAhead is, for one text, how many texts in a row from it are written under each of its marks:
+// by exact identity key, and, for a mark whose key is not exact, the text's marks under that key.
+type textAhead struct {
+	texts   map[string]int
+	inexact map[string][]Mark
+}
+
+// reach is how many texts in a row from ahead.nodes[from] are written under mark in spelling.
+func (a *marksAhead) reach(from int, mark *keyedMark, wwwBare bool, spelling runSpelling) int {
+	if from >= len(a.nodes) {
+		return 0
+	}
+	texts := a.count(spelledAs{spelling: spelling, wwwBare: wwwBare})
+	id := mark.identity()
+	if id.exact {
+		return texts[from].texts[id.key]
+	}
+	reached := 0
+	for from+reached < len(texts) && containsSameMark(texts[from+reached].inexact[id.key], mark.Mark) {
+		reached++
+	}
+	return reached
+}
+
+func (a *marksAhead) count(as spelledAs) []textAhead {
+	if texts, ok := a.counted[as]; ok {
+		return texts
+	}
+	texts := make([]textAhead, len(a.nodes))
+	for at := len(a.nodes) - 1; at >= 0; at-- {
+		marks := spelledMarks(a.nodes[at], a.escapePipes, as.wwwBare, as.spelling)
+		texts[at].texts = make(map[string]int, len(marks))
+		for _, mark := range marks {
+			id := identityOf(mark)
+			if !id.exact {
+				if texts[at].inexact == nil {
+					texts[at].inexact = make(map[string][]Mark)
+				}
+				texts[at].inexact[id.key] = append(texts[at].inexact[id.key], mark)
+				continue
+			}
+			texts[at].texts[id.key] = 1
+			if at+1 < len(texts) {
+				texts[at].texts[id.key] += texts[at+1].texts[id.key]
+			}
+		}
+	}
+	if a.counted == nil {
+		a.counted = make(map[spelledAs][]textAhead)
+	}
+	a.counted[as] = texts
+	return texts
 }
 
 // reopening orders marks, the marks a text is written under, so that none of active, the marks
@@ -554,11 +615,12 @@ func byReach(active, marks []Mark, nodes []*Node, index int, escapePipes, wwwBar
 // letter.
 func reopening(active, marks []Mark) []Mark {
 	ordered := make([]Mark, 0, len(marks))
-	open := lookupOf(active)
+	keyed := keyedMarks(marks)
+	open := lookupOf(keyedMarks(active))
 	for _, held := range []bool{false, true} {
-		for _, mark := range marks {
-			if open.has(mark) == held {
-				ordered = append(ordered, mark)
+		for i := range keyed {
+			if open.has(&keyed[i]) == held {
+				ordered = append(ordered, keyed[i].Mark)
 			}
 		}
 	}
@@ -741,9 +803,9 @@ func closesOrOpensDelimiterBeside(beside, text *Node) bool {
 	if beside.Type != "text" || !hasDelimiterMark(beside.Marks) {
 		return false
 	}
-	carried := lookupOf(beside.Marks)
+	carried := lookupOf(keyedMarks(beside.Marks))
 	for _, mark := range text.Marks {
-		if (markDelimiter(mark) != 0 || mark.Type == "inlineCode") && !carried.has(mark) {
+		if (markDelimiter(mark) != 0 || mark.Type == "inlineCode") && !carried.has(&keyedMark{Mark: mark}) {
 			return false
 		}
 	}

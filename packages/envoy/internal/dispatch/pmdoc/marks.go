@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"reflect"
 	"slices"
 	"strings"
 	"unicode"
@@ -871,66 +870,6 @@ func containsSameMark(marks []Mark, mark Mark) bool {
 		}
 	}
 	return false
-}
-
-// markKey is what two marks that sameMark finds equal share: the type, a record mark's id, and the
-// href, title and marker that a link's, bold's and italic's typed fields hold. A field left unset,
-// or a mark with no typed fields, keys as the empty string, since sameMark finds a mark with no
-// typed fields equal to one whose fields are unset. Two marks under one key can still differ, in
-// their unrecognized values or in whether a field is held, so a lookup confirms a match with
-// sameMark.
-type markKey struct{ typ, id, href, title, marker string }
-
-func keyOf(mark Mark) markKey {
-	key := markKey{typ: mark.Type, id: mark.Attrs.ID().Value()}
-	switch core := mark.Attrs.Core.(type) {
-	case LinkAttrs:
-		key.href, key.title = core.Href.Value(), core.Title.Value()
-	case StrongAttrs:
-		key.marker = core.Marker.Value()
-	case EmphasisAttrs:
-		key.marker = core.Marker.Value()
-	}
-	return key
-}
-
-// scannedMarks is the most marks a markLookup scans as containsSameMark does: below it a scan is
-// cheaper than filing the marks in a map, and a text is rarely under more marks than that.
-const scannedMarks = 16
-
-// markLookup answers containsSameMark for one list of marks, read for each mark of another list.
-// A list longer than scannedMarks is filed by key (keyOf), so a lookup runs sameMark only over the
-// marks filed under the sought mark's key; each run of identical marks under a key is filed once,
-// since identical marks match the same marks. A text under thousands of marks is then ordered
-// against its neighbour's in time linear in their marks, where a scan for each mark takes time in
-// their product.
-type markLookup struct {
-	marks []Mark
-	filed map[markKey][]Mark
-}
-
-func lookupOf(marks []Mark) markLookup {
-	if len(marks) <= scannedMarks {
-		return markLookup{marks: marks}
-	}
-	filed := make(map[markKey][]Mark)
-	for _, mark := range marks {
-		key := keyOf(mark)
-		under := filed[key]
-		if len(under) > 0 && reflect.DeepEqual(under[len(under)-1], mark) {
-			continue
-		}
-		filed[key] = append(under, mark)
-	}
-	return markLookup{filed: filed}
-}
-
-// has reports what containsSameMark reports for the looked-up list and mark.
-func (l markLookup) has(mark Mark) bool {
-	if l.filed == nil {
-		return containsSameMark(l.marks, mark)
-	}
-	return containsSameMark(l.filed[keyOf(mark)], mark)
 }
 
 // The ranks renderMarkRank gives, outermost first, and markRanks, how many there are.
