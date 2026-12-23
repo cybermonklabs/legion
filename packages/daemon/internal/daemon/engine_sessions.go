@@ -107,7 +107,7 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 	})
 }
 
-func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt record.SessionAttempt, state, cause string) error {
+func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt record.SessionAttempt, state, cause string, eventKey ...string) error {
 	writer, ok := w.dispatch.(engineSessionFactWriter)
 	if !ok {
 		return fmt.Errorf("cannot record engine session fact without the Dispatch engine writer")
@@ -116,8 +116,12 @@ func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt rec
 	if err != nil {
 		return err
 	}
+	identity := attempt.ID + ":" + strconv.FormatUint(attempt.LaunchGeneration, 10) + ":" + state
+	for _, key := range eventKey {
+		identity += ":" + key
+	}
 	request := engineevent.EngineSessionFactRequest{
-		RequestID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(attempt.ID+":"+strconv.FormatUint(attempt.LaunchGeneration, 10)+":"+state)).String(),
+		RequestID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(identity)).String(),
 		RunEpoch:  attempt.RunEpoch, ModeEpoch: attempt.ModeEpoch, ExpectedRevision: issue.LastSeq,
 		AuthorityEpoch: json.RawMessage("null"), SessionAttempt: attempt.ID, Role: attempt.Role, State: state, Cause: cause,
 	}

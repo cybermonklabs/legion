@@ -2399,6 +2399,18 @@ export const LegionStateResponse = z.object({
   contract: legionContract.optional(),
   admission: legionAdmission.optional(),
   issues: z.record(z.string(), legionIssue),
+  engineAttempts: z
+    .array(
+      z.object({
+        attemptId: z.string(),
+        requestId: z.string().optional(),
+        issue: z.string(),
+        role: z.string(),
+        sessionId: z.string().optional(),
+        state: z.string(),
+      })
+    )
+    .optional(),
   pendingStatusWrites: z.array(legionPendingStatusWrite).optional(),
   heldOutboxRows: z.array(legionHeldOutboxRow).optional(),
   strandedClaims: z.array(legionStrandedClaim).optional(),
