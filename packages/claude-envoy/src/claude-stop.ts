@@ -20,6 +20,9 @@ export type ClaudeStopOutcome =
       readonly withdrawn_attempts?: readonly (number | null)[]
     }
   | { readonly outcome: "nothing" }
+  /** The turn stopped, and the Stop's records were on disk only past its switch point, after
+   *  which Dispatch may no longer take its answer (`StopQueueMark.finish`): no answer goes out. */
+  | { readonly outcome: "late" }
   | { readonly outcome: "cannot_stop"; readonly reason: string }
 
 export type ClaudeStopCapability =
@@ -62,12 +65,14 @@ export interface StopQueueMark {
    *  holds at most `AGENT_STREAM_LIMITS.withdrawnMessages` entries, not distinct message ids. The
    *  stop answers only then, since Dispatch marks Not run every attempt the answer names. Each
    *  withdrawal the answer leaves out is answered with the Stop's error reply instead, a host's
-   *  row among them, whose write may be recorded or confirmed. An unidentifiable bridge ID
-   *  rejects after settling known withdrawals as unnamed. */
+   *  row among them, whose write may be recorded or confirmed. Where the records are on disk only
+   *  past the Stop's switch point (`StopAnswerSwitch`), it resolves to undefined: the stop sends
+   *  no answer, and each withdrawal is answered with the Stop's error reply. An unidentifiable
+   *  bridge ID rejects after settling known withdrawals as unnamed. */
   finish(
     stopped: readonly string[] | undefined,
     named?: readonly StopWithdrawal[],
-  ): Promise<readonly StopWithdrawal[]>
+  ): Promise<readonly StopWithdrawal[] | undefined>
 }
 
 export interface ClaudeStop {
@@ -142,7 +147,7 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
     }
     // The answer names a Send the bridge withdrew only once the queue's record of its withdrawal
     // is on disk, since the bridge keeps none: Dispatch marks Not run every message it names.
-    let withdrawals: readonly StopWithdrawal[]
+    let withdrawals: readonly StopWithdrawal[] | undefined
     try {
       withdrawals = await marked.finish(result.outcome === "stopped" ? result.withdrawn : undefined)
     } catch (error) {
@@ -152,6 +157,10 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
     }
     host.bridgeSettled?.(result.outcome)
     if (result.outcome === "stopped") {
+      if (withdrawals === undefined) {
+        log(session, turn, "late", [], began)
+        return { outcome: "late" }
+      }
       const outcome = stoppedOutcome(withdrawals)
       log(
         session,
@@ -368,7 +377,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       named,
     )
     if (outcome.outcome === "stopped") {
-      outcome = stoppedOutcome(recorded)
+      outcome = recorded === undefined ? { outcome: "late" } : stoppedOutcome(recorded)
     }
     const result =
       outcome.outcome === "cannot_stop" && outcome.reason === NOT_TAKEN

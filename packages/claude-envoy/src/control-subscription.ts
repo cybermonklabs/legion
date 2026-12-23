@@ -49,8 +49,11 @@ export interface ControlSubscriptionOptions {
     request: AgentStreamHistoryRequest,
     forSession: string,
   ) => Promise<string | undefined>
-  /** Handles a validated interrupt with a reply subject without arming a viewer. */
-  readonly interrupt?: (request: AgentStreamInterrupt) => Promise<AgentStreamInterruptAnswer>
+  /** Handles a validated interrupt with a reply subject without arming a viewer; an answer of
+   *  undefined publishes nothing. */
+  readonly interrupt?: (
+    request: AgentStreamInterrupt,
+  ) => Promise<AgentStreamInterruptAnswer | undefined>
 }
 
 export interface ControlSubscription {
@@ -112,7 +115,9 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
             void options
               .interrupt(interrupt)
               .then((answer) => {
-                if (sessionEpoch === epoch) publish(reply, JSON.stringify(answer))
+                if (answer !== undefined && sessionEpoch === epoch) {
+                  publish(reply, JSON.stringify(answer))
+                }
               })
               .catch(warnControl)
             continue
