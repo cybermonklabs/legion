@@ -240,7 +240,7 @@ LEGION_BUILDS_CENSUS = ["TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuar
 
 go_test(
     name = "legion_test",
-    size = "large",  # keep
+    size = "medium",  # keep
     srcs = [
         "admission_rank_line_test.go",
         "bounds_test.go",
