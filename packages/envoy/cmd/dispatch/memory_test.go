@@ -867,7 +867,7 @@ func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	stored := func() (versions, updates []string) {
 		t.Helper()
 		if err := memory.database.Pool.QueryRow(ctx, `select
-			array(select markdown from artifact_versions where artifact_id = $1 order by number),
+			array(select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end from artifact_versions where artifact_id = $1 order by number),
 			array(select version::text || ':' || md5(update) from doc_updates where artifact_id = $1 order by version)
 		`, artifactID).Scan(&versions, &updates); err != nil {
 			t.Fatalf("read the document's saved versions and update fingerprints: %v", err)
