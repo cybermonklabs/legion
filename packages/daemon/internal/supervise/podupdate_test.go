@@ -113,7 +113,7 @@ func (h *harness) olderDaemonsAsk(round string, sent bool, set ...func(*Delivery
 	ask := Delivery{ID: updateTaskID(round), Task: UpdateTask(round, testReasons, epoch.Add(time.Hour)),
 		QueuedAt: h.clock.Now()}
 	if sent {
-		if _, err := h.conn.Prompt(h.ctx, ask.ID, ask.Task); err != nil {
+		if err := h.conn.Prompt(h.ctx, runtime.NewSend(ask.ID), ask.Task); err != nil {
 			h.t.Fatalf("the older daemon's send of its ask of %s: %v", round, err)
 		}
 		ask.DeliveredAt, ask.MarkedBy, ask.Prompted = h.clock.Now(), ask.ID, true

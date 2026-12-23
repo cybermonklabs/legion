@@ -32,6 +32,7 @@ const input = z
     controllerEnrollment: z.string(),
     controllerSubjectFile: z.string(),
     setting: z.string().optional(),
+    scopeCase: z.string().optional(),
   })
   .parse(await Bun.stdin.json());
 const cli = join(input.root, "packages/envoy-client/bin/dispatch.ts");
@@ -41,6 +42,10 @@ const issueSchema = z.object({
   key: z.string(),
   title: z.string(),
   parent: z.string().nullable().optional(),
+  created_by: z
+    .object({ kind: z.string(), id: z.string(), proven: z.boolean().optional() })
+    .nullable()
+    .optional(),
 });
 const tokenSchema = z.object({ id: z.string(), name: z.string(), scopes: z.array(z.string()) });
 const objectSchema = z.object({
@@ -65,7 +70,8 @@ const wireSchema = z.object({
 type Wire = z.infer<typeof wireSchema>;
 type Env = Record<string, string>;
 const secrets = new Set<string>();
-if (process.argv[2] !== "seed") {
+const mode = process.argv[2];
+if (mode !== "seed" && mode !== "scope-seed") {
   for (const secret of z.array(z.string()).parse(JSON.parse(await readFile(secretFile, "utf8"))))
     secrets.add(secret);
 }
@@ -148,6 +154,11 @@ const controllerPod: Pod = {
   enrollment: input.controllerEnrollment,
   subjectFile: input.controllerSubjectFile,
   keyDirectory: "controller-key",
+};
+const replacementPod = {
+  ...controllerPod,
+  session: "receiver-controller-replacement",
+  keyDirectory: "replacement-key",
 };
 function podEnvironment(pod: Pod): Env {
   return {
@@ -310,14 +321,17 @@ async function listIssues(project = "RCVR") {
   const { response, data } = await browser("GET", `/api/v1/issues?project=${project}&limit=200`);
   const page = objectSchema.parse(data);
   need(
-    response.status === 200 && page.issues && page.total !== undefined && page.total <= 200,
+    response.status === 200 && page.issues && page.total === page.issues.length,
     "read-whole-issue-list-after-operation"
   );
-  return page.issues.map((issue) => ({
-    key: issue.key,
-    title: issue.title,
-    parent: issue.parent ?? null,
-  }));
+  return page.issues
+    .toSorted((a, b) => a.key.localeCompare(b.key))
+    .map((issue) => ({
+      key: issue.key,
+      title: issue.title,
+      parent: issue.parent ?? null,
+      actor: issue.created_by ?? null,
+    }));
 }
 async function unrelatedPublicProjectRead() {
   const { response, data } = await browser("GET", "/api/v1/projects");
@@ -381,18 +395,34 @@ async function seed() {
   for (const value of [loginFile.key, loginFile.refresh_token, loginFile.access_token])
     if (value) await keepSecret(value);
   const person = await brokerClient(personEnvironment(), "receiver-person");
+  if (input.scopeCase) {
+    const minted = await browser("POST", "/api/v1/me/agent-tokens", {
+      name: "issue-create-only",
+      scopes: ["issue-create"],
+    });
+    const token = objectSchema.parse(minted.data);
+    need(minted.response.status === 201 && token.token, "real-api-mints-issue-create");
+    await keepSecret(token.token);
+    need(
+      JSON.stringify(token.scopes) === '["issue-create"]',
+      "real-api-mints-issue-create-without-person"
+    );
+    await writeFile(join(input.private, "issue-create-token"), token.token, { mode: 0o600 });
+  }
   await introspect(person, "person", ["person", "p0"]);
   await whoami("minting-browser");
   await whoami("consented-person", person, ["person", "p0"]);
 
   stage = "real-personal-token-mint";
-  for (const [name, scopes] of [
-    ["p0-only", ["p0"]],
-    ["person-only", ["person"]],
-    ["no-scopes", []],
-    ["person-approve", ["person", "approve"]],
-    ["all-old", ["person", "approve", "p0"]],
-  ] as const) {
+  for (const [name, scopes] of input.scopeCase
+    ? []
+    : ([
+        ["p0-only", ["p0"]],
+        ["person-only", ["person"]],
+        ["no-scopes", []],
+        ["person-approve", ["person", "approve"]],
+        ["all-old", ["person", "approve", "p0"]],
+      ] as const)) {
     const minted = await browser("POST", "/api/v1/me/agent-tokens", { name, scopes });
     const token = objectSchema.parse(minted.data);
     need(minted.response.status === 201 && token.token, `real-api-mint-${name}`);
@@ -443,13 +473,19 @@ async function seed() {
 
   stage = "real-issue-pod-registration";
   await registerPod(issuePod);
-  const role = await brokerClient(podEnvironment(issuePod), issuePod.session);
-  await introspect(role, issuePod.label, [], false);
+  if (!input.scopeCase) {
+    const role = await brokerClient(podEnvironment(issuePod), issuePod.session);
+    await introspect(role, issuePod.label, [], false);
+  }
 
   stage = "real-controller-pod-registration";
   await registerPod(controllerPod);
-  const controller = await brokerClient(podEnvironment(controllerPod), controllerPod.session);
-  await introspect(controller, controllerPod.label, ["issue-create"], false);
+  if (input.scopeCase) {
+    await registerPod(replacementPod);
+  } else {
+    const controller = await brokerClient(podEnvironment(controllerPod), controllerPod.session);
+    await introspect(controller, controllerPod.label, ["issue-create"], false);
+  }
   await unrelatedPublicProjectRead();
 }
 
@@ -575,6 +611,95 @@ async function matrix() {
   await unrelatedPublicProjectRead();
 }
 
+async function scopeMatrix() {
+  stage = "scope-matrix";
+  const role = async (pod: Pod, scopes: string[]) => {
+    const env = podEnvironment(pod);
+    const client = await brokerClient(env, pod.session);
+    await introspect(client, pod.keyDirectory, scopes, false);
+    return { client, session: pod.session };
+  };
+  const controlCases = ["1", "4", "5", "9-fresh"];
+  const wanted = input.scopeCase === "candidate" ? [...controlCases, "7", "8", "10"] : controlCases;
+  for (const number of wanted) {
+    const project = number === "5" ? OTHER_PROJECT : "RCVR";
+    const want = ["4", "7", "8", "9-fresh"].includes(number) ? 201 : 403;
+    let credentials: { client: BrokerTokenClient | string; session: string };
+    switch (number) {
+      case "7": {
+        const client = await brokerClient(personEnvironment(), "receiver-person");
+        await introspect(client, "scope-person", ["person", "p0"]);
+        credentials = { client, session: "receiver-person" };
+        break;
+      }
+      case "8": {
+        const client = await readFile(join(input.private, "issue-create-token"), "utf8");
+        await whoami("scope-agent-token", client, ["issue-create"]);
+        credentials = { client, session: "receiver-personal" };
+        break;
+      }
+      case "4":
+      case "5":
+        credentials = await role(controllerPod, ["issue-create"]);
+        break;
+      case "9-fresh":
+        credentials = await role(replacementPod, ["issue-create"]);
+        break;
+      default:
+        credentials = await role(issuePod, []);
+        break;
+    }
+    for (const path of ["v1", "v2"]) {
+      const assertion = `scope-create-${number}-${path}`;
+      const title = `Issue create scope ${number} ${path}`;
+      const before = await Promise.all([listIssues("RCVR"), listIssues(OTHER_PROJECT)]);
+      const { response, data } = await authenticated(
+        credentials.client,
+        "POST",
+        `/api/${path}/issues`,
+        {
+          project,
+          title,
+          force: true,
+          actor: { kind: "session", id: credentials.session },
+        }
+      );
+      const after = await Promise.all([listIssues("RCVR"), listIssues(OTHER_PROJECT)]);
+      const answer = objectSchema.parse(data);
+      const index = project === OTHER_PROJECT ? 1 : 0;
+      const created = after[index].find((issue) => issue.key === answer.key);
+      const same = (i: 0 | 1, except?: string) =>
+        JSON.stringify(before[i]) === JSON.stringify(after[i].filter((row) => row.key !== except));
+      const made =
+        response.status === 201 &&
+        !!created &&
+        created.title === title &&
+        created.actor?.kind === "session" &&
+        created.actor.id === credentials.session &&
+        same(index, created.key) &&
+        same(index === 0 ? 1 : 0);
+      const refused =
+        response.status === 403 &&
+        answer.code === "ISSUE_CREATE_SCOPE_REQUIRED" &&
+        ((response.headers.get("www-authenticate") ?? "").includes('scope="issue-create"') ||
+          String(answer.error ?? answer.detail ?? "").includes("issue-create scope")) &&
+        same(0) &&
+        same(1);
+      record(assertion, want === 201 ? made : refused, {
+        status: response.status,
+        made,
+        refused,
+        project,
+        session: credentials.session,
+        code: answer.code ?? "",
+        before,
+        after,
+      });
+    }
+  }
+  await unrelatedPublicProjectRead();
+}
+
 async function create(
   row: Row,
   options: {
@@ -664,8 +789,9 @@ async function create(
 }
 
 try {
-  if (process.argv[2] === "seed") await seed();
-  else if (process.argv[2] === "matrix") await matrix();
+  if (mode === "seed" || mode === "scope-seed") await seed();
+  else if (mode === "matrix") await matrix();
+  else if (mode === "scope-matrix") await scopeMatrix();
   else need(false, "known-driver-mode");
 } catch {
   record(`${stage}-completed`, false);
