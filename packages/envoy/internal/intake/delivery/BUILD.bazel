@@ -16,6 +16,7 @@ go_library(
 
 go_test(
     name = "delivery_test",
+    size = "small",  # keep
     srcs = [
         "caps_test.go",
         "delivery_test.go",

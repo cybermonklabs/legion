@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// rankSourceWant describes the complete blocked_by explanation of one requested key.
-// Empty expected slices still require present, non-null arrays on the wire.
 type rankSourceWant struct {
 	issue        scratchIssue
 	source       string
@@ -48,8 +46,6 @@ func (b *rankBoardRig) sources(stage string, answer rankAcross, want ...rankSour
 	b.note("%s: exact sources, chains, inputs and done boundaries for %v", stage, answer.keys())
 }
 
-// sourceChain reads every key of the readers' H -> M -> N fixture, with both projects' slots
-// occupied throughout. Only Dispatch links and status moves change its explanations.
 func (p *deliveryRankProof) sourceChain() {
 	board := p.board()
 	a, b := board.project("A", 1), board.project("B", 1)
@@ -96,16 +92,12 @@ func (p *deliveryRankProof) sourceChain() {
 	read("M reopened to todo", whole...)
 }
 
-// sourcePrivateBoundary compares each unauthorized answer whole before and after the private
-// done issue exists. The browser owner is the control that proves the boundary was reached.
 func (p *deliveryRankProof) sourcePrivateBoundary() {
 	board, credentials := p.scopedRankBoard("", nil)
 	b, h := board.project("B", 1), board.project("H", 1)
 	n := b.file("N: readable prerequisite of the private boundary", 2, nil)
 	d := b.file("D: readable dependant with its own higher place", 2, map[string]any{"blocked_by": []string{n.Key}})
 	board.order(d, n)
-	// As in acrossScope, only initial visibility and ownership use the isolated database.
-	// The browser person smoke owns H; neither of the two other callers belongs to it.
 	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private', owner='smoke' where key=$1`, h.cfg.Project); err != nil {
 		p.t.Fatal(err)
 	}
@@ -152,9 +144,6 @@ func (p *deliveryRankProof) sourcePrivateBoundary() {
 	}
 }
 
-// sourceStack holds the evaluator's real lease while the reconcile reads V4's changed review.
-// L4 must still name the completed pass's lending then: a reader that recomputes from current
-// facts would already drop it. Only the next evaluator pass may replace the stored relation.
 func (p *deliveryRankProof) sourceStack() {
 	board, win := p.windowBoard()
 	a := board.project("A", 1)
@@ -168,7 +157,6 @@ func (p *deliveryRankProof) sourceStack() {
 	prV := win.open(2, v4, upper, "legion/"+l4.Key, &rankWindowStack{Number: 1, Trunk: "main"})
 	win.on()
 	win.verdicts("L4 and V4 free after a real stack pass", func(v map[int]rankVerdict) bool { return v[1].free() && v[2].free() }, prL, prV)
-	// The latest posted run precedes completion; the time polling returned need not.
 	var postedAt time.Time
 	win.github.mu.Lock()
 	for _, run := range win.github.runs {
@@ -205,8 +193,6 @@ func (p *deliveryRankProof) sourceStack() {
 
 	prV.ChangesRequestedAt = time.Now().UTC()
 	win.github.put(prV)
-	// A restart in the same five-minute duty period can skip the full GitHub reconcile.
-	// Wait for the next period before restarting; no facts, pass records or lending are edited.
 	nextPeriod := time.Now().UTC().Truncate(5 * time.Minute).Add(5*time.Minute + time.Second)
 	p.note("V4 now has alice's later request for changes; restart for a full reconcile after %s", nextPeriod)
 	select {
@@ -238,8 +224,6 @@ func (p *deliveryRankProof) sourceStack() {
 	}
 }
 
-// completedStackPass observes actual verdict posts and then the repository's completed input.
-// Its timestamp is a lower bound on pass_at, independent of when polling returns.
 func (w *rankWindow) completedStackPass(pulls ...rankWindowPull) time.Time {
 	w.t.Helper()
 	w.verdicts("all stack layers pass in "+w.repo, func(verdicts map[int]rankVerdict) bool {
@@ -278,8 +262,6 @@ func expectedRankStackLending(lower, lender scratchIssue, repo string, lowerPR, 
 		Stack: rankStackRef{Repository: repo, Number: stack, Trunk: "main"}}
 }
 
-// recordedStackPasses reads the completion timestamps independently of the public answer.
-// The caller holds the evaluator lease, so every candidate row must name the same pass.
 func (b *rankBoardRig) recordedStackPasses(repos ...string) map[string]time.Time {
 	b.t.Helper()
 	rows, err := b.pool.Query(b.t.Context(), `select repo, min(pass_at), max(pass_at)
@@ -306,8 +288,6 @@ func (b *rankBoardRig) recordedStackPasses(repos ...string) map[string]time.Time
 	return completed
 }
 
-// requireStoredStackLending compares every field and the array's order, including pass_at
-// against the completion timestamp recorded by the actual window, within its observed bounds.
 func (b *rankBoardRig) requireStoredStackLending(stage string, answer rankAcross, posted, completed map[string]time.Time, heldAt time.Time, want ...rankStackLending) {
 	b.t.Helper()
 	if answer.StackLending == nil || len(answer.StackLending) != len(want) {
@@ -323,8 +303,6 @@ func (b *rankBoardRig) requireStoredStackLending(stage string, answer rankAcross
 	}
 }
 
-// sourceTwoRepositories links L5's second pull request through the normal issue route. The
-// actual window reads both repositories through one App and the worker fetches both git origins.
 func (p *deliveryRankProof) sourceTwoRepositories() {
 	board, win := p.windowBoard()
 	other := win.otherRepository("acme/gadgets")
@@ -361,8 +339,6 @@ func (p *deliveryRankProof) sourceTwoRepositories() {
 		expectedRankStackLending(l5, v5, win.repo, 1, 2, 21))
 }
 
-// sourceHiddenStackLending proves visibility of both endpoints and of the transitive inputs
-// that choose among readable lenders, using only candidates stored by actual completed passes.
 func (p *deliveryRankProof) sourceHiddenStackLending() {
 	win := p.windowFixture()
 	board, credentials := p.scopedRankBoard("", []string{"DISPATCH_GITHUB_API_BASE=" + win.github.url,
@@ -466,8 +442,6 @@ func (p *deliveryRankProof) sourceHiddenStackLending() {
 		board.requireStoredStackLending("the owner ranks readable lenders with H's input", answer, posted, completed, heldAt,
 			expectedRankStackLending(tc.lower, tc.lender, win.repo, tc.lowerPR, tc.upperPR, tc.stack))
 	}
-	// Change GitHub's actual stack, then wait for the next real reconcile period just as the
-	// single-stack persistence check does. The held evaluator cannot replace lending early.
 	privateMixedPull.Stack, privateMixedPull.BaseRef = nil, "main"
 	win.github.put(privateMixedPull)
 	nextPeriod := time.Now().UTC().Truncate(5 * time.Minute).Add(5*time.Minute + time.Second)
@@ -508,8 +482,6 @@ func (p *deliveryRankProof) sourceHiddenStackLending() {
 	}
 }
 
-// rankAnswerWithoutTimes preserves every answer member except the read clock and, where
-// requested, the completion clock of each lending entry. Each clock is checked separately.
 func (b *rankBoardRig) rankAnswerWithoutTimes(raw []byte, passTimes bool) []byte {
 	b.t.Helper()
 	var members map[string]json.RawMessage

@@ -36,30 +36,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
-// accessCaseLedger is the ledger this test is held to, and accessCaseObservations the name of the
-// table it writes to its undeclared outputs, which a slice that changes no answer leaves
-// byte-identical at its base and its head.
 const (
 	accessCaseLedger       = "testdata/access_cases.tsv"
 	accessCaseObservations = "access-cases.tsv"
 )
 
-// accessCaseVerdict is what one row of the ledger reads.
 type accessCaseVerdict string
 
 const (
-	// accessCaseLeaks: the row's reader is answered something a row nobody holds does not give.
-	accessCaseLeaks accessCaseVerdict = "leaks"
-	// accessCaseHidden: the row's reader is answered as for a row nobody holds.
-	accessCaseHidden accessCaseVerdict = "hidden"
-	// accessCaseResidual: the row still tells its reader that a row exists, and the plan accepts
-	// it (case 7a: event ids are one global sequence). A residual row is measured as a leaking
-	// one; what the ledger records is that no slice closes it. A residual row that comes to read
-	// hidden fails the test, since the ledger is then out of date.
+	accessCaseLeaks    accessCaseVerdict = "leaks"
+	accessCaseHidden   accessCaseVerdict = "hidden"
 	accessCaseResidual accessCaseVerdict = "residual"
 )
 
-// accessCaseDefinition is the definition the stand-in model answers a Define with (case 4).
 const accessCaseDefinition = `{"definitions":[{"words":"way","meaning":"The course the project takes.","links":[]}]}`
 
 const (
@@ -67,26 +56,14 @@ const (
 	accessCaseDefinitionList = "GET /api/v2/me/definitions"
 )
 
-// accessCaseQuery is a query value every read under test refuses or ignores, each parameter set
-// to a value none of them reads: a read that judges its query before it reads its row refuses
-// this one there (case 2a).
 const accessCaseQuery = "?limit=x&offset=x&cursor=x&since=x&before=x&after=x&from=x&to=x&state=x&sort=x&include_deleted=x&ids=x&depth=x&version=x&kind=x"
 
-// accessCaseReader is who sends a row's requests: a person at a browser, or the read-only token
-// of case 12.
 type accessCaseReader struct {
-	name string
-	// request is the request as this reader sends it, which a row measured by the statements a
-	// handler sends drives through the route's own chain (accessCaseWorld.handlerReads). It is
-	// nil for a reader whose credential a test cannot put on a request it builds by hand.
+	name    string
 	request func(t *testing.T, world *accessCaseWorld, method, path, body, key string) *http.Request
-	// send carries that request through the whole server.
-	send func(t *testing.T, world *accessCaseWorld, method, path, body, key string) *httptest.ResponseRecorder
+	send    func(t *testing.T, world *accessCaseWorld, method, path, body, key string) *httptest.ResponseRecorder
 }
 
-// accessCaseBrowser is the reader login signs in as at a browser. A write carries the
-// Idempotency-Key the row gives it; a read carries none, since routes that declare no key refuse
-// one.
 func accessCaseBrowser(login string) accessCaseReader {
 	build := func(t *testing.T, _ *accessCaseWorld, method, path, body, key string) *http.Request {
 		t.Helper()
@@ -109,9 +86,6 @@ func accessCaseBrowser(login string) accessCaseReader {
 	}
 }
 
-// accessCaseReaders are the readers the ledger names: bob, a full member the private project's
-// access list does not name; alice, its owner; carol, whom its list names; and the read-only
-// token of a full member that names no project, which is case 12's credential.
 var (
 	accessCaseBob   = accessCaseBrowser(unlistedPerson)
 	accessCaseAlice = accessCaseBrowser(brokerTestPerson)
@@ -129,18 +103,12 @@ var (
 	}
 )
 
-// accessCaseControl is one reader that must get the data a row's reader must not: who it is, the
-// place its request names, and, where the row's own path is one no reader may use once the case
-// is closed (case 13's cross-kind paths), the path it sends instead.
 type accessCaseControl struct {
 	reader  accessCaseReader
 	place   func(world *accessCaseWorld) accessCasePlace
 	pattern string
 }
 
-// accessCaseControls are the three controls of every row the private and public places serve:
-// alice and carol on the private project's row, and bob on the public project's. A row that
-// names rows outside those places (case 12) names its own.
 func accessCaseControls(pattern ...string) []accessCaseControl {
 	own := ""
 	if len(pattern) == 1 {
@@ -153,22 +121,17 @@ func accessCaseControls(pattern ...string) []accessCaseControl {
 	}
 }
 
-// accessCaseObservation is one line of the observation table: the case, the request, the reader,
-// the status and the SHA-256 of the answer's body once every value that differs from one run to
-// the next is read as a fixed name (accessCaseWorld.stable).
 type accessCaseObservation struct {
 	number, request, reader string
 	status                  int
 	body                    string
 }
 
-// accessCaseNotes collects the observations of one row.
 type accessCaseNotes struct {
 	number, request string
 	seen            *[]accessCaseObservation
 }
 
-// take records one answer, as what names the request it answers.
 func (notes accessCaseNotes) take(world *accessCaseWorld, what, reader string, answer *httptest.ResponseRecorder) {
 	body := answer.Body.String()
 	switch {
@@ -185,23 +148,15 @@ func (notes accessCaseNotes) take(world *accessCaseWorld, what, reader string, a
 	})
 }
 
-// accessCaseRow is one row of the ledger as the test measures it: the case it belongs to, the
-// request as the ledger spells it, the reader that sends it, and how it is read. The verdict and
-// the slice that flips it are the ledger's, so a slice that closes a case edits one cell of a
-// file and no line of this table.
 type accessCaseRow struct {
 	number, request, reader string
 	read                    func(t *testing.T, world *accessCaseWorld, notes accessCaseNotes) accessCaseVerdict
 }
 
-// key is the row's name in the ledger: its case, its request and its reader.
 func (row accessCaseRow) key() string {
 	return row.number + "\t" + row.request + "\t" + row.reader
 }
 
-// accessCaseKey is the Idempotency-Key one request of one row carries: a key of its own, the same
-// on every run of the same tree, so the keyed layer claims each write once and no row's answer
-// is another row's replay.
 func accessCaseKey(number, request, reader, what string) string {
 	sum := sha256.Sum256([]byte(number + "\x00" + request + "\x00" + reader + "\x00" + what))
 	return "access-case-" + hex.EncodeToString(sum[:12])
@@ -244,9 +199,6 @@ func TestTheAccessCasesReadAsTheLedgerSays(t *testing.T) {
 	t.Logf("the %d rows of the access-case ledger, as measured:\n%s", len(order), accessCaseLedgerText(order, measured))
 }
 
-// accessCaseLedgerText is the measured ledger as the committed file spells it, with each row's
-// slice column as the committed file holds it and an empty one for a row it does not name: the
-// text to copy into testdata/access_cases.tsv when a slice flips a row.
 func accessCaseLedgerText(order []string, measured map[string]accessCaseVerdict) string {
 	text := strings.Join(accessCaseLedgerColumns, "\t") + "\n"
 	for _, key := range order {
@@ -255,16 +207,10 @@ func accessCaseLedgerText(order []string, measured map[string]accessCaseVerdict)
 	return text
 }
 
-// accessCaseLedgerColumns are the ledger's columns.
 var accessCaseLedgerColumns = []string{"case", "request", "reader", "verdict", "slice"}
 
-// accessCaseSlices is the slice column of each row of the committed ledger, read beside the
-// verdict: the test holds nobody to it, and the log of a failed run reprints it so a slice that
-// flips a row keeps it.
 var accessCaseSlices = map[string]string{}
 
-// accessCaseReadLedger reads the committed ledger: its header, then one row per line, tab
-// separated. It fills accessCaseSlices as it goes.
 func accessCaseReadLedger(t *testing.T) map[string]accessCaseVerdict {
 	t.Helper()
 	text, err := os.ReadFile(accessCaseLedger)
@@ -294,9 +240,6 @@ func accessCaseReadLedger(t *testing.T) map[string]accessCaseVerdict {
 	return ledger
 }
 
-// accessCaseWriteObservations writes the observation table to the test's undeclared outputs,
-// where a run of CI keeps it. A run with no such directory - go test on a developer's checkout -
-// writes nothing and says so.
 func accessCaseWriteObservations(t *testing.T, seen []accessCaseObservation) {
 	t.Helper()
 	text := "case\trequest\treader\tstatus\tbody_sha256\n"
@@ -314,10 +257,6 @@ func accessCaseWriteObservations(t *testing.T, seen []accessCaseObservation) {
 	t.Logf("wrote %d observations of the access cases to %s", len(seen), accessCaseObservations)
 }
 
-// The values of an answer that differ between two runs of one tree, which stable reads as fixed
-// names: a timestamp that is a JSON field's whole value (a row's created_at, a read's as_of), the
-// open ask list's age_seconds, an id the world did not seed (accessCaseUUID) and a hash
-// (accessCaseDigest). Time-shaped text inside a longer value, and every other count, are kept.
 var (
 	accessCaseFieldTime = regexp.MustCompile(`"([A-Za-z_]+)":"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})"`)
 	accessCaseAge       = regexp.MustCompile(`"age_seconds":-?[0-9]+`)
@@ -325,7 +264,6 @@ var (
 	accessCaseDigest    = regexp.MustCompile(`[0-9a-f]{32,}`)
 )
 
-// bodyMark marks an answer without route-specific normalization.
 func (world *accessCaseWorld) bodyMark(answer *httptest.ResponseRecorder) string {
 	return world.markBody(answer.Body.String())
 }
@@ -335,9 +273,6 @@ func (world *accessCaseWorld) markBody(body string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// accessCaseStableAnswersCursor fixes only the nonzero timestamps of a top-level answers cursor.
-// Keep the event ID, the zero created_at sentinel, the optional unsettled field, and all other
-// bytes. Leave malformed responses and cursors alone.
 func accessCaseStableAnswersCursor(body string) string {
 	if !json.Valid([]byte(body)) {
 		return body
@@ -381,8 +316,6 @@ func accessCaseStableAnswersCursor(body string) string {
 	return body[:start] + strconv.Quote(position.Cursor()) + body[end:]
 }
 
-// accessCaseStableDefinitionElapsed replaces only the measured call's duration value.
-// It neither re-encodes the response nor changes a missing, malformed or ambiguous value.
 func accessCaseStableDefinitionElapsed(body string, path ...string) string {
 	if !json.Valid([]byte(body)) {
 		return body
@@ -402,8 +335,6 @@ func accessCaseStableDefinitionElapsed(body string, path ...string) string {
 		return body
 	}
 	if raw[0] == '-' {
-		// A tiny negative number can round to zero. Check its significand;
-		// literal negative zero is still zero.
 		mantissa := raw
 		if e := strings.IndexAny(raw, "eE"); e >= 0 {
 			mantissa = raw[:e]
@@ -415,8 +346,6 @@ func accessCaseStableDefinitionElapsed(body string, path ...string) string {
 	return body[:start] + "0" + body[end:]
 }
 
-// accessCaseJSONSpan finds the byte span of one unambiguous field in a JSON
-// object, or the first element of an array when field is empty.
 func accessCaseJSONSpan(body, field string) (int, int) {
 	dec := json.NewDecoder(strings.NewReader(body))
 	open, err := dec.Token()
@@ -451,12 +380,6 @@ func accessCaseJSONSpan(body, field string) (int, int) {
 	return start, end
 }
 
-// stable is text with each value that differs between two runs of one tree read as a name that
-// does not: each id the world seeded as its own name (accessCaseWorld.identities), so an answer
-// that names another row reads differently; each other id and each hash by the order it first
-// appears in text, so two distinct ones stay distinct; and each field timestamp and the ask
-// list's age as one fixed value. Every other value this world answers is the same on both runs,
-// since the world is seeded in one order and each request carries a key of its own.
 func (world *accessCaseWorld) stable(text string) string {
 	named := text
 	if world.identities != nil {
@@ -468,8 +391,6 @@ func (world *accessCaseWorld) stable(text string) string {
 	return accessCaseOrdinals(accessCaseDigest, "hash", named)
 }
 
-// accessCaseOrdinals reads each distinct match of pattern in text as <kind-N>, N the order in
-// which it first appears, so equal values stay equal and distinct ones distinct.
 func accessCaseOrdinals(pattern *regexp.Regexp, kind, text string) string {
 	seen := map[string]string{}
 	return pattern.ReplaceAllStringFunc(text, func(value string) string {
@@ -481,19 +402,10 @@ func accessCaseOrdinals(pattern *regexp.Regexp, kind, text string) string {
 	})
 }
 
-// accessCaseTwin reads a row by sending the reader's request for the private project's row and
-// the same request for the twin, and answers hidden where the two are one answer - status, body
-// and every header, once the twin's rows are read as the private project's (answerDifferences) -
-// and leaks otherwise. Each control reader sends the same request for a row it reads, and must be
-// answered something the twin's answer is not.
 func accessCaseTwin(number, request, reader string, who accessCaseReader, method, pattern, body string, controls ...accessCaseControl) accessCaseRow {
 	return accessCaseTwinWatched(number, request, reader, who, method, pattern, body, nil, controls...)
 }
 
-// accessCaseTwinWatched is accessCaseTwin with watch, a reading of the store taken before and
-// after the row's own request alone: the row is hidden only where its answer is the twin's and
-// that reading did not move, which is how a write that must write nothing is read (case 13's two
-// POSTs). The controls run after it, so a control's own write does not count against the row.
 func accessCaseTwinWatched(number, request, reader string, who accessCaseReader, method, pattern, body string,
 	watch func(t *testing.T, world *accessCaseWorld) int64, controls ...accessCaseControl,
 ) accessCaseRow {
@@ -539,11 +451,6 @@ func accessCaseTwinWatched(number, request, reader string, who accessCaseReader,
 		}}
 }
 
-// accessCaseNamesRow reads a row by sending the reader's request and answering hidden where the
-// answer names nothing of the private project - none of marks, read against it - and leaks where
-// it names one. Alice's answer must name every mark, which is what shows the reading can see
-// them; bob's answer for the public project must name the public project's; and carol, who reads
-// the private project, must not be refused.
 func accessCaseNamesRow(number, request, reader string, who accessCaseReader, method, pattern, body string, marks ...string) accessCaseRow {
 	return accessCaseRow{number: number, request: request, reader: reader,
 		read: func(t *testing.T, world *accessCaseWorld, notes accessCaseNotes) accessCaseVerdict {
@@ -580,11 +487,6 @@ func accessCaseNamesRow(number, request, reader string, who accessCaseReader, me
 		}}
 }
 
-// accessCaseCountRow compares the private project with a project nobody holds.
-// A positive count leaks, and a zero count is hidden only if the twin also answers
-// with zero and the responses are indistinguishable. Refusals use the same status,
-// body and header comparison. A private 200 with no count fails the row.
-// Alice on the private project and bob on the public project must see positive counts.
 func accessCaseCountRow(number, request, reader string, who accessCaseReader, pattern string) accessCaseRow {
 	return accessCaseRow{number: number, request: request, reader: reader,
 		read: func(t *testing.T, world *accessCaseWorld, notes accessCaseNotes) accessCaseVerdict {
@@ -621,9 +523,6 @@ func accessCaseCountRow(number, request, reader string, who accessCaseReader, pa
 		}}
 }
 
-// accessCaseCountIn is the count an answer holds, and whether it holds one: a 200 whose body is
-// an object with a count. A refusal, a body that does not decode, and an object with no count
-// hold none.
 func accessCaseCountIn(answer *httptest.ResponseRecorder) (int, bool) {
 	var counted struct {
 		Count *int `json:"count"`
@@ -634,29 +533,14 @@ func accessCaseCountIn(answer *httptest.ResponseRecorder) (int, bool) {
 	return *counted.Count, true
 }
 
-// accessCaseMembershipReads are the statements that only ask whether a node stands under the
-// path's issue, which read no more of a private row than that it is not under the issue: a
-// handler that sends one has read nothing of the row, so the statements reading does not count
-// it. No route at this head sends one; the slice that bounds a node lookup to its issue adds the
-// query's text here in the diff that adds the query.
 var accessCaseMembershipReads = []string{}
 
-// accessCaseStatementsControl is the owner's request a statements row is controlled by: a request
-// alice may make, whose answer (status, and code where it is not empty) the route gives only once
-// it has read the private row. So the control shows the row exists and the handler reads it, and
-// a world that lacks the row fails it.
 type accessCaseStatementsControl struct {
 	path, body func(world *accessCaseWorld) string
 	status     int
 	code       string
 }
 
-// accessCaseStatementsRow reads a row by running the route's own handler for the reader's request
-// and answering hidden where no statement that handler sent names a row of the private project,
-// leaving out the membership reads (accessCaseMembershipReads), and leaks where one does. path and
-// body are the reader's request. The control is alice's own request (control): it must be
-// answered as the route answers a row it has read, and its handler must send a statement beyond
-// the membership reads that names a private row, or the instrument sees nothing.
 func accessCaseStatementsRow(number, request, reader string, who accessCaseReader, method, pattern string,
 	path, body func(world *accessCaseWorld) string, control accessCaseStatementsControl,
 ) accessCaseRow {
@@ -699,10 +583,6 @@ func accessCaseStatementsRow(number, request, reader string, who accessCaseReade
 		}}
 }
 
-// accessCaseRows is every row the ledger holds, in the order the test measures them: by case, and
-// within a case by request. The order is fixed, since the observation table it writes must read
-// the same bytes on two runs of one tree, and because a row that writes - case 13's POSTs, which
-// a leaking tree takes - changes what a later row reads.
 func accessCaseRows() []accessCaseRow {
 	rows := []accessCaseRow{}
 	rows = append(rows, accessCaseShortIDRows()...)
@@ -717,9 +597,6 @@ func accessCaseRows() []accessCaseRow {
 	return rows
 }
 
-// accessCaseShortIDRows are case 1's: an id written short that the private project's item alone
-// carries, on the route that takes each kind's id, and the prefix one item of each project
-// carries, on the read of the questions an item's text holds.
 func accessCaseShortIDRows() []accessCaseRow {
 	bob := unlistedPerson
 	return []accessCaseRow{
@@ -737,13 +614,6 @@ func accessCaseShortIDRows() []accessCaseRow {
 	}
 }
 
-// accessCaseSharedPrefixRow is case 1's question map by a prefix one ask of each project carries.
-// For bob, who reads only the public project, that prefix names one ask, the public project's,
-// so the row is hidden where bob's answer by the prefix is his answer by that ask's whole id, and
-// leaks where it is not: an ambiguity that lists the private project's ask tells bob it exists.
-// alice reads both projects, so her answer by the prefix must be the 409 ID_AMBIGUOUS that shows
-// the prefix names a private ask at all, and bob's answer by the public ask's whole id must be
-// that ask's map.
 func accessCaseSharedPrefixRow() accessCaseRow {
 	const request = "GET /api/v1/references/questions (an id written short that one ask of each project carries)"
 	path := func(id string) string { return "/api/v1/references/questions?kind=ask&id=" + id }
@@ -772,9 +642,6 @@ func accessCaseSharedPrefixRow() accessCaseRow {
 		}}
 }
 
-// These three POST rows separate body validation from access to the issue. The handler
-// reports a bad body before reporting whether the issue can be written, even when the
-// middleware already marked the issue hidden. Only the valid body proves write access.
 func accessCaseCommentPostRow(number, request, body, invalidCode string) accessCaseRow {
 	const pattern = "/api/v1/issues/{issue}/comments"
 	return accessCaseRow{number: number, request: request, reader: unlistedPerson,
@@ -831,13 +698,8 @@ func accessCaseCommentPostRow(number, request, body, invalidCode string) accessC
 
 const accessCaseCommentBody = "A remark from the unlisted person."
 
-// accessCaseItemRows are cases 2, 2a, 2b and 2c: the routes that name an issue, an ask, a comment
-// or a message in their path, the inputs their handlers refuse before they read the item, the
-// comment list's ETag, and the rows a handler reads once it runs.
 func accessCaseItemRows() []accessCaseRow {
 	bob := unlistedPerson
-	// Case 2c's requests name the private project's own message and ask, so alice's control is
-	// the same request, which reads them: 200.
 	message := func(world *accessCaseWorld) string {
 		return world.hidden.fill("/api/v1/issues/{issue}/messages/{message}")
 	}
@@ -862,8 +724,6 @@ func accessCaseItemRows() []accessCaseRow {
 		accessCaseStatementsRow("2c", "GET /api/v1/asks/{id} (the statements its handler sends)",
 			bob, accessCaseBob, http.MethodGet, "/api/v1/asks/{id}", ask, noBody,
 			accessCaseStatementsControl{path: ask, body: noBody, status: http.StatusOK}),
-		// The reads of a comment and an ask on the private project's own document rather than on
-		// its issue: the routes an item's path names, read for a document's item.
 		accessCaseTwin("2", "GET /api/v2/comments/{id} (a comment on the private project's document)", bob, accessCaseBob,
 			http.MethodGet, "/api/v2/comments/{document_comment}", ""),
 		accessCaseTwin("2", "GET /api/v2/comments/{id}/body (a comment on the private project's document)", bob, accessCaseBob,
@@ -879,11 +739,8 @@ func accessCaseItemRows() []accessCaseRow {
 	}
 }
 
-// accessCaseGraphRows are cases 3 and 11: the reads of the reference graph whose query names an
-// item of the private project, or its issue.
 func accessCaseGraphRows() []accessCaseRow {
 	bob := unlistedPerson
-	// A reference address in a query, escaped as a query value is.
 	address := func(of string) string { return "dispatch%3A%2F%2F" + of }
 	return []accessCaseRow{
 		accessCaseTwin("3", "GET /api/v1/references?to= (the private project's comment)", bob, accessCaseBob, http.MethodGet,
@@ -901,16 +758,11 @@ func accessCaseGraphRows() []accessCaseRow {
 	}
 }
 
-// accessCaseAskRows are cases 4, 5 and 10: a Define that names an ask by its id, the ask lists
-// and counts that name no owner in their path, and an ask addressed to a person who does not read
-// its project.
 func accessCaseAskRows() []accessCaseRow {
 	bob := unlistedPerson
 	return []accessCaseRow{
 		accessCaseTwin("4", accessCaseDefinitionPost, bob, accessCaseBob, http.MethodPost,
 			"/api/v2/definitions", `{"ask_id":"{ask}","words":["way"]}`),
-		// The open lists are read for the ask open on each project's issue; the session's
-		// answers are read for the ask that session opened, which alice answered.
 		accessCaseNamesRow("5", "GET /api/v2/asks?project=", bob, accessCaseBob, http.MethodGet,
 			"/api/v2/asks?project={project}", "", "{ask}"),
 		accessCaseNamesRow("5", "GET /api/v1/asks/open?project=", bob, accessCaseBob, http.MethodGet,
@@ -926,10 +778,6 @@ func accessCaseAskRows() []accessCaseRow {
 	}
 }
 
-// accessCaseAskedOfRow is case 10: alice may address a question on the private project's issue to
-// bob, who does not read that project. It is hidden where the write is refused and nothing is
-// stored, and leaks where it is taken. Its controls are the same question addressed to carol,
-// whom the list names, and the same question on the public project's issue addressed to bob.
 func accessCaseAskedOfRow() accessCaseRow {
 	ask := func(of string) string {
 		return `{"question":"Which way, ` + of + `?","asked_of":"` + of + `","options":[{"label":"Yes"},{"label":"No"}]}`
@@ -964,8 +812,6 @@ func accessCaseAskedOfRow() accessCaseRow {
 		}}
 }
 
-// accessCaseInboxRows are cases 6 and 8: the Inbox's threads, narrowed and unnarrowed, and a
-// person's saved definitions of a project they no longer read.
 func accessCaseInboxRows() []accessCaseRow {
 	bob := unlistedPerson
 	return []accessCaseRow{
@@ -985,9 +831,6 @@ func accessCaseInboxRows() []accessCaseRow {
 	}
 }
 
-// accessCaseEventRows are cases 7 and 7a: the event log at either version, the batch of issue
-// event pages, the live socket's events view, and what the one global sequence of event ids still
-// tells a reader who reads none of the private project's events.
 func accessCaseEventRows() []accessCaseRow {
 	bob := unlistedPerson
 	return []accessCaseRow{
@@ -1002,11 +845,6 @@ func accessCaseEventRows() []accessCaseRow {
 	}
 }
 
-// accessCaseLiveSocketRow is case 7's live socket: an events subscription resumed from the start
-// of the log, read up to the rename of the public project's issue, which every caller reads. It
-// is hidden where nothing the socket sent bob names the private project, and leaks where
-// something does. Alice's socket is the control: it must be sent the private project's rows.
-// The live socket's per-recipient re-read is the change that flips it, and no policy slice does.
 func accessCaseLiveSocketRow() accessCaseRow {
 	return accessCaseRow{number: "7", request: "GET /ws/live (the events view, resumed from the start of the log)",
 		reader: unlistedPerson,
@@ -1025,9 +863,6 @@ func accessCaseLiveSocketRow() accessCaseRow {
 					t.Fatalf("%s's events_start.since = %d, want the 0 it resumed from", feed.who, start)
 				}
 			}
-			// The private version the world wrote before this row is in the replay, which the
-			// socket drops where the log is longer than its bound; one written now is in the
-			// live stream, so the reading sees the private project's rows either way.
 			world.writeHiddenVersion(t, "Where the vault is kept")
 			renameIssue(t, world.handler, world.shown.issue, accessCaseRenameTitle)
 			marks := []string{world.hidden.issue, world.hidden.document, accessCaseSecret}
@@ -1057,10 +892,6 @@ func accessCaseLiveSocketRow() accessCaseRow {
 		}}
 }
 
-// accessCaseEventHeadRow is case 7a, the residual the plan accepts: event ids are one global
-// sequence, so a reader who reads none of the private project's events still learns the log's
-// head, since an after above the highest id written is refused and an after at it is not. It is
-// residual where the two answers differ and hidden where they do not.
 func accessCaseEventHeadRow() accessCaseRow {
 	return accessCaseRow{number: "7a", request: "GET /api/v2/events?after= (the log's head, and one past it)",
 		reader: unlistedPerson,
@@ -1079,12 +910,6 @@ func accessCaseEventHeadRow() accessCaseRow {
 		}}
 }
 
-// accessCaseNodeRows are case 9: a write under the public project's issue that names a node of
-// the private project, in its path or in its body. The answer was already a missing node's, so
-// what each row reads is whether the handler read the private project's rows. alice's control
-// sends the same write under the private issue, where the lens stands: the finding is taken
-// (201), and the risk is refused 400 INVALID_POINTER, which the route answers only once it has
-// read the lens and found its kind is not pre-mortem. A world without the lens answers both 404.
 func accessCaseNodeRows() []accessCaseRow {
 	bob := unlistedPerson
 	under := func(issue string) string { return "/api/v1/issues/" + issue }
@@ -1115,9 +940,6 @@ func accessCaseNodeRows() []accessCaseRow {
 	}
 }
 
-// accessCaseIssueListRows are case 12's: the issue list and one issue's read, sent by the
-// read-only token of a full member that names no project. Its controls are alice, who owns both
-// of case 12's projects, and the token itself on the public one.
 func accessCaseIssueListRows() []accessCaseRow {
 	return []accessCaseRow{
 		{number: "12", request: "GET /api/v1/issues (the issue list)", reader: accessCaseToken.name,
@@ -1145,17 +967,8 @@ func accessCaseIssueListRows() []accessCaseRow {
 	}
 }
 
-// accessCaseDocumentKindRows are case 13's: a document's slug path spelled with the other kind of
-// key - the issues form with a project key, the projects form with an issue key - on the nine
-// reads and the two writes the case names, on both forms. A write row is hidden only where its
-// answer is a missing document's and no version was written.
 func accessCaseDocumentKindRows() []accessCaseRow {
 	bob := unlistedPerson
-	// The issues form spelled with the project's key finds the project's own document, and the
-	// projects form spelled with the issue's key finds the issue's spec: a document is found by
-	// its ref_key, <key>/<slug>, whatever kind of key the route's path names. A control reader
-	// sends the spelling whose kind of key matches its form, which stays a reader's own path
-	// once the case is closed, and the projects form serves every tail these rows read.
 	issues, projects := "/api/v1/issues/{project}/artifacts/{slug}", "/api/v1/projects/{issue}/artifacts/{issue_slug}"
 	const matching = "/api/v1/projects/{project}/artifacts/{slug}"
 	rows := []accessCaseRow{}
@@ -1186,31 +999,21 @@ func accessCaseDocumentKindRows() []accessCaseRow {
 	return rows
 }
 
-// accessCasePattern is a path with its placeholders written as the route table spells its
-// wildcards, so a ledger row names the route it sends to.
 func accessCasePattern(path string) string {
 	return strings.NewReplacer("{project}", "{key}", "{issue}", "{key}", "{slug}", "{slug}", "{issue_slug}", "{slug}").Replace(path)
 }
 
-// accessCaseWriteRow is a twin row whose write must also write nothing: it is hidden only where
-// the answer is the twin's and no version of the private project's documents was written, which
-// is how case 13's two POSTs pass. The reading is taken around the row's own request alone, so
-// a control reader's own version does not count against it.
 func accessCaseWriteRow(number, request, reader string, who accessCaseReader, pattern, body string, controls ...accessCaseControl) accessCaseRow {
 	return accessCaseTwinWatched(number, request, reader, who, http.MethodPost, pattern, body,
 		func(t *testing.T, world *accessCaseWorld) int64 { return world.hiddenVersions(t) }, controls...)
 }
 
-// hiddenVersions is how many versions the private project's documents hold, which a refused write
-// leaves as it was.
 func (world *accessCaseWorld) hiddenVersions(t *testing.T) int64 {
 	t.Helper()
 	return countRows(t, world.database, `select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id
 		where a.project_key = $1 or a.issue_key like $1 || '-%'`, privateTestProject)
 }
 
-// accessCaseStubWorld is a world whose server is handler alone, with the three places' project
-// keys: enough for a reading that sends requests and marks their answers, with no database.
 func accessCaseStubWorld(handler http.Handler) *accessCaseWorld {
 	return &accessCaseWorld{
 		privateDocumentRig: &privateDocumentRig{privateProjectRig: &privateProjectRig{brokerTokenRig: &brokerTokenRig{handler: handler}}},

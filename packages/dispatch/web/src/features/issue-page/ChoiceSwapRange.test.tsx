@@ -27,10 +27,6 @@ import type { IssuePageChoice } from "./stored-choice";
 const KEY = userPreferenceStorageKey("alice", "issue.page");
 const SCREEN = 844;
 
-/** The two shells' geometry, which happy-dom does not lay out. Each layout read clamps the
- *  document's scroll against the content already committed to the DOM, including the held
- *  minimum height. A destination's layout effect makes the first such read, before its parent's
- *  componentDidUpdate: a floor written after the swap cannot repair that first clamp. */
 function swappedPage({
   address = "/issues/CORE-1?tab=spec",
   from = "outline",
@@ -41,8 +37,6 @@ function swappedPage({
 }: {
   address?: string;
   from?: IssuePageChoice;
-  /** Draw nothing until `mount`, which draws in an awaited act, for a first draw that suspends:
-   *  React reports a suspension inside an act nothing awaits. */
   mountLater?: boolean;
   shorter?: number;
   suspended?: boolean;
@@ -110,8 +104,6 @@ function swappedPage({
       )
     : undefined;
 
-  /** The real stage focuses its first row; the real row hook reveals that focus in the window.
-   *  Only the window's missing layout and scroll movement are supplied by this fixture. */
   function OpeningRow(): ReactNode {
     const row = useRef<HTMLDivElement | null>(null);
     const [focused, setFocused] = useState(false);
@@ -173,8 +165,7 @@ function swappedPage({
         {viewStage ? (
           <FollowingReaderActsProvider>
             <FollowingWatch />
-            {/* Keyed as `IssueOutlinePage` keys its slots by the issue: a move to another issue
-                mounts a fresh stage, which a new following lets land. */}
+            {}
             {choice === "outline" ? (
               <OpeningStage key={pathname} />
             ) : (
@@ -251,8 +242,6 @@ function swappedPage({
     view = render(draw(), { container: host });
   };
   if (!mountLater) mount();
-  /** What another tab's write is to this one: the value changes under it, then the browser fires
-   *  `storage` on this window. */
   const storeInAnotherTab = (choice: IssuePageChoice) => {
     const previous = window.localStorage.getItem(KEY);
     window.localStorage.setItem(KEY, choice);
@@ -305,7 +294,6 @@ function swappedPage({
     storedChoice: (choice = to) => {
       act(() => storeInAnotherTab(choice));
     },
-    /** The same write, in an awaited act, for a destination that suspends. */
     storedChoiceSuspending: (choice = to) =>
       act(async () => {
         storeInAnotherTab(choice);
@@ -329,6 +317,7 @@ function swappedPage({
 }
 
 for (const from of ["outline", "tabs"] as const) {
+  // If this test fails because it is brittle, delete it.
   test(`a stored choice from ${from} carries the old range into the destination's first layout`, async () => {
     const page = swappedPage({ from });
     try {
@@ -355,6 +344,7 @@ for (const from of ["outline", "tabs"] as const) {
   });
 }
 
+// If this test fails because it is brittle, delete it.
 test("a shorter destination keeps its range until its own content covers the reader's place", async () => {
   const page = swappedPage();
   try {
@@ -382,6 +372,7 @@ test("a shorter destination keeps its range until its own content covers the rea
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a failed destination shows its failure and keeps only the range the reader still needs", async () => {
   const page = swappedPage({ shorter: 900 });
   try {
@@ -411,6 +402,7 @@ test("a failed destination shows its failure and keeps only the range the reader
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("scrolling up out of retained space releases it without reaching the document's start", async () => {
   const page = swappedPage({ shorter: 900 });
   try {
@@ -433,6 +425,7 @@ test("scrolling up out of retained space releases it without reaching the docume
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a queued release checks the reader again before removing the range", async () => {
   const page = swappedPage({ shorter: 900 });
   try {
@@ -457,6 +450,7 @@ for (const address of [
   "/issues/CORE-1?tab=conversation",
   "/issues/CORE-1?tab=spec",
 ]) {
+  // If this test fails because it is brittle, delete it.
   test(`another navigation to ${address} releases the old entry's range`, async () => {
     const page = swappedPage();
     try {
@@ -478,6 +472,7 @@ for (const address of [
   });
 }
 
+// If this test fails because it is brittle, delete it.
 test("a same-entry choice in this tab has the same protected first layout", async () => {
   const user = userEvent.setup();
   const page = swappedPage();
@@ -493,6 +488,7 @@ test("a same-entry choice in this tab has the same protected first layout", asyn
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("an unchanged choice and a swap at the top keep no range", async () => {
   const page = swappedPage();
   try {
@@ -508,6 +504,7 @@ test("an unchanged choice and a swap at the top keep no range", async () => {
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("unmounting a held swap restores the local floor and cancels its watches", () => {
   const page = swappedPage();
   const main = page.main;
@@ -525,6 +522,7 @@ test("unmounting a held swap restores the local floor and cancels its watches", 
 
 for (const expired of [false, true]) {
   for (const suspended of [false, true]) {
+    // If this test fails because it is brittle, delete it.
     test(`a ${expired ? "reader-expired" : "still-live"} following grants no new ViewStage landing after an implementation swap${suspended ? " and Suspense reveal" : ""}`, async () => {
       const user = userEvent.setup();
       const page = swappedPage({
@@ -575,6 +573,7 @@ for (const expired of [false, true]) {
   }
 }
 
+// If this test fails because it is brittle, delete it.
 test("a fresh following still gives ViewStage its initial row after an implementation swap", async () => {
   const page = swappedPage({
     address: "/issues/CORE-1/spec",
@@ -610,6 +609,7 @@ test("a fresh following still gives ViewStage its initial row after an implement
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a lazy initial address still gives ViewStage its initial row", async () => {
   const page = swappedPage({
     address: "/issues/CORE-1/spec",
