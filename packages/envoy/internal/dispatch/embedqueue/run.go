@@ -120,8 +120,7 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 				}
 				// The active identity can move while this process holds: its heartbeats can fail
 				// and drop it out of processes.Live while its hold renews on its own connection, and
-				// a live process of another identity then makes that identity active and waits for
-				// the hold.
+				// the identity of a live process of another embedder then becomes active.
 				own := deps.Embedder.Identity()
 				active, err := activeIdentity(ctx, deps.Leases, own)
 				if err != nil {

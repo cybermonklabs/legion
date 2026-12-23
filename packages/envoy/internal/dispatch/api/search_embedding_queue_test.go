@@ -375,10 +375,12 @@ func TestARestoreWhoseMarksAreAboveItsTransactionCounterAppliesThem(t *testing.T
 			}
 			testcleanup.Add(t, restored.Pool.Close)
 			var sources []string
+			var raised []int64
 			if err := restored.Pool.QueryRow(ctx, `with raised as (
 					update search_upkeep_marks set xid = (pg_current_xact_id()::text::numeric + 1000000 + id)::text::xid8
-					where source = any($1) returning source)
-				select coalesce(array_agg(distinct source order by source), '{}') from raised`, upkeep.OwnSources).Scan(&sources); err != nil {
+					where source = any($1) returning id, source)
+				select coalesce(array_agg(distinct source order by source), '{}'), coalesce(array_agg(id), '{}') from raised`,
+				upkeep.OwnSources).Scan(&sources, &raised); err != nil {
 				t.Fatal(err)
 			}
 			for _, want := range []string{"count", "issue_text", "window"} {
@@ -387,14 +389,17 @@ func TestARestoreWhoseMarksAreAboveItsTransactionCounterAppliesThem(t *testing.T
 				}
 			}
 
+			// The embedding queue's own writes leave marks of their own after upkeep stops, so the
+			// check is on the restored marks alone.
 			processAllPending(t, restored, embedder)
 			var waiting int
 			var stored bool
-			if err := restored.Pool.QueryRow(ctx, `select (select count(*) from search_upkeep_marks where source = any($1)),
+			if err := restored.Pool.QueryRow(ctx, `select (select count(*) from search_upkeep_marks where id = any($1)),
 				coalesce((select embedded_hash = content_hash and content_hash = encode(sha256(convert_to($3, 'UTF8')), 'hex')
 					from embeddings where kind = 'issue' and id = $2 and embedding is not null), false)`,
-				upkeep.OwnSources, issue.Key, renamed).Scan(&waiting, &stored); err != nil || waiting != 0 || !stored {
-				t.Fatalf("after the restore %d marks wait and the renamed issue's vector is stored: %t, %v", waiting, stored, err)
+				raised, issue.Key, renamed).Scan(&waiting, &stored); err != nil || waiting != 0 || !stored {
+				t.Fatalf("after the restore %d of its %d marks wait and the renamed issue's vector is stored: %t, %v",
+					waiting, len(raised), stored, err)
 			}
 		})
 	}

@@ -205,7 +205,7 @@ func TestARestartKeepsItsIdentityActive(t *testing.T) {
 // A holder of the embedding queue's hold whose identity stops being active ends its hold, and a
 // live process of the active identity takes it and embeds. Here the holder's server process lapses
 // from the registry while its Run loop keeps the hold renewed, as a process whose heartbeats fail
-// does, and the other process then makes its own identity active.
+// does, and the other process's identity then becomes active.
 func TestAHolderWhoseIdentityIsNoLongerActiveLeavesTheHold(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -237,10 +237,16 @@ func TestAHolderWhoseIdentityIsNoLongerActiveLeavesTheHold(t *testing.T) {
 		if holder, err := liveHolder(ctx); err != nil || holder == former {
 			return nil, fmt.Errorf("embedded under the former holder's hold %v: %v", holder, err)
 		}
-		embedded <- text
+		select {
+		case embedded <- text:
+		default:
+		}
 		return fakeVectors(1), nil
 	}}
-	successorDeps := Deps{Store: second, Embedder: successor, Leases: storetest.RawLeases(t, second.Pool)}
+	// The window is queued after the successor's first scan can have run, so it gets the wake the
+	// listener would send.
+	wake := make(chan struct{}, 1)
+	successorDeps := Deps{Store: second, Embedder: successor, Leases: storetest.RawLeases(t, second.Pool), Wake: wake}
 	running.Go(func() { Run(ctx, successorDeps) })
 
 	expireProcess(t, database, first)
@@ -248,6 +254,7 @@ func TestAHolderWhoseIdentityIsNoLongerActiveLeavesTheHold(t *testing.T) {
 		return activeIdentityRow(t, database) == foreignIdentity
 	})
 	queueTestWindow(t, database, "succeeded#1", "Waiting for the active identity")
+	wake <- struct{}{}
 	if got := testwait.Receive(t, "the second process to embed under a hold of its own", embedded); got != "Waiting for the active identity" {
 		t.Fatalf("the second process embedded %q", got)
 	}
