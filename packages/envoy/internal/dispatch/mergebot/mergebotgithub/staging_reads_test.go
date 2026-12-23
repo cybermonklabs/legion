@@ -365,6 +365,11 @@ func recordedDrillReads(t *testing.T) mergebotgithub.Reads {
 	} else if err != nil {
 		t.Fatal(err)
 	}
+	return recordedDrillReadsAt(t, dir)
+}
+
+func recordedDrillReadsAt(t *testing.T, dir string) mergebotgithub.Reads {
+	t.Helper()
 	read := func(name string) []byte {
 		t.Helper()
 		data, err := os.ReadFile(filepath.Join(dir, name))

@@ -203,6 +203,25 @@ _RIG_ENV = dict(
     ) for key, label in _RIG_BINARIES.items()],
 )
 
+# Programs test:main's rows run as Bazel builds them from this checkout, rather than linking each
+# with go at test time (test/prebuilt.ts prebuiltProgram): the Dispatch server of the
+# controller-start records rows (test/controller-start-omp-records-support.ts), the legion of
+# scripts/skill-scenarios/rebuild.test.ts's credentials rows, daemon-pane.go and its test
+# binary in this checkout's daemon module (:daemon_pane_programs, read by
+# scripts/skill-scenarios/daemon-pane.ts goInDaemonModule), which the rig's children keep
+# (rig-test-fixtures.ts PREBUILT_PROGRAMS), the tests' Dispatch parser of this checkout
+# (:repository_parsers, read by scripts/skill-scenarios/dispatch-fixtures.ts repositoryParser),
+# which thirteen of bun_test's files open at module load or in a hook, and label-features.go
+# (:label_features, read by scripts/skill-scenarios/label-features.ts labelFeaturesCommand in
+# bun_test's own process; the rig's children, which PREBUILT_PROGRAMS does not give it, keep
+# `go run`), which `go run` loaded and linked again for each read. Linked at test time, each
+# compiled from the test's own empty Go build cache (bazel/tools/with-tools.sh, GOCACHE): the
+# Dispatch server passed the rows' 300 s guard, the tester pane's daemon-pane.go its 240 s bound on
+# a loaded machine, and the parser's one build held every other worker on its lock for minutes at
+# the run's start. Each BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy of the tree,
+# as _RIG_ENV's do. The rig's own programs (_RIG_BINARIES) are bun_test_controller_p0's: rig.sh
+# runs them only under SKILL_SCENARIOS_PREBUILT_KEY, which controller-p0-run.test.ts alone sets,
+# so bun_test's rig rows build theirs with go.
 _ROW_PROGRAMS = {
     "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "LEGION_TEST_LEGION": "//packages/daemon/cmd/legion:legion",

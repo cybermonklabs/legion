@@ -17,6 +17,13 @@ import {
 import { expectationOf } from "../witness/judge";
 import { knownLoss } from "../witness/known-losses";
 
+// The witness's case table (e2e/witness/cases.ts) against the plan's "Witness cases", one row for
+// each of its six lines: the ids each line names are written out here, from the line's own words,
+// and each row fails naming every id the table holds no case for, and every case of the line whose
+// seed, steps, producers or orders differ from what the line says. The last rows hold each content
+// case and control to no loss, distinguish the schema-impossible request, and tie each seed read
+// from the corpus's fixture table to the words, marks and box states its case names.
+
 const KINDS = ["plain", "checked", "unchecked"];
 const BLOCKS = [
   "bullet-list",

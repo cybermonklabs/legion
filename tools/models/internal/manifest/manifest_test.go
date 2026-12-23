@@ -81,7 +81,7 @@ func (f *fixture) valid(count int) {
 	}
 }
 
-func (f *fixture) refused(field, reason string) {
+func (f *fixture) refused(field, reason string, model ...string) {
 	f.t.Helper()
 	f.save()
 	_, err := Load(f.t.Context(), f.root)
@@ -89,7 +89,11 @@ func (f *fixture) refused(field, reason string) {
 	if !errors.As(err, &refusal) {
 		f.t.Fatalf("expected a manifest refusal, got %v", err)
 	}
-	prefix := "manifest: models[0] (fixture)." + field + ": "
+	name := "models[0] (fixture)"
+	if len(model) > 0 {
+		name = model[0]
+	}
+	prefix := "manifest: " + name + "." + field + ": "
 	if !strings.HasPrefix(err.Error(), prefix) || !strings.Contains(err.Error(), reason) || strings.Contains(err.Error(), "\n") {
 		f.t.Fatalf("got %q, want prefix %q and reason %q", err, prefix, reason)
 	}

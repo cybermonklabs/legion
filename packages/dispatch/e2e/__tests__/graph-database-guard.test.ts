@@ -8,6 +8,7 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const directories = temporaryDirectories("graph-database-guard");
+const drivers = ["node-projects.sh", "graph-store.sh", "graph-sizing.sh"];
 
 // Run each real driver only through its guard. Its first HTTP call leaves a marker and fails,
 // so a bad URL can reach neither a real server nor a database even if the guard lets it through.
@@ -87,15 +88,13 @@ const refusals = [
   { shape: "a service override", databaseUrl: "postgres://user@localhost/db?service=remote" },
 ];
 
-const loopback = "postgres://user@127.0.0.1:5433/mine?sslmode=disable";
-const rows = {
-  "node-projects.sh": { accepts: [loopback, "postgresql://localhost/mine"], refuses: refusals },
-  "graph-store.sh": { accepts: [loopback], refuses: [hostOverride] },
-  "graph-sizing.sh": { accepts: [loopback], refuses: [hostOverride] },
-};
-
-for (const [driver, { accepts, refuses }] of Object.entries(rows)) {
-  for (const databaseUrl of accepts) {
+for (const driver of drivers) {
+  for (const databaseUrl of [
+    "postgres://user@127.0.0.1:5433/mine?sslmode=disable",
+    // The hostaddr and service rows below name the host localhost: this row shows that the host
+    // passes, so those two are refused for their override.
+    ...(driver === "node-projects.sh" ? ["postgresql://localhost/mine"] : []),
+  ]) {
     test(
       `${driver} accepts the loopback authority ${new URL(databaseUrl).hostname}`,
       async () => {
@@ -106,7 +105,10 @@ for (const [driver, { accepts, refuses }] of Object.entries(rows)) {
     );
   }
 
-  for (const { shape, databaseUrl } of refuses) {
+  // Every driver hands DATABASE_URL unchanged to lib.sh's one loopback_database_url, so
+  // node-projects.sh's rows hold each shape the guard refuses, and each other driver's one row
+  // shows that it calls the guard before its first HTTP request.
+  for (const { shape, databaseUrl } of driver === "node-projects.sh" ? refusals : [hostOverride]) {
     test(
       `${driver} refuses ${shape} before any HTTP request`,
       async () => {
