@@ -486,7 +486,7 @@ private theorem quietNudge {s : State} (owed : OwedRecord)
       · rintro _ ⟨kind, _⟩ impossible
         cases kind <;> cases impossible
   exact ⟨_, .fleet s (.native move) (State.keepsModeAtOfKeepsMode keep)
-    untracked trivial (Or.inl rfl) (permitted t) drain, by simp [t, next, after, put]⟩
+    untracked trivial (Or.inl rfl) (permitted t) drain, rfl⟩
 
 private theorem reachablePrefix (merge : OpaqueMerge.State) (n : Nat) (beforeEnd : n ≤ 10) :
     Path {} (Contracts.Proofs.R9.dutyDepartureState merge 0) (Contracts.Proofs.R9.dutyDepartureState merge n) := by
@@ -509,13 +509,17 @@ theorem postFenceNudgeBeforeGuard (merge : OpaqueMerge.State) :
       (NativeDuties.world fenced.fleet).daemon.nudged 4 = none ∧
       (NativeDuties.world fencedNudge.fleet).daemon.nudged 4 = some 1 := by
   let s := Contracts.Proofs.R9.dutyDepartureState merge 10
-  have tick := Step.fleet (rules := {}) s (.native (.tick s.fleet))
-    (State.keepsModeAtOfKeepsMode (by intro _ h; cases h)) rfl trivial
-    (Or.inr trivial) ⟨trivial, trivial⟩
-    ⟨fun _ x found => ⟨x, found, rfl, rfl⟩,
-      fun _ ⟨kind, _⟩ _ no => by cases kind <;> cases no,
-      fun _ ⟨kind, _⟩ no => by cases kind <;> cases no⟩
-  let due := stepTarget tick
+  let next : TimedFleet.State := { s.fleet with now := s.fleet.now + 1 }
+  let due : State := { s with fleet := next, native := s.native.captureFleet s.fleet .tick next }
+  have gate : Rules.permitsDrainFleet {} s .tick next := by
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+  have tick : Step {} s .daemon (.fleet .tick) due :=
+    .fleet s (.native (.tick s.fleet)) (by intro _ h; cases h)
+      rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ gate
   let issue := ((NativeDuties.world due.fleet).dispatch.issues 0).getD row
   have fence := Step.drain (rules := {}) due rfl
     (.fence _ _ 0 issue .a2 .a1 rfl (by decide) rfl rfl rfl (by decide))
