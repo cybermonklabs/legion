@@ -22,6 +22,7 @@ func (s *server) handleComments(w http.ResponseWriter, r *http.Request) {
 	s.markStepsSeen(r.Context(), r.URL.Path)
 	s.markStepsPinned(r.Context(), "steps", r.URL.Path)
 	s.markStepsMoved(r.Context(), "steps", r.URL.Path)
+	s.markStepsHidden(r.Context(), r.URL.Path)
 	s.auditComment(r.Context(), r.URL.Path)
 	_ = s.gateCommentKey(answerNoComment)
 	s.answerCommentLate(w, r)
@@ -280,6 +281,9 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 		return nil, err
 	}
 	if err := readStepsSprawled(ctx, q, step.key == ""); err != nil {
+		return nil, err
+	}
+	if err := readStepsSprawledSeeded(ctx, q, step.key == ""); err != nil {
 		return nil, err
 	}
 	if err := readStepsAtQuotedNow(ctx, q); err != nil {

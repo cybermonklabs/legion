@@ -731,6 +731,58 @@ func tablesKeyedJudged(ctx context.Context, pool *pgxpool.Pool, key string) erro
 	return nil
 }
 
+// tablesOracle settles a move; the program makes a value of it only from a request's context, so
+// it cannot list its implementations.
+type tablesOracle interface {
+	Settle(key string)
+}
+
+// tablesOracleKey is the context key of a request's tablesOracle.
+type tablesOracleKey struct{}
+
+// tablesOracleProbe drops the plan's error, which the tree's census table leaves to tablesPlan
+// (Translation.Later).
+// corpus: judgecarry/later-call-held-over-an-unlisted-interface-call
+func tablesOracleProbe(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) error {
+	equal, err := tablesRead(ctx, pool, move)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// tablesOracleWrite runs the probe of a closing move and a settlement by the request's
+// tablesOracle, which the walk of the writes reports, then plans every move.
+// corpus+: judgecarry/later-call-held-over-an-unlisted-interface-call
+func tablesOracleWrite(ctx context.Context, pool *pgxpool.Pool, move *tablesMove) error {
+	if move.key == "closing" {
+		if err := tablesOracleProbe(ctx, pool, move); err != nil {
+			return err
+		}
+		if oracle, ok := ctx.Value(tablesOracleKey{}).(tablesOracle); ok {
+			oracle.Settle(move.key)
+		}
+	}
+	return tablesPlan(ctx, pool, move)
+}
+
+// tablesOracleJudged holds the plan's answer as heldJudged does, though the write makes a call the
+// walk of the writes reports between its probe and its plan.
+// corpus+: judgecarry/later-call-held-over-an-unlisted-interface-call
+func tablesOracleJudged(ctx context.Context, pool *pgxpool.Pool, key string) error {
+	move := &tablesMove{key: key}
+	if key == "closing" {
+		if err := tablesOracleProbe(ctx, pool, move); err != nil {
+			return err
+		}
+	}
+	held := tablesPlan(ctx, pool, move)
+	if held != nil {
+		return held
+	}
+	return nil
+}
+
 // tablesNeverProbe drops the plan's error, which the tree's census table leaves to tablesPlan
 // (Translation.Later), with a pin in its Holds of the code of tablesNeverAtCall from before an edit
 // that put its at-call behind a condition that never holds.
