@@ -332,6 +332,39 @@ theorem staleCompletionCausalCounterexample :
   · intro n before
     rcases n with _ | (_ | (_ | (_ | (_ | (_ | n))))) <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
 
+/-- At the same configured fork the old completion can also reopen
+before the actual end for the active episode has arrived. -/
+theorem staleCompletionCanPrecedeCurrentEnd :
+    ∃ s t : RuleRunner.State,
+      RuleRunner.Path { fleet := .staleReleaseCompletion } (staleState true 0) s ∧
+      (fleet s).release = .active 2 ∧ s.native.releaseEnds 2 = none ∧
+      RuleRunner.Step { fleet := .staleReleaseCompletion } s .daemon (.fleet (.finishRelease 1)) t ∧
+      (fleet t).release = .ready 1 := by
+  let s := staleState true 4
+  let t := snapshot (.ready 1) none endOne 0 (episodeDebt 2 1)
+  refine ⟨s, t, ?_, rfl, rfl, ?_, rfl⟩
+  · exact .next (.next (.next (.next .initial (staleStep true 0)) (staleStep true 1))
+      (staleStep true 2)) (staleStep true 3)
+  · exact snapshotMove (.finish 1)
+      (.staleReleaseCompletion _ 1 2 actor rfl rfl rfl (by decide)) ⟨trivial, rfl⟩
+
+/-- A raw end after reopening is not service for the past active episode:
+the operator obligation can only be discharged while that episode is active. -/
+theorem unreenteredStaleReleaseCannotBeFair {r : Runner { fleet := .staleReleaseCompletion }} {n : Nat}
+    (active : (fleet (r.state n)).release = .active 2) (unended : (r.state n).native.releaseEnds 2 = none)
+    (stale : r.event n = .fleet (.finishRelease 1))
+    (left : ∀ m > n, (fleet (r.state m)).release ≠ .active 2) : ¬ Temporal r := by
+  intro fair
+  obtain ⟨m, later, stillActive, ended⟩ := fair.2.2.2.2 n 2 active unended
+  by_cases same : m = n
+  · subst m
+    rw [stale] at ended
+    cases ended
+  · exact left m (by omega) stillActive
+
+#print axioms staleCompletionCanPrecedeCurrentEnd
+#print axioms unreenteredStaleReleaseCannotBeFair
+
 #print axioms StaleCompletionCounterexample
 #print axioms staleCompletionCausalCounterexample
 

@@ -219,8 +219,8 @@ private theorem refusedBasis (merge : OpaqueMerge.State) (outside : Bool) :
   obtain ⟨_, v, verification, _, delivers, _, _⟩ := holds
   have equal : approved = v := Option.some.inj verification
   subst v
-  have protected := (delivers.2 pr (List.mem_cons_self ..)).1
-  cases outside <;> cases protected
+  have landed := (delivers.2 pr (List.mem_cons_self ..)).1
+  cases outside <;> cases landed
 
 private theorem closeEdges (merge : OpaqueMerge.State) (outside : Bool) :
     ∃ good bad : RuleRunner.State,
@@ -268,7 +268,7 @@ private theorem closeEdges (merge : OpaqueMerge.State) (outside : Bool) :
       .fleet s committed (by intro _ missing; rw [unattached] at missing; cases missing)
         free trivial (.inl rfl) (by cases outside <;> exact ⟨trivial, trivial⟩) ?_, ?_, ?_, ?_⟩
     · rw [RuleRunner.Rules.permitsDrainFleet, cfg]
-      refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+      refine ⟨fun _ x found => ⟨x, by cases outside <;> exact found, rfl, rfl⟩, ?_, ?_⟩
       · rintro _ ⟨kind, _⟩ _ impossible
         cases kind <;> cases impossible
       · rintro i ⟨kind, id⟩ impossible
@@ -303,7 +303,7 @@ private theorem closeEdges (merge : OpaqueMerge.State) (outside : Bool) :
           cases outside <;> change decide (0 = i) = true at receipt <;>
             exact (of_decide_eq_true receipt).symm
         subst i
-        refine ⟨?_, fun _ => rfl⟩
+        refine ⟨?_, fun _ => by cases outside <;> rfl⟩
         intro effect found
         have stamp : (⟨2, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := by
           cases outside <;> exact Option.some.inj found
