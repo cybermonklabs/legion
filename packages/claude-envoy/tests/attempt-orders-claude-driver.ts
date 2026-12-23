@@ -9,18 +9,18 @@
  * reaches it:
  *
  *   - The Legion bridge (bridge variants). Its inbox holds each person's line it was handed until
- *     Claude Code takes it into a step: `write` answers the line taken, which is the native write.
- *     Its Stop stops the running turn and withdraws every line it holds untaken, answering each
- *     line withdrawn and naming it in its stopped answer. The router's handoff returns once the
- *     line is taken and its write receipt answered, so `handoff-complete` has no gate of its own
- *     to release in a pane.
+ *     Claude Code takes it into a step: `write` answers the line taken, which is the native write,
+ *     its row written into the transcript under the line's own id first. Its Stop stops the
+ *     running turn and withdraws every line it holds untaken, answering each line withdrawn and
+ *     naming it in its stopped answer. The router's handoff returns once the line is taken and its
+ *     write receipt answered, so `handoff-complete` has no gate of its own to release in a pane.
  *   - Claude Code and its mod (mod-prompt variants). A person's Send reaches the mod as a prompt
  *     (`session.message`), which the mod holds while the person's own turn at the terminal runs:
  *     `handoff-complete` is the mod's `{ as: "prompt" }` answer, and `write` is the prompt's row
- *     Claude Code writes, which the live view hands to the session and the router. The Stop is
- *     the real tmux Stop: Esc ends the running turn, and the mod's withdrawal names the waiting
- *     messages the Stop armed it with and no prompt, as `commitWithdrawal` in
- *     `../hooks/mod-writer.ts` withdraws only rows and the armed ids.
+ *     Claude Code writes into its transcript, which the live view then hands to the session and
+ *     the router. The Stop is the real tmux Stop: Esc ends the running turn, and the mod's
+ *     withdrawal names the waiting messages the Stop armed it with and no prompt, as
+ *     `commitWithdrawal` in `../hooks/mod-writer.ts` withdraws only rows and the armed ids.
  *   - Commands. The mod's `command.run` is the command's execution: it counts as the run when the
  *     mod is asked, and its answer is held until `command-result`. A slash Send waits in the
  *     channel's ordered queue behind a notice of Envoy's own that Claude Code is still taking;
@@ -94,7 +94,12 @@ import type {
   ModWithdrawal,
 } from "../hooks/mod-protocol"
 import { type ClaudeStop, createClaudeStop } from "../src/claude-stop"
-import { readClaudeNativeUserRows } from "../src/claude-transcript"
+import {
+  claudeTranscriptRowSync,
+  type NativeRowSync,
+  ROW_SYNC_WAIT_MS,
+  readClaudeNativeUserRows,
+} from "../src/claude-transcript"
 import {
   type ChannelDelivery,
   type ChannelDeliveryPath,
@@ -305,6 +310,8 @@ interface ClaudeProcess {
   readonly tmuxStop: ClaudeStop | undefined
   /** The notice a queued slash Send waits behind (`QUEUE_NOTICE`). */
   readonly notice: HeldCall<ChannelNotificationOutcome> | undefined
+  /** The turn state's sync of a Send's transcript row (`countedRowSync`). */
+  readonly transcriptSync: CountedRowSync
   dead: boolean
 }
 
@@ -435,6 +442,44 @@ export class WriteChainWatch {
   }
 }
 
+/** A row sync and the count of its calls in flight (`countedRowSync`). */
+interface CountedRowSync {
+  readonly rowSync: NativeRowSync
+  readonly inFlight: () => number
+}
+
+/** The turn state's sync of a Send's transcript row as the server makes it (`nativeRowSync`,
+ *  ../src/envoy-channel-server.ts), on the transcript at `transcript`, with the count of its calls
+ *  in flight, each a read of the file, which a flush waits for. A row comes into the transcript
+ *  only at a driver step, never while the host runs between steps, so each wait for a row moves
+ *  the sync's own clock to its bound: a sync whose row is not there reads once more and gives up,
+ *  as one does at its bound. */
+function countedRowSync(transcript: string): CountedRowSync {
+  let waited = 0
+  const synced = claudeTranscriptRowSync(async () => transcript, undefined, {
+    now: () => waited,
+    sleep: async () => {
+      waited += ROW_SYNC_WAIT_MS
+    },
+  })
+  let running = 0
+  const counted = <T>(call: Promise<T>): Promise<T> => {
+    running += 1
+    return call.finally(() => {
+      running -= 1
+    })
+  }
+  return {
+    rowSync: {
+      sync: (rows, failures) => counted(synced.sync(rows, failures)),
+      held: (rows, failures) => counted(synced.held(rows, failures)),
+      holds: (rows) => counted(synced.holds(rows)),
+      close: () => synced.close(),
+    },
+    inFlight: () => running,
+  }
+}
+
 /**
  * Turns of the real event loop until one passes with `progress` unchanged and `settled` true: a
  * host's work between gates is promise continuations, which drain within a turn, and file writes,
@@ -543,9 +588,8 @@ export class ClaudeOrderDriver implements HostDriver {
       const driver = new ClaudeOrderDriver(variant, directory)
       setSystemTime(driver.#now)
       // A live Claude session already has a native transcript, even before this Send arrives.
-      const transcript = join(directory, "claude-config", "projects", "project", `${SESSION}.jsonl`)
-      mkdirSync(dirname(transcript), { recursive: true })
-      appendFileSync(transcript, "")
+      mkdirSync(dirname(driver.#transcript), { recursive: true })
+      appendFileSync(driver.#transcript, "")
       driver.#processes.push(await driver.#startProcess())
       return driver
     } catch (error) {
@@ -559,6 +603,11 @@ export class ClaudeOrderDriver implements HostDriver {
     const process = this.#processes.at(-1)
     if (process === undefined) throw new Error("the Claude Code session has not started")
     return process
+  }
+
+  /** Claude Code's transcript of the session. */
+  get #transcript(): string {
+    return join(this.#directory, "claude-config", "projects", "project", `${SESSION}.jsonl`)
   }
 
   get relayAckCommitted(): boolean {
@@ -588,7 +637,8 @@ export class ClaudeOrderDriver implements HostDriver {
       this.mode === "bridge" && restoredNativeCandidates(restored).length > 0
         ? await readClaudeNativeUserRows(join(this.#directory, "claude-config"), SESSION)
         : undefined
-    const state = userTurnState(file, restored, () => this.#now, nativeRows)
+    const transcriptSync = countedRowSync(this.#transcript)
+    const state = userTurnState(file, restored, () => this.#now, nativeRows, transcriptSync.rowSync)
     // This process's own fetch: a request it sent before a restart never wakes the next one.
     const processFetch = this.dispatch.fetch
     const warnings: string[] = []
@@ -708,6 +758,7 @@ export class ClaudeOrderDriver implements HostDriver {
             })
           : undefined,
       notice,
+      transcriptSync,
       dead: false,
     }
   }
@@ -812,30 +863,28 @@ export class ClaudeOrderDriver implements HostDriver {
     if (this.mode !== "bridge") throw new Error("A terminal prompt has no tagged native row")
     const line = this.#live.lines.find((held) => !held.call.answered)
     if (line === undefined) throw new Error("The bridge holds no Send to write before death")
-    this.#recordBridgeWrite(line)
+    this.#writeRow(line.uuid)
     await this.restart()
   }
 
-  #recordBridgeWrite(line: InboxLine): void {
-    const file = join(this.#directory, "claude-config", "projects", "project", `${SESSION}.jsonl`)
-    mkdirSync(dirname(file), { recursive: true })
+  /** Claude Code writes a person's row under `uuid` into its transcript: the native write. */
+  #writeRow(uuid: string): void {
     appendFileSync(
-      file,
-      `${JSON.stringify({ type: "user", uuid: line.uuid, message: { role: "user" } })}\n`,
+      this.#transcript,
+      `${JSON.stringify({ type: "user", uuid, message: { role: "user" } })}\n`,
     )
     this.#written += 1
   }
 
   #take(line: InboxLine): void {
-    this.#recordBridgeWrite(line)
+    this.#writeRow(line.uuid)
     line.call.answer("taken")
   }
 
-  /** Claude Code writes the prompt's row, which the live view hands the session, then the
-   *  router (`startAgentStream`). */
+  /** Claude Code writes the prompt's row into its transcript, and the live view then hands it the
+   *  session, then the router (`startAgentStream`). */
   #writePromptRow(process: ClaudeProcess, prompt: Prompt): void {
     prompt.rowWritten = true
-    this.#written += 1
     const row: ModEvent = {
       kind: "append",
       uuid: `row-${prompt.eventId}`,
@@ -843,6 +892,7 @@ export class ClaudeOrderDriver implements HostDriver {
       origin: { kind: "user" },
       message: { type: "user", content: [{ type: "text", text: prompt.text }] },
     }
+    this.#writeRow(row.uuid)
     process.session.observe(row)
     process.router.observe(row)
   }
@@ -881,6 +931,7 @@ export class ClaudeOrderDriver implements HostDriver {
    *  reference keeps across a restart. */
   async restart(): Promise<void> {
     this.#live.dead = true
+    void this.#live.transcriptSync.rowSync.close().catch(() => undefined)
     resetUserTurnAcceptsForTests()
     this.#moveClock(UNKNOWN_SEND_BOUND_MS)
     this.#processes.push(await this.#startProcess())
@@ -912,14 +963,17 @@ export class ClaudeOrderDriver implements HostDriver {
 
   /**
    * Turns of the real event loop until one passes with nothing new and no write of the turn
-   * state or Stop in flight. The host's work between gates is promise continuations, which drain
-   * within a turn, and file writes, which the state's write chain (`idle`) tracks; every timer is
-   * held.
+   * state, read of the transcript or Stop in flight. The host's work between gates is promise
+   * continuations, which drain within a turn, file writes, which the state's write chain (`idle`)
+   * tracks, and the row sync's reads (`countedRowSync`); every timer is held.
    */
   async flush(): Promise<void> {
     await turnsUntilQuiet(
       () => this.#progress(),
-      () => this.#writes.settled(this.#live.state.idle()) && this.#stopping === undefined,
+      () =>
+        this.#writes.settled(this.#live.state.idle()) &&
+        this.#live.transcriptSync.inFlight() === 0 &&
+        this.#stopping === undefined,
       "the Claude Code session to reach its next external gate",
       () => this.#describe(),
     )
@@ -1031,11 +1085,11 @@ export class ClaudeOrderDriver implements HostDriver {
     return this.#external() !== before
   }
 
-  close(): Promise<void> {
+  async close(): Promise<void> {
     for (const process of this.#processes) process.dead = true
     jest.clearAllTimers()
     setSystemTime()
     jest.useRealTimers()
-    return Promise.resolve()
+    await Promise.allSettled(this.#processes.map((each) => each.transcriptSync.rowSync.close()))
   }
 }
