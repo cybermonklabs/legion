@@ -27259,6 +27259,122 @@ test("RF5: pg-memory sizes shared_buffers and the page cache as production's sha
   }
 });
 
+test("RF6: issue-artifacts writes every document, file and version through the upload route as the actor it names, reads each artifact's slug from the route's answer and records the two issues for the drive", async () => {
+  const uploads: { key: string; name: string; actor: string; multipart: boolean }[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const key = new URL(request.url).pathname.split("/")[4] ?? "";
+      let name: string;
+      let actor: string;
+      const multipart = (request.headers.get("content-type") ?? "").startsWith("multipart/form-data");
+      if (multipart) {
+        const form = await request.formData();
+        name = String(form.get("name"));
+        actor = String(form.get("actor"));
+      } else {
+        const body = (await request.json()) as { name: string; actor: unknown };
+        name = body.name;
+        actor = JSON.stringify(body.actor);
+      }
+      uploads.push({ key, name, actor, multipart });
+      const slug = name.replace(/\.[a-z]+$/, "");
+      const number = uploads.filter((upload) => upload.key === key && upload.name === name).length;
+      return Response.json({ artifact: { slug, issue_key: key }, version: { number } }, { status: number === 1 ? 201 : 200 });
+    },
+  });
+  try {
+    const out = join(work, `rf6-${runs++}.json`);
+    const ran = Bun.spawn(
+      ["bun", SCRIPT, "issue-artifacts", "--url", server.url.origin, "--token-env", "ST_TOKEN", "--issue", "SEED1-1",
+        "--documents", "3", "--files", "2", "--extra-versions", "1", "--top-issue", "SEED1-2", "--top-versions", "4",
+        "--document-bytes", "300", "--file-bytes", "64", "--out", out],
+      { env: { ...process.env, ST_TOKEN: "token" }, stderr: "pipe", stdout: "pipe" }
+    );
+    expect(await ran.exited).toBe(0);
+    expect(JSON.parse(readFileSync(out, "utf8"))).toEqual({
+      issue: "SEED1-1",
+      artifacts: [
+        { slug: "staged-document-00001", versions: 2 },
+        { slug: "staged-document-00002", versions: 1 },
+        { slug: "staged-document-00003", versions: 1 },
+        { slug: "staged-file-00001", versions: 1 },
+        { slug: "staged-file-00002", versions: 1 },
+      ],
+      top_issue: "SEED1-2",
+      top_artifact: { slug: "staged-history", versions: 4 },
+    });
+    expect(uploads.filter((upload) => upload.key === "SEED1-1")).toHaveLength(6);
+    expect(uploads.filter((upload) => upload.key === "SEED1-2" && upload.name === "staged-history.md")).toHaveLength(4);
+    expect(uploads.filter((upload) => upload.multipart).map((upload) => upload.name)).toEqual(["staged-file-00001.txt", "staged-file-00002.txt"]);
+    for (const upload of uploads) expect(JSON.parse(upload.actor)).toEqual({ kind: "session", id: "short-transactions-stage" });
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("RF7: the top-issue drive reads both issues through the four routes by its shares, a version read naming a version its artifact holds, and records each kind's reads and answers", async () => {
+  const paths: string[] = [];
+  const { promise: hundred, resolve: reachedHundred } = Promise.withResolvers<void>();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      paths.push(new URL(request.url).pathname);
+      if (paths.length === 100) reachedHundred();
+      return Response.json({});
+    },
+  });
+  try {
+    const dir = join(work, `rf7-${runs++}`);
+    mkdirSync(dir, { recursive: true });
+    const record = join(dir, "top-issue.json");
+    writeFileSync(
+      record,
+      JSON.stringify({
+        issue: "SEED1-1",
+        artifacts: [{ slug: "staged-document-00001", versions: 2 }, { slug: "staged-file-00001", versions: 1 }],
+        top_issue: "SEED1-2",
+        top_artifact: { slug: "staged-history", versions: 50 },
+      })
+    );
+    const until = join(dir, "until");
+    const drive = Bun.spawn(
+      ["bun", SCRIPT, "top-issue-drive", "--url", server.url.origin, "--token-env", "ST_TOKEN", "--record", record,
+        "--per-hour", "360000", "--until", until, "--out", join(dir, "drive.json")],
+      { env: { ...process.env, ST_TOKEN: "token" }, stderr: "pipe", stdout: "pipe" }
+    );
+    await hundred;
+    writeFileSync(until, "");
+    expect(await drive.exited).toBe(0);
+    const kinds = { artifacts: 0, versions: 0, issue: 0, events: 0 };
+    for (const path of paths) {
+      const version = /^\/api\/v1\/issues\/(SEED1-[12])\/artifacts\/([a-z0-9-]+)\/versions\/([0-9]+)$/.exec(path);
+      if (version !== null) {
+        const held = version[2] === "staged-history" ? 50 : version[2] === "staged-document-00001" ? 2 : 1;
+        expect(version[1]).toBe(version[2] === "staged-history" ? "SEED1-2" : "SEED1-1");
+        expect(Number(version[3])).toBeGreaterThanOrEqual(1);
+        expect(Number(version[3])).toBeLessThanOrEqual(held);
+        kinds.versions++;
+      } else if (/^\/api\/v1\/issues\/SEED1-[12]\/artifacts$/.test(path)) kinds.artifacts++;
+      else if (/^\/api\/v1\/issues\/SEED1-[12]\/events$/.test(path)) kinds.events++;
+      else if (/^\/api\/v1\/issues\/SEED1-[12]$/.test(path)) kinds.issue++;
+      else throw new Error(`the drive read ${path}`);
+    }
+    expect(new Set(paths.filter((path) => path.endsWith("/artifacts")))).toEqual(
+      new Set(["/api/v1/issues/SEED1-1/artifacts", "/api/v1/issues/SEED1-2/artifacts"])
+    );
+    const shares = parseTopIssueShares(TOP_ISSUE_SHARES);
+    for (const kind of TOP_ISSUE_KINDS) expect(Math.abs(kinds[kind] - shares[kind] * paths.length)).toBeLessThan(1);
+    const summary = JSON.parse(readFileSync(join(dir, "drive.json"), "utf8"));
+    expect(summary.per_hour).toBe(360000);
+    for (const kind of TOP_ISSUE_KINDS) expect(summary.kinds[kind]).toMatchObject({ reads: kinds[kind], answers: { "200": kinds[kind] } });
+  } finally {
+    server.stop(true);
+  }
+});
+
 let leftByMH16: string | undefined;
 
 test("MH16: a test's own files under work go when it ends, so a whole-file run holds one test's files at a time", () => {

@@ -6429,6 +6429,14 @@ $S postgres-stop --pgbin /usr/lib/postgresql/18/bin --dir "$RUN/pg"
   `artifacts=0.62,versions=0.20,issue=0.14,events=0.04`, that issue's routes over seven days): the
   artifact list, the issue read and the events alternate between the two issues, and the version
   reads spread over every version of their artifacts. Its record is `top-issue-drive.json`.
+- `short-transactions.ts pg-memory --prod-shared-buffers-mib N --prod-page-cache-mib N
+  --prod-database-bytes N --fixture-database-bytes N` sizes a run's `shared_buffers` and page-cache
+  allowance as the shares of the fixture's database size that production's `shared_buffers` and
+  page cache in use are of production's database size, each to a whole MiB, and prints the
+  arithmetic; it refuses to size without each figure. The launcher reads the fixture's size from
+  its pin (`database_bytes`, which a stage Job records after the seal), and a drive given
+  `--fixture-database-bytes N` refuses a restored fixture more than 1% off that size, since its
+  PostgreSQL was sized against it; `--memory-sizing FILE` puts the sizing in the drive's log.
 
 ### The drive
 

@@ -45374,7 +45374,7 @@ async function runIssueArtifacts(flags: Flags): Promise<number> {
     for (let attempt = 1; ; attempt++) {
       const answer = await call(url, "POST", `/api/v1/issues/${key}/artifacts`, bearer, body);
       if (answer.status === 200 || answer.status === 201) {
-        const slug = stringMember(parseJSON(answer.text), "slug");
+        const slug = stringMember(member(parseJSON(answer.text), "artifact"), "slug");
         if (!slug) throw new Error(`the upload of ${what} to ${key} named no slug`);
         return slug;
       }
@@ -45406,6 +45406,7 @@ async function runIssueArtifacts(flags: Flags): Promise<number> {
       form.set("name", name);
       form.set("summary", "staged file");
       form.set("file", new Blob([stagedMarkdown(index, 1, fileBytes)], { type: "text/plain" }), name);
+      form.set("actor", JSON.stringify(actor("short-transactions-stage")));
       artifacts.push({ slug: await upload(issue, name, form, `file ${index + 1}`), versions: 1 });
       if ((index + 1) % 1000 === 0) console.log(`${issue}: ${index + 1}/${files} files`);
     }
