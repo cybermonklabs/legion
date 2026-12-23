@@ -65,6 +65,9 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if fact.Repo == "" && issue != nil {
+		fact.Repo = issue.Repo
+	}
 	if fact.Unreadable == "" {
 		changed, err := e.store.PutCheckSet(ctx, tx, fact.Key, fact.Repo, fact.Head, fact.Checks, fact.Mark.Seq)
 		if err != nil {
@@ -84,8 +87,10 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 				"state", fact.State, "reason", fact.Reason)
 		}
 	}
-	if err := e.store.PutCheckStateSerial(ctx, tx, fact.Key, fact.Serial); err != nil {
-		return intake.Result{}, err
+	if fact.Serial != 0 {
+		if err := e.store.PutCheckStateSerial(ctx, tx, fact.Key, fact.Serial); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	if fact.Unreadable != "" {
 		e.warnOnCommit(ctx, "workflow: only the serial of an unreadable check state event is held", "issue", fact.Key, "serial", fact.Serial,

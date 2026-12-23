@@ -990,6 +990,9 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			if result.Verdict == "" {
 				*unread = append(*unread, "result.recorded has no verdict")
 			}
+			if result.Verdict == "fail" {
+				return DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Head: result.Commit, Check: result.Check, State: "no", Reason: "fail"}, nil
+			}
 			changed.Verdict = result.Verdict
 		}
 		return changed, nil
