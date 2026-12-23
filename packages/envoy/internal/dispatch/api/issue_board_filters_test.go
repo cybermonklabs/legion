@@ -122,11 +122,28 @@ func TestIssueListUnreadComparesTheCallersReadMark(t *testing.T) {
 	}
 }
 
+func TestIssueListClaimTakeableIncludesUnclaimedDone(t *testing.T) {
+	t.Parallel()
+	handler, _ := routeStatusServer(t, &fakeRoster{})
+	createTestProject(t, handler, "BOARD")
+	done := createProjectIssue(t, handler, "BOARD", "Done without a claim", "")
+	closeIssue(t, handler, done)
+	response := dispatchRequest(t, handler, http.MethodGet,
+		"/api/v2/issues?project=BOARD&status=done&claim=takeable&limit=1", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("list unclaimed Done: %d %s", response.Code, response.Body.String())
+	}
+	answer := decodeBody[page[displaymodel.IssueSummary]](t, response)
+	if answer.Total != 1 || len(answer.Items) != 1 || answer.Items[0].Key != done {
+		t.Errorf("got %+v; want only the unclaimed Done issue %s", answer, done)
+	}
+}
+
 func TestIssueListClaimTakeablePagesAfterFiltering(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
 	roster.set("active-session")
-	handler, _ := routeStatusServer(t, roster)
+	handler, database := routeStatusServer(t, roster)
 	createTestProject(t, handler, "BOARD")
 	active := createProjectIssue(t, handler, "BOARD", "An active claim", "")
 	gone := createProjectIssue(t, handler, "BOARD", "An ended claim", "")
@@ -139,6 +156,15 @@ func TestIssueListClaimTakeablePagesAfterFiltering(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("claim %s: %d %s", test.issue, response.Code, response.Body.String())
 		}
+	}
+	// The normal read must encounter this row and fail to decode it. The filtered
+	// query must never build a summary for a row the active claim rules out.
+	if _, err := database.Pool.Exec(t.Context(), `update issues set created_by = '[]'::jsonb where key = $1`, active); err != nil {
+		t.Fatal(err)
+	}
+	control := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?ref="+active, nil, "alice")
+	if control.Code != http.StatusInternalServerError {
+		t.Fatalf("unfiltered unreadable summary control: %d %s; want 500", control.Code, control.Body.String())
 	}
 	const path = "/api/v2/issues?project=BOARD&sort=rank&limit=1&claim=takeable"
 	var keys []string
