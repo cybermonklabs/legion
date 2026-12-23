@@ -189,12 +189,13 @@ theorem Prefix.temporalJoin (p : Prefix rules cut) (tail : Runner rules) (unifor
       fun attempt => liftNative (retire attempt), fun attempt => liftNative (ready attempt),
       fun attempt => liftNative (staleReady attempt)⟩
   · rcases dispatch with ⟨handler, ask, session, worker, finalize, publish, boot, attached, choice, cancel,
-      conclude, nativeDisposition, attachedDisposition, dutyDisposition⟩
+      conclude, dispositions, reject⟩
+    rcases dispositions with ⟨nativeDisposition, attachedDisposition, dutyDisposition⟩
     refine ⟨fun e h => liftNative (handler e h), fun id => liftNative (ask id),
       fun id sequence => liftNative (session id sequence), fun id since => liftNative (worker id since),
       fun key outcome => liftNative (finalize key outcome), fun key outcome => liftNative (publish key outcome),
       fun issue => liftNative (boot issue), ?_, fun key => liftNative (choice key),
-      fun issue attempt => liftNative (cancel issue attempt), ?_, ?_, ?_, ?_⟩
+      fun issue attempt => liftNative (cancel issue attempt), ?_, ⟨?_, ?_, ?_⟩, ?_⟩
     · intro issue fixed
       exact liftNative (attached issue (attachment.symm.trans fixed))
     · intro issue epoch
@@ -207,6 +208,8 @@ theorem Prefix.temporalJoin (p : Prefix rules cut) (tail : Runner rules) (unifor
       exact joinServicesAt p tail uniform state sender (attachedDisposition issue epoch source)
     · intro issue epoch duty
       exact joinServicesAt p tail uniform state sender (dutyDisposition issue epoch duty)
+    · intro obligation decision
+      exact joinServicesAt p tail uniform state sender (reject obligation decision)
   · rcases envoy with ⟨receive, publish, reconnect, send⟩
     exact ⟨fun id => liftNative (receive id), fun id => liftNative (publish id), liftNative reconnect,
       fun req => ⟨liftSender (send req).1, liftSender (send req).2.1, liftSender (send req).2.2⟩⟩
