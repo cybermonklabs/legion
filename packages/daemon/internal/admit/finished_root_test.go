@@ -39,16 +39,6 @@ const (
 	lingerOfRoot = uint64(1)
 )
 
-// A root whose tree stays done through its linger hands each child it left in the workflow to
-// Legion as a root of its own, whatever phase the child stands in: here planning, held from
-// testing, retro, merging and accepting. One Dispatch write sets the child todo with the legion
-// label, and that write's event admits the child as an orphan with its own architect, as the
-// label and the todo do when a person sets them. Before, the child stayed suspended, unlabelled
-// and with no architect, and nothing ran it again (LEGION-624). Every phase carries into the new
-// generation, since re-planning a child that is past its review would lose completed work. A
-// child that is finished or parked stays with the tree.
-// The child still at admitted is handed over too. Its closed tree will not offer it a slot.
-// The close writes no hand-over itself: a reopen within the linger can still resume the members.
 func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
@@ -78,15 +68,6 @@ func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T
 	}
 }
 
-// A merged root's close waits in verifying for the rest of its tree, holding no slot, since
-// verifying is past the root's own review (record.KeepsSlot). No child is disturbed, and the
-// close comes at the read after the last of them leaves — here the architect parking each — and
-// once the production check of the root's generation recorded its pass, which this test seeds as
-// the check Legion opens in verifying. That close lingers the tree. Nothing is left mid-run by
-// then, so the linger's end hands no child over. A pull request opened from the root's branch
-// while it waits is new work and leaves the merge it waits on standing.
-//
-// The released child that has never started a phase holds the close too.
 func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
@@ -148,14 +129,6 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 	}
 }
 
-// Every phase carries across a durable hand-over. The child is a new root generation, but its gate,
-// pull request head, phase rows and phase itself stay intact; promotion starts the architect and the
-// role that owns a worked phase. A child in accepting waits on its architect, now its own tree's,
-// which promotion starts with no phase named, and no phase worker. Every phase resumes as itself
-// (workflow.ResumePhase): the merger merges, so a carried merging child's merger is started again
-// to merge. A child carried in reviewing keeps the commit its reviewer's newest recorded review
-// read (record.PhaseRow.ReviewedHead) on the reviewer's carried row, since readmit's carry returns
-// before the generation's clear.
 func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -502,11 +475,6 @@ func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 	}
 }
 
-// A child carries its old root's gate when the root has one. A root reopened in its linger has its
-// gate cleared with the generation, so a second close hands its children over with none. Such a
-// child still carries its phase and pull request, but is not marked carried: its architect's
-// catch-up does not forbid register_gate, so it registers its own spec as a fresh root's does, the
-// gate its READY needs.
 func TestAHandedOverChildWithNoGateToCarryIsNotMarkedCarried(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -551,11 +519,6 @@ func TestAHandedOverChildWithNoGateToCarryIsNotMarkedCarried(t *testing.T) {
 	}
 }
 
-// A root a hand-over created is told so in its architect's catch-up, whether or not it carried a
-// gate: `handed_over`, since its workers already run their phases and the architect must not
-// decompose the tree anew (section 2 of its skill). `carried` says the gate came with it, so it
-// registers no spec; a root without it registers its own, and still starts nothing on that gate's
-// approval.
 func TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -609,10 +572,6 @@ func TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate(t *testin
 }
 
 // If this test fails because it is brittle, delete it.
-// A carried root's workers resume from what the carry kept. A carried merger is resumed into
-// merging and told no approved head (below). A carried root held from a phase starts no worker,
-// and the only held notice went to the old tree's architect, so its own architect is told of the
-// hold at promotion, to retry or escalate it.
 func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -695,10 +654,6 @@ func phaseStarts(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role
 	return starts
 }
 
-// A root's reopen can commit after the outbox handed its child to Dispatch but before the daemon
-// consumes that event. The durable hand-over fence then rejects the stale daemon todo inside intake:
-// the child stays in the reopened root's tree, and the daemon reasserts its phase status instead of
-// re-entering it or making it an orphan.
 func TestAStaleHandoverEventAfterTheRootReopensKeepsTheChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -744,9 +699,6 @@ func TestAStaleHandoverEventAfterTheRootReopensKeepsTheChild(t *testing.T) {
 	}
 }
 
-// Only the hand-over's own event consumes its fence: the daemon's todo carrying the legion label.
-// A delayed ordinary daemon todo of the child, without the label, neither promotes it nor touches
-// the fence; the hand-over still completes on its real event.
 func TestADaemonTodoWithoutTheLabelLeavesTheHandOverFence(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -768,8 +720,6 @@ func TestADaemonTodoWithoutTheLabelLeavesTheHandOverFence(t *testing.T) {
 	}
 }
 
-// A person labelling todo one child of a tree whose linger has ended admits that child as an
-// ordinary orphan; it is not the tree's root coming back, so its siblings' hand-over fences stand.
 func TestAnOrphanAdmittedByAPersonLeavesItsSiblingsFences(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -820,13 +770,6 @@ func handoverOf(t *testing.T, pool *pgxpool.Pool, issue string) *record.Handover
 	return got
 }
 
-// A child left mid-run by a root that closed before hand-overs existed has no fence: its tree's
-// cleanup confirmed with it still in retro, its pull request open. A person handing it to Legion
-// (todo with the label) admits it as an orphan, and that orphan carries its state as a hand-over
-// does: its own tree at a new generation, still in retro with the pull request, its implementer
-// started there and its architect told it is carried. A child that never started a phase (still
-// admitted under the old root's unopened gate) has nothing to carry: it is admitted fresh, with no
-// copied gate and no carried mark, so its architect registers its own spec.
 func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -910,11 +853,6 @@ func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T
 	}
 }
 
-// A root a person sets todo again while its tree lingers is re-admitted, and its mid-run children
-// resume in its new run where they stood (startMidPhaseMembers). The end of the closed generation's
-// linger hands none of them over: the reopen wins, and the two never both act on one child. The
-// close that lingers the tree over running children is a person's — a merged root's waits for the
-// rest of its tree (the workflow's closeMerged).
 func TestARootReopenedInItsLingerKeepsItsChildren(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
@@ -1019,12 +957,6 @@ func architectStarts(t *testing.T, pool *pgxpool.Pool, key string) int {
 	return starts
 }
 
-// A hand-over carries a child's run only when the child started one. A child its tree finished,
-// which a person set back to todo while the tree lingered, is handed over at phase done; carried
-// there, its new root would take a slot, show in_progress, start an architect, and lose the slot to
-// releaseDoneSlots with nothing running. It is admitted fresh instead, whether its hand-over event
-// arrives or the outbox consumes the hand-over directly: no carried mark, no copied gate, and its
-// fence gone.
 func TestAHandedOverChildThatFinishedIsAdmittedFresh(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1070,10 +1002,6 @@ func TestAHandedOverChildThatFinishedIsAdmittedFresh(t *testing.T) {
 	}
 }
 
-// A fence whose child leaves its old tree some other way goes with it. A person who labels the
-// finished child todo before the daemon's hand-over event arrives admits it fresh as an orphan; its
-// fence is deleted then, so no later daemon todo of that root (a controller's reopen of it) is
-// mistaken for the stale hand-over and swallowed.
 func TestAFreshOrphanAdmissionDeletesTheChildsFence(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

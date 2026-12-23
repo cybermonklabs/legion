@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// A recorded issue repository absent from GitHub's token response does not cause a narrower
-// retry or prevent the bundle from serving either installation. GitHub, not the claim, decides
-// which repositories each installation-wide token reaches.
 func TestAStaleIssueRepositoryDoesNotNarrowTheBundle(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	var stderr bytes.Buffer
@@ -55,8 +52,6 @@ func TestAStaleIssueRepositoryDoesNotNarrowTheBundle(t *testing.T) {
 	}
 }
 
-// A permissions refusal for the default owner's installation fails the whole bundle. It must
-// not be retried as a token for only the issue's repository.
 func TestARefusedDefaultLeaseDoesNotFallBackToTheIssuesRepository(t *testing.T) {
 	var minted []string
 	tokens := countingTokens{ownerTokens: ownerTokens{unreachable: map[string]bool{"fallbackowner": true}}, minted: &minted}
@@ -72,8 +67,6 @@ func TestARefusedDefaultLeaseDoesNotFallBackToTheIssuesRepository(t *testing.T) 
 	}
 }
 
-// Leaving a refused non-default owner out depends on the error, not the words chosen for the
-// warning. The other installed owner's directory remains available.
 func TestLeavingOutAnOwnerDoesNotDependOnTheWarningWords(t *testing.T) {
 	for cause, reason := range leaveOutReasons {
 		t.Cleanup(func() { leaveOutReasons[cause] = reason })

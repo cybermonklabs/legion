@@ -1,11 +1,3 @@
-// check_states_settle_test.go holds how a settle starts and runs (check_states.go): two writers
-// and two settlers end with the state Dispatch computes; the loop settles at its start a mark
-// written before it, and after its hub's next LISTEN a mark written while the hub had no
-// connection; it rests with no timer while nothing is owed, and sets its timer to the due time of
-// the earliest mark held for later, whichever process left it; a mark that falls due while a pass
-// runs earns the next pass; a pass publishes, with no mark left, the state a release that withholds
-// the event stored while it held the issue's lease; and a pass with no mark reads no CI record. The
-// rig is check_states_test.go's.
 package api
 
 import (
@@ -27,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes: two settlers, A and B, as
-// two processes, each on a lease connection of its own. Writer 1 records a pass of k1 at H1 as the
-// implementer, writer 2 retracts it, and the settles run in a fixed order, held at the settler's
-// hooks. After each step the published state of k1 at H1 is the one a fresh compute gives and no
-// mark of ACME-1 is left, and the events of k1 at H1 are yes, no, yes, no and no for fail. It fails
-// at a settler that appends no check.state_changed.
 func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -253,14 +239,6 @@ func startIdleHubbedLoop(t *testing.T, rig *checkStatesRig) (*checkStatesHub, *l
 	return hub, loop
 }
 
-// TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart: the loop runs as the server
-// runs it (Background.RunCheckStates), on the production schedule, with a wake that nothing
-// signals, and starts after the tester's fail of k1 at H1, as a process starts after another
-// stopped with a mark owed, or before its hub listens. Its first report is its attempt at start;
-// that pass publishes k1 at H1, no for fail, and leaves no mark; and the loop then rests with no
-// timer, since nothing is owed and no mark is held for later. It fails at a loop that, idle, arms
-// its timer a second on, a period. Without duty.RunWoken's pass at start, the loop's first
-// report is a rest, and the mark stays owed.
 func TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -282,16 +260,6 @@ func TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart(t *testing.
 	}
 }
 
-// TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLISTEN: the loop runs as
-// the server runs it, on the production schedule, woken by a hub of its own as cmd/dispatch wakes
-// it, and rests with no timer once its passes at start and on the first LISTEN have ended. The
-// hub's connection is then ended, and while the hub has none the tester records a fail of k1 at
-// H1: its mark is due, its notification reaches no process, and the loop reports nothing, so it
-// runs no pass. Once the hub listens on a new connection, the loop runs one pass and rests again;
-// that pass has published k1 at H1, no for fail, and left no mark, with no other write. It fails
-// at a loop that, idle, arms its timer a second on, a period. Without the hub's signal after a
-// LISTEN on a new connection (pglisten.Hub's onConnected), and with no periodic pass, the loop
-// runs no pass after the reconnect and the mark stays owed.
 func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLISTEN(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -318,20 +286,6 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 	}
 }
 
-// TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater: the loop runs as the server
-// runs it, woken by a hub of its own, and rests with no timer. (a) In a process that runs no CI
-// reconcile pass, a write marks the issue once a webhook's success of k3's job is in the CI record
-// of H1: the loop's settle publishes k3 yes and leaves one mark due a second after the record
-// leaves the bucket, an hour on (recordCIExpiry), and the loop arms its timer for that mark's due
-// time, not a period on. (b) A mark due 5 minutes on is inserted as another process's settle
-// leaves one, the release before this one's included: its insert notifies
-// (check_states_owed_notify_later), so the resting loop wakes and arms its timer for that due time.
-// (c) With its timer armed for a mark due 10 minutes on, the loop is woken by a mark due 5
-// minutes on and moves its timer earlier, to the new mark's due time: the earliest of the marks
-// held, read while a later timer stands. Each fails at a loop that, idle, arms its timer a second
-// on, a period; without the migration's trigger, and with no periodic pass, (b)'s and
-// (c)'s loops never wake; with the latest due time read in place of the earliest, (c)'s loop
-// keeps its timer for the later mark.
 // If this test fails because it is brittle, delete it.
 func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testing.T) {
 	t.Parallel()
@@ -411,13 +365,6 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 	})
 }
 
-// TestAMarkThatFallsDueWhileAPassRunsEarnsTheNextPass: a mark of a second issue held for an hour
-// falls due while the pass settles the rig's issue, after the pass has read which issues hold a
-// due mark: the hook moves its due time to the past with no insert, so nothing notifies, as the
-// clock reaching a due time does. The pass answers a next pass no later than now, so the loop runs
-// one after the least gap. It fails at a pass that reads the next due time of the marks not due
-// yet alone and answers a pass a period on; with the read limited so and no period, the pass
-// answers no next pass at all and the second issue's mark is never settled.
 // If this test fails because it is brittle, delete it.
 func TestAMarkThatFallsDueWhileAPassRunsEarnsTheNextPass(t *testing.T) {
 	t.Parallel()
@@ -444,15 +391,6 @@ func TestAMarkThatFallsDueWhileAPassRunsEarnsTheNextPass(t *testing.T) {
 	}
 }
 
-// TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLease: a release that
-// withholds check.state_changed settles beside this one during a rolling deploy. The tester's fail
-// of k1 at H1 marks ACME-1 owed, and that release's settle takes ACME-1's lease first: while it
-// holds the lease, it stores k1 at H1 no for fail naming no event (event_seq 0) and deletes the
-// mark. A pass of this release's settler made then skips ACME-1, publishes nothing and answers its
-// next pass no later than the least gap on. Once the lease is given back, that next pass, with no
-// mark left, publishes k1 at H1 no for fail, once; k1's row names its event, the other rows keep
-// theirs, and ACME-1 owes no mark. It fails at a settler that settles only the issues that hold a
-// due mark: its next pass finds no issue, and the fail is never published.
 // If this test fails because it is brittle, delete it.
 func TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLease(t *testing.T) {
 	t.Parallel()
@@ -508,9 +446,6 @@ func (c *countingCIRecords) Head(ctx context.Context, owner, repo, number, sha s
 	return c.records.Head(ctx, owner, repo, number, sha)
 }
 
-// TestTheSettlerReadsNoCIRecordWithoutAMark: a settle of an issue whose head carries k3, a check CI
-// proves, reads the head's record; then ten passes with no mark read none, so the settler polls
-// no record. It fails at a settler that appends no check.state_changed.
 func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)

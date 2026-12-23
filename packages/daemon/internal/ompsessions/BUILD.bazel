@@ -61,7 +61,6 @@ go_test(
         "//bazel/postgres:pgbouncer",  # keep
         "//bazel/postgres:postgres16",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":ompsessions"],
     env = {
         "LEGION_TEST_PGBOUNCER": "$(rlocationpath //bazel/postgres:bin_pgbouncer)",
@@ -97,7 +96,6 @@ go_test_part(
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
         "-test.v",
     ],
-    # The pinned trees of the base's data alone.
     data = [
         "//bazel/postgres",
         "//bazel/postgres:bin_pgbouncer",
@@ -106,7 +104,6 @@ go_test_part(
         "//bazel/postgres:pgbouncer",
         "//bazel/postgres:postgres16",
     ],
-    deadline = 900,
     services = [],
     tags = ["x86_64"],
 )

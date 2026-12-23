@@ -28,19 +28,16 @@ const (
 	SlackLoginUnsavedMessage   = "broker: slack login refreshed pair unsaved"
 )
 
-// Sealer protects a pair and binds it to the additional authenticated data of its chain.
 type Sealer interface {
 	Seal(ctx context.Context, plaintext, aad []byte) ([]byte, error)
 	Open(ctx context.Context, ciphertext, aad []byte) ([]byte, error)
 }
 
-// SlackLogin releases the current access token of a rotating Slack login. The database
-// coordinates refreshes across brokers; only ciphertext passes through it.
 type SlackLogin struct {
 	Chains      secretstore.Database
 	Sealer      Sealer
 	HTTP        *http.Client
-	AuthTestURL string // Empty uses Slack's auth.test endpoint.
+	AuthTestURL string
 	Now         func() time.Time
 	Retry       *Retry
 	// WaitArm bounds, each in place of its own span: every attempt of a refresh (mintAttemptTimeout,
@@ -147,8 +144,6 @@ func (m *SlackLogin) now() time.Time {
 	return time.Now()
 }
 
-// Mint checks a cached token, or claims a refresh before sending Slack the current refresh token.
-// A new access token is released only after its successor pair is durable.
 func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	value, err := ParseValue(typeSlackLogin, req.Value)
 	if err != nil {
@@ -250,10 +245,6 @@ type slackClaim struct {
 	wait                 bool
 }
 
-// lockSlackSource holds the same transaction lock for a claim and a store, including a seed's first
-// insert. The wait for it ends at PostgreSQL's lock_timeout of 20 s, or with a non-nil arm at the
-// arm's end in that bound's place: the armed wait sets no lock_timeout, and its statement is
-// cancelled once the arm's context ends.
 func lockSlackSource(ctx context.Context, tx secretstore.Tx, source string, arm WaitArm) error {
 	const lock = `select pg_advisory_xact_lock(hashtextextended('slack-login:' || $1, 0))`
 	if arm == nil {
@@ -379,7 +370,6 @@ type slackAnswer struct {
 	User    string `json:"user_id"`
 }
 
-// exchange sends the token again only when Slack explicitly says it did not process the request.
 func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slackChainKey, seed SlackLoginValue, claimID, token string) (slackAnswer, string, int) {
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {token}, "client_id": {seed.ClientID}}
 	if seed.Resource != "" {

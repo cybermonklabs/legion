@@ -62,16 +62,6 @@ func shapedRowNode(t *testing.T, database *store.Store, artifactID, target strin
 	return kind, address
 }
 
-// The decision and reading types and ask's shaped attribute are creatable from block schema version
-// 15 (typesCreatableSince), the version of the first build that writes their nodes, and this build,
-// at a version no lower, creates them; one write brings all three in with their nodes. The version
-// is a literal because a later schema version, such as 16's plan_task attributes or 17's plan_task
-// issue, leaves it at 15. An agent's upload of the spec gives the answered ask a shaped to a
-// requirement and adds a decision shaping the same requirement, holding a reading. The write is
-// accepted, and with no block-index reconcile started the decision's node and the reading's carry
-// their own types' supertags, the reading states its part_of to the decision, and the requirement
-// holds one shaped tuple from the decision's node and one from the ask's node. Each of those tuples
-// carries the event that wrote the version, so the write itself wrote them.
 func TestTheNewTypesAreWrittenWithTheirNodesInOneWrite(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -110,13 +100,6 @@ func TestTheNewTypesAreWrittenWithTheirNodesInOneWrite(t *testing.T) {
 	}
 }
 
-// A build without the typed-node pass hangs an ask block's shaped on the block's own node: the
-// block_refs row its insert writes names the ask's block node, and the one current shaped tuple
-// runs from that node, with none from the ask's node. The test stores that state by SQL over a
-// spec whose ask block gives shaped to a requirement, and starts no block-index reconcile. An
-// agent's edit of one word of prose in another block of the spec moves the tie in its own write:
-// the row names the ask's node, one shaped tuple runs from the ask's node to the requirement, the
-// block node's tuple stands retracted, and both carry the event that wrote the edit's version.
 func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})

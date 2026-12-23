@@ -1,4 +1,3 @@
-// Package oplimit lists the operating limits declared by packages in a build.
 package oplimit
 
 import (
@@ -15,22 +14,18 @@ import (
 
 const modulePrefix = "github.com/sjawhar/envoy/"
 
-// Limit is a named count or duration. Use Count or Duration to construct it.
 type Limit struct {
 	name, value, bounds string
 }
 
-// Count records an integer in decimal notation.
 func Count(name string, n int, bounds string) Limit {
 	return Limit{name: name, value: strconv.Itoa(n), bounds: bounds}
 }
 
-// Duration records a duration in Go's duration notation.
 func Duration(name string, d time.Duration, bounds string) Limit {
 	return Limit{name: name, value: d.String(), bounds: bounds}
 }
 
-// Row is a limit with the import path of its declaring package, relative to the Envoy module.
 type Row struct {
 	Package string `json:"package"`
 	Name    string `json:"name"`
@@ -46,14 +41,11 @@ type table struct {
 
 var registry table
 
-// Declare adds limits from the calling package. It panics after the first read or
-// if the package declares a name twice. A package can call it in a variable initializer.
 func Declare(limits ...Limit) struct{} {
 	registry.declare(1, limits...)
 	return struct{}{}
 }
 
-// All seals the registry and returns a copy of its rows in package and name order.
 func All() []Row {
 	return registry.all()
 }

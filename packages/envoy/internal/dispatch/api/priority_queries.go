@@ -1,30 +1,3 @@
-// priority_queries.go is the read behind GET /api/v1/priorities and GET /api/v2/priorities: every
-// live priority with the work that advances it, and the two faults. It is the query half of
-// priorities.go, as issue_queries.go is of the issue routes. It writes neither `priority_nodes` nor
-// `priority_tuples`, which prioritystore alone writes, nor `priority_members`, whose rows
-// `priority_members_recompute` alone writes and whose stored issue values the triggers on `issues`
-// and the fill of the fields update too (migrations 20261203101732 to 20261203101734 and
-// 20261206010100 to 20261206010102); it reads them through prioritystore.List and through the SQL below, which reads
-// the stored membership or splices prioritystore.AdvancesTupleRead, the one reading of the
-// `advances` relation, and joins either to the issues it counts. The rows of the second fault carry
-// their `advances` entries through issueAdvancesTerms, the inheritance walk every issue read climbs.
-//
-// The body is two statements in two round trips. The priorities are prioritystore.List; then one
-// statement (priorityReadQuery) reads the issues that advance each of those priorities from
-// priority_members, with the issue fields that table stores on each row (priorityStoredFieldTerms),
-// and answers the counts, the newest event under each priority and the two fault lists from those
-// rows, as four jsonb columns of one row. Until the fill of those fields has recorded itself done,
-// the statement reads the fields from issues (priorityReadIssuesQuery); until the fill of
-// priority_members has, and at a cut, it reads the `advances` relations of those priorities and
-// walks the issues that advance each of them once (priorityReadWalkQuery, priorityMemberTerms)
-// instead: readPriorities says which.
-//
-// A summary, /api/v1's `?summary=true` and /api/v2's limit=0 with no include=fault_issues
-// (listPrioritiesV2), answers the two fault counts alone, so its one statement
-// (prioritySummaryQuery, or prioritySummaryIssuesQuery or prioritySummaryWalkQuery where the full
-// read sends its own of those) counts the first fault from the open issues that stand in flight and
-// the second from the relations' own issues in backlog or icebox, and reads nothing that fills a
-// priority's row.
 package api
 
 import (

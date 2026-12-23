@@ -70,12 +70,6 @@ func (r *hubRig) recomputesSince(mark int) int {
 	return r.count(mark, recomputeBegin(deliveryCauseChange))
 }
 
-// TestAMarkMadeBeforeAReadTakesItsPositionIsThatReadsToAnswer holds a recompute while its read
-// has not yet taken the view's marks over, and merges a second pull request there that the intake
-// reads at once: first before the read reads the newest change position (the window
-// sjawhar/legion#2686 forced with delays), then after it, with the merge past that position. Each
-// mark is for something committed before the reads that follow, so the one recompute's delta holds
-// both merges and no second recompute follows.
 func TestAMarkMadeBeforeAReadTakesItsPositionIsThatReadsToAnswer(t *testing.T) {
 	t.Parallel()
 	holds := []struct {
@@ -130,9 +124,6 @@ func TestAMarkMadeBeforeAReadTakesItsPositionIsThatReadsToAnswer(t *testing.T) {
 	}
 }
 
-// TestAChangeAfterAReadsPositionRecomputesTheViewAgain holds a recompute once its read is done and
-// merges a pull request there, past the read's position: the read never saw it, so the view is
-// marked again and a second recompute sends it.
 func TestAChangeAfterAReadsPositionRecomputesTheViewAgain(t *testing.T) {
 	t.Parallel()
 	var pause *notePause
@@ -173,11 +164,6 @@ func TestAChangeAfterAReadsPositionRecomputesTheViewAgain(t *testing.T) {
 	}
 }
 
-// TestAChangeLogResetDuringAReadKeepsTheViewDirty resets the change log while a read holds its
-// position and before it takes the marks over, then merges a pull request once the read is done.
-// The merge is change 1 of the new log, at or below the read's position in the old one, so it marks
-// nothing; the reset's own mark, which the read cannot take over since its position may name the
-// old log, recomputes the view again and sends the merge.
 func TestAChangeLogResetDuringAReadKeepsTheViewDirty(t *testing.T) {
 	t.Parallel()
 	var pause *notePause
@@ -225,11 +211,6 @@ func TestAChangeLogResetDuringAReadKeepsTheViewDirty(t *testing.T) {
 	}
 }
 
-// TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain merges a pull request naming
-// an issue no page names yet, holds the recompute once its read is done, and retitles the issue
-// there. The view's last answer did not name the issue, so the event marked nothing; the read
-// names it under its old title, so the recompute marks the view again and the next one sends the
-// new title.
 func TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain(t *testing.T) {
 	t.Parallel()
 	var pause *notePause
@@ -267,10 +248,6 @@ func TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain(t *testi
 	}
 }
 
-// TestASessionTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain is the same for a session:
-// a pull request naming a session no page shows yet, and the session's first titled event while
-// the read is held. The read shows the session by its id, so the recompute marks the view again
-// and the next one sends the title.
 func TestASessionTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain(t *testing.T) {
 	t.Parallel()
 	var pause *notePause

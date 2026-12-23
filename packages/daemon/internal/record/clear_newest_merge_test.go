@@ -8,28 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A clear keeps, of the merged rows of an issue it deletes, the newest merge of the issue's set as
-// its snapshot, by the moment GitHub made each (clearPullRequests, CompareMergeTimes;
-// dispatch://INFRA-5910 D6), and it never moves a snapshot of a later merge back to an earlier one.
-// LEGION-208, with no plan rows, holds its own Acme/Widgets#42 on legion/LEGION-208, merged at
-// 09:00, and in each case:
-//   - the linked acme/deploy#42, merged at 10:00: the clear keeps acme/deploy#42, the newer, though
-//     #42 of its own repository is the task's own;
-//   - the linked acme/deploy#42, merged at 09:00 too: the task's own breaks the tie;
-//   - acme/deploy#42 merged at 10:00 with no link, the row of a link a person removed: it is no
-//     merge of the set, so the task's own is kept;
-//   - no other row, and a snapshot of acme/deploy#7 merged at 10:00, whose row an earlier clear
-//     deleted: the snapshot stands, and the own merge, older, does not replace it;
-//   - the control of that case, the snapshot of acme/deploy#7 merged at 08:00: the own merge, the
-//     newer, replaces it.
-//
-// Each case runs through the clear of a generation and through the clear of a next change.
-//
-// The faults it catches: a clear that keeps the task's own row first, the rule before this
-// release, under which the first case keeps #42; one that weighs each merged row alike, under
-// which the third keeps acme/deploy#42; and a save that lets the deleted row's merge replace a
-// snapshot of another pull request whatever its time (PutMergeSnapshot's one case), under which
-// the fourth moves the snapshot back to #42.
 func TestAClearKeepsTheNewestMergeOfTheSetAsTheSnapshot(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()

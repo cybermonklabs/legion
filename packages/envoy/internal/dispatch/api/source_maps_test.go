@@ -126,9 +126,6 @@ func requireSourceMapRefusal(t *testing.T, what string, response *httptest.Respo
 	}
 }
 
-// A map a build stored is answered whole to a person signed in at a browser and to a bearer token
-// alike: the stored bytes, as JSON a shared cache keeps none of, under the ETag of those bytes.
-// It is read from the store under source-maps/<file>, and from nowhere else.
 func TestASourceMapAnswersEachSignedInCaller(t *testing.T) {
 	t.Parallel()
 	assets := holdingSourceMap(storedSourceMapName)
@@ -154,8 +151,6 @@ func TestASourceMapAnswersEachSignedInCaller(t *testing.T) {
 	}
 }
 
-// A request that carries no credential is refused by the API's caller check, 401 NO_IDENTITY,
-// before the store is asked for anything.
 func TestASourceMapRefusesARequestWithNoCredential(t *testing.T) {
 	t.Parallel()
 	assets := holdingSourceMap(storedSourceMapName)
@@ -167,8 +162,6 @@ func TestASourceMapRefusesARequestWithNoCredential(t *testing.T) {
 	}
 }
 
-// A name no build stored a map under is 404 SOURCE_MAP_NOT_FOUND, after the store was asked for it,
-// and so is every name on a server that holds no store, as the Go test rigs are.
 func TestASourceMapThatNoBuildStoredIsNotFound(t *testing.T) {
 	t.Parallel()
 	assets := holdingSourceMap(storedSourceMapName)
@@ -185,9 +178,6 @@ func TestASourceMapThatNoBuildStoredIsNotFound(t *testing.T) {
 		http.StatusNotFound, apicode.SourceMapNotFound)
 }
 
-// A name that is no chunk's map is 404 SOURCE_MAP_NOT_FOUND before the store is read, even where
-// the store holds a file under source-maps/ and that name: a chunk itself, a name with a path in
-// it, sent escaped so that the route and not the mux reads it, and a map of no chunk.
 func TestASourceMapNameThatNamesNoChunkMapIsNotFound(t *testing.T) {
 	t.Parallel()
 	assets := &fakeDashboardAssets{files: map[string][]byte{
@@ -205,8 +195,6 @@ func TestASourceMapNameThatNamesNoChunkMapIsNotFound(t *testing.T) {
 	}
 }
 
-// A read whose If-None-Match names the map's own ETag is answered 304 with no body, under the same
-// ETag and Cache-Control; one naming another tag is answered the map.
 func TestASourceMapAnswers304ToItsOwnETag(t *testing.T) {
 	t.Parallel()
 	assets := holdingSourceMap(storedSourceMapName)
@@ -234,13 +222,6 @@ func TestASourceMapAnswers304ToItsOwnETag(t *testing.T) {
 	}
 }
 
-// A process runs at most maxSourceMapReads map reads at once. With that many held in the store, the
-// next read waits sourceMapReadWait on the server's clock and is answered 503 SOURCE_MAPS_BUSY with
-// Retry-After: 1, having asked the store nothing; once the held reads end, each is answered its
-// map, and the next read takes a slot they gave back. The held reads' own bounds on their store
-// calls (sourceMapStoreReadTimeout) pass in the same move of the clock, so the store holds each
-// until the test releases it, whatever its context says, and then answers it its map: a held read
-// that ended at the move would give its slot back while the fifth read still waited for one.
 func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 	t.Parallel()
 	entered := make(chan string, maxSourceMapReads+1)
@@ -307,12 +288,6 @@ func TestASourceMapReadPastFourAtOnceAnswers503AfterItsWait(t *testing.T) {
 	}
 }
 
-// A read whose store call does not end within sourceMapStoreReadTimeout on the server's clock, while
-// its caller still waits, is answered 503 SOURCE_MAPS_BUSY with Retry-After: 1 once the clock
-// passes that bound, as a read that took no slot in time is. The store answers such a call with
-// its context's error, as a Postgres read does. The read gives its slot back as it returns: then
-// maxSourceMapReads reads held in the store at once each reach it, which each can do only in a
-// slot of its own, and once released each is answered its map.
 func TestASourceMapWhoseStoreReadPassesItsBoundAnswers503(t *testing.T) {
 	t.Parallel()
 	entered := make(chan string, maxSourceMapReads)

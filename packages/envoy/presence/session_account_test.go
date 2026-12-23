@@ -90,21 +90,6 @@ func (s *sessionAccounts) last(t *testing.T, bucket, key string) *jetstream.RawS
 	return message
 }
 
-// A native session writes its presence on its own connection, from an account with no JetStream
-// that imports the presence bucket's key subjects as a service, on one server of two accounts
-// (sessionAccountsConfig), whose session user may publish ses_a's keys alone:
-//   - Write of each of ses_a's presence vectors as that user stores the vector's exact bytes under
-//     its key at the revision the write answered, which the admin reads back and native's codec
-//     decodes to the vector's record; no permissions violation comes of it (granted);
-//   - the same user's Write of ses_b's presence draws the server's permissions violation of the
-//     key's subject, which Write answers as *Refused naming that violation, and ses_b's key keeps
-//     the entry the admin wrote;
-//   - that Write under a context with no deadline, which nothing else would end since the server
-//     answers a refused publish with nothing, ends at nats.go's JetStream default timeout, the
-//     bound ReadSession takes too, as the same *Refused;
-//   - the same user's open of the bucket's handle, jetstream.KeyValue, which first sends
-//     $JS.API.STREAM.INFO.KV_envoy_presence, is refused, so a write through a handle could not run
-//     there.
 func TestPresenceWriteFromTheSessionAccount(t *testing.T) {
 	s := startSessionAccounts(t)
 	ctx := testnats.Context(t)
@@ -181,15 +166,6 @@ func TestPresenceWriteFromTheSessionAccount(t *testing.T) {
 	})
 }
 
-// A presence write carries no Nats-Msg-Id, since a key-value write takes no publication id. As
-// ses_a's user in the session account (sessionAccountsConfig), Write stores record A, then B, then
-// A again under one instance's key. The message each write stored, read by a stream message get at
-// the revision it answered before the next write replaces it (the bucket keeps one entry for each
-// key), names the key. Each write answers a revision above the one before, the key holds A after
-// the third write, and no stored message carries a Nats-Msg-Id. A write that set an id of its
-// record would have its third write answered as a duplicate inside the stream's duplicate window,
-// at A's first revision, which stores nothing and leaves B in force; one that set any id would
-// leave it on a stored message.
 func TestPresenceWriteCarriesNoPublicationID(t *testing.T) {
 	s := startSessionAccounts(t)
 	ctx := testnats.Context(t)

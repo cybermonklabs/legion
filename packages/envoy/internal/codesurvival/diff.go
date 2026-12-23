@@ -7,7 +7,6 @@ import (
 	"strconv"
 )
 
-// The statuses of a FileDiff, the words GitHub's files[] entries use.
 const (
 	StatusAdded    = "added"
 	StatusRemoved  = "removed"
@@ -16,11 +15,6 @@ const (
 	StatusCopied   = "copied"
 )
 
-// Hunk is one run of removed and added lines with no context line inside it. OldStart is the
-// 1-based old line the run starts at or, where it removes nothing, the old line it inserts before;
-// NewStart is the same in the new file. A hunk of GitHub's three-line context that context lines
-// split is several of these, so git's -U0 patch and GitHub's patch of one commit reduce to the
-// same hunks.
 type Hunk struct {
 	OldStart int
 	Removed  int
@@ -28,9 +22,6 @@ type Hunk struct {
 	Added    int
 }
 
-// FileDiff is one file's change. OldPath is "" for a file the change adds and NewPath "" for one
-// it deletes; Submodule marks a mode 160000 entry. A mode change alone, a rename with no edit and
-// an empty file added have no hunk. A symbolic link is a file whose one line is its target.
 type FileDiff struct {
 	OldPath   string
 	NewPath   string
@@ -45,17 +36,9 @@ var (
 	hunkPrefix    = []byte("@@")
 )
 
-// LogArgs is the git command, its revision range left off, whose output the code-survival job
-// splits into the patches ParseDiff reads: each first-parent commit's patch with no context line,
-// renames found, and paths as git stores them, each opened by a line of \x01 and the commit's SHA.
-// This package's tests read their patches through it too, so what they hold holds for the job.
 var LogArgs = []string{"-c", "core.quotePath=false", "log", "--reverse", "--first-parent", "-p", "-U0", "-M",
 	"--no-color", "--format=%x01%H"}
 
-// ParseDiff reads every file of one commit's patch: its part of `git log -p -U0 -M`, or the text
-// GitHub's diff media type serves for the commit or compare route. It refuses a hunk header it
-// cannot read and a hunk whose lines its counts do not hold. No path it answers shares memory with
-// text, so a caller can drop text once it has the files. It is a DiffStream fed text's lines.
 func ParseDiff(text []byte) ([]FileDiff, error) {
 	var stream DiffStream
 	for len(text) > 0 {
@@ -68,17 +51,11 @@ func ParseDiff(text []byte) ([]FileDiff, error) {
 	return stream.Files()
 }
 
-// DiffStream reads one commit's patch as ParseDiff does, a line at a time, so its caller holds no
-// more of the patch than the line it hands over. Its zero value is ready to read a patch.
 type DiffStream struct {
 	reader diffReader
 	lines  int
 }
 
-// Line reads the patch's next line, its newline left off. It keeps nothing of line, so the caller
-// may reuse line's memory once Line returns. Of a line too long to hold, the caller may hand its
-// first part alone: the first byte of a hunk's line tells what the line is, and a header line's
-// path or mode is far shorter than any buffer that part fills.
 func (s *DiffStream) Line(line []byte) error {
 	s.lines++
 	if err := s.reader.line(line); err != nil {
@@ -87,7 +64,6 @@ func (s *DiffStream) Line(line []byte) error {
 	return nil
 }
 
-// Files ends the patch and answers its files. The stream reads no line after it.
 func (s *DiffStream) Files() ([]FileDiff, error) {
 	if err := s.reader.flush(); err != nil {
 		return nil, fmt.Errorf("codesurvival: the end of the patch: %w", err)

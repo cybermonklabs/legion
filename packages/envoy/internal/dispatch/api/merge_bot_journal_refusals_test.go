@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 )
 
-// GET /api/v2/merge-bot/journal answers a refused row's refused_kind, the kind the bot recorded its
-// refusal as, and refused_at, when it recorded it, and lists the row on that day too. A row no
-// refusal stopped answers refused_kind "" and null for refused_at and failure_posted_at.
 func TestMergeBotJournalAnswersARefusalsKindAndWhenItWasRecorded(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)

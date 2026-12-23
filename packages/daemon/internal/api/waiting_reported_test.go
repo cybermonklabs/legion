@@ -1,6 +1,3 @@
-// This file is the state half of TestAWaitingIssueIsReportedWaitingAndBlocked. It is an external
-// test package because it reads the state the daemon itself serves: internal/projection builds
-// that state and imports this package, so a file inside package api could not call it.
 package api_test
 
 import (
@@ -63,7 +60,6 @@ func (s projectedSource) State(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	return state, nil, err
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (s projectedSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
 	return s.State(ctx, tx)
 }
@@ -73,7 +69,6 @@ func (s projectedSource) ObservedState(ctx context.Context, tx pgx.Tx) (api.Stat
 	return observed, nil, err
 }
 
-// Claim answers no claim: the state this source answers holds none.
 func (projectedSource) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
@@ -138,25 +133,6 @@ type waitingIssue struct {
 	slotted bool
 }
 
-// A waiting issue is reported waiting and blocked. This half reads the state the daemon serves
-// (GET /legion/v1/state): the two started issues that wait stand in `admission.waiting` and in
-// `admission.blocked`, each with the keys it waits on, and in neither case in `admission.active`,
-// because an issue the daemon started and that waits on another issue holds none of the cap's
-// rows (INFRA-3036). Nor does either stand in `admission.held`, which names no issue the line
-// names (record.HeldList), and each one's `why` reads `waiting`, the state of a member of the
-// line, and not a held word's sentence. What a reader of `legion state` is told of them is the
-// other half, under this name in packages/daemon/cmd/legion: the plain line an operator reads.
-// Neither half reads the other's reader, so neither proves what the other does.
-//
-// Beside the two, the readings that must not change. An issue the daemon has not started that a
-// link holds is reported blocked as it always was, and whether it stands in the line is the
-// line's own rule and not this change's: a queued root stands there and is passed over at
-// promotion, a child held at admitted is not in the line at all and stands in `admission.held`,
-// under whichever word the ladder gives it. An issue a person moved to backlog is in none of the four lists,
-// since nothing of it is waiting for Legion. An issue at work on nothing is in
-// `admission.active` alone. The `admission` object carries the existing keys and the delivery
-// rank state: every current reader (the controller, the plugin, and `legion state`) reads the
-// same object.
 func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	t.Parallel()
 	const (

@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/requests/scope_tokens_waiter_test.go
-// A release that stops waiting for its scope's mint before the mint settles: the scope tokens
-// driven directly, since only they can hold a mint open while a waiter gives up.
 package requests
 
 import (

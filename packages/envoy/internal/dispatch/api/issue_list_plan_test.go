@@ -93,13 +93,6 @@ func analyzePlan(t *testing.T, database *store.Store, statement string, argument
 	return plans[0].Plan, string(raw)
 }
 
-// A paged listing resolves its page and nothing else. The node that attaches each of the six
-// values to the page runs once and answers at most the page's rows, and each parent walk starts
-// from at most the page's keys, which is what says the walk is no longer one per matching
-// issue. The fixture's project holds several hundred issues, so a plan that resolved them all
-// would show it. The page's components, repository, priority and advances relations read one
-// walk up the page's chains between them (issueSummaryQuery), so the plan holds that one walk and
-// the three of the filters.
 // If this test fails because it is brittle, delete it.
 func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 	t.Parallel()
@@ -157,9 +150,6 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 	}
 }
 
-// An unpaged listing resolves every issue its filters match, and reads each of the three tables
-// its joins reach once for all of them rather than once per issue: the blockers' issue_links, the
-// components' issue_components, and projects, for each project's default repository.
 // If this test fails because it is brittle, delete it.
 func TestAnUnpagedListingReadsEachResolvedTableOnce(t *testing.T) {
 	t.Parallel()
@@ -182,13 +172,6 @@ func TestAnUnpagedListingReadsEachResolvedTableOnce(t *testing.T) {
 	}
 }
 
-// The listing reaches its open asks through the partial index on them, asks_open, rather than
-// reading the table: an instance's ask volume is far larger than any one listing's. The index
-// the scan reads is the assertion, not the absence of a sequential scan, because a scan can
-// carry an index condition on a column its index does not lead with and still read the whole
-// index (api/audited_reads_test.go). A condition is not required here: the index's own
-// predicate, `state = 'open'`, is this read's filter, so the whole of it is exactly the rows
-// the grouped read counts, and a condition it does carry is held to its first key column.
 // If this test fails because it is brittle, delete it.
 func TestTheListingReadsOpenAsksThroughTheirIndex(t *testing.T) {
 	t.Parallel()
@@ -209,13 +192,6 @@ func TestTheListingReadsOpenAsksThroughTheirIndex(t *testing.T) {
 	}
 }
 
-// The listing reads the move into `backlog` or `icebox` only when a request asks for it
-// (issueMovedJoin), and then only for the rows standing in one of the two. Two of the fixture's
-// issues are moved into `backlog`, so each has an event the read would find. A request without
-// `?moved=true` never runs the events read, whichever plan it gets: a plan made for its own
-// arguments drops the read, and the generic plan a prepared statement settles on after five runs
-// holds it under a one-time filter that is false. A request with the key runs it once for each
-// of the two parked rows and for no other of the several hundred it lists.
 // If this test fails because it is brittle, delete it.
 func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 	t.Parallel()
@@ -263,14 +239,6 @@ func (node analyzedNode) scans(cte string) bool {
 	return slices.ContainsFunc(node.everyNode(), func(below analyzedNode) bool { return below.CTEName == cte })
 }
 
-// The listing's priority filter climbs once for the request, and only when the request names a
-// priority (issuePriorityFilterTerms). A listing of project LIST by priority 0, and one by none,
-// start the filter's walk once, from at most LIST's issues with no priority of their own and from
-// none of another project's, and test each issue against the walk's answer through a subplan
-// that runs once, a hashed read of the answer rather than a read for each issue, whichever plan
-// they get. A listing that names no priority never starts the walk. Each of the fixture's two
-// projects holds several hundred issues with no priority of their own, so a walk from every issue
-// of the table, or a test that read the answer once for each issue, would show it.
 // If this test fails because it is brittle, delete it.
 func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
 	t.Parallel()
@@ -389,8 +357,6 @@ func analyzeGenericListingPlan(t *testing.T, database *store.Store, levels strin
 	return plans[0].Plan, string(raw)
 }
 
-// The project list counts every project's open asks in one grouped read: no node of its plan is
-// a subquery run for each project row, and the asks it counts are read once.
 // If this test fails because it is brittle, delete it.
 func TestTheProjectListRunsNoSubqueryPerProject(t *testing.T) {
 	t.Parallel()

@@ -295,9 +295,6 @@ func TestGitHubSnippetTwoAndFourCallBudgetAcrossProcesses(t *testing.T) {
 	}
 }
 
-// One process wins the claim on an expired repository's recheck and the other process waits for
-// its answer. GitHub is held until the other process has met that recheck: it lost the claim, or,
-// where the claim does not hold it, it reached GitHub too and the count below fails.
 func TestGitHubSnippetExpiredAuthoritySharesOneWinner(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
