@@ -1,0 +1,89 @@
+engine biome(1.0)
+language js(typescript, jsx)
+
+pattern interactive_role() {
+    r"^[\"'](?:alertdialog|button|checkbox|combobox|dialog|listbox|menu|menubar|menuitem|menuitemcheckbox|menuitemradio|option|radio|radiogroup|switch|tab|tablist|textbox)[\"']$"
+}
+
+pattern native_input_type() {
+    r"^[\"'](?:file|hidden)[\"']$"
+}
+
+predicate native_markup($tag, $attrs) {
+    or {
+        and {
+            $tag <: r"^(?:button|dialog|input|select|textarea)$",
+            not and {
+                $tag <: r"^input$",
+                $attrs <: some { JsxAttribute(name = r"^type$", initializer = JsxAttributeInitializerClause(value = or {
+                    native_input_type(),
+                    JsxExpressionAttributeValue(expression = native_input_type())
+                })) }
+            }
+        },
+        and {
+            $tag <: r"^[a-z][a-z0-9-]*$",
+            $attrs <: some { or {
+                JsxAttribute(name = r"^(?:popover|popoverTarget|popovertarget)$"),
+                JsxAttribute(name = r"^role$", initializer = JsxAttributeInitializerClause(value = or {
+                    interactive_role(),
+                    JsxExpressionAttributeValue(expression = interactive_role())
+                }))
+            } }
+        }
+    }
+}
+
+// The imported composer input owns the textarea's behavior. An unrelated render prop or a
+// textarea nested inside some other render element does not delegate that behavior.
+predicate composer_render($element) {
+    $element <: within JsxAttribute(name = r"^render$", initializer = JsxAttributeInitializerClause(
+        value = JsxExpressionAttributeValue(expression = JsxTagExpression(tag = $element))
+    )),
+    $element <: within or {
+        JsxSelfClosingElement(name = r"^ComposerPrimitive\s*\.\s*Input$"),
+        JsxOpeningElement(name = r"^ComposerPrimitive\s*\.\s*Input$")
+    },
+    $element <: within JsModule() as $module where {
+        $module <: contains r"(?s)^import\s*\{[^}]*\bComposerPrimitive\s*[,}][^;]*from\s*[\"']@assistant-ui/react[\"']\s*;?$"
+    }
+}
+
+predicate dom_document($receiver, $call) {
+    or {
+        $receiver <: r"^(?:(?:globalThis|window)\.)?document$|\.ownerDocument$",
+        $call <: within JsBlockStatement() as $block where {
+            $block <: contains or {
+                JsVariableDeclarator(id = $receiver, initializer = JsInitializerClause(expression = `$owner.ownerDocument`)),
+                JsVariableDeclarator(id = `{ ownerDocument: $receiver }`)
+            }
+        }
+    }
+}
+
+predicate editor_input_type($call) {
+    $call <: within or {
+        JsVariableDeclarator(id = $input, initializer = JsInitializerClause(expression = $call)),
+        `$input = $call`
+    },
+    $call <: within JsBlockStatement() as $block where {
+        $block <: contains `$input.type = $kind` where { $kind <: native_input_type() }
+    }
+}
+
+or {
+    or {
+        JsxElement(opening_element = JsxOpeningElement(name = $tag, attributes = $attrs)),
+        JsxSelfClosingElement(name = $tag, attributes = $attrs)
+    } as $element where {
+        native_markup($tag, $attrs),
+        not and { $tag <: r"^textarea$", composer_render($element) },
+        register_diagnostic(span = $tag, message = "design/native-control: Use a shared Button, Input, Select, Textarea or popup from @legion/design/ui instead of native control markup.")
+    },
+    `$doc.createElement($tag)` as $call where {
+        $tag <: r"^[\"'](?:button|dialog|input|select|textarea)[\"']$",
+        dom_document($doc, $call),
+        not and { $tag <: r"^[\"']input[\"']$", editor_input_type($call) },
+        register_diagnostic(span = $call, message = "design/native-control: Use the shared @legion/design DOM control instead of creating a native control.")
+    }
+}

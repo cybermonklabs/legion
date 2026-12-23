@@ -1,0 +1,27 @@
+engine biome(1.0)
+language js(typescript, jsx)
+
+pattern element_type() {
+    or {
+        r"(?s)^(?:(?:React\s*\.\s*)?React(?:Node|Element)(?:\s*<.*>)?|(?:React\s*\.\s*)?JSX\s*\.\s*Element)$",
+        TsParenthesizedType(ty = element_type()),
+        TsUnionType(types = some { element_type() })
+    }
+}
+
+pattern element_prop_type() {
+    or {
+        element_type(),
+        TsFunctionType(return_type = element_type()),
+        TsParenthesizedType(ty = element_prop_type()),
+        TsUnionType(types = some { element_prop_type() })
+    }
+}
+
+or {
+    TsPropertySignatureTypeMember(name = $name, type_annotation = TsTypeAnnotation(type = element_prop_type())),
+    TsMethodSignatureTypeMember(name = $name, return_type_annotation = TsReturnTypeAnnotation(type = element_type()))
+} where {
+    not $name <: r"^[\"']?children[\"']?$",
+    register_diagnostic(span = $name, message = "design/free-element-prop: Use a typed @legion/design place instead of a free React element prop. Use children for ordinary content.")
+}
