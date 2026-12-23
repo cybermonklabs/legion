@@ -105,15 +105,17 @@ _REPLAY_TESTS = [
 ]
 
 # The test files of `test:main` that build or run Go: the skill scenarios (the rig's Go programs,
-# label-texts.sh's test binaries, the daemon pane, Dispatch's parser), and the two
-# controller-start files whose rows run on a real Dispatch server (useControllerDispatchServer).
+# label-texts.sh's test binaries, the daemon pane, Dispatch's parser), and the controller-start
+# cases that use a real Dispatch server or share its hosted controller fixtures.
 # bun_test runs them, and no other lane's copy holds them.
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
     exclude = ["scripts/skill-scenarios/score.test.ts"] + _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _REPLAY_TESTS,
 ) + [
+    "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
     "extensions/controller-start-omp-records.test.ts",
+    "extensions/controller-start-omp-reread-refusal.test.ts",
 ]
 
 # The test files of `test:main` that run no Go, but the skills' guard: the plugin's units and its

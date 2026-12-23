@@ -1,8 +1,7 @@
 // The pane the stall watch's live proof drives: one Legion phase-worker session on the real Oh My
 // Pi, with the stand-in that is its model gateway, its daemon and its Envoy listener, and the
-// helpers a case reads it with. The cases are in `extensions/legion-stall-watchdog-omp.test.ts`,
-// and what was measured to build them is in that file's own header; nothing here is a case, so
-// this module runs nothing on import but the constants below.
+// helpers a case reads it with. Each watchdog test file registers its cleanup in its own scope.
+import { afterEach } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { stallSweepMs } from "@legion/pi-shared/stall-limits";
@@ -21,6 +20,7 @@ import {
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
 import { STALL_RESTART_MESSAGE } from "../src/stall-abort";
@@ -37,7 +37,7 @@ import { awaitSettled, transcriptEntries } from "./transcript-entries";
  *  against: a run without both skips, except on GitHub Actions, where it throws (`ompNatsGuard`). */
 const ompNats = ompNatsGuard();
 
-/** What the cases in extensions/legion-stall-watchdog-omp.test.ts pass `test.skipIf`. */
+/** What each watchdog case passes to `test.skipIf`. */
 export const skip = ompNats.skip;
 
 const PROJECT = "watch";
@@ -107,7 +107,17 @@ export function quietPast(dueMs: number): number {
  * sweeps, and a margin (`quietPast`). */
 export const QUIET_MS = quietPast(BOUND_MS);
 
-export const cleanup: Cleanup = [];
+export const COLD_PANE_GUARD_MS = 300_000;
+
+const cleanup: Cleanup = [];
+
+/** Register cleanup in the calling test file, not when this shared module is first loaded. */
+export function useWatchdogCleanup() {
+  afterEach(async () => {
+    for (const step of cleanup.splice(0).reverse()) await step();
+  }, COLD_PANE_GUARD_MS);
+  return temporaryDirectories("legion-watch");
+}
 
 /** A Messages request's whole conversation, as one string to find texts in. */
 export function conversation(request: Request): string {
@@ -194,13 +204,31 @@ function wedgeCell(pidFile: string, options: { readonly goOn: boolean }) {
   ].join("\n");
 }
 
+const WARM_CODE = "print('the kernel is ready')";
+
 /** The cell that warms this session's `eval` kernel: a call of its own that starts the kernel and
  * returns, so the kernel is older than every call made after it (measurement 2). */
 export const WARM_CELL = call("eval", {
   language: "py",
-  code: "print('the kernel is ready')",
+  code: WARM_CODE,
   timeout: 600,
 });
+
+// A cold interpreter under load can take longer than the watchdog's test bound. Hold the pane's
+// clock only for this setup cell. The next call starts on real time so its age and its children's
+// /proc start times remain comparable, and every assertion still sees the real watchdog.
+const HOLD_WARM_CLOCK = `export default function holdWarmClock(pi) {
+  const realNow = Date.now;
+  let warmAt;
+  Date.now = () => warmAt ?? realNow();
+  pi.on("tool_call", (event) => {
+    // Resume at the next call, after Legion has had a chance to close the preparation call.
+    warmAt = event.toolName === "eval" && event.input.code === ${JSON.stringify(WARM_CODE)}
+      ? realNow()
+      : undefined;
+  });
+}
+`;
 
 /**
  * The turns of a case whose kernel must outlive the call that wedges: the warming cell, then the
@@ -488,7 +516,10 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
   });
   await writeStandinProfile(home, base);
 
+  const warmClock = path.join(root, "hold-warm-clock.ts");
+  await writeFile(warmClock, HOLD_WARM_CLOCK);
   const extensions = [
+    warmClock,
     path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
     path.resolve(import.meta.dir, "../extensions/legion.ts"),
   ];
@@ -634,6 +665,19 @@ export async function childOf(pane: StallPane, pidFile: string): Promise<number>
     }
   });
   return pid;
+}
+
+/** Drives the same real wedge in every launch whose host has no abort method. */
+export async function startWedgedExitPane(name: string, stateDir: string, pidFile: string) {
+  const pane = await startPane({
+    name,
+    stateDir,
+    denyAbort: true,
+    gate: pidFile,
+    reply: warmedWedge(pidFile, { goOn: true }, "Noted."),
+  });
+  await childOf(pane, pidFile);
+  return pane;
 }
 
 /** The records of one kind this launch wrote. */
