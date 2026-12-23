@@ -12,6 +12,15 @@ private theorem readyKeepsEmittedTurn (f : TimedFleet.State) (attempt : SessionI
   unfold NativeTiming.acceptReady
   split <;> exact emitted
 
+private theorem readyEdgeEmits {rules : Rules} {s t : RuleRunner.State} {p event id}
+    {turn : WorkerTurn} (move : RuleRunner.Step rules s p event t)
+    (label : event = .acceptReady id ∨ event = .recoverReady id)
+    (pending : (world s).daemon.attempts id = some ⟨turn.key, .worker, .pending⟩)
+    (ticket : (world s).daemon.workerTickets id = some turn) :
+    (world t).daemon.workerOutbox = turn :: (world s).daemon.workerOutbox := by
+  rcases label with rfl | rfl <;> cases move <;>
+    exact readyKeepsEmittedTurn _ _ _ _ _ (Move.readyDispatchesWorkerTurn (by assumption) pending ticket)
+
 /-- Accepted or recovered ready emits the work recorded on that exact
 worker ticket. A send on its own is not a committed worker action. -/
 theorem nativeReadyRecordsWorkerAction (r : Runner Original) (input : InputTrace)
@@ -24,12 +33,10 @@ theorem nativeReadyRecordsWorkerAction (r : Runner Original) (input : InputTrace
   have projectTurn : (world (r.state (n+1))).daemon.workerOutbox =
       turn :: (world (r.state n)).daemon.workerOutbox := by
     rcases selected with label | label
-    · have move := r.nativeStepAt n _ label (by intro a impossible; cases impossible)
-      cases move
-      exact readyKeepsEmittedTurn _ _ _ _ _ (Move.readyDispatchesWorkerTurn (by assumption) pending ticket)
-    · have move := r.nativeStepAt n _ label (by intro a impossible; cases impossible)
-      cases move
-      exact readyKeepsEmittedTurn _ _ _ _ _ (Move.readyDispatchesWorkerTurn (by assumption) pending ticket)
+    · exact readyEdgeEmits (r.nativeStepAt n _ label (by intro a impossible; cases impossible))
+        (Or.inl rfl) pending ticket
+    · exact readyEdgeEmits (r.nativeStepAt n _ label (by intro a impossible; cases impossible))
+        (Or.inr rfl) pending ticket
   exact ⟨turn, scope, requestId, projectTurn⟩
 
 /-- The observed timeout, queue expiry, or refusal is itself the exact worker
