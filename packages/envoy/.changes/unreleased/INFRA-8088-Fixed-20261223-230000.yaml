@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  On a build whose `int` is 32 bits, `agent-secrets register --wait` and the helper name the range
+  of waits such an `int` holds, 0 to 2147483647 seconds, in place of the 64-bit range of about 292
+  years that no `--wait` there can carry. Builds with a 64-bit `int`, every released one among them,
+  keep the range 0 to 9223368436 seconds.
+time: 2026-12-23T23:00:00Z
+custom:
+    Issue: INFRA-8088
