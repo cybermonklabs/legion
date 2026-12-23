@@ -148,6 +148,10 @@ func (r refusingRecorder) RecordSuiteEvent(context.Context, contracts.SuiteEvent
 	return r.refuse("suite event")
 }
 
+func (r refusingRecorder) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	return nil, r.refuse("suite event")
+}
+
 func (r refusingRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
 	return nil, r.refuse("held")
 }

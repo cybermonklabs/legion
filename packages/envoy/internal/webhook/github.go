@@ -60,6 +60,7 @@ type CIRecorder interface {
 	Record(context.Context, contracts.CIObservation) error
 	RecordSuite(context.Context, contracts.CIObservation) error
 	RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error
+	RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error)
 	RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error)
 	RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error)
 }
@@ -280,25 +281,38 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			_, _ = w.Write([]byte("ok"))
 			return
 		}
-		// A workflow_run is the one delivery that names its check suite's event, workflow file and
-		// attempts, which Dispatch's selection reads from the record of each pull request the run
-		// lists, so they are recorded before the run is published; the fold publishes nothing. A
-		// fold the record refuses for good, as one at its bound, is logged and the run published
-		// still: every redelivery would meet the same refusal, and the run's publication is older
-		// than the fold.
+		// A workflow_run names its check suite's event, workflow file and attempt. Dispatch reads
+		// those facts from the CI record. Fold them before publishing the run, into either the
+		// pull requests it lists or the records already held for its commit. A permanent refusal
+		// is logged but does not stop publication: redelivery cannot resolve it.
 		recordedEvents := 0
+		logSuiteEvent := func(o contracts.SuiteEventObservation, number string) {
+			log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q pr=%q suite_id=%q workflow_event=%q attempt=%d",
+				delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
+				githubLogBodyField(o.SHA), githubLogBodyField(number), githubLogBodyField(o.SuiteID), githubLogBodyField(o.Event), o.Attempt)
+			recordedEvents++
+		}
 		for _, o := range contracts.GithubSuiteEventObservations(event, payload) {
-			if err := ci.RecordSuiteEvent(answer, o); errors.Is(err, bus.ErrRefused) {
+			var err error
+			if o.Number == "" {
+				var heads []contracts.CIHead
+				heads, err = ci.RecordSuiteEventHeld(answer, o)
+				for _, head := range heads {
+					logSuiteEvent(o, head.Number)
+				}
+			} else {
+				err = ci.RecordSuiteEvent(answer, o)
+			}
+			if errors.Is(err, bus.ErrRefused) {
 				log.Print(failureLine("github ci suite event record", "refused", err, failedOn{delivery: delivery, event: event}))
 				continue
 			} else if err != nil {
 				failures.deliveryFailed(w, "github ci suite event record", err, failedOn{delivery: delivery, event: event})
 				return
 			}
-			log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q pr=%q suite_id=%q workflow_event=%q attempt=%d",
-				delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
-				githubLogBodyField(o.SHA), githubLogBodyField(o.Number), githubLogBodyField(o.SuiteID), githubLogBodyField(o.Event), o.Attempt)
-			recordedEvents++
+			if o.Number != "" {
+				logSuiteEvent(o, o.Number)
+			}
 		}
 		// A held write that a record past its bounds refuses meets the same refusal on every
 		// redelivery, as every write of that record does: the refusal is logged on the line the

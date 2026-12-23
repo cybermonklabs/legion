@@ -71,7 +71,7 @@ const ciUnreadDetailRunes = ciObservedOutputRunes
 // result, and every other conclusion is its own case, which proves nothing.
 const (
 	ciCaseNotCompleted = delivery.CICaseNotCompleted
-	ciCaseAbsent       = "absent"
+	ciCaseAbsent       = cichecks.CaseAbsent
 	ciCaseNoHead       = "no_head"
 	// ciCaseJobRecorded is a run that passed or failed at a head where the check's CI job
 	// recorded a result of its own for the check: no_result, since the run's conclusion is the
@@ -128,9 +128,19 @@ type ciApp struct {
 	slug string
 }
 
-// ciGate marks a read of the merge bot gate (GateReader.ResultsAt), which names the head commit of
-// the pull request it judges. A route's read has none.
-type ciGate struct{}
+// ciGate marks the merge bot's read. ciOKAbsent is true for a check only if each of its absent
+// answers came from a ci-ok run that proves no check. Results route reads do not use this state.
+type ciGate struct {
+	ciOKAbsent map[string]bool
+}
+
+func (g *ciGate) noteAbsent(check string, ciOK bool) {
+	if g.ciOKAbsent == nil {
+		g.ciOKAbsent = make(map[string]bool)
+	}
+	prior, seen := g.ciOKAbsent[check]
+	g.ciOKAbsent[check] = ciOK && (!seen || prior)
+}
 
 // deriveCIResults reads each check CI proves (validCICheck). Without a named commit, it reads the
 // check's compared subjects, the heads of the pull requests it applies to. With a named commit, it
@@ -256,7 +266,11 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				if gate != nil {
 					unreadCase = ciCaseRecordUndecided
 				}
-				answer, result := ciAnswerOfSelection(*p.check, p.name, head, at.answers[p.name], at.runs, words, unreadCase)
+				selected := at.answers[p.name]
+				answer, result := ciAnswerOfSelection(*p.check, p.name, head, selected, at.runs, words, unreadCase)
+				if gate != nil && answer.Case == ciCaseAbsent {
+					gate.noteAbsent(p.check.BlockID, selected.CIOKProvesNothing)
+				}
 				atHead[key] = answer
 				if result != nil {
 					p.check.Results = append(p.check.Results, *result)

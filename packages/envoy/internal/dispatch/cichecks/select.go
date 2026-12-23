@@ -119,6 +119,8 @@ type Answer struct {
 	// run of the suite that decides (R7's rule 4), as for a suite whose earlier attempts ended
 	// before the record kept them: a new head decides.
 	AttemptsUnrecorded bool
+	// CIOKProvesNothing distinguishes a non-proving ci-ok run from other absent answers.
+	CIOKProvesNothing bool
 }
 
 // Select decides each of names at head, by name.
@@ -198,7 +200,7 @@ func (s *selection) choose(name string) choice {
 		// name the head holds; with none, the newest run reads as no run.
 		proving := slices.DeleteFunc(slices.Clone(kept), func(run Run) bool { return !contracts.CIOKRunProves(run.StartedAt) })
 		if len(proving) == 0 {
-			return choice{answer: Answer{Case: CaseAbsent, Detail: s.ciOKProvesNothingDetail(kept[len(kept)-1])}, held: true, app: app, others: others}
+			return choice{answer: Answer{Case: CaseAbsent, Detail: s.ciOKProvesNothingDetail(kept[len(kept)-1]), CIOKProvesNothing: true}, held: true, app: app, others: others}
 		}
 		kept = proving
 	}

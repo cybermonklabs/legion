@@ -1838,6 +1838,15 @@ func (s *Store) RecordSuiteEvent(ctx context.Context, observation contracts.Suit
 	return err
 }
 
+// RecordSuiteEventHeld folds a workflow run naming no pull request into existing records of its
+// commit. It returns the heads whose suite facts changed and never creates a record.
+func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	fold := func(st *State) bool { return applySuiteEvent(st, observation) }
+	return s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, "", func(contracts.CIHead) func(*State) bool {
+		return fold
+	})
+}
+
 // applySuiteEvent folds what observation says of its suite into st.SuiteFacts and reports whether
 // that changed it. A suite is taken only with its event, and the workflow file (cut to
 // maxSuitePathBytes on a UTF-8 boundary), the event and the run id are written where the record

@@ -566,6 +566,66 @@ func TestEndToEndACheckRunNamingNoPullRequestAtAnUnheldCommitRecordsNothing(t *t
 	}
 }
 
+func TestEndToEndAWorkflowRunNamingNoPullRequestFoldsIntoHeldRecords(t *testing.T) {
+	r := startHeldE2E(t)
+	held, other, unheld := strings.Repeat("ab", 32), strings.Repeat("cd", 32), strings.Repeat("ef", 32)
+	r.openPullRequest(t, "42", held, "build", 1, "d1")
+	r.openPullRequest(t, "43", held, "lint", 2, "d2")
+	r.openPullRequest(t, "44", other, "test", 3, "d3")
+	keys := []string{
+		cistore.Key("example-org", "example-repo", "42", held),
+		cistore.Key("example-org", "example-repo", "43", held),
+		cistore.Key("example-org", "example-repo", "44", other),
+	}
+	for _, key := range keys {
+		awaitCachedAsStored(t, r.store, r.conn, key)
+	}
+	postWorkflow := func(sha, delivery string) {
+		r.post("workflow_run", fmt.Sprintf(`{
+			"action": "completed",
+			"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"},
+			"workflow_run": {"id": 500, "name": "CI", "check_suite_id": 900, "head_sha": %q,
+				"event": "pull_request", "path": ".github/workflows/ci.yml", "run_attempt": 2,
+				"run_started_at": "2026-09-07T03:00:00Z", "status": "completed", "conclusion": "success",
+				"pull_requests": []}
+		}`, sha), delivery)
+	}
+	postWorkflow(held, "d4")
+	bucket := ciBucket(t, r.conn)
+	wantAttempt := cistore.Attempt{Number: 2, StartedAt: "2026-09-07T03:00:00Z"}
+	for _, key := range keys {
+		entry, err := bucket.Get(testnats.Context(t), key)
+		if err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
+		var state cistore.State
+		if err := json.Unmarshal(entry.Value(), &state); err != nil {
+			t.Fatalf("decode %s: %v", key, err)
+		}
+		facts, ok := state.SuiteFacts["900"]
+		if key == keys[2] {
+			if ok {
+				t.Fatalf("workflow run at %s changed the record of another commit: %+v", held, facts)
+			}
+			continue
+		}
+		if !ok || facts.Path != ".github/workflows/ci.yml" || facts.Event != "pull_request" ||
+			facts.RunID != "500" || len(facts.Attempts) != 1 || facts.Attempts[0] != wantAttempt {
+			t.Fatalf("%s stored suite facts %+v, want pull_request run 500 of ci.yml at attempt %+v", key, facts, wantAttempt)
+		}
+	}
+	postWorkflow(unheld, "d5")
+	allKeys, err := bucket.Keys(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("list records after workflow delivery at an unheld commit: %v", err)
+	}
+	for _, key := range allKeys {
+		if strings.HasSuffix(key, "."+unheld) {
+			t.Fatalf("workflow delivery at an unheld commit created record %s", key)
+		}
+	}
+}
+
 func sign(secret string, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)

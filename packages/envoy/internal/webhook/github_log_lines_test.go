@@ -949,6 +949,10 @@ func (r *failNthCIRecorder) RecordSuiteEvent(context.Context, contracts.SuiteEve
 	return nil
 }
 
+func (r *failNthCIRecorder) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	return nil, nil
+}
+
 func (r *failNthCIRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
 	return nil, nil
 }

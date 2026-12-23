@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -69,16 +68,17 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 		return mergebot.IssueResults{}, err
 	}
 	claims := &gateOpenHeads{repo: repo, number: number}
-	body, _, err := g.s.readIssueChecks(ctx, issueKey, head, &ciGate{}, nil, claims)
+	gate := &ciGate{}
+	body, _, err := g.s.readIssueChecks(ctx, issueKey, head, gate, nil, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	return g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, claims)
+	return g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, claims, gate.ciOKAbsent)
 }
 
 // resultsOfChecks is ResultsAt's answer from atHead, the checks its read at head answered. It logs
 // each check whose answer at head a read that failed decided (gateResultsOf's unread).
-func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, claims *gateOpenHeads) (mergebot.IssueResults, error) {
+func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, claims *gateOpenHeads, ciOKAbsent map[string]bool) (mergebot.IssueResults, error) {
 	row, err := g.storedGateHead(ctx, issueKey, repo, number, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err
@@ -97,7 +97,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	results, unread := gateResultsOf(atHead, applicable, known)
+	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
 	for _, u := range unread {
 		g.s.log().Info("dispatch: merge gate: a read that failed decides a check, so the issue's results are not read",
 			"issue", issueKey, "repo", repo, "number", number, "head", head, "check", u.check, "read", gateReadAtHead, "cause", u.cause())
@@ -234,19 +234,17 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 //
 // While no check of the issue names branches, NoBranchNoResult names each failing check whose
 // answer at head is no result (no, no_result) and that has no CI side there (no `ci`), or whose
-// ci_check names ci-ok and whose `ci` case is absent: its runs of ci-ok's at the head all prove no
-// check (cichecks). The owner's interim keeps no pull request out for such a check while the
-// repository's switch is off, as Ready reads it
-// (dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d). Failing still names it, as
-// the results route still answers it. A fail, a pass and a fail at one commit, a read that failed,
-// a record the gate cannot decide (record_undecided), a run that has not finished
-// (not_completed), any other name absent at the head (no run in its whole record, or only another
+// only absent answers come from ci-ok runs that prove no check (ciGate.ciOKAbsent). The interim
+// keeps no pull request out for such a check while the repository's switch is off (Ready).
+// Failing still names it, as the results route does. A fail, a pass and a fail at one commit,
+// a failed read, an undecided record (record_undecided), an unfinished run (not_completed),
+// an absent run for any other cause (no run in the whole record, or only another
 // App's) and a head the gate read no run at (not_derived_at, no_head) are no part of it. A head
 // that is not the pull request's stored open head fails every applicable check and marks none: a
 // stale head is no missing result. A check whose `ci_repo` Dispatch cannot read is no part of it
 // either, since the one applicability rule holds it failed at every pull request until it is
 // fixed: UnreadableCIRepo names it with that value.
-func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool) (mergebot.IssueResults, []gateUnread) {
+func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool) (mergebot.IssueResults, []gateUnread) {
 	results := mergebot.IssueResults{Read: true}
 	interim := !slices.ContainsFunc(atHead, namesBranches)
 	var unread []gateUnread
@@ -270,7 +268,7 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
 			}
 			if interim && readable && answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult &&
-				(check.CI == nil || check.CI.Case == ciCaseAbsent && contracts.NamesCIOK(check.CICheck)) {
+				(check.CI == nil || check.CI.Case == ciCaseAbsent && ciOKAbsent[check.BlockID]) {
 				results.NoBranchNoResult = append(results.NoBranchNoResult, check.BlockID)
 			}
 		}

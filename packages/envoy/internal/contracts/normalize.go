@@ -542,10 +542,9 @@ type SuiteEventObservation struct {
 }
 
 // GithubSuiteEventObservations maps a workflow_run webhook body to one observation for each pull
-// request it lists (workflow_run.pull_requests[].number), and nil for any other event or a body
-// missing the suite id, the event or the head sha. A check run names its suite alone, never the
-// workflow run that made it, so this is how the CI store learns a suite's event, workflow file
-// and attempts.
+// request it lists (workflow_run.pull_requests[].number). When it lists none, the observation has
+// no number and applies only to existing records of its commit. Other events and bodies missing
+// the suite id, event or head SHA yield no observation.
 func GithubSuiteEventObservations(event string, body map[string]any) []SuiteEventObservation {
 	if event != "workflow_run" {
 		return nil
@@ -567,7 +566,11 @@ func GithubSuiteEventObservations(event string, body map[string]any) []SuiteEven
 	}
 	observation.Owner, observation.Repo = githubRepo(body)
 	var out []SuiteEventObservation
-	for _, pullRequest := range sliceValue(run["pull_requests"]) {
+	pullRequests := sliceValue(run["pull_requests"])
+	if len(pullRequests) == 0 {
+		return []SuiteEventObservation{observation}
+	}
+	for _, pullRequest := range pullRequests {
 		if number := nestedNumberString(mapValue(pullRequest), "number"); number != "" {
 			observation.Number = number
 			out = append(out, observation)

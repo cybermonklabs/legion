@@ -89,6 +89,11 @@ func (m *mockRecorder) RecordSuiteEvent(_ context.Context, observation contracts
 	return m.eventErr
 }
 
+func (m *mockRecorder) RecordSuiteEventHeld(_ context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	m.eventCalls = append(m.eventCalls, observation)
+	return m.heldHeads, m.eventErr
+}
+
 func (m *mockRecorder) RecordHeld(_ context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
 	m.heldCalls = append(m.heldCalls, observation)
 	return m.heldHeads, m.heldErr

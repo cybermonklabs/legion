@@ -213,6 +213,10 @@ func (ciLaneFedNoListenerRecord) RecordSuiteEvent(context.Context, contracts.Sui
 	return nil
 }
 
+func (ciLaneFedNoListenerRecord) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	return nil, nil
+}
+
 func (ciLaneFedNoListenerRecord) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
 	return nil, nil
 }

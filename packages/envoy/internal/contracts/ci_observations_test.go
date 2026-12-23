@@ -160,7 +160,8 @@ func TestACheckRunObservationKeepsItsSuiteStartAndEnd(t *testing.T) {
 
 // A workflow_run delivery maps to the facts of its check suite once for each pull request it lists:
 // the workflow file, the event, the run's id and the attempt with its start. A delivery that lists
-// no pull request, that names no suite or no event, or of another event, maps to none.
+// no pull request maps to a commit-only observation. One with no suite or no event, or of another
+// event, maps to none.
 func TestAWorkflowRunMapsToItsSuitesFactsForEachPullRequestItLists(t *testing.T) {
 	t.Parallel()
 	body := func(edit func(run map[string]any)) map[string]any {
@@ -199,10 +200,19 @@ func TestAWorkflowRunMapsToItsSuitesFactsForEachPullRequestItLists(t *testing.T)
 			t.Errorf("observation %d = %+v, want %+v", i, got[i], expected)
 		}
 	}
+	for _, withoutPRs := range []map[string]any{
+		body(func(run map[string]any) { run["pull_requests"] = []any{} }),
+		body(func(run map[string]any) { delete(run, "pull_requests") }),
+	} {
+		got := GithubSuiteEventObservations("workflow_run", withoutPRs)
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("observations without pull requests = %+v, want the commit-only observation %+v", got, want)
+		}
+	}
 	for name, refused := range map[string]map[string]any{
-		"no pull request": body(func(run map[string]any) { run["pull_requests"] = []any{} }),
-		"no suite":        body(func(run map[string]any) { delete(run, "check_suite_id") }),
-		"no event":        body(func(run map[string]any) { delete(run, "event") }),
+		"invalid pull request": body(func(run map[string]any) { run["pull_requests"] = []any{map[string]any{}} }),
+		"no suite":             body(func(run map[string]any) { delete(run, "check_suite_id") }),
+		"no event":             body(func(run map[string]any) { delete(run, "event") }),
 	} {
 		if got := GithubSuiteEventObservations("workflow_run", refused); got != nil {
 			t.Errorf("a delivery with %s maps to %+v, want none", name, got)

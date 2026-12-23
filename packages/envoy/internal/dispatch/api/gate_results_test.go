@@ -254,14 +254,19 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				r.head(t, 70, gateBranch, headCommit, nil)
 				r.github.deliver(t, "acme/widgets", headCommit, completedRun(81, "go-checks", "success"))
 			}},
-		// k1 names ci-ok, whose run at the head carries no started_at, so it proves no check
-		// (cichecks) and k1 reads absent there: the interim admits the pull request but gives k1 no
-		// pass.
+		// Both rows read absent. Only a ci-ok run that proves nothing qualifies for the waiver.
 		{name: "a check whose ci_check names ci-ok, whose ci-ok run at the head proves no check", verification: gateCIJobCheck, head: headCommit,
 			want: ready, failing: []string{"k1"},
 			arrange: func(t *testing.T, r gateRig) {
 				r.holdCIOKCheck(t)
-				r.github.deliver(t, "acme/widgets", headCommit, completedRun(83, mergebot.CIOKCheck, "success"))
+				r.github.deliver(t, "acme/widgets", headCommit,
+					ciOKRunStarted(83, mergebot.CIOKCheck, "success", contracts.CIOKEvidenceEnd.Add(time.Hour)))
+			}},
+		{name: "a check whose ci_check names ci-ok, with no ci-ok run at the head", verification: gateCIJobCheck, head: headCommit,
+			want: resultsNotPassed, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) {
+				r.holdCIOKCheck(t)
+				r.github.deliver(t, "acme/widgets", headCommit, completedRun(84, "go-checks", "success"))
 			}},
 		{name: "a check that names no branch, with no result at the head", verification: gateCheck, head: headCommit,
 			want: ready, failing: []string{"k1"}, arrange: func(*testing.T, gateRig) {}},
@@ -378,25 +383,10 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge,
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
-		results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true)
+		results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, nil)
 		want := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactIssueResults}
 		if readiness := botReadiness("GATE-1", headCommit, 70, results); readiness != want || results.Read || !slices.Equal(results.Failing, []string{"k1"}) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want k1 failing, the results not read, and %+v", results, readiness, want)
-		}
-	})
-	// A check whose ci_check names ci-ok reads absent at a head whose runs of ci-ok's all prove no
-	// check (cichecks). A Verification document takes no new check naming ci-ok (docs'
-	// ciCheckRuleCIOK), as results_ci_ok_test.go says, so this case gives gateResultsOf that answer
-	// at the head, a check that a document written before that rule holds, and Ready its results.
-	t.Run("a check CI proves that names no branch, whose run at the head is absent", func(t *testing.T) {
-		t.Parallel()
-		check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CICheck: mergebot.CIOKCheck,
-			CI:         &model.CheckCI{Run: mergebot.CIOKCheck, State: model.CIStateNoResult, Case: ciCaseAbsent, Commit: headCommit, Repo: "acme/widgets"},
-			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
-		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
-		results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true)
-		if readiness := botReadiness("GATE-1", headCommit, 70, results); !readiness.Ready || !results.Read || !slices.Equal(results.Failing, []string{"c1"}) {
-			t.Fatalf("the gate answers %+v and the bot reads %+v; want c1 failing, the results read, and the pull request ready", results, readiness)
 		}
 	})
 	// A Verification document takes no check whose `ci_repo` breaks the rule (docs' ciRepoRule), so
@@ -409,7 +399,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, CIRepo: "acme/..",
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
-		results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true)
+		results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, nil)
 		want := mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
 		unreadable := []mergebot.UnreadableCIRepo{{Check: "k1", Value: "acme/.."}}
 		if readiness := botReadiness("GATE-1", headCommit, 70, results); readiness != want || !results.Read ||
@@ -427,6 +417,32 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 	})
 	t.Run("assignee acceptance", testAssigneeAcceptanceAtAHead)
 	t.Run("owner acceptance by another project's daemon", testOtherProjectsDaemonAcceptanceAtAHead)
+}
+
+func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(t *testing.T) {
+	t.Parallel()
+	check := displaymodel.CheckBlock{
+		BlockID: "c1", When: docs.CheckWhenBeforeMerge, CICheck: mergebot.CIOKCheck,
+		CI:         &model.CheckCI{Case: ciCaseAbsent},
+		PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult},
+	}
+	for _, row := range []struct {
+		answers []bool
+		waived  bool
+	}{
+		{[]bool{true, true}, true},
+		{[]bool{true, false}, false},
+		{[]bool{false, true}, false},
+	} {
+		gate := &ciGate{}
+		for _, nonProving := range row.answers {
+			gate.noteAbsent("c1", nonProving)
+		}
+		results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, []string{"c1"}, true, gate.ciOKAbsent)
+		if got := slices.Contains(results.NoBranchNoResult, "c1"); got != row.waived {
+			t.Errorf("absent causes %v: waived=%t, want %t", row.answers, got, row.waived)
+		}
+	}
 }
 
 // TestTheGateAnswerAtASHA256Head: the merge bot asks the gate (ResultsAt) at the head GitHub reports
@@ -695,7 +711,7 @@ func TestTheGateDecidesEachApplicableCheckByItsAnswerAtTheHead(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, PassStands: row.answer}
-			got, _ := gateResultsOf([]displaymodel.CheckBlock{check}, row.applicable, row.known)
+			got, _ := gateResultsOf([]displaymodel.CheckBlock{check}, row.applicable, row.known, nil)
 			if got.Read != row.read || !slices.Equal(got.Failing, row.failing) {
 				t.Errorf("gate = %+v, want Read %t and failing %v", got, row.read, row.failing)
 			}
@@ -779,7 +795,7 @@ func TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead(t *testing.T)
 			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CIRepo: row.ciRepo,
 				PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo}}
 			applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/gadgets", "legion/work")
-			if got, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true); !slices.Equal(got.Failing, row.want) {
+			if got, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, nil); !slices.Equal(got.Failing, row.want) {
 				t.Errorf("at an acme/gadgets pull request, c1 with ci_repo %q and no pass: the gate answers failing %v, want %v", row.ciRepo, got.Failing, row.want)
 			}
 		})

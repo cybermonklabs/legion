@@ -45,6 +45,11 @@ func (c noCI) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation)
 	return nil
 }
 
+func (c noCI) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	c.t.Error("a workflow run recorded a CI suite event onto a held record")
+	return nil, nil
+}
+
 func (c noCI) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
 	c.t.Error("a pull request, review, push or workflow run recorded a CI observation onto a held record")
 	return nil, nil

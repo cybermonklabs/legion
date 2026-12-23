@@ -181,15 +181,14 @@ A failed attribution read instead leaves the rank unread, because the bot cannot
 
 One exception holds while no check of the issue names branches (`branches`): a `before_merge`
 check that names no branch keeps no pull request out where its answer at the head is no result,
-and either CI proves no part of it or its runs at the head are ci-ok runs that prove no check (the
-CI read's case `absent`). This is
-the owner's interim of INFRA-7964, until checks name their branches. A fail at the head, a pass
-and a fail at one commit, a read that failed, a CI run that has not finished, a head whose CI
-record the gate cannot decide (`record_undecided`), any other name with no counting run at the head
-(none in its whole record, or only another App's), a head at which Dispatch read no run of the
-check, a head that is not the pull request's stored open head, and a check whose `ci_repo`
-Dispatch cannot read as `owner/repo` still keep the pull request out. The interim ends for an
-issue once any of its checks names branches. The results routes still answer such a check.
+and either CI proves no part of it or each absent answer at the head comes from a `ci-ok` run
+that proves no check. An absent answer because no counting run exists still keeps the pull
+request out, including when the check names `ci-ok`. So do a fail at the head, a pass and a fail
+at one commit, a read that failed, an unfinished CI run, a head whose CI record the gate cannot
+decide (`record_undecided`), a head at which Dispatch read no run of the check, a head that is not
+the pull request's stored open head, and a check whose `ci_repo` Dispatch cannot read as
+`owner/repo`. The interim ends for an issue once any of its checks names branches. The results
+routes still answer such a check.
 
 In stage, drain and land mode the bot reads the design gate only for a Legion pull request.
 The bot reads the gate even when the ruleset requires `Legion verification` or `Dispatch verification`.
