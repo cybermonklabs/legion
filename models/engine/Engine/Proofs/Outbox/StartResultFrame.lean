@@ -12,7 +12,7 @@ private theorem putAtFreshKeeps {rows : Table SessionId StartResult} {id other :
   by_cases same : id = other
   · subst other
     cases stored.symm.trans fresh
-  · simpa only [put, same, if_false] using stored
+  · simpa only [put, same, ite_false] using stored
 
 private theorem timedPreserves {s t : TimedFleet.State} {p e id result}
     (move : TimedFleet.Step s p e t) (stored : s.results id = some result) : t.results id = some result := by
@@ -146,9 +146,15 @@ theorem startCompletionGuardPersists (r : Runner Original) (boot : Boots r) (lim
   | running time =>
     obtain ⟨a, found, stable⟩ := R9A.nonpendingAttemptNeverPending r n effect.id attempt attemptAt notPending m later
     obtain ⟨t, stored, key, role⟩ := R9A.attemptTicketMatches r boot m effect.id a found
-    cases Option.some.inj (stored.symm.trans currentTicket)
+    have same := Option.some.inj (stored.symm.trans currentTicket)
+    subst t
+    have exactAttempt : a = ⟨ticket.key, ticket.role, a.phase⟩ := by
+      obtain ⟨actualKey, actualRole, status⟩ := a
+      change ticket.key = actualKey at key
+      change ticket.role = actualRole at role
+      rw [key, role]
     exact ⟨epoch, ticket, .running time, a.phase, currentTicket, scope, valueAt,
-      found.trans (congrArg some (by cases a; congr <;> assumption)), stable,
+      found.trans (congrArg some exactAttempt), stable,
       nativeReceiptPersists r boot limits cfg n issue (.executionGrant, effect.id) _ grant m later⟩
   | _ =>
     have ended : attempt.phase = .ended := grant
