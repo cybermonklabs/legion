@@ -17,8 +17,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+// The rows that seed a version's totals (seedVersionTotals, BenchmarkAgentEdit) store them in this
+// tree, whose versions hold totals.
+func init() {
+	seedTreeTotals = storeTreeTotals
+}
 
 // The key a version's totals are stored and read under is the SHA-256 of a rendering of any size,
 // summed with no copy of the rendering: an edit sums the rendering it starts from and the one it
@@ -55,15 +62,6 @@ func measuredTotalsOf(tb testing.TB, service *Service, artifactID string) (strin
 	return totalsOfTree(tb, tree)
 }
 
-// serviceTree is the tree service holds of artifactID.
-func serviceTree(service *Service, artifactID string) (tree *pmdoc.Node, err error) {
-	err = joinedWrite(service, func(ctx context.Context) (err error) {
-		tree, err = service.docTree(ctx, artifactID)
-		return err
-	})
-	return tree, err
-}
-
 // totalsOfTree is the rendering of tree and the totals a measure of every one of its blocks sums
 // to: what an edit that met that rendering with no stored totals would measure, and what the
 // version an edit leaves it at must store.
@@ -96,26 +94,16 @@ func measureTreeTotals(tree *pmdoc.Node) (string, pmdoc.DocumentTotals, error) {
 	return markdown, totals, nil
 }
 
-// seedVersionTotals stores the totals of the rendering service holds of artifactID, as the index
-// pass of the version an edit starts from records them (recordVersionTotals), so the edit a test
-// measures next starts from a rendering whose totals are stored rather than owing its block index,
-// which TestAnEditOfAVersionWithNoTotalsIndexesAsTheOwedIndex holds on its own. A rendering the
-// measure refuses - a guarded document, whose blocks do not read as their own bytes - stores
-// nothing, as the index pass stores nothing for it, and the edit takes its whole path for the
-// guard's cause.
-func seedVersionTotals(tb testing.TB, service *Service, artifactID string) {
+// storeTreeTotals stores the totals of tree's rendering as artifactID's (storeTotalsRow), and
+// answers the refusal of a rendering the measure refuses (measureTreeTotals), storing nothing.
+func storeTreeTotals(tb testing.TB, pool *store.Pool, artifactID string, tree *pmdoc.Node) error {
 	tb.Helper()
-	tree, err := serviceTree(service, artifactID)
-	if err != nil {
-		tb.Logf("seed no totals of document %s: %v", artifactID, err)
-		return
-	}
 	markdown, totals, err := measureTreeTotals(tree)
 	if err != nil {
-		tb.Logf("seed no totals of document %s: %v", artifactID, err)
-		return
+		return err
 	}
-	storeTotalsRow(tb, service.store.Pool, artifactID, markdown, totals)
+	storeTotalsRow(tb, pool, artifactID, markdown, totals)
+	return nil
 }
 
 // storeTotalsRow stores totals as the totals of artifactID's rendering markdown, as

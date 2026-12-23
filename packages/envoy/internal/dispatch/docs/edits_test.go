@@ -588,7 +588,7 @@ func TestApplyOperationInsertsParagraphAfterTableContainingCellAnchor(t *testing
 func TestApplyOperationsInsertsBesideASpannedTableSpendNoSpanBudgetEach(t *testing.T) {
 	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
 		{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Before."}}},
-		wholeBudgetTable(),
+		editCostWholeBudgetTable(),
 	}}
 	pmdoc.EnsureBlockIDs(tree)
 	ops := make([]model.EditOp, 4)
@@ -605,28 +605,6 @@ func TestApplyOperationsInsertsBesideASpannedTableSpendNoSpanBudgetEach(t *testi
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 64<<20 {
 		t.Fatalf("%d inserts allocated %d MiB, want at most 64", len(ops), allocated>>20)
 	}
-}
-
-// wholeBudgetTable is a table of 125 rows, each one cell holding `x` and spanning 801 columns, so
-// its spans add all the empty cells one render writes for spans (100,000) and every row is as wide
-// as the next.
-func wholeBudgetTable() *pmdoc.Node {
-	table := &pmdoc.Node{Type: "table"}
-	for index := range 125 {
-		kind, row := "table_cell", "table_row"
-		if index == 0 {
-			kind, row = "table_header", "table_header_row"
-		}
-		table.Children = append(table.Children, &pmdoc.Node{Type: row, Children: []*pmdoc.Node{{
-			Type: kind,
-			Attrs: pmdoc.Attrs{Core: pmdoc.TableCellAttrs{
-				Alignment: pmdoc.Null[string](), Colspan: pmdoc.Some(801.0),
-				Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(1.0),
-			}},
-			Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}}}},
-		}}})
-	}
-	return table
 }
 
 // An insert reads the document back before and after it with the tables' spans unwritten, so a
@@ -2821,10 +2799,10 @@ func TestApplyOperationReplaceRefusesABlockIDThatWouldNameTwoBlocks(t *testing.T
 // A write beside a stored table whose spans would pad more cells than one read-back may is such a
 // write: the read-backs of each block the replace changed read that table nowhere, and the document
 // read back as a whole cannot be read at all. Measured on 2026-11-11, the same replace beside a
-// table whose spans pad the whole budget (wholeBudgetTable, 100,000 cells) is written, and no
-// other shape tried reached this refusal: the renderer writes a list beside a list with the kind's
-// other marker, a rule opening the document as `***`, and block syntax inside a line escaped, so
-// each of those reads back as it was written.
+// table whose spans pad the whole budget (editCostWholeBudgetTable, 100,000 cells) is written, and
+// no other shape tried reached this refusal: the renderer writes a list beside a list with the
+// kind's other marker, a rule opening the document as `***`, and block syntax inside a line
+// escaped, so each of those reads back as it was written.
 func TestApplyOperationReplaceRefusesAWriteTheDocumentReadsBackOtherwise(t *testing.T) {
 	t.Parallel()
 	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{

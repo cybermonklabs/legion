@@ -198,28 +198,6 @@ func asksChecksProseMarkdown(tb testing.TB, size int) string {
 	return strings.TrimRight(proseMarkdown(tb, size-blocks.Len()-8<<10), "\n") + blocks.String() + "\n"
 }
 
-// The block the marked rows add is one the writer rule marks, and the beside row puts it right
-// after the paragraph the benchmark edits: otherwise those rows would measure the plain edit.
-func TestTheMarkedBenchmarkBlockStandsBesideTheEditAndIsMarked(t *testing.T) {
-	t.Parallel()
-	tree, err := pmdoc.Parse(agentEditMarkedBlock)
-	if err != nil || len(tree.Children) != 1 {
-		t.Fatalf("parse the marked block: %v, %d blocks", err, len(tree.Children))
-	}
-	if cause := pmdoc.VerbatimTextCause(tree.Children[0], false); cause == "" {
-		t.Fatalf("the writer rule marks no part of %q", agentEditMarkedBlock)
-	}
-	markdown := markedProseMarkdown(t, 100<<10, true)
-	edited := fmt.Sprintf("Paragraph %d holds", strings.Count(markdown, "## Section ")/2)
-	at := strings.Index(markdown, edited)
-	if at < 0 {
-		t.Fatalf("the prose holds no paragraph %q", edited)
-	}
-	if next := strings.Index(markdown[at:], "\n\n"); next < 0 || !strings.HasPrefix(markdown[at+next+2:], agentEditMarkedBlock) {
-		t.Fatalf("the marked block does not follow the edited paragraph %q", edited)
-	}
-}
-
 // settleForBench drains artifactID's live appends and runs settleNow through testwait.
 // Like settleCurrentGeneration it waits for persistence before settlement, but accepts a
 // benchmark handle. A settlement that never returns fails the row rather than hanging it.
@@ -332,15 +310,16 @@ func (f *agentEditFixture) runEdit(b *testing.B, row agentEditRow) {
 	for iteration := range b.N {
 		b.StopTimer()
 		artifactID := f.newDocument(b, row.anchors)
-		if !row.owed {
+		if !row.owed && seedTreeTotals != nil {
 			// The rendering's totals, read off the stored history with no room loaded, so a cold
 			// row stays cold.
 			tree, err := treeOf(f.loadFork(b, artifactID))
 			if err != nil {
 				b.Fatalf("read %s's stored tree: %v", artifactID, err)
 			}
-			markdown, totals := totalsOfTree(b, tree)
-			storeTotalsRow(b, f.database.Pool, artifactID, markdown, totals)
+			if err := seedTreeTotals(b, f.database.Pool, artifactID, tree); err != nil {
+				b.Fatalf("store the totals of %s's rendering: %v", artifactID, err)
+			}
 		}
 		var peer *benchPeer
 		if row.room == coldRoom {
@@ -850,9 +829,16 @@ type benchPeer struct {
 // startBenchPeer starts the child and leaves it waiting for its first command.
 func startBenchPeer(tb testing.TB, serverURL, artifactID, login string) *benchPeer {
 	tb.Helper()
-	cmd := exec.Command(heapPeerCopy(tb))
-	cmd.Env = append(
-		withoutEnvKeys(os.Environ(), heapPeerChildEnv, heapPeerURLEnv, heapPeerRoomEnv, heapPeerUserEnv),
+	// The copy is this test binary, which TestMain runs as the peer where heapPeerChildEnv is 1. In
+	// a build without that TestMain this process, which runs the benchmark, would itself be such a
+	// copy, and the copy it starts would run the benchmark again.
+	if os.Getenv(heapPeerChildEnv) == "1" {
+		tb.Fatalf("this process has %s=1 and runs the benchmark: this build of the tests has no TestMain that runs the peer", heapPeerChildEnv)
+	}
+	cmd := exec.Command(os.Args[0])
+	// exec takes the last value of a key, so these replace any value this process's environment
+	// holds.
+	cmd.Env = append(os.Environ(),
 		heapPeerChildEnv+"=1",
 		heapPeerURLEnv+"="+serverURL,
 		heapPeerRoomEnv+"="+artifactID,

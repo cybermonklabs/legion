@@ -254,6 +254,36 @@ readonly -a copySkipped=(
   # The version's stored states and totals, through storedVersionState, markdownSum and pmdoc.DocumentTotals.
   packages/envoy/internal/dispatch/docs/version_states_test.go
   packages/envoy/internal/dispatch/docs/version_totals_test.go
+  # The layout's measured block records, carry census, carry stream, totals, ask wordings and version blocks, through MeasureBlocks, CarryStream and DocumentTotals.
+  packages/envoy/internal/dispatch/pmdoc/layout_records_test.go
+  packages/envoy/internal/dispatch/pmdoc/layout_reader_test.go
+  packages/envoy/internal/dispatch/pmdoc/layout_reader_states_test.go
+  packages/envoy/internal/dispatch/pmdoc/layout_transaction_reader_test.go
+  packages/envoy/internal/dispatch/pmdoc/carry_records_test.go
+  packages/envoy/internal/dispatch/pmdoc/carry_census_test.go
+  packages/envoy/internal/dispatch/pmdoc/block_totals_test.go
+  packages/envoy/internal/dispatch/pmdoc/block_totals_delta_test.go
+  packages/envoy/internal/dispatch/pmdoc/ask_wording_test.go
+  packages/envoy/internal/dispatch/pmdoc/version_blocks_test.go
+  # The narrowed verbatim rule's soundness, through the layout's MeasureBlocks and the measured layouts' sameLayout.
+  packages/envoy/internal/dispatch/pmdoc/verbatim_soundness_test.go
+  # The layout's added bytes per block; the base's layout_test.go holds its own TestIncrementalRenderLayoutRecordsBlocksAndSize and layoutSize.
+  packages/envoy/internal/dispatch/pmdoc/layout_size_test.go
+  # UpdateDocumentBlocks, the head's block writer, with the linear-walk rows only the head runs.
+  packages/envoy/internal/dispatch/pmdoc/scattered_replace_blocks_bench_test.go
+  packages/envoy/internal/dispatch/pmdoc/update_blocks_minutes_test.go
+  # The streamed passes over a sparse document's stand-ins, through StandIn and LiveFinder.
+  packages/envoy/internal/dispatch/pmdoc/stream_standin_test.go
+  # The live write's layout and the ledger's pending question blocks, which the base's liveWrite and Ledger do not hold.
+  packages/envoy/internal/dispatch/docs/pending_question_blocks_test.go
+  # The version state's write, through documentOfTree, versionStateIn and the layout's VersionBlocks.
+  packages/envoy/internal/dispatch/docs/version_states_bench_test.go
+  # The cold socket's room taking the document its admission decoded, through Service.treeDecoding and preloadedDocument.doc.
+  packages/envoy/internal/dispatch/docs/socket_admission_decode_test.go
+  # The agent edit's log line, through recordVersionTotals, wholeCauseNoVersionState and createdEditCostDocument.
+  packages/envoy/internal/dispatch/docs/agent_edit_log_test.go
+  # The marked benchmark block's check, through pmdoc.VerbatimTextCause.
+  packages/envoy/internal/dispatch/docs/agent_edit_bench_marked_test.go
 )
 
 # skipCopy answers whether copySkipped names this path.
