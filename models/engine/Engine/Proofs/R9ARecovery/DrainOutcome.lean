@@ -69,10 +69,10 @@ theorem cancelledDecisionHasDurableOutcome {rules : Rules} (r : Runner rules) (o
     (congrArg (fun (f : TimedFleet.State) => (NativeDrain.world f).agents.decisions id) fleetEq).trans authored
   have nextEffect : ((r.state (n+1)).native.drain.rows d.key.issue).effects (.workDecision, id) = some stamp := by
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, effect, _⟩ := settled.2
-    simpa only [address] using effect
+    simpa only [NativeDrain.State.ledger, address] using effect
   have nextResult : ((r.state (n+1)).native.drain.rows d.key.issue).dispositions (.workDecision, id) = some .cancelled := by
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, result, _⟩ := settled.2
-    simpa only [address] using result
+    simpa only [NativeDrain.State.ledger, address] using result
   exact ⟨origin, n, stamp, .cancelled, Nat.lt_succ_self _,
     ⟨afterOrigin, atOrigin, authored, address, mode, source, settled, by intro impossible; cases impossible⟩,
     Nat.lt_succ_self _, persisted, nextEffect, nextResult, rfl⟩
