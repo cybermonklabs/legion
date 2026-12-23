@@ -736,8 +736,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		}
 	})
 
-	// The person's approval records the newer design, but the person's later todo starts the next
-	// change of the merged root. It keeps the new approval and records who requested the change.
 	t.Run("a person's todo after approval of a backlog root's spec", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)

@@ -36,11 +36,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The scratch rig runs real Dispatch, PostgreSQL, NATS, and the daemon, as in the blockers tests.
-// A person acts through the trusted X-Dispatch-User header; a session uses the scratch server's
-// shared agent token and names its session in the request. The tests read the daemon's decisions
-// from its state, store, and logs, and read actual status writes from Dispatch's event log.
-// A negative status assertion waits until the daemon processed the triggering event.
 
 // scratchIdentity is who a request to the scratch Dispatch is from: the person `smoke`, through the
 // trusted identity header the harness starts the server with, or a session, through the server's
@@ -1218,8 +1213,6 @@ func (r *personHandoverRig) triageNotices(key string) int {
 }
 
 // personHandoverLogLines counts the lines of the daemon's log that say admission queued a person's
-// handover of key from its label's event or from a listing.
-// The log is written after the queue commits.
 func (r *personHandoverRig) personHandoverLogLines(key, source string) int {
 	r.t.Helper()
 	lines := 0
