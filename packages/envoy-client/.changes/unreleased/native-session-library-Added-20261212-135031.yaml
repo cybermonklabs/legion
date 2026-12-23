@@ -17,11 +17,14 @@ body: |-
   are with the host at once, their `handle` calls started and their receipts written in stored
   order; after a
   `wait`, no later copy starts, and after the retry period the calls start again from the copy
-  that waited. A catch-up `withheld` item moves the position past the copy it stands for with no
-  host call but one `withheldCopies` count per request, and a refusal marker reaches the host
-  once through `refusedCopies`, keyed by the marker id the library computes, with the position
-  passing it only after the host's answer. `prepareSend` refuses a body of no bytes (`empty`) and
-  one that holds no such envelope or names a newer format (`envelope`) before anything is reserved
+  that waited; one inherited read can go meanwhile, so a predecessor's copy answered `wait` can get
+  a second `handle` call, which the host answers `already-applied`. A catch-up `withheld` item
+  moves the position past the copy it stands for with no host call but one `withheldCopies` count
+  per request. A same-principal predecessor's retention gap item in an inherited read is reported
+  once within a run as a `retention` gap of that predecessor's mailbox at its sequence, and the
+  predecessor's progress passes it only after the host's `applied` or `already-applied`.
+  `prepareSend` refuses a body of no bytes (`empty`) and one that holds no such envelope or names
+  a newer format (`envelope`) before anything is reserved
   or published, and stores a send in ENVOY_NOTIFICATIONS under one publication id, with a sender
   reservation where the deployment sets a rate, whose empty budget answers the retryable
   `unavailable` with the reason `sender_rate_limited` and its wait and publishes nothing, and a

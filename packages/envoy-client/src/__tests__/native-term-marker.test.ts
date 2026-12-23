@@ -2,18 +2,22 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { agentSubject } from "@legion/contracts";
 import {
   buildFanoutMarkerHeader,
+  decodeCatchup,
   ENVOY_MAILBOXES_STREAM,
   formatMailboxPredecessor,
   MAILBOX_PREDECESSOR_HEADER,
   type NativeHeaders,
   sessionLiveSubject,
   sessionMailboxSubject,
+  type TokenAnswer,
+  tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";
 import type { NatsConnection } from "@nats-io/nats-core";
+import { predecessorProgressOf } from "../../test/native/catchup-records";
 import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
 import {
   mailboxesState,
@@ -24,30 +28,41 @@ import {
   publishFanout,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
-import { drivenClock } from "../../test/native/driven-clock";
+import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { republished } from "../../test/native/frame-builders";
-import { type HostStandIn, hostStandIn, shown } from "../../test/native/host-stand-in";
+import {
+  answered,
+  gapKey,
+  type HostStandIn,
+  hostStandIn,
+  shown,
+} from "../../test/native/host-stand-in";
+import { progressReports, type RequestLog, requestLog } from "../../test/native/request-log";
 import {
   clusterHooks,
   copyEnvelope,
   copyHeaders,
   fence,
+  type Minter,
   PROJECT,
   positionWhen,
   readPosition,
+  requestsAnswered,
   START_MS,
   serverOf,
   sessionUser,
   startSession,
   storeCopy,
   storedPredecessor,
+  TOKEN,
   watchPosition,
 } from "../../test/native/session-harness";
 import { nativePeriods } from "../native/clock";
+import type { NativeGapReport, NativeHost } from "../native/host";
 import { randomId128 } from "../native/ids";
 import type { AgentStreamControl, NativeSession } from "../native/session";
 
-// Cases (2) and (3) of the withheld-and-term check on the three-server cluster with the real
+// Cases (2), (3) and (4) of the withheld-and-term check on the three-server cluster with the real
 // ENVOY_MAILBOXES republish, the catch-up service (test/native/catchup-service.ts) and a host
 // stand-in that records each call: a term marker that fan-out stores, built by the contracts'
 // marker builder with kind term and an Envoy-Mailbox-Predecessor naming the subject's last copy,
@@ -56,7 +71,12 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 // sent; a term marker under another mailbox_stream_id is dropped as a copy of another identity
 // is, and moves no position; a live copy whose Envoy-Mailbox-Predecessor does not parse is
 // dropped and counted before any catch-up read, reaches no host and moves no position, and a copy
-// with no such header is taken. Run it alone:
+// with no such header is taken. In (4) an inherited read of a same-principal predecessor's
+// mailbox sends a retention gap item in the place of a copy that is not the successor's, after a
+// missing copy its predecessor header names: the host is told the gap once within a run, the
+// predecessor's progress passes the item only after the host's applied, and a run stopped between
+// that answer and catch-up's storing of the progress tells it again, answered already-applied.
+// Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 src/__tests__/native-term-marker.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -70,13 +90,54 @@ const periods = nativePeriods({ heartbeatMs: DAY_MS, presenceMs: DAY_MS });
 const TERM = sessionUser("sess-term-live");
 const OTHER = sessionUser("sess-term-other-identity");
 const UNPARSED = sessionUser("sess-term-unparsed");
+/** Case (4)'s periods: a host retry past the next heartbeat and short of the one after, so one
+ *  tail check falls inside the host's wait, and no presence put. */
+const GAP_ITEM_PERIODS = nativePeriods({
+  heartbeatMs: 60_000,
+  presenceMs: DAY_MS,
+  hostRetryMs: 90_000,
+});
+/** Case (4)'s token, whose scope lets the service judge a predecessor's copy inheritable: the
+ *  contracts' scope predicate permits a project the token names only under a person, consented,
+ *  named or public scope. */
+const PREDECESSOR_TOKEN: TokenAnswer = { ...TOKEN, scope: "person" };
+const SUCCESSOR: NativeSessionUser = {
+  sid: "sess-term-successor",
+  ctx: tokenAnswerContextId(PREDECESSOR_TOKEN, "sess-term-successor"),
+};
+const RESTARTED: NativeSessionUser = {
+  sid: "sess-term-restarted",
+  ctx: tokenAnswerContextId(PREDECESSOR_TOKEN, "sess-term-restarted"),
+};
+/** Predecessors: mailboxes of sessions of the same principal, which hold no user of their own. */
+const PRED_SUCCESSOR = sessionUser("sess-term-pred-successor");
+const PRED_RESTARTED = sessionUser("sess-term-pred-restarted");
+/** The origin of a predecessor's copy that is not the successor's: a team topic, never the
+ *  predecessor's direct mail. */
+const NOT_FOR_SUCCESSOR = "notifications.team.alpha";
+
+/** Moves `clock` to the next heartbeat of GAP_ITEM_PERIODS and no further. */
+function heartbeat(clock: DrivenClock): void {
+  const due = clock.pending().find((timer) => timer.ms === GAP_ITEM_PERIODS.heartbeatMs);
+  if (due === undefined) throw new Error("no heartbeat is armed");
+  clock.advance(due.dueAt - clock.now());
+}
+
+/** One run of a case (4) session: its clock, its host stand-in, and the switch that closes it
+ *  from inside the stand-in's `applied` to the predecessor's gap. */
+interface GapItemRun {
+  readonly clock: DrivenClock;
+  readonly stand: HostStandIn;
+  readonly session: NativeSession;
+  readonly stop: { onApplied: boolean };
+}
 
 (nativeClusterEnabled ? catchupGate.describe : describe.skip)(
   "a session mailbox's term marker and predecessor header",
   () => {
     const service = catchupService(clusterDirectory);
     const cluster = nativeCluster(clusterDirectory, {
-      sessions: [TERM, OTHER, UNPARSED],
+      sessions: [TERM, OTHER, UNPARSED, SUCCESSOR, RESTARTED],
       catchup: service,
     });
     const sessions: NativeSession[] = [];
@@ -275,6 +336,240 @@ const UNPARSED = sessionUser("sess-term-unparsed");
         (p) => p.mailbox_seq === next.seq
       );
       expect(shown(run.host, UNPARSED.sid)).toEqual([first.digest, next.digest]);
+    });
+
+    /** Case (4)'s run of `user`'s session under PREDECESSOR_TOKEN, once its context passed its
+     *  activation point and its requests were answered, with a host stand-in on `directory`,
+     *  whose record outlives the run, behind a host that closes the session from inside the
+     *  stand-in's `applied` to a report of `mailbox`'s gap once `stop.onApplied` is set. */
+    async function gapItemRun(
+      user: NativeSessionUser,
+      directory: string,
+      mailbox: string
+    ): Promise<GapItemRun> {
+      const clock = drivenClock(START_MS);
+      const stand = hostStandIn({ directory, now: () => clock.now() });
+      const stop = { onApplied: false };
+      let session: NativeSession | undefined;
+      const host: NativeHost & Minter = {
+        handle: (copy) => stand.handle(copy),
+        async reportGap(gap) {
+          const outcome = await stand.reportGap(gap);
+          const ofMailbox = gap.mailbox === "session" && gap.subject === mailbox;
+          if (stop.onApplied && ofMailbox && outcome === "applied") void session?.close();
+          return outcome;
+        },
+        contextIsNew: (sid, ctx, seen) => stand.contextIsNew(sid, ctx, seen),
+        waitsForNewerReader: (copy) => stand.waitsForNewerReader(copy),
+        withheldCopies: (sid, ctx, count) => stand.withheldCopies(sid, ctx, count),
+        follows: () => stand.follows(),
+        mint: (sid) => stand.mint(sid),
+      };
+      session = await startSession({
+        cluster,
+        user,
+        clock,
+        host,
+        periods: GAP_ITEM_PERIODS,
+        token: PREDECESSOR_TOKEN,
+      });
+      sessions.push(session);
+      await positionWhen(harness, user, "the context activated", (p) => p.read_seq > 0);
+      await requestsAnswered(clock, GAP_ITEM_PERIODS);
+      return { clock, stand, session, stop };
+    }
+
+    /** Case (4)'s mailbox of `predecessor`, whose chain names it gone for `user` from now on:
+     *  copy 30, `user`'s, then 31 and 32, which are not, 32's `Envoy-Mailbox-Predecessor` naming 31
+     *  with time 0, each stored before the link's end an hour on. The first inherited read hands
+     *  the host copy 30, and the next tail check has catch-up store the progress at 30. */
+    async function gapItemMailbox(
+      run: GapItemRun,
+      user: NativeSessionUser,
+      predecessor: NativeSessionUser
+    ) {
+      const c30 = await storeCopy(cluster, harness, predecessor, { label: `${user.sid}-30` });
+      const c31 = await storeCopy(cluster, harness, predecessor, {
+        label: `${user.sid}-31`,
+        originSubject: NOT_FOR_SUCCESSOR,
+      });
+      const c32 = await storeCopy(cluster, harness, predecessor, {
+        label: `${user.sid}-32`,
+        originSubject: NOT_FOR_SUCCESSOR,
+        predecessor: { seq: BigInt(c31.seq), unixMs: 0n },
+      });
+      await service.chains.set(user.sid, [
+        {
+          Successor: user.sid,
+          Predecessor: predecessor.sid,
+          EffectiveEnd: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          State: "gone",
+        },
+      ]);
+      heartbeat(run.clock);
+      await until("copy 30 shown", () => shown(run.stand, user.sid).includes(c30.digest));
+      await requestsAnswered(run.clock, GAP_ITEM_PERIODS);
+      heartbeat(run.clock);
+      await until(
+        "the progress at copy 30 stored",
+        async () =>
+          (await predecessorProgressOf(harness, user, predecessor.sid))?.progress.progress ===
+          c30.seq
+      );
+      return { c30, c31, c32 };
+    }
+
+    /** The retention gap report of the gap item at `seq` of `predecessor`'s mailbox. */
+    async function gapItemReport(
+      user: NativeSessionUser,
+      predecessor: NativeSessionUser,
+      seq: number
+    ): Promise<NativeGapReport> {
+      return {
+        session: user.sid,
+        mailbox: "session",
+        subject: sessionMailboxSubject(predecessor.sid, predecessor.ctx),
+        mailboxStreamId: await cluster.mailboxStreamId(),
+        kind: "retention",
+        firstSeq: BigInt(seq),
+        reload: [],
+      };
+    }
+
+    /** The reports of `predecessor`'s mailbox's gaps `stand` was called with, in order. */
+    function told(stand: HostStandIn, predecessor: NativeSessionUser): NativeGapReport[] {
+      const mailbox = sessionMailboxSubject(predecessor.sid, predecessor.ctx);
+      return stand.reports().filter((gap) => gap.mailbox === "session" && gap.subject === mailbox);
+    }
+
+    /** The progress of `predecessor` that `user`'s tail checks and inherited reads reported. */
+    function reportedOf(log: RequestLog, predecessor: NativeSessionUser): bigint[] {
+      return progressReports(log)
+        .flat()
+        .filter(({ session }) => session === predecessor.sid)
+        .map(({ last_seq }) => last_seq);
+    }
+
+    // The catch-up service this branch runs answers predecessor_mail only for a copy the
+    // successor may inherit, and its inherited read sends no gap item, so (4) never reaches the
+    // library.
+    test.todo("(4) waits for a #9133 head whose tail check offers a predecessor's due retention gap and whose inherited read sends its gap item: the item at 32 in the place of copy 32, after copy 31 left the mailbox, is told once as a retention gap of the predecessor's mailbox, answered wait and then applied; the read inside the wait sends it again and gets no second report, and the progress passes 32 only after applied", async () => {
+      const { sid } = SUCCESSOR;
+      const mailbox = sessionMailboxSubject(PRED_SUCCESSOR.sid, PRED_SUCCESSOR.ctx);
+      const log = await requestLog(cluster, harness, SUCCESSOR);
+      try {
+        const run = await gapItemRun(SUCCESSOR, hostDirectory(), mailbox);
+        const { c30, c31, c32 } = await gapItemMailbox(run, SUCCESSOR, PRED_SUCCESSOR);
+        const item = await gapItemReport(SUCCESSOR, PRED_SUCCESSOR, c32.seq);
+        const jsm = await jetstreamManager(harness, { checkAPI: false });
+        await jsm.streams.deleteMessage(ENVOY_MAILBOXES_STREAM, c31.seq);
+        run.stand.answerReports(["wait"]);
+        await requestsAnswered(run.clock, GAP_ITEM_PERIODS);
+        heartbeat(run.clock);
+        await until("the gap item told", () => told(run.stand, PRED_SUCCESSOR).length === 1);
+        expect(told(run.stand, PRED_SUCCESSOR)).toEqual([item]);
+        expect(answered(run.stand, sid, gapKey(item))).toEqual(["wait"]);
+        await until("the host's retry armed", () =>
+          run.clock.pending().some((timer) => timer.ms === GAP_ITEM_PERIODS.hostRetryMs)
+        );
+
+        // Inside the wait: the tail check still offers the gap, and the next inherited read
+        // sends the item again.
+        await requestsAnswered(run.clock, GAP_ITEM_PERIODS);
+        heartbeat(run.clock);
+        const reads = () =>
+          service.requestsOf("inherited", SUCCESSOR).filter((read) => read.answer !== undefined);
+        await until("the item sent again inside the wait", () => reads().length === 3);
+        expect(decodeCatchup("CatchupInheritedAnswer", reads()[2]?.answer as string)).toMatchObject(
+          { result: { covered: [{ session: PRED_SUCCESSOR.sid, last_seq: BigInt(c32.seq) }] } }
+        );
+        const inside = service.requestsOf("tail", SUCCESSOR).at(-1);
+        expect(decodeCatchup("CatchupTailAnswer", inside?.answer as string)).toMatchObject({
+          result: { predecessor_mail: true },
+        });
+        expect(
+          (await predecessorProgressOf(harness, SUCCESSOR, PRED_SUCCESSOR.sid))?.progress.progress
+        ).toBe(c30.seq);
+        expect(told(run.stand, PRED_SUCCESSOR)).toHaveLength(1);
+
+        const retry = run.clock
+          .pending()
+          .find((timer) => timer.ms === GAP_ITEM_PERIODS.hostRetryMs);
+        if (retry === undefined) throw new Error("the host's retry is not armed");
+        run.clock.advance(retry.dueAt - run.clock.now());
+        await until(
+          "the retry answered",
+          () => answered(run.stand, sid, gapKey(item)).length === 2
+        );
+        await requestsAnswered(run.clock, GAP_ITEM_PERIODS);
+        heartbeat(run.clock);
+        await until(
+          "the progress past 32 stored",
+          async () =>
+            (await predecessorProgressOf(harness, SUCCESSOR, PRED_SUCCESSOR.sid))?.progress
+              .progress === c32.seq
+        );
+        expect(answered(run.stand, sid, gapKey(item))).toEqual(["wait", "applied"]);
+        expect(told(run.stand, PRED_SUCCESSOR)).toEqual([item, item]);
+        expect(shown(run.stand, sid)).toEqual([c30.digest]);
+        expect(reportedOf(log, PRED_SUCCESSOR)).toEqual([BigInt(c30.seq), BigInt(c32.seq)]);
+      } finally {
+        log.stop();
+      }
+    });
+
+    test.todo("(4) restarted, waits for a #9133 head whose tail check offers a predecessor's due retention gap and whose inherited read sends its gap item: the library stopped from inside the host's applied to the item at 32 leaves catch-up's stored progress at 30; the session's new run tells the gap again with the same fields, the host answers already-applied and shows nothing new, and the progress then passes 32", async () => {
+      const { sid } = RESTARTED;
+      const mailbox = sessionMailboxSubject(PRED_RESTARTED.sid, PRED_RESTARTED.ctx);
+      const directory = hostDirectory();
+      const log = await requestLog(cluster, harness, RESTARTED);
+      try {
+        const first = await gapItemRun(RESTARTED, directory, mailbox);
+        const { c30, c31, c32 } = await gapItemMailbox(first, RESTARTED, PRED_RESTARTED);
+        const item = await gapItemReport(RESTARTED, PRED_RESTARTED, c32.seq);
+        const jsm = await jetstreamManager(harness, { checkAPI: false });
+        await jsm.streams.deleteMessage(ENVOY_MAILBOXES_STREAM, c31.seq);
+        first.stop.onApplied = true;
+        await requestsAnswered(first.clock, GAP_ITEM_PERIODS);
+        heartbeat(first.clock);
+        const end = await settled(
+          "the first run closed from inside the host's applied",
+          first.session.ended
+        );
+        expect(end.reason).toBe("closed");
+        sessions.splice(sessions.indexOf(first.session), 1);
+        expect(told(first.stand, PRED_RESTARTED)).toEqual([item]);
+        expect(answered(first.stand, sid, gapKey(item))).toEqual(["applied"]);
+        expect(
+          (await predecessorProgressOf(harness, RESTARTED, PRED_RESTARTED.sid))?.progress.progress
+        ).toBe(c30.seq);
+        expect(reportedOf(log, PRED_RESTARTED)).toEqual([BigInt(c30.seq)]);
+
+        const second = await gapItemRun(RESTARTED, directory, mailbox);
+        await until(
+          "the new run's report answered",
+          () => answered(second.stand, sid, gapKey(item)).length === 2
+        );
+        expect(told(second.stand, PRED_RESTARTED)).toEqual([item]);
+        expect(answered(second.stand, sid, gapKey(item))).toEqual(["applied", "already-applied"]);
+        expect(
+          second.stand
+            .events()
+            .filter((event) => event.key === gapKey(item) && event.step === "effect")
+        ).toHaveLength(1);
+        expect(shown(second.stand, sid)).toEqual([c30.digest]);
+        await requestsAnswered(second.clock, GAP_ITEM_PERIODS);
+        heartbeat(second.clock);
+        await until(
+          "the progress past 32 stored",
+          async () =>
+            (await predecessorProgressOf(harness, RESTARTED, PRED_RESTARTED.sid))?.progress
+              .progress === c32.seq
+        );
+        expect(reportedOf(log, PRED_RESTARTED).at(-1)).toBe(BigInt(c32.seq));
+      } finally {
+        log.stop();
+      }
     });
   }
 );

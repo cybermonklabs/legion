@@ -610,8 +610,17 @@ A host hands `startNativeSession` a `NativeHost`: `handle(copy)` shows and recor
 through the host's durable record and answers `applied`, `already-applied` or `wait`, only once
 that record is durable; the library has up to 16 such calls of the context's own copies out at
 once, started in stored order, writes their positions in that order, and after a `wait` starts no
-later copy until the retry period, when it calls again from the waiting copy. `reportGap(gap)`
-does the same for a gap; its `reload` field does not make lost agent mail readable from Dispatch.
+later copy until the retry period, when it calls again from the waiting copy. One inherited read
+can go out while the host waits, and no other until the host takes an item, so a same-principal
+predecessor's copy answered `wait` can come again in it and get a second `handle` call, which the
+record answers `already-applied`.
+`reportGap(gap)` does the same for a gap; its `reload` field does not make lost agent mail readable
+from Dispatch. A predecessor's retention gap item, which an inherited read sends in the place of
+that predecessor's copy that is not this session's, is reported once within a run as a
+`retention` gap of the predecessor's mailbox at the item's sequence, and the predecessor's progress
+passes it only after `applied` or `already-applied`; a run that stopped before catch-up stored
+that progress reports it again, with the same fields, and the host's record answers
+`already-applied`.
 A context's gap, a challenge's report or a `context_unknown` marker's, names the context (`ctx`)
 and the record key the host keeps it under (`recordKey`), and `context_retired` the retirement's
 sequence and stream; a challenge's report that answers `wait`, throws or is not answered within
@@ -624,14 +633,10 @@ and the host records the begun registration before it answers so; `known` has th
 record in that run is over the one that registration wrote, which a commit catch-up refused leaves
 standing: the library asks nothing, reports nothing and registers again acknowledging it. A later
 run remembers none of it and asks again.
-`refusedCopies(session, ctx, marker)` shows and records a session mailbox's refusal marker, fan-out's
-count of the copies to that mailbox it refused, with the mailbox subject, the marker id the library
-computes, the count, the first and latest refusal times and the limit, and answers as `handle`
-does; the position, or a predecessor's progress, passes the marker only once it answered
-`applied` or `already-applied`. `withheldCopies(session, ctx, count)` is told how many `withheld`
-gap items one catch-up request's frames held, in the place of copies whose project the context's
-token no longer lists. `waitsForNewerReader(copy)` is told of a copy that waits for a newer reader,
-and `follows()` names the topics the context's first registration takes as its follow set. The
+`withheldCopies(session, ctx, count)` is told how many `withheld` gap items one catch-up request's
+frames held, in the place of copies whose project the context's token no longer lists.
+`waitsForNewerReader(copy)` is told of a copy that waits for a newer reader, and `follows()` names
+the topics the context's first registration takes as its follow set. The
 rest of `NativeSessionOptions` is the session id, the decoded token answer (`decodeTokenAnswer`), the
 connection's servers and credential, the clock, the periods, the random source, the live buffer's
 bound, the presence metadata, the handler of agent-stream control messages

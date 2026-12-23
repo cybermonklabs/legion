@@ -3,7 +3,6 @@ import {
   AGENT_INPUT_REFUSED,
   agentInputSubject,
   decodeCatchup,
-  type PredecessorSeq,
   predecessorProgressKeySubject,
   sessionLiveSubject,
   sessionMailboxSubject,
@@ -33,8 +32,14 @@ import { type ConnectionGate, connectionGate } from "../../test/native/connectio
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { catchupFrame, republished } from "../../test/native/frame-builders";
 import { writeGenerationKey } from "../../test/native/generation-key";
-import { answered, type HostStandIn, hostStandIn, shown } from "../../test/native/host-stand-in";
-import { type RequestLog, requestLog } from "../../test/native/request-log";
+import {
+  answered,
+  gapKey,
+  type HostStandIn,
+  hostStandIn,
+  shown,
+} from "../../test/native/host-stand-in";
+import { progressReports, type RequestLog, requestLog } from "../../test/native/request-log";
 import {
   clusterHooks,
   fence,
@@ -48,7 +53,8 @@ import {
   storeCopy,
   TOKEN,
 } from "../../test/native/session-harness";
-import { nativePeriods } from "../native/clock";
+import { type NativePeriods, nativePeriods } from "../native/clock";
+import type { HandleOutcome, NativeGapReport, NativeHost } from "../native/host";
 import type { AgentStreamControl, NativeSession } from "../native/session";
 
 // Predecessor mail on the three-server cluster: a heartbeat tail check that finds a predecessor
@@ -56,12 +62,15 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 // predecessor's copies in catch-up frames of that pending request, after the context's
 // activation as before it, page by page, and after a restart; a refused inherited copy goes to
 // the dead-letter intake and the progress the library reports passes it only once the intake
-// acknowledged it. The rows after activation and of the refused copy run on the catch-up service
-// (test/native/catchup-service.ts), whose chain reader names the predecessor gone once its copies
-// are stored; the service answers each request itself, so a row that keeps the intake's answer
-// out holds the session's dead letter, or loses its answer, on the session's connection
-// (`connectionGate`). The paged read runs on the catch-up stand-in, in a cluster of its own. Run
-// it alone:
+// acknowledged it; an inherited read goes while the host waits on a predecessor's copy, one until
+// the host takes an item, so the copy it brings again is handled a second time, which the host
+// answers already-applied; and a predecessor's retention gap item is told once within a run and
+// passed only after the host's answer, told again by a run that stopped before its progress was
+// stored. The rows on the catch-up service (test/native/catchup-service.ts), whose chain reader
+// names the predecessor gone once its copies are stored, are the ones of copies after activation;
+// the service answers each request itself, so a row that keeps the intake's answer out holds the
+// session's dead letter, or loses its answer, on the session's connection (`connectionGate`). The
+// paged read and the gap item run on the catch-up stand-in, in a cluster of its own. Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-inherited-read.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -71,6 +80,13 @@ const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing(
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A heartbeat a row moves the clock to, well inside R, and no presence put. */
 const periods = nativePeriods({ heartbeatMs: 60_000, presenceMs: DAY_MS });
+/** The row of a predecessor's copy answered `wait`: a host retry past the next two heartbeats and
+ *  short of the third, so two tail checks fall inside the wait. */
+const WAIT_PERIODS = nativePeriods({
+  heartbeatMs: 60_000,
+  presenceMs: DAY_MS,
+  hostRetryMs: 150_000,
+});
 
 /** The token of the rows on the catch-up service, whose scope lets the service judge a
  *  predecessor's copies inheritable: the contracts' scope predicate permits a project the token
@@ -85,11 +101,20 @@ const RESTART: NativeSessionUser = {
   sid: "sess-inherit-restart",
   ctx: tokenAnswerContextId(PREDECESSOR_TOKEN, "sess-inherit-restart"),
 };
+const WAITED: NativeSessionUser = {
+  sid: "sess-inherit-waited",
+  ctx: tokenAnswerContextId(PREDECESSOR_TOKEN, "sess-inherit-waited"),
+};
+const GAP_TOLD = sessionUser("sess-inherit-gap-told");
+const GAP_RESTARTED = sessionUser("sess-inherit-gap-restarted");
 /** Predecessors: mailboxes of sessions of the same principal, which hold no user of their own. */
 const PRED_AFTER = sessionUser("sess-inherit-pred-after");
 const PRED_FIRST = sessionUser("sess-inherit-pred-first");
 const PRED_ZERO = sessionUser("sess-inherit-pred-zero");
 const PRED_RESTART = sessionUser("sess-inherit-pred-restart");
+const PRED_WAITED = sessionUser("sess-inherit-pred-waited");
+const PRED_GAP_TOLD = sessionUser("sess-inherit-pred-gap-told");
+const PRED_GAP_RESTARTED = sessionUser("sess-inherit-pred-gap-restarted");
 
 /** What a row's session is: its driven clock, its host and the controls it took, and a probe that
  *  throws once the session stopped, so a wait on it ends at once. */
@@ -102,28 +127,48 @@ interface Begun {
 }
 
 /** `user`'s session on `cluster`, on a driven clock with a host on `directory`, under `token`
- *  (TOKEN unless given) and through `gate` where one is given; `sessions` holds it for the
- *  teardown. */
+ *  (TOKEN unless given), `periods` (the file's unless given) and through `gate` where one is
+ *  given; `sessions` holds it for the teardown. Where `closeOn` is given, the host closes the
+ *  session from inside a gap report's answer that `closeOn` picks, before the library takes it. */
 async function beginOn(
   cluster: NativeCluster,
   sessions: NativeSession[],
   user: NativeSessionUser,
   directory: string,
-  options: { readonly token?: TokenAnswer; readonly gate?: ConnectionGate } = {}
+  options: {
+    readonly token?: TokenAnswer;
+    readonly gate?: ConnectionGate;
+    readonly periods?: NativePeriods;
+    readonly closeOn?: (gap: NativeGapReport, outcome: HandleOutcome) => boolean;
+  } = {}
 ): Promise<Begun> {
   const clock = drivenClock(START_MS);
   const host = hostStandIn({ directory, now: () => clock.now() });
   const controls: AgentStreamControl[] = [];
+  const { closeOn } = options;
+  let started: NativeSession | undefined;
+  const handed: NativeHost =
+    closeOn === undefined
+      ? host
+      : {
+          ...host,
+          async reportGap(gap) {
+            const outcome = await host.reportGap(gap);
+            if (closeOn(gap, outcome)) void started?.close();
+            return outcome;
+          },
+        };
   const session = await startSession({
     cluster,
     user,
     clock,
-    host,
-    periods,
+    host: handed,
+    periods: options.periods ?? periods,
     controls,
     ...(options.token === undefined ? {} : { token: options.token }),
     ...(options.gate === undefined ? {} : { connect: options.gate.connect }),
   });
+  started = session;
   sessions.push(session);
   let stopped: string | undefined;
   void session.ended.then((end) => {
@@ -157,7 +202,7 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
   () => {
     const service = catchupService(clusterDirectory);
     const cluster = nativeCluster(clusterDirectory, {
-      sessions: [AFTER, RESTART],
+      sessions: [AFTER, RESTART, WAITED],
       catchup: service,
     });
     const sessions: NativeSession[] = [];
@@ -189,20 +234,6 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
           State: "gone",
         },
       ];
-    }
-
-    /** The progress reports `log`'s tail checks and inherited reads carried, in the order the
-     *  session sent them, the empty ones left out. */
-    function reports(log: RequestLog): (readonly PredecessorSeq[])[] {
-      return log.requests.flatMap(({ verb, data }) => {
-        const report =
-          verb === "tail"
-            ? decodeCatchup("CatchupTailRequest", data).progress
-            : verb === "inherited"
-              ? decodeCatchup("CatchupInheritedRequest", data).progress
-              : undefined;
-        return report === undefined || report.length === 0 ? [] : [report];
-      });
     }
 
     test("after the context's activation a tail check that offers predecessor mail sends an inherited read: the host gets P's copies in stream order, the same copy as a live frame and a catch-up frame of P's mailbox outside a pending read are dropped and counted, the next tail check reports P's last sequence, no position of the context's own moves, and the context's grant refuses a write of the progress key", async () => {
@@ -275,7 +306,9 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
         const kept = await predecessorProgressOf(harness, AFTER, PRED_AFTER.sid);
         return kept?.progress.progress === second.seq;
       });
-      expect(reports(log)).toEqual([[{ session: PRED_AFTER.sid, last_seq: BigInt(second.seq) }]]);
+      expect(progressReports(log)).toEqual([
+        [{ session: PRED_AFTER.sid, last_seq: BigInt(second.seq) }],
+      ]);
       const reportedBy = log.requests.filter(
         ({ verb, data }) =>
           verb === "tail" && decodeCatchup("CatchupTailRequest", data).progress !== undefined
@@ -355,7 +388,7 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
       expect(shownOf(run.host, RESTART, [r1.digest, r2.digest, r3.digest])).toEqual([r1.digest]);
       // The library stops right after it handled r1, before it reported that progress, while the
       // dead letter of r2 waits for its lost acknowledgement.
-      expect(reports(log)).toEqual([]);
+      expect(progressReports(log)).toEqual([]);
       sessions.splice(sessions.indexOf(run.session), 1);
       await run.session.close();
 
@@ -374,10 +407,12 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
       heartbeat(again.clock);
       await until("the heartbeat's report", () => {
         again.running();
-        return reports(log).length > 0;
+        return progressReports(log).length > 0;
       });
       // Until the intake acknowledges r2, the progress reported stops at r1.
-      expect(reports(log)).toEqual([[{ session: PRED_RESTART.sid, last_seq: BigInt(r1.seq) }]]);
+      expect(progressReports(log)).toEqual([
+        [{ session: PRED_RESTART.sid, last_seq: BigInt(r1.seq) }],
+      ]);
       const held = await readPosition(harness, RESTART);
       expect(holding.release("deadletter")).toBe(1);
       await until("r3 shown and its progress reported", async () => {
@@ -385,7 +420,7 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
         const kept = await predecessorProgressOf(harness, RESTART, PRED_RESTART.sid);
         return shown(again.host, sid).includes(r3.digest) && kept?.progress.progress === r3.seq;
       });
-      expect(reports(log).at(-1)).toEqual([
+      expect(progressReports(log).at(-1)).toEqual([
         { session: PRED_RESTART.sid, last_seq: BigInt(r3.seq) },
       ]);
       const letters = await deadLettersOf(harness, RESTART);
@@ -402,15 +437,98 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
       expect(await readPosition(harness, PRED_RESTART)).toBeUndefined();
       log.stop();
     });
+
+    test("a predecessor's copy the host answers wait is read again by an inherited read inside the wait: one read goes while the copy waits, the copy it brings again waits behind it and gets a second handle call, answered already-applied, a later tail check inside the wait brings it no third time, and the progress reported passes the copy once", async () => {
+      const { sid } = WAITED;
+      const log = await requestLog(cluster, harness, WAITED);
+      const { clock, host, running } = await beginOn(cluster, sessions, WAITED, hostDirectory(), {
+        token: PREDECESSOR_TOKEN,
+        periods: WAIT_PERIODS,
+      });
+      await positionWhen(
+        harness,
+        WAITED,
+        "the context activated",
+        (position) => position.read_seq > 0
+      );
+      await requestsAnswered(clock, WAIT_PERIODS);
+      const copy = await storeCopy(cluster, harness, PRED_WAITED, { label: "waited" });
+      host.holdCalls([copy.digest]);
+      await service.chains.set(sid, gone(WAITED, PRED_WAITED));
+      heartbeat(clock);
+      await until("the copy's first call held", () => {
+        running();
+        return host.heldCalls().includes(copy.digest);
+      });
+      host.holdCalls(false);
+      host.answerHeld(copy.digest, "wait");
+      await until("the host's retry armed", () =>
+        clock.pending().some((timer) => timer.ms === WAIT_PERIODS.hostRetryMs)
+      );
+      const inherited = () =>
+        service.requestsOf("inherited", WAITED).filter((request) => request.answer !== undefined);
+      expect(inherited()).toHaveLength(1);
+
+      await requestsAnswered(clock, WAIT_PERIODS);
+      heartbeat(clock);
+      await until("a second inherited read answered inside the wait", () => {
+        running();
+        return inherited().length === 2;
+      });
+      const [, again] = inherited();
+      expect(decodeCatchup("CatchupInheritedAnswer", again?.answer as string)).toMatchObject({
+        result: { covered: [{ session: PRED_WAITED.sid, last_seq: BigInt(copy.seq) }] },
+      });
+      expect(answered(host, sid, copy.digest)).toEqual(["wait"]);
+      expect(progressReports(log)).toEqual([]);
+
+      const tails = service.requestsOf("tail", WAITED).length;
+      await requestsAnswered(clock, WAIT_PERIODS);
+      heartbeat(clock);
+      await until("the next tail check inside the wait answered", () => {
+        running();
+        return service
+          .requestsOf("tail", WAITED)
+          .slice(tails)
+          .some((request) => request.answer !== undefined);
+      });
+
+      const retry = clock.pending().find((timer) => timer.ms === WAIT_PERIODS.hostRetryMs);
+      if (retry === undefined) throw new Error("the host's retry is not armed");
+      clock.advance(retry.dueAt - clock.now());
+      await until("the copy's calls after the retry answered", () => {
+        running();
+        return answered(host, sid, copy.digest).length >= 3;
+      });
+      expect(shownOf(host, WAITED, [copy.digest])).toEqual([copy.digest]);
+
+      await requestsAnswered(clock, WAIT_PERIODS);
+      heartbeat(clock);
+      await until("the progress past the copy stored", async () => {
+        running();
+        const kept = await predecessorProgressOf(harness, WAITED, PRED_WAITED.sid);
+        return kept?.progress.progress === copy.seq;
+      });
+      expect(progressReports(log)).toEqual([
+        [{ session: PRED_WAITED.sid, last_seq: BigInt(copy.seq) }],
+      ]);
+      expect(answered(host, sid, copy.digest)).toEqual(["wait", "applied", "already-applied"]);
+      log.stop();
+    });
   }
 );
 
 // The protocol check names a stand-in catch-up for its predecessor mail cases, the paged
-// inherited read among them, so this row keeps it.
+// inherited read among them, so this row keeps it. The withheld-and-term check's case (4) runs on
+// the catch-up service, whose inherited read in this branch sends no gap item; the two rows of
+// R8's library part, outside that check's cases, run a predecessor's retention gap item on the
+// stand-in (`gapItems`), so the library's handling of it runs where the service sends none.
 describe.skipIf(!nativeClusterEnabled)(
   "predecessor mail through the inherited read, on the catch-up stand-in",
   () => {
-    const cluster = nativeCluster(clusterDirectory, { sessions: [PAGED] });
+    const cluster = nativeCluster(clusterDirectory, {
+      sessions: [PAGED, GAP_TOLD, GAP_RESTARTED],
+    });
     const sessions: NativeSession[] = [];
     let harness: NatsConnection;
     let catchup: CatchupStandIn;
@@ -460,6 +578,167 @@ describe.skipIf(!nativeClusterEnabled)(
           .requestsOf("catchup", PAGED)
           .every((record) => record.request !== undefined && "read_seq" in record.request)
       ).toBe(true);
+    });
+
+    /** The retention gap report of the gap item at `seq` of `predecessor`'s mailbox, as `user`'s
+     *  context makes it. */
+    async function gapItemReport(
+      user: NativeSessionUser,
+      predecessor: NativeSessionUser,
+      seq: number
+    ): Promise<NativeGapReport> {
+      return {
+        session: user.sid,
+        mailbox: "session",
+        subject: sessionMailboxSubject(predecessor.sid, predecessor.ctx),
+        mailboxStreamId: await cluster.mailboxStreamId(),
+        kind: "retention",
+        firstSeq: BigInt(seq),
+        reload: [],
+      };
+    }
+
+    /** The reports of `predecessor`'s mailbox's gaps `host` was called with, in order. */
+    function told(host: HostStandIn, predecessor: NativeSessionUser): NativeGapReport[] {
+      const mailbox = sessionMailboxSubject(predecessor.sid, predecessor.ctx);
+      return host.reports().filter((gap) => gap.mailbox === "session" && gap.subject === mailbox);
+    }
+
+    /** The progress of `predecessor` that `log`'s tail checks and inherited reads reported. */
+    function reportedOf(log: RequestLog, predecessor: NativeSessionUser): bigint[] {
+      return progressReports(log)
+        .flat()
+        .filter(({ session }) => session === predecessor.sid)
+        .map(({ last_seq }) => last_seq);
+    }
+
+    test("R8, the library's part: a predecessor's retention gap item in an inherited read is told once within a run as a retention gap of that mailbox at its sequence, answered wait and then applied; the read inside the wait sends it again and gets no second report, and the progress passes it only after applied", async () => {
+      const { sid, ctx } = GAP_TOLD;
+      const log = await requestLog(cluster, harness, GAP_TOLD);
+      const { clock, host, running } = await beginOn(cluster, sessions, GAP_TOLD, hostDirectory(), {
+        periods: WAIT_PERIODS,
+      });
+      await positionWhen(harness, GAP_TOLD, "the context activated", (p) => p.read_seq > 0);
+      await requestsAnswered(clock, WAIT_PERIODS);
+      catchup.predecessors(sid, [PRED_GAP_TOLD.sid]);
+      const copy = await storeCopy(cluster, harness, PRED_GAP_TOLD, { label: "gap-told-copy" });
+      const placed = await storeCopy(cluster, harness, PRED_GAP_TOLD, { label: "gap-told-item" });
+      catchup.gapItems([placed.seq]);
+      const item = await gapItemReport(GAP_TOLD, PRED_GAP_TOLD, placed.seq);
+      host.answerReports(["wait"]);
+      heartbeat(clock);
+      await until("the gap item told", () => {
+        running();
+        return told(host, PRED_GAP_TOLD).length === 1;
+      });
+      expect(shownOf(host, GAP_TOLD, [copy.digest, placed.digest])).toEqual([copy.digest]);
+      expect(told(host, PRED_GAP_TOLD)).toEqual([item]);
+      expect(answered(host, sid, gapKey(item))).toEqual(["wait"]);
+      await until("the host's retry armed", () =>
+        clock.pending().some((timer) => timer.ms === WAIT_PERIODS.hostRetryMs)
+      );
+
+      await requestsAnswered(clock, WAIT_PERIODS);
+      heartbeat(clock);
+      await until("the item sent again inside the wait", () => {
+        running();
+        return catchup.requestsOf("inherited", GAP_TOLD).length === 2;
+      });
+      expect(catchup.predecessorProgress(sid, ctx, PRED_GAP_TOLD.sid)?.progress).toBe(copy.seq);
+      expect(told(host, PRED_GAP_TOLD)).toHaveLength(1);
+
+      const retry = clock.pending().find((timer) => timer.ms === WAIT_PERIODS.hostRetryMs);
+      if (retry === undefined) throw new Error("the host's retry is not armed");
+      clock.advance(retry.dueAt - clock.now());
+      await until("the retry answered", () => {
+        running();
+        return answered(host, sid, gapKey(item)).length === 2;
+      });
+      await requestsAnswered(clock, WAIT_PERIODS);
+      heartbeat(clock);
+      await until("the progress past the item stored", () => {
+        running();
+        return catchup.predecessorProgress(sid, ctx, PRED_GAP_TOLD.sid)?.progress === placed.seq;
+      });
+      expect(answered(host, sid, gapKey(item))).toEqual(["wait", "applied"]);
+      expect(told(host, PRED_GAP_TOLD)).toEqual([item, item]);
+      expect(reportedOf(log, PRED_GAP_TOLD)).toEqual([BigInt(copy.seq), BigInt(placed.seq)]);
+      log.stop();
+    });
+
+    test("R8, the library's part: a run stopped from inside the host's applied to a predecessor's retention gap item, before any request names it, leaves catch-up's progress below it; the session's new run tells it again with the same fields, answered already-applied with nothing shown again, and the progress then passes it", async () => {
+      const { sid, ctx } = GAP_RESTARTED;
+      const directory = hostDirectory();
+      const mailbox = sessionMailboxSubject(PRED_GAP_RESTARTED.sid, PRED_GAP_RESTARTED.ctx);
+      const log = await requestLog(cluster, harness, GAP_RESTARTED);
+      let armed = false;
+      const first = await beginOn(cluster, sessions, GAP_RESTARTED, directory, {
+        periods: WAIT_PERIODS,
+        closeOn: (gap, outcome) =>
+          armed && gap.mailbox === "session" && gap.subject === mailbox && outcome === "applied",
+      });
+      await positionWhen(harness, GAP_RESTARTED, "the context activated", (p) => p.read_seq > 0);
+      await requestsAnswered(first.clock, WAIT_PERIODS);
+      catchup.predecessors(sid, [PRED_GAP_RESTARTED.sid]);
+      const copy = await storeCopy(cluster, harness, PRED_GAP_RESTARTED, {
+        label: "gap-restarted-copy",
+      });
+      heartbeat(first.clock);
+      await until("the copy shown", () => {
+        first.running();
+        return shown(first.host, sid).includes(copy.digest);
+      });
+      await requestsAnswered(first.clock, WAIT_PERIODS);
+      heartbeat(first.clock);
+      await until(
+        "the progress at the copy stored",
+        () => catchup.predecessorProgress(sid, ctx, PRED_GAP_RESTARTED.sid)?.progress === copy.seq
+      );
+      const placed = await storeCopy(cluster, harness, PRED_GAP_RESTARTED, {
+        label: "gap-restarted-item",
+      });
+      catchup.gapItems([placed.seq]);
+      const item = await gapItemReport(GAP_RESTARTED, PRED_GAP_RESTARTED, placed.seq);
+      armed = true;
+      await requestsAnswered(first.clock, WAIT_PERIODS);
+      heartbeat(first.clock);
+      const end = await settled(
+        "the first run closed from inside the host's applied",
+        first.session.ended
+      );
+      expect(end.reason).toBe("closed");
+      sessions.splice(sessions.indexOf(first.session), 1);
+      expect(told(first.host, PRED_GAP_RESTARTED)).toEqual([item]);
+      expect(answered(first.host, sid, gapKey(item))).toEqual(["applied"]);
+      expect(catchup.predecessorProgress(sid, ctx, PRED_GAP_RESTARTED.sid)?.progress).toBe(
+        copy.seq
+      );
+      expect(reportedOf(log, PRED_GAP_RESTARTED)).toEqual([BigInt(copy.seq)]);
+
+      const second = await beginOn(cluster, sessions, GAP_RESTARTED, directory, {
+        periods: WAIT_PERIODS,
+      });
+      await until("the new run's report answered", () => {
+        second.running();
+        return answered(second.host, sid, gapKey(item)).length === 2;
+      });
+      expect(told(second.host, PRED_GAP_RESTARTED)).toEqual([item]);
+      expect(answered(second.host, sid, gapKey(item))).toEqual(["applied", "already-applied"]);
+      expect(
+        second.host
+          .events()
+          .filter((event) => event.key === gapKey(item) && event.step === "effect")
+      ).toHaveLength(1);
+      expect(shown(second.host, sid)).toEqual([copy.digest]);
+      await requestsAnswered(second.clock, WAIT_PERIODS);
+      heartbeat(second.clock);
+      await until("the progress past the item stored", () => {
+        second.running();
+        return (
+          catchup.predecessorProgress(sid, ctx, PRED_GAP_RESTARTED.sid)?.progress === placed.seq
+        );
+      });
+      log.stop();
     });
   }
 );

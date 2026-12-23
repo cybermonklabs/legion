@@ -1,4 +1,8 @@
-import { ENVOY_CATCHUP_PREFIX } from "@legion/contracts/envoy-native";
+import {
+  decodeCatchup,
+  ENVOY_CATCHUP_PREFIX,
+  type PredecessorSeq,
+} from "@legion/contracts/envoy-native";
 import type { NatsConnection, Subscription } from "@nats-io/nats-core";
 import type { NativeCluster, NativeSessionUser } from "./cluster";
 
@@ -46,4 +50,18 @@ export async function requestLog(
     verbs: () => requests.map((request) => request.verb),
     stop: () => subscription.unsubscribe(),
   };
+}
+
+/** The progress reports `log`'s tail checks and inherited reads carried, in the order the session
+ *  sent them, the empty ones left out. */
+export function progressReports(log: RequestLog): (readonly PredecessorSeq[])[] {
+  return log.requests.flatMap(({ verb, data }) => {
+    const report =
+      verb === "tail"
+        ? decodeCatchup("CatchupTailRequest", data).progress
+        : verb === "inherited"
+          ? decodeCatchup("CatchupInheritedRequest", data).progress
+          : undefined;
+    return report === undefined || report.length === 0 ? [] : [report];
+  });
 }

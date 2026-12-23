@@ -1166,7 +1166,6 @@ const UNREACHED_HOST: NativeHost = {
   follows: async () => [],
   waitsForNewerReader: () => {},
   withheldCopies: () => {},
-  refusedCopies: async () => "applied",
   contextIsNew: async () => "known",
 };
 

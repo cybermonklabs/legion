@@ -2,7 +2,6 @@ import type { IssueReloadHint } from "@legion/contracts";
 import type {
   CATCHUP_GAP_KINDS,
   NativeOrigin,
-  RefusalLimit,
   ROLE_GAP_KINDS,
   SESSION_GAP_KINDS,
 } from "@legion/contracts/envoy-native";
@@ -94,6 +93,8 @@ export type NativeGapReport =
       readonly identity: RoleGapIdentity;
       readonly reload: NativeReloadState;
     }
+  /** A gap of a session mailbox the context reads, or of a same-principal predecessor's mailbox
+   *  whose retention gap item an inherited read brought, which the library tells once a run. */
   | {
       readonly session: string;
       readonly mailbox: "session";
@@ -101,7 +102,7 @@ export type NativeGapReport =
       readonly mailboxStreamId: string;
       readonly kind: SessionMailboxGapKind;
       /** The first mailbox sequence the gap covers: a catch-up answer's `first_seq`, or a stored
-       *  gap marker's own sequence. */
+       *  gap marker's or a predecessor's gap item's own sequence. */
       readonly firstSeq: bigint;
       readonly reload: NativeReloadState;
     }
@@ -155,25 +156,6 @@ export interface NativeNewerFormatCopy {
   readonly replay: boolean;
 }
 
-/**
- * A refusal marker of a session mailbox, the context's own or a same-principal predecessor's that
- * the inherited read brings: how many copies to it fan-out refused since the session last handled
- * such a marker there, the times of the first and the latest of them in milliseconds since the
- * Unix epoch, and the limit the latest hit. It lists no refused copy.
- */
-export interface NativeRefusalMarker {
-  /** The marker id, `fanoutMarkerId` of its kind, its mailbox subject, its count and its first
-   *  time, which the library computes from the frame, so a republished frame and a catch-up frame
-   *  give the same one. It names the marker and is no record key. */
-  readonly id: string;
-  /** The mailbox the refused copies were for. */
-  readonly subject: string;
-  readonly count: bigint;
-  readonly firstMs: bigint;
-  readonly lastMs: bigint;
-  readonly limit: RefusalLimit;
-}
-
 /** The host's side of the native library. */
 export interface NativeHost {
   /** Shows and records one copy, keyed by `copy.session` and `copy.publicationDigest`. */
@@ -198,13 +180,6 @@ export interface NativeHost {
    *  nothing after it in its own order, its role mailbox's for a role copy and else the context's,
    *  reaches the host until one reads it; a replay holds up nothing. */
   waitsForNewerReader(copy: NativeNewerFormatCopy): void;
-  /** Shows and records the refusals one refusal marker counts, as `reportGap` does a gap, keyed by
-   *  `session`, the marker's mailbox subject and its first time, never by the mailbox's stream
-   *  identity: `already-applied` where the record holds that marker with a count at least as large
-   *  and a last time at least as late. The library writes no receipt for it: the position, or the
-   *  inherited read's progress for a predecessor's mailbox, passes the marker only on `applied` or
-   *  `already-applied`, and a call that throws is asked again as a `wait` is. */
-  refusedCopies(session: string, ctx: string, marker: NativeRefusalMarker): Promise<HandleOutcome>;
   /** Tells the host, once for each catch-up request whose frames held any, how many `withheld`
    *  gap items stood in the place of copies of context `ctx`'s own mailbox that catch-up withheld,
    *  since the context's token no longer lists their project. It is no gap report and names no

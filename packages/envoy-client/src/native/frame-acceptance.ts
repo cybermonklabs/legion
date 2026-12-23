@@ -71,16 +71,12 @@ import { checkSequence } from "./sequence";
  * `Envoy-Mailbox-Predecessor`, read only through the contracts' `parseMailboxPredecessor`, the
  * message that header names must be at or below the release position too; a value the parser
  * refuses drops and counts the frame as soon as it arrives, so it moves no position and starts no
- * read. A refusal marker carries no such header and no record names it there: the copy after it
- * names the record before it, and on the republish its `Nats-Last-Sequence` is the marker's
- * sequence while the marker stands or the marker's own once fan-out deleted it, each at or below
- * the release position the marker left, so the marker is never the chain's tip. A replay frame is
- * given as a replay and moves no position. A full buffer discards every frame it holds, each
- * counted, and ends the attempt, so the session asks again from its durable position, which loses
- * no stored copy. A role mailbox's frame it discards stays stored too: once a tail answer decides
- * that frame's identity as it would have decided the frame, the role adapter is told of the last
- * such frame of the held identity in each mailbox (`role_discarded`) and reads that mailbox on
- * past it.
+ * read. A replay frame is given as a replay and moves no position. A full buffer discards every
+ * frame it holds, each counted, and ends the attempt, so the session asks again from its durable
+ * position, which loses no stored copy. A role mailbox's frame it discards stays stored too: once
+ * a tail answer decides that frame's identity as it would have decided the frame, the role
+ * adapter is told of the last such frame of the held identity in each mailbox (`role_discarded`)
+ * and reads that mailbox on past it.
  *
  * A release position starts at the durable position the session hands in (the context's own
  * mailbox position) and moves as frames are released, so a frame is delivered after each earlier

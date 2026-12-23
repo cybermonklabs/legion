@@ -178,7 +178,6 @@ function recording(host: HostStandIn): {
       follows: () => host.follows(),
       waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
       withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),
-      refusedCopies: (session, ctx, marker) => host.refusedCopies(session, ctx, marker),
       contextIsNew: (session, ctx, seen) => host.contextIsNew(session, ctx, seen),
       mint: (session) => host.mint(session),
     },
@@ -316,7 +315,6 @@ function recording(host: HostStandIn): {
         follows: () => stand.follows(),
         waitsForNewerReader: (copy) => stand.waitsForNewerReader(copy),
         withheldCopies: (session, ctx, count) => stand.withheldCopies(session, ctx, count),
-        refusedCopies: (session, ctx, marker) => stand.refusedCopies(session, ctx, marker),
         contextIsNew: (session, ctx, seen) => stand.contextIsNew(session, ctx, seen),
         mint: (session) => stand.mint(session),
       };

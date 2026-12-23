@@ -185,7 +185,6 @@ const ROLE = "reviewer";
                   reportGap: (gap) => host.reportGap(gap),
                   waitsForNewerReader: (copy) => host.waitsForNewerReader(copy),
                   withheldCopies: (session, ctx, count) => host.withheldCopies(session, ctx, count),
-                  refusedCopies: (session, ctx, marker) => host.refusedCopies(session, ctx, marker),
                   contextIsNew: (session, ctx, seen) => host.contextIsNew(session, ctx, seen),
                   follows: () => host.follows(),
                 },

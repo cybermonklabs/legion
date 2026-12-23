@@ -21,12 +21,9 @@ import {
   type EnvoyContextCommitAnswer,
   encodeCatchup,
   FORGED_SOURCE_REASON,
-  fanoutMarkerId,
   gapChallengeRecordKey,
   gapLossRecordKey,
   type InheritedReadAnswer,
-  type MarkerRefusal,
-  type NativeFrame,
   type NativeHeaders,
   type NativeOrigin,
   type ProgressReport,
@@ -88,7 +85,6 @@ import {
   type HandleOutcome,
   type NativeGapReport,
   type NativeHost,
-  type NativeRefusalMarker,
   type NativeReloadState,
   sessionFrameGapReport,
 } from "./host";
@@ -176,27 +172,22 @@ import { wireText } from "./wire-text";
  *    a role copy's order is its role mailbox's, whose position the role service keeps, and any
  *    other copy's the context's own; a replay of one holds up nothing. Up to
  *    HANDLE_CALLS_IN_FLIGHT calls of the context's own order are out at once, its copies' handle
- *    calls and dead letters and its refusal markers'
- *    notices, started in stored order, and each item's position is written only after every item
- *    before it, so a refused copy's dead letter is durable before the position passes it; every
- *    other item, a role copy among them, goes alone. A gap goes alone with its report, whose
- *    reload list names the issue state of the follows applied when the report is made
- *    (`issueReloadHints`), and none for a role mailbox's gap; a replay moves no position. A
+ *    calls and dead letters, started in stored order, and each item's position is written only
+ *    after every item before it, so a refused copy's dead letter is durable before the position
+ *    passes it; every other item, a role copy among them, goes alone. A gap goes alone with its
+ *    report, whose reload list names the issue state of the follows applied when the report is
+ *    made (`issueReloadHints`), and none for a role mailbox's gap; a replay moves no position. A
  *    `withheld` gap item, in the place of a copy of the context's own mailbox that catch-up
  *    withheld, hands the host nothing: its position is written as `gap`, which passes it, and the
  *    host is told once for each catch-up read how many its frames held (`withheldCopies`). A
- *    refusal marker, which only a frame of ENVOY_MAILBOXES carries, goes to the host's
- *    `refusedCopies` under the marker id the library computes from the frame, and only once the
- *    host answered `applied` or `already-applied` does the position pass it, as `accounted`, with
- *    no receipt of its own; a notice that throws is asked again as a `wait` is. Any other marker
- *    of the context's own mailbox carries nothing for the host: no host call, and its position
- *    passes it as `accounted`. Once every frame a read brought is handled, a read that accounted
- *    for the mailbox through its tail moves the position as `accounted`: a merged read that ended
- *    before the activation point moves `read_seq` to that tail, past the copies the view
- *    excludes, and any read may move the watermark. After the host answers `wait` to an item, no
- *    later item starts and no position moves past it; once every later call is answered, which
- *    the host answers `wait` too, the items from that one on are handed over again in order after
- *    `hostRetryMs`.
+ *    marker of the context's own mailbox carries nothing for the host: no host call, and its
+ *    position passes it as `accounted`. Once every frame a read brought is handled, a read that
+ *    accounted for the mailbox through its tail moves the position as `accounted`: a merged read
+ *    that ended before the activation point moves `read_seq` to that tail, past the copies the
+ *    view excludes, and any read may move the watermark. After the host answers `wait` to an
+ *    item, no later item starts and no position moves past it; once every later call is answered,
+ *    which the host answers `wait` too, the items from that one on are handed over again in order
+ *    after `hostRetryMs`.
  *
  * A held role's claim (`holdRole`, or `roles` at the start) gives each project's handled position
  * and expiry floor to the role adapter (`RoleMailboxes`), never to the position writer. The adapter
@@ -255,19 +246,22 @@ import { wireText } from "./wire-text";
  *
  * A tail answer whose `predecessor_mail` is true makes the context send an inherited read, before
  * its activation point or after it alike, once no read of its own is outstanding and the host holds
- * no item of the context's own order queued, and again from the predecessor each page's answer
- * names to go on from (`next`).
+ * no item of the context's own order queued, or once while the drain waits out the host's `wait`,
+ * and again from the predecessor each page's answer names to go on from (`next`).
  * Its catch-up frames name a predecessor's mailbox, which the frame-acceptance machine takes only
  * for that pending request and in its chain. Each copy goes to the host in the order the chain
- * brought it, and a copy the host must never see to catch-up's dead-letter intake, as any copy,
- * and a refusal marker to the host's `refusedCopies` under that mailbox's subject; the
- * predecessor's progress then passes it, once the host's durable record holds it, the intake
- * acknowledged its refusal or the host answered the marker `applied` or `already-applied`, and no
- * position of the context's own moves: neither `read_seq` nor
- * `mailbox_seq` takes a predecessor's sequence, and catch-up, never the library, writes the
+ * brought it, and a copy the host must never see to catch-up's dead-letter intake, as any copy. A
+ * retention gap item, which catch-up sends in the place of a predecessor's copy that is not the
+ * context's after a copy the chain misses, goes to the host as a `retention` gap of that mailbox
+ * at the item's sequence, once within the run: a read that sends it again after the host answered
+ * gets no second report. The predecessor's progress then passes the item, once the host's durable
+ * record holds the copy, the intake acknowledged its refusal or the host answered the gap
+ * `applied` or `already-applied`, and no position of the context's own moves: neither `read_seq`
+ * nor `mailbox_seq` takes a predecessor's sequence, and catch-up, never the library, writes the
  * progress key. Every tail check and inherited read reports, in its `progress`, the last sequence
  * of each predecessor passed since a report an answer took. A restart loses the progress not yet
- * reported, which costs a copy shown again, and the host answers it already-applied.
+ * reported, which costs a copy shown again, or a gap item told again, and the host answers it
+ * already-applied.
  *
  * `follow` and `unfollow` change the follow set, each one change sent on the context's catch-up
  * endpoint under a change id every retry of it keeps, one at a time in call order and each only
@@ -707,9 +701,13 @@ class Session implements NativeSession {
   private inherited: InheritedAttempt | undefined;
   /** The next inherited read waits for a retry interval. */
   private inheritedHeld = false;
-  /** The last sequence of each predecessor whose copy the host's durable record holds, or whose
-   *  refusal the dead-letter intake acknowledged, since a report an answer took. */
+  /** The last sequence of each predecessor whose copy the host's durable record holds, whose
+   *  refusal the dead-letter intake acknowledged, or whose gap item's report the host answered,
+   *  since a report an answer took. */
   private readonly predecessorProgress = new Map<string, bigint>();
+  /** The predecessors' gap items the host answered in this run, by mailbox, stream identity and
+   *  sequence (`tellGapItem`). */
+  private readonly toldGapItems = new Set<string>();
   /** How many tail and catch-up requests the session sent, which orders them. */
   private requestsSent = 0;
   /** The highest stream tail through which every copy of the mailbox was handled or excluded,
@@ -722,6 +720,9 @@ class Session implements NativeSession {
   /** The drain loop running now, which a hand-over waits out. */
   private drainDone: Promise<void> = Promise.resolve();
   private hostWaiting = false;
+  /** An inherited read went while items of the context's own order were queued for the host's
+   *  wait, and the drain has handed no item over since (`sendInherited`). */
+  private readInWait = false;
   /** The items of the context's own order the drain started and has not finished, in order. */
   private started: Started[] = [];
   /** Each queued item's step, decided once (`stepOf`). */
@@ -1986,12 +1987,19 @@ class Session implements NativeSession {
 
   // ---- inherited reads ----
 
-  /** The next inherited read, when one is owed and the context could send a read of its own: never
-   *  beside one, nor while an item of the context's own order is queued, so the host takes one
-   *  read's copies at a time and the read's progress report holds every copy handled before it. */
+  /**
+   * The next inherited read, when one is owed and the context could send a read of its own: never
+   * beside one, nor while an item of the context's own order is queued, so the host takes one
+   * read's copies at a time and the read's progress report holds every copy handled before it.
+   * While the drain waits out a host's `wait`, nothing is handed over, so one read then still
+   * reports every item handled before it, and its frames queue behind the waiting item: catch-up
+   * sends a predecessor's item again until a report names it, and the read takes it. A second
+   * waits until the drain hands an item over, since each would queue the same frames again.
+   */
   private sendInherited(): void {
     const client = this.client;
     const acceptance = this.acceptance;
+    const ownQueued = this.queue.some((work) => this.orderOf(work) === this.ownMailbox);
     if (
       this.stopped ||
       !this.handing ||
@@ -2003,10 +2011,11 @@ class Session implements NativeSession {
       acceptance?.heldIdentity() === undefined ||
       this.attempt !== undefined ||
       this.catchupAgain ||
-      this.queue.some((work) => this.orderOf(work) === this.ownMailbox)
+      (ownQueued && (!this.hostWaiting || this.readInWait))
     ) {
       return;
     }
+    if (ownQueued) this.readInWait = true;
     const requestId = client.newRequestId();
     const attempt: InheritedAttempt = {
       id: requestId,
@@ -2117,13 +2126,12 @@ class Session implements NativeSession {
 
   /**
    * An item of predecessor `predecessor`'s mailbox: a copy goes to the host, or to catch-up's
-   * dead-letter intake when the host must never see it, as any copy, and a refusal marker goes to
-   * the host as the context's own does (`tellRefusals`); then the predecessor's progress passes
-   * it, never a position of the context's own. Any other item carries nothing for the host and
-   * passes at once.
+   * dead-letter intake when the host must never see it, as any copy, and a retention gap item to
+   * the host as that mailbox's gap (`tellGapItem`); then the predecessor's progress passes it,
+   * never a position of the context's own. Any other item carries nothing for the host and passes
+   * at once.
    */
   private async handleInherited(accepted: AcceptedFrame, predecessor: string): Promise<Handled> {
-    const { item } = accepted.frame;
     if (isAcceptedCopy(accepted)) {
       const verified = this.verifyCopy(accepted);
       if ("newerFormat" in verified) return this.parkBehind(accepted, verified.newerFormat);
@@ -2132,9 +2140,8 @@ class Session implements NativeSession {
       } else if ((await this.show(accepted, verified.origin)) === "wait") {
         return "wait";
       }
-    } else if (item.type === "marker" && item.marker === "refusal") {
-      const marker = this.refusalNotice(accepted.frame, item.refusal);
-      if ((await this.tellRefusals(marker)) === "wait") return "wait";
+    } else if (isAcceptedGap(accepted) && accepted.frame.item.gap.kind === "retention") {
+      if (!(await this.tellGapItem(accepted))) return "wait";
     }
     const { frame } = accepted;
     // A copy of a stream the context no longer reads reports no progress.
@@ -2146,6 +2153,24 @@ class Session implements NativeSession {
       this.predecessorProgress.set(predecessor, frame.sequence);
     }
     return "done";
+  }
+
+  /**
+   * Reports a predecessor's retention gap item as a `retention` gap of its mailbox at its
+   * sequence, unless the host answered that report in this run: catch-up sends the item again in
+   * every read until a progress report names it. True once the host answered `applied` or
+   * `already-applied`. The library keeps no record of it across runs, so a run that stops before
+   * catch-up stores that progress tells it again, and the host, which keys the gap by the
+   * report's fields, answers `already-applied`.
+   */
+  private async tellGapItem(accepted: AcceptedGap): Promise<boolean> {
+    const { frame } = accepted;
+    const key = `${frame.subject} ${frame.mailbox_stream_id} ${frame.sequence}`;
+    if (this.toldGapItems.has(key)) return true;
+    const answer = await this.host.reportGap(sessionFrameGapReport(accepted, this.reloadHints()));
+    if (answer === "wait") return false;
+    this.toldGapItems.add(key);
+    return true;
   }
 
   // ---- handing items to the host ----
@@ -2283,6 +2308,7 @@ class Session implements NativeSession {
   private dequeue(work: Work): void {
     const at = this.queue.indexOf(work);
     if (at !== -1) this.queue.splice(at, 1);
+    this.readInWait = false;
   }
 
   /** The order `work` keeps: its role mailbox's, whose position the role service keeps, or else
@@ -2328,10 +2354,7 @@ class Session implements NativeSession {
    * How the drain takes a frame. A copy to show is a handle call, and its receipt is `handled`, or
    * `repeat` when the host answers `already-applied`. A copy the host must never see is its dead
    * letter, and its receipt `refused` once the dead letter is durable; a replay of one is refused
-   * again and moves nothing. A refusal marker is its notice to the host (`refusedCopies`), which
-   * writes no receipt: the position passes the marker as any marker once the host answered, and a
-   * notice that throws is asked again as one answered `wait`. A withheld gap item and any other
-   * marker make no call, and a replay of a refusal marker tells the host nothing. A predecessor's
+   * again and moves nothing. A withheld gap item and any marker make no call. A predecessor's
    * frame, a registration marker that names another pair (`checkPair`), a gap marker, a
    * `context_unknown` one among them (`reportLoss`), and a copy that waits for a newer reader go
    * alone.
@@ -2351,17 +2374,6 @@ class Session implements NativeSession {
       return { alone: () => this.reportGap(sessionFrameGapReport(accepted, this.reloadHints())) };
     }
     if (!isAcceptedCopy(accepted)) {
-      const { item } = accepted.frame;
-      if (item.type === "marker" && item.marker === "refusal" && !accepted.replay) {
-        const marker = this.refusalNotice(accepted.frame, item.refusal);
-        return {
-          call: true,
-          start: () =>
-            this.tellRefusals(marker).then((answer) =>
-              answer === "wait" ? "wait" : () => this.passMarker(accepted, activated)
-            ),
-        };
-      }
       return { call: false, start: async () => () => this.passMarker(accepted, activated) };
     }
     const read = readCopy(accepted);
@@ -2599,47 +2611,11 @@ class Session implements NativeSession {
     };
   }
 
-  /** The notice of the refusal marker `frame` carries, keyed by the marker id computed from the
-   *  frame's own fields, as a catch-up frame carries no `Nats-Msg-Id`. */
-  private refusalNotice(frame: NativeFrame, refusal: MarkerRefusal): NativeRefusalMarker {
-    return {
-      id: fanoutMarkerId({
-        kind: "refusal",
-        mailboxSubject: frame.subject,
-        refusalCount: refusal.count,
-        refusalFirstMs: refusal.first_ms,
-        refusalLastMs: refusal.last_ms,
-        refusalLimit: refusal.limit,
-        // The id reads neither the mailbox stream id nor the fence: a catch-up frame's stream id is
-        // the stream the service read, and no frame carries the fence.
-        mailboxStreamId: frame.mailbox_stream_id,
-        fencePartition: 0n,
-        fenceSeq: 0n,
-      }),
-      subject: frame.subject,
-      count: refusal.count,
-      firstMs: refusal.first_ms,
-      lastMs: refusal.last_ms,
-      limit: refusal.limit,
-    };
-  }
-
-  /** Hands the host one refusal marker's notice; a notice that throws is answered `wait`, so it is
-   *  asked again after `hostRetryMs` and no later item of its order starts meanwhile. */
-  private async tellRefusals(marker: NativeRefusalMarker): Promise<HandleOutcome> {
-    try {
-      return await this.host.refusedCopies(this.session, this.context, marker);
-    } catch {
-      return "wait";
-    }
-  }
-
   /**
    * A marker of the context's own mailbox, which carries nothing for the host and reaches no host
-   * callback, or a refusal marker the host answered: once every item before it is handled, the
-   * position passes it, `read_seq` and, when the context had passed its activation point before
-   * it, `mailbox_seq` with it. A replay, or a marker of another mailbox, which no merged view
-   * holds, moves nothing.
+   * callback: once every item before it is handled, the position passes it, `read_seq` and, when
+   * the context had passed its activation point before it, `mailbox_seq` with it. A replay, or a
+   * marker of another mailbox, which no merged view holds, moves nothing.
    */
   private passMarker(accepted: AcceptedFrame, activated: boolean): void {
     const { frame, replay } = accepted;
