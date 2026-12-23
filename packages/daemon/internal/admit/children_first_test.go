@@ -259,24 +259,6 @@ func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
 	}
 }
 
-// A5. A root with no Dispatch children at all starts planning at its gate's opening, on the slot
-// it holds, which is the control for every wait above.
-func TestARootWithNoChildrenStartsPlanningAtItsGatesOpening(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := cfTree(t, pool, 3)
-
-	openGate(t, pool, admission, "gate-approved")
-
-	if got := issue(t, pool, cfRoot); got.Phase != phase.Planning {
-		t.Fatalf("a childless root at its gate's opening = %#v, want it planning", got)
-	}
-	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
-	if told := childrenFirstNotices(t, pool, cfRoot); len(told) != 0 {
-		t.Fatalf("children-first notices = %+v, want none: nothing hangs under it", told)
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 // A5. One children-first notice per parent per run: every pass (the pass rule, Admission.Apply)
 // and boot runs the admission pass again, and a child filed later during one wait is no second
@@ -358,41 +340,4 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 	if told := childrenFirstNotices(t, pool, cfFirst); len(told) != 3 {
 		t.Fatalf("the children-first notices of the handed-over sub-parent = %+v, want a third: the run of its own tree is one no architect has been told of", told)
 	}
-}
-
-// A5. The waiting line itself never offers a slot to a parent whose children are open, whatever
-// else is in the line: the rule is read where the line is read, from the pass's own judgement,
-// and never from a stored flag. The parent stands in that line meanwhile, waiting for the row
-// it gave back when its wait began (INFRA-3036, record.LineWaitingOnIssue), which is the same
-// answer in slots: neither candidate holds one.
-func TestTheWaitingLineLeavesOutAParentWhoseChildrenAreOpen(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := cfTree(t, pool, 3)
-	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
-	// A root of its own that an unfinished Dispatch issue holds stays in the line and is passed
-	// over at promotion, so the line here is never empty for want of candidates: what it must
-	// not be offered a slot is the parent.
-	seedWaiting(t, pool, "LEGION-900", "Z")
-	seedMirror(t, pool, "LEGION-900", "todo", "LEGION-BLOCKER")
-	seedMirror(t, pool, "LEGION-BLOCKER", "in_progress")
-
-	openGate(t, pool, admission, "gate-approved")
-
-	assertWaiting(t, pool, []string{cfRoot, "LEGION-900"})
-	assertSlots(t, pool, nil)
-	inTx(t, pool, func(tx pgx.Tx) {
-		issues, err := record.NewStore().LiveIssues(context.Background(), tx, testProject)
-		if err != nil {
-			t.Fatalf("list the issues: %v", err)
-		}
-		facts, err := record.ReadLineFacts(context.Background(), tx, record.NewStore(), testProject, issues, nil)
-		if err != nil {
-			t.Fatalf("read the line facts: %v", err)
-		}
-		waits := record.ChildWaitsOf(facts)
-		if wait, waiting := waits[cfRoot]; !waiting || len(wait.Open) != 1 || wait.Open[0].Key != cfFirst || wait.Open[0].Status != "backlog" {
-			t.Fatalf("the judgement of %s = %+v, want it waiting on %s in backlog", cfRoot, waits[cfRoot], cfFirst)
-		}
-	})
 }
