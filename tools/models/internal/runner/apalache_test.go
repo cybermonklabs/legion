@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// lockedBuffer is a log that the stages and the server write to side by side.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -120,8 +119,6 @@ func TestConcurrentTranspilesShareTheRunsOneApalacheServer(t *testing.T) {
 	}
 }
 
-// twoTranspiles is a fixture whose run transpiles twice, one after the other: the baseline's
-// entry, then the fault's patched tree.
 func twoTranspiles(t *testing.T) (*session, *manifest.Model, *fakeServers, *lockedBuffer) {
 	t.Helper()
 	s, m := searchFixture(t)
@@ -258,16 +255,13 @@ func TestTranspileBoundCoversTheServersStart(t *testing.T) {
 	}
 }
 
-// transpileFixture is a session with a search of the fixture's exhaustive entry, a --jobs pool of
-// jobs slots, and the fake servers it starts, whose start takes start, for tests that call a
-// transpile directly.
 func transpileFixture(t *testing.T, jobs int, start time.Duration) (*session, *search, *fakeServers) {
 	t.Helper()
 	s, m := searchFixture(t)
 	servers := withFakeServers(t, s)
 	s.slots = newSlots(jobs)
 	s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
-		time.Sleep(start) // Whatever its context says, as a start that hangs.
+		time.Sleep(start)
 		return servers.start(ctx, c, port)
 	}
 	q, err := s.newSearch(t.Context(), *m, "exhaustive", *m.Depths["ci"].Exhaustive)
@@ -350,7 +344,7 @@ func TestFailedTranspileStopsWaitingForARestartAtItsDeadline(t *testing.T) {
 		s, q, servers := transpileFixture(t, 2, 0)
 		s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
 			if len(servers.all()) != 0 {
-				time.Sleep(3 * time.Second) // The restart, whatever its context says.
+				time.Sleep(3 * time.Second)
 			}
 			return servers.start(ctx, c, port)
 		}
@@ -417,10 +411,8 @@ func TestFailedTranspileLooksAgainAtAServerItCouldNotRead(t *testing.T) {
 		look     func(*fakeServer)
 		took     time.Duration
 		timedOut bool
-		// served: the failure is Quint's own. Otherwise the transpile is NORESULT naming the server
-		// and reason.
-		served bool
-		reason string
+		served   bool
+		reason   string
 	}{
 		{name: "one look fails to read, the next sees it serve", look: func(f *fakeServer) { f.unread(1) }, took: 650 * time.Millisecond, served: true},
 		{name: "every look fails to read", look: func(f *fakeServer) { f.unread(-1) }, took: time.Second, timedOut: true},
@@ -541,7 +533,7 @@ func TestApalacheServerLockWakesAWaiterAnotherArrivedBeside(t *testing.T) {
 		transpiles.Go(take)
 		synctest.Wait()
 		transpiles.Go(func() {
-			time.Sleep(time.Second) // On the fake clock: once the arrival and the waiter have both taken the lock.
+			time.Sleep(time.Second)
 			if a.free.L != sync.Locker(&a.mu) {
 				t.Error("the server's condition does not wait on the server's mutex")
 			}
@@ -556,8 +548,6 @@ func TestApalacheServerLockWakesAWaiterAnotherArrivedBeside(t *testing.T) {
 	})
 }
 
-// launcherFixture puts script where the run looks for the Apalache launcher, and uses the real
-// server start, which runs it.
 func launcherFixture(t *testing.T, script string) (*session, *manifest.Model, *lockedBuffer) {
 	t.Helper()
 	s, m := searchFixture(t)
@@ -660,8 +650,6 @@ func TestRunStopsItsApalacheServer(t *testing.T) {
 	for _, end := range []string{"done", "interrupt", "limit"} {
 		t.Run(end, func(t *testing.T) {
 			t.Setenv("MODELS_JAVA", "1")
-			// On the fake clock the limit ends only once every goroutine of the run waits, so the
-			// run reaches its server's start first, however loaded the machine is.
 			synctest.Test(t, func(t *testing.T) {
 				s, m := searchFixture(t)
 				servers := withFakeServers(t, s)
@@ -777,8 +765,6 @@ func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) 
 		if err := listener.Close(); err != nil {
 			t.Fatal(err)
 		}
-		// The command the runner ran before it kept a server: quint finds none on the port and
-		// starts one of its own, which it stops when it exits.
 		out := checker.Capture(ctx, checker.Command{Args: []string{env["QUINT"], "compile", "--target=tlaplus", "--main", e.q.module,
 			"--invariant", "true", "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=%s:%d", serverHost, port), "--verbosity=0", e.file},
 			Dir: e.dir, Env: env, Timeout: bound, SplitStderr: true})

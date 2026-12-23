@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
@@ -62,10 +63,10 @@ import (
 //
 // The tools are the helm pulumi-kubernetes v4.35.0's provider renders charts with (its
 // provider/go.mod), the config reloader and exporter chart 2.15.1 runs by default (values.yaml:
-// reloader.image.tag 0.24.0, promExporter.image.tag 0.20.2), and nats-server 2.15.4: the release
+// reloader.image.tag 0.24.0, promExporter.image.tag 0.20.2), and nats-server 2.15.4: the version
 // the clustered hub's natsImage pins in place of the chart's default (container.image.tag
-// 2.15.1-alpine) and packages/envoy/go.mod links. The core natslive tests run the rendered
-// authorization on the hub's own image (testnats.HubImage) as well.
+// 2.15.1-alpine), built from the module packages/envoy/go.mod links for it. The core natslive
+// tests run the rendered authorization on the hub's own image (testnats.HubImage) as well.
 var (
 	helmTool       = liveTool{binary: "helm", variable: "CLUSTERED_HUB_HELM", version: "v3.20.2", fetch: "helm", versionArgs: []string{"version", "--template", "{{.Version}}"}}
 	natsServerTool = liveTool{binary: "nats-server", variable: "CLUSTERED_HUB_NATS_SERVER", version: "v2.15.4", module: "packages/envoy", path: "github.com/nats-io/nats-server/v2", pkg: "github.com/nats-io/nats-server/v2"}
@@ -140,7 +141,7 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 	module := filepath.Join(root, filepath.FromSlash(tool.module))
 	list := exec.CommandContext(ctx, "go", "-C", module, "list", "-m", "-f", "{{.Version}}", tool.path)
 	list.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	pinned, err := list.Output()
+	pinned, err := testgo.Output(list)
 	if err != nil {
 		return "", fmt.Errorf("go list -m %s in %s: %v", tool.path, tool.module, err)
 	}
@@ -149,8 +150,8 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 	}
 	build := exec.CommandContext(ctx, "go", "-C", module, "build", "-o", path, tool.pkg)
 	build.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	if out, err := build.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("go build %s in %s: %v\n%s", tool.pkg, tool.module, err, out)
+	if _, err := testgo.Output(build); err != nil {
+		return "", fmt.Errorf("go build %s in %s: %v", tool.pkg, tool.module, err)
 	}
 	return path, nil
 }

@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/servicebroker_test.go
 //go:build linux
 
 package helper
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // underBroker is a services entry of startBrokerTree for a service whose OMP_SERVICE_REQUESTER
@@ -61,7 +61,7 @@ func startBrokerTree(t *testing.T, launcherEnv []string, plainEnv string, servic
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "omp"), binary, 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, "omp"), binary, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	var script strings.Builder
@@ -70,7 +70,6 @@ func startBrokerTree(t *testing.T, launcherEnv []string, plainEnv string, servic
 		case "":
 			script.WriteString(`(unset OMP_SERVICE_REQUESTER OMP_SESSION_ID; exec sleep "$LIVES") & echo "service $!"` + "\n")
 		case underBroker:
-			// Field 22 of /proc/<pid>/stat is the start ticks; sleep's comm holds no space.
 			script.WriteString(`sleep "$LIVES" & inner=$!` + "\n")
 			script.WriteString(`OMP_SERVICE_REQUESTER="$BOOT:$inner:$(cut -d' ' -f22 /proc/$inner/stat)" sleep "$LIVES" & echo "service $!"` + "\n")
 		case inherited:
@@ -83,8 +82,6 @@ func startBrokerTree(t *testing.T, launcherEnv []string, plainEnv string, servic
 	if err := os.WriteFile(filepath.Join(dir, serviceBrokerArg), []byte(script.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// The launcher names itself to the broker it starts: its comm, sh, holds no space, so field 22
-	// of its stat is its start ticks.
 	cmd := exec.Command("sh", "-c", `OMP_SERVICE_REQUESTER="$BOOT:$$:$(cut -d' ' -f22 /proc/$$/stat)" "$PWD/omp" `+serviceBrokerArg+` & echo "broker $!"
 `+plainEnv+` sleep "$LIVES" & echo "plain $!"
 wait`)
@@ -249,8 +246,6 @@ func TestSignUnderTheServiceBrokerIsTheSessionOfItsRequester(t *testing.T) {
 			t.Fatalf("a service at pid %d signed %+v; want %s saying %q and naming the broker %d", tc.pid, resp, CodeServiceSession, tc.says, tree.broker)
 		}
 	}
-	// A peer that no longer names the pid the walk and the variable read were about: refused,
-	// whether the service names a live requester or none.
 	for _, service := range []int{tree.services[0], tree.services[2]} {
 		peer, err := PinPID(sleeper(t).Process.Pid)
 		if err != nil {
@@ -320,11 +315,6 @@ func TestSignerBelowTheServiceBrokerIsItsRequestersSessionOrNone(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry(filepath.Join(t.TempDir(), "sessions.json"))
 	reg.bootID = "boot-1"
-	// 100 (root a) -> 120 (a's omp, no root) and 170 (unreadable) -> 180; 100 -> 150 (broker) ->
-	// 200 (root c) -> 300; 150 -> the services and the omps run as services, 250..299 and 600..640,
-	// and 290 (an omp run as b's service) -> 292 (its own command); 50 (broker, no root above) -> 60;
-	// 400 (root b) -> 410, and 130 (an omp started in b's shell) -> 131; 500 (in no session); 800
-	// (in no session) -> 810 (root e) -> 811.
 	tree := map[int]int{100: 1, 120: 100, 170: 100, 180: 170, 150: 100, 200: 150, 300: 200, 292: 290,
 		50: 1, 60: 50, 400: 1, 410: 400, 130: 400, 131: 130, 500: 1, 800: 1, 810: 800, 811: 810}
 	for _, pid := range []int{250, 260, 265, 270, 275, 276, 277, 278, 279, 280, 281, 282, 283, 285, 290, 291,
@@ -342,8 +332,6 @@ func TestSignerBelowTheServiceBrokerIsItsRequestersSessionOrNone(t *testing.T) {
 		}
 		return false, nil
 	}
-	// Each process's own value: a caller's, or the one a requester under the broker was started
-	// with.
 	requesters := map[int]string{
 		260: "boot-1:400:4", 265: "boot-1:410:41", 270: "boot-1:120:12", 275: "boot-1:280:28",
 		276: "boot-1:400:5", 277: "boot-2:400:4", 278: "400:4", 279: "boot-1:500:50", 281: "boot-1:420:42",
@@ -368,7 +356,6 @@ func TestSignerBelowTheServiceBrokerIsItsRequestersSessionOrNone(t *testing.T) {
 		}
 		return requesters[pid], nil
 	}
-	// Live processes by their start ticks; 420 and 630 exit while their session is read.
 	live := map[int]uint64{400: 4, 410: 41, 120: 12, 130: 13, 280: 28, 300: 30, 500: 50, 420: 42, 800: 80,
 		290: 29, 293: 30, 295: 31, 296: 32, 601: 61, 602: 62, 603: 63, 611: 71, 612: 72, 613: 73, 614: 74,
 		620: 65, 625: 66, 630: 67, 635: 68, 637: 69}
@@ -432,7 +419,6 @@ func TestSignerBelowTheServiceBrokerIsItsRequestersSessionOrNone(t *testing.T) {
 			t.Fatalf("Signer(%d) = %+v, %v; want %+v and an error saying %q", tc.pid, got, err, tc.want, tc.says)
 		}
 	}
-	// A requester may be its pid namespace's init: a container's `register --exec` omp is pid 1.
 	if boot, pid, ticks, ok := parseRequester("boot-1:1:7"); !ok || boot != "boot-1" || pid != 1 || ticks != 7 {
 		t.Fatalf(`parseRequester("boot-1:1:7") = %q, %d, %d, %v; want boot-1, 1, 7`, boot, pid, ticks, ok)
 	}
@@ -467,11 +453,9 @@ func TestProcServiceBrokerIsOmpsBinaryWithTheArgumentAlone(t *testing.T) {
 	}
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
-	if err := os.WriteFile(omp, binary, 0o755); err != nil {
+	if err := testexec.WriteFile(omp, binary, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// The script both read: it keeps its shell alive, waiting on a sleep, so each stays the process
-	// a check reads until the case ends it and the sleep, with its process group.
 	if err := os.WriteFile(filepath.Join(dir, serviceBrokerArg), []byte("sleep \"$LIVES\" &\nwait\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +474,6 @@ func TestProcServiceBrokerIsOmpsBinaryWithTheArgumentAlone(t *testing.T) {
 	withExtra := start(omp, serviceBrokerArg, "extra")
 	plainSh := start(sh, serviceBrokerArg)
 	for pid, says := range map[int]string{withExtra: "an omp copy with one more argument", plainSh: "sh whose argv0 reads omp"} {
-		// The argv the kernel reports is what a check of it reads; wait for the exec to show it.
 		deadline := time.Now().Add(10 * time.Second)
 		for {
 			if cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil && strings.Contains(string(cmdline), serviceBrokerArg) {

@@ -39,17 +39,15 @@ type Repository struct {
 // Run is a workflow run (GET /repos/{owner}/{repo}/actions/runs/{run_id}), or one of its attempts
 // (…/runs/{run_id}/attempts/{attempt_number}: the run's resource as that attempt left it).
 type Run struct {
-	ID         int64  `json:"id"`
-	RunAttempt int    `json:"run_attempt"`
-	Path       string `json:"path"`
-	// DisplayTitle is the run's title.
-	DisplayTitle string    `json:"display_title"`
-	CreatedAt    time.Time `json:"created_at"`
-	Event        string    `json:"event"`
-	HeadBranch   string    `json:"head_branch"`
-	HeadSHA      string    `json:"head_sha"`
-	Status       string    `json:"status"`
-	// Conclusion is empty while the attempt runs (null).
+	ID             int64       `json:"id"`
+	RunAttempt     int         `json:"run_attempt"`
+	Path           string      `json:"path"`
+	DisplayTitle   string      `json:"display_title"`
+	CreatedAt      time.Time   `json:"created_at"`
+	Event          string      `json:"event"`
+	HeadBranch     string      `json:"head_branch"`
+	HeadSHA        string      `json:"head_sha"`
+	Status         string      `json:"status"`
 	Conclusion     string      `json:"conclusion"`
 	RunStartedAt   time.Time   `json:"run_started_at"`
 	UpdatedAt      time.Time   `json:"updated_at"`
@@ -65,16 +63,13 @@ func (r *Run) Fork() bool {
 
 // Artifact is one artifact of a run (…/runs/{run_id}/artifacts).
 type Artifact struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
-	// SizeInBytes is the size of the artifact's zip archive, the bytes its download sends.
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
 	SizeInBytes int64     `json:"size_in_bytes"`
 	Expired     bool      `json:"expired"`
 	CreatedAt   time.Time `json:"created_at"`
-	// ExpiresAt is the end of the artifact's retention, when GitHub expires it.
-	ExpiresAt time.Time `json:"expires_at"`
-	// Digest is GitHub's digest of the archive, "sha256:<hex>".
-	Digest      string `json:"digest"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	Digest      string    `json:"digest"`
 	WorkflowRun struct {
 		ID               int64  `json:"id"`
 		HeadSHA          string `json:"head_sha"`
@@ -154,7 +149,6 @@ func (c *Client) First() (RateHeaders, bool) {
 	return *c.first, true
 }
 
-// observe keeps an answer's rate headers in its hour's reading, and the first answer's whole.
 func (c *Client) observe(h http.Header) {
 	limit, errLimit := strconv.Atoi(h.Get("X-RateLimit-Limit"))
 	remaining, errRemaining := strconv.Atoi(h.Get("X-RateLimit-Remaining"))
@@ -177,7 +171,6 @@ func (c *Client) observe(h http.Header) {
 	c.readings = append(c.readings, RateReading{Hour: hour, Limit: limit, Lowest: remaining, Calls: 1})
 }
 
-// newRequest is a request of the repository's path, with the API's headers.
 func (c *Client) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.base+"/repos/"+c.repo+path, body)
 	if err != nil {
@@ -202,15 +195,8 @@ func unwrapURL(err error) error {
 	return err
 }
 
-// tries is how many times get asks for a path that GitHub answers with a server fault or a spent
-// budget.
 const tries = 3
 
-// get reads the repository's path, refusing an answer other than 200: a 404 is ErrNotFound. It
-// asks again after a 5xx answer (one second, then two), and after GitHub's answer to a spent
-// budget: a 429 or 403 with Retry-After waits that long, and one with X-RateLimit-Remaining 0 waits
-// until X-RateLimit-Reset. Transport errors unwrap *url.Error so redirected signed storage URLs
-// never appear in error text.
 func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
 	for try := 1; ; try++ {
 		req, err := c.newRequest(ctx, http.MethodGet, path, nil)
@@ -240,7 +226,6 @@ func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
 	}
 }
 
-// retryWait is how long to wait before asking again after the answer, and whether to ask again.
 func (c *Client) retryWait(resp *http.Response, try int) (time.Duration, bool) {
 	if resp.StatusCode >= 500 {
 		return time.Duration(try) * time.Second, true
@@ -300,10 +285,6 @@ func (c *Client) Artifacts(ctx context.Context, id int64) ([]Artifact, error) {
 	}, func(a Artifact) int64 { return a.ID })
 }
 
-// counted reads every page of a list GitHub counts, path with &page=<n> appended, decoding each
-// page into a new L and taking its count and items with page. The list must hold as many distinct
-// ids as GitHub counts: one that ends short of that (a cap, a lost page) or repeats an id in place
-// of another is an error, since what it did not list is unknown.
 func counted[L any, T any](ctx context.Context, c *Client, path string, page func(*L) (int, []T), id func(T) int64) ([]T, error) {
 	var all []T
 	seen := map[int64]bool{}

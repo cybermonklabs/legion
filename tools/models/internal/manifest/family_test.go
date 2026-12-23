@@ -14,7 +14,7 @@ func TestFamilyAcceptsMissingShardAndOnlyChecksGeneratorProgram(t *testing.T) {
 	f := newFixture(t)
 	in := familyInput()
 	f.model["inputs"] = []fields{in}
-	f.valid(1) // The shard can be committed or generated, but need not exist at validation.
+	f.valid(1)
 	f.write("generators/fake", "fake generator")
 	f.write(".bun-version", "1.4.4\n")
 	f.write("tools/go.mod", "module example.com/tools\n\ngo 1.27.3\n")

@@ -50,7 +50,6 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
-    # A test's Go subprocess runs cgo with this compiler and its own headers and runtime.
     "cc": struct(
         files = {
             "CC": "//bazel/tools:zig-cc.sh",
@@ -71,13 +70,9 @@ TOOLS = {
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
-    # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
-    # test hands docker itself.
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "docker_compose_2_40_3": struct(files = {"DOCKER_COMPOSE_2_40_3": "//bazel/tools:docker_compose_2_40_3"}),
-    # The gh the worker image ships, pinned by its Dockerfile's ARG GH_TOOL and ARG GH_SHA256
-    # (.github/ci-tools.yaml's gh row), which the stand-in GitHub's tests and the answer proof run:
-    # on PATH and in LEGION_TEST_GH, the variable those tests read it from (testbin.GH).
+    "envoy_stack": struct(files = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_binaries"}),
     "gh": struct(path = ["//bazel/tools:gh"], files = {"LEGION_TEST_GH": "//bazel/tools:gh"}),
     "git": struct(
         path = ["//bazel/tools:git"],
@@ -88,52 +83,40 @@ TOOLS = {
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
         data = ["//:go_work"],
     ),
-    # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).
+    "go_module_graph": struct(
+        path = ["//bazel/tools:go"],
+        files = {"LEGION_GO_PROXY": "@go_module_proxy_graph//:proxy"},
+        data = ["//:go_work"],
+    ),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "helm": struct(path = ["//bazel/tools:helm"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),
-    # lean and lake of the toolchain lean-toolchain names, with its library beside them.
     "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
-    # The nats-server releases a test starts by version, each in its own variable, since
-    # every release answers to one program name.
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
         "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
     }),
-    # LEGION_TEST_OMP_ROW: `<pin> <version> <digest>`, the release archive bin/omp was taken from,
-    # which Bazel held to that digest (bazel/ci_tools.bzl pinned_release_archive); a test that needs
-    # the binary's archive reads it here rather than from the repository's name (rig.sh
-    # pinned_omp_sha256).
     "omp": struct(path = ["//bazel/tools:omp"], files = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
-    # Playwright's pinned Chromium, headless shell and ffmpeg, with Debian libraries and fonts.
-    # Each launcher supplies its own library path, so checking the host before launch would
-    # reject working runfiles. The x86_64 build alone: a test that holds it is an x86_64 test.
     "playwright_chromium": struct(
         dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:fonts.conf"},
         data = ["@playwright_chromium_linux_amd64//:browsers"],
         env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
     ),
-    # Playwright's pinned Firefox and ffmpeg, with Debian libraries and fonts, as playwright_chromium.
     "playwright_firefox": struct(
         dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_firefox_linux_amd64//:fonts.conf"},
         data = ["@playwright_firefox_linux_amd64//:browsers"],
         env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
     ),
-    # Playwright's pinned WebKit and ffmpeg, with Debian libraries and fonts, as playwright_chromium.
     "playwright_webkit": struct(
         dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_webkit_linux_amd64//:fonts.conf"},
         data = ["@playwright_webkit_linux_amd64//:browsers"],
         env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
     ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
-    # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
-    # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and
-    # in PGBIN, the server directory packages/daemon/docker/legion-testpg takes. Each of it and
-    # "postgresql" sets PGBIN, so tool_attributes refuses a target that names both.
     "postgresql_server": struct(
         path = ["//bazel/postgres:bin_postgres"],
         dirs = {"PGBIN": "//bazel/postgres:bin_postgres"},
@@ -141,8 +124,6 @@ TOOLS = {
     ),
     "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
-    # PyYAML for the runner's python3: PYTHONPATH names the repository's root, which holds the
-    # yaml package, so `import yaml` reads the release its row pins and no host copy.
     "pyyaml": struct(
         dirs = {"PYTHONPATH": "//bazel/tools:pyyaml_row"},
         data = ["@pyyaml//:yaml"],
@@ -160,7 +141,6 @@ TOOLS = {
         dirs = {"JAVA_HOME": "//bazel/tools:temurin_jre"},
         data = ["//bazel/tools:temurin_jre_files"],
     ),
-    # Quint and its evaluator, with their version rows declared as runfiles.
     "quint": struct(
         path = ["//bazel/tools:quint"],
         files = {
@@ -172,32 +152,14 @@ TOOLS = {
     ),
     "ryl": struct(path = ["//bazel/tools:ryl"]),
     "shellcheck": struct(path = ["//bazel/tools:shellcheck"]),
-    # shfmt, the parser of scripts/e2e/lib/source-scan.ts, in LEGION_TEST_SHFMT, the variable the
-    # scan reads it from in place of fetching the release with .github/scripts/fetch-ci-tool.sh.
-    "shfmt": struct(files = {"LEGION_TEST_SHFMT": "//bazel/tools:shfmt"}),
-    # The target's declared files as a tree of real files: with-tools.sh copies the runfiles' main
-    # tree, links dereferenced, into $TEST_TMPDIR/checkout and names it LEGION_TEST_CHECKOUT, which
-    # testcheckout.Find and bazel/sh/checkout.sh read in place of the live checkout. A go command
-    # (the go tool) builds, lists or vets there what the target declares and nothing else, inside
-    # the sandbox: go:embed takes the copies, which are files, not links, and a source file the
-    # target does not declare is absent there, so the test fails rather than reading it.
     "source_tree": struct(env = {"LEGION_SOURCE_TREE": "1"}),
-    # source_tree, the tree made a git repository of one commit (fixed author and date), for a test
-    # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "sqruff": struct(path = ["//bazel/tools:sqruff"]),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
-    # Ubuntu 24.04's tmux and the pinned libraries its wrapper loads (bazel/deb).
-    # The wrapper comes first on PATH and LEGION_TEST_TMUX names that same runfile.
     "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
-    # The uv the worker image ships, pinned by its Dockerfile's ARG UV_VERSION and ARG UV_SHA256
-    # (.github/ci-tools.yaml's uv row), which the cache-inode proof of internal/runtime/sandbox
-    # runs: on PATH and in LEGION_TEST_UV, the variable that test reads it from (testbin.UV).
     "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),
-    # The watchman the worker image ships as jj's filesystem monitor, pinned by its Dockerfile's
-    # ARG WATCHMAN_TOOL and ARG WATCHMAN_SHA256 (.github/ci-tools.yaml's watchman rows): on PATH,
-    # so a test that starts a watchman, or runs a jj that asks for one, runs that binary.
     "watchman": struct(path = ["//bazel/tools:watchman"]),
+    "zsh": struct(files = {"LEGION_TEST_ZSH": "@zsh//:zsh"}),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
@@ -286,7 +248,6 @@ def merge_data(data, extra):
             merged.append(label)
     return merged
 
-# The sampler of a target's memory cap, which with-tools.sh runs the wrapped test under.
 _RACE_MEMORY = "//bazel/tools:race_memory.py"
 
 def race_memory_attributes(limit_kb):
@@ -305,10 +266,6 @@ def race_memory_attributes(limit_kb):
         },
     )
 
-# The script that starts the Docker a requires-docker test gets and closes the network around it
-# (bazel/sh/defs.bzl), which setup-bazel runs before the tests; a test that names images holds it,
-# so a change to the rules or to the daemon's settings reruns every such test, the canary of that
-# contract among them.
 _TEST_DOCKER = "//.github/actions/setup-bazel:test-docker.sh"
 
 def image_attributes(images):
