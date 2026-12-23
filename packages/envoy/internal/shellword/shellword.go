@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-// unsafe is any character outside the set a POSIX shell reads literally in a bare word.
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9_./:@-]`)
 
 func Word(s string) string {

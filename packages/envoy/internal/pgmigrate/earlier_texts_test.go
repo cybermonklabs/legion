@@ -5,15 +5,6 @@ import (
 	"testing"
 )
 
-// A runner records, as the text it applied, the earlier text a store names for an edited file.
-// Under FirstText, a file that declares replaces lines records its first text: a comment edit of a
-// shipped file then records what the release before the edit records, and that release boots on a
-// database the edit's runner created from empty; the edit's own text, as a runner recorded it
-// before, is the control the release refuses. A file whose statements differ from its first text
-// is listed with its own checksum, and records it, so the release before that edit still refuses
-// such a database, whose schema its text did not make. A listed later text of a chain is recorded
-// as listed. A file with no replaces line records its own text. Without FirstText, an unlisted
-// file records its own text too.
 func TestRecordEarlierTextsRecordsTheTextAStoreNamesForAnEditedFile(t *testing.T) {
 	t.Parallel()
 	first := "-- Creates second.\ncreate table second (id integer);\n"
@@ -45,7 +36,6 @@ func TestRecordEarlierTextsRecordsTheTextAStoreNamesForAnEditedFile(t *testing.T
 		}
 	}
 
-	// The releases before each edit, judging the rows the edit's runner writes on an empty database.
 	recorded := func(m Migration) Recorded {
 		return Recorded{Version: m.Version, Identity: m.RecordedIdentity(), Applied: m.AppliedChecksum()}
 	}
@@ -65,7 +55,6 @@ func TestRecordEarlierTextsRecordsTheTextAStoreNamesForAnEditedFile(t *testing.T
 	if _, err := Reconcile(releaseOfFourth, []Recorded{recorded(set[3])}); err != nil {
 		t.Errorf("the release of the chain's second text refuses the row the comment edit's runner records: %v", err)
 	}
-	// Each file still accepts each row the others record of it: its own text and each it names.
 	for _, m := range set {
 		if _, err := Reconcile(set, []Recorded{recorded(m), {Version: m.Version, Identity: m.RecordedIdentity(), Applied: m.Checksum}}); err != nil {
 			t.Errorf("version %d refuses a row of its own set: %v", m.Version, err)
@@ -87,9 +76,6 @@ func TestRecordEarlierTextsRecordsTheTextAStoreNamesForAnEditedFile(t *testing.T
 	})
 }
 
-// A listed version the set holds no file of, and a listed checksum the file neither is nor names,
-// are refused, each named: a runner would record a text no build of the version accepts. The
-// control is the same list naming the file's replaces line.
 func TestRecordEarlierTextsRefusesAnEntryNoFileAccepts(t *testing.T) {
 	t.Parallel()
 	first := "create table second (id integer);\n"

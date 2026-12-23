@@ -4,10 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 
-// The consumer page's browser rows (consumer/*.e2e.ts), against its production build served by
-// Vite's preview server on a port the OS picks. The workers read the port and the build directory
-// from the environment the first load set. A built page, unlike the dev server, never reloads
-// itself while a row reads it.
 async function freePort(): Promise<number> {
   const { promise, resolve, reject } = Promise.withResolvers<number>();
   const server = createServer();
@@ -32,6 +28,7 @@ const webkit = process.env["DESIGN_CONSUMER_WEBKIT"];
 export default defineConfig({
   testDir: "consumer",
   testMatch: "*.e2e.ts",
+  fullyParallel: true,
   forbidOnly: true,
   outputDir: `${out}-results`,
   reporter: "list",

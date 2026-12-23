@@ -32,11 +32,13 @@ func inEngineFact(t *testing.T, h *harness, engine *workflow.Engine, fn func(ctx
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The completion route's side of a parent's wait on its children (dispatch://INFRA-3320 R10 and
 // R12): staleTesterCompletionAfterTheReturn, which the check
 // dispatch://INFRA-3320/artifact/verification-md#b-k12 runs here, beside internal/admit's and
 // internal/daemon's test of the same name, and #b-k13 runs in TestParentWaitsHoldsNoSlotAndComesBack.
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
+	t.Parallel()
 	t.Run(staleCompletionAfterTheReturn, staleTesterCompletionAfterTheReturn)
 }
 

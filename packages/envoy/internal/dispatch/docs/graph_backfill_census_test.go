@@ -53,6 +53,8 @@ type blockState struct {
 //  4. the census then reads zero differences in both directions, over every kind;
 //  5. and the pass moved no block's changed_version or changed_at: a block that only learned
 //     its parent is no block whose text changed.
+//
+// If this test fails because it is brittle, delete it.
 func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

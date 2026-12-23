@@ -22,8 +22,7 @@ import (
 )
 
 var (
-	labelRule = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
-	// defaultPorts are the ports a browser leaves out of an origin, by scheme.
+	labelRule    = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 	defaultPorts = map[string]int{"http": 80, "https": 443}
 )
 
@@ -82,7 +81,6 @@ func WithoutDefaultPort(scheme, host string) string {
 	if !known {
 		return host
 	}
-	// The suffix is written on the stack: a proof's check and each link's reading call this.
 	var suffix [len(":65535")]byte
 	host, _ = strings.CutSuffix(host, string(strconv.AppendInt(append(suffix[:0], ':'), int64(port), 10)))
 	return host
@@ -110,9 +108,6 @@ func SameHostName(a, b *url.URL) bool {
 	return hostName(a.Host) == hostName(b.Host)
 }
 
-// hostName is the name of host, a URL's host and port or a request's Host: any port taken off, an
-// IPv6 literal's brackets taken off, its ASCII letters lowered (fold.ASCII) and one trailing dot
-// dropped, since DNS reads "name." as "name".
 func hostName(host string) string {
 	if name, _, err := net.SplitHostPort(host); err == nil {
 		host = name
@@ -120,9 +115,6 @@ func hostName(host string) string {
 	return strings.TrimSuffix(fold.ASCII(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")), ".")
 }
 
-// hostPort is host's port under scheme, as SameHost compares it: a number, scheme's default where
-// host names none and -1 where it names no string of digits; and whether that port is scheme's
-// default, so that a request naming no port names host too (bare).
 func hostPort(scheme, host string) (int, bool) {
 	written := ""
 	if _, port, err := net.SplitHostPort(host); err == nil {
@@ -193,10 +185,6 @@ func GoogleRedirectHost(host string) error {
 	return nil
 }
 
-// tldOnPublicSuffixList reports whether tld is a top-level domain in the public suffix list's ICANN
-// section. It looks up "x.<tld>" because eight ccTLDs (np, ck, er, fk, jm, kh, mm, pg) are listed
-// only as a "*.<tld>" rule, which a bare tld does not match; and it looks up the top-level domain
-// alone, not the host, so a private-section suffix such as ts.net cannot decide.
 func tldOnPublicSuffixList(tld string) bool {
 	_, icann := publicsuffix.PublicSuffix("x." + tld)
 	return icann
