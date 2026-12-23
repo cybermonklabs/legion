@@ -544,9 +544,6 @@ func (c *heldReads) WithTimeout(ctx context.Context, d time.Duration) (context.C
 // connects also read their nkey seed, seed, from an environment of their own (testnats.SeedOnly,
 // bus.WithEnvironment) and not from the process's, which only a test that runs alone may change. A
 // test of the start so runs beside the others, and none of its waits takes time on the wall clock.
-// Each dial and handshake of its connects is bounded by the time left to t's give-up
-// (bus.WithConnectTimeout, untilGiveUp) in place of the bus's 5 s, so what a try met is the
-// server's answer, which a row reads, and never a loaded machine's slow handshake.
 // It registers the release of the clock's waits (heldWaits) as a cleanup, so it runs before the
 // cleanups the test registered earlier: its servers' stops.
 func heldStart(t *testing.T, seed string) (*natsStart, *heldWaits) {
@@ -562,7 +559,7 @@ func heldStartWaiting(t *testing.T, seed string, wait time.Duration) (*natsStart
 	t.Cleanup(func() { clock.release(t) })
 	start := newNATSStart(wait)
 	start.clock = clock.reads
-	start.extra = append(start.extra, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithStartClock(fake), bus.WithConnectTimeout(untilGiveUp(t)))
+	start.extra = append(start.extra, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithStartClock(fake))
 	return start, clock
 }
 

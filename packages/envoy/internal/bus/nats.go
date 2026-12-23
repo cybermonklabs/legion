@@ -111,15 +111,13 @@ type connectOpts struct {
 	closedHook         func()
 	closeSettleBound   time.Duration
 	// clock is WithClock's clock and dialClock WithDialClock's, each clock.Real once
-	// parseConnectOptions has run; reconnectWait, requestWait and connectTimeout are
-	// WithReconnectWait's, WithRequestWait's and WithConnectTimeout's waits, zero for the bus's own;
-	// and connectedVersion is withConnectedVersion's read of the server's version, nil for
-	// natsversion.ConnectedVersion.
+	// parseConnectOptions has run; reconnectWait and requestWait are WithReconnectWait's and
+	// WithRequestWait's waits, zero for the bus's own; and connectedVersion is
+	// withConnectedVersion's read of the server's version, nil for natsversion.ConnectedVersion.
 	clock            clock.Clock
 	dialClock        clock.Clock
 	reconnectWait    time.Duration
 	requestWait      time.Duration
-	connectTimeout   time.Duration
 	connectedVersion func(context.Context, *nats.Conn) (string, error)
 }
 
@@ -127,8 +125,7 @@ type connectOpts struct {
 // (connectTrying): the NATS credential names (credential, nil for none), the pings of
 // WithSilentCutDetection, the redial waits of WithPromptReconnect (handed to WithRedialWait's
 // take when one is set), the write deadline of WithWriteDeadline, the inbox prefix of
-// WithInboxPrefix, the reconnect wait of WithReconnectWait and the connect timeout of
-// WithConnectTimeout, each when the client asked for it.
+// WithInboxPrefix and the reconnect wait of WithReconnectWait, each when the client asked for it.
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	settings := []nats.Option{credential}
 	if o.silentCutDetection {
@@ -145,9 +142,6 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.reconnectWait != 0 {
 		settings = append(settings, nats.ReconnectWait(o.reconnectWait))
-	}
-	if o.connectTimeout > 0 {
-		settings = append(settings, nats.Timeout(o.connectTimeout))
 	}
 	if len(settings) == 1 {
 		return credential
@@ -545,17 +539,6 @@ func WithCredentialWait(bound time.Duration, refused func(error), admitted func(
 // deployment sets it, and no caller outside a test may.
 func WithStartClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startClock = c })
-}
-
-// WithConnectTimeout replaces connectTimeout, the bound of each dial of a NATS server and its
-// handshake, with d, for every connection of the client, a reconnect's too; a connect with a
-// deadline still cuts it to what remains (connectTrying). A server's answer to the handshake, its
-// refusal of the credential among them, decides a try only when it comes inside that bound, so a
-// test that reads what each try of a start met (WithStartClock) gives it the time left to its
-// give-up, where a loaded machine's slow handshake would end a try as a dial that failed. It is
-// exported for those tests, as WithStartClock is: no deployment sets it.
-func WithConnectTimeout(d time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.connectTimeout = d })
 }
 
 // WithClock replaces the clock the client's own timers run on, the process's (clock.Real), with c.
