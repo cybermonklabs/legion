@@ -26,49 +26,46 @@ async function box(locator: Locator) {
 
 /** Read the actual CSS paint in sRGB over the face on which it is drawn. */
 function paintWitness(target: Locator, property: "color" | "stroke") {
-  return target.evaluate(
-    (node, property) => {
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = 1;
-      const context = canvas.getContext("2d");
-      if (context === null) throw new Error("No sRGB canvas for the Row color witness");
-      const sample = (colors: readonly string[]) => {
-        context.clearRect(0, 0, 1, 1);
-        for (const color of colors) {
-          if (!CSS.supports("color", color)) throw new Error(`Not a visible CSS paint: ${color}`);
-          context.fillStyle = color;
-          context.fillRect(0, 0, 1, 1);
-        }
-        const [red, green, blue, alpha] = Array.from(context.getImageData(0, 0, 1, 1).data);
-        if (alpha !== 255) throw new Error("Row paint has no opaque backdrop");
-        return [red ?? 0, green ?? 0, blue ?? 0];
-      };
-      const luminance = (rgb: number[]) =>
-        rgb.reduce((sum, channel, index) => {
-          const srgb = channel / 255;
-          const linear = srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
-          return sum + linear * ([0.2126, 0.7152, 0.0722][index] ?? 0);
-        }, 0);
-      const backgrounds: string[] = [];
-      for (let current: Element | null = node; current !== null; current = current.parentElement) {
-        backgrounds.push(getComputedStyle(current).backgroundColor);
+  return target.evaluate((node, property) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext("2d");
+    if (context === null) throw new Error("No sRGB canvas for the Row color witness");
+    const sample = (colors: readonly string[]) => {
+      context.clearRect(0, 0, 1, 1);
+      for (const color of colors) {
+        if (!CSS.supports("color", color)) throw new Error(`Not a visible CSS paint: ${color}`);
+        context.fillStyle = color;
+        context.fillRect(0, 0, 1, 1);
       }
-      backgrounds.reverse();
-      const style = getComputedStyle(node);
-      const actual = style.getPropertyValue(property);
-      const paint = actual.toLowerCase() === "currentcolor" ? style.color : actual;
-      const background = sample(backgrounds);
-      const ink = sample([...backgrounds, paint]);
-      const a = luminance(ink);
-      const b = luminance(background);
-      return {
-        ink,
-        background,
-        contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05),
-      };
-    },
-    property
-  );
+      const [red, green, blue, alpha] = Array.from(context.getImageData(0, 0, 1, 1).data);
+      if (alpha !== 255) throw new Error("Row paint has no opaque backdrop");
+      return [red ?? 0, green ?? 0, blue ?? 0];
+    };
+    const luminance = (rgb: number[]) =>
+      rgb.reduce((sum, channel, index) => {
+        const srgb = channel / 255;
+        const linear = srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+        return sum + linear * ([0.2126, 0.7152, 0.0722][index] ?? 0);
+      }, 0);
+    const backgrounds: string[] = [];
+    for (let current: Element | null = node; current !== null; current = current.parentElement) {
+      backgrounds.push(getComputedStyle(current).backgroundColor);
+    }
+    backgrounds.reverse();
+    const style = getComputedStyle(node);
+    const actual = style.getPropertyValue(property);
+    const paint = actual.toLowerCase() === "currentcolor" ? style.color : actual;
+    const background = sample(backgrounds);
+    const ink = sample([...backgrounds, paint]);
+    const a = luminance(ink);
+    const b = luminance(background);
+    return {
+      ink,
+      background,
+      contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05),
+    };
+  }, property);
 }
 
 test("Proposed text has 4.5:1 contrast in both schemes", async ({ page }, info) => {
@@ -514,7 +511,9 @@ test("compact Row changes its reading order at 1024 px", async ({ page }) => {
     await expect(first.getByRole("img", { name: "Testing", exact: true })).toBeVisible();
     await expect(first.getByText("P1", { exact: true })).toBeVisible();
     await expect(first.getByText("Blocking", { exact: true })).toBeVisible();
-    await expect(first.getByText("Verification · Awaiting approval", { exact: true })).toBeVisible();
+    await expect(
+      first.getByText("Verification · Awaiting approval", { exact: true })
+    ).toBeVisible();
     await expect(first.getByRole("link", { name: "original note" })).toBeVisible();
     const time = part(first, "age").locator("time");
     await expect(time).toHaveAccessibleDescription("21 December 2026, 10:00 UTC");
