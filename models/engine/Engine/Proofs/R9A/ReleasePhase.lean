@@ -224,4 +224,38 @@ theorem activeReleaseKeepsMode (r : Runner Original) (boot : Boots r) (n episode
 #print axioms activeReleasePersistsUntilFinish
 #print axioms activeReleaseHasActor
 
+/-- The active episode was actually opened by its recorded actor and has
+remained active at every sample since that begin edge. -/
+theorem activeReleaseHasBegin (r : Runner Original) (boot : Boots r) (n episode : Nat)
+    (active : (fleet (r.state n)).release = .active episode) :
+    ∃ m < n, ∃ actor, Seen r m (.beginRelease episode) ∧
+      (timed (r.state n)).releaseActor = some actor ∧
+      (∀ k, m < k → k ≤ n → (fleet (r.state k)).release = .active episode) := by
+  induction n with
+  | zero =>
+    obtain ⟨⟨_, _, _, empty⟩, _⟩ := boot
+    change (r.state 0).fleet.fleet.release = .active episode at active
+    rw [empty] at active
+    cases active
+  | succ n prior =>
+    rcases releaseAt r n with same | ⟨_, opened, actor, begin, _, _, running, owner⟩ | ⟨_, _, _, ready⟩
+    · obtain ⟨m, earlier, actor, begin, owner, kept⟩ := prior (same.1.symm.trans active)
+      refine ⟨m, by omega, actor, begin, same.2.trans owner, ?_⟩
+      intro k after through
+      by_cases before : k ≤ n
+      · exact kept k after before
+      · have last : k = n + 1 := by omega
+        subst k
+        exact active
+    · have exactEpisode := Fleet.Release.active.inj (running.symm.trans active)
+      subst opened
+      refine ⟨n, Nat.lt_succ_self _, actor, begin, owner, ?_⟩
+      intro k hi lo
+      have first : k = n + 1 := by omega
+      subst k
+      exact active
+    · cases active.symm.trans ready
+
+#print axioms activeReleaseHasBegin
+
 end Engine.V7.Contracts.Proofs.R9A

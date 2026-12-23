@@ -90,7 +90,7 @@ private theorem startAddressCannotUseGenericDispose {s : NativeDrain.State} {f :
     subst a
     rcases coordinate.2 with unused | ⟨ticket, pending, belongs⟩
     · cases (noEffect unused).symm.trans openRow.1
-    · exact noLive rfl ticket pending belongs
+    · exact noLive (Or.inl rfl) ticket pending belongs
   · exact Or.inl atIssue
 
 private theorem drainClean {s t : NativeDrain.State} {f g p e i id}
