@@ -5,9 +5,10 @@ repository_cache writes repository-cache/, a Bazel repository cache laid out as 
 names by its SHA-256, each module archive, patch and overlay its locked source.json names by
 integrity, the Go SDKs its lock's facts name for this machine, the Bun binary its
 .github/ci-tools.yaml pins for this machine, which its bun_toolchain reads from the cache by that
-digest, and _COVERAGE_TOOLS. A Bazel of the tree's .bazelversion given that cache, with its
-downloads off, fetches every repository the tree's module graph names. list_repository_cache then
-writes repository-cache.txt, the listing of its files.
+digest, _COVERAGE_TOOLS, and each archive the caller names that the tree's module extensions
+download. A Bazel of the tree's .bazelversion given that cache, with its downloads off, fetches
+every repository the tree's module graph names. list_repository_cache then writes
+repository-cache.txt, the listing of its files.
 """
 
 _BCR = "https://bcr.bazel.build/"
@@ -56,7 +57,7 @@ def ci_tools_row(what, ci_tools, name):
         fail("%s: .github/ci-tools.yaml has no row %s with a version and a digest" % (what, name))
     return row
 
-def repository_cache(rctx, what, lock, go_work, bazelversion, ci_tools):
+def repository_cache(rctx, what, lock, go_work, bazelversion, ci_tools, archives = []):
     """Writes the repository cache of one tree into rctx's repository/repository-cache.
 
     Args:
@@ -66,6 +67,8 @@ def repository_cache(rctx, what, lock, go_work, bazelversion, ci_tools):
       go_work: the tree's go.work, whose go line names the SDK the tree's go commands run.
       bazelversion: the tree's .bazelversion.
       ci_tools: the tree's .github/ci-tools.yaml.
+      archives: (URL, SHA-256) pairs of the other files the tree's Bazel downloads, those its
+        module extensions fetch by a digest the lock does not hold.
 
     Returns:
       A struct: go_sdk, the path under repository-cache/ of the SDK archive go_work names, and
@@ -116,6 +119,9 @@ def repository_cache(rctx, what, lock, go_work, bazelversion, ci_tools):
     coverage_url, coverage_sha256 = _COVERAGE_TOOLS
     if not rctx.path(_cache(coverage_sha256)).exists:
         rctx.download(url = coverage_url, output = _cache(coverage_sha256), sha256 = coverage_sha256)
+    for url, sha256 in archives:
+        if not rctx.path(_cache(sha256)).exists:
+            rctx.download(url = url, output = _cache(sha256), sha256 = sha256)
 
     # The Bun binary, from its release, held to the row's digest.
     bun = "bun-linux-" + _BUN_ARCH[rctx.os.arch]
