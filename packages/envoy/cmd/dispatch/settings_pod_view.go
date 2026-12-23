@@ -18,7 +18,7 @@ var _ = declareSettingGroup(settingGroup{
 				"Set, `GET /api/v1/agents/pods` answers for each visible roster session whose exact id the protected `pod-owner-metrics` collector records on a Sandbox. " +
 				"Its state, CPU, memory and claims' disk come from Kubernetes metrics, read with Application Default Credentials (on GKE the pod's Workload Identity principal), which needs `monitoring.timeSeries.list` on the project. " +
 				"`DISPATCH_SIGNIN_DOMAIN` identifies the domain in which matching owner labels on the Sandbox and pod can name a person when Dispatch has no recorded owner. " +
-				"Unset, that route answers `503 POD_VIEW_UNAVAILABLE`. The other `DISPATCH_POD_VIEW_*` settings are read only beside it."},
+				"Unset, the pod routes return an empty page. The other `DISPATCH_POD_VIEW_*` settings are read only beside it."},
 		{Name: podViewLocationsSetting, Default: "none: Dispatch reads no pod", Required: "no",
 			Description: "A comma list of the locations to read, each `cluster/namespace`, such as `example-cluster/example-sessions`. The protected Sandbox record and the pod metrics must name the same pod in the same configured pair. " +
 				"Unset beside `DISPATCH_POD_VIEW_PROJECT`, the route reads no pods and returns `503 POD_VIEW_UNAVAILABLE` for a request that names a visible roster session."},

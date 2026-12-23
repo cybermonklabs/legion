@@ -700,8 +700,6 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/artifacts/{id}/subscribers":                             "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/agents":                                                 "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/agents/states":                                          "an Envoy listener (ENVOY_URL)",
-	"GET /api/v1/agents/pods":                                            "a pod reader (DISPATCH_POD_VIEW_PROJECT)",
-	"GET /api/v2/agents/pods":                                            "a pod reader (DISPATCH_POD_VIEW_PROJECT)",
 	"GET /api/v1/issues/{key}/handoffs/{phase}/latest":                   "a handoff",
 	"GET /api/v1/handoffs/{id}":                                          "a handoff",
 	"GET /api/v1/going/requests/{id}/stream":                             "a going request's answer run",
@@ -801,7 +799,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/agents/known": url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		// The same session, so the states read gets past its query to the listener it needs.
 		"GET /api/v1/agents/states": url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
-		// The same session, so the pods read gets past its query to the pod reader it needs.
+		// The same session; with the pod reader disabled the route answers an empty page.
 		"GET /api/v1/agents/pods": url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		// A handoff id no seed writes: the read still reads the issue and its handoffs, and
 		// answers the id null.
