@@ -29,7 +29,7 @@ func TestNarrowedForkStaysNarrowAfterSoftCompaction(t *testing.T) {
 	d, err := driver.New(driver.Config{
 		Log: r.log, Owner: "fork-compaction-test",
 		Agents: func(string) ([]byte, string, error) {
-			return []byte("---\nname: default\nmodel: [fake/m1]\ntools: [notes, history]\ncompaction: [soft]\n---\nUse only the tools you are offered.\n"), "", nil
+			return []byte("---\nname: default\nmodel: [fake/m1]\ntools: [notes, history]\ncompaction: [soft]\n---\nUse only the tools you are offered.\n"), forkDefinitionOrigin, nil
 		},
 		Deployment: agentdef.Deployment{Providers: map[string]agentdef.Provider{
 			"fake": {API: agentloop.OpenAIResponses, BaseURL: "http://127.0.0.1:9", TokenFile: "/nonexistent"},

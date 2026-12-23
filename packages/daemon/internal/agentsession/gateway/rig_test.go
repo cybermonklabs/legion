@@ -39,6 +39,11 @@ type rig struct {
 
 const testOwner = "test-owner@example.com"
 
+const (
+	forkDefinitionOrigin = "/driver/agents/default.md"
+	forkDefinitionBody   = "---\nmodel: test\n---\nDefinition fixture.\n"
+)
+
 type logBuffer struct {
 	mu sync.Mutex
 	b  bytes.Buffer
@@ -179,22 +184,39 @@ func (r *rig) write(sid uuid.UUID, evs ...event.Event) []int64 {
 		}
 		return seqs
 	}
-	r.mu.Lock()
-	epoch, ok := r.epochs[sid]
-	if !ok {
-		var err error
-		if epoch, err = r.log.Acquire(r.ctx, sid, "test-driver"); err != nil {
-			r.mu.Unlock()
-			r.t.Fatal(err)
-		}
-		r.epochs[sid] = epoch
-	}
-	r.mu.Unlock()
+	epoch := r.driverEpoch(sid)
 	seqs, err := r.log.Write(r.ctx, sid, epoch, evs...)
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	return seqs
+}
+
+func (r *rig) driverEpoch(sid uuid.UUID) int64 {
+	r.t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	epoch, ok := r.epochs[sid]
+	if !ok {
+		var err error
+		if epoch, err = r.log.Acquire(r.ctx, sid, "test-driver"); err != nil {
+			r.t.Fatal(err)
+		}
+		r.epochs[sid] = epoch
+	}
+	return epoch
+}
+
+// pinForkSource records a deployment definition when the test writes the source's events without a driver.
+func (r *rig) pinForkSource(sid uuid.UUID) {
+	r.t.Helper()
+	digest, err := r.log.PutAgentDefinition(r.ctx, "default", []byte(forkDefinitionBody))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.log.RecordAgentDefinition(r.ctx, sid, r.driverEpoch(sid), forkDefinitionOrigin, digest); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 func (r *rig) startTurn(sid uuid.UUID, turn int, inputs ...int64) {

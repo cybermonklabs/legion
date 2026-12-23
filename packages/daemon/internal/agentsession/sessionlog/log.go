@@ -203,6 +203,14 @@ type Head struct {
 	WorktreePending   bool
 }
 
+// ForkDefinitionDigest identifies the source definition, never its mutable deployment name.
+func (h Head) ForkDefinitionDigest() string {
+	if h.Spec.AgentDigest != "" {
+		return h.Spec.AgentDigest
+	}
+	return h.DefinitionDigest
+}
+
 // Snapshot is what a driver resumes a session from. Checkpoint is the newest checkpoint event, nil
 // for none, and Tail every event after the seq it covers (after seq 0 without one), the checkpoint
 // itself included. Inputs and Calls are the unfinished inputs and the unfinished calls' planned

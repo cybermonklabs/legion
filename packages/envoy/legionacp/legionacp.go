@@ -211,6 +211,8 @@ const (
 	ErrHeadMoved = "head_moved"
 	// ErrNoWindow refuses a fork whose source has no checkpoint to copy.
 	ErrNoWindow = "no_window"
+	// ErrNoAgentDefinition refuses a fork without a recorded source definition.
+	ErrNoAgentDefinition = "no_agent_definition"
 	// ErrToolsUnsupported means the model cannot enforce the by-the-way fork's tool limits.
 	ErrToolsUnsupported = "tools_unsupported"
 	// ErrBTWTimeout means the by-the-way fork did not finish within the requested deadline.

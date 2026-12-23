@@ -39,15 +39,17 @@ type session struct {
 	// to (nil for none); base is the tools its authority allows; allowed is those it may call now:
 	// the tools its window's head offers, and only the driver-placed ones while it has no
 	// workspace.
-	def       agentdef.Definition
-	routes    []modelcall.Route
-	reqHead   reqctx.Head
-	setupErr  error
-	bound     []string
-	base      []string
-	allowed   []string
-	depth     int
-	workspace *event.WorkspaceRef
+	def      agentdef.Definition
+	routes   []modelcall.Route
+	reqHead  reqctx.Head
+	setupErr error
+	// The last resolved definition whose bytes this incarnation stored.
+	definitionStored string
+	bound            []string
+	base             []string
+	allowed          []string
+	depth            int
+	workspace        *event.WorkspaceRef
 
 	state core.State
 	// fed is the newest seq the driver has fed to Step, or read up to.
@@ -336,9 +338,12 @@ func (s *session) setup() {
 	}
 }
 
-// definition is the agent definition the log stores under digest, or, with no digest, the one
-// the driver's definitions hold under name.
+// definition reads a pinned definition from the log. Only a non-fork session may look up
+// an unpinned name in deployment, and it stores the bytes before recording their provenance.
 func (s *session) definition(name, digest string) (agentdef.Definition, error) {
+	if digest == "" && s.head.Spec.Fork != nil {
+		return agentdef.Definition{}, sessionlog.ErrNoDefinition
+	}
 	var body []byte
 	var path string
 	var err error
@@ -351,10 +356,17 @@ func (s *session) definition(name, digest string) (agentdef.Definition, error) {
 		return agentdef.Definition{}, err
 	}
 	def, err := agentdef.Parse(body)
-	if err != nil || path == "" {
+	if err != nil || digest != "" {
 		return def, err
 	}
 	digest = fmt.Sprintf("sha256:%x", sha256.Sum256(body))
+	if s.definitionStored != digest {
+		digest, err = s.log().PutAgentDefinition(s.ctx(), name, body)
+		if err != nil {
+			return agentdef.Definition{}, err
+		}
+		s.definitionStored = digest
+	}
 	if path != s.head.DefinitionOrigin || digest != s.head.DefinitionDigest {
 		if err := s.log().RecordAgentDefinition(s.ctx(), s.id, s.lease.epoch, path, digest); err != nil {
 			return agentdef.Definition{}, err

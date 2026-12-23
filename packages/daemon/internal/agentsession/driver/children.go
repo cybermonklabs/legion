@@ -127,6 +127,10 @@ func childCreationError(err error) error {
 }
 
 func (s *session) forkChild(ctx context.Context, actor event.Actor, spec sessionlog.SessionSpec, planned int64) (uuid.UUID, error) {
+	digest := s.head.ForkDefinitionDigest()
+	if digest == "" {
+		return uuid.Nil, &refusal{sessionlog.ErrNoDefinition}
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return uuid.Nil, err
@@ -135,7 +139,7 @@ func (s *session) forkChild(ctx context.Context, actor event.Actor, spec session
 	if err != nil {
 		return uuid.Nil, err
 	}
-	spec.Agent, spec.AgentDigest = s.head.Spec.Agent, s.head.Spec.AgentDigest
+	spec.Agent, spec.AgentDigest, spec.AgentOrigin = s.head.Spec.Agent, digest, s.head.DefinitionOrigin
 	spec.Fork = &sessionlog.ForkPoint{Session: s.id, Seq: planned, Keep: spec.Tools}
 	cp, err := reqctx.ForkCheckpoint(at, event.ForkRef{Session: s.id, Seq: planned}, s.id.String(), false, spec.Tools)
 	if err != nil {

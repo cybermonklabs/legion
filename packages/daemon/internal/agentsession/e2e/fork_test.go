@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -28,9 +30,19 @@ func TestForkAtCommittedEvent(t *testing.T) {
 		parent := r.session(c)
 		first := promptDone(t, c, parent, "g10-first", "first")
 		promptDone(t, c, parent, "g10-second", "second")
+		source := r.auditHead(parent)
+		if source.DefinitionDigest == "" || source.DefinitionOrigin != filepath.Join(r.agentsDir, "worker.md") {
+			t.Fatalf("source recorded definition %q at %q, want a digest and the deployment agent path", source.DefinitionDigest, source.DefinitionOrigin)
+		}
 		fork, point := r.forkSession(c, parent, fmt.Sprintf("after:%d", first.Seq))
 		if point != first.Seq {
 			t.Fatalf("fork answered point %d, want the first turn end at %d", point, first.Seq)
+		}
+		forkHead := r.auditHead(fork)
+		if forkHead.Spec.AgentDigest != source.DefinitionDigest || forkHead.DefinitionDigest != source.DefinitionDigest ||
+			forkHead.DefinitionOrigin != source.DefinitionOrigin {
+			t.Fatalf("fork pinned %q and recorded %q at %q, want source definition %q at %q",
+				forkHead.Spec.AgentDigest, forkHead.DefinitionDigest, forkHead.DefinitionOrigin, source.DefinitionDigest, source.DefinitionOrigin)
 		}
 
 		forkPrompt := heldPrompt("g10-fork-reply", kill)
@@ -76,6 +88,68 @@ func TestForkAtCommittedEvent(t *testing.T) {
 		requireDeliveries(r, fork, "fork-reply")
 		requireUniqueStarts(r, parent)
 		requireUniqueStarts(r, fork)
+	})
+}
+
+func TestForkRefusesUnrecordedDefinition(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		const agentFile = "agents/worker.md"
+		valid, err := os.ReadFile(filepath.Join(r.dir, agentFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.file(agentFile, "This deployment agent has no front matter.\n")
+		r.startAll()
+		c := r.dial()
+		source := r.session(c)
+		if end := c.prompt(source, "agent setup must fail", "").wait(t, forkTestBound); end.Code != string(event.CodeProviderError) {
+			t.Fatalf("source turn ended %+v, want provider_error from agent setup", end)
+		}
+		before := testwait.Until(t, "the driver to release the failed source session", func() (sessionlog.Head, bool) {
+			head := r.auditHead(source)
+			return head, head.LeaseOwner == ""
+		})
+		if before.Spec.AgentDigest != "" || before.DefinitionDigest != "" || before.DefinitionOrigin != "" {
+			t.Fatalf("failed source has a pinned digest %q or a recorded definition %q at %q",
+				before.Spec.AgentDigest, before.DefinitionDigest, before.DefinitionOrigin)
+		}
+		events := r.events(source)
+		checkpoints := ofKind(events, event.KindCheckpoint)
+		if len(checkpoints) != 1 || checkpoints[0].Seq != before.CheckpointSeq ||
+			decode[event.Checkpoint](t, checkpoints[0]).Method != event.MethodOpen {
+			t.Fatalf("failed source must have its real opening checkpoint; head checkpoint %d, events %+v", before.CheckpointSeq, checkpoints)
+		}
+		replies := ofKind(events, event.KindModelReply)
+		if len(replies) != 1 {
+			t.Fatalf("source recorded %d model replies, want the agent setup failure", len(replies))
+		}
+		if fault := decode[event.ModelReply](t, replies[0]).Fault; fault == nil || !strings.Contains(fault.Detail, `agent "worker": no front matter`) {
+			t.Fatalf("source model reply fault %+v, want the deployment agent parse failure", fault)
+		}
+		r.requireSessionCount(t, 1)
+
+		// The name can now be resolved, but the restored file was not the source's definition.
+		r.file(agentFile, string(valid))
+		req := acp.UnstableForkSessionRequest{SessionId: acp.SessionId(source.String()), Cwd: r.workDir, McpServers: []acp.McpServer{}}
+		if err := req.Meta.Set(legionacp.KeyWorkspace, "shared"); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := c.conn.UnstableForkSession(c.ctx, req)
+		var refusal *acp.RequestError
+		var data legionacp.ErrorData
+		if !errors.As(err, &refusal) || json.Unmarshal(refusal.Data, &data) != nil ||
+			data.Code != legionacp.ErrNoAgentDefinition || data.SessionID != source.String() {
+			t.Fatalf("fork without a recorded agent definition did not return no_agent_definition: session=%q error=%v data=%+v",
+				resp.SessionId, err, data)
+		}
+		if after := r.auditHead(source); !reflect.DeepEqual(after, before) {
+			t.Errorf("refused fork changed source head: before %+v, after %+v", before, after)
+		}
+		if after := r.events(source); !reflect.DeepEqual(after, events) {
+			t.Errorf("refused fork changed source events: before %+v, after %+v", events, after)
+		}
+		r.requireSessionCount(t, 1)
 	})
 }
 

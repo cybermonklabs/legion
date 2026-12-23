@@ -100,8 +100,22 @@ func forkKey(method string, sid uuid.UUID, delivery string) string {
 
 func (c *conn) createFork(ctx context.Context, actor event.Actor, source sessionlog.Head, cursor string, keep []string, workspace *event.WorkspaceRef, oneTurn bool, key string) (uuid.UUID, int64, error) {
 	sid := source.ID
+	digest := source.ForkDefinitionDigest()
+	const noDefinition = "the source session has no recorded agent definition; it cannot be forked"
+	if digest == "" && source.HeadSeq != 0 {
+		return uuid.Nil, 0, parameterError(sid, legionacp.ErrNoAgentDefinition, noDefinition)
+	}
 	if source.CheckpointSeq == 0 {
 		return uuid.Nil, 0, parameterError(sid, legionacp.ErrNoWindow, reqctx.ErrNoWindow.Error())
+	}
+	// Deployment sessions used to record a digest without storing the definition's bytes.
+	// Do not write a fork that cannot load that exact definition.
+	if source.Spec.AgentDigest == "" && digest != "" {
+		if _, _, err := c.g.log.AgentDefinition(ctx, digest); errors.Is(err, sessionlog.ErrNoDefinition) {
+			return uuid.Nil, 0, parameterError(sid, legionacp.ErrNoAgentDefinition, noDefinition)
+		} else if err != nil {
+			return uuid.Nil, 0, logError(sid, err)
+		}
 	}
 	point := source.HeadSeq
 	if cursor != "" {
@@ -139,13 +153,9 @@ func (c *conn) createFork(ctx context.Context, actor event.Actor, source session
 		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 	}
-	var origin string
-	if source.Spec.AgentDigest != "" {
-		origin = source.DefinitionOrigin
-	}
 	forkID, err := c.g.log.CreateFork(ctx, id, actor, sessionlog.SessionSpec{
 		Fork: &sessionlog.ForkPoint{Session: sid, Seq: point, Keep: keep}, OneTurn: oneTurn, Key: key,
-		Agent: source.Spec.Agent, AgentDigest: source.Spec.AgentDigest, AgentOrigin: origin,
+		Agent: source.Spec.Agent, AgentDigest: digest, AgentOrigin: source.DefinitionOrigin,
 		Env: source.Spec.Env, Workspace: workspace,
 		Tools: source.Spec.Tools, Depth: source.Spec.Depth,
 	}, open)

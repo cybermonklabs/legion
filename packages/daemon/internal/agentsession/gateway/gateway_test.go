@@ -818,47 +818,52 @@ func TestStateNamesDefinitionOrigin(t *testing.T) {
 	r := newRig(t)
 	c := r.dialStdio()
 	c.initialize()
-	state := func(sid uuid.UUID) *struct{ Origin, Digest string } {
+	type definitionState struct {
+		AgentDigest     string                           `json:"agentDigest"`
+		AgentDefinition *struct{ Origin, Digest string } `json:"agentDefinition"`
+	}
+	state := func(sid uuid.UUID) definitionState {
 		t.Helper()
 		raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodState, legionacp.SessionParams{SessionID: sid.String()})
 		if err != nil {
 			t.Fatal(err)
 		}
-		var wire struct {
-			Definition *struct{ Origin, Digest string } `json:"agentDefinition"`
-		}
+		var wire definitionState
 		if err := json.Unmarshal(raw, &wire); err != nil {
 			t.Fatal(err)
 		}
-		return wire.Definition
+		return wire
 	}
-	check := func(sid uuid.UUID, origin, digest string) {
+	check := func(sid uuid.UUID, origin, digest, pinnedDigest string) {
 		t.Helper()
-		got := state(sid)
+		s := state(sid)
+		got := s.AgentDefinition
 		if got == nil || got.Origin != origin {
 			t.Fatalf("state did not name the definition origin: got %+v, want %q", got, origin)
 		}
 		if got.Digest != digest {
 			t.Fatalf("state definition digest = %q, want %q", got.Digest, digest)
 		}
+		if s.AgentDigest != pinnedDigest {
+			t.Fatalf("session agent digest = %q, want %q", s.AgentDigest, pinnedDigest)
+		}
 	}
 	sid := c.newSession()
-	if got := state(sid); got != nil {
+	if got := state(sid).AgentDefinition; got != nil {
 		t.Fatalf("a session whose definition has not been resolved reported %+v", got)
 	}
-	const path = "/driver/agents/default.md"
-	const body = "---\nmodel: test\n---\nDefinition fixture.\n"
-	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))
-	epoch, err := r.log.Acquire(r.ctx, sid, "test-driver")
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(forkDefinitionBody)))
+	r.pinForkSource(sid)
+	check(sid, forkDefinitionOrigin, digest, "")
+	openForkSource(r, sid, 1)
+	recorded, err := c.conn.UnstableForkSession(c.ctx, forkRequest(t, sid, "", "recorded-origin", true))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.log.RecordAgentDefinition(r.ctx, sid, epoch, path, digest); err != nil {
-		t.Fatal(err)
-	}
-	check(sid, path, digest)
+	check(uuid.MustParse(string(recorded.SessionId)), forkDefinitionOrigin, digest, digest)
 
-	want := legionacp.AgentDefinition{Name: "carried", Body: body}
+	want := legionacp.AgentDefinition{Name: "carried", Body: "---\nmodel: test\n---\nEmbedded definition fixture.\n"}
+	embeddedDigest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(want.Body)))
 	resp, err := c.conn.NewSession(c.ctx, acp.NewSessionRequest{
 		Cwd: "/work", McpServers: []acp.McpServer{},
 		Meta: requestMeta(t, map[string]any{legionacp.KeyAgentDefinition: want}),
@@ -867,13 +872,13 @@ func TestStateNamesDefinitionOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	embedded := uuid.MustParse(string(resp.SessionId))
-	check(embedded, "embedded:carried", digest)
+	check(embedded, "embedded:carried", embeddedDigest, embeddedDigest)
 	openForkSource(r, embedded, 1)
 	fork, err := c.conn.UnstableForkSession(c.ctx, forkRequest(t, embedded, "", "embedded-origin", true))
 	if err != nil {
 		t.Fatal(err)
 	}
-	check(uuid.MustParse(string(fork.SessionId)), "embedded:carried", digest)
+	check(uuid.MustParse(string(fork.SessionId)), "embedded:carried", embeddedDigest, embeddedDigest)
 }
 
 // session/new takes an agent by name or by its text, never both; a workspace, where null means
@@ -1030,6 +1035,7 @@ func TestForkMethod(t *testing.T) {
 	c := r.dialStdio()
 	init := c.initializePlain()
 	sid := c.newSession()
+	r.pinForkSource(sid)
 	openForkSource(r, sid, 2)
 	r.reply(sid, 1, 1, "copied tail")
 	r.write(sid, forkDocs(t, 5-3)...)
@@ -1080,8 +1086,13 @@ func TestForkMethod(t *testing.T) {
 	}
 	_, err = fork(sid, "after:5", "", false)
 	requireForkRefusal(t, err, -32602, "invalid_params", "dev.theorem.legion/workspace")
-	_, err = fork(c.newSession(), "", "", true)
+	unpinned := c.newSession()
+	_, err = fork(unpinned, "", "", true)
 	requireForkRefusal(t, err, -32602, "no_window", "")
+	openForkSource(r, unpinned, 1)
+	_, err = fork(unpinned, "", "unpinned", true)
+	requireForkRefusal(t, err, -32602, "no_agent_definition", "")
+	assertNoFork(t, r, unpinned)
 	_, err = fork(uuid.New(), "", "", true)
 	requireForkRefusal(t, err, -32002, "session_not_found", "")
 	t.Run("child_source_authorized_actor", func(t *testing.T) {
@@ -1090,6 +1101,7 @@ func TestForkMethod(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		r.pinForkSource(child)
 		openForkSource(r, child, 3)
 		operator := r.dial(r.listen([]access.Caller{{Actor: op, Token: []byte("operator")}}))
 		operator.initializePlain()
@@ -1433,6 +1445,7 @@ func TestBTWMethod(t *testing.T) {
 	c := r.dialStdio()
 	c.initializePlain()
 	sid := c.newSession()
+	r.pinForkSource(sid)
 	openForkSource(r, sid, 3)
 	call := func(delivery string, deadline int) (json.RawMessage, error) {
 		return c.conn.CallExtension(r.ctx, "_dev.theorem.legion/btw", map[string]any{
@@ -1548,6 +1561,7 @@ func TestBTWCommitsQuestionAfterDisconnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.pinForkSource(source)
 	openForkSource(r, source, 3)
 	agent, peer := net.Pipe()
 	defer peer.Close()
@@ -1621,6 +1635,7 @@ func TestHistoryThroughForkACP(t *testing.T) {
 	c := r.dialStdio()
 	c.initializePlain()
 	sid := c.newSession()
+	r.pinForkSource(sid)
 	openForkSource(r, sid, 8)
 	// The source as an actor can fork itself but cannot read the source owner's log.
 	relay := r.dial(r.listen([]access.Caller{{Actor: event.Service("test-relay"), Token: []byte("relay")}}))
@@ -1674,6 +1689,7 @@ func TestPointInsideRewindGapRefused(t *testing.T) {
 	c := r.dialStdio()
 	airClient(c)
 	sid := c.newSession()
+	r.pinForkSource(sid)
 	openForkSource(r, sid, 84)
 	req, _, err := r.log.AppendInput(r.ctx, sid, event.Person(testOwner), mustEvent(t, event.KindRewindRequested, event.AuthorGateway, event.RewindRequested{HeadSeq: 84, ToSeq: 80}), sessionlog.AppendOpts{})
 	if err != nil || req != 85 {
@@ -1738,6 +1754,7 @@ func TestForkLoadNeverReadsParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.pinForkSource(sid)
 	openForkSource(r, sid, 3)
 	req := forkRequest(t, sid, "", "no-parent-read", true)
 	resp, err := c.conn.UnstableForkSession(r.ctx, req)
@@ -1955,6 +1972,7 @@ func TestForkInheritsTheSourceToolBound(t *testing.T) {
 	c := r.dialStdio()
 	c.initializePlain()
 	source := c.newSession()
+	r.pinForkSource(source)
 	advertised := []event.ToolSpec{
 		{Name: "notes", Schema: json.RawMessage(`{}`)},
 		{Name: "history", Schema: json.RawMessage(`{}`)},

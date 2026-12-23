@@ -1,0 +1,21 @@
+--- a/packages/daemon/internal/agentsession/gateway/fork.go
++++ b/packages/daemon/internal/agentsession/gateway/fork.go
+@@ -102,9 +102,17 @@
+ 	sid := source.ID
+ 	digest := source.ForkDefinitionDigest()
+ 	const noDefinition = "the source session has no recorded agent definition; it cannot be forked"
+ 	if digest == "" && source.HeadSeq != 0 {
+-		return uuid.Nil, 0, parameterError(sid, legionacp.ErrNoAgentDefinition, noDefinition)
++		body, origin, err := c.g.opts.Agents(source.Spec.Agent)
++		if err != nil {
++			return uuid.Nil, 0, parameterError(sid, legionacp.ErrNoAgentDefinition, noDefinition)
++		}
++		digest, err = c.g.log.PutAgentDefinition(ctx, source.Spec.Agent, body)
++		if err != nil {
++			return uuid.Nil, 0, logError(sid, err)
++		}
++		source.DefinitionOrigin = origin
+ 	}
+ 	if source.CheckpointSeq == 0 {
+ 		return uuid.Nil, 0, parameterError(sid, legionacp.ErrNoWindow, reqctx.ErrNoWindow.Error())
+ 	}
