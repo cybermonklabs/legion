@@ -102,7 +102,7 @@ func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing
 func TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	r := openBindingRegistry(t, client)
+	r := openBindingRegistry(t, client, WithSessionTTL(time.Minute))
 	const sessionID = "ses_refresh_raced_by_server"
 	if err := r.Put(sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Title: "own", Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 4}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
