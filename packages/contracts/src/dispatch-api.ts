@@ -1,4 +1,5 @@
 export type * from "./dispatch-api.generated";
+export type { CreateGoingRequestInput, GoingRequest } from "./dispatch-api-v2";
 export * from "./dispatch-api-asks";
 export * from "./dispatch-api-comments";
 export * from "./dispatch-api-constants";

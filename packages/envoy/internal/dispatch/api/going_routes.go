@@ -89,7 +89,7 @@ func (q *shortCardQueue) register(owner shortCardOwner, turn *shortCardTurn) (ch
 	}
 	person.refs++
 	if previous := person.latest; previous != nil {
-		superseded := going.Stop{Code: contracts.GoingErrorAnswerSuperseded}
+		superseded := going.Stop{Code: going.AnswerSuperseded}
 		if turn.asked.Before(previous.asked) {
 			turn.cancel(superseded)
 		} else {
