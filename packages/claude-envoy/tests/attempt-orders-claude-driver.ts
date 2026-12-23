@@ -586,6 +586,11 @@ export class ClaudeOrderDriver implements HostDriver {
   /** A directory takes the turn file's path, so no save renames a file over it
    *  (`stopSaveFails`). */
   #savesRefused = false
+  /** The next process's restore read of the transcript fails (`restartReadFails`). */
+  #readFails = false
+  /** The reads of the transcript a restore or a recovery pass has under way, whose file I/O takes
+   *  turns of the event loop. */
+  #readsInFlight = 0
   #acknowledged = false
   /** The continuations settlement already ran from the state it stands in. */
   readonly #continuations = new Continuations<`frame#${number}` | "heartbeat">()
@@ -653,9 +658,22 @@ export class ClaudeOrderDriver implements HostDriver {
     const generation = this.dispatch.generation
     const file = userTurnStateFile(this.#directory, SESSION)
     const restored = await readUserTurnState(file)
+    const read = (): Promise<ReadonlySet<string>> => {
+      this.#readsInFlight += 1
+      return readClaudeNativeUserRows(join(this.#directory, "claude-config"), SESSION).finally(
+        () => {
+          this.#readsInFlight -= 1
+        },
+      )
+    }
+    // As the server keeps a failed restore read to make again (`restoreTurns`).
+    const readFails = this.#readFails
+    this.#readFails = false
     const nativeRows =
       this.mode === "bridge" && restoredNativeCandidates(restored).length > 0
-        ? await readClaudeNativeUserRows(join(this.#directory, "claude-config"), SESSION)
+        ? readFails
+          ? { read }
+          : await read()
         : undefined
     const transcriptSync = countedRowSync(this.#transcript)
     const state = userTurnState(file, restored, () => this.#now, nativeRows, transcriptSync.rowSync)
@@ -999,6 +1017,13 @@ export class ClaudeOrderDriver implements HostDriver {
     return this.#restart(0)
   }
 
+  /** As `restartWithinBound`, where the new process's restore read of the transcript fails, and
+   *  the next read succeeds. */
+  restartReadFails(): Promise<void> {
+    this.#readFails = true
+    return this.#restart(0)
+  }
+
   async #restart(clockMoves: number): Promise<void> {
     this.#live.dead = true
     void this.#live.transcriptSync.rowSync.close().catch(() => undefined)
@@ -1050,6 +1075,7 @@ export class ClaudeOrderDriver implements HostDriver {
       () =>
         this.#writes.settled(this.#live.state.idle()) &&
         this.#live.transcriptSync.inFlight() === 0 &&
+        this.#readsInFlight === 0 &&
         // A Stop whose save failed waits for its retry on a timer the fake clock holds.
         (this.#stopping === undefined || this.#savesRefused),
       "the Claude Code session to reach its next external gate",

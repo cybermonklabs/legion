@@ -221,6 +221,8 @@ export const ATTEMPT_EVENTS = {
     "The disk refuses every save of the session's turn file, and the person presses Stop: the save of the Stop's records fails, and goes again after a wait, as often as it takes, while the records stay in memory.",
   "saves-land":
     "The disk takes the turn file's saves again, and the next save of a Stop's records lands.",
+  "restart-read-fails":
+    "The process dies and a new process restores the same directory before any Send's bound has passed, and its read of Claude Code's transcript fails; the next read, which a recovery pass makes first, succeeds.",
 } as const;
 
 export type AttemptState = keyof typeof ATTEMPT_STATES;
@@ -1698,6 +1700,7 @@ export const ORDER_EVENTS = [
   "write-unanswered",
   "stop-save-fails",
   "saves-land",
+  "restart-read-fails",
 ] as const satisfies readonly AttemptEvent[];
 export type OrderEvent = (typeof ORDER_EVENTS)[number];
 /**
@@ -1758,6 +1761,7 @@ export const ORDER_DRIVERS = {
       "write-unanswered",
       "stop-save-fails",
       "saves-land",
+      "restart-read-fails",
     ],
     stops: 1,
     redeliveriesPerGeneration: [1, 1],
@@ -2012,6 +2016,9 @@ export interface OrderModelState extends AttemptModel {
   /** The disk refuses the turn file's saves (`stop-save-fails`): the Stop answers only once a save
    *  of its records lands (`saves-land`). */
   savesRefused: boolean;
+  /** Claude Code's bridge: the restore's read of the transcript failed (`restart-read-fails`), so a
+   *  frame of a restored Send waits for a later read, which a recovery pass makes first. */
+  restoreReadPending: boolean;
   commandRuns: 0 | 1;
   replyPosts: number;
   requests: ModelRequest[];
@@ -2066,6 +2073,7 @@ export function initialOrderState(): OrderModelState {
     boundPassed: false,
     unansweredWrites: 0,
     savesRefused: false,
+    restoreReadPending: false,
     commandRuns: 0,
     replyPosts: 0,
     requests: [],
@@ -2235,6 +2243,17 @@ function act(
   // answer, which went out on the agent stream, is not host knowledge, so a frame or pass of a
   // withdrawn attempt asks Dispatch.
   if (attempt.frameHolds || attempt.commandAnswered || attempt.confirmed) return false;
+  // A frame of a restored Send whose record its own row would decide hands nothing over and asks
+  // nothing until a read of the transcript succeeds (`decide`'s `restoreReadPending`).
+  if (
+    entry === "frame" &&
+    state.restoreReadPending &&
+    attempt === state &&
+    !attempt.withdrawn &&
+    !attempt.written &&
+    !attempt.refused
+  )
+    return false;
   // Claude Code's pass refuses a retry a Stop withdrew before its frame's prepare, which it never
   // handled and holds no reservation of, once the withdrawal's answer is owed: the window of the
   // Stop's answer naming it has passed (`beginOrderSettlement`), which no restart shortens.
@@ -2514,6 +2533,9 @@ function recoveryPass(state: OrderModelState, variant: OrderVariant): void {
     !retry.refused &&
     (retry.asked || (variant.host === "claude" && retry.withdrawn && retry.stopDue));
   if (state.passHolds || retry?.passHolds === true || retry?.walkPending === true) return;
+  // The pass reads the transcript again first where the restore's read failed; the read finds no
+  // row of the Send, since no order writes one before it.
+  state.restoreReadPending = false;
   // A pass that starts ends the wait for a row of the words of a Send left unknown, once its bound
   // has passed, so the mark's reply is due, at this pass's step or at one an earlier pass left
   // queued.
@@ -2797,6 +2819,9 @@ export function nextOrderSteps(
   if (generation === 0 && !state.savesRefused) {
     candidates.push({ event: "restart", generation, occurrence: 1 });
     candidates.push({ event: "restart-within-bound", generation, occurrence: 1 });
+    // Only the bridge's restore reads the transcript.
+    if (variant.host === "claude" && variant.mode === "bridge" && state.retry === null)
+      candidates.push({ event: "restart-read-fails", generation, occurrence: 1 });
   }
   // Only a Send handed over has a bound to pass.
   if (!state.boundPassed && (state.ready || state.restoredHanding !== "none"))
@@ -2976,6 +3001,7 @@ function restartProcess(state: OrderModelState, variant: OrderVariant, withinBou
   state.generation = 1;
   state.stopAnswerPending = false;
   state.boundPassed = !withinBound;
+  state.restoreReadPending = false;
   for (const attempt of attemptsOf(state)) restartAttempt(attempt, variant, withinBound);
   if (state.retry !== null) {
     state.retry.behind = 0;
@@ -3126,6 +3152,10 @@ export function advanceOrderState(
       break;
     case "restart-within-bound":
       restartProcess(state, variant, true);
+      break;
+    case "restart-read-fails":
+      restartProcess(state, variant, true);
+      state.restoreReadPending = true;
       break;
     case "clock":
       passBound(state, variant);
@@ -3440,7 +3470,11 @@ export function settleOrderStep(
     attempt.restoredHanding === "marked" ||
     attempt.restoredHanding === "due";
   if (attempt.restoredHanding === "marked" && state.boundPassed) attempt.restoredHanding = "due";
-  attempt.queue.push(attempt.withdrawn || attempt.restoredCommand || unknown ? "pass" : "frame");
+  attempt.queue.push(
+    attempt.withdrawn || attempt.restoredCommand || unknown || state.restoreReadPending
+      ? "pass"
+      : "frame"
+  );
   pumpAll(state, variant);
   return { state, settled: false };
 }
@@ -3766,6 +3800,8 @@ const effects: Record<OrderEvent, string> = {
   "stop-save-fails":
     "Keep the Stop's records in memory, where every frame and pass reads them, while their save fails and goes again, and send the Stop's answer only once a save lands.",
   "saves-land": "Land the next save of the Stop's records, and send the Stop's answer then.",
+  "restart-read-fails":
+    "Start a new process from saved state within the bound, keeping the failed read of the transcript to make again: a frame of a restored Send asks nothing and hands nothing over until a recovery pass reads the transcript first, and a Stop withdraws by record only a reservation no write of which may have run.",
 };
 /** An `/order` cell's state and event, `state/event`, as `modelStateEvents` pairs them. */
 type OrderCellKey = {
