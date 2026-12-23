@@ -6,11 +6,13 @@ package main
 // controls beside it receive the same event.
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -79,6 +82,31 @@ func TestAStoredWildcardHandsNoFrameOfAProjectMadePrivate(t *testing.T) {
 					frames[0].item.EventID, frames[1].item.EventID, priv.EventID, marker.EventID)
 			}
 		})
+	}
+}
+
+func TestDurableListenerSkipsEngineFactsWithoutDecoding(t *testing.T) {
+	t.Parallel()
+	var log bytes.Buffer
+	handler := listenerDeliveryHandler(listenerDeliveryHandlerConfig{
+		logger:              logging.NewWithWriter("engine-test", &log),
+		deferredUnplaceable: newUnplaceableDeferrals(time.Minute),
+		roleKeepDrains:      newRoleKeepGuards(),
+		followedWakes:       &followedWakeMemo{},
+	})
+	const engine = "notifications.dispatch.engine.INFRA.INFRA-1.issue.status_changed"
+	data, err := json.Marshal(listenerwire.Envelope{EventID: "dispatch-1", Source: "dispatch",
+		SourceEventID: "1", Topic: engine, DedupeKey: "dispatch.1", IssuedAt: 1, TraceID: "dispatch-1", Payload: "{}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler(deliveryMessage{data: data, mode: durableDelivery, msg: &natsgo.Msg{Subject: engine}})
+	if log.Len() != 0 {
+		t.Fatalf("ordinary listener tried to read the engine fact: %s", &log)
+	}
+	handler(deliveryMessage{data: data, mode: durableDelivery, msg: &natsgo.Msg{Subject: infraEvent}})
+	if !strings.Contains(log.String(), "payload_summary is required") {
+		t.Fatalf("ordinary malformed envelope did not reach the decoder: %s", &log)
 	}
 }
 

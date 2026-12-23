@@ -365,6 +365,7 @@ export const WRITE_ROWS = {
     key: z.string(),
     name: z.string(),
     default_mode: z.enum(["a1", "a2"]),
+    proven_sessions: z.boolean().optional(),
   }),
   /** Dispatch answers a project with no source 404 `SOURCE_NOT_FOUND`, so a 2xx holds one. */
   syncArchitectureSources: z.union([

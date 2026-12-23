@@ -604,6 +604,11 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 		}
 		relayed := make([]relayedEvent, len(committed))
 		for index, event := range committed {
+			if event.EngineIssueKey != nil {
+				// The relay advances past this outbox row without sending a legacy frame.
+				relayed[index].Event = event
+				continue
+			}
 			encoded, err := encodeLiveEvent(event)
 			if err != nil {
 				slog.Warn("dispatch: the event stream relay could not encode a committed event; retrying", "id", event.ID, "error", err)
@@ -641,7 +646,9 @@ func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, event := range page {
-		g.stream.Publish(event)
+		if event.Event.EngineIssueKey == nil {
+			g.stream.Publish(event)
+		}
 	}
 	last := page[len(page)-1].Event
 	g.cursor, g.cursorAt = last.ID, last.CreatedAt

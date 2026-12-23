@@ -1015,7 +1015,6 @@ type Issue struct {
 	RunEpoch  int64  `json:"run_epoch,omitempty"`
 	Mode      string `json:"mode,omitempty" enum:"a1,a2"`
 	ModeEpoch int64  `json:"mode_epoch,omitempty"`
-	ModeState string `json:"mode_state,omitempty"`
 	Priority  *int   `json:"priority"`
 	// ResolvedPriority is the priority the issue works at, resolved on read: its own Priority,
 	// else the priority of the nearest issue above it on its parent chain that has one, in any
@@ -5126,19 +5125,20 @@ type DocumentRead struct {
 
 // Event is the immutable event-log record for a Dispatch mutation.
 type Event struct {
-	ID            int64     `json:"id"`
-	IssueKey      *string   `json:"issue_key"`
-	ArtifactID    *string   `json:"artifact_id"`
-	ProjectKey    *string   `json:"-"`
-	Project       string    `json:"project"`
-	Seq           int       `json:"seq"`
-	Type          string    `json:"type"`
-	Actor         Actor     `json:"actor"`
-	Notify        bool      `json:"notify"`
-	CreatedAt     time.Time `json:"created_at"`
-	Payload       any       `json:"payload"`
-	Engine        any       `json:"-"`
-	EngineProject string    `json:"-"`
+	ID             int64     `json:"id"`
+	IssueKey       *string   `json:"issue_key"`
+	ArtifactID     *string   `json:"artifact_id"`
+	ProjectKey     *string   `json:"-"`
+	Project        string    `json:"project"`
+	Seq            int       `json:"seq"`
+	Type           string    `json:"type"`
+	Actor          Actor     `json:"actor"`
+	Notify         bool      `json:"notify"`
+	CreatedAt      time.Time `json:"created_at"`
+	Payload        any       `json:"payload"`
+	Engine         any       `json:"-"`
+	EngineProject  string    `json:"-"`
+	EngineIssueKey *string   `json:"-"`
 	// Trees is the ProseMirror tree of every stored text the payload carries, keyed by that
 	// text's path in the envelope ("payload.body", "payload.options.0.label"). It rides beside
 	// the payload rather than in it so each payload keeps the type its readers know, and it is

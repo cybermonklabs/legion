@@ -430,7 +430,7 @@ export async function readCommand(
     };
   }
   const issueKey = issue();
-  if (args.json === true) {
+  if (optionalBoolean(args, "json") === true) {
     const record = await client.getIssue(issueKey, cut);
     return { text: JSON.stringify(record, null, 2), details: { issue: record.key } };
   }

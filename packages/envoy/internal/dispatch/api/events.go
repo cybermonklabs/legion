@@ -37,7 +37,7 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
+const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, e.engine_issue_key
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
@@ -377,7 +377,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 // where every event is final: no lower id the page skipped can commit later.
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2 and e.engine_issue_key is null
 		order by e.id asc limit $3
 	`, after, through, limit)
 }
@@ -502,6 +502,7 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 			&event.Notify,
 			&event.CreatedAt,
 			&payload,
+			&event.EngineIssueKey,
 		); err != nil {
 			return nil, err
 		}
