@@ -31,7 +31,9 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 
 - Give `secrets.SlackLogin.WaitArm` an arm when a test of the minter's answers runs it against the test's own stand-in Slack and database, as `newSlackFixture` in `packages/envoy/internal/cipher/secrets` does with `slackFixtureArm`.
   That arm ends each span at the later of the span's own bound and the test's give-up (`testwait.GiveUpAt`), not at the give-up alone as `testwait.BoundArm` does: the retry's decision reads the refresh's deadline (`retryFits`), so a refresh cut short near the end of a run would send no retry where production sends one.
-  The field's doc names each span the arm bounds; every other minter's attempts keep `mintAttemptTimeout`, since `mintCall` runs `mintAttempt` with no arm.
+  The arm bounds, each in place of its own span: every attempt of a refresh (`mintAttemptTimeout`, 5 s), the whole refresh (25 s), a wait for another broker's refresh (15 s), each wait for the source's lock (PostgreSQL's `lock_timeout`, 20 s, which an armed wait drops for the arm's context), the settle of a refresh that ended without a pair (5 s), each try of a background store (10 s), the record of a refreshed pair's team and user (5 s), and each auth.test check (5 s, and `mintAttemptTimeout` for its one attempt).
+  The claim's two-minute life, on the database's clock, stays unarmed: it outlives a small target's whole 60 s, and the tests of its expiry set it in the database.
+  Every other minter's attempts keep `mintAttemptTimeout`, since `mintCall` runs `mintAttempt` with no arm.
   `TestSlackLoginInFlightElsewhereAnswersWithoutACall` gives the wait for another broker's refresh a context that has already ended, and requires the mint to have read it.
   `TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget` runs the refresh's bound on a `clocktest.Fake` it moves, with `Retry.Now` on the fake, and every other span on the fixture's arm.
 
