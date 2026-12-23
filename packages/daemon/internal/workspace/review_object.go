@@ -87,7 +87,7 @@ type reviewObjectStore struct {
 	repo     ghrepo.Repository
 
 	verified    map[string]bool
-	commits     map[string]reviewCommit // verified commit headers, bounded by readObjects
+	commits     map[string]reviewCommit // verified commits, bounded by readObjects
 	readBytes   int64
 	readObjects int
 	entries     int
@@ -225,8 +225,7 @@ func (store *reviewObjectStore) env(objects string) []string {
 // Git still reads the loose objects, each pack and its index, and objects/info/alternates, which
 // names more object directories it reads the same way; no setting of Git's passes over them. None
 // of them decides what the reader answers: every object the reader uses is one Git hashed to its
-// ID (verifyChunk). Git chooses a merge base only from the candidates the verified walk finds
-// (mergeBase). The slice's capacity is its length, so an append to it copies.
+// ID (verifyChunk). The slice's capacity is its length, so an append to it copies.
 var reviewGit = slices.Clip(append(slices.Clone(isolatedGit), "-c", "core.commitGraph=false", "-c", "core.multiPackIndex=false"))
 
 // gitRun runs one Git command through the store's runner, reading objects from objects, and
