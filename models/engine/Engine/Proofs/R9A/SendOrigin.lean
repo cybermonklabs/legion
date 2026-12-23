@@ -35,8 +35,6 @@ private theorem timedSent {s t : TimedFleet.State} {p event} (step : TimedFleet.
   case base =>
     apply sameSent
     unfold TimedFleet.State.afterBase
-    split <;> try rfl
-    split <;> try rfl
     split <;> rfl
   case send =>
     expose_names
@@ -149,6 +147,86 @@ theorem startSendOrigin (r : Runner Original) (boot : Boots r) (n id : Nat) (tic
   subst old
   exact ⟨send, before, stored, history⟩
 
+/-- A never-written attempt ID has not been submitted to the runtime. -/
+theorem unusedTicketNeverSent (r : Runner Original) (boot : Boots r) (n id : Nat)
+    (unused : (timed (r.state n)).starts id = none) : (timed (r.state n)).sent id = none := by
+  cases sent : (timed (r.state n)).sent id with
+  | none => rfl
+  | some emitted =>
+    cases emitted
+    obtain ⟨m, earlier, ticket, written, _⟩ := sendOrigin r boot n id sent
+    have present := startTicketPersists r m id ticket written n (Nat.le_of_lt earlier)
+    cases unused.symm.trans present
+
+/-- Once the runtime outbox send is recorded, the same attempt's sent bit
+cannot be cleared by failure, release, or replay. -/
+theorem sentBitPersists (r : Runner Original) (n id : Nat) (sent : (timed (r.state n)).sent id = some ()) :
+    ∀ m ≥ n, (timed (r.state m)).sent id = some () := by
+  have preserve (offset : Nat) : (timed (r.state (n + offset))).sent id = some () := by
+    induction offset with
+    | zero => exact sent
+    | succ d prior =>
+      rcases sentFrameAt r (n + d) id with same | ⟨_, _, _, actual, _⟩
+      · exact same.trans prior
+      · exact actual
+  intro m after
+  obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le after
+  exact preserve offset
+
+private theorem sendEstablishesMode {s t : RuleRunner.State} {p event id}
+    (step : RuleRunner.Step Original s p event t) (seen : timedEvent event = some (.send id)) :
+    t.keepsMode t.fleet := by
+  cases step <;> try contradiction
+  case fleet =>
+    cases Option.some.inj seen
+    exact (by assumption : s.keepsModeAt (.fleet (.send id)) _)
+  case admission => assumption
+  case parent => assumption
+  case gap =>
+    cases ‹GapControls.Event› <;> try contradiction
+    cases Option.some.inj seen
+    exact (by assumption : s.keepsModeAt (.gap (.fleet (.send id))) _)
+  case acceptReady => cases seen
+  case recoverReady => cases seen
+  case dutyInput => cases ‹NativeDuties.Duty› <;> cases seen
+  case duties =>
+    cases ‹NativeDuties.Event› <;> try cases seen
+    cases ‹NativeDuties.Duty› <;> cases seen
+  case eligibility =>
+    simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
+  all_goals cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
+
+/-- An actual runtime send establishes attached-mode agreement, and later
+composed edges preserve it without relying on another send. -/
+theorem sentKeepsMode (r : Runner Original) (boot : Boots r) (n id : Nat)
+    (sent : (timed (r.state n)).sent id = some ()) : (r.state n).keepsMode (timed (r.state n)) := by
+  obtain ⟨m, earlier, _, _, sentAt⟩ := sendOrigin r boot n id sent
+  have seen := sentAt.1
+  have edge := r.nativeStepAt m (r.event m) rfl (by
+    intro action bad
+    change timedEvent (r.event m) = some (.send id) at seen
+    rw [bad] at seen
+    cases seen)
+  have original : r.policy m = Original := by simp [Runner.policy]
+  rw [original] at edge
+  have established := sendEstablishesMode edge seen
+  obtain ⟨offset, eq⟩ := Nat.exists_eq_add_of_le (show m + 1 ≤ n by omega)
+  have stays (d : Nat) : (r.state (m + 1 + d)).keepsMode (timed (r.state (m + 1 + d))) := by
+    induction d with
+    | zero => exact established
+    | succ d prior =>
+      change (r.state (m + 1 + d + 1)).keepsMode (timed (r.state (m + 1 + d + 1)))
+      cases tag : r.senderEvent (m + 1 + d) with
+      | some action => rwa [((r.senderMoveAt (m + 1 + d) action).mp tag).2.1]
+      | none =>
+        have valid := r.valid (m + 1 + d)
+        rw [tag] at valid
+        exact (RuleRunner.Step.preservesModeAttachment valid.1).2 prior
+  exact eq.symm ▸ stays offset
+
+#print axioms sentKeepsMode
+#print axioms unusedTicketNeverSent
+#print axioms sentBitPersists
 #print axioms startSendOrigin
 
 end Engine.V7.Contracts.Proofs.R9A

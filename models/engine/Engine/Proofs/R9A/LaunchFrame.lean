@@ -46,6 +46,8 @@ private theorem launchRoute {s t : RuleRunner.State} {p event label}
     simp [RuleRunner.EligibilityVerdict.event] at seen
     subst label
     cases launch
+  case dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
+  case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
   all_goals simp [NativeDuties.Event.timedEvent] at seen
 
 private theorem launchAt (r : Runner Original) (n : Nat) (event : TimedFleet.Event)

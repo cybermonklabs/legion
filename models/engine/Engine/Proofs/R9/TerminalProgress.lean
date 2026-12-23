@@ -300,7 +300,7 @@ theorem fairSameTerminalRequest (r : Runner Original) (dispatch : DispatchServic
        (¬ req.ready (world (r.state m)) → (fleet (r.state (m + 1))).finalReplies id = some .refused ∧
          (fleet (r.state (m + 1))).refusalActs id = some req.key.issue ∧
          ((timed (r.state (m + 1))).current req.key →
-          ∃ duty, (timed (r.state (m + 1))).refusalDuties id = some duty ∧ duty.key = req.key))) := by
+          ∃ duty, (timed (r.state (m + 1))).refusalDuties (.terminal id) = some duty ∧ duty.key = req.key))) := by
   apply Classical.byContradiction
   intro missing
   have held (k : Nat) : (fleet (r.state (n + k))).finalRequests id = some req ∧
