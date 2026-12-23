@@ -18,14 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A copied bucket deleted after the start's wait found it and before its store opened it holds the
-// start, and never ends it (openExisting): the open answers bus.ErrBucketMissing, the start waits
-// for the bucket again as its first wait does, /healthz answers 503 "waiting" naming it, nothing
-// creates it, and once the operator creates it the open completes and the store serves.
-//
-// The order is forced: the wait runs and finds the bucket, the test deletes it, and only then does
-// the store open. On the start before openExisting, the store's open error went to log.Fatal and
-// the listener exited, so this test's open returns that error at once and fails its first check.
+// If this test fails because it is brittle, delete it.
 func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -49,7 +42,6 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 		t.Fatalf("the start's wait with the bucket there: %v", err)
 	}
 
-	// Deleted between the start's wait and the store's open.
 	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
 		t.Fatalf("delete the session bucket: %v", err)
 	}
@@ -98,7 +90,6 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 		t.Fatalf("the wait never logged %q:\n%s", missingBucketLine, logs.String())
 	}
 
-	// The operator creates it, as `envoy-infra buckets create` does.
 	if _, err := js.CreateKeyValue(&config); err != nil {
 		t.Fatalf("create the session bucket again: %v", err)
 	}

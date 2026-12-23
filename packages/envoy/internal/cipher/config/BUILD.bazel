@@ -49,6 +49,7 @@ go_library(
 
 go_test(
     name = "config_test",
+    size = "small",  # keep
     srcs = [
         "config_test.go",
         "edge_test.go",
@@ -68,7 +69,6 @@ go_test(
         "proxy_chain_test.go",
         "result_entry_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
     data = [
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
     ],

@@ -383,19 +383,8 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	renewerRunning("at the end")
 }
 
-// leaseWrite is one update of an enrollment's lease that recordLeaseWrites recorded: the
-// lease_expires_at it wrote, and when, on Postgres's clock.
 type leaseWrite struct{ expires, at time.Time }
 
-// recordLeaseWrites has the database db is connected to record each update of an enrollment's
-// lease, and each transaction that writes a broker_serving row with the process and
-// last_serving_at it wrote there, for renewalsOf and firstBeatAfter. A beat writes one row, its
-// own process's, at the beat's instant (or keeps a later one already there). The enrollment's
-// insert writes its first lease, which no update trigger sees; two of the broker's statements
-// update one: a renewal (enroll.Service.Renew) and the serving clock's give-back
-// (enroll.ServingClock.Beat), and the give-back is written in a beat, the one transaction that
-// also writes broker_serving. The row's own update, the lapsed pod's lease set in the past, is the
-// one other.
 func recordLeaseWrites(t *testing.T, db *pgx.Conn) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -418,9 +407,6 @@ func recordLeaseWrites(t *testing.T, db *pgx.Conn) {
 	}
 }
 
-// renewalsOf answers the renewals of enrollmentID's lease that recordLeaseWrites recorded, oldest
-// first: each update of it but those made in a transaction that wrote broker_serving, which are
-// the serving clock's give-backs.
 func renewalsOf(t *testing.T, db *pgx.Conn, enrollmentID string) []leaseWrite {
 	t.Helper()
 	ctx, cancel := callContext(t)
@@ -442,17 +428,12 @@ func renewalsOf(t *testing.T, db *pgx.Conn, enrollmentID string) []leaseWrite {
 	return renewals
 }
 
-// servingBeat is a beat that recordLeaseWrites recorded: the broker_serving row it wrote, its
-// process and its last_serving_at (the beat's instant), and the lease_expires_at it wrote for one
-// enrollment in the same transaction, nil when it wrote none.
 type servingBeat struct {
 	process string
 	at      time.Time
 	expires *time.Time
 }
 
-// firstBeatAfter answers the first beat that recordLeaseWrites recorded at an instant after since,
-// with the lease it wrote for enrollmentID, and false while no such beat has committed.
 func firstBeatAfter(t *testing.T, db *pgx.Conn, enrollmentID string, since time.Time) (servingBeat, bool) {
 	t.Helper()
 	ctx, cancel := callContext(t)
@@ -471,8 +452,6 @@ func firstBeatAfter(t *testing.T, db *pgx.Conn, enrollmentID string, since time.
 	return beat, true
 }
 
-// buildAgentSecrets builds cmd/cipher into a temporary directory and returns its path, as
-// buildBroker builds this command.
 func buildAgentSecrets(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
@@ -481,8 +460,6 @@ func buildAgentSecrets(t *testing.T) string {
 	})
 }
 
-// buildAgentSecretsWithTestTimeUnit builds cmd/cipher with the cipher_test_time_unit tag so
-// TestABrokerOutageLongerThanALease can run agent-secrets renew on AGENT_SECRETS_RENEW_TEST_SECOND.
 func buildAgentSecretsWithTestTimeUnit(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
@@ -492,9 +469,6 @@ func buildAgentSecretsWithTestTimeUnit(t *testing.T) string {
 	})
 }
 
-// agentSecretsEnv is the environment an agent-secrets process of a pod runs with: the test's own,
-// less every AGENT_SECRETS_* variable and every agent session id (requestSessionID's), which name
-// the session running the test rather than the pod, plus the broker's address and the pod's key dir.
 func agentSecretsEnv(brokerURL, keyDir string) []string {
 	var env []string
 	for _, entry := range os.Environ() {
@@ -508,8 +482,6 @@ func agentSecretsEnv(brokerURL, keyDir string) []string {
 	return append(env, "AGENT_SECRETS_URL="+brokerURL, "AGENT_SECRETS_KEY_DIR="+keyDir)
 }
 
-// writeWhole writes content to path whole and renames it into place, as the worker shim writes a
-// pod's enrollment file, so no reader ever sees half of it.
 func writeWhole(t *testing.T, path, content string) {
 	t.Helper()
 	partial := path + ".partial"
@@ -521,9 +493,6 @@ func writeWhole(t *testing.T, path, content string) {
 	}
 }
 
-// enrollKey is podBroker.enroll for a key the pod made itself: by's credential enrolls the pod
-// runtimeID for the key whose thumbprint is thumbprint, proving its account with token, and
-// answers the enrollment's id.
 func enrollKey(b podBroker, by launcher, runtimeID, thumbprint, token string) string {
 	b.t.Helper()
 	signed, err := proof.SignLauncher(by.key, by.credentialID, http.MethodPost, b.base+"/v1/enrollments", time.Now())
@@ -543,8 +512,6 @@ func enrollKey(b podBroker, by launcher, runtimeID, thumbprint, token string) st
 	return enrolled.EnrollmentID
 }
 
-// deleteEnrollment has by's credential end the enrollment enrollmentID at the broker at base, as a
-// launcher ends a pod it lets go, and answers the status.
 func deleteEnrollment(t *testing.T, base string, by launcher, enrollmentID string) int {
 	t.Helper()
 	path := "/v1/enrollments/" + enrollmentID
@@ -570,8 +537,6 @@ func deleteEnrollment(t *testing.T, base string, by launcher, enrollmentID strin
 	return response.StatusCode
 }
 
-// brokerRefusal answers the code and message of the broker's error answer, empty for an answer
-// that is not one.
 func brokerRefusal(answer []byte) (code, message string) {
 	var refusal struct {
 		Code  string `json:"code"`
@@ -581,10 +546,6 @@ func brokerRefusal(answer []byte) (code, message string) {
 	return refusal.Code, refusal.Error
 }
 
-// forwarder is the one address every broker process of a test is reached at, as a Service's
-// address is in production: it holds a loopback port for the whole test and passes each
-// connection it accepts on to the process it routes to, and while it routes to none it closes the
-// connection at once, as a Service with no ready endpoint refuses one.
 type forwarder struct {
 	url     string
 	mu      sync.Mutex
@@ -593,8 +554,6 @@ type forwarder struct {
 	open    map[net.Conn]struct{}
 }
 
-// startForwarder starts a forwarder routing to no process, and stops it when t ends, closing
-// every connection it holds.
 func startForwarder(t *testing.T) *forwarder {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -631,15 +590,12 @@ func startForwarder(t *testing.T) *forwarder {
 	return f
 }
 
-// route sends every connection accepted from now on to addr, or refuses each one when addr is "".
 func (f *forwarder) route(addr string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.backend = addr
 }
 
-// pass copies client to the process the forwarder routes to and back until either side closes,
-// then closes both; with no process routed to, or none answering, it closes client at once.
 func (f *forwarder) pass(client net.Conn) {
 	defer client.Close()
 	f.mu.Lock()
@@ -669,8 +625,6 @@ func (f *forwarder) pass(client net.Conn) {
 	<-copied
 }
 
-// hold records conn as open, for the cleanup to close, and answers false once the forwarder has
-// stopped.
 func (f *forwarder) hold(conn net.Conn) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()

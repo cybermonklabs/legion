@@ -15,7 +15,7 @@
   },
   "scripts": {
     "typecheck": "bunx tsc --noEmit",
-    "test": "bun test --timeout 60000",
+    "test": "bun scripts/instrument-builds.ts dist && bun test --timeout 60000",
     "consumer": "vite --config consumer/vite.config.ts"
   },
   "dependencies": {

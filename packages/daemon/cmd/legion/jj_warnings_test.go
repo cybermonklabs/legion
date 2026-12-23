@@ -9,31 +9,12 @@ import (
 	"testing"
 )
 
-// The tests in this file are those of what jj prints on standard error for a command run through
-// each form of Legion's jj, as a role runs it, through the shared fixture
-// (jj_push_fixture_test.go): the warnings jj prints once and those it prints on every command,
-// which the pod's wrapper's reads, the pane's reads and the step's commands must print as often as
-// jj alone prints them. Like jj_push_test.go and jj_expand_test.go, this file names nothing the
-// change adds, so it compiles and runs at the base too; it reads jj's colours by a pattern of its
-// own (rolePushSGR). The tests of the filter itself, which read the change's own Go names, are in
-// jj_warnings_read_test.go.
-
-// rolePushCopiedWarning starts the warning that jj prints for the first command in a copy of a
-// repository that has a configuration of its own, and for no command after it
-// (lib/src/secure_config.rs).
 const rolePushCopiedWarning = "Your repo appears to have been copied"
 
-// rolePushOverridesWarning starts the warning that jj prints on every command of an alias that has
-// the name of a built-in command (cli/src/cli_util.rs).
 const rolePushOverridesWarning = "Cannot define an alias that overrides the built-in command"
 
-// rolePushSGR is an escape sequence of jj's colours, which a line carries where ui.color is
-// always.
 var rolePushSGR = regexp.MustCompile("\x1b\\[[0-9;]*m")
 
-// aloneLine is the line jj alone runs for args, the line the form runs: under the pod's form, the
-// git wrapper's first layer in front of args, a podForces word then `--config-file=/dev/null`, as
-// the pod's jj puts that layer on every line it runs; under the tmux form, args as written.
 func (f *rolePushFixture) aloneLine(args []string) []string {
 	if f.form == rolePushPod {
 		return slices.Concat([]string{f.podForces[0], "--config-file=/dev/null"}, args)
@@ -41,32 +22,14 @@ func (f *rolePushFixture) aloneLine(args []string) []string {
 	return args
 }
 
-// A warning that jj prints once reaches the role once: in a copy, made with `cp -a`, of a
-// repository with a configuration of its own, which jj's secure configuration needs to tell that
-// the repository was copied, the first command through the form's jj prints "Your repo appears to
-// have been copied" once, as jj alone prints it for the line the form runs (aloneLine), as its
-// first command in another such copy, and a second command in the copy prints it no more. `jj st`
-// and `jj status`, each its own second command: `st` is jj's alias of `status`, which the pod's
-// wrapper and the pane's legion jj each read first, and that read is the first command in the
-// copy, which takes the warning; `status` is a built-in command, which neither reads. `jj git push
-// -b b`, a push of C, a commit the other role made and the implementer described with its own
-// trailer, then `jj st`: the push sends C with the implementer's author, so the step runs, and its
-// first command in the copy takes the warning where the pod's wrapper's read of
-// git.executable-path has not taken it first. `jj -R <copy> git push -b b` from the directory
-// above the copy, then `jj -R <copy> st` there: the same push, of a repository that the working
-// directory is not in. jj alone makes its push in a repository of its own, made the same way, with
-// a remote of its own.
 func TestAWarningJJPrintsOnceReachesTheRoleOnce(t *testing.T) {
 	t.Parallel()
 	impl := rolePushImplementer
 	for _, row := range []struct {
-		name string
-		// args are the first command's words and next the second's, each "<copy>" in them the
-		// copy's path.
+		name       string
 		args, next []string
 		push       bool
-		// outside is whether each command runs from the directory above the copy.
-		outside bool
+		outside    bool
 	}{
 		{name: "jj st", args: []string{"st"}, next: []string{"st"}},
 		{name: "jj status", args: []string{"status"}, next: []string{"status"}},
@@ -76,8 +39,6 @@ func TestAWarningJJPrintsOnceReachesTheRoleOnce(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rolePushEachForm(t, func(t *testing.T, form rolePushForm) {
-				// made makes the repository a fixture copies: its own configuration, and, for a
-				// push, C under b.
 				made := func(f *rolePushFixture) rolePushChange {
 					f.configure("[ui]\neditor = \"true\"")
 					if row.push {
@@ -85,8 +46,6 @@ func TestAWarningJJPrintsOnceReachesTheRoleOnce(t *testing.T) {
 					}
 					return rolePushChange{}
 				}
-				// copyOf copies f's repository to name under f's root, and answers the copy and
-				// the directory the row's commands run from.
 				copyOf := func(f *rolePushFixture, name string) (dir, where string) {
 					t.Helper()
 					dir = filepath.Join(f.root, name)
@@ -96,7 +55,6 @@ func TestAWarningJJPrintsOnceReachesTheRoleOnce(t *testing.T) {
 					}
 					return dir, dir
 				}
-				// in is args with each "<copy>" the path of dir.
 				in := func(args []string, dir string) []string {
 					words := slices.Clone(args)
 					for i, word := range words {
@@ -137,7 +95,6 @@ func TestAWarningJJPrintsOnceReachesTheRoleOnce(t *testing.T) {
 					}
 				}
 				if row.push {
-					// The checks read the copy, which the push went from.
 					f.repo = dir
 					f.check(rolePushSends("b", c, "implementer", impl), args, code, stderr, divergent, 0)
 				}
@@ -146,23 +103,6 @@ func TestAWarningJJPrintsOnceReachesTheRoleOnce(t *testing.T) {
 	}
 }
 
-// A warning that jj prints on every command prints as often as jj alone prints it for the line the
-// form runs: with aliases.log = ['log', '-r', '@'] in the user's configuration (the file `jj config
-// path --user` names under the fixture's own HOME), `jj st`, `jj status` and `jj git push -b b`,
-// a push of C, a commit the other role made and the implementer described with its own trailer,
-// print "Cannot define an alias that overrides the built-in command" as many times as jj alone
-// prints it in a repository made the same way, for the line the form runs (aloneLine): with the
-// git wrapper's first layer in front of the line under the pod's form, which puts that layer on
-// every line it runs, and on which jj prints such a warning twice (warn_if_args_mismatch), and on
-// the line as written under the tmux form. The push sends C with the implementer's author after
-// the step's one snapshot, so the step's snapshot is among the commands that print nothing of that
-// warning, and so, under the pod's form, is the wrapper's read of git.executable-path; under both
-// forms, the read of `st`. Each of the three prints it so with ui.color = "always" in the
-// repository's configuration as well, under which jj prints the warning in its colours on every
-// command, a read's --color=never notwithstanding, since jj prints it before it reads --color. The
-// test sets ui.color after the setup's reads, and unsets the alias and ui.color after the push, so
-// that its own reads of what the push left, which read jj's standard error with its standard
-// output, read no warning and no colour.
 func TestAWarningJJPrintsOnEveryCommandPrintsAsOftenAsJJAlonePrintsIt(t *testing.T) {
 	t.Parallel()
 	impl := rolePushImplementer
@@ -233,13 +173,6 @@ func TestAWarningJJPrintsOnEveryCommandPrintsAsOftenAsJJAlonePrintsIt(t *testing
 	}
 }
 
-// A command whose reads find no key prints no warning that jj alone does not print: a bare `jj`,
-// where no configuration sets ui.default-command, and `jj nosuch`, which no configuration names an
-// alias, print each line that starts `Warning:`, read with jj's colours left out (rolePushSGR), as
-// many times as jj alone prints it for the line the form runs (aloneLine), and exit as jj alone
-// exits. The pod's wrapper reads ui.default-command for the one and aliases.nosuch for the other,
-// keys no configuration sets, of which jj notes `No matching config key for`; the pane's legion jj
-// reads every alias and ui.default-command in one read that names no key.
 func TestACommandWhoseReadsFindNoKeyPrintsNoWarningJJAloneDoesNotPrint(t *testing.T) {
 	t.Parallel()
 	impl := rolePushImplementer

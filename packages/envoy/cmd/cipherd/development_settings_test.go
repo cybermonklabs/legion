@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 )
 
-// TestDevelopmentSettings: the broker's development-only settings - a port-0 public URL, the
-// edge's http URLs, and the twenty-two test settings of the airlock and the judge - start with a
-// development store, the memory store, and are each refused with every other store, naming the
-// setting and that the store is no development store. A start that still sets
-// BROKER_FAKE_SECRETS_FILE, which the memory store replaced, is refused naming what replaces it.
 func TestDevelopmentSettings(t *testing.T) {
 	t.Parallel()
 	var everyTestSetting config.Config

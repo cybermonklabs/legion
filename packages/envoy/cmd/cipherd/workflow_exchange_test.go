@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// The workflow BROKER_EXCHANGE_WORKFLOWS lists here: a run of release.yaml on main of
-// example-org/example-repo, given project and person.
 const (
 	workflowRepository = "example-org/example-repo"
 	workflowPath       = ".github/workflows/release.yaml"
@@ -22,14 +20,6 @@ const (
 	workflowSession    = "example-release"
 )
 
-// TestTheBinaryExchangesAWorkflowRunsGitHubToken runs the REAL broker binary with a workflow
-// listed in BROKER_EXCHANGE_WORKFLOWS and a stand-in for GitHub's issuer, and trades a run's
-// token minted by that issuer: it is answered an access token whose introspection names the
-// session the request named, the entry's person and its one project; and the same token
-// presented again is refused, because a run mints a token per request and the exchange takes each
-// once. No other binary test drives the github identity provider. The control,
-// TestTheBinaryRefusesAWorkflowRunOfAnotherRef, lists the workflow on another ref, and the same
-// trade is refused.
 func TestTheBinaryExchangesAWorkflowRunsGitHubToken(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -74,8 +64,6 @@ func TestTheBinaryExchangesAWorkflowRunsGitHubToken(t *testing.T) {
 	}
 }
 
-// TestTheBinaryRefusesAWorkflowRunOfAnotherRef is the control of the test above: the same
-// workflow listed on another ref, and the run's trade is refused invalid_request with no token.
 func TestTheBinaryRefusesAWorkflowRunOfAnotherRef(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -92,9 +80,6 @@ func TestTheBinaryRefusesAWorkflowRunOfAnotherRef(t *testing.T) {
 	}
 }
 
-// mintWorkflowRunToken is a token GitHub's issuer mints for one run of the listed workflow on
-// gitRef, for the workflow audience, with a jti of its own. mintRunToken is the result entry's
-// run (token_exchange_test.go), which carries the run's own claims too.
 func mintWorkflowRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, gitRef string) string {
 	t.Helper()
 	run := workflowRepository + "/" + workflowPath + "@" + gitRef
@@ -106,7 +91,6 @@ func mintWorkflowRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.K
 	return github.Mint(t, key, claims)
 }
 
-// workflowForm is the trade of a run's token for an access token under workflowSession.
 func workflowForm(runToken string) url.Values {
 	form := exchangeForm(runToken, workflowSession)
 	form.Set("subject_token_type", oauthwire.SubjectTokenTypeGitHub)

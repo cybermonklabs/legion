@@ -38,7 +38,6 @@ go_test(
         "sessionproxy_test.go",
         "testmain_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":sessionproxy"],
     race = "on",  # keep
     tags = ["x86_64"],

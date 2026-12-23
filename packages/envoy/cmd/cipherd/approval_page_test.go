@@ -32,20 +32,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The approval page's two cookies (internal/cipher/approval): the session a sign-in makes, and
-// the sign-in in progress between the redirect to the provider and its callback.
 const (
 	sessionCookieName = "__Host-broker-session"
 	signInCookieName  = "__Host-broker-signin"
 )
 
-// approvalFixture is everything a broker started for the approval page shares: one local issuer
-// standing in for both the cluster's ServiceAccount token issuer (BROKER_K8S_OIDC_ISSUER) and the
-// person's sign-in provider (BROKER_SIGNIN_ISSUER, its code flow armed for the broker's own
-// client), the memory secrets file holding ada's human-tier secret, and the accounts the binary
-// lists: the service whose token login enrolls the pods, and Dispatch's server. start starts the
-// broker brokerGivingUp answers, served with its giveUp line; binary, the ordinary build, runs the
-// starts that must be refused and the broker's subcommands.
 type approvalFixture struct {
 	binary     string
 	served     string
@@ -90,9 +81,6 @@ func newApprovalFixture(t *testing.T) approvalFixture {
 	return f
 }
 
-// baseEnv is a broker on databaseURL serving at publicURL (http://127.0.0.1:0 for its own bound
-// address). Its sign-in is productionEnv's, which f.signInEnv replaces with the fixture's own
-// issuer for a row where a person signs in.
 func (f approvalFixture) baseEnv(databaseURL, publicURL string) []string {
 	return []string{
 		"BROKER_DATABASE_URL=" + databaseURL,
@@ -108,7 +96,6 @@ func (f approvalFixture) baseEnv(databaseURL, publicURL string) []string {
 	}
 }
 
-// signInEnv is the four settings that turn the approval page's sign-in on, at the fixture's issuer.
 func (f approvalFixture) signInEnv() []string {
 	return []string{
 		"BROKER_SIGNIN_ISSUER=" + f.issuer.URL(),
@@ -118,26 +105,21 @@ func (f approvalFixture) signInEnv() []string {
 	}
 }
 
-// start starts the give-up broker with env on top of the base configuration on databaseURL.
 func (f approvalFixture) start(t *testing.T, databaseURL, publicURL string, env ...string) *brokerProcess {
 	t.Helper()
 	return startBroker(t, brokerOptions{Binary: f.served, Env: append(append(f.baseEnv(databaseURL, publicURL), f.giveUp), env...)})
 }
 
-// pods is a podclient.Pods on base, the one way every broker here is asked for a secret.
 func (f approvalFixture) pods(t *testing.T, base string) podclient.Pods {
 	return testPods(t, base, podclient.IssuerTokens(t, f.issuer, f.podKey, approvalPodAudience))
 }
 
-// dispatchToken is Dispatch's server's own projected ServiceAccount token, as it calls the broker.
 func (f approvalFixture) dispatchToken(t *testing.T) string {
 	claims := f.issuer.Claims(approvalDispatchAccount, approvalPodAudience)
 	claims["iat"] = time.Now().Add(-5 * time.Second).Unix()
 	return f.issuer.Mint(t, f.podKey, claims)
 }
 
-// requirePending fails pods' test unless request id, which pod p made, is still pending on its
-// record.
 func requirePending(pods podclient.Pods, p podclient.Pod, id, after string) {
 	pods.T.Helper()
 	if reply := pods.State(p, id); reply.State != "pending" || reply.GrantID != nil {
@@ -145,8 +127,6 @@ func requirePending(pods podclient.Pods, p podclient.Pod, id, after string) {
 	}
 }
 
-// accountCall sends body as JSON to path at base with headers, logs the exchange with no header
-// shown, since each carries a credential, and answers the status and the body.
 func accountCall(t *testing.T, base, method, path string, headers map[string]string, body any) (int, []byte) {
 	t.Helper()
 	var payload []byte
@@ -177,7 +157,6 @@ func accountCall(t *testing.T, base, method, path string, headers map[string]str
 	return response.StatusCode, answer
 }
 
-// errorBody is a refusal's JSON body.
 type errorBody struct {
 	Code       string `json:"code"`
 	Error      string `json:"error"`
@@ -193,8 +172,6 @@ func decodeError(t *testing.T, answer []byte) errorBody {
 	return body
 }
 
-// forgedPageToken signs v2 record=digest lines under the person's own cookie.
-// A valid MAC still gives a person no right to decide somebody else's record.
 func forgedPageToken(t *testing.T, cookie string, expires int64, scopes ...string) string {
 	t.Helper()
 	secret, err := base64.RawURLEncoding.DecodeString(cookie)
@@ -206,8 +183,6 @@ func forgedPageToken(t *testing.T, cookie string, expires int64, scopes ...strin
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// requireSignInRedirect fails t unless res sends the browser to the issuer's authorization
-// endpoint to sign in again.
 func requireSignInRedirect(t *testing.T, issuer *oidctest.Issuer, res ciphertest.Response, what string) {
 	t.Helper()
 	if res.Status != http.StatusFound || !strings.HasPrefix(res.Header.Get("Location"), issuer.URL()+"/authorize?") {
@@ -215,11 +190,6 @@ func requireSignInRedirect(t *testing.T, issuer *oidctest.Issuer, res ciphertest
 	}
 }
 
-// front is one public URL in front of whichever broker process a row routes it to, as a load
-// balancer stands in front of replicas. Every process behind it is configured with its URL as
-// BROKER_PUBLIC_URL, so each verifies records and proofs against the same audience, checks the
-// same origin, and names the same redirect URI in a sign-in: a record one process wrote is one
-// every other can read, which processes on public URLs of their own could not.
 type front struct {
 	*httptest.Server
 	backend atomic.Pointer[url.URL]
@@ -239,7 +209,6 @@ func newFront(t *testing.T) *front {
 	return f
 }
 
-// route sends every request from now on to p.
 func (f *front) route(t *testing.T, p *brokerProcess) {
 	t.Helper()
 	target, err := url.Parse("http://" + p.Addr)
@@ -249,19 +218,6 @@ func (f *front) route(t *testing.T, p *brokerProcess) {
 	f.backend.Store(target)
 }
 
-// TestTheBinaryApprovesASecretOnItsOwnPage drives the REAL compiled broker on a real Postgres, over
-// HTTP alone, with one local issuer standing in for the cluster's ServiceAccount token issuer and
-// for the person's sign-in provider. A pod enrolled through a service's token login asks for ada's
-// human-tier secret and is answered pending with the record's page; a browser opening that page is
-// sent to the provider's sign-in with the broker's own client, PKCE, a nonce, a state and no login
-// hint, comes back to the page, and ada's one POST of its Approve grants the request, whose value
-// the pod then reads. Against a second pending record, nothing Dispatch or another person holds
-// decides it: carol's session, even with a page token minted from her own cookie; Dispatch's
-// ServiceAccount token on the account routes; an ID token for ada minted for Dispatch's own OAuth
-// client; a callback carrying a code the broker never asked for; a session past its expiry; and a
-// logged-out session's cookie. The binary refuses an incomplete or over-long sign-in
-// configuration, and finishes a sign-in begun on one process on another, whose session decides on
-// a third start of the binary.
 func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 	t.Parallel()
 	f := newApprovalFixture(t)
@@ -695,13 +651,6 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 	})
 }
 
-// TestTheBinaryEndSessionsEndsAMixedCaseLogin drives the REAL compiled broker's subcommand, the
-// immediate offboarding control: a sign-in is kept under the lowercased email
-// (oidc.WorkspaceLogin) and store.DeleteBrowserSessionsForLogin matches the login exactly, so an
-// argument typed in another case must go through record.CanonicalLogin. `broker end-sessions
-// Ada@Example.COM` ends ada's session and says so, and her cookie then signs nobody in; a
-// subcommand that only trimmed its argument would print "ended 0 sessions" and leave her able to
-// decide for the rest of the session's day.
 func TestTheBinaryEndSessionsEndsAMixedCaseLogin(t *testing.T) {
 	t.Parallel()
 	f := newApprovalFixture(t)

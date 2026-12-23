@@ -1,12 +1,3 @@
-// account_powers_test.go drives the REAL compiled broker with three accounts in
-// BROKER_API_ACCOUNTS — one calling as dispatch, one as listener, one as access-review — over
-// HTTP, on a real Postgres, against a local OpenID issuer standing in for the cluster's. Being
-// listed is not being allowed: the caller's name says which of the broker's sixteen
-// named-caller routes that account reaches, so the introspection-only caller is refused every
-// route Dispatch's server relays a person's decisions through, the review caller reads the
-// grant log and is refused the other fifteen, and the dispatch caller reaches all fifteen of
-// its own and is refused the review's. Nothing here is a unit test — the binary is the one
-// cmd/cipherd builds and every request crosses a socket.
 package main
 
 import (
@@ -22,50 +13,20 @@ import (
 )
 
 const (
-	// listenerAccount is the second listed ServiceAccount, calling as listener: the Envoy
-	// listener, which reads one of the broker's access tokens back and relays no person's
-	// decision. reviewAccount is the third, calling as access-review: the identity a quarterly
-	// access review reads the broker's audit trail as, which decides nothing. apiAccount
-	// (token_exchange_test.go) is the first, calling as dispatch.
 	listenerAccount = "system:serviceaccount:example-ns:example-listener"
 	reviewAccount   = "system:serviceaccount:example-ns:example-access-review"
-	// The three caller names those accounts are listed under, which the broker names in a
-	// refusal and this test drives every route from.
-	dispatchCaller = "dispatch"
-	listenerCaller = "listener"
-	reviewCaller   = "access-review"
-	// introspection is the one route two names carry: the listener's own, which dispatch
-	// reaches too, since the name that relays a person's decisions reads a token back as well.
-	// grantLogRoute is the review's own, which carries a closed period because the review
-	// caller's answer there is a page and not a refusal.
-	introspection = "/v1/oauth/introspect"
-	grantLogRoute = "/v1/grant-log"
-	grantLogQuery = grantLogRoute + "?since=2026-01-01T00:00:00Z&until=2026-01-02T00:00:00Z"
-	// powersApprover is the person a relayed decision would name, and unknownID an id no record,
-	// machine login or grant has: the routes under test are reached, never satisfied, so the
-	// answer this test reads is the authority's and not a decision's.
-	powersApprover = "ada@example.com"
-	unknownID      = "00000000-0000-4000-8000-000000000000"
-	// unknownRecord is that same id nothing has, in a record id's own shape: a lowercase-hex
-	// sha256 hash, so the record routes the caller reaches answer for the record (404) rather than
-	// refusing the id's shape (400); every route refuses a caller without its power first, and
-	// takes either shape for that.
-	unknownRecord = "0000000000000000000000000000000000000000000000000000000000000000"
-	// lacksPower is the refusal a listed caller gets on a route its name does not carry, as
-	// against ACCOUNT_NOT_LISTED for an account the broker does not list at all.
-	lacksPower = "ACCOUNT_LACKS_POWER"
+	dispatchCaller  = "dispatch"
+	listenerCaller  = "listener"
+	reviewCaller    = "access-review"
+	introspection   = "/v1/oauth/introspect"
+	grantLogRoute   = "/v1/grant-log"
+	grantLogQuery   = grantLogRoute + "?since=2026-01-01T00:00:00Z&until=2026-01-02T00:00:00Z"
+	powersApprover  = "ada@example.com"
+	unknownID       = "00000000-0000-4000-8000-000000000000"
+	unknownRecord   = "0000000000000000000000000000000000000000000000000000000000000000"
+	lacksPower      = "ACCOUNT_LACKS_POWER"
 )
 
-// TestAListedAccountReachesOnlyItsOwnRoutes lists three callers and drives every route
-// accountAuth authenticates from each of them. The listener caller, listed for introspection
-// alone, is refused each of the fourteen relay routes — approve, deny, dismiss, both
-// revoke-by-approver, the RFC 7009 token revocation, both person sign-in routes, the replaced
-// account's revoke and the count of what a person holds among them — and the grant log too, 403
-// ACCOUNT_LACKS_POWER naming itself and the route, and still reads a token back. The
-// access-review caller reads the grant log and is refused the other fifteen the same way. The
-// dispatch caller reaches all fifteen of its own, the introspection route included, and is
-// refused the grant log: the broker's audit trail is not another of the powers the name that
-// decides already holds.
 func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -96,10 +57,7 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 
 	for _, route := range []struct {
 		method, pattern, path, contentType, body string
-		// caller is the listed caller the route belongs to: the name whose own powers carry it.
-		// Every other listed caller is refused it, except that dispatch reaches introspection
-		// too, since the name that relays a person's decisions reads a token back as well.
-		caller string
+		caller                                   string
 	}{
 		{method: http.MethodPost, pattern: introspection, path: introspection,
 			contentType: "application/x-www-form-urlencoded", body: "token=a-token-nobody-issued", caller: listenerCaller},
@@ -168,9 +126,6 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 	}
 }
 
-// callAs sends one request to the broker as the caller whose ServiceAccount token is bearer, and
-// answers the status and the decoded body, the caller's token named in the transcript rather than
-// repeated.
 func (l *liveBroker) callAs(t *testing.T, method, path, bearer, contentType, body string) (int, map[string]any) {
 	t.Helper()
 	status, answer := l.send(t, l.plain, brokerCall{
