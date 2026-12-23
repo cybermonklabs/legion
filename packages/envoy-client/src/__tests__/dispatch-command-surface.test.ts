@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
@@ -53,15 +53,7 @@ import { fakeSearchResponse } from "./fake-search-response";
 const GOLDEN = path.resolve(import.meta.dir, "fixtures/command-surface.json");
 const UPDATE = process.env.UPDATE_COMMAND_SURFACE === "1";
 
-const MACHINE = "test-machine";
-const MACHINE_BEFORE = process.env.ENVOY_MACHINE_ID;
-beforeAll(() => {
-  process.env.ENVOY_MACHINE_ID = MACHINE;
-});
-afterAll(() => {
-  if (MACHINE_BEFORE === undefined) delete process.env.ENVOY_MACHINE_ID;
-  else process.env.ENVOY_MACHINE_ID = MACHINE_BEFORE;
-});
+const ENV = { ENVOY_MACHINE_ID: "test-machine" };
 
 const config = { url: "http://dispatch.test", credential: bearerCredential("secret") };
 
@@ -660,7 +652,7 @@ test("every write reports recipients", async () => {
         host: "omp",
         sessionId: SESSION,
         config,
-        env: {},
+        env: ENV,
         exec,
         fetchImpl: fetchImpl as typeof fetch,
         writeRetry: writeRetry(),
@@ -708,7 +700,7 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
     sessionId: SESSION,
     sessionTitle: "Record the command surface",
     config,
-    env: {},
+    env: ENV,
     exec,
     fetchImpl: fetchImpl as typeof fetch,
     writeRetry: writeRetry(),
