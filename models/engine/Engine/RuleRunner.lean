@@ -278,6 +278,7 @@ structure Rules where
   replacesAfterFence : Bool := false
   growsDutyCut : Bool := false
   wakesAfterFence : Bool := false
+  authorsWaitAfterFence : Bool := false
 
 def Rules.permitsSilentReplacement (rules : Rules) (s : State) (key : EscalationKey) (id : SessionId) : Prop :=
   (nativeDeciderOwns s.native.drain s.fleet key ∧
@@ -292,6 +293,14 @@ def Rules.permitsWake (rules : Rules) (s : State) (issue : IssueId) : Prop :=
   ∃ id ask, w.daemon.personWaits issue = some id ∧ w.dispatch.personAsks id = some ask ∧
     w.dispatch.personAnswers id = some () ∧ ask.key.issue = issue ∧ s.fleet.fleet.hasAdmittedSlot ask.key ∧
     (nativeDeciderOwns s.native.drain s.fleet ask.key ∨ rules.wakesAfterFence = true)
+
+/-- Ask and wait authoring use the acting attempt's installed native stamp.
+Deferred registration does not reauthorize the old author. -/
+def Rules.permitsWaitWriter (rules : Rules) (s : State) (key : EscalationKey) (attempt : SessionId) : Prop :=
+  (nativeDeciderOwns s.native.drain s.fleet key ∧
+    (s.native.drain.rows key.issue).effects (.start, attempt) =
+      some ⟨attempt, .start, .a2, (s.native.drain.ledger s.fleet key.issue).epoch⟩) ∨
+  rules.authorsWaitAfterFence = true
 
 /-- A planted fault makes dispatching an owed start depend on the protected head.
     The correct engine receives only the recorded start intent. -/
@@ -402,11 +411,11 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
     | .base (.engine (.engine (.authorAsk id attempt))) =>
       ∃ ask, t.fleet.engine.world.agents.personAskIntents id = some ask ∧
         s.fleet.current ask.key ∧ s.fleet.fleet.hasAdmittedSlot ask.key ∧
-        s.fleet.fleet.engine.world.currentArchitect ask.key attempt
+        s.fleet.fleet.engine.world.currentArchitect ask.key attempt ∧ rules.permitsWaitWriter s ask.key attempt
     | .base (.engine (.engine (.declarePersonWait issue id attempt))) =>
       ∃ ask, s.fleet.fleet.engine.world.dispatch.personAsks id = some ask ∧ ask.key.issue = issue ∧
         s.fleet.current ask.key ∧ s.fleet.fleet.hasAdmittedSlot ask.key ∧
-        s.fleet.fleet.engine.world.currentArchitect ask.key attempt
+        s.fleet.fleet.engine.world.currentArchitect ask.key attempt ∧ rules.permitsWaitWriter s ask.key attempt
     | .base (.engine (.engine (.acceptPersonWait issue))) =>
       ∃ id ask, s.fleet.fleet.engine.world.agents.personWaitIntents issue = some id ∧
         s.fleet.fleet.engine.world.dispatch.personAsks id = some ask ∧ ask.key.issue = issue ∧

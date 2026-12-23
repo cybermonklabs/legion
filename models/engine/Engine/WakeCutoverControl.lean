@@ -102,7 +102,8 @@ private theorem authoredStep (merge : OpaqueMerge.State) :
   have held : (fleet s).hasAdmittedSlot key := ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩
   refine lift (.authorAsk _ 5 0 3 asked root rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..))
     rfl trivial trivial trivial trivial rfl rfl
-    ⟨trivial, asked, rfl, ⟨root, rfl, rfl, Or.inl rfl⟩, held, ⟨rfl, rfl⟩⟩ ?_
+    ⟨trivial, asked, rfl, ⟨root, rfl, rfl, Or.inl rfl⟩, held, ⟨rfl, rfl⟩,
+      Or.inl ⟨⟨root, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩ ?_
   refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, id⟩ effect captured
     cases kind <;> try cases captured
@@ -152,7 +153,8 @@ private theorem declaredStep (merge : OpaqueMerge.State) :
   refine lift (.declarePersonWait _ 5 0 3 asked root rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..))
     rfl trivial trivial trivial trivial rfl rfl
     ⟨trivial, asked, rfl, rfl, ⟨root, rfl, rfl, Or.inl rfl⟩,
-      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ⟨rfl, rfl⟩⟩ ?_
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ⟨rfl, rfl⟩,
+      Or.inl ⟨⟨root, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩ ?_
   exact blankCapture (fun _ => rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl)
 
 private theorem acceptedStep (merge : OpaqueMerge.State) :
@@ -1050,14 +1052,16 @@ private def legacyAuthored (merge : OpaqueMerge.State) : RuleRunner.State :=
   update s (.authorAsk 6 3) { w with agents := { w.agents with
     personAskIntents := put w.agents.personAskIntents 6 (some asked) } }
 
+private def staleWaitWriter : Rules := { authorsWaitAfterFence := true }
+
 private theorem legacyAuthors (merge : OpaqueMerge.State) :
-    RuleRunner.Step Original (liveLegacy merge) .agent (.fleet (label (.authorAsk 6 3))) (legacyAuthored merge) := by
+    RuleRunner.Step staleWaitWriter (liveLegacy merge) .agent (.fleet (label (.authorAsk 6 3))) (legacyAuthored merge) := by
   let s := liveLegacy merge
   let t := legacyAuthored merge
   have held : (fleet s).hasAdmittedSlot key := ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩
   refine lift (.authorAsk _ 6 0 3 asked oldA1Row rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..))
     rfl trivial trivial trivial trivial rfl rfl
-    ⟨trivial, asked, rfl, ⟨oldA1Row, rfl, rfl, Or.inl rfl⟩, held, ⟨rfl, rfl⟩⟩ ?_
+    ⟨trivial, asked, rfl, ⟨oldA1Row, rfl, rfl, Or.inl rfl⟩, held, ⟨rfl, rfl⟩, Or.inr rfl⟩ ?_
   refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, id⟩ effect captured
     cases kind <;> try cases captured
@@ -1086,26 +1090,57 @@ private def legacyDeclared (merge : OpaqueMerge.State) : RuleRunner.State :=
     personWaitIntents := put w.agents.personWaitIntents 0 (some 5) } }
 
 private theorem legacyDeclares (merge : OpaqueMerge.State) :
-    RuleRunner.Step Original (liveLegacy merge) .agent (.fleet (label (.declarePersonWait 0 5 3)))
+    RuleRunner.Step staleWaitWriter (liveLegacy merge) .agent (.fleet (label (.declarePersonWait 0 5 3)))
       (legacyDeclared merge) := by
   refine lift (.declarePersonWait _ 5 0 3 asked oldA1Row rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..))
     rfl trivial trivial trivial trivial rfl rfl
     ⟨trivial, asked, rfl, rfl, ⟨oldA1Row, rfl, rfl, Or.inl rfl⟩,
-      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ⟨rfl, rfl⟩⟩ ?_
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ⟨rfl, rfl⟩, Or.inr rfl⟩ ?_
   exact blankCapture (fun _ => rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl)
 
-/-- The previous authoring gate still treats the original A2 attempt as
-current by run key after an actual switch to A1. It can author a new ask
-and, independently, declare a wait on the earlier committed ask. The
-numeric attempt retains the old generation's actual start stamp. -/
-theorem preGuardStaleArchitectWaitWrites (merge : OpaqueMerge.State) :
+private theorem noLegacyWriter (merge : OpaqueMerge.State) (scope : EscalationKey) (attempt : SessionId)
+    (held : (fleet (liveLegacy merge)).hasAdmittedSlot scope) :
+    ¬ Original.permitsWaitWriter (liveLegacy merge) scope attempt := by
+  obtain ⟨res, occupied, belongs, _⟩ := held
+  change res ∈ [⟨3, key, ⟨1, 0⟩, .needsGrant⟩] at occupied
+  have same : res = ⟨3, key, ⟨1, 0⟩, .needsGrant⟩ := by simpa using occupied
+  subst res
+  change key = scope at belongs
+  subst scope
+  rintro (⟨owns, _⟩ | fault)
+  · obtain ⟨_, _, _, _, phase, _⟩ := owns
+    cases phase
+  · cases fault
+
+private theorem writerGuardForEitherRoute {s t : RuleRunner.State} {e : TimedFleet.Event}
+    (configured : s.native.limits = some {})
+    (move : RuleRunner.Step Original s .agent (.fleet e) t ∨ RuleRunner.Step Original s .agent (.gap (.fleet e)) t) :
+    ∃ f, Original.permitsNativeFleet s e f := by
+  rcases move with fleetMove | gapMove
+  · cases fleetMove <;> exact ⟨_, by assumption⟩
+  · cases gapMove
+    expose_names
+    unfold RuleRunner.Rules.permitsNativeGap at native
+    rw [configured] at native
+    exact ⟨_, native⟩
+
+/-- The same boot-reachable cut exercises both stale writes. Original
+rejects each on either route. The selected fault retains the former
+write; a genuinely stamped native reader can still perform both actions. -/
+theorem guardedStaleArchitectWaitWrites (merge : OpaqueMerge.State) :
     RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (liveLegacy merge) ∧
     (world (liveLegacy merge)).currentArchitect key 3 ∧
     (((liveLegacy merge).native.drain.rows 0).effects (.start, 3)) = some ⟨3, .start, .a2, 0⟩ ∧
     ((liveLegacy merge).native.drain.ledger (liveLegacy merge).fleet 0).phase = .active .a1 ∧
-    RuleRunner.Step Original (liveLegacy merge) .agent (.fleet (label (.authorAsk 6 3))) (legacyAuthored merge) ∧
-    RuleRunner.Step Original (liveLegacy merge) .agent (.fleet (label (.declarePersonWait 0 5 3)))
-      (legacyDeclared merge) := by
+    RuleRunner.Step staleWaitWriter (liveLegacy merge) .agent (.fleet (label (.authorAsk 6 3))) (legacyAuthored merge) ∧
+    RuleRunner.Step staleWaitWriter (liveLegacy merge) .agent (.fleet (label (.declarePersonWait 0 5 3)))
+      (legacyDeclared merge) ∧
+    RuleRunner.Step Original (running merge) .agent (.fleet (label (.authorAsk 5 3))) (authored merge) ∧
+    RuleRunner.Step Original (committed merge) .agent (.fleet (label (.declarePersonWait 0 5 3))) (declared merge) ∧
+    (∀ t, ¬ (RuleRunner.Step Original (liveLegacy merge) .agent (.fleet (label (.authorAsk 6 3))) t ∨
+      RuleRunner.Step Original (liveLegacy merge) .agent (.gap (.fleet (label (.authorAsk 6 3)))) t)) ∧
+    (∀ t, ¬ (RuleRunner.Step Original (liveLegacy merge) .agent (.fleet (label (.declarePersonWait 0 5 3))) t ∨
+      RuleRunner.Step Original (liveLegacy merge) .agent (.gap (.fleet (label (.declarePersonWait 0 5 3)))) t)) := by
   have boot := ((runningFromBoot merge).next (authoredStep merge)).next (committedStep merge)
   have common := boot.next (liveFences merge)
   have extend {s t} (p : RuleRunner.Path Original s t)
@@ -1114,10 +1149,16 @@ theorem preGuardStaleArchitectWaitWrites (merge : OpaqueMerge.State) :
     induction p with
     | initial => exact lead
     | next _ step prev => exact .next prev step
-  exact ⟨(extend (settlesLive merge) common).next (liveSwitch merge), ⟨rfl, rfl⟩, rfl, rfl,
-    legacyAuthors merge, legacyDeclares merge⟩
+  refine ⟨(extend (settlesLive merge) common).next (liveSwitch merge), ⟨rfl, rfl⟩, rfl, rfl,
+    legacyAuthors merge, legacyDeclares merge, authoredStep merge, declaredStep merge, ?_, ?_⟩
+  · intro t move
+    obtain ⟨_, _, payload, _, _, held, _, writer⟩ := writerGuardForEitherRoute rfl move
+    exact noLegacyWriter merge payload.key 3 held writer
+  · intro t move
+    obtain ⟨_, _, payload, _, _, _, held, _, writer⟩ := writerGuardForEitherRoute rfl move
+    exact noLegacyWriter merge payload.key 3 held writer
 
-#print axioms preGuardStaleArchitectWaitWrites
+#print axioms guardedStaleArchitectWaitWrites
 
 private def acceptedInLegacy (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := liveLegacy merge true
@@ -1249,7 +1290,7 @@ theorem staleLegacySilenceControl (merge : OpaqueMerge.State) :
     DutyOpen (legacyDueCut merge) key (.work 7) ∧
     (world (legacyDueCut merge)).dispatch.obligations 7 = some ⟨key, 0, 1⟩ ∧
     1 ≤ (timed (legacyDueCut merge)).now ∧ ¬ NativeSilentArchitect (legacyDueCut merge) key 3 := by
-  have base := (preGuardStaleArchitectWaitWrites merge).1
+  have base := (guardedStaleArchitectWaitWrites merge).1
   refine ⟨((base.next (legacyBasisStep merge)).next (legacyCheckStep merge)).next (legacyDueStep merge),
     ⟨rfl, rfl⟩, ⟨_, rfl, rfl, rfl⟩, rfl, (by change 1 ≤ 1; decide), ?_⟩
   rintro ⟨_, ⟨_, _, _, _, impossible, _⟩, _⟩
