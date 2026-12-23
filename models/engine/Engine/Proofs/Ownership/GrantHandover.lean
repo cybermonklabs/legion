@@ -180,11 +180,13 @@ private theorem capturesExactAddresses {s : NativeDrain.State} {f t : TimedFleet
   change (NativeDrain.captureQueue s f t e i addr).orElse (fun _ => (s.rows i).effects addr) = some effect at wrote
   cases captured : NativeDrain.captureQueue s f t e i addr with
   | none => exact known i addr effect (by simpa [captured] using wrote)
-  | some entry => exact queue i addr effect (by rw [captured] at wrote; exact wrote)
+  | some entry =>
+    exact queue i addr effect (captured.trans (show some entry = some effect by simpa [captured, Option.orElse] using wrote))
 
 private theorem handsExactAddresses (s : NativeDrain.State) (f : TimedFleet.State)
     (issue generation : Nat) (mode : OpaqueModeDrain.Mode) (old : ExactAddresses s) :
     ExactAddresses (s.handoverGrants f issue mode generation) := by
+  classical
   intro i ⟨kind, id⟩ effect wrote
   by_cases owns : i = issue
   · subst i
@@ -223,10 +225,11 @@ private theorem attachedExactAddresses (s : RuleRunner.NativeState) (f : TimedFl
   split
   · unfold NativeDrain.State.followAttached
     suffices rows : ExactAddresses (s.drain.switchAttachedGrants f i mode e) by split <;> exact rows
-    cases e <;> first | exact old | exact handsExactAddresses _ _ _ _ _ old
+    cases e <;> simp only [NativeDrain.State.switchAttachedGrants] <;>
+      try exact old <;> try exact handsExactAddresses _ _ _ _ _ old
     case abortSwitch =>
       cases h : mode.phase <;>
-        simp only [NativeDrain.State.switchAttachedGrants, h] <;>
+        simp only [h] <;>
         first | exact old | exact handsExactAddresses _ _ _ _ _ old
   · exact old
 
@@ -253,7 +256,8 @@ private theorem gapExactAddresses {rules : Rules} {s : RuleRunner.State} {t : Ti
         simpa only [RuleRunner.Rules.permitsDrainGap, RuleRunner.Rules.permitsDrainFleet, configured] using guard
       simpa only [RuleRunner.NativeState.captureGap, configured] using fleetExactAddresses ready old
   | _ =>
-    cases configured : s.native.limits <;> simpa [RuleRunner.NativeState.captureGap, configured] using old
+    cases configured : s.native.limits <;>
+      simpa [RuleRunner.NativeState.captureGap, RuleRunner.NativeState.afterFleet, configured] using old
 
 private theorem stepExactAddresses {rules : Rules} {s t : RuleRunner.State} {p e}
     (move : RuleRunner.Step rules s p e t) (old : ExactAddresses s.native.drain) :
@@ -332,5 +336,163 @@ theorem coveredDispositionAtConclusion (r : Runner Original) (input : InputTrace
   · exact Or.inr ⟨old, generation, same, moved⟩
 
 #print axioms coveredDispositionAtConclusion
+
+private theorem handoverWrite {s : NativeDrain.State} {f : TimedFleet.State} {owner generation issue}
+    {mode : OpaqueModeDrain.Mode} {addr : NativeDrain.Addr} {new : Nat}
+    (before : (s.rows issue).dispositions addr ≠ some (.grantHandedOver new))
+    (after : ((s.handoverGrants f owner mode generation).rows issue).dispositions addr =
+      some (.grantHandedOver new)) :
+    issue = owner ∧ new = generation ∧ addr = s.oldGrantAddr f issue addr.2 ∧
+      s.canHandoverGrant f issue new addr.2 := by
+  classical
+  by_cases atOwner : issue = owner
+  · subst owner
+    change (if addr = s.oldGrantAddr f issue addr.2 ∧ s.canHandoverGrant f issue generation addr.2 then
+      some (.grantHandedOver generation) else (s.rows issue).dispositions addr) = _ at after
+    split at after
+    · rename_i h
+      have equal := OpaqueModeDrain.Disposition.grantHandedOver.inj (Option.some.inj after)
+      subst new
+      exact ⟨rfl, rfl, h.1, h.2⟩
+    · exact (before after).elim
+  · have stable : (s.rows issue).dispositions addr = some (.grantHandedOver new) := by
+      simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, atOwner] using after
+    exact (before stable).elim
+
+private def HandoverOrigin (s t : RuleRunner.State) (event : RuleRunner.Event) (issue : IssueId) : Prop :=
+  ∀ addr new, (s.native.drain.rows issue).dispositions addr ≠ some (.grantHandedOver new) →
+    (t.native.drain.rows issue).dispositions addr = some (.grantHandedOver new) →
+    Concludes s event issue new ∧ addr = s.native.drain.oldGrantAddr s.fleet issue addr.2 ∧
+      s.native.drain.canHandoverGrant s.fleet issue new addr.2
+
+private theorem unchangedHandover {s t : RuleRunner.State} {e i}
+    (same : (t.native.drain.rows i).dispositions = (s.native.drain.rows i).dispositions) :
+    HandoverOrigin s t e i := by
+  intro addr new different written
+  rw [same] at written
+  exact (different written).elim
+
+private theorem capturedKeepsDispositions (s : RuleRunner.NativeState) (f t : TimedFleet.State)
+    (event : TimedFleet.Event) (i : Nat) :
+    ((s.captureFleet f event t).drain.rows i).dispositions = (s.drain.rows i).dispositions := by
+  unfold RuleRunner.NativeState.captureFleet
+  split <;> rfl
+
+private theorem gapKeepsDispositions (s : RuleRunner.NativeState) (f t : TimedFleet.State)
+    (event : GapControls.Event) (i : Nat) :
+    ((s.captureGap f event t).drain.rows i).dispositions = (s.drain.rows i).dispositions := by
+  unfold RuleRunner.NativeState.captureGap
+  split <;> first | rfl | (cases event <;> first | rfl | exact capturedKeepsDispositions _ _ _ _ _)
+
+private theorem differentOrdinaryWrite {s : NativeDrain.State} {i issue : Nat} {old addr : NativeDrain.Addr}
+    {d : OpaqueModeDrain.Disposition} {new : Nat}
+    (ordinary : d ≠ .grantHandedOver new) :
+    ((s.setRows i ((s.rows i).dispose old d)).rows issue).dispositions addr = some (.grantHandedOver new) →
+    (s.rows issue).dispositions addr = some (.grantHandedOver new) := by
+  intro wrote
+  by_cases branch : issue = i
+  · subst issue
+    change put (s.rows i).dispositions old (some d) addr = _ at wrote
+    by_cases hit : addr = old
+    · rw [put, ite_eq_left hit] at wrote
+      exact (ordinary (Option.some.inj wrote)).elim
+    · rwa [put, ite_eq_right hit] at wrote
+  · simpa [NativeDrain.State.setRows, branch] using wrote
+
+private theorem fromNativeHandover {s t : NativeDrain.State} {f g p e} {issue : Nat} {addr new}
+    (move : NativeDrain.Step s f p e t g)
+    (fresh : (s.rows issue).dispositions addr ≠ some (.grantHandedOver new))
+    (wrote : (t.rows issue).dispositions addr = some (.grantHandedOver new)) :
+    ((∃ epoch target, e = .finishSwitch issue epoch target ∧ new = epoch) ∨
+      (∃ epoch, e = .abortSwitch issue epoch ∧ new = epoch + 1)) ∧
+      addr = s.oldGrantAddr f issue addr.2 ∧ s.canHandoverGrant f issue new addr.2 := by
+  cases move <;> try exact (fresh wrote).elim
+  case finishSwitch =>
+    obtain ⟨rfl, rfl, exactAddr, eligible⟩ := handoverWrite fresh wrote
+    exact ⟨Or.inl ⟨_, _, rfl, rfl⟩, exactAddr, eligible⟩
+  case abortSwitch =>
+    obtain ⟨rfl, rfl, exactAddr, eligible⟩ := handoverWrite fresh wrote
+    exact ⟨Or.inr ⟨_, rfl, rfl⟩, exactAddr, eligible⟩
+  case authorizeStartCancellation =>
+    expose_names
+    exact (fresh (by by_cases same : issue = i <;> simpa [NativeDrain.State.setRows, same] using wrote)).elim
+  all_goals exact (fresh (differentOrdinaryWrite (by intro mismatch; cases mismatch) wrote)).elim
+
+private theorem originalHandoverOrigin {s t : RuleRunner.State} {p e}
+    (edge : RuleRunner.Step Original s p e t) (issue : Nat) : HandoverOrigin s t e issue := by
+  cases edge <;> try exact unchangedHandover rfl
+  case mode =>
+    expose_names
+    intro addr new fresh wrote
+    change ((s.native.afterAttachedMode s.fleet _ t e).drain.rows issue).dispositions addr = _ at wrote
+    unfold RuleRunner.NativeState.afterAttachedMode NativeDrain.State.followAttached at wrote
+    split at wrote
+    · have back : ((s.native.drain.switchAttachedGrants s.fleet _ t e).rows issue).dispositions addr =
+          some (.grantHandedOver new) := by
+        split at wrote <;> exact wrote
+      cases move <;> try exact (fresh back).elim
+      case finishSwitch =>
+        obtain ⟨same, newEpoch, exactAddr, eligible⟩ := handoverWrite fresh back
+        subst issue
+        rw [newEpoch]
+        exact ⟨Or.inr (Or.inr ⟨bound, Or.inl ⟨_, _, rfl, by assumption⟩⟩), exactAddr, eligible⟩
+      case abortSwitch =>
+        obtain ⟨same, newEpoch, exactAddr, eligible⟩ := handoverWrite fresh back
+        subst issue
+        rw [newEpoch]
+        exact ⟨Or.inr (Or.inr ⟨bound, Or.inr ⟨_, rfl, by omega⟩⟩), exactAddr, eligible⟩
+    · exact (fresh wrote).elim
+  case drain =>
+    intro addr generation fresh wrote
+    obtain ⟨event, known, eligible⟩ := fromNativeHandover (by assumption) fresh wrote
+    rcases event with ⟨epoch, target, label, exactGen⟩ | ⟨epoch, label, exactGen⟩
+    · exact ⟨Or.inl ⟨epoch, target, congrArg RuleRunner.Event.drain label, exactGen⟩, known, eligible⟩
+    · exact ⟨Or.inr (Or.inl ⟨epoch, congrArg RuleRunner.Event.drain label, exactGen⟩), known, eligible⟩
+  case gap => exact unchangedHandover (gapKeepsDispositions _ _ _ _ _)
+  case ingress => cases ‹RuleRunner.Ingress› <;> exact unchangedHandover rfl
+  case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact unchangedHandover rfl
+  all_goals exact unchangedHandover (capturedKeepsDispositions _ _ _ _ _)
+
+theorem handoverDispositionSafety (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (n i new : Nat) (configured : (r.state n).native.limits = some limits) (addr : NativeDrain.Addr)
+    (present : ((project r input).modeLedger (n+1) i).nativeDispositions addr = some (.grantHandedOver new))
+    (different : ((project r input).modeLedger n i).nativeDispositions addr ≠ some (.grantHandedOver new)) :
+    ((project r input).modeLedger n i).nativeDispositions addr = none ∧
+    ∃ effect, ((project r input).modeLedger n i).effects addr = some effect ∧
+      ∃ old, addr = (.admissionGrant old, effect.id) ∧ GrantHandoverAt r n i effect.id old new := by
+  have still := ((r.configurationIsImmutable (n+1)).trans (r.configurationIsImmutable n).symm).trans configured
+  have prior : ((r.state n).native.drain.rows i).dispositions addr ≠ some (.grantHandedOver new) := by
+    simpa [project, ProjectedModeLedger, NativeDrain.State.ledger, configured] using different
+  have next : ((r.state (n+1)).native.drain.rows i).dispositions addr = some (.grantHandedOver new) := by
+    simpa [project, ProjectedModeLedger, NativeDrain.State.ledger, still] using present
+  have origin : HandoverOrigin (r.state n) (r.state (n+1)) (r.event n) i := by
+    cases byTag : r.senderEvent n with
+    | some a =>
+      rw [((r.senderMoveAt n a).mp byTag).2.1]
+      exact unchangedHandover rfl
+    | none =>
+      have edge := r.valid n
+      rw [byTag] at edge
+      exact originalHandoverOrigin (by simpa only [Runner.policy, ite_self] using edge.1) i
+  obtain ⟨event, sameAddr, eligible⟩ := origin addr new prior next
+  obtain ⟨mode, exit⟩ := certifiedConclusionAt r n i new configured event
+  have moved := certifiedHandover r n i new addr.2 mode exit eligible
+  have unset : ((r.state n).native.drain.rows i).dispositions addr = none := by
+    rw [sameAddr]
+    exact eligible.2.2.2.1
+  have someRow : ((r.state n).native.drain.rows i).effects addr ≠ none := by
+    rw [sameAddr]
+    exact eligible.2.1
+  cases known : ((r.state n).native.drain.rows i).effects addr with
+  | none => exact (someRow known).elim
+  | some effect =>
+    have index := congrArg Prod.snd (effectRowHasExactAddress r boot n i addr effect known)
+    refine ⟨by simpa [project, ProjectedModeLedger, NativeDrain.State.ledger, configured] using unset, effect,
+      by simpa [project, ProjectedModeLedger, NativeDrain.State.ledger, configured] using known, _, ?_, ?_⟩
+    · rw [index]
+      exact sameAddr
+    · rwa [index]
+
+#print axioms handoverDispositionSafety
 
 end Engine.V7.Contracts.Ownership

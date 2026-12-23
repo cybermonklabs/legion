@@ -107,7 +107,7 @@ theorem capturedModeFence (r : Runner Original) (input : InputTrace) (n issue : 
   · simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using read.2.1
   · simpa [project, ProjectedModeLedger, still, NativeDrain.State.ledger, NativeDrain.address] using written
 
-private theorem capturedFromQueue (r : Runner Original) (input : InputTrace) (n issue : Nat)
+theorem capturedFromQueue (r : Runner Original) (input : InputTrace) (n issue : Nat)
     (e : TimedFleet.Event) (effect : OpaqueModeDrain.Effect)
     (configured : (r.state n).native.limits.isSome = true)
     (label : (r.event n).capturedFleet = some e)
@@ -142,6 +142,29 @@ private theorem attemptLabel {e : RuleRunner.Event} {event : TimedFleet.Event}
     cases duty <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at seen
     subst event
     exact False.elim kind
+
+/-- Once an issue has a drain control, the step guard itself excludes
+an applied native effect with no authored row. -/
+theorem capturedReceiptAfterControl (r : Runner Original) (input : InputTrace) (n issue : Nat)
+    (addr : NativeDrain.Addr) (event : TimedFleet.Event)
+    (configured : (r.state n).native.limits.isSome = true)
+    (label : (r.event n).capturedFleet = some event)
+    (consumed : NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n+1))) event issue addr = true)
+    (controlled : (r.state n).native.drain.control issue ≠ none)
+    (addresses : ∀ effect, ((r.state n).native.drain.rows issue).effects addr = some effect →
+      NativeDrain.address effect = addr) :
+    ∃ effect, (project r input).effectAt n issue effect ∧ NativeDrain.address effect = addr := by
+  have edge := r.nativeStepAt n _ rfl (by intro a tag; rw [tag] at label; cases label)
+  have valid := (edge.captureEdge configured label).1.2.2 issue addr consumed
+  cases stored : ((r.state n).native.drain.rows issue).effects addr with
+  | none => exact (controlled (valid.2 stored)).elim
+  | some effect =>
+    have key := addresses effect stored
+    exact ⟨effect, capturedFromQueue r input n issue event effect configured label
+      (by rw [key]; exact consumed) (by rw [key]; exact stored), key⟩
+
+#print axioms capturedFromQueue
+#print axioms capturedReceiptAfterControl
 
 theorem observedSendCaptured (r : Runner Original) (n : Nat) (id : SessionId)
     (sent : Seen r n (.send id)) : (r.event n).capturedFleet = some (.send id) :=
@@ -400,6 +423,7 @@ private theorem ordinaryFrame {s t : NativeDrain.State} {i : IssueId}
 private theorem handoverKeepsOrdinary (s : NativeDrain.State) (f : TimedFleet.State) (issue i : IssueId)
     (mode : OpaqueModeDrain.Mode) (generation : Nat) :
     KeepsOrdinary s (s.handoverGrants f issue mode generation) i := by
+  classical
   intro addr d ordinary found
   by_cases same : i = issue
   · subst i
@@ -421,7 +445,7 @@ private theorem attachedDispositions (s : RuleRunner.NativeState) (f : TimedFlee
     cases event <;> simp only [NativeDrain.State.switchAttachedGrants] <;>
       try exact ordinaryFrame rfl <;> try exact handoverKeepsOrdinary _ _ _ _ _ _
     case abortSwitch =>
-      cases h : mode.phase <;> simp only [h] <;>
+      cases mode.phase <;>
         first | exact ordinaryFrame rfl | exact handoverKeepsOrdinary _ _ _ _ _ _
   · exact ordinaryFrame rfl
 
