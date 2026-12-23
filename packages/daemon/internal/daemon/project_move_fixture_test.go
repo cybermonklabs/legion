@@ -110,6 +110,7 @@ func newProjectMove(t *testing.T) *projectMove {
 		holdAPIPort: true, Clock: supervise.RealClock{}, workspaces: true, secondCluster: true,
 		podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true, outboxSweep: movePoll,
 		projectSecretsOnWrite: true, seededLaunchersOnly: true,
+		unpacedKubeRequests: true,
 		releaseTiming: projectReleaseTiming{
 			boundClock: boundClock,
 			poll:       movePoll,

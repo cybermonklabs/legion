@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
+	"k8s.io/client-go/util/flowcontrol"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -211,6 +212,7 @@ type idleRigOptions struct {
 	parallelStarts        bool
 	projectSecretsOnWrite bool
 	seededLaunchersOnly   bool
+	unpacedKubeRequests   bool
 	// workspaces gives each issue pod a workspace made with git and jj from a local remote, where a
 	// pod's provisioning puts one (idleRigWorkspaces), which the pod's role processes read and push.
 	workspaces bool
@@ -1135,6 +1137,9 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return nil, err
 	}
 	restConfig.ContentType, restConfig.AcceptContentTypes = "application/json", "application/json"
+	if r.options.unpacedKubeRequests {
+		restConfig.RateLimiter = flowcontrol.NewFakeAlwaysRateLimiter()
+	}
 	rt, err := sandbox.New(ctx, restConfig, opts)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox.New: %w", err)
