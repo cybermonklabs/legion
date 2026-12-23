@@ -44,6 +44,7 @@ import {
   type FrameOf,
   frameMaker,
   type HostMessage,
+  keepReplyStop,
   type RingEntry,
   readMessage,
   readSlot,
@@ -91,6 +92,7 @@ export {
   type DispatchMessageCardDetails,
   failedReplyEvent,
   failedReplyEventId,
+  keepRecordedStop,
   modelReference,
 } from "./agent-stream-frames";
 export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream-history";
@@ -1658,6 +1660,7 @@ export class AgentStreamPublisher {
         if (!this.#deps.journalOrder) continue;
         held.delete(key);
         if (!previous.streaming) {
+          this.#keepHeardStop(raw, previous);
           this.#history.set(key, { ...previous, committed: true });
           continue;
         }
@@ -1673,6 +1676,26 @@ export class AgentStreamPublisher {
     }
     for (const [key, entry] of held) this.#history.set(key, entry);
     this.#evict();
+  }
+
+  /**
+   * Fixes how the reply `raw`, the message the journal holds, ended at what the ring's copy of the
+   * same reply says, where the ring holds one from the reply's `message_end` (`keepReplyStop`):
+   * that copy holds the reply as the release appended it, as a reload reads it. A walk of the
+   * journal calls it before it reads the reply.
+   */
+  keepHeardStop(raw: unknown): void {
+    if (typeof raw !== "object" || raw === null || (raw as HostMessage).role !== "assistant")
+      return;
+    const slot = readSlot(raw, undefined);
+    const previous = slot === null ? undefined : this.#history.get(slot.key);
+    if (previous !== undefined) this.#keepHeardStop(raw, previous);
+  }
+
+  #keepHeardStop(raw: unknown, previous: RingEntry): void {
+    const heard = previous.message;
+    if (typeof raw !== "object" || raw === null || previous.streaming) return;
+    if (heard.role === "assistant" && heard.host !== raw) keepReplyStop(raw, heard.host);
   }
 
   /** What a row is to the conversation order: a report when the host never writes it, else
@@ -1761,8 +1784,10 @@ export class AgentStreamPublisher {
     // A row a read of the transcript or its host placed comes as a copy already.
     const unplaced = given === undefined;
     let kept = message;
-    if (firstCommit && previous !== undefined && !previous.streaming) kept = previous.message;
-    else if (message.role === "event") kept = { ...message, host: detachedEvent(message.host) };
+    if (firstCommit && previous !== undefined && !previous.streaming) {
+      this.#keepHeardStop(raw, previous);
+      kept = previous.message;
+    } else if (message.role === "event") kept = { ...message, host: detachedEvent(message.host) };
     else if (firstCommit && unplaced) kept = { ...message, host: detached(raw) as HostMessage };
     let at: number;
     const moved: RingEntry[] = [];

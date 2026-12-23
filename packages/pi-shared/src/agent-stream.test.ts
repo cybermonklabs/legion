@@ -2909,6 +2909,25 @@ describe("a reply Oh My Pi ended in an error", () => {
     ]);
     expect(rowsOf(replayedRows(resumed.publisher))).toEqual(rowsOf(held));
   });
+
+  // Oh My Pi appends a reply as its `message_end` copy holds it, then can set the `AIError.Flag.Abort`
+  // bit of its `errorId` on the object the entry holds (`session/turn-recovery.ts:2431` at the pinned
+  // tag), which a reload never reads; a walk of the journal can reach the entry before the journal's
+  // commit of it does.
+  test("a reply the ring heard end reads its stop as that copy held it, in a walk that reaches it before the journal commits it", () => {
+    const { publisher } = failureHarness();
+    const appended = {
+      content: [],
+      errorMessage: "The operation was aborted",
+      role: "assistant",
+      stopReason: "aborted",
+      timestamp: 50,
+    };
+    publisher.record(SUBJECT, structuredClone(appended), false);
+    const entry = { ...structuredClone(appended), errorId: 0x0800_0000 };
+    publisher.keepHeardStop(entry);
+    expect(failedReplyEvent(entry)?.content).toBe("The operation was aborted");
+  });
 });
 
 // A runtime can learn which subagents a notice is about after the notice went out: Claude Code's

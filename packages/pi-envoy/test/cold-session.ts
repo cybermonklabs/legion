@@ -41,6 +41,7 @@ export const IDENTITY_FIELDS = new Set([
   "data",
   "errorDisplayMessage",
   "errorId",
+  "errorMessage",
 ]);
 
 export type Reads = Map<string, number>;
@@ -84,13 +85,17 @@ function cold(entry: Record<string, unknown>, reads: Reads): Record<string, unkn
 
 const words = (count: number, seed: number) => `${"word ".repeat(count)}${seed}`;
 
-/** The stamp a retry saga sets on an attempt a later one recovered (`#writeRecoveryStamps`,
- *  `session/turn-recovery.ts:1955-1960` at the pinned tag). */
-export const RECOVERED = {
+/** The stamps a retry saga sets on an attempt a later one superseded and on one it recovered
+ *  (`#writeRecoveryStamps`, `session/turn-recovery.ts:1955-1960` at the pinned tag). */
+export const SUPERSEDED = {
   attempt: 1,
   kind: "auto-retry",
   note: "rate-limited; switched model; retried",
   recovery: "model",
+  status: "superseded",
+};
+export const RECOVERED = {
+  ...SUPERSEDED,
   recoveredAt: "1970-01-01T00:00:00.400Z",
   status: "recovered",
 };
@@ -136,10 +141,7 @@ export function storedSession(
     const stamps: Record<string, unknown>[] = [];
     if (step % 100 === 60) {
       for (const attempt of [1, 2]) {
-        const retryRecovery =
-          attempt === 2
-            ? { ...RECOVERED, attempt }
-            : { ...RECOVERED, attempt, recoveredAt: undefined, status: "superseded" };
+        const retryRecovery = attempt === 2 ? { ...RECOVERED, attempt } : SUPERSEDED;
         stamps.push({ entryId: `${prefix}${entries.length}`, message: { retryRecovery } });
         put({
           type: "message",
@@ -153,10 +155,14 @@ export function storedSession(
             errorMessage: "429 Too Many Requests",
             timestamp: time,
             // The release holds the first attempt as it stamped it in place; the second is read
-            // back from the file as it was first written.
+            // back from the file as it was first written. The first's error is longer than the 64
+            // characters the release keeps in memory (`COLD_STRING_MAX_UNITS`,
+            // `session/cold-entries.ts:58`).
             ...(attempt === 1 && {
               errorDisplayMessage: "Rate limited: 429 Too Many Requests",
               errorId: 42,
+              errorMessage:
+                "429 Too Many Requests: rate limit reached for requests per minute on standin-model",
               retryRecovery,
             }),
           },

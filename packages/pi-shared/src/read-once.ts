@@ -7,13 +7,16 @@ import { cardContentDigest, cardEventID, cardText } from "./card-content";
  * Oh My Pi keeps an older entry's fields outside a small set behind accessors that read the entry's
  * stored record back from the session store and parse it whole on each access, so work that walks
  * a long session's entries on every model request or every card would read every record again. It
- * changes a written entry in place only through its entry patches (`entry-patches.ts`): on an
- * entry `warning`, `tokensAfter`, `preserveData` and `content`, and on a message `retryRecovery`,
+ * changes a written entry in place through its entry patches (`entry-patches.ts`): on an entry
+ * `warning`, `tokensAfter`, `preserveData` and `content`, and on a message `retryRecovery`,
  * `continued`, `contextSnapshot`, `elidedOutputTokens`, `prunedAt` and `content`, whose shaken
- * regions never touch a tool call. A fact read through here is one those leave as it was, as a
- * user message's tag, a card's details and the ids of a reply's tool calls are, or a key that
- * stands for the entry as it was first read, as the digest of a card's content does: a later
- * patch of the content leaves the card the same card.
+ * regions never touch a tool call. It also sets a reply's `errorMessage` and `errorId` on the
+ * object its entry holds once the entry's line is written (`session/turn-recovery.ts:2011-2012`,
+ * `:2388`, `:2431`, `:2591`), which no record follows, so a read of that object fixes them at its
+ * first read, and a reload reads them as appended (`replyStop` in `agent-stream-frames.ts`). A fact
+ * read through here is one none of those change, as a user message's tag, a card's details and
+ * the ids of a reply's tool calls are, or a key that stands for the entry as it was first read, as
+ * the digest of a card's content does: a later patch of the content leaves the card the same card.
  */
 export function readOnce<T extends {}>(
   read: (value: object) => T | undefined

@@ -6,6 +6,7 @@ import {
   type AgentStreamEvent,
   failedReplyEvent,
   failedReplyEventId,
+  keepRecordedStop,
 } from "@legion/pi-shared/agent-stream";
 import { readOnce } from "@legion/pi-shared/read-once";
 import { fields, text } from "./omp-tool-kinds";
@@ -21,7 +22,7 @@ const ENTRY_PATCH = "entry_patch";
 
 /** The entry `id` names, or undefined where none can be read: the host refuses to read one behind
  *  the newest compaction's cut while that part of the session is not loaded (`getEntry`,
- *  `session/session-manager.ts:11133-11137`), and the live view then leaves its row as it stands. */
+ *  `session/session-manager.ts:11135-11144`), and the live view then leaves its row as it stands. */
 function readEntry(
   entryOf: ((id: string) => unknown) | undefined,
   id: string
@@ -33,35 +34,48 @@ function readEntry(
   }
 }
 
-/** The entry the release took off the branch at `raw`, where `raw` is the marker it writes for
- *  that: an empty `branch_summary` from that entry's own parent whose `details` name it
- *  (`discardEntryDurably`, `session/session-manager.ts:11434-11457`, its marker
- *  `branchWithSummary`, `:11501-11518`, at the pinned tag). */
-export function discardedEntryId(raw: unknown): string | undefined {
+/** The `details` of `raw` where `raw` is the marker the release writes as it takes an entry off
+ *  the branch: an empty `branch_summary` from that entry's own parent whose `details` name it
+ *  (`discardEntryDurably`, `session/session-manager.ts:11458-11497`, its marker
+ *  `branchWithSummary`, `:11545`, at the pinned tag). */
+function discardMarker(raw: unknown): Record<string, unknown> | undefined {
   const entry = fields(raw);
-  if (entry?.type !== "branch_summary") return undefined;
-  const details = fields(entry.details);
-  return details?.kind === DISCARDED_ENTRY_MARKER ? text(details.discardedEntryId) : undefined;
+  const details = entry?.type === "branch_summary" ? fields(entry.details) : undefined;
+  return details?.kind === DISCARDED_ENTRY_MARKER ? details : undefined;
+}
+
+/** The entry the release took off the branch at `raw`, where `raw` is the marker it writes for
+ *  that (`discardMarker`). */
+export function discardedEntryId(raw: unknown): string | undefined {
+  return text(discardMarker(raw)?.discardedEntryId);
 }
 
 /**
  * The failed reply Oh My Pi took off the branch at `entry`, where `entry` is the marker it writes
- * for that (`discardedEntryId`), and the reply's entry stays in the session's storage. The release
+ * for that (`discardMarker`), and the reply's entry stays in the session's storage. The release
  * does so to a held call it retries on another route (`#dropRefusedTurn`,
- * `session/turn-recovery.ts:3270-3301`), sends no event of it, and its terminal keeps the reply
+ * `session/turn-recovery.ts:3273-3305`), sends no event of it, and its terminal keeps the reply
  * and its `Error:` line in the session that ran it: the line, pinned in a banner at the reply's
  * end, goes back inline as the retry starts, and the retry takes out only the calls' synthetic
  * cards (`modes/controllers/event-controller.ts:2215-2236`, `:1414-1422`, `:3089-3104`). So the
- * view keeps the reply, read from the entry the marker names, where the live view showed it.
+ * view keeps the reply, read from the entry the marker names, where the live view showed it. It
+ * also drops a reply at its cap of empty-stop retries, whose `errorMessage` it set on the reply's
+ * object after the entry's line was written: the marker records that one
+ * (`session/session-manager.ts:11471-11493`), and the reply's stop reads it in place of its own,
+ * live and after a reload alike.
  */
 export function droppedReply(
   entry: Record<string, unknown>,
   entryOf: ((id: string) => unknown) | undefined
 ): unknown {
-  const id = discardedEntryId(entry);
+  const marker = discardMarker(entry);
+  const id = text(marker?.discardedEntryId);
   const dropped = id === undefined ? undefined : readEntry(entryOf, id);
-  if (dropped?.type !== "message" || dropped.parentId !== entry.parentId) return undefined;
-  return failedReplyEvent(dropped.message) === undefined ? undefined : dropped.message;
+  const reply = dropped?.type === "message" ? fields(dropped.message) : undefined;
+  if (reply === undefined || dropped?.parentId !== entry.parentId) return undefined;
+  const errorMessage = marker?.errorMessage;
+  if (errorMessage !== undefined) keepRecordedStop(reply, { errorMessage });
+  return failedReplyEvent(reply) === undefined ? undefined : reply;
 }
 
 /** A failed reply whose retry a record settled, with the notice its failure shows now. */

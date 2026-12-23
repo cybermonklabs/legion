@@ -54,7 +54,7 @@ import {
   todoPlan,
 } from "./omp-tool-kinds";
 import { OmpTurnPins } from "./omp-turn-pins";
-import { entryTime, isCount, isTime } from "./omp-turn-rules";
+import { callEnd, entryTime, isCount } from "./omp-turn-rules";
 import { UnheldChildren } from "./omp-unheld-children";
 import { RestoreReads } from "./restore-reads";
 import { transcriptHistoryStart } from "./transcript-branch";
@@ -831,24 +831,22 @@ export class OmpAgentStreamTools {
    *  call's view gives each child it started as its row shows it now (`ForgottenChildren.started`,
    *  `UnheldChildren.started`). */
   #describeResult(raw: unknown, content: unknown): AgentStreamToolResultFields | undefined {
-    const message = fields(raw);
-    if (message === undefined) return undefined;
-    const toolCallId = text(message.toolCallId);
+    const end = callEnd(raw);
+    if (end === undefined) return undefined;
+    const message = raw as Record<string, unknown>;
+    const { at, isError, toolCallId } = end;
     const scope = this.#scope;
-    const record =
-      scope === undefined && toolCallId !== undefined ? this.#calls.get(toolCallId) : undefined;
-    const ownEnd = record?.endedAt ?? (isTime(message.timestamp) ? message.timestamp : undefined);
+    const record = scope === undefined ? this.#calls.get(toolCallId) : undefined;
+    const ownEnd = record?.endedAt ?? at;
     const own: AgentWorkResult = {
-      status: message.isError === true ? "failed" : "completed",
+      status: isError ? "failed" : "completed",
       ...(ownEnd !== undefined && { endedAt: ownEnd }),
     };
-    const { endedAt, status } = toolCallId === undefined ? own : this.#work.result(toolCallId, own);
+    const { endedAt, status } = this.#work.result(toolCallId, own);
     const view = resultView(text(message.toolName) ?? "", message, {
       planBefore: () => {
         const branch = scope === undefined ? this.#host.branch() : scope.branch;
-        return toolCallId === undefined || branch === undefined
-          ? undefined
-          : planBefore(branch, toolCallId);
+        return branch === undefined ? undefined : planBefore(branch, toolCallId);
       },
       startedChild: (id) => {
         const known = this.#forgotten.started(id);
@@ -859,13 +857,7 @@ export class OmpAgentStreamTools {
           .find((item) => text(item?.id) === id);
         return entry === undefined
           ? undefined
-          : this.#unheld.started(
-              id,
-              entry,
-              scope === undefined
-                ? { at: isTime(message.timestamp) ? message.timestamp : undefined, toolCallId }
-                : undefined
-            );
+          : this.#unheld.started(id, entry, scope === undefined ? { at, toolCallId } : undefined);
       },
     });
     const images = messageImages(message, content, scope?.child ?? "");

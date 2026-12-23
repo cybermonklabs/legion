@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentStreamFrame } from "@legion/contracts";
 import { AgentStreamPublisher, failedReplyEvent } from "@legion/pi-shared/agent-stream";
-import { RECOVERED } from "../test/cold-session";
+import { RECOVERED, SUPERSEDED } from "../test/cold-session";
 import { ReplyIndex } from "./omp-call-records";
 import { retriedReplyEvents } from "./retried-replies";
 import {
@@ -373,6 +373,84 @@ test("a held reply the release dropped on its retry replays as it was shown live
   expect(replayedRows(branch, entryOf)).toEqual(shown);
 });
 
+// Oh My Pi hands the extensions a copy of a reply at its `message_end`
+// (`cloneMessageNotification`, `extensibility/extensions/lifecycle-mirror.ts:142-152`) and appends
+// the reply as it was then. As it classifies a failed reply at the run's end it rewrites the
+// reply's `errorId` on the object the entry holds (`#classifyRetryMessage` and
+// `isRetryableReasonlessAbort`, `session/turn-recovery.ts:2373-2390`, `:2410-2433`, called at
+// `session/agent-session.ts:7845`), and no record writes that to the session's file.
+test("an aborted reply whose errorId the release rewrites after its message_end draws its appended line live, in a walk of its entry and after a reload", () => {
+  const appended = {
+    content: [{ text: "Reading the", type: "text" }],
+    errorMessage: "The operation was aborted",
+    model: "claude-opus-5",
+    provider: "anthropic",
+    role: "assistant",
+    stopReason: "aborted",
+    timestamp: 200,
+  };
+  const aborted = messageEntry("f1", "u1", structuredClone(appended));
+  const branch = [messageEntry("u1", null, PROMPT), aborted];
+  const entryOf = entries(...branch);
+  const live = liveSession(entryOf);
+  live.ended(PROMPT);
+  live.journal(branch[0]);
+  live.ended(structuredClone(appended));
+  // `AIError.Flag.Abort` (`packages/ai/src/error/flags.ts:41`), by which the terminal reads the
+  // reply as one that gave no reason.
+  Object.assign(aborted.message, { errorId: 0x0800_0000 });
+  live.journal(aborted);
+
+  const shown = rows(live.published);
+  expect(shown).toContainEqual(ERROR_NOTICE("The operation was aborted"));
+  expect(replayedRows(branch, entryOf)).toEqual(shown);
+  const stored = [structuredClone(branch[0]), messageEntry("f1", "u1", structuredClone(appended))];
+  expect(replayedRows(stored, entries(...stored))).toEqual(shown);
+});
+
+// At its cap of empty-stop retries the release sets the reply's `errorMessage` on the object the
+// entry holds (`#handleEmptyAssistantStop`, `session/turn-recovery.ts:1996-2012`) and takes the turn
+// off the branch with a marker that records that `errorMessage`, since the file keeps the reply as
+// appended (`discardEntryDurably`, `session/session-manager.ts:11458-11497`).
+for (const readFirst of [true, false]) {
+  test(`a reply the release takes off the branch at its retry cap draws the error its marker records, live ${readFirst ? "once the journal read the reply" : "where the journal reached the marker first"} and after a reload`, () => {
+    const appended = {
+      content: [],
+      model: "claude-opus-5",
+      provider: "anthropic",
+      role: "assistant",
+      stopReason: "stop",
+      timestamp: 200,
+    };
+    const words =
+      "Assistant returned empty stop after retry cap; try switching models or `/shake images` to remove archived frames";
+    const reply = messageEntry("e1", "u1", structuredClone(appended));
+    const marker = {
+      details: { discardedEntryId: "e1", errorMessage: words, kind: "discarded-entry-branch" },
+      fromId: "u1",
+      id: "b1",
+      parentId: "u1",
+      summary: "",
+      timestamp: "1970-01-01T00:00:00.250Z",
+      type: "branch_summary",
+    };
+    const branch = [messageEntry("u1", null, PROMPT), marker];
+    const live = liveSession(entries(...branch, reply));
+    live.ended(PROMPT);
+    live.journal(branch[0]);
+    live.ended(structuredClone(appended));
+    if (readFirst) live.journal(reply);
+    Object.assign(reply.message, { errorMessage: words });
+    live.journal(marker);
+
+    const shown = rows(live.published);
+    expect(shown).toContainEqual(ERROR_NOTICE(`Error: ${words}`));
+    const stored = structuredClone(branch);
+    const file = entries(...stored, messageEntry("e1", "u1", structuredClone(appended)));
+    expect(replayedRows(stored, file)).toEqual(shown);
+  });
+}
+
 /** The entry_patch record a retry saga writes as it settles (`#writeRecoveryStamps`,
  *  `session/turn-recovery.ts:1955-1960`; `patchEntries`, `session/session-manager.ts:10921-10990`,
  *  whose record `utils/src/entry-patches.ts:37-94` shapes, at the pinned tag). */
@@ -403,8 +481,7 @@ for (const status of ["recovered", "superseded"] as const) {
       live.ended(entry.message);
       live.journal(entry);
     }
-    const retryRecovery =
-      status === "recovered" ? RECOVERED : { ...RECOVERED, recoveredAt: undefined, status };
+    const retryRecovery = status === "recovered" ? RECOVERED : SUPERSEDED;
     // The release sets the field on the entry it holds, then appends the record.
     Object.assign(attempt.message, { retryRecovery });
     const stamp = retryStamp("f1", retryRecovery);

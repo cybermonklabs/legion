@@ -31,7 +31,7 @@ import {
 } from "./agent-stream-history";
 import { settledCallStatus } from "./call-status";
 import { contentText } from "./card-content";
-import { readOnce, storedFacts, storedTag, stringField } from "./read-once";
+import { storedFacts, storedTag, stringField } from "./read-once";
 
 /**
  * A message and its content parts as an Oh My Pi `message_*` handler receives them. Every field
@@ -295,20 +295,50 @@ function flagged(errorId: unknown, flag: number): boolean {
   return typeof errorId === "number" && (errorId & flag) !== 0;
 }
 
-/** How Oh My Pi recorded a reply's stop (`HostMessage.stopReason` and the error fields after it). */
-interface ReplyStop {
-  readonly stopReason?: unknown;
-  readonly errorMessage?: unknown;
-  readonly errorDisplayMessage?: unknown;
-  readonly errorId?: unknown;
+/** How Oh My Pi recorded a reply's stop. */
+type ReplyStop = Pick<
+  HostMessage,
+  "errorDisplayMessage" | "errorId" | "errorMessage" | "stopReason"
+>;
+
+const replyStops = new WeakMap<object, ReplyStop>();
+const recordedStops = new WeakMap<object, Partial<ReplyStop>>();
+
+/**
+ * A reply's stop, read once per process: an older reply keeps these fields behind accessors that
+ * parse its stored record on each read. The first read fixes the value, since the release rewrites
+ * a reply's `errorMessage` and `errorId` on the object its entry holds after it appended the entry
+ * (`session/turn-recovery.ts:2011-2012` at the retry cap; `:2388`, `:2431` and `:2591` as it
+ * classifies a failed reply at the run's end), which no record of the session's file follows, so a
+ * reload reads the reply as appended. The live view fixes it from the copy of the reply the release
+ * handed `message_end`, which holds it as appended, where the ring still holds that copy as the
+ * journal or a walk of it reaches the reply (`keepReplyStop`). Where it no longer does, past the
+ * ring's bound or after a move or a reset cleared the ring, and on a child's page read through the
+ * child's binding, the first read of the entry's own object fixes it, a rewrite made before that
+ * read included.
+ */
+function replyStop(value: object): ReplyStop {
+  let stop = replyStops.get(value);
+  if (stop === undefined) {
+    const { errorDisplayMessage, errorId, errorMessage, stopReason } = value as HostMessage;
+    stop = { errorDisplayMessage, errorId, errorMessage, stopReason };
+    replyStops.set(value, stop);
+  }
+  return stop;
 }
 
-/** A reply's stop, read once per process: an older reply keeps these fields behind accessors that
- *  parse its stored record on each read, and no entry patch changes them (`readOnce`). */
-const replyStop = readOnce((value: object): ReplyStop => {
-  const { errorDisplayMessage, errorId, errorMessage, stopReason } = value as HostMessage;
-  return { errorDisplayMessage, errorId, errorMessage, stopReason };
-});
+/** Fixes the stop of `reply` at the one `from`, a copy of the same reply, holds, under what a later
+ *  record says of it (`keepRecordedStop`). */
+export function keepReplyStop(reply: object, from: object): void {
+  replyStops.set(reply, { ...replyStop(from), ...recordedStops.get(reply) });
+}
+
+/** Fixes what a later record of the release says of the stop of `reply`, in place of the reply's
+ *  own, whichever copy of the reply its stop is then taken from. */
+export function keepRecordedStop(reply: object, recorded: Partial<ReplyStop>): void {
+  recordedStops.set(reply, recorded);
+  replyStops.set(reply, { ...replyStop(reply), ...recorded });
+}
 
 /**
  * The line Oh My Pi's terminal draws under a reply for how it ended, or undefined where it draws
@@ -321,8 +351,7 @@ const replyStop = readOnce((value: object): ReplyStop => {
  * `assistant-message.ts:1731-1743`).
  */
 function replyEnding(host: HostMessage, retryRecovery = host.retryRecovery): string | undefined {
-  const { errorDisplayMessage, errorId, errorMessage, stopReason }: ReplyStop =
-    replyStop(host) ?? {};
+  const { errorDisplayMessage, errorId, errorMessage, stopReason } = replyStop(host);
   const recovery =
     typeof retryRecovery === "object" && retryRecovery !== null
       ? (retryRecovery as { readonly status?: unknown; readonly note?: unknown })
@@ -448,7 +477,7 @@ export function detachedEvent(host: HostMessage): HostMessage {
  * `packages/agent/src/compaction/pruning.ts`), and a ring entry must keep what its message said
  * when the ring took it. A message's tag and a card's details are copied from what `storedFacts`
  * read of them, a card's details kept to the fields that name it, and a reply's stop from what
- * `replyStop` read of it, since an older message's accessor would read its stored record back
+ * `replyStop` holds of it, since an older message's accessor would read its stored record back
  * again. Of the custom messages, only an Envoy card, the one the ring gives a slot (`keyFor`),
  * reaches here; the details of any other message, which `storedFacts` does not read, are cloned
  * through the host's accessor.
@@ -456,21 +485,18 @@ export function detachedEvent(host: HostMessage): HostMessage {
 export function detached(raw: unknown): unknown {
   if (typeof raw !== "object" || raw === null) return raw;
   const { details, tag } = storedFacts(raw);
-  const stop = (raw as HostMessage).role === "assistant" ? replyStop(raw) : undefined;
+  const read: Record<string, unknown> = {
+    ...((raw as HostMessage).role === "assistant" && replyStop(raw)),
+    ...(tag !== undefined && { tag }),
+    ...(details !== undefined && { details: { ...details } }),
+  };
   const copy: Record<string, unknown> = {};
   for (const field of Object.keys(raw)) {
-    if (field === "tag" && tag !== undefined) {
-      copy[field] = tag;
+    if (Object.hasOwn(read, field)) {
+      copy[field] = read[field];
       continue;
     }
-    if (field === "details" && details !== undefined) {
-      copy[field] = { ...details };
-      continue;
-    }
-    const value: unknown =
-      stop !== undefined && Object.hasOwn(stop, field)
-        ? stop[field as keyof ReplyStop]
-        : Reflect.get(raw, field);
+    const value: unknown = Reflect.get(raw, field);
     try {
       copy[field] = structuredClone(value);
       continue;
