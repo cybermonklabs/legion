@@ -62,6 +62,23 @@ private theorem readyConsumes (merge : OpaqueMerge.State) (v : GapControls.Varia
   exact .acceptReady s 3 launchTicket _ rfl ⟨rfl, rfl, rfl⟩ rfl ready (show 0 < 1 by decide) fired
     (by intro _ bound; cases bound) drain
 
+/-- The same configured launch without a gap cursor. It reaches a real
+running architect before any authored work or ask is introduced. -/
+def configuredArchitect (merge : OpaqueMerge.State) : RuleRunner.State :=
+  { awake merge with gap := none }
+
+theorem configuredArchitectStarts (merge : OpaqueMerge.State) :
+    ∃ ready, RuleRunner.Step Original (RuleRunner.grantLaunchState merge 6) .daemon (.ingress (.ready 3)) ready ∧
+      RuleRunner.Step Original ready .daemon (.acceptReady 3) (configuredArchitect merge) := by
+  let ready := { buffered merge with gap := none }
+  refine ⟨ready, .ingress _ (.ready 3) rfl, ?_⟩
+  have edge := readyConsumes merge .original
+  cases edge with
+  | acceptReady s id ticket next sampled pending sent current timely fired kept drain =>
+    exact .acceptReady ready id ticket next sampled pending sent current timely fired kept drain
+
+#print axioms configuredArchitectStarts
+
 private def offline (merge : OpaqueMerge.State) :=
   { caughtUp merge with connected := false }
 private def detached (merge : OpaqueMerge.State) : RuleRunner.State :=

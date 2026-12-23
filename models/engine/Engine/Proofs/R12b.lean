@@ -15,3 +15,4 @@ import Engine.Proofs.R12b.BlockerFork
 import Engine.Proofs.R12b.WorkerRequest
 import Engine.Proofs.R12b.WorkerLaunch
 import Engine.Proofs.R9
+import Engine.Proofs.R12b.EarlyAnswerHistory
