@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// OriginTips reads what origin holds of a repository now: the commit each of its branches and tags
-// names, an annotated tag's commit beside the tag, as a set of commit ids. The workspace read
+// OriginTips reads the commits at the tips of origin's branches, tags and notes, as a set of
+// commit ids. It includes an annotated tag's commit beside the tag. The workspace read
 // counts as work only what the pod clone's own view of origin does not hold (WorkRevset), and that
 // view is the clone's last fetch, which never brings a branch outside the clone's refspecs and
 // misses every ref pushed since: a push such as `git push origin <commit>:refs/tags/<name>` writes
@@ -31,7 +31,7 @@ type OriginTips func(ctx context.Context, repository ghrepo.Repository) (map[str
 // daemon's memory.
 const originTipsAnswerBytes = 32 << 20
 
-// originTipsTimeout bounds one read of origin's branches and tags, the request and its whole
+// originTipsTimeout bounds one read of origin's refs, the request and its whole
 // answer, within whatever bound the caller's context holds: GitHub answers a repository of about
 // 20,000 branches and tags in under a second.
 const originTipsTimeout = time.Minute
@@ -43,7 +43,7 @@ var originTransport = http.DefaultTransport.(*http.Transport).Clone()
 
 // NewOriginTips is the OriginTips of origin: one git protocol v2 ls-refs request (POST
 // <origin.URL(repository)>/git-upload-pack, gitprotocol-v2's `command=ls-refs` with `peel` and the
-// prefixes refs/heads/ and refs/tags/), over https, with the token token answers for the repository
+// prefixes refs/heads/, refs/tags/ and refs/notes/), over https, with the token for the repository
 // presented over Basic auth as GitHub's x-access-token, as every transfer of the daemon's presents
 // it. ca is the PEM bundle the origin's https is trusted by, in place of the system's roots, as git
 // trusts http.<Base>/.sslCAInfo for origin's base alone (GitOrigin.CAPair); nil is the system's
@@ -66,20 +66,20 @@ func NewOriginTips(origin GitOrigin, ca []byte, token func(ctx context.Context, 
 		defer cancel()
 		secret, err := token(ctx, repository)
 		if err != nil {
-			return nil, fmt.Errorf("read origin's branches and tags of %s: mint its token: %w", repository, err)
+			return nil, fmt.Errorf("read origin's refs of %s: mint its token: %w", repository, err)
 		}
 		tips, err := lsRefs(ctx, client, origin.URL(repository)+"/git-upload-pack", secret)
 		if err != nil {
-			return nil, fmt.Errorf("read origin's branches and tags of %s: %w", repository, err)
+			return nil, fmt.Errorf("read origin's refs of %s: %w", repository, err)
 		}
 		return tips, nil
 	}, nil
 }
 
-// lsRefsRequest is the body of the ls-refs request: the command, the delimiter, and its arguments,
-// `peel` for an annotated tag's commit and the two prefixes of a branch and a tag, then the flush.
+// lsRefsRequest asks for branch, tag and notes refs, peeling annotated tags to their commits.
 var lsRefsRequest = pktLine("command=ls-refs\n") + "0001" + pktLine("peel\n") +
-	pktLine("ref-prefix refs/heads/\n") + pktLine("ref-prefix refs/tags/\n") + "0000"
+	pktLine("ref-prefix refs/heads/\n") + pktLine("ref-prefix refs/tags/\n") +
+	pktLine("ref-prefix refs/notes/\n") + "0000"
 
 // lsRefs posts the ls-refs request to url with token and answers the commit of every ref origin
 // lists (lsRefsAnswer).
@@ -104,10 +104,10 @@ func lsRefs(ctx context.Context, client *http.Client, url, token string) (map[st
 }
 
 // lsRefsAnswer reads an ls-refs answer: one pkt-line for each ref, `<id> <name>` and, for an
-// annotated tag, ` peeled:<id>`, then a flush. It answers each id of a branch or a tag, the tag's
-// own and its commit's. A server may list refs outside the request's prefixes (gitprotocol-v2's
-// ref-prefix), so a ref under neither refs/heads/ nor refs/tags/, such as GitHub's
-// refs/pull/<n>/head, is passed over. An ERR line, a line that is no ref, and an answer that ends
+// annotated tag, ` peeled:<id>`, then a flush. It answers the object id of each branch, tag or
+// notes ref and each peeled tag's commit. A server may list refs outside the requested prefixes
+// (gitprotocol-v2's ref-prefix), such as GitHub's refs/pull/<n>/head; the read ignores them.
+// An ERR line, a line that is no ref, and an answer that ends
 // before its flush are errors, so a cut connection never passes for an origin with fewer refs. Each
 // id is copied out of its line, so the set holds the ids alone.
 func lsRefsAnswer(answer io.Reader) (map[string]bool, error) {
@@ -128,7 +128,7 @@ func lsRefsAnswer(answer io.Reader) (map[string]bool, error) {
 		if len(fields) < 2 || !objectID(fields[0]) {
 			return nil, fmt.Errorf("origin answered %q, which is not a ref", line)
 		}
-		if !strings.HasPrefix(fields[1], "refs/heads/") && !strings.HasPrefix(fields[1], "refs/tags/") {
+		if !strings.HasPrefix(fields[1], "refs/heads/") && !strings.HasPrefix(fields[1], "refs/tags/") && !strings.HasPrefix(fields[1], "refs/notes/") {
 			continue
 		}
 		tips[strings.Clone(fields[0])] = true

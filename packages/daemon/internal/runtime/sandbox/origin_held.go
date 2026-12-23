@@ -14,12 +14,12 @@ import (
 // leaveOutOriginHeld weighs work, the answer of a read of issue's workspace made with mergedHeads,
 // against what origin holds now (Options.OriginTips), and answers the read that results.
 //
-// An issue pod normally fetches only the default branch and the issue's branches, not origin tags.
-// The workspace read can therefore list a commit that origin holds under a tag, and without the
-// live check a release can keep the pod or a replacement can report that the commit was lost.
+// A pod may not have fetched the tag that holds a commit, or it may hold published notes in a
+// local notes ref, with no remote-tracking ref. Without the live check a release can keep the pod
+// or a replacement can report that the commit was lost.
 //
-// So where work lists commits, the runtime reads origin's branches and tags of the pod's
-// repository, and each listed commit one of them names is held: it reads the workspace again with
+// Where work lists commits, the runtime reads the repository's branches, tags and notes at origin.
+// Each listed commit a ref names is held: it reads the workspace again with
 // those commits beside mergedHeads (read), which leaves each out with its ancestors as it leaves a
 // merged head out, and does so again for any commit the next answer lists that origin names, while
 // the frame has room for more heads (shimwire.MaxWorkspaceWorkMergedHeads). The answer names the
@@ -50,7 +50,7 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 	}
 	tips, err := r.readOrigin(ctx, repo)
 	if err != nil {
-		r.log.Warn("sandbox runtime: the workspace read's work stands unweighed against origin: the read of origin's branches and tags failed",
+		r.log.Warn("sandbox runtime: the workspace read's work stands unweighed against origin: the read of origin's refs failed",
 			"issue", issue, "pod", work.PodUID, "repo", repo.String(), "commits", work.Commits, "commitCount", work.Count, "err", err)
 		return work
 	}
@@ -72,7 +72,7 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 			err = fmt.Errorf("the read again read pod %s, not pod %s: a pod that took its place holds another disk", again.PodUID, work.PodUID)
 		}
 		if err != nil {
-			r.log.Warn("sandbox runtime: the workspace read's work stands as the last read that succeeded: the read again, leaving out the work origin's branches or tags hold, failed",
+			r.log.Warn("sandbox runtime: the workspace read's work stands as the last read that succeeded: the read again, leaving out the work origin holds, failed",
 				"issue", issue, "pod", work.PodUID, "repo", repo.String(), "originHeld", found, "err", err)
 			break
 		}
@@ -84,12 +84,12 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 		return work
 	}
 	work.OriginHeld = held
-	r.log.Info("sandbox runtime: the workspace read left out work that origin's branches or tags hold, which the pod's clone had not fetched",
+	r.log.Info("sandbox runtime: the workspace read left out work that origin holds",
 		"issue", issue, "pod", work.PodUID, "repo", repo.String(), "originHeld", held, "commits", work.Commits, "commitCount", work.Count)
 	return work
 }
 
-// readOrigin is the read of origin's branches and tags of repo (Options.OriginTips) within half of
+// readOrigin is the read of origin's refs of repo (Options.OriginTips) within half of
 // what is left of ctx's bound, so the read again keeps at least as long as origin took, and within
 // ctx alone where it has none.
 func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[string]bool, error) {

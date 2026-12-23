@@ -139,7 +139,7 @@ func TestOriginTipsNotAnsweredInFullAreAnError(t *testing.T) {
 // refs/pull/1/head and refs/keep-around/<id> beside a branch and a tag names the branch's and the
 // tag's commits alone. git http-backend filters by the prefixes itself, so this origin is a stand-in
 // that ignores them.
-func TestOriginTipsPassOverRefsOutsideBranchesAndTags(t *testing.T) {
+func TestOriginTipsIgnorePullAndKeepAroundRefs(t *testing.T) {
 	t.Parallel()
 	branch, tag, pulled, kept := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40), strings.Repeat("4", 40)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

@@ -245,7 +245,10 @@ func TestAReadWhoseCloneLacksTheHistoryUnderItsShallowTipFails(t *testing.T) {
 	if listed = strings.TrimSpace(listed); listed != "older\nfirst" {
 		t.Fatalf("jj lists %q as work, want the older branch's commits, older and first, for the read to decide", listed)
 	}
-	for name, read := range map[string]func() (string, bool, []string, error){"the read": func() (string, bool, []string, error) { return f.readWork(nil) }, "the paused disk's read": f.readAllWork} {
+	for name, read := range map[string]func() (string, bool, []string, error){
+		"the read":               func() (string, bool, []string, error) { return f.readWork(nil) },
+		"the paused disk's read": func() (string, bool, []string, error) { return f.readAllWork() },
+	} {
 		if _, _, work, err := read(); err == nil || !strings.Contains(err.Error(), "git fetch --unshallow origin") {
 			t.Errorf("%s answered the work %v and %v, want a failure that names `git fetch --unshallow origin`", name, work, err)
 		}
@@ -285,10 +288,49 @@ func newDepthFetchFixture(t *testing.T, tc depthFetchCase) *originFixture {
 
 // readAllWork is the read of a disk a project's pause holds (workspace.ReadAllWork) in the
 // fixture's workspace.
-func (f *originFixture) readAllWork() (string, bool, []string, error) {
+func (f *originFixture) readAllWork(heads ...string) (string, bool, []string, error) {
 	return workspace.ReadAllWork(func(args ...string) (string, error) {
 		return workspace.RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), f.env, f.ws, nil, args)
-	}, "jj", f.ws, f.t.TempDir(), nil)
+	}, "jj", f.ws, f.t.TempDir(), heads)
+}
+
+func TestAPausedDiskLeavesOutPublishedNotesButKeepsUnpublishedWork(t *testing.T) {
+	t.Parallel()
+	f := newRemoteFixture(t, "first", "second")
+	const progress = "refs/notes/progress"
+	f.git(f.seed, "notes", "--ref=progress", "add", "-m", "first grade", "HEAD~")
+	f.git(f.seed, "notes", "--ref=progress", "add", "-m", "second grade", "HEAD")
+	f.git(f.seed, "push", "--quiet", f.remote, progress)
+	f.cloneAndAdd("")
+	f.git(f.clone, "fetch", "--quiet", "origin", progress+":"+progress)
+
+	g := newRig(t, nil, withOriginTips(f), withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+		answer, _ := shimwire.AnswerWorkspaceWork(request, func() (string, bool, []string, error) {
+			return f.readAllWork(request.MergedHeads...)
+		})
+		answer.AllHeads = request.AllHeads && answer.OK
+		return answer
+	}))
+	g.spawn(workerSpec(t))
+	check := func(state string, want ...string) {
+		t.Helper()
+		work, err := g.r.PodWorkspaceWork(g.ctx, testTree, true, nil)
+		if err != nil {
+			t.Fatalf("%s: the all-head read failed: %v", state, err)
+		}
+		if work.Changed || work.Count != len(want) || !slices.Equal(slices.Sorted(slices.Values(work.Commits)), slices.Sorted(slices.Values(want))) {
+			t.Errorf("%s: the all-head read listed %v (count %d, changed %t), want %v and no working-copy change", state, work.Commits, work.Count, work.Changed, want)
+		}
+	}
+	check("only published notes")
+
+	branch := f.git(f.clone, "commit-tree", "origin/main^{tree}", "-p", "origin/main", "-m", "an unpublished branch commit")
+	f.git(f.clone, "update-ref", "refs/heads/unpublished", branch)
+	check("with an unpublished branch", branch)
+
+	f.git(f.clone, "notes", "--ref=progress", "append", "-m", "an unpublished grade", "origin/main")
+	localNote := f.git(f.clone, "rev-parse", progress)
+	check("with an unpublished branch and a local note over the published chain", branch, localNote)
 }
 
 // The read through a pod's launcher, where no role process runs (PodWorkspaceWork), is weighed
