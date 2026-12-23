@@ -169,7 +169,20 @@ func (f *branchFixture) writeIn(dir, name string) {
 // answer names it.
 func TestStartAtBranchMovesTheWorkingCopyToTheMovedBranch(t *testing.T) {
 	t.Parallel()
-	f := newBranchFixture(t)
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			assertStartAtBranchMovesToTheMovedBranch(t, format)
+		})
+	}
+}
+
+func assertStartAtBranchMovesToTheMovedBranch(t *testing.T, format string) {
+	t.Helper()
+	f := newBranchFixtureOfFormat(t, format)
+	if got := f.git("rev-parse", "--show-object-format"); got != format {
+		t.Fatalf("the fixture's object format is %q, want %q", got, format)
+	}
 	old := f.workingCopy()
 	merged := f.squashMerge()
 
