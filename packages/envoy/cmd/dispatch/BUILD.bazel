@@ -321,7 +321,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
 
 # keep
 _DISPATCH_TEST_PARTS = [
-    struct(
+    dict(
         args = ["-test.parallel=1"],
         cases = [
             "TestAProcessReportsASilentNATSCutWithinSeconds",
@@ -344,7 +344,7 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
-    struct(
+    dict(
         args = ["-test.parallel=1"],
         cases = [
             "TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater",
@@ -360,7 +360,7 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
-    struct(
+    dict(
         args = ["-test.parallel=1"],
         cases = [
             "TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher",
@@ -376,7 +376,7 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
-    struct(
+    dict(
         args = ["-test.parallel=1"],
         cases = ["TestMigrateExitsNonZeroWhenARequiredPassFails"],
         rule = dict(
@@ -389,7 +389,7 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
-    struct(
+    dict(
         args = ["-test.parallel=1"],
         cases = ["TestMigrateWaitTimesOutNamingEveryMissingPrerequisite"],
         rule = dict(
@@ -403,7 +403,7 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     # If this test fails because it is brittle, delete it.
-    struct(
+    dict(
         cases = [
             "TestAnOlderBuildServesOverANewerStoreSchema",
             "TestLegionObservationsProcess",
@@ -430,7 +430,7 @@ _DISPATCH_TEST_PARTS = [
             ],
         ),
     ),
-    struct(
+    dict(
         cases = [
             "TestMergeBotOneJobLandRead",
             "TestMergeGroupCIAndDispatchResultsAreIndependent",
@@ -464,7 +464,7 @@ _DISPATCH_TEST_PARTS = [
             tools = ["bun"],
         ),
     ),
-    struct(
+    dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
         rule = dict(
             name = "dispatch_merge_bot_recovery_test",
@@ -473,7 +473,7 @@ _DISPATCH_TEST_PARTS = [
             tools = ["bun"],
         ),
     ),
-    struct(
+    dict(
         cases = ["TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds"],
         rule = dict(
             name = "dispatch_textsearch_refusals_test",
@@ -490,7 +490,7 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
-    struct(
+    dict(
         cases = ["TestOpenAPIDocumentLive"],
         rule = dict(
             name = "dispatch_openapi_document_test",
@@ -514,7 +514,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(EVENT_STORE + [case for part in _DISPATCH_TEST_PARTS for case in part.cases]),
+        anchored(EVENT_STORE + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
     ],  # keep
     data = _DISPATCH_TEST_DATA,  # keep
     deadline = 120,  # keep
