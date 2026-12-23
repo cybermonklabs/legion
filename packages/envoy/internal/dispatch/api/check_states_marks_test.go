@@ -849,7 +849,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 
 	t.Run("the backfill marks each issue holding an open attributed or linked head", func(t *testing.T) {
 		t.Parallel()
-		database := migratedOver(t, checkStatesBackfillVersion-1, "the check states backfill", []seedStatement{
+		database := migratedOver(t, checkStatesBackfillVersion-1, checkStatesBackfillVersion, "the check states backfill", []seedStatement{
 			{`insert into projects (key, name, default_assignee, default_repo) values ('ACME', 'Acme', 'alice', $1)`,
 				[]any{marksOwnRepo}},
 			{`insert into issues (key, project_key, number, title, created_by, rank) values
@@ -1018,12 +1018,9 @@ type seedStatement struct {
 	args []any
 }
 
-// migratedOver is a database migrated by this tree's runner through before, the last migration
-// ahead of the one named by what, seeded with seed as the release before it left the database, and
-// then migrated the rest of the way. The owe triggers are older than the migrations these tests
-// read, so the seed marks its issues; those marks are deleted before the rest runs, so
-// marksAfter(database, 0) reads the marks the rest left alone.
-func migratedOver(t *testing.T, before int, what string, seed []seedStatement) *store.Store {
+// Clear the seed's own marks before applying the migration under test. Stop at that migration
+// so a later migration cannot hide a missing mark or create one the tested migration should not.
+func migratedOver(t *testing.T, before, through int, what string, seed []seedStatement) *store.Store {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (before %s)", before, what),
@@ -1040,8 +1037,32 @@ func migratedOver(t *testing.T, before int, what string, seed []seedStatement) *
 			t.Fatalf("seed the database as the release before %s left it: %s: %v", what, statement.sql, err)
 		}
 	}
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateThrough(ctx, through); err != nil {
 		t.Fatalf("migrate through %s: %v", what, err)
 	}
 	return database
+}
+
+func TestTheVerificationApprovalRemarkOwesStoredCheckStatesForOpenPullRequests(t *testing.T) {
+	t.Parallel()
+	database := migratedOver(t, 20261221084308, 20261221230533, "the Verification approval re-mark", []seedStatement{
+		{`insert into projects (key, name, default_assignee, default_repo) values ('ACME', 'Acme', 'alice', $1)`,
+			[]any{marksOwnRepo}},
+		{`insert into issues (key, project_key, number, title, created_by, rank) values
+			('ACME-1', 'ACME', 1, 'Attributed pull request', '{"kind":"user","id":"alice"}', 'U1'),
+			('ACME-2', 'ACME', 2, 'Linked pull request', '{"kind":"user","id":"alice"}', 'U2'),
+			('ACME-3', 'ACME', 3, 'Merged pull request', '{"kind":"user","id":"alice"}', 'U3')`, nil},
+		{`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values
+			($1, 70, $3, 'open', 'ACME-1'),
+			($2, 71, $3, 'open', null),
+			($1, 72, $3, 'merged', 'ACME-3')`, []any{marksOwnRepo, marksLinkedRepo, headCommit}},
+		{`insert into issue_external_links (issue_key, url, kind) values
+			('ACME-2', 'https://github.com/' || $1 || '/pull/71', 'url')`, []any{marksLinkedRepoCased}},
+		{`insert into check_states (issue_key, repo, head_sha, check_block_id, check_artifact_id, check_version, state, reason, event_seq) values
+			('ACME-1', $1, $3, 'receipt', '0a3f6c1e-5b2d-4e8a-9c7f-1d2e3f4a5b6c', 2, 'no', 'no_result', 1),
+			('ACME-2', $2, $3, 'receipt', '1a3f6c1e-5b2d-4e8a-9c7f-1d2e3f4a5b6c', 2, 'no', 'no_result', 1),
+			('ACME-3', $1, $3, 'receipt', '2a3f6c1e-5b2d-4e8a-9c7f-1d2e3f4a5b6c', 2, 'no', 'no_result', 1)`,
+			[]any{marksOwnRepo, marksLinkedRepo, headCommit}},
+	})
+	requireMarks(t, marksAfter(t, database, 0), []string{"ACME-1", "ACME-2"}, []string{"ACME-3"})
 }

@@ -876,41 +876,15 @@ func verificationOf(ctx context.Context, q queryer, issue string) (model.Artifac
 	return artifact, true, nil
 }
 
-// beforeMergeChecks also returns the applicability document, which includes checks
-// of every when because each can name a branch.
+// beforeMergeChecks reads the effective Verification, then returns its before_merge
+// checks with their results and retractions. The applicability document includes
+// checks of every when because each can name a branch.
 func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
-	markdown, err := c.docs.Text(ctx, artifact.ID)
-	if err != nil {
-		return nil, checkapply.Doc{}, fmt.Errorf("read the Verification document %s: %w", artifact.ID, err)
-	}
-	all, err := checkBlocksOfRendering(artifact.ID, markdown, nil, nil)
+	all, err := checkBlocksOf(ctx, c.pool, c.docs, artifact, nil)
 	if err != nil {
 		return nil, checkapply.Doc{}, err
 	}
 	doc := checkapply.DocOf(checkapplyChecks(all))
-	type indexed struct {
-		version int
-		sha256  string
-	}
-	versions := map[string]indexed{}
-	rows, err := c.pool.Query(ctx, `select block_id, changed_version, text_sha256 from document_blocks where artifact_id = $1 and type = 'check'`, artifact.ID)
-	if err != nil {
-		return nil, checkapply.Doc{}, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
-	}
-	for rows.Next() {
-		var block string
-		var row indexed
-		if err := rows.Scan(&block, &row.version, &row.sha256); err != nil {
-			rows.Close()
-			return nil, checkapply.Doc{}, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
-		}
-		versions[block] = row
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, checkapply.Doc{}, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
-	}
-	addressChecks(all, artifact)
 	recorded, err := loadCheckResults(ctx, c.pool, artifact.ID)
 	if err != nil {
 		return nil, checkapply.Doc{}, err
@@ -923,9 +897,6 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 	for _, check := range all {
 		if check.When != docs.CheckWhenBeforeMerge {
 			continue
-		}
-		if row, held := versions[check.BlockID]; held {
-			check.Version, check.SHA256 = row.version, row.sha256
 		}
 		check.Results = recorded[check.BlockID]
 		if check.Results == nil {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -253,6 +254,89 @@ func TestAResultsWriteRefusesACheckRewordedAtEveryAttempt(t *testing.T) {
 	}
 	if results := checkOf(t, readResults(t, handler, issue.Key), "k1").Results; len(results) != 0 {
 		t.Errorf("k1 carries %d results, want none: the refusal recorded nothing", len(results))
+	}
+}
+
+func TestResultRecordedDuringAVerificationDraftUsesTheApprovedCheck(t *testing.T) {
+	t.Parallel()
+	const (
+		check      = "receipt"
+		repo       = "acme/widgets"
+		firstWords = "The command exits successfully."
+		draftWords = "The command exits successfully and prints a receipt."
+	)
+	handler, database := resultsGitHub(t, map[string]bool{repo: true}, func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "RESW", repo, "Record a result during a draft")
+	publishGatedSteps(t, handler, issue.Project, []string{model.GatedStepSpec})
+	document := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		checkStatesBlock(check, ciCheckOrdinary, firstWords)).Artifact.ID
+	approveVersion(t, handler, document, "alice", 1)
+	writeHead(t, database, repo, 7, headCommit, "open", issue.Key)
+
+	approved := checkOf(t, readResults(t, handler, issue.Key), check)
+	if approved.Version != 1 || approved.SHA256 == "" {
+		t.Fatalf("check before the edit is at %d with digest %q, want its indexed first version", approved.Version, approved.SHA256)
+	}
+	reviseDocument(t, handler, document, firstWords, draftWords, 2)
+	if reviews := listReviews(t, handler, document); len(reviews) != 1 || reviews[0].Version != 1 || reviews[0].State != "approved" {
+		t.Fatalf("reviews after the edit = %+v, want only the approval of v1", reviews)
+	}
+
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			body := resultBody(check, "pass", headCommit, nil)
+			delete(body, "role")
+			path := "/api/" + version + "/issues/" + issue.Key + "/results"
+			response := dispatchRequest(t, handler, http.MethodPost, path, body, "alice")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("POST %s: status=%d body=%s, want 201", path, response.Code, response.Body.String())
+			}
+			written := decodeBody[recordedResult](t, response).Result
+			kept := resultRead(t, readResults(t, handler, issue.Key), check, written.ID)
+			if written.CheckVersion != 1 || written.CheckSHA256 != approved.SHA256 ||
+				kept.CheckVersion != 1 || kept.CheckSHA256 != approved.SHA256 {
+				t.Errorf("POST %s returned check version %d, digest %q, and stored version %d, digest %q; want approved v1, digest %q",
+					path, written.CheckVersion, written.CheckSHA256, kept.CheckVersion, kept.CheckSHA256, approved.SHA256)
+			}
+		})
+	}
+}
+
+func TestAnUnindexedApprovedVerificationDoesNotUseItsDraft(t *testing.T) {
+	t.Parallel()
+	const (
+		check   = "receipt"
+		project = "RESU"
+	)
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, project, "An unindexed approval", "A spec\n")
+	publishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
+	owner := "/api/v1/issues/" + issue.Key
+	document := uploadDocument(t, handler, owner, "verification.md",
+		checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully.")).Artifact.ID
+	approveVersion(t, handler, document, "alice", 1)
+	draft := uploadDocument(t, handler, owner, "verification.md",
+		checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully and prints a receipt."))
+	if draft.Version.Number != 2 {
+		t.Fatalf("the draft is version %d, want 2", draft.Version.Number)
+	}
+	tag, err := database.Pool.Exec(testwait.Context(t),
+		`delete from document_indexed_versions where artifact_id = $1 and version = 1`, document)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("remove the approved version's index record: %v (%v)", tag, err)
+	}
+
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		var body any
+		if method == http.MethodPost {
+			result := resultBody(check, "pass", headCommit, nil)
+			delete(result, "role")
+			body = result
+		}
+		response := dispatchRequest(t, handler, method, owner+"/results", body, "alice")
+		if response.Code != http.StatusConflict || responseCode(t, response) != "BLOCK_INDEX_OWED" {
+			t.Errorf("%s results: status=%d body=%s, want 409 BLOCK_INDEX_OWED instead of using the draft", method, response.Code, response.Body.String())
+		}
 	}
 }
 

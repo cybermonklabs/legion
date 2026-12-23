@@ -389,6 +389,25 @@
       "later": []
     },
     {
+      "id": "G23",
+      "reads": "the check results' reads of the approved Verification version, with a select of artifact_reviews of its own (latestVerificationApprovalSQL): the newest person's verdict per version, the highest version still approved, only where the project gates a step; resolveCheck, approvedVerificationVersion and indexedCheckBlock read only the version number, so they drop no member",
+      "anchors": [
+        [
+          "envoy/internal/dispatch/api/results_settled_check.go",
+          "const latestVerificationApprovalSQL ="
+        ],
+        ["envoy/internal/dispatch/api/results.go", "func indexedCheckBlock("]
+      ],
+      "mode": "go typed",
+      "held": [
+        [
+          "envoy/internal/dispatch/api/check_states_settle_test.go",
+          "TestApprovingAVerificationChangeWakesCheckSettlementAtTheSameHead"
+        ]
+      ],
+      "later": []
+    },
+    {
       "id": "D1",
       "reads": "HTTPClient.Approval, GET /api/v1/artifacts/{id} with no query and no added header",
       "anchors": [

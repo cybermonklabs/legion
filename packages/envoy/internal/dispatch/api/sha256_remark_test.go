@@ -22,7 +22,7 @@ const commitsSHA256LastVersion = 20261221052958
 func TestTheSHA256RemarkMarksEachIssueWithAnOpenSHA256Head(t *testing.T) {
 	t.Parallel()
 	sha256Former := strings.Repeat("d8", 32)
-	database := migratedOver(t, commitsSHA256LastVersion, "the SHA-256 re-mark", []seedStatement{
+	database := migratedOver(t, commitsSHA256LastVersion, 20261221052959, "the SHA-256 re-mark", []seedStatement{
 		{`insert into projects (key, name, default_assignee, default_repo) values ('ACME', 'Acme', 'alice', $1)`,
 			[]any{marksOwnRepo}},
 		{`insert into issues (key, project_key, number, title, created_by, rank) values

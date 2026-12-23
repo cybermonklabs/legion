@@ -64,20 +64,12 @@ type checkBlockRef struct {
 	BlockID    string
 }
 
-// indexedCheck is what document_blocks holds for one check block: the document version its
-// words last changed in, and their digest. The two are read in one statement and judged
-// together, never one without the other (indexedCheckBlock).
 type indexedCheck struct {
-	Version int
-	SHA256  string
+	Version                 int
+	SHA256                  string
+	approvedDocumentVersion int
 }
 
-// checkResolution is one reading of a check block: the attributes the write judges (its `when`,
-// run, negative control and ci_check) as one read of the live document found them, carried with
-// the indexed version and digest they were read against. They travel as one value because the
-// attributes in hand are the block's only while the index still holds that pair for the block,
-// which the write half re-reads under its locks and compares (recordResultUnderOwnerLocks): a
-// resolution the locks contradict is thrown away whole and made again, never patched in place.
 type checkResolution struct {
 	indexedCheck
 	Attributes docs.CheckAttributes
@@ -347,16 +339,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 
-	// The check is resolved before the transaction opens. Resolving it folds the live
-	// Verification document, which for a document no room holds is a cold read bounded by a
-	// minute (docs/read_cache.go), and no issue's owner lock is held across a read that long:
-	// four writers parked on one issue's lock already cost a read of an unrelated issue the
-	// whole seventeen seconds the lock was held (store/pool.go). Nothing the lock protects is
-	// settled here — the check's words and its `when` are the document's, not the issue's — and
-	// what it does protect, the block's indexed version and digest, is read again under it
-	// below. A credential scoped to one project does not see a check of a private project that it
-	// does not name, which resolveCheck leaves out before it counts the matches: a private check
-	// alone is 400 UNKNOWN_CHECK there, the answer of a check that does not exist.
+	// Resolve before locking either issue because a document with no approval
+	// can require a cold read of its live room. A scoped credential must not
+	// learn that a private project it cannot see holds a matching check.
 	callerProject, _ := s.callerProject(r)
 	check, err := s.resolveCheck(r.Context(), pool, issueKey, callerProject, input.Check)
 	if err != nil {
@@ -486,33 +471,6 @@ type recordedCheckResult struct {
 	role   issueActorRole
 }
 
-// recordResultWithFreshWords records one result against the check as the transaction that writes
-// it sees the check, and never reads the live document under the two issues' owner locks. It is
-// this route's resolve-then-lock cycle (envoy_resolve.go): resolveThenLock owns the redo and its
-// bound, resolutionAttempts, and a resolution the locks contradict at every attempt is the 409
-// CHECK_CONTENDED below, with nothing recorded.
-//
-// A check's attributes - its `when`, run, negative control and ci_check - live in the document,
-// which for a document no room holds is a cold read bounded by a minute (docs/read_cache.go);
-// the version its words last changed in and their digest live in document_blocks, which the
-// same transaction as the version writes. The index row is read first and the document after it
-// (resolveCheck), and the pair is read in one statement and compared whole, so a version that
-// moved either half of it is seen: a pair that still stands under the locks is the version and
-// digest the reading in hand was read against. Either of them moving makes that reading a
-// version this transaction does not see, and the locked half gives the locks back rather than
-// reading the document again under them - that read is the slow one, because a version landing
-// in between is exactly what leaves the read cache cold, so the one case it answers differently
-// is the one it answers slowest in, and meanwhile every writer of either issue waits behind it
-// (lockIssueOwners, store.LockOwner).
-//
-// Exactly one read of the live document is paid on the common path: resolveCheck already made it
-// before the transaction opened, and that reading is what the first attempt is handed. Only a
-// redo reads the document again, and it reads the attributes alone, with nothing held, against
-// the version and digest the refused attempt's locks found.
-//
-// linkedCommitRepo is what the row keeps as commit_repo (recordCheckResult): the linked
-// repository refuseUnknownCommit answered, or nil. A redo writes the same one, since it is the
-// commit's answer and no rewording of the check moves it.
 func (s *server) recordResultWithFreshWords(
 	ctx context.Context, issueKey string, check resolvedCheck, input checkResultInput,
 	linkedCommitRepo *string, actor model.Actor,
@@ -522,10 +480,7 @@ func (s *server) recordResultWithFreshWords(
 		check.BlockID, resolutionAttempts)
 	refusal.retryAfter = checkContendedRetryAfter
 
-	// What the last attempt's locks found in document_blocks, which the redo reads the attributes
-	// against. The locked half hands it back rather than writing into the resolution it was
-	// given: a resolution is one reading, whole, and a redo makes a new one of it.
-	var locked indexedCheck
+	var basisUnderOwnerLocks indexedCheck
 	resolved := false
 	return resolveThenLock(ctx,
 		func(ctx context.Context) (checkResolution, error) {
@@ -533,16 +488,34 @@ func (s *server) recordResultWithFreshWords(
 				resolved = true
 				return check.checkResolution, nil
 			}
+			if basisUnderOwnerLocks.approvedDocumentVersion != 0 {
+				checkWordsChanged := basisUnderOwnerLocks.Version != check.Version && basisUnderOwnerLocks.SHA256 != check.SHA256
+				if checkWordsChanged {
+					moved := errorf(apicode.CheckContended,
+						"the approved wording of check %s changed while recording the result, so nothing was recorded: read the check and retry",
+						check.BlockID)
+					moved.retryAfter = checkContendedRetryAfter
+					return checkResolution{}, moved
+				}
+				approved, found, err := approvedCheckResolution(ctx, s.deps.Store.Pool, check.checkBlockRef, basisUnderOwnerLocks.approvedDocumentVersion)
+				if err != nil {
+					return checkResolution{}, err
+				}
+				if !found {
+					return checkResolution{}, unknownCheck(input.Check)
+				}
+				return approved, nil
+			}
 			attributes, err := s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID)
 			if err != nil {
 				return checkResolution{}, err
 			}
-			return checkResolution{indexedCheck: locked, Attributes: attributes}, nil
+			return checkResolution{indexedCheck: basisUnderOwnerLocks, Attributes: attributes}, nil
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
 			written, found, err := s.recordResultUnderOwnerLocks(
 				ctx, issueKey, check.checkBlockRef, resolution, input, linkedCommitRepo, actor)
-			locked = found
+			basisUnderOwnerLocks = found
 			return written, err
 		},
 		refusal)
@@ -580,11 +553,6 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
-	// The version and digest the row is judged by are the block's as this transaction sees them,
-	// read under the locks: a document version that landed between the resolve and the lock would
-	// otherwise have the result recorded against the words it replaced, and a check reworded from
-	// before_merge to after_merge would be judged by the `when` it carried before the lock. The
-	// words and the attributes are never read here, only judged (indexedCheckBlock).
 	indexed, err := indexedCheckBlock(ctx, tx, check, input.Check)
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
@@ -763,7 +731,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
-		checks, err = s.checkBlocksOf(ctx, s.deps.Store.Pool, artifact, trees)
+		checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
 	}
 	if err != nil {
 		return issueCheckResults{}, nil, 0, err
@@ -941,36 +909,31 @@ func unknownCheck(value string) error {
 		"%s is no check of this issue's Verification document or of one above it", value)
 }
 
-// indexedCheckBlock reads, under whatever locks its caller holds, what document_blocks holds for
-// one check block: the version its words last changed in and their digest. A block the index no
-// longer holds is no check any more. It reads and returns what it found; whether that still
-// agrees with the resolution in hand is the locked half's judgement
-// (recordResultUnderOwnerLocks), which compares the pair.
-//
-// The digest is document_blocks.text_sha256, the sha256 of the block's whole markdown as the
-// index writes it (refs.BlockTextSum over markdown[From:To]), its opening line and that line's
-// attributes included, so a check reworded from before_merge to after_merge, or given a
-// ci_check, carries a digest of its own. The version is changed_version, which every version that
-// changes the block's text moves, one that restores words an earlier version replaced included.
-//
-// Both are compared against the resolution's, though it is the version that catches every
-// rewording, since changed_version moves on each of them. The digest is the backstop for a
-// block whose text the index rewrote without that number moving, which no writer does today:
-// refs.BlockIndexing.Queue writes both in one upsert. The two are read in one statement, so the
-// pair costs the same read as either of them.
-//
-// Neither is a read of the live document, which never happens under these locks: that read is
-// the slow one to hold the two issues' owner locks across (lockIssueOwners), since a document
-// version landing between the resolve and the lock is exactly what leaves the read cache cold
-// (docs/read_cache.go), so the one case it would answer differently is the one it would answer
-// slowest in. The redo reads the words, with every lock given back
-// (recordResultWithFreshWords).
 func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef, named string) (indexedCheck, error) {
 	var indexed indexedCheck
 	err := q.QueryRow(ctx, `
-		select changed_version, text_sha256 from document_blocks
-		where artifact_id = $1::uuid and block_id = $2 and type = 'check'
-	`, check.ArtifactID, check.BlockID).Scan(&indexed.Version, &indexed.SHA256)
+		select coalesce(approved.version, 0), coalesce(d.changed_version, 0), coalesce(d.text_sha256, '')
+		from artifacts a
+		join issues i on i.key = a.issue_key
+		join projects p on p.key = i.project_key
+		left join lateral (`+latestVerificationApprovalSQL+`) approved on true
+		left join document_blocks d on approved.version is null and d.artifact_id = a.id
+		    and d.block_id = $2 and d.type = 'check'
+		where a.id = $1
+	`, check.ArtifactID, check.BlockID).Scan(&indexed.approvedDocumentVersion, &indexed.Version, &indexed.SHA256)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return indexedCheck{}, unknownCheck(named)
+	}
+	if err != nil {
+		return indexedCheck{}, fmt.Errorf("read the check %s of document %s: %w", check.BlockID, check.ArtifactID, err)
+	}
+	if indexed.approvedDocumentVersion != 0 {
+		var blockID string
+		err = q.QueryRow(ctx, approvedCheckIndexSQL, check.ArtifactID, indexed.approvedDocumentVersion, []string{check.BlockID}).
+			Scan(&blockID, &indexed.Version, &indexed.SHA256)
+	} else if indexed.Version == 0 {
+		err = pgx.ErrNoRows
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return indexedCheck{}, unknownCheck(named)
 	}
@@ -1023,22 +986,6 @@ func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) 
 	return errorf(apicode.CheckProvedByCI,
 		"check %s is proved by CI run %q: dispatch results reads its result from that run, and no role records one",
 		check.BlockID, check.Attributes.CICheck)
-}
-
-// checkBlocksIn is every `check` block of one document, in document order, with its attributes
-// and the references its `serves` attribute names (docs.CheckBlockOf), and its words
-// (typedBlocksIn). trees is the request's own reader, nil for a caller that asked for no tree:
-// each check registers with it, as its text_tree, the markdown typedBlocksIn reads the block's
-// tree from with the footnotes the block calls that the document defines outside it
-// (registerBlockTree, the rule GET /api/v1/reference-targets and GET /api/v2/reference-targets
-// read the same block by), once the slice has stopped growing, since what is registered is a
-// pointer into the row.
-func (s *server) checkBlocksIn(ctx context.Context, artifactID string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
-	markdown, texts, err := s.typedBlockMarkdown(ctx, artifactID, "check", trees != nil)
-	if err != nil {
-		return nil, err
-	}
-	return checkBlocksOfRendering(artifactID, markdown, texts, trees)
 }
 
 // addressChecks fills in each of checks, the check blocks of artifact, its issue and its

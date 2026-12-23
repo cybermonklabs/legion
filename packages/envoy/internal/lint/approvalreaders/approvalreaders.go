@@ -157,6 +157,8 @@ var Anchors = []Anchor{
 	{"G22", "envoy/internal/dispatch/api/reviews.go", "func (s *server) queueApprovalReviews("},
 	{"G22", "envoy/internal/dispatch/api/reviews.go", "func (s *server) openApprovalAsk("},
 	{"G22", "envoy/internal/dispatch/api/reviews.go", "func (s *server) recordPlanReview("},
+	{"G23", "envoy/internal/dispatch/api/results_settled_check.go", "const latestVerificationApprovalSQL ="},
+	{"G23", "envoy/internal/dispatch/api/results.go", "func indexedCheckBlock("},
 	{"C9", "envoy/internal/dispatch/api/openapi.go", "additionalProperties"},
 	{"T12", "envoy/cmd/listener/edge_frames.go", "contracts.DispatchPayloadIsEvent(payload)"},
 }
