@@ -4366,6 +4366,15 @@ func wtobFxStampedRows(rows []r4TableRow, column string, value int64) bool {
 	})
 }
 
+// wtobFxImageStamped reports whether a row of rows holds an image name, before or after, whose
+// column is value, or any value where value is negative.
+func wtobFxImageStamped(rows []r4TableRow, name, column string, value int64) bool {
+	return slices.ContainsFunc(rows, func(row r4TableRow) bool {
+		v, ok := wtobFxInt(wtobFxImage(row, name)[column])
+		return ok && (value < 0 || v == value)
+	})
+}
+
 // WB-19's renderer_version on each side: the approved entry's values, never read from B's source,
 // since a raise of B's pmdoc.RendererVersion needs an entry of its own.
 const (
@@ -4373,17 +4382,21 @@ const (
 	wtobWB19RendererB = 12
 )
 
-// wtobWB19Answer permits renderer_version W 9 / B 12 on paired artifact_versions rows
-// (pmdoc/render.go:53 at W, :66 at B) and the text_trees version W 8 / B 10 the pairing resolves
-// their keys across (pmdoc/display_tree_version.go:30), and binds such a text_trees row's
-// created_at to its side's own window (wtobFxOwnTime).
+// wtobWB19Answer permits renderer_version W 9 / B 12 in each image, before or after, of paired
+// artifact_versions rows (pmdoc/render.go:53 at W, :66 at B): a row each build stamped when it wrote
+// it, the window's own or one written before the window and deleted or changed in it. It also
+// permits the text_trees version W 8 / B 10 the pairing resolves their keys across
+// (pmdoc/display_tree_version.go:30), and binds such a text_trees row's created_at to its side's
+// own window (wtobFxOwnTime).
 func wtobWB19Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
 		return nil
 	}
-	if wtobFxStampedRows(b.Tables["artifact_versions"], "renderer_version", wtobWB19RendererB) && wtobFxStampedRows(w.Tables["artifact_versions"], "renderer_version", -1) {
-		out.Paths = append(out.Paths, wtobFxPath("WB-19", "table:artifact_versions[*].after.renderer_version", wtobFxVersionRule(wtobWB19RendererW, wtobWB19RendererB)))
+	for _, image := range []string{"before", "after"} {
+		if wtobFxImageStamped(b.Tables["artifact_versions"], image, "renderer_version", wtobWB19RendererB) && wtobFxImageStamped(w.Tables["artifact_versions"], image, "renderer_version", -1) {
+			out.Paths = append(out.Paths, wtobFxPath("WB-19", "table:artifact_versions[*]."+image+".renderer_version", wtobFxVersionRule(wtobWB19RendererW, wtobWB19RendererB)))
+		}
 	}
 	if wtobFxStampedRows(b.Tables["text_trees"], "version", 10) && wtobFxStampedRows(w.Tables["text_trees"], "version", -1) {
 		out.Paths = append(out.Paths, wtobFxPath("WB-19", "table:text_trees[*].after.version", wtobFxVersionRule(8, 10)))

@@ -1732,6 +1732,18 @@ func wtobFxTestWB19(t *testing.T) {
 	wtobFxExpect(t, "renderer_version 9 to 10, B's before #9919", false, wtobFxEffects(compareWToB, versions(10, "x"), wtobWB19Answer))
 	wtobFxExpect(t, "renderer_version 9 to 11", false, wtobFxEffects(compareWToB, versions(11, "x"), wtobWB19Answer))
 	wtobFxExpect(t, "a version row that differs beyond renderer_version", false, wtobFxEffects(compareWToB, versions(12, "y"), wtobWB19Answer))
+	// A version row each build wrote before the window, which the window then deleted, holds its own
+	// build's stamp in its before image.
+	removed := func(renderer int64, extra string) r4TableRow {
+		return wtobFxRow("artifact_id=doc-1,number=1", "deleted", map[string]any{"artifact_id": "doc-1", "number": wtobFxNum(1), "renderer_version": wtobFxNum(renderer), "body": extra}, nil)
+	}
+	removals := func(b int64, extra string) identifierWToBCase {
+		return build(map[string][]r4TableRow{"artifact_versions": {removed(9, "x")}}, map[string][]r4TableRow{"artifact_versions": {removed(b, extra)}})
+	}
+	wtobFxExpect(t, "a deleted version row's before image, renderer_version 9 to 12", true, wtobFxEffects(compareWToB, removals(12, "x"), wtobWB19Answer))
+	wtobFxExpect(t, "a deleted version row's before image in B-to-H", false, wtobFxEffects(compareBToH, removals(12, "x"), wtobWB19Answer))
+	wtobFxExpect(t, "a deleted version row's before image, renderer_version 9 to 11", false, wtobFxEffects(compareWToB, removals(11, "x"), wtobWB19Answer))
+	wtobFxExpect(t, "a deleted version row that differs beyond renderer_version", false, wtobFxEffects(compareWToB, removals(12, "y"), wtobWB19Answer))
 	trees := func(content string) identifierWToBCase {
 		return build(map[string][]r4TableRow{"text_trees": {tree(8, "t")}}, map[string][]r4TableRow{"text_trees": {tree(10, content)}})
 	}
