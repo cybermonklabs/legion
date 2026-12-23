@@ -2065,7 +2065,6 @@ GROUPS = [
         "TestAReviewersPermissionIsReadOncePerWindow",
         "TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead",
         "TestARoleFilesModeIsReadAtLoadAndAnUnknownOneIsRefused",
-        "TestARoleLaneExceptionInTheNewFormQueuesTheNoticeAgain",
         "TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule",
         "TestARoleOfAPlanLaunchesWithThePlansPromptAndModel",
         "TestARoleTheIssueRunsNoStartOfOpensNoRound",
