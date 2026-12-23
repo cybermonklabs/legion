@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAnInstallsWakeReachesOnlyTheSubscribersBeforeIt holds installCredential's one publication:
-// a subscriber that took CredentialInstalled before an install is woken by it, and a reader that
-// has seen the install issued (LoginStatus) takes a channel that install does not close.
-// The hook reads inside the install, so the check that the channel a reader takes after "issued"
-// differs from the one taken before the install (after != pre) fails on every run against a
-// split publication.
 func TestAnInstallsWakeReachesOnlyTheSubscribersBeforeIt(t *testing.T) {
 	t.Parallel()
 	b := &Broker{}

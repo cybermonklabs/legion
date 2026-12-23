@@ -1,7 +1,3 @@
-// person_pod_test.go drives a pod whose Kubernetes account BROKER_POD_OPERATORS maps to a person
-// (Machine.Persons, the enroll service's PodOperators). Such a pod asks for secrets as that person asks from the person's dev
-// box. It acts for that person only while the setting still maps its account to that person.
-// The grant log keeps that recorded person; the grant list uses who the session acts for now.
 package requests
 
 import (

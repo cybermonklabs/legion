@@ -1078,7 +1078,9 @@ export function clientTimeoutProblems(run: ClientRun, boundMs: number): string[]
     return [`the negative control read completed in ${run.wall_ms} ms with exit 0`];
   }
   if (!printed.includes(clientTimeoutText)) {
-    return [`it exited ${run.code} without "${clientTimeoutText}": ${printed.trim().slice(0, 300)}`];
+    return [
+      `it exited ${run.code} without "${clientTimeoutText}": ${printed.trim().slice(0, 300)}`,
+    ];
   }
   if (run.wall_ms < boundMs - 1_000) {
     return [`it timed out after ${run.wall_ms} ms, before the client's ${boundMs}`];
@@ -1099,7 +1101,8 @@ export function stopControlProblems(
   boundMs: number
 ): string[] {
   if (historyStopProblems(lines).length > 0) return [];
-  const stopped = "the build before wrote no line of a history read stopped at the history deadline";
+  const stopped =
+    "the build before wrote no line of a history read stopped at the history deadline";
   if (run === undefined) return [`${stopped} and the cell kept no read`];
   if (run.whole) return [`${stopped} and answered whole in ${run.wall_ms} ms`];
   if (clientTimeoutProblems(run, boundMs).length === 0) return [];

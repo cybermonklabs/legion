@@ -220,8 +220,6 @@ func offered(t *testing.T, ctx context.Context, pool *store.Pool, number int) bo
 	return slices.ContainsFunc(heads, func(head PullRequestHead) bool { return head.Repo == "acme/widgets" && head.Number == number })
 }
 
-// writeHeadAsTheReleaseBefore writes head with the release before's head write
-// (releaseBeforeUpsertHead), and fails t unless the write applies.
 func writeHeadAsTheReleaseBefore(t *testing.T, ctx context.Context, pool *store.Pool, why string, head PullRequestHead) {
 	t.Helper()
 	var applied bool
@@ -1024,8 +1022,6 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 		}
 		older[number] = true
 	}
-	// A pull request of the fork's parent, read through the fork's commit, merged, credited complete
-	// by a commit and read three days ago under the release before's rule.
 	const (
 		parentNumber = 77
 		parentHead   = "7777777777777777777777777777777777777701"
@@ -1126,15 +1122,8 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 	}
 }
 
-// TestTheReleaseBeforesRuleArmOffersNoRowThisBuildsTriggerCapped: the rule arm of the release
-// before's ListStalePullRequestHeads, at its rule 16, offers none of the rows this build's
-// whole-read trigger leaves unproven, so the release before, beside this build in a roll or alone
-// after an image rollback without the down files, does not read such a row and write it back for
-// the trigger to leave unproven again; this build's ListStalePullRequestHeads offers each. The
-// rows: the release before's complete write of an at-risk credit, of a row it inserts and over a
-// row this build proved; its stamp of a row its complete write left incomplete; and this build's
-// stamp (MarkPullRequestHeadChecked) of a complete row with no marker. Control: a row of a safe
-// source that rule 12 judged, which the release before's rule arm offers.
+// The previous release must not feed the trigger its own incomplete writes every pass;
+// its rule-arm SQL is frozen here so a change to this build's query cannot hide that loop.
 func TestTheReleaseBeforesRuleArmOffersNoRowThisBuildsTriggerCapped(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1204,14 +1193,8 @@ func TestTheReleaseBeforesRuleArmOffersNoRowThisBuildsTriggerCapped(t *testing.T
 	}
 }
 
-// TestAReadThatLeavesAMergedParentRowUnprovenLeavesItOffered: a reconcile pass's read of a merged
-// parent row the whole-read trigger left unproven that does not prove it, a read of its history
-// GitHub does not answer or a read of its pull request that fails, leaves the row unread, or as it
-// stood, and never stamped at this build's rule, so a later pass offers it again and reads it whole
-// once GitHub answers. The head refresh reads a row a read stamped, and the parent pull requests
-// step a row no read stamped. One pass reads the row once: the step runs before the head refresh, so
-// a row the refresh leaves unread waits for the next pass's step. An open parent row due its read
-// that fails either way is stamped read by the pass and falls due again an hour on.
+// A stamped merged parent starts in the head pass, then transient history failure transfers
+// its retries to the parent's unread pass. Neither transition may strand it or read it twice.
 func TestAReadThatLeavesAMergedParentRowUnprovenLeavesItOffered(t *testing.T) {
 	t.Parallel()
 	const (

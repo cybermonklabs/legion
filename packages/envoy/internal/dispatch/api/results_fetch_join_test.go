@@ -904,19 +904,13 @@ func TestAReadPastItsGitHubDeadlineTakesALandedFlightsAnswer(t *testing.T) {
 	}
 }
 
-// TestAJoinedReadNamesItsLeadersErrorCutToTheCauseLimit: a read that joins a flight whose leader
-// failed, at its ask of the commit's pull requests or at a pull request's history read, with an
-// error of 1,025 bytes names the leader's read with that error cut to githubreads.CauseLimit bytes
-// under githubreads.Cause's marker, as every earlier read's error is cut. Control: the leader's
-// error as it is.
 func TestAJoinedReadNamesItsLeadersErrorCutToTheCauseLimit(t *testing.T) {
 	t.Parallel()
 	failed := errors.New(strings.Repeat("a", 1025))
 	want := strings.Repeat("a", 998) + " … (cut from 1025 bytes)"
 	for _, row := range []struct {
-		name   string
-		flight commitPullFlight
-		// earlier is the leader's read the join hands on for the failure.
+		name    string
+		flight  commitPullFlight
 		earlier func(t *testing.T, read commitPullRead) delivery.EarlierRead
 	}{
 		{name: "the leader's ask failed", flight: commitPullFlight{err: failed},

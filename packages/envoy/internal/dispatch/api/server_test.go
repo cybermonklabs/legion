@@ -542,10 +542,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	return mux, database, deps, served
 }
 
-// withGitHubRequestTimeout is deps with its GitHub client built again as NewDeps builds it of
-// options, each call bounded at options.githubRequestTimeout (githubapp.WithRequestTimeout), and
-// the architecture importer NewDeps gives that client built again on it. A deployment keeps
-// githubapp.RequestTimeout, so DepsInput carries no bound of its own for a test to set.
+// Keep the test's per-call bound out of the production dependency input.
 func withGitHubRequestTimeout(t testing.TB, deps Deps, options testServerOptions, database *store.Store, broker *events.Broker) Deps {
 	t.Helper()
 	timed := []githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRequestTimeout(options.githubRequestTimeout)}
