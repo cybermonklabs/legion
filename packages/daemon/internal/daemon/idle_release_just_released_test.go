@@ -111,8 +111,10 @@ func idleRigWakeJustReleased(t *testing.T, rig *idleWakeRig) {
 	//    agent subject, with no send route to refuse it. The session's interest row still names
 	//    the rig's listener, which finds no record of the session: it waits once for its agent
 	//    wait (idleRigAgentWait) and then reports the wake.
-	const routedMessage = "a person's answer routed to a session just released"
-	rig.publish(idleRigAgentSubjectPrefix+routedSession, "dispatch", "just-released-routed-1", routedMessage)
+	const routedMessage, routedEvent = "a person's answer routed to a session just released", "just-released-routed-1"
+	acks := idleRigWatchAcks(t, rig, "listener-idlerig")
+	rig.publish(idleRigAgentSubjectPrefix+routedSession, "dispatch", routedEvent, routedMessage)
+	idleRigAdvanceListenerWait(t, acks, rig, routedSession, routedEvent, idleRigAgentWait)
 
 	// 5. Each pod comes back for its own message, and its role's task names that wake. The
 	//    routed pod's wake comes after the listener's agent wait (idleRigAgentWait), and its

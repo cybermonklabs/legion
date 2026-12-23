@@ -536,14 +536,6 @@ func checkerWaitRedelivery(t *testing.T, r *idleWakeRig, issue idleRigIssue, mes
 			first, metadata = answer, meta
 			return true
 		})
-		if held != nil {
-			idleRigAwaitCopyWake(t, wakes, r.session(issue), *held, message)
-			// LIVE-PATH is a test-only mark of a message the listener held for the session's
-			// consumer while it still read the receiver live, which the planted controls count to
-			// show the window was exercised.
-			t.Logf("LIVE-PATH the listener held %s for the consumer of %s, and its wake for the copy followed", message, r.session(issue))
-			return true
-		}
 		if decided != nil {
 			if !idleRigCapRefused(t, r, r.session(issue), decided.EventID) {
 				t.Fatalf("the listener acknowledged the first delivery of %s (event %s) with no wait and no hold, and wrote no record that its cap refused that message within %s: below the cap the message must wait the agent wait",
@@ -581,6 +573,10 @@ func checkerWaitRedelivery(t *testing.T, r *idleWakeRig, issue idleRigIssue, mes
 		}
 		if err := conn.FlushWithContext(ctx); err != nil {
 			t.Fatalf("flush the redelivery request for %s: %v", message, err)
+		}
+		if held != nil {
+			idleRigAwaitCopyWake(t, wakes, r.session(issue), *held, message)
+			t.Logf("LIVE-PATH the listener held %s for the consumer of %s, and its wake for the copy followed", message, r.session(issue))
 		}
 		return true
 	}
