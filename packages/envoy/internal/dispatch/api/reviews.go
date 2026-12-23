@@ -410,6 +410,7 @@ func (s *server) createArtifactVersionReview(w http.ResponseWriter, r *http.Requ
 // INVALID_REVIEW, before any document is read or anything is written. Without a number, the
 // review records whichever version it would record, as the document header's does.
 func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, versioned bool) {
+	time.Sleep(20 * time.Millisecond)
 	var input createArtifactReviewInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
