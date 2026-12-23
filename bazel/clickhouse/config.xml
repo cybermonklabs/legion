@@ -1,6 +1,6 @@
 <clickhouse>
-    <listen_host>127.0.0.1</listen_host>
-    <interserver_http_host>127.0.0.1</interserver_http_host>
+    <listen_host from_env="CLICKHOUSE_HOST"/>
+    <interserver_http_host from_env="CLICKHOUSE_HOST"/>
     <http_port from_env="CLICKHOUSE_HTTP_PORT"/>
     <tcp_port from_env="CLICKHOUSE_NATIVE_PORT"/>
     <interserver_http_port from_env="CLICKHOUSE_INTERSERVER_PORT"/>

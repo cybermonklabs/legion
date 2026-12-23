@@ -901,6 +901,21 @@ http_archive(
     urls = ["https://github.com/redpanda-data/connect/releases/download/v4.123.0/redpanda-connect_4.123.0_linux_arm64.tar.gz"],
 )
 
+# GNU wget from Debian bookworm, called by the ClickHouse backup and restore test.
+wget_deb = use_repo_rule("//bazel/clickhouse:wget.bzl", "wget_deb")
+
+wget_deb(
+    name = "wget_linux_amd64",
+    sha256 = "b389052d1d8a8cacec4f0380d9ee54e8082bfbebe374299be95b5286c9380f80",
+    url = "https://deb.debian.org/debian/pool/main/w/wget/wget_1.21.3-1+deb12u1_amd64.deb",
+)
+
+wget_deb(
+    name = "wget_linux_arm64",
+    sha256 = "a5ff67df5132ab6792524b18b7139833d5fabc85512976bdd1ebf9eac695921c",
+    url = "https://deb.debian.org/debian/pool/main/w/wget/wget_1.21.3-1+deb12u1_arm64.deb",
+)
+
 # Zig supplies CC for tests that run cgo inside a Bazel test.
 http_archive(
     name = "zig_linux_amd64",
