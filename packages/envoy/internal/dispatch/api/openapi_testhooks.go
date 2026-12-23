@@ -49,8 +49,8 @@ func openAPIHooksInfo() openapi31.Info {
 		"Generated from the route declarations of Dispatch's test hooks (one file per hook in " +
 			"internal/dispatch/api, each under the build tag testhooks) and the Go types each names, by " +
 			"`dispatchd-test openapi` (`go run -tags testhooks ./cmd/dispatch openapi`). Edit those, never " +
-			"this document: the committed entries are assembled into this ignored document so the " +
-			"end-to-end client's types can be rendered from it, and " +
+			"this document: it is assembled from the entries committed under packages/contracts/schemas " +
+			"so the end-to-end client's types can be rendered from it, and " +
 			"`go run -tags testhooks ./cmd/dispatch openapi --check` refuses a tree where the entries are stale. " +
 			"dispatchd-test, the build with the tag testhooks, serves each hook at its /api/v1 path and at " +
 			"its /api/v2/_test path, and no deployment serves any: the production build mounts none, and " +

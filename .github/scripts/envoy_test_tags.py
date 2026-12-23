@@ -159,10 +159,10 @@ array whose expansion starts the words of an array read at its calls (it reads t
 e2e=("${go_test[@]}" ./e2e/...) with go_test's assigned words, without go_test+=(-tags e2e)), or
 a reassignment that expands the array itself (go_test=("${go_test[@]}" -tags e2e)). An expansion
 of an array read at its calls that is not a whole word (a slice "${go_test[@]:0}", a word joined to
-other text, an eval) is no call of it, and the assignment its calls spread is not read for that
-command; a go command held in a plain string (go_test="go test -count=1"; $go_test ./...) is not
-read either. It reads a command that only lists the words of an array read at its calls (printf
-'%q ' "${go_test[@]}", for w in "${go_test[@]}") as a call of it, which fails closed. It judges an
+other text) is no call of it, and the assignment its calls spread is not read for that command; a
+go command held in a plain string (go_test="go test -count=1"; $go_test ./...) is not read either.
+It reads a command that only lists the words of an array read at its calls (printf '%q '
+"${go_test[@]}", for w in "${go_test[@]}") as a call of it, which fails closed. It judges an
 array that no call passes a -tags where the array is defined, so a definition that a later plain
 assignment of the same name replaces before any read fails on its own words: a false failure,
 which fails closed (cmd=(go test ./...), then cmd=(go test -tags testhooks ./...)). It judges each

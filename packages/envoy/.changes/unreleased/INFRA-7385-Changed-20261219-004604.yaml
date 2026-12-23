@@ -7,9 +7,7 @@ body: |-
   (`dispatchd-test`) serves them; every launcher of the hooks starts it, and the acceptance
   compose file builds it from the `dispatchd-test` stage of `docker/Dockerfile`, which the release
   image does not copy. `envoy-dispatch openapi` writes the two public documents with no hook, and
-  `dispatchd-test openapi` also writes the hooks' own document. `api.PanicOnMisnamedAbsentForTest()`
-  is gone: a binary built with `-tags testhooks` (the tests' build and `dispatchd-test`) panics on
-  a misnamed absent-fields member, and the untagged build logs it and answers 500.
+  `dispatchd-test openapi` also writes the hooks' own document.
 time: 2026-12-19T00:46:04Z
 custom:
     Issue: INFRA-7385

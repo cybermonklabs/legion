@@ -111,9 +111,9 @@ func openAPIInfo(version apiVersion) openapi31.Info {
 		info.WithDescription(
 			"Generated from the /api/v2 rows of Dispatch's route declarations (one file per route in " +
 				"internal/dispatch/api) and the query, body and answer types each row " +
-				"declares, by `envoy-dispatch openapi`. Edit those, never this document: the committed entries " +
-				"are assembled into this ignored document so a client's types can be rendered from it, and " +
-				"`envoy-dispatch openapi --check` refuses a tree where the entries are stale. " +
+				"declares, by `envoy-dispatch openapi`. Edit those, never this document: it is assembled " +
+				"from the entries committed under packages/contracts/schemas so a client's types can be " +
+				"rendered from it, and `envoy-dispatch openapi --check` refuses a tree where the entries are stale. " +
 				"Each operation of a /api/v2 row lists " +
 				"the refusal codes it can answer with their statuses (x-refusal-codes): its row's own and " +
 				"those of the layers the server runs it behind, but the router's origin, host and forwarded-address " +
@@ -130,10 +130,9 @@ func openAPIInfo(version apiVersion) openapi31.Info {
 		info.WithDescription(
 			"Generated from Dispatch's route declarations (one file per route in " +
 				"internal/dispatch/api) and the Go types they name (routes_shapes.go) by " +
-				"`envoy-dispatch openapi`. Edit those, never " +
-				"this document: the committed entries are assembled into this ignored document so a client's " +
-				"types can be rendered from it, and `envoy-dispatch openapi --check` refuses a tree where the " +
-				"entries are stale.")
+				"`envoy-dispatch openapi`. Edit those, never this document: it is assembled from the " +
+				"entries committed under packages/contracts/schemas so a client's types can be rendered " +
+				"from it, and `envoy-dispatch openapi --check` refuses a tree where the entries are stale.")
 	}
 	return info
 }
