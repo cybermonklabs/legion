@@ -3,7 +3,7 @@
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
-load("//bazel/sh:defs.bzl", "docker_refusal")
+load("//bazel/sh:defs.bzl", "deadline_test", "docker_refusal")
 
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 _LINUX = ["@platforms//os:linux"]
@@ -54,7 +54,26 @@ def wrapper_contract_tests():
     go_test_part(name = "part_test", of = "pipeline_test", args = _run("TestNoTools"))
     go_test_part(name = "part_tools_test", of = "pipeline_test", args = _run("TestTools"), check = ":check", tools = ["go"])
     go_test_part(name = "full_deadline_test", of = "pipeline_test", args = _run("TestFullDeadline"), deadline = 50)
-    go_test_part(name = "no_deadline_part_test", of = "pipeline_test", args = _run("TestNoDeadline"), deadline = 0)
+    go_test_part(
+        name = "no_deadline_part_inner",
+        of = "pipeline_test",
+        args = _run("TestNoDeadline"),
+        deadline = 0,
+        tags = ["ci-inner"],
+        visibility = ["//visibility:private"],
+    )
+    fixture = native.existing_rule("no_deadline_part_inner")
+    deadline_test(
+        name = "no_deadline_part_test",
+        size = fixture["size"],
+        timeout = fixture["timeout"],
+        src = "//bazel/go:wrapper.sh",
+        args = ["$(rootpath :no_deadline_part_inner)"] + list(fixture["args"]),
+        data = [":no_deadline_part_inner"] + list(fixture["data"]),
+        env = dict(fixture["env"], GO_TEST_RUN_FROM_BAZEL = "1"),
+        env_inherit = fixture["env_inherit"],
+        target_compatible_with = fixture["target_compatible_with"],
+    )
     go_test(name = "plain_test", size = "small", srcs = ["pipeline_test.go"], args = _run("TestNoDeadline"), env = _USER_ENV)
     go_test(name = "no_deadline_test", size = "small", srcs = ["pipeline_test.go"], args = _run("TestToolWithoutDeadline"), check = ":check", env = _USER_ENV, target_compatible_with = _LINUX, tools = ["go"])
 
