@@ -118,20 +118,11 @@ func followerControllerOutbox(t *testing.T) (*store.Store, Deps, *recordingPubli
 	t.Helper()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
-	// The Dispatch project key is not the token the daemon uses for its Envoy role. The role
-	// claim fixture holds both spellings; only the daemon's recorded settings identify its role.
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into projects (key, name, default_assignee, visibility)
-		values ('PRIV', 'Private project', 'owner', 'private');
-		insert into legion_settings (project, state_url, created_by)
-		values ('PRIV', 'https://private-daemon.example/v1/state', '{"kind":"user","id":"owner"}');
-		insert into legion_current (project, issue_key, field, value, observed_at)
-		values ('PRIV', '', 'settings', '{"project":"Night Shift"}', now());
-	`); err != nil {
-		t.Fatalf("seed the private project's daemon settings: %v", err)
-	}
 	publisher := &recordingPublisher{}
 	deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
+	deps.ReadControllerRoles = func(context.Context) (map[string][]string, error) {
+		return map[string][]string{followerControllerRole: {"PRIV"}}, nil
+	}
 	deps.WriterJudge = func(_ context.Context, actor model.Actor, issue, artifact *string) func(model.Route) (bool, error) {
 		return func(route model.Route) (bool, error) {
 			if !actor.SameAs(model.Actor{Kind: "user", ID: "alice"}) || issue == nil || *issue != "T-1" || artifact != nil {

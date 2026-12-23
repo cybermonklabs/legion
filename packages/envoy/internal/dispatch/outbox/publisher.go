@@ -118,6 +118,8 @@ type Deps struct {
 	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// WriterJudge shares an event's access reads across every route under consideration.
 	WriterJudge func(ctx context.Context, writer model.Actor, issueKey, artifactID *string) func(model.Route) (bool, error)
+	// ReadControllerRoles maps configured controller roles to their projects.
+	ReadControllerRoles func(context.Context) (map[string][]string, error)
 	// FollowerTopicVisible checks whether a public-project viewer can see a follower.
 	FollowerTopicVisible func(context.Context, string) (bool, error)
 	// Intents is the relay of the delivery intents the API's writers commit (model.RelayFunc), the

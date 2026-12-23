@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -86,6 +87,9 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 // The resolver is built before the API, so it must read the registered judge when called.
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	deps := outbox.Deps{Store: database}
+	deps.ReadControllerRoles = func(ctx context.Context) (map[string][]string, error) {
+		return legion.ReadControllerRoles(ctx, database.Pool)
+	}
 	if startup.natsClient != nil {
 		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
 		deps.RoleClaims, deps.Sessions = holders, holders

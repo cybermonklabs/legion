@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/roles"
 )
@@ -90,14 +89,14 @@ func (c *controllerCopies) allows(reach *copyReach, subject, way string, address
 
 func (c *controllerCopies) isController(subject string) (bool, error) {
 	role, roleTarget := strings.CutPrefix(subject, contracts.RoleTopicPrefix)
-	if !roleTarget && (c.deps.RoleClaims == nil || c.deps.Sessions == nil) {
+	if c.deps.ReadControllerRoles == nil || (!roleTarget && (c.deps.RoleClaims == nil || c.deps.Sessions == nil)) {
 		return false, nil
 	}
 	if !c.rolesRead {
 		c.rolesRead = true
 		c.rolesErr = c.deps.lanes.statement(func() error {
 			var err error
-			c.roles, err = legion.ReadControllerRoles(c.ctx, c.deps.Store.Pool)
+			c.roles, err = c.deps.ReadControllerRoles(c.ctx)
 			return err
 		})
 	}
