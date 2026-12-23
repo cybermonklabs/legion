@@ -270,11 +270,8 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 
 // ApplyCommitOnBranch answers what Dispatch can say about branch of repoFull carrying sha: one
 // of the four BranchAnswer cases, which is the whole of what the results read has to go on.
-// DefaultBranch — the empty branch — means the repository's own default branch, resolved
-// through branchOf: a `default_branch` check names no branch of its own and so is measured
-// against that branch whatever the work merged into, while an `after_merge` check asks about
-// the branch its issue's pull request merged into and then about the default branch
-// (api/results_comparison.go).
+// DefaultBranch (the empty branch argument) asks branchOf to resolve the default branch named
+// by GitHub. Callers can also pass an explicit branch name.
 //
 // What branch_commits holds for that repository, branch and commit answers first while it still
 // stands — a yes for good, a no for BranchCommitStaleAfter — and GitHub is read against the
@@ -285,8 +282,7 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 // the caller that spells it out as it is for the caller that names none, since the two ask the
 // same question of the same branch; that resolve is this process's own and is held for
 // BranchCommitStaleAfter, so it costs at most one GET /repos/{owner}/{repo} a repository in
-// that span — the read the default-branch step of the same `after_merge` walk makes anyway
-// wherever the base-branch step did not carry the commit.
+// that span.
 //
 // A compare read the App is refused is BranchUnseen, and for every branch but the repository's
 // own default one it holds that repository and branch for BranchCommitStaleAfter: every caller
@@ -322,14 +318,8 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 // (api/results_linked.go, refuseUnknownCommit). One such commit must not hold the branch that every
 // `default_branch` result of the repository, and every `after_merge` result of it no stored
 // row answers, is measured against.
-//
-// Only the first compare reads of a repository can leave a hold under its default branch's own
-// name: the base-branch step of an `after_merge` walk runs before anything has resolved that
-// repository's default branch, so a refusal there is held under a name nothing yet recognises.
-// The default-branch step of the same walk resolves the name, and by then isDefaultBranch
-// recognises it, so that step neither reads the hold nor is answered from it — which is the
-// whole of what this rule is for. The entry left behind is inert, and it is deleted as the
-// name is recognised rather than kept for a reader that will never come.
+// An explicit compare can leave a hold before Dispatch first reads the repository. Resolving
+// its default branch later makes such a hold inert; isDefaultBranch deletes it when recognized.
 //
 // Every other failure of the compare read — a rate limit, a 5xx, a timeout, a request whose
 // caller went away — is BranchUnknown and holds nothing at all, so the next read asks GitHub

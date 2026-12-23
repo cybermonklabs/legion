@@ -553,27 +553,27 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 	if compared, held := c.linkedBases[key]; held {
 		return compared
 	}
+	walked := c.spelledOnce(repo)
+	if check.When == checkWhenAfterMerge {
+		compared := c.repositoryBranchBases(ctx, check, walked, true)
+		for index := range compared.bases {
+			compared.bases[index].Repo = repo
+		}
+		c.linkedBases[key] = compared
+		return compared
+	}
 	ownRepo, answered := c.repositoryOf(ctx, check.IssueKey)
 	if !answered || ownRepo == nil {
 		return noBases(model.ReasonReadFailed)
 	}
-	own := c.mergesIn(ctx, check.IssueKey, *ownRepo, false)
-	linked := c.linkedMerged(ctx, check.IssueKey)
+	own := c.mergesForCheck(ctx, check.IssueKey, *ownRepo, false, check.When)
+	linked := c.linkedMerged(ctx, check.IssueKey, check.When)
 	if !own.read || len(own.pulls) == 0 && !linked.read {
 		return noBases(model.ReasonReadFailed)
 	}
 	merged := len(own.pulls) > 0 || len(linked.repos) > 0
 	missed := !merged && c.discoveryFailedFor(check.IssueKey, "")
-	walked := c.spelledOnce(repo)
-	var compared comparison
-	switch {
-	case !merged && check.When == checkWhenAfterMerge && missed:
-		compared = noBases(model.ReasonReadFailed)
-	case !merged && check.When == checkWhenAfterMerge:
-		compared = noBases(model.ReasonNotMerged)
-	default:
-		compared = c.branchesIn(ctx, check, walked, true, merged)
-	}
+	compared := c.branchesIn(ctx, check, walked, true, merged)
 	for index := range compared.bases {
 		compared.bases[index].Repo = repo
 	}
@@ -595,10 +595,10 @@ type linkedMergesAnswer struct {
 	read  bool
 }
 
-// linkedMerged lists the repositories where this issue links a merged pull request, whether or
-// not a result has named a commit there. A failed read is not the absence of a merge.
-func (c *comparisonReader) linkedMerged(ctx context.Context, issueKey string) linkedMergesAnswer {
-	if answer, held := c.linkedMerges[issueKey]; held {
+// linkedMerged includes eligible links whether or not any result names a commit there.
+func (c *comparisonReader) linkedMerged(ctx context.Context, issueKey, when string) linkedMergesAnswer {
+	key := [2]string{issueKey, when}
+	if answer, held := c.linkedMerges[key]; held {
 		return answer
 	}
 	links, err := c.server.linkedRepositories(ctx, c.server.deps.Store.Pool, issueKey)
@@ -607,12 +607,16 @@ func (c *comparisonReader) linkedMerged(ctx context.Context, issueKey string) li
 		slog.Warn("dispatch: read linked repositories for merged work", "issue", issueKey, "error", err)
 	}
 	for _, link := range links {
-		set := c.mergesIn(ctx, issueKey, link.repo, true)
+		repo := link.repo
+		if when == checkWhenAfterMerge {
+			repo = c.spelledOnce(repo)
+		}
+		set := c.mergesForCheck(ctx, issueKey, repo, true, when)
 		answer.read = answer.read && set.read
 		if len(set.pulls) > 0 {
 			answer.repos = append(answer.repos, link.repo)
 		}
 	}
-	c.linkedMerges[issueKey] = answer
+	c.linkedMerges[key] = answer
 	return answer
 }

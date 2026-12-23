@@ -2859,9 +2859,11 @@ export const dispatchToolSpecs = [
       "on those branches, and a check that names none to each pull request on a branch that no " +
       "check names. A check that names a repository in ci_repo is a check of that repository alone: " +
       "it compares only with that repository's heads. Its answer here also decides when the issue " +
-      "is done. An after_merge result counts only at a commit that holds the work's merge on the " +
-      "compared branch. A default_branch check names the default branch alone. " +
-      "With no known merge, an after_merge check compares with nothing and says so. " +
+      "is done. An after_merge result counts only on the repository's default branch at a commit " +
+      "that contains the newest merge of an attributed or linked pull request into that branch. " +
+      "A merge into another branch does not qualify. A default_branch check can follow a merge " +
+      "through an integration branch to its landing on the default branch. " +
+      "With no eligible merge, an after_merge check compares with nothing and says so. " +
       "A read that failed is not known, never a pass or a fail. The newest branch result decides " +
       "and names its id and commit. A pass and fail at that commit are not known until retraction. " +
       "Production and graph checks count only results recorded for the current deploy of the " +

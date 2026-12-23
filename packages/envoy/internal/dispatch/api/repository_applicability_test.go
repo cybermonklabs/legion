@@ -123,7 +123,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 			t.Fatalf("removing invalid scope manufactured a standing pass: %+v", got)
 		}
 	})
-	t.Run("source branches after the primary merges last", func(t *testing.T) {
+	t.Run("an unrelated primary merge cannot satisfy a source check", func(t *testing.T) {
 		handler, database := linkedRepositoriesGitHub(t, applicabilityBranchGitHub())
 		issue := issueInRepository(t, handler, "BRANCH", applicabilityPrimary, "Source branches remain their own")
 		linkPullRequests(t, handler, issue.Key, "https://github.com/"+applicabilitySource+"/pull/9")
@@ -138,11 +138,10 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 				t.Fatalf("primary branch satisfied source-scoped %s: %+v", id, check)
 			}
 		}
-		recordStored(t, handler, issue.Key, "after", applicabilityMerge)
-		after := checkOf(t, readResults(t, handler, issue.Key), "after")
-		if after.PassStands.Answer != model.PassStandsYes || len(after.ComparedWith) != 1 || after.ComparedWith[0].Repo != applicabilitySource || after.ComparedWith[0].Branch != "source-release" || after.ComparedWith[0].MergeCommit != applicabilityMerge {
-			t.Fatalf("after_merge selected the primary's merge or branch: %+v", after)
-		}
+		sideResult := recordStored(t, handler, issue.Key, "after", applicabilityMerge)
+		read := readResults(t, handler, issue.Key)
+		comparedNothing(t, read, "after", model.ReasonNotMerged, model.PassStandsNo)
+		standsAt(t, read, "after", sideResult.ID, "a source result at a side merge", model.CommitOtherCommit, false)
 		// The source default branch has a landing whose final head holds the source merge.
 		writeKnownMergeOnBase(t, database, applicabilitySource, 10, applicabilityLive, "", "main", applicabilityOther)
 		if _, err := database.Pool.Exec(context.Background(), `update pull_request_heads set head_ref = 'source-release' where repo = $1 and number = 10`, applicabilitySource); err != nil {
@@ -156,6 +155,14 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		check := checkOf(t, readResults(t, handler, issue.Key), "default")
 		if check.PassStands.Answer != model.PassStandsYes || len(check.ComparedWith) != 1 || check.ComparedWith[0].Repo != applicabilitySource || check.ComparedWith[0].Branch != "main" || check.ComparedWith[0].MergeCommit != applicabilityOther {
 			t.Fatalf("default_branch did not use the source repository's containing landing: %+v", check)
+		}
+		linkPullRequests(t, handler, issue.Key, "https://github.com/"+applicabilitySource+"/pull/9", "https://github.com/"+applicabilitySource+"/pull/10")
+		recordStored(t, handler, issue.Key, "after", applicabilityLive)
+		after := checkOf(t, readResults(t, handler, issue.Key), "after")
+		if after.PassStands.Answer != model.PassStandsYes || len(after.ComparedWith) != 1 ||
+			after.ComparedWith[0].Repo != applicabilitySource || after.ComparedWith[0].Branch != "main" ||
+			after.ComparedWith[0].MergeCommit != applicabilityOther {
+			t.Fatalf("after_merge did not use the linked default-branch merge: %+v", after)
 		}
 	})
 }

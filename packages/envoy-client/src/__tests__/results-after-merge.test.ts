@@ -146,7 +146,7 @@ for (const [name, pass_stands, results, sentence] of cases) {
 test("a branch basis names the actual merge and an unknown merge says so", () => {
   expect(render({})).toContain(`in ${repo} branch main, merged at ${merge}`);
   expect(render({ compared_with: [], compared_nothing: "not_merged", results: [] })).toContain(
-    "Compared with nothing: the work has no merge that Dispatch knows."
+    "Compared with nothing: Dispatch knows of no merge into a default branch."
   );
 });
 

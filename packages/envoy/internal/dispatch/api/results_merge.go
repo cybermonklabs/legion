@@ -166,6 +166,9 @@ func newerMerge(a, b delivery.MergeTime) int {
 // newest merge first by those times, and reports whether they can be ordered; pulls that cannot
 // keep the order they came in.
 func (c *comparisonReader) inMergeOrder(ctx context.Context, pulls []delivery.MergedPullRequest) bool {
+	if len(pulls) < 2 {
+		return true
+	}
 	times := make([]delivery.MergeTime, len(pulls))
 	for index, pull := range pulls {
 		times[index] = pull.MergeTime()
@@ -180,13 +183,9 @@ func (c *comparisonReader) inMergeOrder(ctx context.Context, pulls []delivery.Me
 	return true
 }
 
-// mergeSet is the merged pull requests of an issue in one repository, newest merge first
-// (mergesIn): read is false where the store's read failed, and ordered false where the set cannot
-// be ordered by when each merged (fillMergeTimes).
 type mergeSet struct {
-	pulls   []delivery.MergedPullRequest
-	read    bool
-	ordered bool
+	pulls []delivery.MergedPullRequest
+	read  bool
 }
 
 // mergeRepoKey is the repository part of a memo key of the merges of an issue: "" for the
@@ -202,7 +201,7 @@ func mergeRepoKey(repo string, linked bool) string {
 // mergesIn is the merged pull requests of issueKey in repo, read once per read of the results: for
 // the repository the issue resolves to, the ones attributed to it
 // (delivery.Attributor.MergeOfIssue), and for a linked one, the ones its external links name there
-// (delivery.Attributor.MergeIn), each set ordered by when each merged (inMergeOrder).
+// (delivery.Attributor.MergeIn). The two check kinds order different subsets of these rows.
 func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, linked bool) mergeSet {
 	key := [2]string{issueKey, mergeRepoKey(repo, linked)}
 	if set, memoized := c.mergeSets[key]; memoized {
@@ -220,10 +219,44 @@ func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, 
 		slog.Warn("dispatch: read the merges of a result's issue", "issue", issueKey, "repo", repo, "error", err)
 	} else {
 		set.pulls = pulls
-		set.ordered = c.inMergeOrder(ctx, set.pulls)
 	}
 	c.mergeSets[key] = set
 	return set
+}
+
+func (c *comparisonReader) mergesForCheck(ctx context.Context, issueKey, repo string, linked bool, when string) mergeSet {
+	set := c.mergesIn(ctx, issueKey, repo, linked)
+	if when != checkWhenAfterMerge || len(set.pulls) == 0 {
+		return set
+	}
+	key := [2]string{issueKey, mergeRepoKey(repo, linked)}
+	if cached, ok := c.defaultMerges[key]; ok {
+		return cached
+	}
+	branch, _ := c.defaultBranchIn(ctx, repo)
+	if branch != noDefaultBranchNamed {
+		var eligible []delivery.MergedPullRequest
+		for _, pull := range set.pulls {
+			// An old row with no base may be a default-branch merge. An unknown newer
+			// merge must not make an older one look current.
+			if strings.EqualFold(pull.Repo, repo) && (pull.BaseRef == branch || pull.BaseRef == noMergedBranch) {
+				eligible = append(eligible, pull)
+			}
+		}
+		set.pulls = eligible
+	}
+	c.defaultMerges[key] = set
+	return set
+}
+
+func (c *comparisonReader) afterMergeOnDefault(ctx context.Context, pulls []delivery.MergedPullRequest) mergeAnswer {
+	if !c.inMergeOrder(ctx, pulls) || pulls[0].BaseRef == noMergedBranch {
+		return mergeAnswer{state: mergeUnknown}
+	}
+	if commit, learned := c.mergeCommitOf(ctx, pulls[0]); learned {
+		return mergeAnswer{state: mergeHeld, commit: commit}
+	}
+	return mergeAnswer{state: mergeUnknown}
 }
 
 // mergeOn is the merge of issueKey's work on branch of repo, the issue's own repository or, where
@@ -249,7 +282,7 @@ func (c *comparisonReader) mergeOn(ctx context.Context, issueKey, repo, branch s
 func (c *comparisonReader) readMergeOn(ctx context.Context, issueKey, repo, branch string, linked bool) mergeAnswer {
 	set := c.mergesIn(ctx, issueKey, repo, linked)
 	switch {
-	case !set.read || !set.ordered:
+	case !set.read || !c.inMergeOrder(ctx, set.pulls):
 		return mergeAnswer{state: mergeUnknown}
 	case len(set.pulls) == 0:
 		return mergeAnswer{state: mergeAbsent}

@@ -1611,12 +1611,8 @@ func TestAResultAtTheHeadOfALinkedPullRequestFollowsThatHead(t *testing.T) {
 // for such a result: a result at a commit of the issue's own repository stores none and is
 // compared there only where Dispatch holds an own merge of the work.
 //
-// The first issue's linked pull request merged into the second repository's default branch, so
-// its `after_merge` result is asked about that branch alone, in one compare read, and stands at
-// it, and its `default_branch` result at the same commit stands at it from the same answer. The
-// second issue's merged into an integration branch, so its `after_merge` result is asked about
-// that branch first and stands at it, while its `default_branch` result is asked about the trunk
-// alone and stands at another commit. Each check names its own bases and its linked bases.
+// An after_merge check ignores a merge into the linked repository's side branch, even where
+// Dispatch has a permanent yes for the result commit on that branch.
 func TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepository(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1650,12 +1646,7 @@ func TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepo
 	uploadDocument(t, handler, "/api/v1/issues/"+trunk, "verification.md", afterMergeAndDefaultChecks)
 	integration := issueOfProject(t, handler, "RELB", "Merged into the second repository's integration branch",
 		afterMergeAndDefaultChecks)
-	for issue, url := range map[string]string{
-		trunk:       "https://github.com/acme/tools/pull/9",
-		integration: "https://github.com/acme/tools/pull/10",
-	} {
-		linkPullRequests(t, handler, issue, url)
-	}
+	linkPullRequests(t, handler, trunk, "https://github.com/acme/tools/pull/9")
 	// The two merges as Dispatch holds them: rows of acme/tools attributed to no issue, which
 	// only the links name as the issues'.
 	writeHeadOnBase(t, database, "acme/tools", 9, headCommit, "merged", "", "main")
@@ -1705,15 +1696,21 @@ func TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepo
 		t.Errorf("the read made %d compare reads of acme/widgets, want 0", got)
 	}
 
+	linkPullRequests(t, handler, trunk, "https://github.com/acme/tools/pull/9", "https://github.com/acme/tools/pull/10")
+	withSide := readResults(t, handler, trunk)
+	standsAt(t, withSide, "k4", linkedAfter.ID, "a later linked merge into a side branch", model.CommitAtBasis, false)
+	if got := checkOf(t, withSide, "k4").ComparedWith; len(got) != 2 || got[1].Repo != "acme/tools" ||
+		got[1].Branch != "main" || got[1].MergeCommit != toolsMerge {
+		t.Fatalf("after the linked side merge, compared with %+v, want linked main at %s", got, toolsMerge)
+	}
+	linkPullRequests(t, handler, trunk, "https://github.com/acme/tools/pull/9")
+	linkPullRequests(t, handler, integration, "https://github.com/acme/tools/pull/10")
+
 	onIntegration := recordStored(t, handler, integration, "k4", integrationMerge)
 	offTrunk := recordStored(t, handler, integration, "k5", integrationMerge)
 	read = readResults(t, handler, integration)
-	stands = standsAt(t, read, "k4", onIntegration.ID,
-		"an after_merge result at the merge commit of a linked pull request merged into an integration branch",
-		model.CommitAtBasis, false)
-	if basis := stands.Basis; basis == nil || basis.Branch != "integration/x" {
-		t.Fatalf("that result stands at %+v, want the branch integration/x", basis)
-	}
+	comparedNothing(t, read, "k4", model.ReasonNotMerged, model.PassStandsNo)
+	standsAt(t, read, "k4", onIntegration.ID, "a result at a side-only linked merge", model.CommitOtherCommit, false)
 	standsAt(t, read, "k5", offTrunk.ID,
 		"a default_branch result at a commit only the linked integration branch carries", model.CommitOtherCommit, false)
 }
@@ -1751,18 +1748,7 @@ func TestAfterMergeResultWithNoPullRequestWaitsForAMerge(t *testing.T) {
 	}
 }
 
-// An after-merge result is compared with the branch its issue's pull request merged into and
-// not the repository's default branch alone: an issue whose work merged into an integration
-// branch has reached that branch and no other, so a commit that branch carries is what proves
-// it, and a reviewer reading the Verification tab sees the pass it earned rather than a
-// result at another commit that waits on the integration branch itself landing.
-//
-// The same read's default-branch check is compared with the trunk at the very same commit,
-// which the integration branch carries and the trunk does not. Two questions about one commit
-// have two answers, and both the stored row and the memo one read holds are keyed by the
-// branch asked about: a key of the repository and the commit alone would hand the
-// default-branch check the integration branch's yes.
-func TestAfterMergeResultFollowsTheBranchTheIssueMergedInto(t *testing.T) {
+func TestAfterMergeResultWaitsForADefaultBranchMerge(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(base, head string) string {
@@ -1780,44 +1766,27 @@ func TestAfterMergeResultFollowsTheBranchTheIssueMergedInto(t *testing.T) {
 	offBase := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k4", "pass", strayCommit, nil)))
 	trunk := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k5", "pass", integrationCommit, nil)))
 
-	// All three in the one read: the default-branch check comes after the after-merge check in
-	// the document, so its question about integrationCommit is asked after that commit has
-	// already been answered yes for the integration branch.
 	read := readResults(t, handler, issue.Key)
-	// The integration branch is named on its own: no landing of this work has reached main.
-	if compared := checkOf(t, read, "k4").ComparedWith; len(compared) != 1 ||
-		compared[0].Branch != "integration/x" || compared[0].MergeCommit != integrationCommit {
-		t.Fatalf("the after-merge check compared with %+v, want integration/x at its merge", compared)
-	}
+	comparedNothing(t, read, "k4", model.ReasonNotMerged, model.PassStandsNo)
+	standsAt(t, read, "k4", onBase.Result.ID, "a result on the side branch", model.CommitOtherCommit, false)
+	standsAt(t, read, "k4", offBase.Result.ID, "a result on neither branch", model.CommitOtherCommit, false)
 	if compared := checkOf(t, read, "k5").ComparedWith; len(compared) != 1 || compared[0].Branch != "main" {
 		t.Fatalf("the default-branch check compared with %+v, want main alone", compared)
 	}
-	stands := standsAt(t, read, "k4", onBase.Result.ID,
-		"an after-merge result at a commit on the branch the issue merged into", model.CommitAtBasis, false)
-	if stands.Basis == nil || stands.Basis.Branch != "integration/x" {
-		t.Fatalf("that result stands at %+v, want the branch integration/x", stands.Basis)
-	}
-	standsAt(t, read, "k4", offBase.Result.ID,
-		"an after-merge result at a commit on neither branch", model.CommitOtherCommit, false)
 	standsAt(t, read, "k5", trunk.Result.ID,
 		"a default-branch result at a commit only the integration branch holds", model.CommitOtherCommit, false)
 	if stood := checkOf(t, read, "k5").PassStands; stood.Answer != model.PassStandsNo {
 		t.Fatalf("the default-branch check answers pass_stands %+v, want no", stood)
 	}
-	// Each of the three questions is stored under the branch it asked about — a yes for good,
-	// a no for five minutes — so a second read inside them spends no compare call at all.
+	// Neither check needs a compare while the work has not reached the default branch.
 	before := calls.Load()
 	readResults(t, handler, issue.Key)
-	if spent := calls.Load() - before; spent != 0 {
-		t.Fatalf("a second read made %d compare calls, want none (every answer is stored)", spent)
+	if spent := calls.Load(); before != 0 || spent != 0 {
+		t.Fatalf("reading a side-only merge made %d then %d compare calls, want none", before, spent-before)
 	}
 }
 
-// A default-branch check keeps its meaning whatever its issue's pull request merged into: a
-// commit the repository's default branch carries stands at it, and one only the integration
-// branch holds stands at another commit. That is the whole of the difference between the two
-// `when`s, and it is why a check that must speak for the trunk is written `default_branch`
-// rather than `after_merge`.
+// A default_branch check can follow work from an integration branch to its default-branch landing.
 func TestDefaultBranchResultStaysOnTheTrunkForAnIssueMergedElsewhere(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(base, head string) string {
@@ -1945,34 +1914,21 @@ func TestAfterMergeResultIsUnknownWhenTheAppCannotReadTheRepository(t *testing.T
 		"a result of an issue with no repository", model.CommitOtherCommit, false)
 }
 
-// The base branch or the default branch, whichever carries the commit. An issue whose pull
-// request merged into a branch other than the repository's default stands at that branch for
-// a commit it carries — the work reached it, whether or not the branch has landed — and at
-// the default branch for a commit that branch carries, since an integration branch that has
-// landed has carried the work onto the trunk, where the base branch itself may be gone. A
-// commit neither branch carries stands at another commit.
-//
-// The same read's default-branch check is compared with the trunk alone, at the very commit
-// the after-merge check has just placed on the integration branch: an answer cached for one
-// branch is never read for another, which the stored row and the memo of one read are both
-// keyed by the branch to keep.
-func TestAfterMergeResultReadsTheBaseBranchOrTheDefaultBranch(t *testing.T) {
+func TestAfterMergeResultUsesTheGitHubDefaultBranch(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
-	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(base, head string) string {
-		calls.Add(1)
-		switch {
-		case base == "integration/x" && head == integrationCommit:
-			return "behind"
-		case base == "main" && head == mergeCommit:
-			return "behind"
-		}
-		return "diverged"
-	})
-	issue := issueInRepository(t, handler, "RESB", "acme/widgets", "Merged into an integration branch that landed")
+	handler, database := resultsGitHubWithDefaultBranch(t, map[string]bool{"acme/widgets": true}, nil, "trunk",
+		func(base, head string) string {
+			calls.Add(1)
+			if base == "trunk" && head == mergeCommit || base == "main" && head == integrationCommit {
+				return "behind"
+			}
+			return "diverged"
+		})
+	issue := issueInRepository(t, handler, "RESB", "acme/widgets", "Work in a repository whose default branch is trunk")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", afterMergeAndDefaultChecks)
-	writeKnownMergeOnBase(t, database, "acme/widgets", 46, headCommit, issue.Key, "integration/x", integrationCommit)
-	writeKnownBranchLanding(t, database, 146, "integration/x", "main", integrationCommit, mergeCommit)
+	writeKnownMergeOnBase(t, database, "acme/widgets", 46, headCommit, issue.Key, "trunk", mergeCommit)
+	writeKnownMergeOnBase(t, database, "acme/widgets", 146, newHeadCommit, issue.Key, "main", integrationCommit)
 
 	onBase := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k4", "pass", integrationCommit, nil)))
 	onTrunk := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k4", "pass", mergeCommit, nil)))
@@ -1980,15 +1936,11 @@ func TestAfterMergeResultReadsTheBaseBranchOrTheDefaultBranch(t *testing.T) {
 	trunkCheck := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k5", "pass", integrationCommit, nil)))
 
 	read := readResults(t, handler, issue.Key)
-	onBaseStands := standsAt(t, read, "k4", onBase.Result.ID,
-		"an after-merge result at a commit on the branch the issue merged into", model.CommitAtBasis, false)
-	if onBaseStands.Basis == nil || onBaseStands.Basis.Branch != "integration/x" {
-		t.Fatalf("that result stands at %+v, want the branch integration/x", onBaseStands.Basis)
-	}
+	standsAt(t, read, "k4", onBase.Result.ID, "a result at the newer main merge", model.CommitOtherCommit, false)
 	onTrunkStands := standsAt(t, read, "k4", onTrunk.Result.ID,
 		"an after-merge result at a commit on the repository's default branch", model.CommitAtBasis, false)
-	if onTrunkStands.Basis == nil || onTrunkStands.Basis.Branch != "main" {
-		t.Fatalf("that result stands at %+v, want the branch main", onTrunkStands.Basis)
+	if onTrunkStands.Basis == nil || onTrunkStands.Basis.Branch != "trunk" || onTrunkStands.Basis.MergeCommit != mergeCommit {
+		t.Fatalf("that result stands at %+v, want trunk at %s", onTrunkStands.Basis, mergeCommit)
 	}
 	standsAt(t, read, "k4", onNeither.Result.ID,
 		"an after-merge result at a commit on neither branch", model.CommitOtherCommit, false)
@@ -2003,10 +1955,7 @@ func TestAfterMergeResultReadsTheBaseBranchOrTheDefaultBranch(t *testing.T) {
 	}
 }
 
-// What the widened rule costs an issue merged the ordinary way, into the repository's own
-// default branch: the one compare read per result commit it cost when an after-merge result
-// was compared with one branch. The merge's own branch is the default branch under the name
-// delivery resolved, so the check names that branch once and the walk asks about it once.
+// Both ancestry and branch membership are needed, but a merge commit already contains itself.
 func TestAfterMergeResultOfAnIssueMergedIntoTheTrunkSpendsOneCompareReadACommit(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -2037,20 +1986,7 @@ func TestAfterMergeResultOfAnIssueMergedIntoTheTrunkSpendsOneCompareReadACommit(
 	}
 }
 
-// The branch deleted on the merge, as a repository that deletes merged branches leaves every
-// base branch once it lands. GitHub answers a compare read against it 404, which this
-// codebase reads as a repository it cannot see and so as no answer about the commit at all.
-// The rule takes that for "this commit is not on that branch" and lets the default branch
-// decide.
-//
-// So a commit the default branch carries stands at it, and a commit neither branch carries
-// stands at another commit rather than being unknown — the whole point of the rule, since a
-// reviewer left with a pass nobody could place can only refuse the approval. The pull
-// request's own merge commit stands at the base branch although nothing can be read about
-// that branch any more and the default branch holds only a squash of the work: Dispatch
-// recorded that commit as on its base branch when it recorded the merge, and a yes is kept
-// for good (delivery.UpsertPullRequestHead).
-func TestAfterMergeResultWithTheBaseBranchDeleted(t *testing.T) {
+func TestDefaultBranchResultUsesTheLandingOfADeletedSideBranch(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHubWithDeletedBranch(t, map[string]bool{"acme/widgets": true}, nil,
 		"main", "integration/x", func(base, head string) string {
@@ -2060,29 +1996,20 @@ func TestAfterMergeResultWithTheBaseBranchDeleted(t *testing.T) {
 			return "diverged"
 		})
 	issue := issueInRepository(t, handler, "RESD2", "acme/widgets", "Merged into a branch since deleted")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", afterMergeAndDefaultChecks)
 	recordMerge(t, database, "acme/widgets", 48, issue.Key, "integration/x")
 	writeKnownBranchLanding(t, database, 148, "integration/x", "main", baseMergeCommit, mergeCommit)
 
 	// mergeCommit is the squash the trunk carries, baseMergeCommit the merge GitHub made on
 	// the branch it has since deleted, and strayCommit a commit neither ever carried.
-	onTrunk := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", mergeCommit, nil)))
-	merge := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", baseMergeCommit, nil)))
-	onNeither := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", strayCommit, nil)))
+	onTrunk := recordStored(t, handler, issue.Key, "k5", mergeCommit)
+	merge := recordStored(t, handler, issue.Key, "k5", baseMergeCommit)
+	onNeither := recordStored(t, handler, issue.Key, "k5", strayCommit)
 
 	read := readResults(t, handler, issue.Key)
-	standsAt(t, read, "k2", onTrunk.Result.ID,
-		"an after-merge result at a default-branch commit, the base branch deleted",
-		model.CommitAtBasis, false)
-	merged := standsAt(t, read, "k2", merge.Result.ID,
-		"an after-merge result at the pull request's own merge commit, the base branch deleted",
-		model.CommitAtBasis, false)
-	if merged.Basis == nil || merged.Basis.Branch != "integration/x" {
-		t.Fatalf("the merge commit stands at %+v, want the base branch integration/x", merged.Basis)
-	}
-	standsAt(t, read, "k2", onNeither.Result.ID,
-		"an after-merge result at a commit neither branch carries, the base branch deleted",
-		model.CommitOtherCommit, false)
+	standsAt(t, read, "k5", onTrunk.ID, "a result at the default-branch landing", model.CommitAtBasis, false)
+	standsAt(t, read, "k5", merge.ID, "a result at the deleted branch's merge", model.CommitOtherCommit, false)
+	standsAt(t, read, "k5", onNeither.ID, "a result at a commit neither branch carried", model.CommitOtherCommit, false)
 }
 
 // A stored merge's branch yes survives loss of GitHub access. It places that merge commit, but
@@ -2106,7 +2033,7 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 	stamps := standingResultsClock(served)
 	issue := issueInRepository(t, handler, "RESD3", "acme/widgets", "Merged, then the App lost the repository")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
-	recordMerge(t, database, "acme/widgets", 51, issue.Key, "integration/x")
+	recordMerge(t, database, "acme/widgets", 51, issue.Key, "main")
 
 	merge := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", baseMergeCommit, nil)))
 	stray := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", strayCommit, nil)))
@@ -2132,32 +2059,27 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 	stands := standsAt(t, read, "k2", merge.Result.ID,
 		"an after-merge result at the merge commit of a repository the App can no longer read",
 		model.CommitAtBasis, false)
-	if stands.Basis == nil || stands.Basis.Branch != "integration/x" {
-		t.Fatalf("the merge commit stands at %+v, want the base branch integration/x", stands.Basis)
+	if stands.Basis == nil || stands.Basis.Branch != "main" {
+		t.Fatalf("the merge commit stands at %+v, want the default branch main", stands.Basis)
 	}
 	if compared := checkOf(t, read, "k2").ComparedWith; len(compared) != 1 ||
-		compared[0].Branch != "integration/x" || compared[0].MergeCommit != baseMergeCommit {
-		t.Fatalf("the unreadable repository compared with %+v, want its known integration merge alone", compared)
+		compared[0].Branch != "main" || compared[0].MergeCommit != baseMergeCommit {
+		t.Fatalf("the unreadable repository compared with %+v, want its known default-branch merge alone", compared)
 	}
 	if stood := checkOf(t, read, "k2").PassStands; stood.Answer != model.PassStandsUnknown || stood.Reason != "not_placed" {
 		t.Fatalf("the check answers pass_stands %+v, want unknown: its newer result could not be placed", stood)
 	}
-	// A commit no branch holds a stored answer for is unknown all the same: nothing can be
-	// asked while the App cannot read the repository, and that is no evidence about the work.
-	// It reads repository_unreadable and not read_failed, which is the word for a read of
-	// Dispatch's own that did not answer: the two part what a reader does next, give the App
-	// the repository or ask again (model.go, the reasons).
+	// GitHub's refusal cannot turn a missing stored answer into a negative branch comparison.
 	unplaced := standsAt(t, read, "k2", stray.Result.ID,
 		"an after-merge result at a commit nothing is stored for, the App having lost the repository",
 		model.CommitUnknown, false)
-	if unplaced.Reason != model.ReasonRepositoryUnreadable {
-		t.Fatalf("that result is unknown for %q, want %q", unplaced.Reason, model.ReasonRepositoryUnreadable)
+	if unplaced.Reason != model.ReasonReadFailed {
+		t.Fatalf("that result is unknown for %q, want %q", unplaced.Reason, model.ReasonReadFailed)
 	}
 }
 
-// The merged branch and its stored yes place the merge even when no default branch was ever
-// named. A newer result without a stored answer remains unknown and decides the check that way.
-func TestAfterMergeResultStandsAtItsMergedBranchWithNoDefaultBranchNamed(t *testing.T) {
+// A stored branch yes cannot tell Dispatch which branch is the default.
+func TestAfterMergeResultIsUnknownWithNoDefaultBranchNamed(t *testing.T) {
 	t.Parallel()
 	// The issue resolves to acme/hidden, which the App is not installed on, so no read of
 	// this process ever names that repository's default branch: server.branches holds no name
@@ -2172,29 +2094,16 @@ func TestAfterMergeResultStandsAtItsMergedBranchWithNoDefaultBranchNamed(t *test
 	stray := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", strayCommit, nil)))
 
 	read := readResults(t, handler, issue.Key)
-	if compared := checkOf(t, read, "k2").ComparedWith; len(compared) != 1 || compared[0].Branch != "integration/x" {
-		t.Fatalf("the after-merge check of a repository with no default branch named compared with %+v, want the merged branch alone", compared)
-	}
-	stands := standsAt(t, read, "k2", merge.Result.ID,
-		"an after-merge result at the merge commit, no default branch named for its repository",
-		model.CommitAtBasis, false)
-	if stands.Basis == nil || stands.Basis.Branch != "integration/x" {
-		t.Fatalf("the merge commit stands at %+v, want the base branch integration/x", stands.Basis)
-	}
-	if stood := checkOf(t, read, "k2").PassStands; stood.Answer != model.PassStandsUnknown || stood.Reason != "not_placed" {
-		t.Fatalf("the check answers pass_stands %+v, want unknown: its newer result could not be placed", stood)
-	}
-	unplaced := standsAt(t, read, "k2", stray.Result.ID,
-		"an after-merge result at a commit nothing is stored for, no default branch named",
-		model.CommitUnknown, false)
-	if unplaced.Reason != model.ReasonRepositoryUnreadable {
-		t.Fatalf("that result is unknown for %q, want %q", unplaced.Reason, model.ReasonRepositoryUnreadable)
+	comparedNothing(t, read, "k2", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
+	for _, result := range []recordedResult{merge, stray} {
+		unplaced := standsAt(t, read, "k2", result.Result.ID, "no default branch named", model.CommitUnknown, false)
+		if unplaced.Reason != model.ReasonRepositoryUnreadable {
+			t.Fatalf("that result is unknown for %q, want %q", unplaced.Reason, model.ReasonRepositoryUnreadable)
+		}
 	}
 }
 
-// The merged branch's stored yes also places the merge with no App key. It cannot settle the
-// newer result, which leaves the check unknown rather than reviving the older pass.
-func TestAfterMergeResultStandsAtItsMergedBranchWithNoAppKey(t *testing.T) {
+func TestAfterMergeResultIsUnknownWithNoGitHubReader(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	if deps.GitHub != nil {
@@ -2203,68 +2112,38 @@ func TestAfterMergeResultStandsAtItsMergedBranchWithNoAppKey(t *testing.T) {
 	issue := issueInRepository(t, handler, "RESD5", "acme/widgets", "Merged, no App key")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 	recordMerge(t, database, "acme/widgets", 53, issue.Key, "integration/x")
-	// The answer a compare read of the merged branch left behind before the App key went
-	// away: that branch does not carry this commit. It is read before any call to GitHub, so
-	// the walk ends on it rather than on a read nobody can make (delivery.Branches.ApplyCommitOnBranch).
-	writeBranchAnswer(t, database, "acme/widgets", "integration/x", strayCommit, false)
 
 	merge := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", baseMergeCommit, nil)))
 	stray := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", strayCommit, nil)))
 	read := readResults(t, handler, issue.Key)
-	if compared := checkOf(t, read, "k2").ComparedWith; len(compared) != 1 || compared[0].Branch != "integration/x" {
-		t.Fatalf("the after-merge check of a deployment with no App key compared with %+v, want the merged branch alone", compared)
-	}
-	stands := standsAt(t, read, "k2", merge.Result.ID,
-		"an after-merge result at the merge commit, the deployment holding no App key",
-		model.CommitAtBasis, false)
-	if stands.Basis == nil || stands.Basis.Branch != "integration/x" {
-		t.Fatalf("the merge commit stands at %+v, want the base branch integration/x", stands.Basis)
-	}
-	if stood := checkOf(t, read, "k2").PassStands; stood.Answer != model.PassStandsUnknown || stood.Reason != "not_placed" {
-		t.Fatalf("the check answers pass_stands %+v, want unknown: its newer result could not be placed", stood)
-	}
-	unplaced := standsAt(t, read, "k2", stray.Result.ID,
-		"an after-merge result the merged branch is stored as not carrying, with no default branch to ask",
-		model.CommitUnknown, false)
-	if unplaced.Reason != model.ReasonRepositoryUnreadable {
-		t.Fatalf("that result is unknown for %q, want %q", unplaced.Reason, model.ReasonRepositoryUnreadable)
+	comparedNothing(t, read, "k2", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
+	for _, result := range []recordedResult{merge, stray} {
+		unplaced := standsAt(t, read, "k2", result.Result.ID, "no GitHub reader", model.CommitUnknown, false)
+		if unplaced.Reason != model.ReasonRepositoryUnreadable {
+			t.Fatalf("that result is unknown for %q, want %q", unplaced.Reason, model.ReasonRepositoryUnreadable)
+		}
 	}
 }
 
-// A compare read GitHub failed to answer about the branch an issue merged into leaves the
-// result unknown, never at another commit. The branch is still there and GitHub is the one at
-// fault, so "the default branch does not carry it" is the whole of what the read learned, and
-// a reviewer shown a result placed elsewhere over a 500 can only refuse an approval that
-// nothing is wrong with. A base branch GitHub no longer holds is the other case, and places
-// the commit elsewhere where the default branch says no: that is
-// TestAfterMergeResultWithTheBaseBranchDeleted above, and telling the two apart is the whole
-// of this rule (delivery.BranchAnswer).
-//
-// The next read asks GitHub again rather than being answered from a hold: a failure of a
-// second's standing must not hold the branch every result of the issue is compared with for
-// five minutes. The default branch's own "no" is stored for that span, as every no is, so the
-// second read spends the base branch's call and no other.
-func TestAfterMergeResultIsUnknownWhenTheBaseBranchReadFails(t *testing.T) {
+// A failed compare against the default branch must not be cached as a negative result.
+func TestAfterMergeResultIsUnknownWhenTheDefaultBranchCompareFails(t *testing.T) {
 	t.Parallel()
 	var compares atomic.Int64
 	handler, database := resultsGitHubAnswering(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(base, _ string) (int, string) {
+		func(_, _ string) (int, string) {
 			compares.Add(1)
-			if base == "integration/x" {
-				return http.StatusInternalServerError, ""
-			}
-			return http.StatusOK, "diverged"
+			return http.StatusInternalServerError, ""
 		})
-	issue := issueInRepository(t, handler, "RESG", "acme/widgets", "A base branch GitHub failed on")
+	issue := issueInRepository(t, handler, "RESG", "acme/widgets", "A default-branch compare that GitHub failed")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
-	writeHeadOnBase(t, database, "acme/widgets", 49, headCommit, "merged", issue.Key, "integration/x")
+	writeKnownMergeOnBase(t, database, "acme/widgets", 49, headCommit, issue.Key, "main", mergeCommit)
 
 	stray := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", strayCommit, nil)))
 
 	before := compares.Load()
 	read := readResults(t, handler, issue.Key)
 	stands := standsAt(t, read, "k2", stray.Result.ID,
-		"an after-merge result whose base branch GitHub failed on", model.CommitUnknown, false)
+		"an after-merge result whose default-branch compare failed", model.CommitUnknown, false)
 	if stands.Reason != model.ReasonReadFailed {
 		t.Fatalf("that result is unknown for %q, want %q", stands.Reason, model.ReasonReadFailed)
 	}
@@ -2272,15 +2151,15 @@ func TestAfterMergeResultIsUnknownWhenTheBaseBranchReadFails(t *testing.T) {
 	if stood := checkOf(t, read, "k2").PassStands; stood.Answer != model.PassStandsUnknown {
 		t.Fatalf("the check answers pass_stands %+v, want unknown", stood)
 	}
-	if spent := compares.Load() - before; spent != 2 {
-		t.Fatalf("the first read made %d compare calls, want one for the base branch and one for the trunk", spent)
+	if spent := compares.Load() - before; spent != 1 {
+		t.Fatalf("the first read made %d compare calls, want one", spent)
 	}
 
 	before = compares.Load()
 	read = readResults(t, handler, issue.Key)
 	standsAt(t, read, "k2", stray.Result.ID, "the same result read again", model.CommitUnknown, false)
 	if spent := compares.Load() - before; spent != 1 {
-		t.Fatalf("the second read made %d compare calls, want the base branch's own: a failure holds nothing, and the trunk's no is stored", spent)
+		t.Fatalf("the second read made %d compare calls, want one: a failed compare is not cached", spent)
 	}
 }
 
@@ -4451,8 +4330,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		atMerge := record("k4", baseMergeCommit)
 		onIntegration := record("k4", integrationCommit)
 		onTrunk := record("k5", mergeCommit)
-		// The integration branch really landed on main. Its final head contains the work's
-		// merge, and each recorded result holds the merge required on its own branch.
+		// The landing proves the default_branch check, but is not an attributed merge of the issue.
 		landingMerge := strings.Repeat("f1", 20)
 		landingAt := time.Date(2026, time.November, 6, 7, 15, 8, 0, time.UTC)
 		if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, delivery.PullRequestHead{
@@ -4464,16 +4342,11 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		}
 		if _, err := rig.database.Pool.Exec(context.Background(), `
 			insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
-			values ('acme/widgets', $1, $2, true, $5), ('acme/widgets', $3, $4, true, $5)
-		`, integrationCommit, baseMergeCommit, mergeCommit, landingMerge, landingAt); err != nil {
+			values ('acme/widgets', $1, $2, true, $3)
+		`, mergeCommit, landingMerge, landingAt); err != nil {
 			t.Fatalf("store the fixture's commit-history facts: %v", err)
 		}
-		// GitHub names one pull request for the head: merged into integration/x, its merge commit
-		// baseMergeCommit, which no event told Dispatch of. A writer's read stores its head row and
-		// the merge commit's yes on integration/x (delivery.UpsertPullRequestHead), and measures the
-		// after_merge check against integration/x and then main. Two compare reads are left:
-		// integration/x carries integrationCommit and main carries mergeCommit. The merge commit is
-		// answered by the merge itself and costs no compare read.
+		// The new row's final head counts for k1; the side merge does not count for k4.
 		github.answersPulls(func(repo, sha string) string {
 			if sha != headCommit {
 				return `[]`
@@ -4485,7 +4358,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 				issue.Key+" the work", repo, baseMergeCommit, headCommit, repo, repo)
 		})
 		github.answersCompare(func(base, head string) string {
-			if (base == "integration/x" && head == integrationCommit) || (base == "main" && head == mergeCommit) {
+			if base == "main" && head == mergeCommit {
 				return "behind"
 			}
 			return "diverged"
@@ -4493,33 +4366,23 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 
 		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
 			pullAsks:    1,
-			compareAsks: 2,
-			// The head row and its attribution event, and three branch answers: the merge's own
-			// yes and the two compare reads'. A branch answer records no event at the base.
-			stored: storedRows{heads: 1, branches: 3, events: 1},
+			compareAsks: 1,
+			stored:      storedRows{heads: 1, branches: 2, events: 1},
 		})
 		for _, answered := range []struct {
 			who  string
 			read issueResults
 		}{{"the read-only read", readOnly.read}, {"the writer's read", writer.read}} {
-			if compared := checkOf(t, answered.read, "k4").ComparedWith; len(compared) != 2 ||
-				compared[0].Branch != "integration/x" || compared[1].Branch != "main" {
-				t.Fatalf("%s compared the after_merge check with %+v, want integration/x and then main", answered.who, compared)
-			}
+			comparedNothing(t, answered.read, "k4", model.ReasonNotMerged, model.PassStandsNo)
 			stands := standsAt(t, answered.read, "k1", atHead, answered.who+" of the merged head", model.CommitAtBasis, false)
 			if stands.Basis == nil || stands.Basis.PullRequest == nil || *stands.Basis.PullRequest != 50 {
 				t.Fatalf("%s stands the merged head at %+v, want pull request 50", answered.who, stands.Basis)
 			}
-			for _, branched := range []struct{ check, result, what, branch string }{
-				{"k4", atMerge, "the merge commit", "integration/x"},
-				{"k4", onIntegration, "a commit integration/x carries", "integration/x"},
-				{"k5", onTrunk, "a commit main carries", "main"},
-			} {
-				stands := standsAt(t, answered.read, branched.check, branched.result,
-					answered.who+" of "+branched.what, model.CommitAtBasis, false)
-				if stands.Basis == nil || stands.Basis.Branch != branched.branch {
-					t.Fatalf("%s stands %s at %+v, want the branch %s", answered.who, branched.what, stands.Basis, branched.branch)
-				}
+			standsAt(t, answered.read, "k4", atMerge, answered.who+" at the side merge", model.CommitOtherCommit, false)
+			standsAt(t, answered.read, "k4", onIntegration, answered.who+" on the side branch", model.CommitOtherCommit, false)
+			placed := standsAt(t, answered.read, "k5", onTrunk, answered.who+" at a commit of main", model.CommitAtBasis, false)
+			if placed.Basis == nil || placed.Basis.Branch != "main" {
+				t.Fatalf("%s stands the result at %+v, want branch main", answered.who, placed.Basis)
 			}
 		}
 	})

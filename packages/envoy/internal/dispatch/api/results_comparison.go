@@ -70,30 +70,13 @@ func (s *server) resultsNow() time.Time {
 // check of its parent. A child carrying part of a parent's requirement proves it with a check of
 // its own whose `serves` names that requirement.
 //
-// An `after_merge` check is compared with the branch the check's issue's newest merged pull
-// request merged into, and with the repository's default branch where the work has reached it,
-// and a result counts at a branch only at a commit whose history holds the merge of the work
-// there (R36; branchBases, results_merge.go's mergeOn): on the branch the pull request merged
-// into, its own merge commit, and on the default branch, where it merged into an integration
-// branch, the merge commit of the pull request that landed that branch there. So a commit of the
-// branch from before the merge is another commit. Each branch is named with that merge commit
-// (model.CheckBasis.MergeCommit), and the default branch is named only once the work has reached
-// it. A base branch GitHub no longer holds reads as "this commit is not on it" and never as
-// unknown, and the next branch decides (onNamedBranch). An issue Dispatch holds no merge of at
-// all, in its own repository or through a pull request it links, compares with nothing for
-// model.ReasonNotMerged.
+// An after_merge check needs the newest attributed or linked pull request that merged into
+// GitHub's default branch in each repository. A side-branch merge is not evidence of a merge
+// into the default branch, even when it is newer. A result must be on the default branch and
+// contain the selected merge. Where there is no eligible merge, the check reads not_merged.
 //
-// The merge's own commit goes on standing at the base branch after the branch is gone, because
-// Dispatch recorded it as on that branch when it recorded the merge
-// (delivery.UpsertPullRequestHead) and a yes is kept for good. In a repository that merges by
-// squash that commit never lands on the default branch at all, so without that record a result
-// at the merge commit would stand at no basis for ever once the base branch was deleted.
-//
-// A `default_branch` check is compared with the default branch of the check's issue's resolved
-// repository alone, whatever branch the pull request merged into, at the merge of the work there.
-// That is the whole of the difference between the two `when`s, and it is why a check that must
-// speak for the trunk is written `default_branch` rather than `after_merge`. Where the issue has
-// no merged pull request anywhere, every commit of the default branch counts.
+// A default_branch check can follow a side-branch merge to its landing on the default branch.
+// Where the issue has no merged pull request anywhere, every commit of the default branch counts.
 //
 // An issue whose work spans two repositories links the pull request it has in the second one,
 // and its merge there is the newest merged pull request its links name in that repository. Each
@@ -115,11 +98,10 @@ func (s *server) resultsNow() time.Time {
 // names model.ReasonRepositoryUnreadable, and every result of it is unknown: a `before_merge`
 // check whose repository the App cannot read, where nothing can have taught Dispatch that
 // commit's pull request, so "no head" is no evidence that the work has moved on; and a branch
-// check of a repository no read of this process ever named a default branch for whose issue
-// merged into no named branch either, where there is no branch at all to ask a stored answer
-// about. A branch check Dispatch can name a branch for goes on comparing with it while the
-// App cannot read the repository, since the stored answer is keyed by that name and a yes
-// stands for good (branchBases). Dispatch's own failed read is model.ReasonReadFailed for the
+// check of a repository no read of this process ever named a default branch for. A branch check
+// Dispatch can name a branch for goes on comparing with it while the App cannot read the
+// repository, since the stored answer is keyed by that name and a yes stands for good.
+// Dispatch's own failed read is model.ReasonReadFailed for the
 // same reason: the read of the merges of an issue, the resolve of the repository the check's
 // issue names at all (repositoryOf), and a read of the repository itself that failed for any
 // reason but the App not seeing it, a 5xx or a rate limit (delivery.RepositoryReadFailed), among
@@ -166,8 +148,9 @@ type comparisonReader struct {
 	gateHeads      *gateOpenHeads
 	headGeneration uint64
 	linkedBases    map[[3]string]comparison
-	linkedMerges   map[string]linkedMergesAnswer
+	linkedMerges   map[[2]string]linkedMergesAnswer
 	mergeSets      map[[2]string]mergeSet
+	defaultMerges  map[[2]string]mergeSet
 	merges         map[[3]string]mergeAnswer
 	holdAnswers    map[[3]string]delivery.HoldAnswer
 	readThroughs   map[[3]string]struct{}
@@ -379,21 +362,22 @@ type defaultBranchAnswer struct {
 func newComparisonReader(ctx context.Context, s *server, at string) *comparisonReader {
 	reader := &comparisonReader{
 		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: map[string]repositoryAnswer{},
-		defaults:     map[string]defaultBranchAnswer{},
-		bases:        map[comparisonKey]comparison{},
-		issueHeads:   map[string][]delivery.AttributedHead{},
-		docs:         map[string]checkapply.Doc{},
-		applying:     map[applyKey][]string{},
-		linkedBases:  map[[3]string]comparison{},
-		linkedMerges: map[string]linkedMergesAnswer{},
-		mergeSets:    map[[2]string]mergeSet{},
-		merges:       map[[3]string]mergeAnswer{},
-		holdAnswers:  map[[3]string]delivery.HoldAnswer{},
-		readThroughs: map[[3]string]struct{}{},
-		commits:      map[[3]string]delivery.BranchAnswer{},
-		fills:        &mergeTimeFills{},
-		askedPulls:   map[[2]string]bool{},
-		spellings:    map[string]string{},
+		defaults:      map[string]defaultBranchAnswer{},
+		bases:         map[comparisonKey]comparison{},
+		issueHeads:    map[string][]delivery.AttributedHead{},
+		docs:          map[string]checkapply.Doc{},
+		applying:      map[applyKey][]string{},
+		linkedBases:   map[[3]string]comparison{},
+		linkedMerges:  map[[2]string]linkedMergesAnswer{},
+		mergeSets:     map[[2]string]mergeSet{},
+		defaultMerges: map[[2]string]mergeSet{},
+		merges:        map[[3]string]mergeAnswer{},
+		holdAnswers:   map[[3]string]delivery.HoldAnswer{},
+		readThroughs:  map[[3]string]struct{}{},
+		commits:       map[[3]string]delivery.BranchAnswer{},
+		fills:         &mergeTimeFills{},
+		askedPulls:    map[[2]string]bool{},
+		spellings:     map[string]string{},
 		// Taken before any bases are read, so a completion it counts is in every one of them.
 		completionMark: s.commitPulls.Completions(),
 	}
@@ -409,13 +393,7 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 // between two packages that either could end without a compiler saying so.
 const noMergedBranch = ""
 
-// noDefaultBranchNamed is what delivery.Branches.DefaultBranchOf answers for a repository no
-// read of this process ever named a default branch for, which a deployment holding no App key
-// makes of every repository: that branch is no branch to compare with, and none to ask a
-// stored answer about either, since a branch_commits row is keyed by a name. The branch an
-// issue merged into is named from the database and stands in its place where there is one
-// (branchesIn). It is spelled like delivery.DefaultBranch and means the opposite of it, as
-// noMergedBranch does, so each is named where it is used.
+// Without a default branch name, Dispatch cannot use a pull request's base as a guess.
 const noDefaultBranchNamed = ""
 
 // answer fills in what one check compared its results with, where each of its results stands,
@@ -564,6 +542,7 @@ func (c *comparisonReader) clearHeadComparisons() {
 	clear(c.linkedBases)
 	clear(c.linkedMerges)
 	clear(c.mergeSets)
+	clear(c.defaultMerges)
 	clear(c.merges)
 	c.headGeneration = c.fills.generation
 }
@@ -572,10 +551,7 @@ func (c *comparisonReader) clearHeadComparisons() {
 // walks only the bases of the result's repository, not this served union (onNamedBranch).
 // With no known merge in the repositories the check counts, a failed discovery in one of them
 // marks the whole comparison (mergeUnread) and keeps every basis it names: the missed pull
-// request could be the merge that changes every branch's merge requirement. A check scoped to
-// the issue's own repository counts that repository alone, and every other check counts every
-// repository. An `after_merge` check of such an issue has no basis to keep, and reads
-// read_failed for the not_merged the missed merge could change.
+// request could supply the missing merge. Repository-scoped checks use only applicable work.
 func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.CheckBlock) comparison {
 	repo, answered := c.repositoryOf(ctx, check.IssueKey)
 	if !answered || repo == nil {
@@ -588,31 +564,10 @@ func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.C
 		if !strings.EqualFold(scope, *repo) {
 			return c.linkedBranchBases(ctx, check, scope)
 		}
-		set := c.mergesIn(ctx, check.IssueKey, *repo, false)
-		if !set.read {
-			return noBases(model.ReasonReadFailed)
-		}
-		merged := len(set.pulls) > 0
-		missed := !merged && c.discoveryFailedFor(check.IssueKey, scope)
-		var compared comparison
-		switch {
-		case !merged && check.When == checkWhenAfterMerge && missed:
-			compared = noBases(model.ReasonReadFailed)
-		case !merged && check.When == checkWhenAfterMerge:
-			compared = noBases(model.ReasonNotMerged)
-		default:
-			compared = c.branchesIn(ctx, check, *repo, false, merged)
-			if len(compared.bases) == 0 {
-				compared = noBases(c.nothingReason(ctx, check.IssueKey))
-			}
-		}
-		if missed {
-			compared.mergeUnread = model.ReasonReadFailed
-		}
-		return compared
+		return c.repositoryBranchBases(ctx, check, *repo, false)
 	}
-	own := c.mergesIn(ctx, check.IssueKey, *repo, false)
-	linked := c.linkedMerged(ctx, check.IssueKey)
+	own := c.mergesForCheck(ctx, check.IssueKey, *repo, false, check.When)
+	linked := c.linkedMerged(ctx, check.IssueKey, check.When)
 	if !own.read || len(own.pulls) == 0 && !linked.read {
 		return noBases(model.ReasonReadFailed)
 	}
@@ -626,12 +581,20 @@ func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.C
 		compared = noBases(model.ReasonNotMerged)
 	default:
 		compared = c.branchesIn(ctx, check, *repo, false, merged)
-		if len(compared.bases) == 0 {
+		if len(compared.bases) == 0 && check.When != checkWhenAfterMerge {
 			compared = noBases(c.nothingReason(ctx, check.IssueKey))
 			break
 		}
 		for _, repo := range linked.repos {
 			compared.linked = append(compared.linked, c.linkedBranchBases(ctx, check, repo).bases...)
+		}
+		if len(compared.bases) == 0 {
+			reason := c.nothingReason(ctx, check.IssueKey)
+			if len(compared.linked) == 0 {
+				compared = noBases(reason)
+			} else {
+				compared.unread = reason
+			}
 		}
 	}
 	if missed {
@@ -640,60 +603,64 @@ func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.C
 	return compared
 }
 
-// branchesIn chooses bases and their merge requirements in one repository. A default-branch
-// check with no merge anywhere needs no merge. A repository with only linked work has no own
-// merge to hold. An unordered set names its branches but never guesses their merge commits.
+func (c *comparisonReader) repositoryBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string, linked bool) comparison {
+	set := c.mergesForCheck(ctx, check.IssueKey, repo, linked, check.When)
+	if !set.read {
+		return noBases(model.ReasonReadFailed)
+	}
+	merged := len(set.pulls) > 0
+	missed := !merged && c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo))
+	if !merged && check.When == checkWhenAfterMerge {
+		if missed {
+			compared := noBases(model.ReasonReadFailed)
+			compared.mergeUnread = model.ReasonReadFailed
+			return compared
+		}
+		return noBases(model.ReasonNotMerged)
+	}
+	compared := c.branchesIn(ctx, check, repo, linked, merged)
+	if len(compared.bases) == 0 && compared.reason == "" {
+		compared = noBases(c.branchNothingReason(ctx, repo))
+	}
+	if missed {
+		compared.mergeUnread = model.ReasonReadFailed
+	}
+	return compared
+}
+
+// Where only linked work merged, the issue's own branch names no merge and cannot place a result.
 // Where the issue holds a known merge, a failed discovery in this repository leaves its
 // requirements unread, without discarding the known bases or changing the results of another
 // repository (onNamedBranch); with no known merge the caller marks the whole comparison instead.
 func (c *comparisonReader) branchesIn(ctx context.Context, check displaymodel.CheckBlock, repo string, linked, merged bool) comparison {
-	set := c.mergesIn(ctx, check.IssueKey, repo, linked)
+	set := c.mergesForCheck(ctx, check.IssueKey, repo, linked, check.When)
 	if !set.read {
 		return noBases(model.ReasonReadFailed)
 	}
 	defaultBranch, _ := c.defaultBranchIn(ctx, repo)
-	compared := comparison{bases: []model.CheckBasis{}}
+	compared := comparison{}
+	if defaultBranch == noDefaultBranchNamed {
+		return compared
+	}
 	if merged && c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo)) {
 		compared.unread = model.ReasonReadFailed
 	}
-	add := func(branch string, merge mergeAnswer) {
-		if branch == "" || slices.ContainsFunc(compared.bases, func(b model.CheckBasis) bool { return b.Branch == branch }) {
-			return
-		}
-		basis := model.CheckBasis{Kind: model.CheckBasisBranch, Branch: branch}
-		if linked {
-			basis.Repo = repo
-		}
-		if merge.state == mergeHeld {
-			basis.MergeCommit = merge.commit
-		}
-		compared.bases = append(compared.bases, basis)
-		compared.merges = append(compared.merges, merge)
-	}
+	merge := mergeAnswer{state: mergeAbsent}
 	switch {
 	case !merged:
-		add(defaultBranch, mergeAnswer{state: mergeNotAsked})
+		merge.state = mergeNotAsked
 	case len(set.pulls) == 0:
-		add(defaultBranch, mergeAnswer{state: mergeAbsent})
-	case !set.ordered:
-		if check.When == checkWhenAfterMerge {
-			for _, pull := range set.pulls {
-				add(pull.BaseRef, mergeAnswer{state: mergeUnknown})
-			}
-		}
-		add(defaultBranch, mergeAnswer{state: mergeUnknown})
+	case check.When == checkWhenAfterMerge:
+		merge = c.afterMergeOnDefault(ctx, set.pulls)
 	default:
-		if check.When == checkWhenAfterMerge {
-			branch := set.pulls[0].BaseRef
-			add(branch, c.mergeOn(ctx, check.IssueKey, repo, branch, linked))
-		}
-		if defaultBranch != "" {
-			merge := c.mergeOn(ctx, check.IssueKey, repo, defaultBranch, linked)
-			if check.When != checkWhenAfterMerge || merge.state != mergeAbsent {
-				add(defaultBranch, merge)
-			}
-		}
+		merge = c.mergeOn(ctx, check.IssueKey, repo, defaultBranch, linked)
 	}
+	basis := model.CheckBasis{Kind: model.CheckBasisBranch, Branch: defaultBranch, MergeCommit: merge.commit}
+	if linked {
+		basis.Repo = repo
+	}
+	compared.bases = []model.CheckBasis{basis}
+	compared.merges = []mergeAnswer{merge}
 	return compared
 }
 
@@ -717,7 +684,11 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 	if repo == nil {
 		return model.ReasonNoPullRequestOrBranch
 	}
-	switch _, read := c.defaultBranchIn(ctx, *repo); read {
+	return c.branchNothingReason(ctx, *repo)
+}
+
+func (c *comparisonReader) branchNothingReason(ctx context.Context, repo string) string {
+	switch _, read := c.defaultBranchIn(ctx, repo); read {
 	case delivery.RepositoryUnseen:
 		return model.ReasonRepositoryUnreadable
 	case delivery.RepositoryReadFailed:
@@ -1228,6 +1199,9 @@ func (c *comparisonReader) onNamedBranch(
 			!slices.ContainsFunc(compared.linked, namesRepository)
 		compared = c.linkedBranchBases(ctx, check, owner.linked)
 		if len(compared.bases) == 0 {
+			if compared.reason == model.ReasonNotMerged {
+				return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: owner.named}
+			}
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason, Repo: owner.named}
 		}
 		walked, named = owner.linked, owner.named
@@ -1778,12 +1752,7 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	return branch, read
 }
 
-// onBranch is delivery's answer about one commit of one branch, read once per read of the
-// results. The branch is named, since branchBases resolved the repository's default branch
-// before it named the bases, and the name is in the memo's key as any other branch's is: one
-// commit has as many answers as the branches asked about it — the two an `after_merge` and a
-// `default_branch` check of one issue ask, and the two an `after_merge` check itself asks of a
-// commit its base branch does not carry.
+// The repository, branch and commit identify one membership answer for this results read.
 //
 // The memo holds the answer's own kind, so a branch the App cannot see and a read that failed
 // reach the walk as the different things they are: one is "not on that branch", the other is

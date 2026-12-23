@@ -36,7 +36,7 @@ var _ = declareRoute(routeDecl{
 		"Without ?at=, a before_merge check with branches compares only with matching heads. A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. Branch names match exactly. " +
 		"If branch filtering leaves no heads, compared_nothing and pass_stands.reason are no_pull_request_on_branches. Repository scope is applied first: an empty ci_repo scope keeps no_pull_request_or_branch, repository_unreadable or read_failed instead. " +
 		"A before_merge check without branches compares only with the heads of pull requests on a branch that no check of the Verification document names, in any when, a branch counting as named only in the naming check's ci_repo repository where that check carries one; one that carries ci_repo uses that repository's heads alone. Where the issue has heads in its scope but none such, compared_nothing and pass_stands.reason are no_pull_request_on_branches. A check whose ci_repo is not a repository compares with nothing. This read answers a check that names no branch as it does any other. " +
-		"An after_merge check compares with branches only once the issue has an attributed or linked merge; the branch and merge rules are below. " +
+		"An after_merge check uses only attributed or linked merges into the repository's default branch. " +
 		"A default_branch check compares with the default branch alone. " +
 		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (the App cannot read the repository), read_failed and not_merged. " +
 		"Each check carries pass_stands {answer, roles, no_role, reason, subjects}. The answer is yes, no or unknown. " +
@@ -115,14 +115,12 @@ var _ = declareRoute(routeDecl{
 		"The repository name accepts letters, digits, " +
 		"periods, hyphens and underscores, but cannot be . or ... Links in the issue's own repository do not " +
 		"add a basis. Attribution alone selects pull requests in that repository.\n\n" +
-		"An after_merge check compares with nothing (not_merged) until the issue has an attributed or linked " +
-		"merge, unless a failed discovery leaves it read_failed (below). In each repository it names the base branch of the last merge. It names the default branch " +
-		"with a merge only if work reached that branch directly or via an integration branch. Dispatch " +
-		"selects the newest recorded integration landing whose final head contains the work's merge. Each " +
-		"branch names the merge required there when known. If only linked work merged, Dispatch names the " +
-		"issue's own default branch without a merge. No result in the issue's own repository can count there. " +
-		"If Dispatch cannot order the merges, it lists possible branches without guessing their merges. A " +
-		"result on one of those branches reads unknown.\n\n" +
+		"An after_merge check compares with the newest attributed or linked pull request that merged " +
+		"into each repository's default branch. Merges into other branches do not qualify. " +
+		"Until there is an eligible merge the check compares with nothing (not_merged), unless a failed " +
+		"read leaves it unknown. If only linked work merged, Dispatch names the issue's own default branch " +
+		"without a merge. No result in the issue's own repository can count there. If Dispatch cannot tell " +
+		"which merge qualifies or merged last, it does not guess the required merge.\n\n" +
 		"A default_branch check names only the default branch of each applicable repository. When the work " +
 		"has no merge, any commit on that branch can count unless a discovery failed (below). Once any attributed or linked work merged, a " +
 		"result must contain the work's merge on its repository's default branch. A known absent merge cannot " +
@@ -139,18 +137,16 @@ var _ = declareRoute(routeDecl{
 		"compared_nothing gives the reason a check has no bases. no_pull_request_or_branch means there is no " +
 		"basis to compare. repository_unreadable means the App cannot read the repository and Dispatch has no " +
 		"usable branch basis. read_failed means a Dispatch read failed. not_merged means an after_merge check " +
-		"has no attributed or linked merge.\n\n" +
+		"has no attributed or linked merge into a default branch.\n\n" +
 		"For a branch basis, the commit must be on the branch and meet its merge requirement. A commit holds " +
 		"a merge if that merge is an ancestor or the same commit. Equality needs no GitHub read. Branch " +
 		"membership alone does not place a result if a required merge is unknown or absent.\n\n" +
 		"Stored yes answers in branch_commits and commit_holds do not expire and remain usable without App " +
 		"access. Dispatch does not store a failed read as no. If a needed read fails, the commit is unknown. " +
-		"A known absent merge or an after_merge check without a merge needs no commit lookup. For an earlier " +
-		"after_merge branch only, a non-rate-limit 403 or a 404 means the branch does not carry the commit. " +
-		"Dispatch can then use the default branch. Other failures, including rate limits, server errors and " +
-		"canceled requests, leave the answer unknown if no branch places the commit. GitHub's 422 not_available to a " +
-		"compare read (a diff too long to generate) is no failure but its answer that the branch does not carry the " +
-		"commit, as ahead is, so where no other branch carries the commit the result reads other_commit, not unknown.\n\n" +
+		"A known absent merge or an after_merge check without a merge needs no commit lookup. " +
+		"Failed branch reads leave the answer unknown. GitHub's 422 not_available to a compare read " +
+		"(a diff too long to generate) means the branch does not carry the commit, as ahead does. " +
+		"The result reads other_commit, not unknown.\n\n" +
 		"The same 422 not_available answer applies when Branches.CommitHolds, called by comparisonReader.holds, " +
 		"reads whether a commit holds a merge. landingOf and the basis loop treat that commit as not holding " +
 		"the merge (mergeAbsent, BranchDoesNotCarry), not as unknown. A writer's read stores that answer in " +

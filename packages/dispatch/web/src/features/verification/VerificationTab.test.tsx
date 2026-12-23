@@ -450,7 +450,7 @@ test("a check no pull request applies to says why, and a scoped check names its 
   }
 });
 
-test("a check whose work has not merged says so", async () => {
+test("an after-merge check with no default-branch merge says so", async () => {
   const { getIssueResults, view } = renderTab(verification, [
     check("c-unmerged", [], {
       when: "after_merge",
@@ -465,7 +465,7 @@ test("a check whose work has not merged says so", async () => {
   };
   await screen.findByTestId("verification-checks");
   expect(screen.getByTestId("verification-check-compared-with").textContent).toBe(
-    "The work has no merge that Dispatch knows."
+    "Dispatch knows of no merge into a default branch."
   );
 });
 

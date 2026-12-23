@@ -186,14 +186,14 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		}
 	})
 
-	t.Run("6 an after_merge check whose commit a stored row places on the named branch", func(t *testing.T) {
+	t.Run("6 an after_merge check whose commit a stored row places on the default branch", func(t *testing.T) {
 		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROC", parityAfterMergeCheck)
-		pair.each(func(stack *parityStack) { recordMerge(t, stack.rig.database, parityRepo, 51, issue, "integration/x") })
+		pair.each(func(stack *parityStack) { recordMerge(t, stack.rig.database, parityRepo, 51, issue, "main") })
 		pair.github.answersCompare(func(base, head string) (int, string) {
 			switch {
-			case base == "integration/x" && head == integrationCommit:
+			case base == "main" && head == integrationCommit:
 				return http.StatusOK, "behind"
 			case base == integrationCommit && head == baseMergeCommit:
 				// integrationCommit holds the merge pull request 51 made (recordMerge).
@@ -202,24 +202,22 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			return http.StatusOK, "diverged"
 		})
 		pair.record(t, issue, "m1", integrationCommit)
-		// A writer's read asks GitHub whether integration/x carries the commit and whether the
-		// commit holds the merge, stores both yeses and puts the default-branch cache entry.
+		// A writer's read caches both branch membership and merge containment.
 		stored := pair.writersRead(t, issue, "the writer's read that stores the yes")
 		stored.calls(t, parityCompare, 2)
 		pair.clock.advance(time.Minute)
 
 		read := pair.read(t, issue, "the read of the stored yes")
-		standsAtBranch(t, read.writer, "m1", pair.writer.ids[0], "integration/x")
+		standsAtBranch(t, read.writer, "m1", pair.writer.ids[0], "main")
 		read.callsNone(t)
 	})
 
-	t.Run("7 an after_merge check on a branch not the default, held as unseen by another commit's refused compare read", func(t *testing.T) {
+	t.Run("7 an after_merge check does not compare against a deleted side branch", func(t *testing.T) {
 		t.Parallel()
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROD", parityAfterMergeCheck)
 		pair.each(func(stack *parityStack) { recordMerge(t, stack.rig.database, parityRepo, 52, issue, "integration/x") })
-		// integration/x is deleted, so GitHub answers every compare read against it 404. The merge
-		// never reached main, so the walk asks about no other branch (branchesIn).
+		// Neither the side branch nor a possible error from comparing against it should decide.
 		pair.github.answersCompare(func(base, head string) (int, string) {
 			if base == "integration/x" {
 				return http.StatusNotFound, ""
@@ -227,23 +225,11 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			return http.StatusOK, "diverged"
 		})
 		pair.record(t, issue, "m1", strayCommit)
-		// The hold is made by a writer's read, on every stack: its compare read of strayCommit
-		// against integration/x is refused, which holds that branch as unseen for
-		// delivery.BranchCommitStaleAfter (delivery.Branches.markUnseen).
-		held := pair.writersRead(t, issue, "the writer's read that holds integration/x as unseen")
-		held.calls(t, parityCompare, 1)
 		pair.record(t, issue, "m1", integrationCommit)
-		pair.clock.advance(time.Minute)
-
-		read := pair.read(t, issue, "the read inside the hold")
-		// strayCommit, whose read made the hold, and integrationCommit, which nothing stored
-		// places: the hold answers integration/x unseen for each with no call, so each walk ends
-		// unknown.
-		for index, name := range []string{"the writer's result whose read made the hold", "the writer's result no stored row places"} {
-			stands := standsAt(t, read.writer, "m1", pair.writer.ids[index], name, model.CommitUnknown, false)
-			if stands.Reason != model.ReasonReadFailed {
-				t.Errorf("%s is unknown for %q, want %q", name, stands.Reason, model.ReasonReadFailed)
-			}
+		read := pair.read(t, issue, "the read after a side-only merge")
+		comparedNothing(t, read.writer, "m1", model.ReasonNotMerged, model.PassStandsNo)
+		for _, id := range pair.writer.ids {
+			standsAt(t, read.writer, "m1", id, "a result with no default-branch merge", model.CommitOtherCommit, false)
 		}
 		read.calls(t, parityCompare, 0)
 	})
@@ -347,17 +333,13 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		read.calls(t, parityCompare, 1)
 	})
 
-	// onIntegrationBranch is the state of row 13: an after_merge check of an issue merged into
-	// integration/x, a branch that is not the repository's default, and two results on it. With
-	// unseen, GitHub refuses every compare read of that branch as unseen, which a writer's read
-	// holds as the pair's unseen hold; without it, GitHub answers that read, and a writer's read
-	// marks the pair seen (delivery's markSeen).
-	onIntegrationBranch := func(t *testing.T, unseen bool) (*parityPair, string) {
+	// Both results must have their own compare even when a previous read of main returned 404.
+	onDefaultBranch := func(t *testing.T, unseen bool) (*parityPair, string) {
 		t.Helper()
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROJ", parityAfterMergeCheck)
 		pair.each(func(stack *parityStack) {
-			recordMerge(t, stack.rig.database, parityRepo, 53, issue, "integration/x")
+			recordMerge(t, stack.rig.database, parityRepo, 53, issue, "main")
 			// The merge's own write stamps the yes it stores for its merge commit with the wall
 			// clock (delivery.UpsertPullRequestHead), so each stack's stamp is its own. recordMerge
 			// carries no EventAt, so the same write stamps the end of the pull request's open
@@ -374,7 +356,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			}
 		})
 		pair.github.answersCompare(func(base, head string) (int, string) {
-			if base == "integration/x" && unseen {
+			if base == "main" && unseen {
 				return http.StatusNotFound, ""
 			}
 			return http.StatusOK, "diverged"
@@ -384,15 +366,12 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		return pair, issue
 	}
 
-	t.Run("13 two results on one branch not the default, the first compare read refused as unseen", func(t *testing.T) {
+	t.Run("13 two results on the default branch, both compare reads refused", func(t *testing.T) {
 		t.Parallel()
-		pair, issue := onIntegrationBranch(t, true)
+		pair, issue := onDefaultBranch(t, true)
 
 		read := pair.read(t, issue, "the first read")
-		// The newer result's compare read of integration/x is refused, and the older result is
-		// answered unseen there with no call. The merge never reached main, so neither result is
-		// asked about main (branchesIn), and each walk ends unknown. That no hold stands
-		// afterwards is the read's own check of the server's in-process state.
+		// A refused compare against the default branch neither places the commit nor holds the branch.
 		for index := range 2 {
 			name := fmt.Sprintf("the writer's result %d", index)
 			stands := standsAt(t, read.writer, "m1", pair.writer.ids[index], name, model.CommitUnknown, false)
@@ -400,7 +379,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 				t.Errorf("%s is unknown for %q, want %q", name, stands.Reason, model.ReasonReadFailed)
 			}
 		}
-		read.calls(t, parityCompare, 1)
+		read.calls(t, parityCompare, 2)
 	})
 
 	// mergedIntoMain is the state of rows 14 and 15: an after_merge check of an issue merged into
@@ -566,8 +545,8 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			{"row 2's state", pushedPast},
 			{"row 9's state", refusedUnseen},
 			{"row 12's state", lapsedCache},
-			{"row 13's state", func(t *testing.T) (*parityPair, string) { return onIntegrationBranch(t, true) }},
-			{"row 13's branch with its compare read answered", func(t *testing.T) (*parityPair, string) { return onIntegrationBranch(t, false) }},
+			{"row 13's state", func(t *testing.T) (*parityPair, string) { return onDefaultBranch(t, true) }},
+			{"row 13's branch with its compare read answered", func(t *testing.T) (*parityPair, string) { return onDefaultBranch(t, false) }},
 		} {
 			t.Run(state.row, func(t *testing.T) {
 				t.Parallel()
@@ -869,12 +848,8 @@ func TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter(t *testing.T) {
 		second.calls(t, parityPulls, 0)
 	})
 
-	t.Run("2 a branch check's result at a linked pull request's merge commit, compared in that repository", func(t *testing.T) {
+	t.Run("2 a linked side merge learned through a result is not an after_merge basis", func(t *testing.T) {
 		t.Parallel()
-		// acme/tools#10 merged into integration/x as toolsMerge, and toolsHead was its head.
-		// parityRepo holds neither commit, and only integration/x carries toolsMerge. The branch
-		// is not acme/tools' default one, so the branch the read of the merge names is what
-		// places k4's result: a merge into main would name a branch the walk asks anyway.
 		const (
 			toolsHead  = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
 			toolsMerge = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
@@ -900,23 +875,15 @@ func TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter(t *testing.T) {
 		pair.github.namesLinkedPulls(toolsHead, parityLinkedPull(10, toolsHead, "integration/x", toolsMerge))
 
 		read := pair.read(t, issue, "the first read")
-		// The read-through of k1's result stores #10, merged, and the yes its merge commit is on
-		// integration/x, before any check is answered. k4 and k5 name their own repository's
-		// main and the acme/tools branch each counts the linked merge on as their bases, as
-		// TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepository
-		// reads them, and their results are walked in acme/tools: k4's is the merge commit
-		// integration/x carries by the stored yes, with no read, and the merge never reached
-		// acme/tools' main, so k5's is asked about no branch there.
+		// The read-through learns the pull request's final head, but its side-branch merge
+		// does not qualify for k4. The default_branch check still looks for a landing on main.
 		standsAtBasis(t, read.writer, "k1", pair.writer.ids[0], fmt.Sprintf("pull request 10 at %.7s of %s", toolsHead, parityLinkedRepo))
-		for check, want := range map[string][]string{
-			"k4": {"branch main", "branch integration/x of " + parityLinkedRepo},
-			"k5": {"branch main", "branch main of " + parityLinkedRepo},
-		} {
-			if bases := parityBases(checkOf(t, read.writer, check)); !slices.Equal(bases, want) {
-				t.Errorf("the writer's %s compared with %v, want %v", check, bases, want)
-			}
+		comparedNothing(t, read.writer, "k4", model.ReasonNotMerged, model.PassStandsNo)
+		standsAt(t, read.writer, "k4", pair.writer.ids[1], "a linked side merge", model.CommitOtherCommit, false)
+		want := []string{"branch main", "branch main of " + parityLinkedRepo}
+		if bases := parityBases(checkOf(t, read.writer, "k5")); !slices.Equal(bases, want) {
+			t.Errorf("the writer's k5 compared with %v, want %v", bases, want)
 		}
-		standsAtBasis(t, read.writer, "k4", pair.writer.ids[1], "branch integration/x of "+parityLinkedRepo)
 		offTrunk := standsAt(t, read.writer, "k5", pair.writer.ids[2], "the writer's result of k5", model.CommitOtherCommit, false)
 		if offTrunk.Repo != parityLinkedRepo {
 			t.Errorf("the writer's result of k5 is at another commit of %q, want of %s", offTrunk.Repo, parityLinkedRepo)

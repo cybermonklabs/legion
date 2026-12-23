@@ -264,11 +264,8 @@ func responseMessage(body []byte) string {
 	return answer.Message
 }
 
-// RepositoryAnswer is what Client.Repository reads of GitHub's answer about a repository: its
-// default branch, which a default-branch result's commit must be on and one of the two an
-// after-merge result's commit may be on (the other is the base branch its issue's pull request
-// merged into), the name GitHub gives it now, which a rename or a transfer changes and GitHub's
-// redirect from the old name answers, and whether it is a fork.
+// RepositoryAnswer is the repository metadata Dispatch reads when it needs GitHub's
+// current default branch, including when a repository was renamed or transferred.
 type RepositoryAnswer struct {
 	DefaultBranch string `json:"default_branch"`
 	FullName      string `json:"full_name"`

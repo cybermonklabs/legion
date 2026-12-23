@@ -24,12 +24,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"pull requests attributed to the issue, and those its external links name " +
 			"(https://github.com/<owner>/<repo>/pull/<n>) in a repository it does not resolve to, a linked one's head " +
 			"carrying that repository as repo (owner/name); for an after_merge check, " +
-			"merge_commit where Dispatch holds the work's merge on that branch, for the branch the " +
-			"issue's newest merged pull request merged into and the repository's default branch unless Dispatch knows " +
-			"the work has not reached it (with no merged pull request in that repository, its default branch alone; where Dispatch " +
-			"cannot tell which merged last, the merged ones' branches and the default branch); for a default_branch " +
-			"check the repository's default branch; a repository in which the issue links a merged pull request " +
-			"adds its own such branches after them, each carrying repo. " +
+			"the newest attributed or linked merge into each repository's default branch, with merge_commit " +
+			"where Dispatch can identify the merge; for a default_branch check the repository's default branch, " +
+			"including the merge that landed the work there where known. A linked repository basis carries repo. " +
 			"Repository applicability restricts every check class to that repository's actual heads or branches, " +
 			"including the merge required on a branch and the current deploy of a production or graph check. " +
 			"Names ignore case and strip one trailing .git. " +
@@ -39,7 +36,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue " +
 			"resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), " +
 			"read_failed (a read Dispatch makes did not answer), not_merged (an after_merge check whose issue " +
-			"Dispatch holds no merge of, in its own repository or through a linked pull request), " +
+			"Dispatch holds no attributed or linked merge into a default branch), " +
 			"or no_pull_request_on_branches (no pull request of the issue is on a branch a before_merge check applies to: " +
 			"one it names, or, for a check that names none, one that no check names; its pass_stands answers no " +
 			"with that reason). A branch name in branches matches in every repository " +
@@ -74,9 +71,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"Each result carries commit_stands " +
 			"(at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked " +
 			"repository is decided by that repository: a before_merge one by the pull request heads compared with, and " +
-			"an after_merge or default_branch one by that repository's branches (for after_merge the branch its merged " +
-			"linked pull request merged into, then its default branch unless Dispatch knows the work has not reached it). A basis in a linked repository carries it as " +
-			"repo, and an other_commit or unknown answer that repository decided names it as repo, so a reader can " +
+			"an after_merge or default_branch one by that repository's default branch and required merge. " +
+			"A linked basis, or an other_commit or unknown answer decided there, names that repository as repo, so a reader can " +
 			"tell it from the issue's own repository, which carries none. The basis of a pull request of a fork's " +
 			"parent that Dispatch read through the fork names the parent as repo, while its commit is the fork's, so a " +
 			"result recorded at that commit stands at it. Each result also carries check_words_moved, " +
