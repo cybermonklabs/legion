@@ -133,12 +133,14 @@ function specWith(quotes: readonly string[]): string {
   ].join("\n");
 }
 
-/** The cells of `wideTable(rows, columns, label)`, each row's words, its header row first. */
+/** The cells of `wideTable(rows, columns, label)`, each row's words, its header row first. Each
+ *  number is padded, so no cell's text begins another's and a cell cut short matches none. */
 function tableRows(rows: number, columns: number, label = "c"): string[][] {
+  const at = (index: number) => String(index + 1).padStart(3, "0");
   return [
-    Array.from({ length: columns }, (_, column) => `${label}${column + 1}`),
+    Array.from({ length: columns }, (_, column) => `${label}${at(column)}`),
     ...Array.from({ length: rows }, (_, row) =>
-      Array.from({ length: columns }, (_, column) => `r${row + 1}c${column + 1}`)
+      Array.from({ length: columns }, (_, column) => `r${at(row)}c${at(column)}`)
     ),
   ];
 }

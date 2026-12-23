@@ -176,10 +176,13 @@ function decisionQuestion(item: string): string {
  * Brings what the column was opened for - a comment's own mark, or a decision's card - into the
  * column's visible box by the least move (`leastMove`). A decision's card taller than the box
  * would come in with its top at the box's top and its question, which its block draws above it,
- * just out of view, so it comes in with that question (`question`) at the box's top instead. Only
- * the column is moved, so the focus stays where it was, and it is moved through `moveTheBox`, so
- * the document's landing correction, which watches this same column, reads the move as the page's
- * own rather than as the reader taking the column over (`features/doc/readers-place.ts`).
+ * just out of view, so it comes in with that question (`question`) at the box's top instead, but
+ * only where the card's top then still stands in the box: a question the box's height or more
+ * above the card would leave the card wholly below the box, and each later pass would aim at that
+ * question again, so the card comes in by its own top. Only the column is moved, so the focus
+ * stays where it was, and it is moved through `moveTheBox`, so the document's landing correction,
+ * which watches this same column, reads the move as the page's own rather than as the reader
+ * taking the column over (`features/doc/readers-place.ts`).
  */
 function bringIntoView(
   content: HTMLElement,
@@ -198,10 +201,11 @@ function bringIntoView(
   if (hiddenOnly && at.top < box.bottom && at.bottom > box.top) return;
   const asked =
     question === null || at.bottom - at.top <= box.height ? undefined : boxOf(content, question);
+  const aim = asked !== undefined && at.top - asked.top < box.height ? asked.top : undefined;
   // Rounded down, as `leastMove` rounds, so no fraction of the question stays above the box.
   moveTheBox(
     column,
-    asked === undefined ? leastMove(at.top, at.bottom, box) : Math.floor(asked.top - box.top)
+    aim === undefined ? leastMove(at.top, at.bottom, box) : Math.floor(aim - box.top)
   );
 }
 
@@ -386,7 +390,8 @@ function useDocumentAtBlock({
    *  decision's card is; a comment's mark is brought in whole. */
   inViewHiddenOnly: boolean;
   /** A decision's question, which its block draws above its card: a card taller than the
-   *  column's visible box comes in with this at the box's top rather than its own top. */
+   *  column's visible box comes in with this at the box's top rather than its own top, where the
+   *  card's top then still stands in the box (`bringIntoView`). */
   inViewQuestion: string | null;
   /** The document is drawn with no room (a retired one's current text, `RetiredContext`): its
    *  placement follows that drawing at once, with no settle and no read of the live text. */

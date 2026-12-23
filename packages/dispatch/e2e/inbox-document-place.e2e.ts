@@ -2344,11 +2344,14 @@ interface OpenMark {
 /** Records each Inbox open's measured mark (`TIMING_MARK.inboxOpen` with its `duration_ms`) the
  *  page sends from now, with what the column shows, read inside the page's own `addAction` call;
  *  answers the read of those sent while a given row was selected, of opens pressed since the
- *  watch began (`markPressedSince`). The selected row does not name a mark's open: an open pressed
- *  before, whose watch took its frame estimate, ends there when the next press stops that watch,
- *  so its mark can come after that press, under the pressed row. The page must have loaded with
- *  RUM configured (`enableOpenMarks`). */
-async function watchMarks(page: Page): Promise<(row: string) => Promise<OpenMark[]>> {
+ *  watch began (`markPressedSince`), or since `from`, a time on the page's clock taken before a
+ *  later press. The selected row does not name a mark's open: an open pressed before, whose watch
+ *  took its frame estimate, ends there when the next press stops that watch, so its mark can come
+ *  after that press, under the pressed row. The page must have loaded with RUM configured
+ *  (`enableOpenMarks`). */
+async function watchMarks(
+  page: Page
+): Promise<(row: string, from?: number) => Promise<OpenMark[]>> {
   await page.waitForFunction(() => {
     const rum: DatadogRum | undefined = Reflect.get(window, "DD_RUM");
     return rum?.getInitConfiguration() !== undefined;
@@ -2390,9 +2393,9 @@ async function watchMarks(page: Page): Promise<(row: string) => Promise<OpenMark
     };
     return performance.now();
   }, TIMING_MARK.inboxOpen);
-  return async (row) =>
+  return async (row, from = since) =>
     (await page.evaluate(() => Reflect.get(window, "__placeMarks") as OpenMark[])).filter(
-      (mark) => mark.row === row && markPressedSince(mark.at, mark.context, since)
+      (mark) => mark.row === row && markPressedSince(mark.at, mark.context, from)
     );
 }
 
@@ -4072,6 +4075,7 @@ test("a decision left by keyboard while its readiness is held draws nothing, its
     const asked = page.waitForRequest(firstReadiness);
     await selectInboxRow(page, first.row);
     await asked;
+    const nextFrom = await page.evaluate(() => performance.now());
     await keyTo(page, first.row, next.row);
     const pane = inboxPane(page);
     await expect(placedDecision(pane, next.blockId, next.askId)).toBeVisible();
@@ -4079,7 +4083,7 @@ test("a decision left by keyboard while its readiness is held draws nothing, its
       .poll(cancelled, { message: "the first decision's readiness read is cancelled" })
       .toBe(true);
     releaseFirst();
-    const mark = await onlyMark(() => marksOf(next.row));
+    const mark = await onlyMark(() => marksOf(next.row, nextFrom));
     await expect(pane.locator(`[data-inbox-decision="${first.askId}"]`)).toHaveCount(0);
     await expect(pane).not.toContainText(DECISION_QUESTION);
     expect(rooms()).toEqual([next.artifactId]);

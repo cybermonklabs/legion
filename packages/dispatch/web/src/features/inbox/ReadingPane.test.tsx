@@ -4660,6 +4660,22 @@ test("a decision that is the second block of its section, below the column's foo
   }
 });
 
+/** Draws the decision block under its section's heading, `rollout`, with the block's question as
+ *  the first block of its content, as the editor draws it: the fake editor fills no content hole. */
+function drawQuestionUnderHeading(inner: CreateEditor): CreateEditor {
+  return async (root, options) => {
+    const handle = await drawLiveAskBlock(SHIP_IT_BLOCK)(inner)(root, options);
+    const heading = globalThis.document.createElement("h2");
+    heading.dataset.blockId = "rollout";
+    heading.textContent = "Rollout";
+    root.prepend(heading);
+    const question = globalThis.document.createElement("p");
+    question.textContent = "Ship behind a flag?";
+    root.querySelector("[data-dispatch-ask-block] > [data-proof-block-content]")?.append(question);
+    return handle;
+  };
+}
+
 // A decision card taller than the column's visible box comes in with its block's question, which
 // stands above the card, at the box's top: brought in by its own top, the card would leave the
 // question just above the view. Laid out as the first of these rows, with the card 400 px tall and
@@ -4688,22 +4704,6 @@ test("a placed decision whose card is taller than the column is brought in with 
     }
     return real.call(this);
   });
-  // The fake editor fills no content hole, so the block's question is drawn into it here, as the
-  // editor draws it.
-  const drawQuestionUnderHeading: (inner: CreateEditor) => CreateEditor =
-    (inner) => async (root, options) => {
-      const handle = await drawLiveAskBlock(SHIP_IT_BLOCK)(inner)(root, options);
-      const heading = globalThis.document.createElement("h2");
-      heading.dataset.blockId = "rollout";
-      heading.textContent = "Rollout";
-      root.prepend(heading);
-      const question = globalThis.document.createElement("p");
-      question.textContent = "Ship behind a flag?";
-      root
-        .querySelector("[data-dispatch-ask-block] > [data-proof-block-content]")
-        ?.append(question);
-      return handle;
-    };
   const { runtime, view } = renderPane({
     ask,
     createEditor: drawQuestionUnderHeading,
@@ -4802,20 +4802,6 @@ test("in a column that keeps a band clear at its top, a decision card taller tha
     }
     return real.call(this);
   });
-  const drawQuestionUnderHeading: (inner: CreateEditor) => CreateEditor =
-    (inner) => async (root, options) => {
-      const handle = await drawLiveAskBlock(SHIP_IT_BLOCK)(inner)(root, options);
-      const heading = globalThis.document.createElement("h2");
-      heading.dataset.blockId = "rollout";
-      heading.textContent = "Rollout";
-      root.prepend(heading);
-      const question = globalThis.document.createElement("p");
-      question.textContent = "Ship behind a flag?";
-      root
-        .querySelector("[data-dispatch-ask-block] > [data-proof-block-content]")
-        ?.append(question);
-      return handle;
-    };
   const { runtime, view } = renderPane({
     ask,
     createEditor: drawQuestionUnderHeading,
@@ -4829,6 +4815,110 @@ test("in a column that keeps a band clear at its top, a decision card taller tha
     await waitFor(() => expect(view.container.querySelector(placedFooter(ask.id))).not.toBeNull());
     const scroller = screen.getByTestId("inbox-pane-scroller");
     await waitFor(() => expect(scroller.scrollTop).toBe(1960 - band));
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A question as long as the column is tall stands that far above its card: brought in with that
+// question at the column's top, a card taller than the column would stand wholly below its foot.
+// Laid out as the first of these rows, with the block's question 280 px tall and its top 300 px,
+// the column's height, above the card's.
+test("a placed decision whose card is taller than the column and whose question's top stands the column's height above the card's is brought in with its card's top at the column's top", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scroller = globalThis.document.querySelector<HTMLElement>(
+      '[data-testid="inbox-pane-scroller"]'
+    );
+    const scrolled = scroller?.scrollTop ?? 0;
+    if (this === scroller) return new DOMRect(0, 0, 400, 300);
+    if (this.matches('[data-block-id="rollout"]')) return new DOMRect(0, 1000 - scrolled, 400, 24);
+    if (this.matches("[data-dispatch-ask-block] > [data-proof-block-content] > :first-child")) {
+      return new DOMRect(0, 1700 - scrolled, 400, 280);
+    }
+    if (this.matches(`[data-dispatch-ask-block] [data-ask-card="${ask.id}"]`)) {
+      return new DOMRect(0, 2000 - scrolled, 400, 400);
+    }
+    return real.call(this);
+  });
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawQuestionUnderHeading,
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await earlyDecision(view.container);
+    await placeDecision({ runtime, view }, ask.id);
+    const card = view.container.querySelector(
+      `[data-dispatch-ask-block] [data-ask-card="${ask.id}"]`
+    );
+    if (card === null) throw new Error("the placed block draws no card");
+    await waitFor(() => expect(card.getBoundingClientRect().top).toBe(0));
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    readiness.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+// A card that draws its own wording holds the question itself and marks its block's frame
+// `data-ask-original`, which leaves the frame's content, the document's question in it, undrawn
+// (`styles.css`): a browser reads the box of what is undrawn as empty, at the window's top, so the
+// card comes in by its own top. Laid out as the first of these rows, with that question undrawn.
+test("a placed decision whose card is taller than the column and draws its own wording is brought in with its card's top at the column's top", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([ask]);
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scroller = globalThis.document.querySelector<HTMLElement>(
+      '[data-testid="inbox-pane-scroller"]'
+    );
+    const scrolled = scroller?.scrollTop ?? 0;
+    if (this === scroller) return new DOMRect(0, 0, 400, 300);
+    if (this.matches('[data-block-id="rollout"]')) return new DOMRect(0, 1000 - scrolled, 400, 24);
+    if (this.matches("[data-ask-original] > [data-proof-block-content] *")) {
+      return new DOMRect(0, 0, 0, 0);
+    }
+    if (this.matches(`[data-dispatch-ask-block] [data-ask-card="${ask.id}"]`)) {
+      return new DOMRect(0, 2000 - scrolled, 400, 400);
+    }
+    return real.call(this);
+  });
+  const drawOwnWording: (inner: CreateEditor) => CreateEditor =
+    (inner) => async (root, options) => {
+      const handle = await drawQuestionUnderHeading(inner)(root, options);
+      root.querySelector("[data-dispatch-ask-block]")?.setAttribute("data-ask-original", "");
+      return handle;
+    };
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawOwnWording,
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    await earlyDecision(view.container);
+    await placeDecision({ runtime, view }, ask.id);
+    const card = view.container.querySelector(
+      `[data-dispatch-ask-block] [data-ask-card="${ask.id}"]`
+    );
+    if (card === null) throw new Error("the placed block draws no card");
+    await waitFor(() => expect(card.getBoundingClientRect().top).toBe(0));
   } finally {
     view.unmount();
     rect.mockRestore();

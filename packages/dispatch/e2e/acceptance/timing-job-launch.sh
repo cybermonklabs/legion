@@ -353,7 +353,7 @@ status_read() {
     # a two-build Job's is gigabytes, and nothing after collection reads it here. The rest of the
     # stream is drained once tar has the record, so the store's exit is the store's own answer.
     gcloud storage cat "$base/artifacts.tar.gz" 2>"$err" |
-      { tar -xzO "${artifacts##*/}/$record" 2>/dev/null; cat >/dev/null; } |
+      { tar -xzOf - "${artifacts##*/}/$record" 2>/dev/null; cat >/dev/null; } |
       jq -e '.placement.endedAt | type == "string"' >/dev/null 2>&1
     local piped=("${PIPESTATUS[@]}")
     if ((piped[0] != 0)); then

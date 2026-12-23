@@ -670,8 +670,8 @@ export interface HolderAtMark {
 }
 
 /** A post of the result in view at the page's mark (`ResultSnapshot.posts`): its ID, and how many
- *  elements in it, in the page, a holder kind other than the byline's names: none where the post
- *  held its byline alone. */
+ *  elements in it are shown, demanded and hold its body's words or its deleted line: none where
+ *  the post held its byline alone. */
 export interface PostAtMark {
   readonly id: string;
   readonly body: number;
@@ -783,9 +783,9 @@ const POST_SELECTOR = "[data-inbox-thread-turn], [data-inbox-ask-reply]";
  * part `holders` names it by, all its words, whether it held the same words when it last went into
  * the page where it carries an Inbox open's identifier, the post it stands in (`post`, a
  * `POST_SELECTOR`), and whether it stands in an ask's question. It gives as well each post of the
- * result in view, with how many elements in it a holder kind other than the byline's names. It
- * reads the page alone. Serialized into the page, so it names nothing outside itself and its
- * arguments.
+ * result in view, with how many elements in it that are shown and demanded hold its body's words
+ * or its deleted line (the `markdown` and `deletion` holder kinds). It reads the page alone.
+ * Serialized into the page, so it names nothing outside itself and its arguments.
  */
 function installMarkHolders(
   page: Window & typeof globalThis,
@@ -819,7 +819,7 @@ function installMarkHolders(
   };
   const named = holders.map(({ selector }) => selector).join(", ");
   const body = holders
-    .filter(({ part }) => part !== "byline")
+    .filter(({ part }) => part === "markdown" || part === "deletion")
     .map(({ selector }) => selector)
     .join(", ");
   const markHolders = (target: string): Pick<ResultSnapshot, "holders" | "posts"> => {
@@ -860,7 +860,11 @@ function installMarkHolders(
         }),
       posts: [...posts]
         .filter((each) => shown(each))
-        .map((each) => ({ body: each.querySelectorAll(body).length, id: postOf(each) ?? "" })),
+        .map((each) => ({
+          body: [...each.querySelectorAll(body)].filter((held) => shown(held) && demanded(held))
+            .length,
+          id: postOf(each) ?? "",
+        })),
     };
   };
   Object.assign(page, { __markHolders: markHolders });

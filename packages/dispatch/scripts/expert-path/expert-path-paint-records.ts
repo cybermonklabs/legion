@@ -141,7 +141,10 @@ function readerAct(value: unknown): InboxOpenReaderAct | undefined {
 /** A page's record of why an Inbox open ended at a frame estimate, whole and as the page wrote
  *  it, or none: a record with any field out of its shape names nothing. Its lower bound's
  *  `kept_view` is its hold's (`KEPT_VIEW`), and the bound lies at or after the press and, where
- *  the caller has the mark's time from the press (`pressToMark`), at or before the mark. */
+ *  the caller has the mark's time from the press (`pressToMark`), at or before the mark. A `left`
+ *  that says a hold still held names one of the completion holds in its bound: a pass that got
+ *  past every hold (`target_unpainted`, `nothing_in_view`) held nothing back, and such an open
+ *  would leave the population. */
 export function projectMissedPaint(value: unknown, pressToMark?: number): MissedPaint | undefined {
   const raw = record(value);
   if (raw === undefined) return;
@@ -167,6 +170,9 @@ export function projectMissedPaint(value: unknown, pressToMark?: number): Missed
     // The page rounds the record's times to a tenth of a millisecond, and not the mark's.
     (pressToMark !== undefined && ms > Math.round(pressToMark * 10) / 10) ||
     (raw.left !== undefined && typeof holding !== "boolean") ||
+    (holding === true &&
+      (hold === INBOX_OPEN_INCOMPLETE.targetUnpainted ||
+        hold === INBOX_OPEN_INCOMPLETE.nothingInView)) ||
     (raw.reader_scroll !== undefined && scroll === undefined) ||
     (raw.reader_resize !== undefined && resize === undefined) ||
     (raw.ambiguous_scroll !== undefined && (ambiguous === undefined || limit === undefined))
