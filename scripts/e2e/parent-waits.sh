@@ -22,16 +22,27 @@ finish() {
 trap finish EXIT
 
 begin prerequisites
-require_test_pg_dsn go awk python3
+# A Bazel target hands the driver (LEGION_E2E_DRIVER, lib/live-daemon-proof.sh's header), and with
+# it the nats-server and loopbackhost, so the run builds no Go program and needs no go.
+if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
+  require_test_pg_dsn awk python3
+else
+  require_test_pg_dsn go awk python3
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-parent-waits-driver.XXXXXXXX")
 require_nats_server
 export LEGION_E2E_NATS_BIN=$nats_bin
 pass
 
 begin driver
-parent_waits_driver=$work/parent-waits.test
-build_daemon_driver "$parent_waits_driver" || fail "the driver did not build"
-note "built $parent_waits_driver with -tags e2e; every fresh-broker run uses it"
+if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
+  parent_waits_driver=$(runfile "$LEGION_E2E_DRIVER")
+  note "the caller built $parent_waits_driver with -tags e2e and handed it over; every fresh-broker run uses it"
+else
+  parent_waits_driver=$work/parent-waits.test
+  build_daemon_driver "$parent_waits_driver" || fail "the driver did not build"
+  note "built $parent_waits_driver with -tags e2e; every fresh-broker run uses it"
+fi
 pass
 
 begin released-child
