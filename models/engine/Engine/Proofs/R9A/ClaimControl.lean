@@ -6,7 +6,9 @@ namespace Engine.V7.Contracts.Proofs.R9A
 open Engine.V6 TimedFleet
 
 private def key : EscalationKey := ⟨0, 0⟩
-private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+private def row : Issue := {
+  row := ⟨.in_progress, true, ⟨2, 0⟩⟩
+  closeBasis := { issueRevision := 2, results := put (fun _ => none) ⟨0, 2⟩ (some .holds) } }
 private def request : V3.RequestKey := ⟨0, 0⟩
 private def decision : AuthoredDecision := ⟨0, 3, key, 0, request, ⟨0, 4⟩⟩
 private abbrev authorLabel : TimedFleet.Event := .base (.engine (.engine (.workDecided 4)))
@@ -37,9 +39,10 @@ private def accepted (merge : OpaqueMerge.State) : RuleRunner.State :=
   let w := world s
   let work := fun i => if i = 0 then put (w.dispatch.work 0) request (some decision.work) else w.dispatch.work i
   let dispatch := { w.dispatch with work, decided := put w.dispatch.decided 4 (some decision.work) }
-  wrap s answerLabel (s.fleet.afterBase answerLabel.project (s.fleet.fleet.applyWork
-    { s.fleet.fleet.work with engine := { s.fleet.fleet.engine with world := { w with dispatch } }
-                            replies := put s.fleet.fleet.workReplies 6 (some .committed) }))
+  let applied := { s.fleet.fleet.work with
+    engine := { s.fleet.fleet.engine with world := { w with dispatch } }
+    replies := put s.fleet.fleet.workReplies 6 (some .committed) }
+  wrap s answerLabel (s.fleet.afterBase answerLabel.project (s.fleet.fleet.applyWork applied))
 
 private def departed (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := accepted merge
@@ -108,7 +111,7 @@ private theorem acceptedEdge (merge : OpaqueMerge.State) :
   let s := queued merge
   let t := accepted merge
   have core : Move (world s) .dispatch (.workCommitted 4 decision) (world t) :=
-    .commitWork _ 4 decision _ row _ rfl rfl rfl rfl
+    .commitWork (world s) 4 decision _ row (put ((world s).dispatch.work 0) request (some decision.work)) rfl rfl rfl rfl
       ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ known => by cases known⟩ rfl rfl
   have actual : TimedFleet.Step s.fleet .dispatch answerLabel t.fleet :=
     .base _ _ _ _ (.work _ _ _ _ (.execute _ 6 duty _ rfl rfl core) trivial) trivial trivial
