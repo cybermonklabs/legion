@@ -58,6 +58,7 @@ tool_harness_test(
 
 harness_test(
     name = "size_ratchet_test",
+    size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "bazel",
@@ -68,7 +69,6 @@ harness_test(
         "size_ratchet.py",
         "size_ratchet_test.py",
     ],
-    size = "small",
 )
 
 # Job test-arm64: change-base.sh, the reader of change_base.bzl's repository, over scratch
