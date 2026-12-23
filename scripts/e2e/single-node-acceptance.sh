@@ -718,6 +718,7 @@ review_app_id=${SINGLE_NODE_REVIEW_APP_ID:-}
 review_app_secret=${SINGLE_NODE_REVIEW_APP_SECRET:-}
 [[ $implement_app_id =~ ^[1-9][0-9]*$ ]] && [[ $implement_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
   fail "SINGLE_NODE_IMPLEMENT_APP_ID and SINGLE_NODE_IMPLEMENT_APP_SECRET must name the implement App and its broker github-app secret"
+app_secrets=("$implement_app_secret")
 if [ "$scenario" = architect-a2 ]; then
   review_app_id=$implement_app_id
   review_app_secret=
@@ -725,10 +726,11 @@ else
   [[ $review_app_id =~ ^[1-9][0-9]*$ ]] && [[ $review_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
     fail "SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET must name the review App and its broker github-app secret"
   [ "$review_app_id" != "$implement_app_id" ] || fail "the review App must be another App than the implement App"
+  app_secrets+=("$review_app_secret")
 fi
 # No process the run starts inherits an App credential: the two broker secrets and their read
 # profiles, a review App key command or key, and every *PRIVATE_KEY* variable (lib/github-apps.sh).
-app_credential_unsets "$implement_app_secret" "$review_app_secret"
+app_credential_unsets "${app_secrets[@]}"
 refuse_leftovers legion-sna
 for tool in jq curl python3 tmux bun mise gh jj git docker agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 docker compose version >/dev/null 2>&1 || fail "docker compose is required"
