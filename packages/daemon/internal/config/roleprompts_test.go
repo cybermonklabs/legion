@@ -13,6 +13,7 @@ import (
 )
 
 func TestRolePromptFilesResolveAgainstTheConfiguration(t *testing.T) {
+	t.Parallel()
 	path := writeConfigFile(t, minimalFile+"role_prompt_files: {planner: planner.md, reviewer: reviewer.md}\n")
 	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleReviewer} {
 		file := filepath.Join(filepath.Dir(path), string(role)+".md")
@@ -26,7 +27,6 @@ func TestRolePromptFilesResolveAgainstTheConfiguration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Chdir(t.TempDir())
 	for _, load := range []func(string, func(string) string) (Config, error){Load, LoadForValidation} {
 		cfg, err := load(path, noEnv)
 		if err != nil {
