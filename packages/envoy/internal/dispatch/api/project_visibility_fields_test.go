@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -50,6 +51,8 @@ func TestProjectVisibilityFields(t *testing.T) {
 		{"metrics_count_the_closing_projects", metricsCountTheClosingProjects},
 		{"a_starting_server_answers_after_its_start_raise", aStartingServerAnswersAfterItsStartRaise},
 		{"a_refused_or_rolled_back_visibility_write_changes_nothing", aRefusedOrRolledBackVisibilityWriteChangesNothing},
+		{"restore_after_an_unread_write", restoreAfterAnUnreadWrite},
+		{"a_failed_start_raise_holds_every_answer", aFailedStartRaiseHoldsEveryAnswer},
 	} {
 		t.Run(subtest.name, func(t *testing.T) {
 			t.Parallel()
@@ -505,6 +508,90 @@ func aRefusedOrRolledBackVisibilityWriteChangesNothing(t *testing.T) {
 					answer.Closing, answer.VisibilityRevision, was.Closing, was.VisibilityRevision)
 			}
 		}
+	}
+}
+
+// A write's answer is a revision the process served, though nothing reads the project after it:
+// PRIV, private, is written public with no read after the write, then the rows are restored to the
+// snapshot taken while it was private, at the highest revision A's reads answered; A's next answers
+// read private, above the write's answer.
+func restoreAfterAnUnreadWrite(t *testing.T) {
+	f := newVisibilityFieldsFixture(t)
+	f.project(t, "PRIV")
+	f.makePrivate(t, "PRIV")
+	highest := map[string]int64{}
+
+	answers := f.answersOf(t, f.handler, "PRIV")
+	wantVisibility(t, "step 1", answers, model.ProjectPrivate)
+	noteHighest(highest, "PRIV", answers...)
+	snapshot := snapshotProjectRows(t, f.database)
+
+	before := highest["PRIV"]
+	target := "/api/v2/projects/PRIV/access"
+	if written, ok := visibilityAnswerOf(t, "step 2: PUT "+target+" of public as the owner",
+		f.send(t, http.MethodPut, target, map[string]any{"visibility": model.ProjectPublic}, accessOwner)); ok {
+		wantAbove(t, "step 2", []visibilityFieldsAnswer{written}, before, "the highest revision A answered for PRIV before the write")
+		noteHighest(highest, "PRIV", written)
+	}
+
+	before = highest["PRIV"]
+	restoreProjectRows(t, f.database, snapshot)
+	answers = f.answersOf(t, f.handler, "PRIV")
+	wantVisibility(t, "step 3", answers, model.ProjectPrivate)
+	wantAbove(t, "step 3", answers, before, "A's write answer, the highest revision A answered for PRIV before the restore")
+}
+
+// B, starting over rows restored below what A answered, answers no read of PRIV while each pass of
+// its start raise fails: AA, whose key sorts before PRIV's, holds a revision no raise can go above,
+// so each pass fails on AA before it reaches PRIV. Once AA's row is repaired, a pass succeeds, and
+// B's read answers PRIV above every revision A answered for it before the restore.
+func aFailedStartRaiseHoldsEveryAnswer(t *testing.T) {
+	f := newVisibilityFieldsFixture(t)
+	f.project(t, "AA")
+	f.project(t, "PRIV")
+	f.makePrivate(t, "PRIV")
+	highest := map[string]int64{}
+
+	noteHighest(highest, "PRIV", f.answersOf(t, f.handler, "PRIV")...)
+	snapshot := snapshotProjectRows(t, f.database)
+	wantAccess(t, "step 1: the owner's write of public on PRIV", f.send(t, http.MethodPut, "/api/v2/projects/PRIV/access",
+		map[string]any{"visibility": model.ProjectPublic}, accessOwner), http.StatusOK, apicode.Code{})
+	answers := f.answersOf(t, f.handler, "PRIV")
+	wantVisibility(t, "step 1", answers, model.ProjectPublic)
+	noteHighest(highest, "PRIV", answers...)
+	before := highest["PRIV"]
+	restoreProjectRows(t, f.database, snapshot)
+
+	// next_visibility_revision cannot go above the bigint ceiling, so every raise of AA fails
+	// until its row is repaired.
+	setVisibilityRevision(t, f.database, "AA", math.MaxInt64)
+	b := f.startServerB(t, true)
+	now := make(chan struct{})
+	close(now)
+	readTarget := "/api/v2/projects/PRIV/membership?person=" + accessFull
+	read := serveConcurrently(b, now, f.accountRequest(readTarget))
+	testwait.Span(t, 2*time.Second, "B holds its read inside its own process while each pass of its start raise fails on AA: "+
+		"the test reads no state of that hold, and the span covers two of the raise's one-second retries")
+	select {
+	case early := <-read:
+		t.Fatalf("step 2: B answered GET %s (%d %.400s) while each pass of its start raise failed on AA", readTarget, early.Code, early.Body.String())
+	default:
+	}
+
+	setVisibilityRevision(t, f.database, "AA", 1)
+	if answer, ok := visibilityAnswerOf(t, "step 3: B's GET "+readTarget, awaitResponse(t, read)); ok {
+		wantVisibility(t, "step 3", []visibilityFieldsAnswer{answer}, model.ProjectPrivate)
+		wantAbove(t, "step 3", []visibilityFieldsAnswer{answer}, before, "the highest revision A answered for PRIV before the restore")
+	}
+}
+
+// setVisibilityRevision writes key's visibility_revision alone, which fires no trigger.
+func setVisibilityRevision(t *testing.T, database *store.Store, key string, revision int64) {
+	t.Helper()
+	tag, err := database.Pool.Exec(context.Background(),
+		`update project_visibility_states set visibility_revision = $2 where project_key = $1`, key, revision)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("set %s's visibility_revision to %d: %d rows (%v), want its one state row", key, revision, tag.RowsAffected(), err)
 	}
 }
 
