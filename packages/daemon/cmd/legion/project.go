@@ -215,6 +215,35 @@ func boundCount(bound *int) string {
 	return strconv.Itoa(*bound)
 }
 
+func printFlowLines(w io.Writer, flow *api.FlowAdmission) {
+	if flow == nil {
+		return
+	}
+	for _, reading := range flow.Repositories {
+		target, limit := "unset", "off"
+		if reading.TargetHours != nil {
+			target = *reading.TargetHours + "h"
+		}
+		if reading.Limit != nil {
+			limit = strconv.Itoa(*reading.Limit)
+		}
+		fmt.Fprintf(w, "flow %s: %d in flight, %d delivered in 24h, target %s, limit %s, ",
+			reading.Repo, reading.InFlight, reading.Delivered, target, limit)
+		switch {
+		case len(reading.Reasons) != 0:
+			fmt.Fprintf(w, "unknown (%s)\n", strings.Join(reading.Reasons, ", "))
+		case reading.Holding && reading.Since != nil:
+			fmt.Fprintf(w, "holding since %s\n", reading.Since.Format(time.RFC3339))
+		case reading.Holding:
+			fmt.Fprintln(w, "holding")
+		case !flow.Holds:
+			fmt.Fprintln(w, "holds off")
+		default:
+			fmt.Fprintln(w, "not holding")
+		}
+	}
+}
+
 // p0AdmissionLine is `legion state`'s line for the P0 issues (C4 and C3 of dispatch://INFRA-5636):
 // how many P0 issues hold a slot, outside the cap, beside the slots in use and the cap, and the P0
 // bound in force, legion.yaml's and who set the live one and when. The daemon writes

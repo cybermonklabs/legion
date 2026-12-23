@@ -776,6 +776,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	if line := p0AdmissionLine(state.Admission); line != "" {
 		fmt.Fprintln(stdout, line)
 	}
+	printFlowLines(stdout, state.Admission.Flow)
 	if state.Admission.Rank != nil {
 		fmt.Fprintln(stdout, admissionRankLine(*state.Admission.Rank))
 	}
