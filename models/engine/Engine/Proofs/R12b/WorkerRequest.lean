@@ -7,24 +7,25 @@ open Engine.V6 Contracts TimedFleet
 private theorem workWritePreserves {row authority writer id payload before after req work}
     (wrote : V3.writeWork row authority writer id payload before = some after)
     (present : before req = some work) : after req = some work := by
-  unfold V3.writeWork at wrote
-  split at wrote
-  · cases old : before id with
+  by_cases allowed : row.basis.epoch = id.runEpoch ∧ authority = writer ∧ id.report = payload.report
+  · cases recorded : before id with
     | none =>
-      rw [old] at wrote
-      cases Option.some.inj wrote
+      have update : put before id (some payload) = after := Option.some.inj (by
+        simpa [V3.writeWork, allowed, recorded] using wrote)
+      subst after
       by_cases same : req = id
       · subst req
-        rw [old] at present
+        rw [recorded] at present
         cases present
-      · simpa only [put, ite_eq_right same] using present
+      · simpa [put, same] using present
     | some prior =>
-      rw [old] at wrote
-      split at wrote
-      · cases Option.some.inj wrote
+      by_cases same : payload = prior
+      · have unchanged : before = after := Option.some.inj (by
+          simpa [V3.writeWork, allowed, recorded, same] using wrote)
+        subst after
         exact present
-      · cases wrote
-  · cases wrote
+      · simp [V3.writeWork, allowed, recorded, same] at wrote
+  · simp [V3.writeWork, allowed] at wrote
 
 /-- Later Dispatch commits may add requests but cannot erase the request
 that authorized a worker whose first turn is still in flight. -/
@@ -37,8 +38,8 @@ theorem originalWorldRetainsWorkerRequest {s t : World} {p action issue req work
     by_cases same : issue = owed.key.issue
     · subst issue
       have saved := workWritePreserves check present
-      simpa only [ite_eq_left rfl] using saved
-    · simpa only [ite_eq_right same] using present
+      simpa using saved
+    · simpa [same] using present
 
 #print axioms originalWorldRetainsWorkerRequest
 
@@ -46,16 +47,19 @@ theorem originalFleetRetainsWorkerRequest {s t : Fleet.State} {p action issue re
     (step : Fleet.Step s p action t) (present : s.engine.world.dispatch.work issue req = some work) :
     t.engine.world.dispatch.work issue req = some work := by
   cases step <;> try exact present
-  case engine move _ _ => exact originalWorldRetainsWorkerRequest (V7.projectsWorldStep move) present
-  case admission move allowed _ =>
-    cases move <;> first | exact present | exact (show False from allowed).elim
-  case work move allowed =>
-    cases move <;> first
+  case engine => exact originalWorldRetainsWorkerRequest (V7.projectsWorldStep ‹V7.Step _ _ _ _›) present
+  case admission =>
+    expose_names
+    cases ‹Admission.Step _ _ _ _› <;> first | exact present | exact (show False from allowed).elim
+  case work =>
+    expose_names
+    cases ‹WorkStep _ _ _ _› <;> first
       | exact present
       | exact (show False from allowed).elim
-      | exact originalWorldRetainsWorkerRequest (by assumption) present
-  case terminal move allowed =>
-    cases move <;> first
+      | exact originalWorldRetainsWorkerRequest ‹Move _ _ _ _› present
+  case terminal =>
+    expose_names
+    cases ‹TerminalStep _ _ _ _› <;> first
       | exact present
       | exact (show False from allowed).elim
       | cases ‹TerminalCommit _ _ _› <;> exact present
@@ -97,8 +101,8 @@ private theorem fromGap {s t : RuleRunner.State} {p key id}
   cases step with
   | gap _ move _ _ _ _ =>
     cases move
-    have native : TimedFleet.Step s.fleet p (.worker key id) _ := by assumption
-    exact fromNative native
+    expose_names
+    exact fromNative (s := s) actual
 
 attribute [local simp] timedEvent RuleRunner.Event.capturedFleet RuleRunner.EligibilityVerdict.event NativeDuties.Event.timedEvent
 
@@ -131,7 +135,9 @@ theorem originalWorkerIntentRequested (r : Runner Original) (n : Nat) (key : Esc
       cases event <;> try simp at seen
       cases seen
       exact fromGap edge
-    case duties event => cases event <;> simp at seen
+    case duties event =>
+      cases event <;> try simp at seen
+      cases ‹NativeDuties.Duty› <;> simp at seen
     case dutyInput duty attempt => cases duty <;> simp at seen
 
 #print axioms originalWorkerIntentRequested
