@@ -174,7 +174,6 @@ type grantCall struct {
 	grant       brokertokens.Grant
 }
 
-// write is a write's call to repo with profile's grant, started by brokertokens.Call.
 func (w LandWrites) write(ctx context.Context, repo, profile string) (grantCall, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {

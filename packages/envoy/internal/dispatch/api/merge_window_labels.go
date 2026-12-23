@@ -7,13 +7,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// mergeWindowLabelsV2 is GET /api/v2/merge-window/labels's answer: the merge window's writes of
-// the merge-window:held label in the repository on the day, oldest first.
 type mergeWindowLabelsV2 struct {
 	Writes []mergeWindowLabelWriteV2 `json:"writes" nullable:"false"`
 }
 
-// mergeWindowLabelWriteV2 is one row of merge_window_label_writes.
 type mergeWindowLabelWriteV2 struct {
 	Number    int       `json:"number"`
 	Head      string    `json:"head"`
@@ -22,9 +19,6 @@ type mergeWindowLabelWriteV2 struct {
 	Outcome   string    `json:"outcome" enum:"written,absent,failed,unknown"`
 }
 
-// getMergeWindowLabels answers GET /api/v2/merge-window/labels: the rows of
-// merge_window_label_writes of repo written in the UTC day, by written_at and then id. It writes
-// nothing.
 func (s *server) getMergeWindowLabels(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

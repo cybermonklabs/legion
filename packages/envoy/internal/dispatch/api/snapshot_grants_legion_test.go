@@ -52,8 +52,6 @@ func TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 			if version == "v2" {
 				path = "/api/v2/issues/" + held + "?include=legion"
 			}
-			// stateOf is the state of held an answer of path holds: the whole body at /api/v1, and
-			// its legion member at /api/v2.
 			stateOf := func(t *testing.T, what string, body []byte) *wireLegionIssueState {
 				t.Helper()
 				raw := body
@@ -72,8 +70,6 @@ func TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 				}
 				return state
 			}
-			// The ask's detached work ends before the hook is armed, so the read it acts after is
-			// the reader's gate's and no other.
 			awaitBackgroundWrites(t, rig.served)
 			hook.armed.Store(true)
 			response := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), snapshotReader))

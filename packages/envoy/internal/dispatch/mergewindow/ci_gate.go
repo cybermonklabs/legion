@@ -38,32 +38,19 @@ var ErrHeldLabelAbsent = errors.New("the pull request holds no " + HeldLabel + "
 var ErrHeldLabelNotWritten = errors.New("the write of the " + HeldLabel + " label was not made")
 
 const (
-	// labelsAtOnce is the most label writes one repository's pass has open at once.
-	labelsAtOnce = 4
-	// defaultLabelBudget is a pass's label budget where Evaluator.LabelBudget is zero. The pass
-	// holds the merge-window lease while it writes, so a GitHub that does not answer must not hold
-	// the pass longer than a small part of PassInterval.
+	labelsAtOnce       = 4
 	defaultLabelBudget = 20 * time.Second
-	// labelWriteLife is how long a label write that a later write of its pull request followed is
-	// kept. The last write of each pull request stays: whether the window's own add stands is read
-	// from it when its repository leaves the CI gate.
-	labelWriteLife = 30 * 24 * time.Hour
+	labelWriteLife     = 30 * 24 * time.Hour
 )
 
-// labelBudget is what is left of one pass's label budget. pass makes one and hands it to each of
-// its label writes in turn (writeLabels), which spends it by the time its writes take.
 type labelBudget struct {
 	left time.Duration
 }
 
-// newLabelBudget is the label budget of one pass.
 func (e *Evaluator) newLabelBudget() labelBudget {
 	return labelBudget{left: cmp.Or(e.LabelBudget, defaultLabelBudget)}
 }
 
-// The outcomes the label journal keeps of a write (merge_window_label_writes.outcome). A failed
-// write certainly changed nothing (ErrHeldLabelNotWritten). One of unknown outcome ended with no
-// answer, a server error or no readable answer, so GitHub may have made it.
 const (
 	labelWritten = "written"
 	labelAbsent  = "absent"
@@ -71,10 +58,6 @@ const (
 	labelUnknown = "unknown"
 )
 
-// countedLabelWrite is the condition, on the journal row alias names, of a write that can be the
-// last write of a pull request's label (removeOwnLabels, PruneJournal): one GitHub took, and an add
-// of unknown outcome, which may have landed. A failed write changed nothing, and a remove of unknown
-// outcome may not have landed, so neither counts, and the window's own add before it stands.
 func countedLabelWrite(alias string) string {
 	return fmt.Sprintf("(%[1]s.outcome in ('%[2]s', '%[3]s') or %[1]s.outcome = '%[4]s' and %[1]s.action = 'add')",
 		alias, labelWritten, labelAbsent, labelUnknown)
@@ -95,8 +78,6 @@ func CheckCIGate(raw string) error {
 	return err
 }
 
-// parseCIGate holds each entry to repos only when listed; otherwise it checks that the entry could
-// belong to a valid list.
 func parseCIGate(raw string, repos []string, listed bool) ([]string, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
@@ -119,15 +100,10 @@ func parseCIGate(raw string, repos []string, listed bool) ([]string, error) {
 	return gated, nil
 }
 
-// gated is whether repo is a repository of the CI gate the evaluator writes labels of.
 func (e *Evaluator) gated(repo string) bool {
 	return e.Labels != nil && slices.ContainsFunc(e.CIGate, func(r string) bool { return strings.EqualFold(r, repo) })
 }
 
-// labelWrite is one write of HeldLabel: the pull request, the head the window judged, whether it
-// adds the label or removes it, the labels the snapshot held of it (nil where it read none), and
-// once sent, its outcome ("" while unsent) and the labels it holds after it, nil where that is not
-// known.
 type labelWrite struct {
 	number  int
 	head    string
@@ -144,11 +120,6 @@ func (w labelWrite) action() string {
 	return "remove"
 }
 
-// setLabels sets HeldLabel of each pull request of s, in a repository of the CI gate, to match its
-// decision at its head: a held verdict adds it, a free or unread one removes it. It compares each
-// decision with the labels s holds, so it also puts back what another writer changed, and a write
-// GitHub refused is sent again by the next pass. A pull request whose labels no read has read, one
-// with no decision at its current head, and one whose label already matches get no write.
 func (e *Evaluator) setLabels(ctx context.Context, lease *pgxpool.Conn, repo string, s Snapshot, decisions []decision, budget *labelBudget) {
 	if !e.gated(repo) {
 		return
@@ -170,10 +141,6 @@ func (e *Evaluator) setLabels(ctx context.Context, lease *pgxpool.Conn, repo str
 	e.writeLabels(ctx, lease, repo, writes, budget)
 }
 
-// setRecordedLabels is setLabels for a repository the pass does not judge, whose snapshot m.snapshot
-// is the input of the decisions the last judging pass recorded (merge_window_decisions): it sets
-// the labels to match those. Where the recorded decisions are of another input it writes nothing,
-// and the pass that judges this input sets them.
 func (e *Evaluator) setRecordedLabels(ctx context.Context, lease *pgxpool.Conn, m *member, budget *labelBudget) {
 	if !e.gated(m.repo) || m.fingerprint == "" || m.state.decided != m.fingerprint {
 		return
@@ -193,18 +160,12 @@ func (e *Evaluator) setRecordedLabels(ctx context.Context, lease *pgxpool.Conn, 
 	m.log.Error("dispatch: merge window: read the recorded decisions the held label follows", "error", err)
 }
 
-// removeOwnLabels removes, in each repository outside the CI gate, the label of each open pull
-// request whose last counted write (merge_window_label_writes, countedLabelWrite) was the window's
-// own add, and no other label. It reads the journal of the open pull requests alone, so the read
-// does not grow with the pull requests that closed; a closed one's label is removed once it opens
-// again. With no label writer it writes nothing, and says so once.
 func (e *Evaluator) removeOwnLabels(ctx context.Context, lease *pgxpool.Conn, budget *labelBudget) {
 	gated := make([]string, len(e.CIGate))
 	for i, repo := range e.CIGate {
 		gated[i] = strings.ToLower(repo)
 	}
 	log := e.log()
-	// The journal names each repository as DISPATCH_MERGE_WINDOW_REPOS does, lowercased.
 	rows, err := lease.Query(ctx, `select w.repo, w.number, w.head from pull_request_heads h
 		cross join lateral (select repo, number, head, action from merge_window_label_writes w
 			where w.repo = lower(h.repo) and w.number = h.number and `+countedLabelWrite("w")+` order by w.id desc limit 1) w
@@ -249,11 +210,6 @@ func (e *Evaluator) removeOwnLabels(ctx context.Context, lease *pgxpool.Conn, bu
 	}
 }
 
-// writeLabels sends writes of repo, labelsAtOnce at a time, within what is left of the pass's label
-// budget, and then journals each it sent with its outcome (merge_window_label_writes) and records
-// the labels GitHub answered it with as the pull request's facts, so the next snapshot holds them
-// before the reconcile reads them again. A write the budget left unsent is not journalled: the next
-// pass compares the labels again and sends it.
 func (e *Evaluator) writeLabels(ctx context.Context, lease *pgxpool.Conn, repo string, writes []labelWrite, budget *labelBudget) {
 	if len(writes) == 0 {
 		return

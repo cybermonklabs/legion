@@ -47,6 +47,7 @@ function unmintable(why: string) {
   };
 }
 
+// If this test fails because it is brittle, delete it.
 test("a send whose credential could not be minted says so once per session, naming why", async () => {
   const listener = stubListener();
   const lines: string[] = [];
@@ -164,6 +165,7 @@ test("a request that presents its broker token says nothing", async () => {
   expect(listener.authorizations[0]).toStartWith("DPoP ");
 });
 
+// If this test fails because it is brittle, delete it.
 test("a machine with no bearer and no broker route says which settings name neither", async () => {
   const listener = stubListener();
   const env: EnvoyEnvironment = { HOME: tempDir(), ENVOY_URL: listener.url };

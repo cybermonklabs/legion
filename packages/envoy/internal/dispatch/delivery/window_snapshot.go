@@ -16,12 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// everyProject is the visibility rule of the window's rank read: Dispatch's own process judges
-// the window and reads the issues of every project.
 func everyProject(string, bool) bool { return true }
 
-// windowIssueFactsQuery reads the status of every linked issue in $1. Only issues whose ranks
-// were read ($2) need their resolved priority, which the window carries for its readers.
 var windowIssueFactsQuery = `
 	with recursive subjects as (select unnest($2::text[]) as key), ` + refs.IssuePriorityTerms + `
 	select i.key, i.status = 'backlog', ` + refs.IssuePriorityResolved + `
@@ -29,10 +25,6 @@ var windowIssueFactsQuery = `
 	` + refs.IssuePriorityJoin + `
 	where i.key = any($1)`
 
-// windowClaimedHeads reads the open heads the gate places for an issue through the one rule the
-// bot's issue revision also digests (merge_bot_claimed_heads, migration 20261221220000): $1 the
-// repository, $2 the issue, $3 the broader attribution's open heads and $4 the requested pull
-// request.
 const windowClaimedHeads = `select c.repo, c.number, c.head_sha, h.head_ref, c.checked_at, c.event_at, c.in_repo
 	from merge_bot_claimed_heads($1, $2, $3::int[], $4) c
 	join pull_request_heads h on h.repo = c.repo and h.number = c.number
@@ -63,13 +55,10 @@ func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue stri
 	return heads, rows.Err()
 }
 
-// windowStore is what LoadWindowSnapshot and ReadWindowTail read from: anything that opens
-// transactions, a pool or a connection.
 type windowStore interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
 
-// windowSnapshotTx is LoadWindowSnapshot's and ReadWindowTail's transaction: read-only, REPEATABLE READ.
 var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}
 
 // LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types
@@ -217,9 +206,6 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 	return in
 }
 
-// withWindowApprovalCheck is pr, windowPullRequest's answer for p, in a repository in check mode
-// for check: with its approval check as that mode reads it (windowApprovalCheck), GitHub's run of
-// check at its head, or the check unread (mergewindow.UnreadApprovalCheck).
 func withWindowApprovalCheck(pr mergewindow.PullRequest, p WindowPullRequest, check mergewindow.ApprovalCheck) mergewindow.PullRequest {
 	run, unread := windowApprovalCheck(p, check)
 	if unread {
@@ -230,13 +216,6 @@ func withWindowApprovalCheck(pr mergewindow.PullRequest, p WindowPullRequest, ch
 	return pr
 }
 
-// windowIssueKey is the issue the window ranks p by: the issue its head row names, else, once a
-// read decided the row names none and no link's read is owed, the issue whose external link is its
-// own URL (linkedFrom). That issue stands in only where the attribution named none, as for a pull
-// request in a repository its issue does not resolve to, which the attribution never gives that
-// issue (attributionHeld): it never displaces the issue the attribution named. "" is none: the
-// snapshot takes it as no issue once a read decided the row (mergewindow.BuildSnapshot), and as
-// not read where no read has or where a link's read is owed, never as the linking issue.
 func windowIssueKey(p WindowPullRequest) string {
 	switch {
 	case p.Head.IssueKey != nil:
@@ -250,7 +229,6 @@ func windowIssueKey(p WindowPullRequest) string {
 func dispatchClaimKey(body string) string {
 	for line := range strings.SplitSeq(body, "\n") {
 		key, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "Dispatch: ")
-		// A project key is at most ten bytes and an issue number is a PostgreSQL integer.
 		if ok && key != "" && len(key) <= 21 && issueKeyCandidate.FindString(key) == key {
 			return key
 		}
@@ -258,12 +236,6 @@ func dispatchClaimKey(body string) string {
 	return ""
 }
 
-// windowPullRequest is one pull request ReadWindow read, as the window judges it: its standing
-// approvals, each with the time it was given, each writer whose latest opinion asks for changes,
-// its facts at the head they were read at (none, and its state unread, where no facts row is),
-// GitHub's mergeable answer and review decision at its head, its check results, and its stack as
-// selected by ReadWindow. Only the selected layer keeps a HeadRef. Review mode holds no
-// approval-check unread mark; withWindowApprovalCheck adds the check-mode evidence separately.
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr := mergewindow.PullRequest{
 		Number: p.Head.Number, Head: p.Head.HeadSHA, StoredHeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef,
@@ -294,8 +266,6 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
 	}
-	// A stack read at the head and base is known; one GitHub answered with a number and no trunk
-	// is a stack the window cannot place, and so not known.
 	pr.StackKnown = f.StackHead == p.Head.HeadSHA && f.StackBase == p.Head.BaseRef && (f.StackNumber == nil) == (f.StackBaseRef == nil)
 	if pr.StackKnown && f.StackNumber != nil {
 		pr.Stack = &mergewindow.StackPlace{Number: *f.StackNumber, Trunk: *f.StackBaseRef}

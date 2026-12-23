@@ -10,6 +10,8 @@ go_library(
         "checkrun.go",
         "ci_gate.go",
         "codeowners.go",
+        "completion.go",
+        "completion_rank.go",
         "decisions.go",
         "evaluator.go",
         "evaluator_state.go",
@@ -89,6 +91,7 @@ go_test(
         "publisher_test.go",
         "queue_hold_test.go",
         "queue_stay_test.go",
+        "queuecap_completion_test.go",
         "queuecap_giveway_test.go",
         "queuecap_pass_test.go",
         "queuecap_setting_test.go",
@@ -116,8 +119,6 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
-    # TestTheHeldLabelIsTheLabelCIReads reads the CI files that name the held label, so a change to
-    # any of them selects it.
     data = glob(["testdata/**"]) + [
         "//:.github/workflows/ci.yaml",  # keep
         "//.github/scripts:ci-targets/gate.py",  # keep
@@ -128,6 +129,7 @@ go_test(
     services = ["postgres"],
     # CI can place each shard separately without raising the per-binary PostgreSQL test limit.
     shards = 4,  # keep
+    tools = ["git"],
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/githubrate",
@@ -172,6 +174,7 @@ go_test_part(
         anchored(CHECK_STATES_TESTS),
     ],
     data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
+    tools = ["git"],
 )
 
 # The script mergewindowtest's Run and NewOrigin run, which that library holds in its data for

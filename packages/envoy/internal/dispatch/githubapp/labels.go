@@ -51,7 +51,6 @@ func issueLabelsPath(owner, repo string, number int) string {
 	return RepoPath(owner, repo) + "/issues/" + strconv.Itoa(number) + "/labels"
 }
 
-// labelNames is the names of the labels GitHub answered.
 func labelNames(answer []byte) ([]string, error) {
 	var labels []struct {
 		Name string `json:"name"`

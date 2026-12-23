@@ -8,9 +8,6 @@ import (
 
 func init() { addTourSteps("merge-window", mergeWindowTourSteps) }
 
-// mergeWindowTourSteps reads the decision journal of a day holding one decided event, and the
-// label journal of a day holding one write, so the tour's contract holds their members to the
-// committed document.
 func mergeWindowTourSteps() []tourStep {
 	day := func(t *testing.T, tour *routeTour) tourRequest {
 		seedExec(t, tour.database, "a decided merge window event", `insert into merge_window_events
