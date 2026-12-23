@@ -1592,6 +1592,28 @@ def WorkerFailureAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n 
       ((Seen r n (.timeout attempt) ∧ (fleet (r.state (n + 1))).engine.failures attempt = some .firstTurnTimedOut) ∨
        (Seen r n (.runtimeRefused attempt) ∧ (fleet (r.state (n + 1))).engine.failures attempt = some .runtimeRefused))))
 
+/-- Cancelling an authored ask settles that action without publishing the ask.
+The source stamp and the later drain address must name the very same ask. -/
+def AskDrainCancellation (origin before after : RuleRunner.State) (issue : IssueId) (id : Nat) : Prop :=
+  let address : NativeDrain.Addr := (.personAsk, id)
+  let source := origin.native.drain.ledger origin.fleet issue
+  let drain := before.native.drain.ledger before.fleet issue
+  let disposition := after.native.drain.ledger after.fleet issue
+  ∃ ask row old target,
+    let stamp : OpaqueModeDrain.Effect := ⟨id, .personAsk, NativeDrain.issueMode row, row.modeEpoch⟩
+    (world origin).agents.personAskIntents id = some ask ∧
+    (world before).agents.personAskIntents id = some ask ∧ ask.key.issue = issue ∧
+    (world origin).dispatch.issues issue = some row ∧ ask.key = row.key issue ∧
+    source.effects address = some stamp ∧ drain.effects address = some stamp ∧
+    drain.receipts address = none ∧ (world before).dispatch.personAsks id = none ∧
+    drain.phase = .draining old target ∧ stamp.epoch < drain.epoch ∧
+    drain.dispositions address = none ∧ disposition.epoch = drain.epoch ∧
+    disposition.phase = drain.phase ∧ disposition.dispositions address = some .cancelled
+
+def AskCancellationAt {rules : Rules} (r : Runner rules) (origin n : Nat) (issue : IssueId) (id : Nat) : Prop :=
+  r.owner n = .dispatch ∧ r.event n = .drain (.cancel issue (.personAsk, id)) ∧
+  AskDrainCancellation (r.state origin) (r.state n) (r.state (n+1)) issue id
+
 def DispositionAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n : Nat)
     (issue : IssueId) (action : ActionId) : ActionDisposition → Prop
   | .committed => b.actionReceipt n issue action
@@ -1603,8 +1625,10 @@ def DispositionAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n : 
       ((timed (r.state (n + 1))).current req.key →
         ∃ next, (timed (r.state (n + 1))).refusalDuties (.terminal id) = some next ∧ next.key = req.key)
   | .failed => ∃ req attempt, action = .worker req ∧ WorkerFailureAt r b origin n issue req attempt
-  | .cancelled => ∃ req work, action = .worker req ∧
-      (world (r.state origin)).dispatch.work issue req = some work ∧ b.cancelledStart n work.worker
+  | .cancelled =>
+      (∃ req work, action = .worker req ∧
+        (world (r.state origin)).dispatch.work issue req = some work ∧ b.cancelledStart n work.worker) ∨
+      ∃ id, action = .ask id ∧ AskCancellationAt r origin n issue id
   | .obsolete => ∃ key, ActionScope (r.state origin) issue key action ∧ IssueReplaced r n key
 
 def RecoveryRecords {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
