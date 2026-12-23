@@ -117,6 +117,7 @@ type connectOpts struct {
 	credentialAdmitted func()
 	startClock         startClock
 	startCheck         func(*Client) error
+	sendCheck          sendCheck
 	closedHook         func()
 	closeSettleBound   time.Duration
 	// clock is WithClock's clock and dialClock WithDialClock's, each clock.Real once
@@ -687,6 +688,30 @@ func WithStartCheck(check func(*Client) error) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startCheck = check })
 }
 
+// WithSendCheck has the client hand check each stored write to stream it is about to send, a key
+// write, a conditional write (subject_messages.go) and each message of an atomic batch, with the
+// write's subject and its headers as it sends them, its expectations and a batch's headers among
+// them. A write check answers an error for is not sent: the call returns that error, and a batch
+// any of whose messages check refuses sends none of them. The catch-up service holds the writes of
+// its context records' bucket to their header bounds this way.
+func WithSendCheck(stream string, check func(subject string, header map[string][]string) error) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.sendCheck = sendCheck{stream: stream, check: check} })
+}
+
+// sendCheck is WithSendCheck's check of the stored writes to stream, none where check is nil.
+type sendCheck struct {
+	stream string
+	check  func(subject string, header map[string][]string) error
+}
+
+// allows is check's answer for msg, a write to stream, nil where the client checks no write of it.
+func (c sendCheck) allows(stream string, msg *nats.Msg) error {
+	if c.check == nil || stream != c.stream {
+		return nil
+	}
+	return c.check(msg.Subject, msg.Header)
+}
+
 type subscriptionTransport uint8
 
 const (
@@ -904,6 +929,9 @@ type Client struct {
 	// conditionalSends, when set, keeps the client's reads and hands each conditional write it sends
 	// to a test's record (RecordConditionalSendsForTest). It is nil outside tests.
 	conditionalSends atomic.Pointer[sendRecorder]
+	// sendCheck is WithSendCheck's check of each stored write to one stream before it is sent. It
+	// is set before the client connects and never changed.
+	sendCheck sendCheck
 	// closedHook, when not nil, runs at the start of onClosed, before the recovery a close starts.
 	// It is nil outside tests: a test sets it (WithClosedHook, export_test.go) to hold the work a
 	// close sets off, so a caller that returned before that work ran is caught reading too early.
@@ -1461,6 +1489,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
+		sendCheck:                   opts.sendCheck,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
 	}

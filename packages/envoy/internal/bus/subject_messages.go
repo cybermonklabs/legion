@@ -390,11 +390,15 @@ func (c *Client) publishIfLast(ctx context.Context, stream string, msg SubjectWr
 // ErrStreamRefused), ErrUnacknowledged for a send under a live ctx
 // that drew no answer, ErrReconnecting for a send nats.go refused while it reconnects, ErrTooLarge
 // for a message past the server's max payload, which nats.go refuses before it sends anything
-// (Client.refused), and ErrNoStreamResponder where no stream answers the subject. ctx bounds the
-// send and its acknowledgement, and the send runs beside the caller's wait (Bounded), since
-// nats.go's wait for its connection lock is one ctx cannot end; one carrying no deadline is bounded
-// by the client's request wait (jetStreamWait).
+// (Client.refused), and ErrNoStreamResponder where no stream answers the subject; a write the
+// client's WithSendCheck refuses is that check's error, and nothing is sent. ctx bounds the send and
+// its acknowledgement, and the send runs beside the caller's wait (Bounded), since nats.go's wait
+// for its connection lock is one ctx cannot end; one carrying no deadline is bounded by the client's
+// request wait (jetStreamWait).
 func (c *Client) storeOnce(ctx context.Context, stream string, msg *nats.Msg, named func(error) error) (StoredAck, error) {
+	if err := c.sendCheck.allows(stream, msg); err != nil {
+		return StoredAck{}, named(err)
+	}
 	conn, err := c.liveConnection()
 	if err != nil {
 		return StoredAck{}, named(err)

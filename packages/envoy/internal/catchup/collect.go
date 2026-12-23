@@ -623,7 +623,7 @@ func (p *collectionPass) headDue(ctx context.Context, conn *bus.Client, a *colle
 // key, and the revision and stored time of each key the scan found older than deleteAge, and decides
 // from those reads alone. A head newer than the one proved is proved by its own record or by the last
 // sourced revision, else the context is left. Each needed key the scan found older than refreshAge
-// is stored again (storeFenced) only while the head holds the revision decided from; each unneeded
+// is stored again (storeKeyAgain) only while the head holds the revision decided from; each unneeded
 // key whose revision is the scan's and whose stored time read again is older than deleteAge is
 // chosen. It writes the collection record, conditional on the head's revision, as a settling write,
 // and deletes the chosen keys, each conditional on the revision it read again. A refused record, a
@@ -681,7 +681,7 @@ func (p *collectionPass) collectOne(ctx context.Context, a *collection) error {
 			if !storeAgain {
 				continue
 			}
-			if err := s.storeFenced(ctx, conn, a.sid, a.cid, k.key, nil, p.c.refreshAge, h.revision); err != nil {
+			if err := p.storeKeyAgain(ctx, conn, a, k, h); err != nil {
 				return fmt.Errorf("store again the needed key %s: %w", k.key, err)
 			}
 			continue
@@ -729,6 +729,45 @@ func (p *collectionPass) collectOne(ctx context.Context, a *collection) error {
 	if dropHead {
 		a.recorded, a.state = &recorded, collectionRecorded
 	}
+	return nil
+}
+
+// storeKeyAgain stores again k, a key of a that its head h needs, while the head key, read at the
+// leader, still holds h's revision, the one the step decided from: the bytes a read of the key at
+// the leader finds, conditional on the revision that read finds, on the key's own subject
+// (bus.Client.PublishIfLastSubjectSequence), with contextHeadHeader naming the head key's subject
+// and no expectation of the head, since a key under <ckey> names its head only in its stored
+// headers. A key that holds no value, or one no older than refreshAge, is left. A head at another
+// revision, and a store refused or unacknowledged, end the attempt on the context, and the next
+// pass starts it again at the first step.
+func (p *collectionPass) storeKeyAgain(ctx context.Context, conn *bus.Client, a *collection, k collectedKey, h head) error {
+	s := p.c.s
+	headKey, err := native.ContextHeadKeySubject(a.sid, a.cid)
+	if err != nil {
+		return err
+	}
+	now, err := s.readHead(ctx, conn, a.sid, a.cid)
+	if err != nil {
+		return err
+	}
+	if now.revision != h.revision {
+		return fmt.Errorf("the head at %d, after the %d the step decided from: %w", now.revision, h.revision, errHeadMoved)
+	}
+	msg, held, err := s.keyValue(ctx, conn, contextRecordsStream, k.subject)
+	if err != nil {
+		return fmt.Errorf("read the key %s again: %w", k.key, err)
+	}
+	if !held || s.now().Sub(msg.Time) <= p.c.refreshAge {
+		return nil
+	}
+	s.hooks.bucketWrites(ctx, k.subject)
+	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+	defer cancel()
+	write := bus.SubjectWrite{Subject: k.subject, Header: map[string][]string{contextHeadHeader: {headKey}}, Data: msg.Data}
+	if _, err := conn.PublishIfLastSubjectSequence(attempt, contextRecordsStream, write, "", msg.Sequence); err != nil {
+		return err
+	}
+	s.hooks.bucketStored(ctx, k.subject)
 	return nil
 }
 

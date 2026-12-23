@@ -69,7 +69,8 @@ type batchAnswer struct {
 // it wrote. A batch that ends before its commit, ctx's end among them, leaves an open batch that the
 // stream drops once its batch timeout passes, 10 seconds in nats-server v2.15.4, with nothing
 // stored. The client holds at most maxOpenBatches batches open at once, and a further one waits for
-// one of them to end, or for ctx's end.
+// one of them to end, or for ctx's end. A batch a message of which the client's WithSendCheck
+// refuses is that check's error, and no message of it is sent.
 func (c *Client) PublishBatch(ctx context.Context, stream string, msgs []BatchMessage) ([]uint64, error) {
 	id := nuid.Next()
 	named := func(err error) error {
@@ -101,6 +102,9 @@ func (c *Client) PublishBatch(ctx context.Context, stream string, msgs []BatchMe
 			header.Set("Nats-Batch-Commit", "1")
 		}
 		batch[i] = &nats.Msg{Subject: msg.Subject, Header: header, Data: msg.Data}
+		if err := c.sendCheck.allows(stream, batch[i]); err != nil {
+			return nil, named(err)
+		}
 	}
 	release, err := c.openBatch(ctx)
 	if err != nil {

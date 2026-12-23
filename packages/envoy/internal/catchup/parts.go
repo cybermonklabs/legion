@@ -97,7 +97,7 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 				return native.ContextPartAnswer{}, refusal
 			}
 			if follows {
-				store = func() error { return s.storeTopic(ctx, conn, sid, cid, topic, 0) }
+				store = func() error { return s.storeTopic(ctx, conn, sid, cid, topic, 0, false) }
 				break
 			}
 			digest, err := native.TopicDigest(topic)

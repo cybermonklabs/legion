@@ -209,6 +209,9 @@ type Service struct {
 	// singlePageRead makes each stored-read page one pass, for a test that measures the read with
 	// its double read off (readOnce); production never sets it.
 	singlePageRead atomic.Bool
+	// headerBounds are the header bounds a write of envoy_context_records is held to before it is
+	// sent (checkHeaderBlock): R7's where nil, and lower only in a test.
+	headerBounds atomic.Pointer[headerBounds]
 	// githubWithheld counts the GitHub copies a stored read held back, by reason
 	// (repositoryVisible).
 	githubWithheld *metrics.Counter
@@ -567,7 +570,9 @@ func (s *Service) connect(urls []string, name string, identity Identity, options
 
 // connectPresenting is connect, with the token the client's last CONNECT presented, for a client
 // made with bus.WithoutReconnect, which presents one. The client reads no setting from the
-// process environment, so no ambient credential or proxy changes any of the service's connections.
+// process environment, so no ambient credential or proxy changes any of the service's connections,
+// and refuses before it sends any write of envoy_context_records above its header bound
+// (checkHeaderBlock).
 func (s *Service) connectPresenting(urls []string, name string, identity Identity, options ...bus.ConnectOption) (*bus.Client, func() string, error) {
 	reader := &presentedToken{reader: natscred.ServiceFile(s.settings.NATSTokenFile, NATSTokenFileSetting)}
 	credential, keeper := natscred.ServiceAs(reader, string(identity))
@@ -575,6 +580,7 @@ func (s *Service) connectPresenting(urls []string, name string, identity Identit
 	options = append([]bus.ConnectOption{
 		bus.WithName(name), bus.WithEnvironment(noEnvironment), bus.WithCredential(credential, keeper),
 		bus.WithRemoteNATSAuthorization(true), bus.WithSilentCutDetection(), bus.WithLogger(s.logger),
+		bus.WithSendCheck(contextRecordsStream, s.checkHeaderBlock),
 	}, options...)
 	if s.hooks.requestTimeout > 0 {
 		options = append(options, bus.WithRequestTimeout(s.hooks.requestTimeout, s.hooks.requestEnded))
