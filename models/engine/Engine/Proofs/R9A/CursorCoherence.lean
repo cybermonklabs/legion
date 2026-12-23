@@ -248,6 +248,9 @@ private theorem originalCursorUpdate {s t : RuleRunner.State} {p e} (step : Rule
     | exact .publish rfl (rowsToBack rfl)
     | skip
     case cancelStart => exact maybePublished .daemon rfl rfl
+    case cancelWorkerReservation =>
+      expose_names
+      cases successor <;> exact .publish rfl (rowsToBack rfl)
     all_goals
       expose_names
       exact .publish rfl (rowsToBack (changeRunRows found rfl rfl rfl))
