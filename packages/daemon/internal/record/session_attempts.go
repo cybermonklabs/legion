@@ -84,7 +84,6 @@ func RunSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation uin
 	return readSessionAttempt(tx.QueryRow(ctx, `update session_attempts set state = 'running',
 		agent_key = coalesce(nullif(agent_key, ''), 'fresh:' || attempt_id::text), receipt_at = $4
 		where attempt_id = $1 and launch_generation = $2 and session_id = $3 and state = 'starting'
-		and cancel_due_at is null
 		returning `+sessionAttemptColumns, id, generation, session, at))
 }
 
@@ -94,18 +93,18 @@ func FinishSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation 
 }
 
 type EngineFirstTurn struct {
-	AttemptID, SessionID string
+	AttemptID, SessionID, RequestID string
 }
 
 func ReadyEngineFirstTurns(ctx context.Context, tx pgx.Tx, project string) ([]EngineFirstTurn, error) {
-	rows, err := tx.Query(ctx, `select a.attempt_id::text, a.session_id from session_attempts a
+	rows, err := tx.Query(ctx, `select a.attempt_id::text, a.session_id, a.request_id::text from session_attempts a
 		join engine_issues i on i.issue_key = a.issue_key and i.project = $1 and i.mode = 'a2'
 		  and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch
 		where a.state = 'running' and a.request_id is not null and a.first_turn_sent_at is null
 		  and a.cancel_due_at is null
 		  and a.completed_at is null
 		  and a.receipt_at is not null and a.session_id <> ''
-		  and i.status not in ('backlog', 'icebox', 'done')
+		  and i.status in `+engineWorkingStatuses+`
 		order by a.receipt_at, a.attempt_id`, project)
 	if err != nil {
 		return nil, err

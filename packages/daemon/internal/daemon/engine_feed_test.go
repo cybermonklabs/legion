@@ -138,6 +138,17 @@ func TestEngineWaitOrderE4(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			apply := func(seq int, issue, payload string) {
+				t.Helper()
+				wire := fmt.Appendf(nil, `{"event_id":"dispatch-%d","event_seq":%d,"type":%q,"issue_key":%q,"project":"TEST","revision":%d,"run_epoch":2,"mode":"a2","mode_epoch":1,"committed_at":%q,"payload":%s}`,
+					seq, seq, tc.predicate, issue, seq, at.Add(time.Second).UTC().Format(time.RFC3339Nano), payload)
+				if _, err := applyEngineFeedEvent(ctx, w.pool, "TEST", wire); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.predicate == "issue.status_changed" {
+				apply(13, "TEST-218", tc.payload)
+			}
 			transact(func(tx pgx.Tx) error {
 				a := record.SessionAttempt{ID: attempt, Issue: wait.Issue, Revision: 10, RunEpoch: 2, ModeEpoch: 1,
 					Role: "architect", Claim: token, IntentAt: at}
@@ -157,14 +168,6 @@ func TestEngineWaitOrderE4(t *testing.T) {
 				return record.MarkEngineWaitFact(ctx, tx, record.EngineWaitKey{AttemptID: attempt, WaitID: wait.ID}, at)
 			})
 
-			apply := func(seq int, issue, payload string) {
-				t.Helper()
-				wire := fmt.Appendf(nil, `{"event_id":"dispatch-%d","event_seq":%d,"type":%q,"issue_key":%q,"project":"TEST","revision":%d,"run_epoch":2,"mode":"a2","mode_epoch":1,"committed_at":%q,"payload":%s}`,
-					seq, seq, tc.predicate, issue, seq, at.Add(time.Second).UTC().Format(time.RFC3339Nano), payload)
-				if _, err := applyEngineFeedEvent(ctx, w.pool, "TEST", wire); err != nil {
-					t.Fatal(err)
-				}
-			}
 			otherPayload := tc.otherPayload
 			if otherPayload == "" {
 				otherPayload = tc.payload

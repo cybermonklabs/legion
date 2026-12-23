@@ -584,6 +584,7 @@ func TestAMergersDeclaredWaitIsOnItsMergeRunAndInItsOwedAnswer(t *testing.T) {
 func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	const issue = "LEGION-208"
+	const attemptID = "00000000-0000-4000-8000-000000000001"
 	seedIssueAt(t, h, issue, phase.Planning)
 	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
 	at := time.Now().UTC().Truncate(time.Second)
@@ -593,7 +594,7 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 			Mode: "a2", Revision: 10, RunEpoch: 1, ModeEpoch: 1, AppliedEventSeq: 10}); err != nil {
 			return err
 		}
-		attempt := record.SessionAttempt{ID: "00000000-0000-4000-8000-000000000001", Issue: issue, Role: "architect",
+		attempt := record.SessionAttempt{ID: attemptID, Issue: issue, Role: "architect",
 			Revision: 10, RunEpoch: 1, ModeEpoch: 1, Claim: string(architect.token), IntentAt: at}
 		if _, _, err := record.WantSessionAttempt(ctx, tx, attempt); err != nil {
 			return err
@@ -622,6 +623,37 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	var count int
 	if err := h.store.Pool().QueryRow(ctx, "select count(*) from declared_waits").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("a refusal recorded %d waits: %v", count, err)
+	}
+	deadlineOnly := req
+	deadlineOnly.WaitID, deadlineOnly.EndsOn = "", nil
+	old := h.request(http.MethodPost, "/legion/v1/claims/wait", deadlineOnly, nil)
+	var legacy WaitResponse
+	decodeInto(t, old, &legacy)
+	deadline := at.Add(time.Hour)
+	if old.Code != http.StatusOK || legacy.Wait == nil || legacy.Wait.ID == "" || !legacy.Wait.WakeAt.Equal(deadline) {
+		t.Fatalf("A2 deadline-only declaration: %d: %s", old.Code, old.Body)
+	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		key := record.EngineWaitKey{AttemptID: attemptID, WaitID: legacy.Wait.ID}
+		if err := record.MarkEngineWaitFact(ctx, tx, key, at); err != nil {
+			return err
+		}
+		if ready, err := record.ReadyEngineWaits(ctx, tx, deadline.Add(-time.Second)); err != nil || len(ready) != 0 {
+			t.Fatalf("deadline-only wait was ready before the deadline: %+v, %v", ready, err)
+		}
+		if ready, err := record.ReadyEngineWaits(ctx, tx, deadline); err != nil || len(ready) != 1 || ready[0] != key {
+			t.Fatalf("deadline did not wake its A2 wait: %+v, %v", ready, err)
+		}
+		if woke, err := record.ResolveEngineWait(ctx, tx, attemptID, key.WaitID, deadline); err != nil || !woke {
+			t.Fatalf("could not resolve the deadline-only wait: %t, %v", woke, err)
+		}
+		wake, found, err := record.PendingEngineWake(ctx, tx)
+		if err != nil || !found {
+			t.Fatalf("deadline-only wake was not owed: %t, %v", found, err)
+		}
+		return record.DeliverEngineWake(ctx, tx, wake, deadline)
+	}); err != nil {
+		t.Fatal(err)
 	}
 	response := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
 	if response.Code != http.StatusOK {

@@ -150,8 +150,9 @@ func (w *workflowRuntime) deliverEngineFirstTurns(ctx context.Context) error {
 	}
 	var result error
 	for _, turn := range turns {
-		if err := w.sendEngineTurn(ctx, turn.SessionID, "engine-first-turn:"+turn.AttemptID,
-			"Begin the work described under Your work in your session instructions."); err != nil {
+		text := "This is a new request for this agent key.\nRequest ID: " + turn.RequestID +
+			"\nDo the work in the \"Your work\" section of your session instructions."
+		if err := w.sendEngineTurn(ctx, turn.SessionID, "engine-first-turn:"+turn.AttemptID, text); err != nil {
 			result = errors.Join(result, err)
 			continue
 		}

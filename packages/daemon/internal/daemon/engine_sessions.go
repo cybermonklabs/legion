@@ -38,8 +38,7 @@ func (w *workflowRuntime) findEngineLaunch(ctx context.Context, c supervise.Clai
 			issue.RunEpoch != attempt.RunEpoch || issue.ModeEpoch != attempt.ModeEpoch {
 			return err
 		}
-		switch issue.Status {
-		case "backlog", "icebox", "done", "triage":
+		if !record.EngineIssueIsWorking(issue.Status) {
 			return nil
 		}
 		launch = runtime.EngineLaunch{Claim: c.Token, Generation: c.Generation,
@@ -63,7 +62,7 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		if err != nil || !found || issue.Mode != "a2" {
 			return err
 		}
-		if issue.Status == "backlog" || issue.Status == "done" || issue.Status == "icebox" || issue.Status == "triage" {
+		if !record.EngineIssueIsWorking(issue.Status) {
 			return supervise.ErrStartLeft
 		}
 		attempt, found, err = record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
@@ -137,7 +136,7 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 	}); err != nil || !found || attempt.State != record.SessionStarting {
 		return err
 	}
-	if attempt.SessionID != c.Session || attempt.LaunchGeneration != c.Generation || attempt.CancelDueAt != nil {
+	if attempt.SessionID != c.Session || attempt.LaunchGeneration != c.Generation {
 		return claim.SameAgentRefusal
 	}
 	if attempt.AgentKey == "" {
@@ -147,10 +146,7 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 		return err
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, accepted, err := record.RunSessionAttempt(ctx, tx, attempt.ID, c.Generation, c.Session, w.clockNow())
-		if err == nil && !accepted {
-			return claim.SameAgentRefusal
-		}
+		_, _, err := record.RunSessionAttempt(ctx, tx, attempt.ID, c.Generation, c.Session, w.clockNow())
 		return err
 	}); err != nil {
 		return err

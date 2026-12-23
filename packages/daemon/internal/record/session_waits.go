@@ -22,10 +22,13 @@ func DeclareEngineWait(ctx context.Context, tx pgx.Tx, claim string, w EngineWai
 		return EngineWait{}, false, err
 	}
 	w.AttemptID, w.RunEpoch, w.ModeEpoch = attempt.ID, issue.RunEpoch, issue.ModeEpoch
-	if err := tx.QueryRow(ctx, `select greatest($2, coalesce(max(event_seq), 0))
-		from engine_wait_signals where project = $1`, issue.Project, issue.AppliedEventSeq).Scan(&w.DeclaredEventSeq); err != nil {
+	var appliedOrder int64
+	if err := tx.QueryRow(ctx, `select greatest($2, coalesce(max(event_seq), 0)), coalesce(max(applied_order), 0)
+		from engine_wait_signals where project = $1`, issue.Project, issue.AppliedEventSeq).
+		Scan(&w.DeclaredEventSeq, &appliedOrder); err != nil {
 		return EngineWait{}, false, err
 	}
+	w.DeclaredAppliedOrder = &appliedOrder
 	return RegisterEngineWait(ctx, tx, w)
 }
 
@@ -37,18 +40,19 @@ type WaitPredicate struct {
 type EngineWait struct {
 	ID, AttemptID, Issue, SessionID, WaitingOn, State string
 	RunEpoch, ModeEpoch, DeclaredEventSeq             int64
+	DeclaredAppliedOrder                              *int64
 	Deadline, DeclaredAt                              time.Time
 	EndsOn                                            []WaitPredicate
 }
 
 const declaredWaitColumns = `wait_id, attempt_id::text, issue_key, run_epoch, mode_epoch,
-	session_id, waiting_on, ends_on, deadline, state, declared_at, declared_event_seq`
+	session_id, waiting_on, ends_on, deadline, state, declared_at, declared_event_seq, declared_applied_order`
 
 func readEngineWait(row pgx.Row) (EngineWait, bool, error) {
 	var w EngineWait
 	var predicates []byte
 	if err := row.Scan(&w.ID, &w.AttemptID, &w.Issue, &w.RunEpoch, &w.ModeEpoch, &w.SessionID,
-		&w.WaitingOn, &predicates, &w.Deadline, &w.State, &w.DeclaredAt, &w.DeclaredEventSeq); err != nil {
+		&w.WaitingOn, &predicates, &w.Deadline, &w.State, &w.DeclaredAt, &w.DeclaredEventSeq, &w.DeclaredAppliedOrder); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return EngineWait{}, false, nil
 		}
@@ -92,10 +96,10 @@ func RegisterEngineWait(ctx context.Context, tx pgx.Tx, w EngineWait) (EngineWai
 	}
 	stored, found, err = readEngineWait(tx.QueryRow(ctx, `insert into declared_waits
 		(attempt_id, wait_id, issue_key, run_epoch, mode_epoch, session_id, waiting_on, ends_on,
-		 deadline, state, declared_at, declared_event_seq)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'open', $10, $11) returning `+declaredWaitColumns,
+		 deadline, state, declared_at, declared_event_seq, declared_applied_order)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'open', $10, $11, $12) returning `+declaredWaitColumns,
 		w.AttemptID, w.ID, w.Issue, w.RunEpoch, w.ModeEpoch, w.SessionID, w.WaitingOn, ends,
-		w.Deadline, w.DeclaredAt, w.DeclaredEventSeq))
+		w.Deadline, w.DeclaredAt, w.DeclaredEventSeq, w.DeclaredAppliedOrder))
 	if err != nil {
 		return EngineWait{}, false, err
 	}
@@ -122,7 +126,7 @@ func ResolveEngineWait(ctx context.Context, tx pgx.Tx, attemptID, waitID string,
 		  and w.fact_recorded_at is not null
 		  and not exists (select 1 from engine_issues i where i.issue_key = w.issue_key
 		      and (i.run_epoch <> w.run_epoch or i.mode_epoch <> w.mode_epoch or i.mode <> 'a2'
-		          or i.status in ('backlog', 'icebox', 'done', 'triage')))
+		          or i.status not in `+engineWorkingStatuses+`))
 		  and (w.deadline <= $3 or `+engineWaitMatches+`)`, attemptID, waitID, at)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
@@ -139,7 +143,7 @@ func PendingEngineWaitFact(ctx context.Context, tx pgx.Tx) (EngineWaitKey, bool,
 		join session_attempts s on s.attempt_id = w.attempt_id and s.state = 'waiting'
 		join engine_issues i on i.issue_key = w.issue_key and i.run_epoch = w.run_epoch
 		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2'
-		  and i.status not in ('backlog', 'icebox', 'done', 'triage') and s.cancel_due_at is null
+		  and i.status in `+engineWorkingStatuses+` and s.cancel_due_at is null
 		where w.state = 'open' and w.fact_recorded_at is null and s.completed_at is null
 		order by w.declared_at, w.attempt_id limit 1`).Scan(&key.AttemptID, &key.WaitID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -160,7 +164,7 @@ func ReadyEngineWaits(ctx context.Context, tx pgx.Tx, at time.Time) ([]EngineWai
 	rows, err := tx.Query(ctx, `select w.attempt_id::text, w.wait_id from declared_waits w
 		join session_attempts s on s.attempt_id = w.attempt_id and s.state = 'waiting'
 		join engine_issues i on i.issue_key = w.issue_key and i.run_epoch = w.run_epoch
-		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2' and i.status not in ('backlog', 'icebox', 'done', 'triage')
+		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2' and i.status in `+engineWorkingStatuses+`
 		where w.state = 'open' and s.cancel_due_at is null and s.completed_at is null
 		and w.fact_recorded_at is not null
 		and (w.deadline <= $1 or `+engineWaitMatches+`)
@@ -177,7 +181,7 @@ func NextEngineWaitDeadline(ctx context.Context, tx pgx.Tx) (*time.Time, error) 
 		join session_attempts s on s.attempt_id = w.attempt_id and s.state = 'waiting'
 		join engine_issues i on i.issue_key = w.issue_key and i.run_epoch = w.run_epoch
 		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2'
-		  and i.status not in ('backlog', 'icebox', 'done', 'triage') and s.cancel_due_at is null
+		  and i.status in `+engineWorkingStatuses+` and s.cancel_due_at is null
 		where w.state = 'open' and w.fact_recorded_at is not null and s.completed_at is null`).Scan(&deadline)
 	return deadline, err
 }
@@ -187,7 +191,7 @@ func PendingEngineWake(ctx context.Context, tx pgx.Tx) (EngineWait, bool, error)
 		where w.state = 'woken' and w.delivered_at is null and exists (
 		select 1 from session_attempts s join engine_issues i on i.issue_key = s.issue_key
 		where s.attempt_id = w.attempt_id and s.state = 'wanted' and i.run_epoch = w.run_epoch
-		  and i.status not in ('backlog', 'icebox', 'done', 'triage') and s.cancel_due_at is null
+		  and i.status in `+engineWorkingStatuses+` and s.cancel_due_at is null
 		  and s.completed_at is null
 		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2' and s.session_id = w.session_id)
 		order by w.declared_at, w.attempt_id limit 1`))
