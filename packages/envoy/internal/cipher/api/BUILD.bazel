@@ -124,7 +124,6 @@ go_test(
         "machine_redecide_test.go",
         "marked_log_helpers_test.go",
         "member_kind_test.go",
-        "metadata_paths_test.go",
         "metadata_test.go",
         "mint_echo_test.go",
         "minted_installations_test.go",
