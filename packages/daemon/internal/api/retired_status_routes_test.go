@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestStatusWritesAreNotDaemonRoutes(t *testing.T) {
+func TestTheIssuesStatusRouteIsGone(t *testing.T) {
 	t.Parallel()
 	handler := NewServer("127.0.0.1", 0, Options{}).Handler
 	post := func(path, body string) *httptest.ResponseRecorder {

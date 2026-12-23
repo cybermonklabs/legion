@@ -78,7 +78,7 @@ func OutOfWorkflow(status string) bool {
 // packages/contracts/fixtures/daemon-api/end-child-rule.json, and
 // packages/pi-legion/src/tools.test.ts holds the description to that file.
 const EndChildRule = "To end a child whose work is done, folded into another issue or no longer needed, first follow the steps below to preserve its work and move its dependents. Then message its own architect with the reason instead of writing its status yourself. " +
-	"Its architect cancels the child's remaining tasks. Dispatch closes the child when its tasks are done or cancelled and its checks pass. " +
+	"Its architect stops the child's remaining tasks with stop_task, which holds the child; to close it, ask a person to set it to done in Dispatch. " +
 	"For a fold, name the carrier in the reason: the issue that carries the work. " +
 	"In a fold, move each issue that is blocked_by the child onto the carrier before you message the child's architect: " +
 	"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
