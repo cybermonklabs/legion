@@ -1,5 +1,6 @@
 import Engine.DeparturePrefix
 import Engine.Proofs.R9A.WorkerEnable
+import Engine.Proofs.R9A.WorkerClaimFrame
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
