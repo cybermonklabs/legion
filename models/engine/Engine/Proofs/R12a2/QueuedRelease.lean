@@ -4147,31 +4147,33 @@ private theorem firstRetryInFlight (merge : OpaqueMerge.State) :
     rw [time, limit]
   exact ⟨sameClock ▸ delivery.1, delivery.2⟩
 
+private theorem sentRetryNativeFrame (s : RuleRunner.State) (id : SessionId) :
+    let sent := ReleaseRetry.transmitted (ReleaseRetry.allocated s key id) key id
+    sent.native.limits = s.native.limits ∧ sent.modeIssue = s.modeIssue ∧
+      sent.gap = s.gap ∧ sent.native.pendingInput = s.native.pendingInput ∧
+      sent.native.savedReady = s.native.savedReady :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 private theorem firstActiveRetry (merge : OpaqueMerge.State) :
     ActiveRetry (originalReleasePrefixState merge 29) 3 4 := by
   let gap := firstRetryGap merge 0
-  let sent := firstRetrySent merge 0
+  let sent := ReleaseRetry.transmitted (ReleaseRetry.allocated gap key 4) key 4
   have held : ReleaseRetry.RetryCut gap key 4 issue := (firstOriginalRetryCut merge 0).1
   have delivery : sent.fleet.pending 4 (pulseTicket sent) ∧ sent.fleet.sent 4 = some () :=
     firstRetryInFlight merge
-  have cfg : sent.native.limits = some {} := by
-    change gap.native.limits = some {}
-    exact held.configured
-  have detached : sent.modeIssue = none := by
-    change gap.modeIssue = none
-    exact held.unattached
-  have ungapped : sent.gap = none := by
-    change gap.gap = none
-    exact held.ungapped
-  have quiet : sent.native.pendingInput = none := by
-    change gap.native.pendingInput = none
-    exact held.quiet
+  have frame : sent.native.limits = gap.native.limits ∧ sent.modeIssue = gap.modeIssue ∧
+      sent.gap = gap.gap ∧ sent.native.pendingInput = gap.native.pendingInput ∧
+      sent.native.savedReady = gap.native.savedReady := sentRetryNativeFrame gap 4
+  have cfg := frame.1.trans held.configured
+  have detached := frame.2.1.trans held.unattached
+  have ungapped := frame.2.2.1.trans held.ungapped
+  have quiet := frame.2.2.2.1.trans held.quiet
   have ready : (fleet sent).release = .ready 2 := rfl
   have cap : sent.fleet.backoffCap ≤ 1 := Nat.le_refl 1
-  have saved : ∀ j, sent.native.savedReady j = none := by intro j; rfl
+  have saved : ∀ j, gap.native.savedReady j = none := by intro j; rfl
   change ActiveRetry (originalBeginsQueued sent 3) 3 4
   exact activeRetryFromSent cfg detached ungapped quiet ready (firstRetryQueued merge 0)
-    delivery.1 delivery.2 cap saved
+    delivery.1 delivery.2 cap (fun j => (congrFun frame.2.2.2.2 j).trans (saved j))
 
 theorem configuredOriginalTimeoutCycle (merge : OpaqueMerge.State) :
     let s := originalReleasePrefixState merge 29
@@ -4502,14 +4504,12 @@ private theorem sameDrainStartAddress (s t : NativeState) (j : SessionId)
   unfold startAddress
   rw [same]
 
-private theorem readChoiceKeepsOtherAddresses (merge : OpaqueMerge.State) {j : SessionId} (other : j ≠ 3) :
-    let d := (readReleaseChoice merge 0).native.drain.rows 0
-    d.effects (.start, j) = none ∧ d.effects (.executionGrant, j) = none ∧
-      d.receipts (.start, j) = none ∧ d.dispositions (.start, j) = none := by
+private theorem readChoiceAddressFrame (merge : OpaqueMerge.State) {j : SessionId} (other : j ≠ 3) :
+    startAddress (readReleaseChoice merge 0).native j = (none, none, none, none) := by
   let a : NativeState := (readReleaseChoice merge 0).native
   let b : NativeState := (connectedAtPause merge).native
   have sameDrain : a.drain = b.drain := rfl
-  have frame : startAddress a j = (none, none, none, none) := calc
+  calc
     _ = startAddress b j := sameDrainStartAddress a b j sameDrain
     _ = startAddress (readyAtPause merge).native j := readyKeepsOtherAddress merge other
     _ = startAddress (drainedPause merge).native j := rfl
@@ -4519,8 +4519,19 @@ private theorem readChoiceKeepsOtherAddresses (merge : OpaqueMerge.State) {j : S
     _ = startAddress (paused merge).native j := rfl
     _ = startAddress (starting merge).native j := bootCaptureNoOther _ _ _ (.paused 1) other
     _ = _ := launchAddressAfterIntent merge other
-  exact ⟨congrArg Prod.fst frame, congrArg (fun x => x.2.1) frame,
+private theorem unpackStartAddress (s : NativeState) (j : SessionId)
+    (frame : startAddress s j = (none, none, none, none)) :
+    let d := s.drain.rows 0
+    d.effects (.start, j) = none ∧ d.effects (.executionGrant, j) = none ∧
+      d.receipts (.start, j) = none ∧ d.dispositions (.start, j) = none :=
+  ⟨congrArg Prod.fst frame, congrArg (fun x => x.2.1) frame,
     congrArg (fun x => x.2.2.1) frame, congrArg (fun x => x.2.2.2) frame⟩
+
+private theorem readChoiceKeepsOtherAddresses (merge : OpaqueMerge.State) {j : SessionId} (other : j ≠ 3) :
+    let d := (readReleaseChoice merge 0).native.drain.rows 0
+    d.effects (.start, j) = none ∧ d.effects (.executionGrant, j) = none ∧
+      d.receipts (.start, j) = none ∧ d.dispositions (.start, j) = none :=
+  unpackStartAddress (readReleaseChoice merge 0).native j (readChoiceAddressFrame merge other)
 
 private theorem firstRetrySeries (merge : OpaqueMerge.State) :
     RetrySeries (originalReleasePrefixState merge 29) 3 4 := by
@@ -5547,6 +5558,30 @@ private def recurrenceHandler : TimedFleet.Event → Prop
   | .send _ | .timeout _ | .retire _ | .finishRelease _ | .start .. => True
   | _ => False
 
+private theorem dutyTimedShapes {event : NativeDuties.Event} {e : TimedFleet.Event}
+    (seen : event.timedEvent = some e) :
+    (∃ id attempt, e = .parentDelivered id attempt) ∨
+    (∃ ask, e = .base (.engine (.engine (.answerAsk ask)))) ∨
+    (∃ key : EscalationKey, e = .base (.engine (.engine (.basisRecorded key.issue)))) := by
+  cases event with
+  | delivery duty attempt =>
+    cases duty with
+    | parent id =>
+      have h : some (.parentDelivered id attempt) = some e := seen
+      exact .inl ⟨id, attempt, (Option.some.inj h).symm⟩
+    | work | refusal =>
+      have h : none = some e := seen
+      cases h
+  | answer ask owed =>
+    have h : some (.base (.engine (.engine (.answerAsk ask)))) = some e := seen
+    exact .inr (.inl ⟨ask, (Option.some.inj h).symm⟩)
+  | check key subject value owed =>
+    have h : some (.base (.engine (.engine (.basisRecorded key.issue)))) = some e := seen
+    exact .inr (.inr ⟨key, (Option.some.inj h).symm⟩)
+  | finalized | session =>
+    have h : none = some e := seen
+    cases h
+
 private theorem recurrenceFleetLabel {label : RuleRunner.Event} {e : TimedFleet.Event}
     (tag : recurrenceHandler e) (captured : timedEvent label = some e) :
     label = .fleet e ∨ label = .gap (.fleet e) := by
@@ -5560,9 +5595,9 @@ private theorem recurrenceFleetLabel {label : RuleRunner.Event} {e : TimedFleet.
     exact .inr rfl
   case dutyInput =>
     cases ‹NativeDuties.Duty› <;> simp at captured <;> (subst e; cases tag)
-  case duties =>
-    cases ‹NativeDuties.Event› <;> try (cases ‹NativeDuties.Duty›) <;>
-      first | contradiction | (cases captured; simp [recurrenceHandler] at tag)
+  case duties event =>
+    change event.timedEvent = some e at captured
+    rcases dutyTimedShapes captured with ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases tag
   all_goals first | contradiction | (cases captured; simp [recurrenceHandler] at tag)
 
 private theorem originalRecurringMove (merge : OpaqueMerge.State) (n : Nat)
@@ -6006,9 +6041,10 @@ private theorem routineFleetLabel {label : RuleRunner.Event} {e : TimedFleet.Eve
   case dutyInput =>
     cases ‹NativeDuties.Duty› <;> simp at captured <;>
       (subst e; simp [originalRoutineTag] at tag)
-  case duties =>
-    cases ‹NativeDuties.Event› <;> try (cases ‹NativeDuties.Duty›) <;>
-      first | contradiction | (cases captured; simp [originalRoutineTag] at tag)
+  case duties event =>
+    change event.timedEvent = some e at captured
+    rcases dutyTimedShapes captured with ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;>
+      simp [originalRoutineTag] at tag
   all_goals first | contradiction | (cases captured; simp [originalRoutineTag] at tag)
 
 private theorem originalRoutineMove (merge : OpaqueMerge.State) (n : Nat)
