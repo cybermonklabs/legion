@@ -324,7 +324,7 @@ const splitPlan = ":::plan_task{#a}\nAlpha.\n\nBeta.\n\nGamma.\n:::\n\nNotes.\n"
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // a case installs the process-wide manifest of the build before the raise.
+//nolint:paralleltest // a case installs a process-wide manifest, the build before the raise's or one that creates no widened content (useUncreatableShapes).
 func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.T) {
 	splitTask := func(minutes any) func(*testing.T, *Service, string) {
 		return func(t *testing.T, service *Service, artifactID string) {
@@ -345,9 +345,13 @@ func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.
 		seed        func(*testing.T, *Service, string)
 		quote, with string
 		beforeRaise bool
-		says        string
-		blocks      []string
-		sizes       []string
+		// noWidened installs a build that creates size and no widened content.
+		noWidened bool
+		says      string
+		blocks    []string
+		sizes     []string
+		// task is the first task's blocks (blockShape), where the case names them.
+		task []string
 	}{
 		{name: "a heading splitting a sized task", seed: splitTask(float64(90)), quote: "Beta.", with: split, beforeRaise: true,
 			blocks: splitBlocks, sizes: []string{"90", "90"}},
@@ -357,14 +361,19 @@ func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.
 			says: `markdown is not a Proof document: outside Proof schema: typed block "plan_task" attribute "size": attribute "size" must be a whole number of minutes, written in whole hours and minutes (45m, 2h or 1h30m) or as the number of minutes (90)`},
 		{name: "a heading splitting a task with no size", seed: splitTask(nil), quote: "Beta.", with: split, beforeRaise: true,
 			blocks: splitBlocks, sizes: []string{"", ""}},
-		{name: "a heading splitting a sized task where the build creates size", seed: splitTask(float64(90)), quote: "Beta.", with: split,
+		{name: "a heading splitting a sized task where the build creates size and no widened content", seed: splitTask(float64(90)), quote: "Beta.", with: split, noWidened: true,
 			blocks: splitBlocks, sizes: []string{"90", "90"}},
+		{name: "a heading in a sized task where the build creates size and the task's widened rule", seed: splitTask(float64(90)), quote: "Beta.", with: split,
+			blocks: []string{"plan_task", "paragraph"}, sizes: []string{"90"}, task: []string{"Alpha.", "heading", "Gamma."}},
 		{name: "a rewrite giving the first of two copies the other's size where the build creates size", seed: copiedTask, quote: "First task.", with: rewrite,
 			blocks: copiedBlocks, sizes: []string{"45", "45"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.beforeRaise {
 				useTheBuildBeforeTheRaise(t)
+			}
+			if test.noWidened {
+				useUncreatableShapes(t)
 			}
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
@@ -401,6 +410,9 @@ func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.
 			}
 			if !slices.Equal(blocks, test.blocks) || !slices.Equal(sizes, test.sizes) {
 				t.Errorf("after the accept the document holds blocks %q with task sizes %q, want %q with %q", blocks, sizes, test.blocks, test.sizes)
+			}
+			if task := blockShape(after.Children[0]); test.task != nil && !slices.Equal(task, test.task) {
+				t.Errorf("after the accept the first task holds %q, want %q", task, test.task)
 			}
 		})
 	}

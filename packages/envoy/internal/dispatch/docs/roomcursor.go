@@ -126,6 +126,11 @@ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoa
 		if s, l := owner.Value(), record.Value(); s != nil && l != nil {
 			s.roomLoads.CompareAndDelete(room, l)
 		}
+		// The record is the package's (guardedRooms) and names the room by its document's id, so
+		// nothing else takes the entry of a room evicted or of a document deleted. A room of the
+		// document loaded since that needs the entry costs its next catch-up one more statement,
+		// never another result (readCatchUp).
+		guardedRooms.Delete(room)
 	}, struct{}{})
 	s.catchUps.schedule(room, live)
 	return instance
