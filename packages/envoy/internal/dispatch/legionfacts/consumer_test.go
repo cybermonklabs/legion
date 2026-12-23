@@ -791,6 +791,63 @@ func TestAFailedPassAsksForAnotherARetryOn(t *testing.T) {
 		due.Sub(asked).Round(time.Millisecond), len(retried), open)
 }
 
+// sessionPairsEnded is what the error of the whole-log read of the session pairs says where its
+// statement bound ended it (legion's sessionPairsEnd): the read, the time it ran and that bound.
+var sessionPairsEnded = regexp.MustCompile(`read every session pair of issue_sessions: ended after ([0-9.]+m?s) at its statement bound \(SQLSTATE 57014\)`)
+
+// TestAPassWhoseWholeReadEndsAtItsBoundLogsTheReadAndItsTime: a pass that reads a project whole
+// while another transaction holds issue_sessions fails at the bound of the whole-log read of the
+// session pairs (legion.PhaseWorkKeys, statement_timeout 3.5 s), and the one line it logs
+// (runPass) names that read, the time it ran, past the bound, and the bound that ended it, so a
+// loop that retries such a read every PassRetry shows in the log and not only in stale rows. The
+// project's record names another build, so the pass reads it whole with no event to read
+// (TestEachBuildReadsTheProjectWholeOnceAndNeverAgain).
+func TestAPassWhoseWholeReadEndsAtItsBoundLogsTheReadAndItsTime(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	run := newConsumer(t, 2)
+	run.pass(t)
+	run.at = run.at.Add(time.Minute)
+	run.exec(t, "record another build against the project", `
+		update issue_facts_computed set computed_build = $1 where project_key = $2
+	`, otherBuild, run.fixture.Project)
+	if _, err := run.deps.Horizon.Await(t.Context()); err != nil {
+		t.Fatalf("await the event log's safe horizon: %v", err)
+	}
+	holder, err := run.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the holder of issue_sessions: %v", err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(t.Context(), `lock table issue_sessions in access exclusive mode`); err != nil {
+		t.Fatalf("hold issue_sessions: %v", err)
+	}
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	runPass(ctx, run.deps, run.sched, heldBackoff(), clock.Real())
+	var lines []string
+	var ran time.Duration
+	for _, record := range recorder.Records() {
+		if record.Message != "dispatch: the Legion facts pass failed" {
+			continue
+		}
+		record.Attrs(func(attr slog.Attr) bool {
+			if attr.Key == "error" {
+				lines = append(lines, attr.Value.String())
+				if found := sessionPairsEnded.FindStringSubmatch(attr.Value.String()); found != nil {
+					ran, _ = time.ParseDuration(found[1])
+				}
+			}
+			return true
+		})
+	}
+	if ran < 3500*time.Millisecond {
+		t.Fatalf("the pass beside the held issue_sessions logged the failures %q; want one that names the read of every session pair of issue_sessions, the time it ran past its 3.5s bound, and that bound (57014)", lines)
+	}
+	t.Logf("the pass beside the held issue_sessions logged: %s", lines)
+}
+
 // TestAPassBelowAnOpenWriteWaitsForNothingAndAsksForAnotherSoon: a pass reads the event log up to
 // the safe horizon it reads once (pass), and an event that committed while a write holding a
 // lower event id is still open stands above it. The pass returns at once rather than wait for the
