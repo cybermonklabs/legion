@@ -446,7 +446,6 @@ const unpinned: UserState = { [issue.key]: unpinnedState };
 
 const pinnedState: UserIssueState = { ...unpinnedState, pinned: true, seq: 1 };
 
-/** The header given the issue and the viewer's state of it. */
 function Header({
   state,
   shown = issue,
@@ -470,9 +469,6 @@ function PageHeader(): ReactNode {
   return <Header state={stateForIssue(userState.data, issue.key)} />;
 }
 
-/** `ui` on `client`, signed in as alice, with every read of the viewer's state (`getMyState`) and
- *  the pin's PUT (`pinSave`) held until the test answers it. The header's other reads find no
- *  project default repository or architecture source. */
 function renderHeader(client: QueryClient, ui: ReactNode, initialSubscribers: Subscriber[] = []) {
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const restoreReads = mockHeaderReads();
@@ -514,7 +510,6 @@ function renderHeader(client: QueryClient, ui: ReactNode, initialSubscribers: Su
   };
 }
 
-/** Draws a header with a held issue PATCH that the test answers on cleanup. */
 function renderHeldPatch(shown = issue) {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -588,7 +583,6 @@ test.each([
       queryKey: ["issue", issue.key],
       staleTime: Number.POSITIVE_INFINITY,
     });
-    // The shell draws the issue inside main.
     return (
       <main>
         <Header shown={data} state={unpinnedState} />
@@ -609,7 +603,6 @@ test.each([
     await act(async () =>
       saved.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }))
     );
-    // The write answered before the read. Let an unheld press expire before the read answers.
     await afterFrameAndTasks();
     expect(getIssue).toHaveBeenCalled();
     expect(document.activeElement).toBe(control);
@@ -652,7 +645,6 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
   const read = Promise.withResolvers<Subscriber[]>();
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockReturnValue(saved.promise);
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
-  // The shell draws the issue inside main.
   const view = renderHeader(
     client,
     <main>
@@ -700,7 +692,6 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
   }
 });
 
-/** The planner, the one agent subscribed to the issue in the rows below. */
 const planner: Subscriber = {
   last_seen: 1,
   live: false,
@@ -710,7 +701,6 @@ const planner: Subscriber = {
   topics: [],
 };
 
-/** Opens the header's Subscribers in Details with `user`'s pointer, and answers its Unsubscribe. */
 async function openSubscribers(user: UserEvent): Promise<HTMLElement> {
   const details = screen.getByRole("button", { name: "Details" });
   if (details.getAttribute("aria-expanded") === "false") await user.click(details);
@@ -718,10 +708,6 @@ async function openSubscribers(user: UserEvent): Promise<HTMLElement> {
   return screen.getByRole("button", { name: "Unsubscribe" });
 }
 
-// An Unsubscribe the reader stopped may have been made, so the header reads the agents again at
-// that ending as it does at a landing, and the press stays the reader's through that read: the
-// read that draws the planner gone takes Unsubscribe away, and the focus goes on, as after a
-// landing, with no later read of anyone else's needed.
 test("an Unsubscribe the reader stopped is read again, and the read that draws the agent gone hands the focus on", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
@@ -773,10 +759,6 @@ test("an Unsubscribe the reader stopped is read again, and the read that draws t
   }
 });
 
-// The unsubscribe's Retry goes at its press, and the shared hand-off walks the focus back onto
-// Unsubscribe, held while the write it sent again is out. The read its landing starts draws the
-// planner gone and takes Unsubscribe away too: the press follows its walk-back landing and hands
-// the focus on again from there, not to the page's body.
 test("the unsubscribe's Retry, walked back onto Unsubscribe, hands the focus on when its landing's read takes Unsubscribe away", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const saved = Promise.withResolvers<void>();
@@ -897,10 +879,6 @@ test("a choice of the parent-status question hands the focus on once its write l
   }
 });
 
-// The choice's status change lands with no answer to give (Dispatch answers its key
-// `KEY_COMMITTED`), so nothing names the issue it changed: the issue is read again, and that read,
-// which draws the issue done, takes Close issue away. The press stays the reader's through that
-// read, so the focus goes on as after a landing with an answer, not to the page's body.
 test("a choice of the parent-status question that lands with no answer hands the focus on once the read after it draws the issue done", async () => {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -959,7 +937,6 @@ test("a choice of the parent-status question that lands with no answer hands the
     await act(async () =>
       saved.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }))
     );
-    // The read the landing starts answers a moment later, past a frame and a task.
     await afterFrameAndTasks();
     await afterFrameAndTasks();
     await act(async () => reread.resolve());
@@ -981,7 +958,6 @@ test("a choice of the parent-status question that lands with no answer hands the
   }
 });
 
-/** The issue's spec, awaiting approval, or approved, as the header's steps draw it. */
 function specStep(state: "approved" | "awaiting"): StepEntry {
   return {
     document: {
@@ -1004,10 +980,6 @@ function specStep(state: "approved" | "awaiting"): StepEntry {
   };
 }
 
-// Approve in the header's steps (`ApprovalSteps`, as `IssueHeader` draws them), its review landed
-// past the write deadline: the read the landing starts, which draws the spec approved and takes
-// Approve away, is part of the write, so the press stays the reader's through it, however late,
-// and the focus goes on rather than to the page's body.
 test("Approve in the header's steps, landed past the write deadline, hands the focus on when its read takes Approve away", async () => {
   jest.useFakeTimers();
   const client = signedInClient();
@@ -1089,7 +1061,6 @@ test("the Status select keeps the focus while the status write runs", async () =
     expect(focusedName(trigger, "Status")).toBe("Status");
     expect(trigger).toHaveAttribute("aria-disabled", "true");
 
-    // Held, the trigger opens no list, so a second pick cannot be made.
     await view.user.click(trigger);
     expect(screen.queryByRole("listbox", { name: "Status options" })).toBeNull();
     expect(view.patch).toHaveBeenCalledTimes(1);
@@ -1202,9 +1173,6 @@ test.each([
   }
 });
 
-// The same close as Save's, by the reader's Escape or Cancel: the editor goes, and the focus goes
-// back to the button that opened it rather than to the page body (WAI-ARIA Authoring Practices,
-// the dialog pattern's "Keyboard Interaction").
 test.each([
   {
     title: "Escape in the route editor gives the focus to the route button once the editor closes",

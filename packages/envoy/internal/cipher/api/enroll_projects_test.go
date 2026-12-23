@@ -1,6 +1,3 @@
-// enroll_projects_test.go pins the enrollment route's projects on the real broker api_test.go
-// mounts: POST /v1/enrollments takes a session's projects and answers each of the project
-// refusals by its own code, and GET /v1/enrollments/self answers the projects the session named.
 package api_test
 
 import (

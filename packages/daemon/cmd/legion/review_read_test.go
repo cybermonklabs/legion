@@ -82,8 +82,6 @@ func TestReviewReadFileUsesTheLaunchHead(t *testing.T) {
 	}
 }
 
-// `file --base` and `ls --base` read the base tip the launch names, `ls` the recorded head, each
-// through the verified reader: never the head's copy of a file, nor the implementer's checkout.
 func TestReviewReadBaseReadsTheLaunchBaseTip(t *testing.T) {
 	t.Parallel()
 	f := newReviewReadFixture(t)

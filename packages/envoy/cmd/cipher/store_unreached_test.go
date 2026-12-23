@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/store_unreached_test.go
-//
-// A Secret Manager call that never reached Secret Manager: gRPC fails it Unavailable with text of
-// its own, which names the address it dialed and the system's reason. Its line says the call did
-// not reach the store, and why by a fixed class, and keeps the one x509 phrase gax reads to stop
-// retrying.
 package main
 
 import (

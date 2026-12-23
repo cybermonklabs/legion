@@ -3,9 +3,6 @@
 _TRIPLET = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
 _ARCH = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
 
-# bash, for `exec -a`: a program names itself in its messages by its argv[0] (GNU tar writes
-# "tar: ..."), and the path this runner would otherwise pass puts its whole runfiles path there,
-# which a test that reads those messages does not recognise.
 _RUNNER = """#!/usr/bin/env bash
 wrapper=$(readlink -f -- "$0") || exit
 here=$(CDPATH= cd -- "$(dirname -- "$wrapper")/.." && pwd) || exit

@@ -1,15 +1,3 @@
-// priorities.go serves the five routes of a priority: the deployment-wide node work in any
-// project advances. Every row it reads and writes belongs to internal/dispatch/prioritystore,
-// which is the one place in the tree that writes `priority_nodes` and `priority_tuples`; this
-// file is the HTTP shape of those calls and the refusals they map to.
-//
-// A priority belongs to no project, so each of the three writes is classed scopeDeployment
-// (each route's WriteClass): a credential scoped to one project is refused
-// PROJECT_SCOPE_DEPLOYMENT, and a machine's broker token naming a service and no person is
-// refused by writeNeedsASignedInPerson, as it is refused every write. No guard of this file's own
-// stands between an agent and a priority: a person signed in, a personal token, the shared token
-// every pod carries, a broker token naming a person and an account entry's broker token naming
-// no person, recorded under its account, each write one.
 package api
 
 import (

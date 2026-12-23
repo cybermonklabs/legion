@@ -453,7 +453,7 @@ async function sourcesOf(
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      {/* The shell draws Settings inside main. */}
+      {}
       <main>
         <ArchitectureSourcesSection />
       </main>

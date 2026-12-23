@@ -35,10 +35,6 @@ func editAdviceDocument(t *testing.T, handler http.Handler, artifactID, markdown
 	return adviceFromResponse(t, response.Code, response.Body.String())
 }
 
-// A document edit that stores a version over the one a person approved says so, whatever the
-// document is: that approval is now stale, and whether a Legion design gate was among the things
-// it held open is what the design-gate list beside it answers. The edit after it says nothing:
-// that approval was already stale, and the second edit superseded none.
 func TestDocumentEditAdviceNamesTheApprovalItSuperseded(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -63,11 +59,6 @@ func TestDocumentEditAdviceNamesTheApprovalItSuperseded(t *testing.T) {
 	}
 }
 
-// A plan review's approval, recorded through /plan-reviews, goes stale like a person's: the plan
-// edit that supersedes it reports it, named by the review's session. No request for a person's
-// approval restores a plan's approval (Dispatch refuses one on any plan, PLAN_APPROVED_BY_REVIEW,
-// whoever approved it), so the client names `dispatch plan-approve` rather than
-// `dispatch request-approval` for a plan, which it reads from the document's role.
 func TestPlanEditAdviceNamesThePlanReviewsApprovalItSuperseded(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -90,9 +81,6 @@ func TestPlanEditAdviceNamesThePlanReviewsApprovalItSuperseded(t *testing.T) {
 	}
 }
 
-// The negative that keeps the warning worth reading: a document nobody approved, and one whose
-// newest review requested changes, each raise nothing. A changes request had already closed the
-// gate, and its reviewer said why.
 func TestDocumentEditAdviceSupersedesNoApprovalWhenThereIsNone(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -114,8 +102,6 @@ func TestDocumentEditAdviceSupersedesNoApprovalWhenThereIsNone(t *testing.T) {
 	}
 }
 
-// An upload that replaces an approved document supersedes its approval exactly as an edit does:
-// this route always writes a version, so a replacement of an approved spec closes its gate too.
 func TestDocumentUploadAdviceNamesTheApprovalItSuperseded(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -137,11 +123,6 @@ func TestDocumentUploadAdviceNamesTheApprovalItSuperseded(t *testing.T) {
 	}
 }
 
-// The rule itself, over the rows a write leaves, including the one shape a route test cannot
-// reach: the approval carry (docs.carryApproval) writes its approved review pinned to the version
-// the write stored, so the write superseded nothing and reports nothing - the carry's own
-// artifact.approved event reopens the gate. The rows are a real document's and a real person's
-// approval; the version argument stands for the version each write stored.
 func TestNewestReviewAsApprovalReportsOnlyTheVersionItSuperseded(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -171,12 +152,6 @@ func TestNewestReviewAsApprovalReportsOnlyTheVersionItSuperseded(t *testing.T) {
 	}
 }
 
-// The reviews are read in the order their events committed (docs.ReviewOrder), not by
-// created_at and id: created_at is the writing transaction's start and id is random, so a review
-// that committed later can carry the earlier pair. That is the approval carry's own shape - a
-// person's approval of the version below commits while the version write is open, and the carry's
-// approval of the version it stored commits after it with an earlier created_at - and reading by
-// created_at there reports a gate the write did not close.
 func TestNewestReviewAsApprovalReadsTheOrderTheReviewsCommittedIn(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -208,8 +183,6 @@ func newestApprovalOf(t *testing.T, database *store.Store, artifactID string, ve
 	return approval
 }
 
-// A project document's edit carries no issue state, so its whole advice is the document report:
-// the approval it superseded rides it there too, beside the block count.
 func TestProjectDocumentEditAdviceCarriesTheApprovalItSuperseded(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

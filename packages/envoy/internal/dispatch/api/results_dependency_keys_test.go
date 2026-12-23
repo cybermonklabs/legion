@@ -157,12 +157,6 @@ func rowOf(route string, r *http.Request) (string, string) {
 	return "", route + " " + r.URL.Path
 }
 
-// TestEveryGitHubRouteOfTheResultsReadHasAKeyRow reads the fixture newKeyedFixture builds as a
-// writer. The installation's grant is asked only where the grant cache is cold while the
-// repository's installation is still cached and its token has lapsed: the stand-in mints tokens
-// that lapse at once, and the test lets the grant go cold by a mint GitHub refuses for another
-// repository, which forgets that repository and the grant alone (githubapp.Client.token), before
-// the read. That read asks the grant once, however many tokens it mints.
 func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
 	t.Parallel()
 	fixture := newKeyedFixture(t, true)
@@ -179,27 +173,6 @@ func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
 	}
 }
 
-// TestOneResultsReadAsksGitHubEachKeyOnce reads the fixture newKeyedFixture builds, in which each
-// key of the key table is asked from two places, on a Dispatch process of its own whose GitHub
-// client and caches are cold, once by a writer and once by a read-only caller, each on a Dispatch
-// of its own, and asserts for each row that the read fetched each key it asked once, each fetch
-// inside its route's bounds, and each key the fixture asks from two places among them
-// (keyedTwice). GitHub answers the first read of keyedUnheaded's pull requests 502, so its one
-// fetch is two requests.
-//
-// A process that reads after a writer's read stored what it learned fetches no key a stored fact
-// answers. A read whose merge-time refresh of a pull
-// request (refreshMerge) and whose discovery of a result's commit both attribute that pull request
-// from its commit messages pages its commits once, a writer's and a read-only caller's alike
-// (newRefreshedPullFixture): the refresh reads them through the read's own memo
-// (comparisonReader.messages).
-//
-// The controls are the reader's memos: without the commits memo (onBranch), a read-only read
-// fetches whether main carries keyedOnMain twice, where a writer's second ask reads the
-// branch_commits row its first stored; and without the speculative read the walk already holds
-// (readThroughHead's reads), each read fetches the pull requests of keyedUnheaded and keyedBehind
-// twice. The reader's askedPulls alone is no control here: within one issue's read its readThroughs
-// memo, a writer's claim and the speculative read each hold the second fetch of the pair off.
 func TestOneResultsReadAsksGitHubEachKeyOnce(t *testing.T) {
 	t.Parallel()
 	for _, caller := range discoveryCallers {

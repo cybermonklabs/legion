@@ -17,11 +17,6 @@ const checkTaskLookID = "Q3VZ7KXNM2HD5WRTB4PLJ6CYAF"
 
 const checkTaskNamesNoCheck = "\nThe newest read of the Verification document names no check for this look to run."
 
-// The task gives the check's identity and the look's id in the form the report sends each back:
-// check_opened_at as RFC 3339 with its microseconds, and then, on a line of its own after the line
-// that gives check_opened_at, the look id, with the rule that the report gives check_opened_at and
-// look_id from this task. The sentence that asks for the report names both fields. The id is on
-// that line alone, the last look's task included.
 func TestTheCheckTaskNamesItsCheckInTheFormAReportSendsBack(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 10, 19, 6, 0, 0, 123456000, time.UTC)
@@ -63,8 +58,6 @@ func TestTheCheckTaskNamesItsCheckInTheFormAReportSendsBack(t *testing.T) {
 	}
 }
 
-// A look's bound reaches its agent as a sentence says it: production_check_hours takes a decimal
-// number of hours, so one hour and 90 minutes reach the task as well as whole days.
 func TestBoundTextSaysTheBoundAsASentenceDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -105,10 +98,6 @@ func checkTaskFor(cause, detail string, last bool) string {
 	return checkTask(issue, check, checkTaskLookID, cause, detail, last, nil, "", "")
 }
 
-// The task tells the checking agent what woke this look, and nothing else does: the session may be
-// a fresh one on a woken pod, with no memory of the report it sent. A look the agent's own wake
-// started names the summary that report gave, and one the retry started names the retry, so a
-// reader can tell the look it asked for from the look it was given after saying nothing.
 func TestTheCheckTaskNamesWhatWokeItsOwnLook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range checkTaskWakes {
@@ -124,11 +113,6 @@ func TestTheCheckTaskNamesWhatWokeItsOwnLook(t *testing.T) {
 	}
 }
 
-// Nothing the daemon reads from a deployment wakes a check any more: no Dispatch `issue.deployed`,
-// no Dispatch build, no boot of the daemon's own build and no deploy workflow run. So no look's
-// task may name one of them or tell its reader to wait in the session for a deploy, which would
-// hold the pod for a wake that never comes. The look ends with the report, and the agent's own
-// `wake_at` starts the next one.
 func TestNoCheckTaskNamesADeployWakeOrTellsItsReaderToWait(t *testing.T) {
 	t.Parallel()
 	retired := []string{"issue.deployed", "deploy workflow", "daemon's boot", "Dispatch serving build",
@@ -149,12 +133,6 @@ func TestNoCheckTaskNamesADeployWakeOrTellsItsReaderToWait(t *testing.T) {
 	}
 }
 
-// A pending on a look that is not the check's last names when the next look is due, and the route
-// refuses a pending without it (CHECK_WAKE_REQUIRED). Besides that wake, only the bound's look and
-// the retry of a look nobody reported start one (checkBound, endLook), and the task says so. On the
-// bound's look no look follows, the pending closes the check as not run, and a time there is
-// refused (CHECK_WAKE_UNEXPECTED), so that task asks for none and says what to write before
-// reporting it.
 func TestTheCheckTaskAsksForAWakeOnEveryPendingButTheLastLooks(t *testing.T) {
 	t.Parallel()
 	const asks = "A pending report also carries wake_at, an RFC 3339 time: when you want your next look."
@@ -187,12 +165,6 @@ func TestTheCheckTaskAsksForAWakeOnEveryPendingButTheLastLooks(t *testing.T) {
 	}
 }
 
-// A defect a look finds is routed as the tester's role prompt routes it. A fail of the issue's
-// own requirement starts the issue's next change and goes to no controller; a defect outside the
-// issue goes as that prompt says, and the task names the prompt rather than a route of its own.
-// The task is the text in front of the tester at every look, so a task that sent every such defect
-// to the tester's own controller, or that kept the ask for a decision alone, would overrule the
-// prompt it comes with.
 func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 	t.Parallel()
 	for _, last := range []bool{false, true} {
@@ -215,11 +187,6 @@ func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 	}
 }
 
-// Dispatch reads a failed live result at the merge commit as not known only for a production or
-// graph check. It reads any other check as a code check, which a result at the merge's branch
-// decides, so the same fail there reads as a real fail of the change. So every look's task limits
-// that fail to a production or graph check. For any other check, missing deploy evidence is no
-// result, and the look records only what it observed: such a check may need no production at all.
 func TestTheCheckTaskLimitsTheMissingDeployFailToAProductionOrGraphCheck(t *testing.T) {
 	t.Parallel()
 	for _, last := range []bool{false, true} {
@@ -242,13 +209,6 @@ func TestTheCheckTaskLimitsTheMissingDeployFailToAProductionOrGraphCheck(t *test
 	}
 }
 
-// A look's checks come from the issue's newest read of its Verification document (lookChecksOf),
-// and a read that holds no answer to read is told apart from an answer that names no check a look
-// runs. No read stored, a read that failed and an answer that does not decode each name why, as
-// the close's wait does (unreadCause, which adds " since the merge" to no read), and an empty
-// answer, which the store refuses to hold (record.Postgres.PutCheckRead), reads as one that does
-// not decode. A decoded answer names no cause, whether it lists a check a look runs (an
-// after_merge or default_branch check that names no ci_check) or none.
 func TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck(t *testing.T) {
 	t.Parallel()
 	answer := func(checks ...dispatch.CheckBlock) json.RawMessage {
@@ -288,15 +248,6 @@ func TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck(t *testing.T
 	}
 }
 
-// A look whose newest read of the Verification document holds no answer to read is told so: its
-// task says that read is not usable and why, that the daemon asked for a fresh read, how to read
-// the checks with dispatch results, which of them to run and the commit each result is recorded
-// at, and never that the document names no check. The task of a decoded read that names no check
-// a look runs keeps the sentence saying so, and a task with checks lists each one, with the commit
-// its result is recorded at, in place of that sentence. Neither the task of a read that is not
-// usable nor that of a decoded read that names no check lists a check, so neither speaks of each
-// check above, at a look and at the last look: the pass verdict asks for a passing result of each
-// check the role runs.
 func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}

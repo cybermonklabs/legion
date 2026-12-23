@@ -1,9 +1,4 @@
 /**
- * The real Dispatch server supplies the issues and Inbox threads and takes the writes whose
- * responses the rows hold while checking where focus goes. The deployment rule for Dispatch
- * page changes requires driving each control in Chromium against the real server, not
- * testing against recorded answers.
- *
  * @stack real each row holds the real server's write and the read after it while it reads where
  * the focus goes as the control that held it leaves
  */
@@ -145,7 +140,6 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         const surfaceRoot = surface === "list" ? inboxList(page) : inboxPane(page);
         const button = surfaceRoot.locator(`[data-inbox-dismiss="${id}"]`);
         await expect(button, `${label}: row action is visible`).toHaveText(action);
-        // Selecting the thread clicks its row. Move the pointer away so hover cannot keep it drawn.
         await page.mouse.move(0, 0);
         const held = await holdRequests(page, "POST", new RegExp(`${dismissPath}$`));
         try {
@@ -198,7 +192,6 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         const view = readingView(page);
         await selectRow(page, id);
         if (!inReadingView) await row.focus();
-        // Selecting the thread clicks its row. Move the pointer away so hover cannot keep it drawn.
         await page.mouse.move(0, 0);
 
         const held = await holdRequests(page, "POST", new RegExp(`${dismissPath}$`));
@@ -219,7 +212,6 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
             if (count === 1) {
               await expect(view, `${label}: reading view closes`).toHaveCount(0);
             } else {
-              // The view moves to the thread below the removed one, else to the one above it.
               await expect(
                 view,
                 `${label}: reading view opens the surviving thread`
@@ -280,7 +272,6 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         const view = readingView(page);
 
         if (inReadingPane && index === 1) {
-          // The pane starts on the first row; focusing the second row does not select it.
           await expect(rows.first(), `${label}: the pane starts on the first row`).toHaveAttribute(
             "data-inbox-selected",
             "true"

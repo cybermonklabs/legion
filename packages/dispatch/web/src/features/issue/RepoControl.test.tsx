@@ -327,8 +327,6 @@ test("RepoControl sends null for Inherit", async () => {
   }
 });
 
-// Inside `NoTooltips` the clear control is the box's own: a press of it from the keyboard moves
-// the focus into the box before the optimistic clear takes the control off the page.
 test("Clear × hands the focus on at its press", async () => {
   const answer = Promise.withResolvers<Issue>();
   const patch = answerIssuePatches().mockReturnValue(answer.promise);

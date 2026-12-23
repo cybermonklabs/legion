@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// GiveUps is the replay and the discard of the project's give-ups, the messages its intake gave up
-// on and keeps whole (intake.GiveUps, which the daemon builds from its consumers and the handlers a
-// live delivery runs). The four give-up routes are its two doors: the operator's, authenticated by
-// the operator's bearer, and the controller's, authenticated by a controller grant.
 type GiveUps interface {
 	Replay(ctx context.Context, selector record.IntakeSelector, caller string) (intake.ReplayAnswer, error)
 	Discard(ctx context.Context, selector record.IntakeSelector, caller, reason string) ([]int64, error)
@@ -26,10 +22,6 @@ func controllerSessionCaller(session string) string {
 	return "controller session " + session
 }
 
-// IntakeSelection names the give-ups a replay or a discard takes: GiveUp, one record by its id,
-// or Consumer and ThroughSeq, every open record of that consumer at or below that stream sequence
-// (record.IntakeSelector). The state's `intakeGiveUps` gives both: each record's id, and each
-// consumer's newest sequence.
 type IntakeSelection struct {
 	GiveUp     int64  `json:"giveUp,omitempty"`
 	Consumer   string `json:"consumer,omitempty"`
@@ -40,45 +32,31 @@ func (s IntakeSelection) selector() record.IntakeSelector {
 	return record.IntakeSelector{ID: s.GiveUp, Consumer: s.Consumer, ThroughSeq: s.ThroughSeq}
 }
 
-// OperatorIntakeReplayRequest is the body of `POST /legion/v1/operator/intake/replay`, which
-// `legion intake replay` posts.
 type OperatorIntakeReplayRequest struct {
 	IntakeSelection
 }
 
-// OperatorIntakeDiscardRequest is the body of `POST /legion/v1/operator/intake/discard`, which
-// `legion intake discard` posts: the selection and why its records are let go.
 type OperatorIntakeDiscardRequest struct {
 	IntakeSelection
 	Reason string `json:"reason"`
 }
 
-// IntakeReplayRequest is the body of the controller's `POST /legion/v1/intake/replay`: the
-// operator's, with the controller grant that authenticates it.
 type IntakeReplayRequest struct {
 	GrantID string `json:"grantId"`
 	IntakeSelection
 }
 
-// IntakeDiscardRequest is the body of the controller's `POST /legion/v1/intake/discard`: the
-// operator's, with the controller grant that authenticates it.
 type IntakeDiscardRequest struct {
 	GrantID string `json:"grantId"`
 	IntakeSelection
 	Reason string `json:"reason"`
 }
 
-// IntakeReplayResponse is a replay's answer through either door: each record it took, in stream
-// order, with how its replay ended, and Remaining, the open records of the selection left after
-// it, which a bulk replay of more than the effect takes in one call asks for again.
 type IntakeReplayResponse struct {
 	Replayed  []ReplayedGiveUpView `json:"replayed"`
 	Remaining int                  `json:"remaining"`
 }
 
-// ReplayedGiveUpView is one record a replay took: its id, its consumer and stream sequence, how
-// its replay ended (`applied`, `already applied`, `no fact` or `failed`), and for `failed` the
-// error, which the record keeps as its last error.
 type ReplayedGiveUpView struct {
 	ID        int64                `json:"id"`
 	Consumer  string               `json:"consumer"`
@@ -87,8 +65,6 @@ type ReplayedGiveUpView struct {
 	Error     string               `json:"error,omitempty"`
 }
 
-// IntakeDiscardResponse is a discard's answer through either door: the id of each record it
-// closed, in stream order.
 type IntakeDiscardResponse struct {
 	Discarded []int64 `json:"discarded"`
 }

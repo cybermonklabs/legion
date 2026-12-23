@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The connection starts with generic plans forced; auto_explain observes each
-// request's actual plan without executing another measured query.
 // If this test fails because it is brittle, delete it.
 func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	t.Parallel()

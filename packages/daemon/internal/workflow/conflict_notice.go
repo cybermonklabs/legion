@@ -112,7 +112,6 @@ func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDeliver
 		state != nil && state.Phase == notice.Phase && state.Owner == token
 }
 
-// ConflictNoticeAt judges the named pull request's own scope and the claim that works its step.
 func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery, token claim.Token) (*record.Issue, *record.PullRequest, error) {
 	issue, err := records.Issue(ctx, tx, key)
 	if err != nil || issue == nil || issue.Generation != notice.Generation {
@@ -269,10 +268,6 @@ func ofAgentTask(pr record.PullRequest, task, merging string) bool {
 	return pr.Task == task || pr.Task == "" && task == merging
 }
 
-// ConflictNoticeEnded records the confirmed recipient and catches a ready that arrived while
-// the old row was still queued. The caller finishes the leased row under the same fact lock. The
-// pull request is the row the notice names by its repository and number and must belong to key;
-// its task's scope gives the phase its step stands at, as ConflictNoticeAt reads it.
 func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery,
 	token claim.Token, delivered bool, told, current uint64, now time.Time,
 ) error {

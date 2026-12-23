@@ -1,13 +1,5 @@
 //go:build linux
 
-// `machine login` (cmdMachineLogin, in process) through a real helper whose broker is slow to
-// answer the device authorization the helper sends for it. The command waits
-// helper.BrokerCallWait (30 s) for the login op, above the helper's own 20 s bound
-// (helper.DefaultBrokerCallBound), so the helper's answer reaches it; a command that waits 10 s
-// times out before the helper answers.
-//
-// Linux-only, for the real helper this runs against (internal/cipher/helper is //go:build
-// linux). login and login-status are no peer ops, so this needs no SO_PEERPIDFD.
 package main
 
 import (

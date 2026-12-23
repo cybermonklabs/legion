@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A merger whose claim has served no run completes the merge from its unread merging task while
-// the issue still stands in merging, before GitHub's merge. The workflow core takes it on the
-// merger's row and keeps no receipt: it keeps one only for a completion it takes in verifying. The
-// merge then moves the issue to verifying owing no merger completion, and the claim's next send
-// drops the merging task. The same completion sent again comes from a claim that holds no task, and
-// no receipt shows that the core took this completion in verifying, so the retry keeps the refusal
-// of a claim that holds no task, HANDOFF_NO_RUN, word for word, and changes nothing.
 func TestAMergersRetryOfACompletionAcceptedInMergingKeepsTheNoTaskRefusal(t *testing.T) {
 	t.Parallel()
 	h, handlers, _ := statusHarness(t)
@@ -33,12 +26,6 @@ func TestAMergersRetryOfACompletionAcceptedInMergingKeepsTheNoTaskRefusal(t *tes
 	retryKeepsTheNoTaskRefusal(t, h, merger, request)
 }
 
-// The same merger completes the merge in merging, and after the merge, still holding its unread
-// merging task, sends the same completion again: its key names the phase its run is of, merging,
-// so it is that completion sent again, HANDOFF_ALREADY_RECORDED. The claim's next send then drops
-// the merging task, so the third send comes from a claim that holds no task. The core took the
-// completion in merging and kept no receipt, so the third send keeps the refusal of a claim that
-// holds no task, HANDOFF_NO_RUN, word for word, and changes nothing.
 func TestAMergersThirdSendAfterARecordedRetryOfAMergingCompletionKeepsTheNoTaskRefusal(t *testing.T) {
 	t.Parallel()
 	h, handlers, _ := statusHarness(t)

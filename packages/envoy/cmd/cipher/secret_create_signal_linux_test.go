@@ -1,11 +1,5 @@
 //go:build linux && (amd64 || arm64)
 
-// packages/envoy/cmd/cipher/secret_create_signal_linux_test.go
-//
-// A signal between the store making a secret and that secret holding its value, in a real process:
-// TestCreateSignalHelper runs `secret create NEW_TEST` against its own fake store and fake broker,
-// printing each store call and each reread as it is made, and the tests signal it while it reads a
-// value piped in, or while a store call is in flight, once or twice.
 package main
 
 import (

@@ -1,6 +1,3 @@
-// Package aws is the secret store over AWS Secrets Manager, with the agent-secrets key in AWS KMS:
-// Store, the broker's reads, and Backend, its registry entry. Its fake of the Secrets Manager and
-// KMS calls is awstest.Local.
 package aws
 
 import (

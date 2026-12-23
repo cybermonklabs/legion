@@ -13,17 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The reach of the entry sweep over a root's own architect, read from the record alone
-// (ArchitectAtWork). It is wider than record.AtWork at admitted — a root whose design gate has
-// opened is still a root whose own architect is the only role at work on the root itself — and it
-// is no wider than the work the rule has to send: a root past admitted under its own power has a
-// phase role that owns its work, the hand-over row of this generation is what says a root stands
-// in the run a hand-over carried it into (record.Store.HandedOverRoot), and the one entry such a
-// root's architect is owed past admitted is a resume's its claim was not given, which the
-// admission pass that resumed the root can have promoted past admitted.
-//
-// The design gate is read by none of it, which the two admitted cases below hold: one with no
-// gate row at all and one whose gate stands open are both inside the rule.
 func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -143,15 +132,6 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 	}
 }
 
-// What stops the sweep writing a second start for a root architect (ArchitectStartPending). It
-// is owed, the daemon's own reading of a start a role has not taken, with one arm taken off and
-// one read narrower: a tree with no architect claim at all is the tree the sweep writes the start
-// for, so "has no claim yet" is not a reason to hold the row back, while a start still queued for
-// that same tree is; and a task the claim holds unconfirmed holds the row back only while the
-// root's own record has not superseded it (supervise's Delivery.SupersededBy), which it never has
-// for a task of no run or of no entry, a wake's among them. The root of every case stands at
-// generation 2, and its architect's row names entry 3 (rowEntry) where the case does not say it
-// names none.
 func TestArchitectSweepStartPendingHoldsTheRowBackWhileOneIsOnItsWay(t *testing.T) {
 	t.Parallel()
 	const rowEntry = 3
@@ -264,25 +244,6 @@ func TestArchitectSweepStartPendingHoldsTheRowBackWhileOneIsOnItsWay(t *testing.
 	}
 }
 
-// The start the sweep writes again is the start StartArchitect writes: the same row, at the entry
-// the row already names. It raises no entry, since the work it sends is the work that entry
-// already stands for, and it waits for no admission slot, since a root architect's start takes
-// none, whether its root holds its row or not.
-//
-// What it carries turns on what the row says raised the entry (record.PhaseRow.EntryAwaiting),
-// and on nothing in the task's text. A task the derivation wrote is derived again from the record
-// as it stands (ArchitectStartTask) rather than read off the row, since a text composed once and
-// sent again can name a kept decision another telling has already claimed. That is so of the
-// derivation's every task: the one that ends in a shape's closing sentence, the one it writes for
-// a root past admitted under its own power, which is what a person decided and no closing sentence
-// (its second rule), and no task at all, which the upgrade leaves on the rows it fills. An entry
-// the resume of a person's answer raised is sent the start that resume wrote, built from the wait
-// the row keeps: that wait and no text, claiming nothing, whatever the stored text ends in. Its
-// send renders the task from the record as it stands then (ResumeAwaitedRootTask), so a review the
-// person's approval answered since is not told as standing. Every start serves the generation a
-// start of the root's architect serves (record.Issue.GenerationOf), the tree's run, which a root's
-// next change leaves where it stood: the outbox finishes a start of any other generation without
-// acting, so the person's answer would never reach the architect.
 func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 	t.Parallel()
 	const resumed = "A person answered your ask ask-q on LEGION-208, or replied in its thread; read it. Continue."

@@ -1,8 +1,3 @@
-// request_detail_test.go pins the detail POST /v1/requests and GET /v1/requests/{id} answer: the
-// broker's own sentence about why it denied a request — the secret that refused it and the rule
-// that did — so the session that asked reads which secret it may not have and that asking again
-// will not help. A request the policy did not deny answers null on both routes, present, so a
-// client reads the absence of a reason rather than the absence of the field.
 package api_test
 
 import (

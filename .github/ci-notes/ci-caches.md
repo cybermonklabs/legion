@@ -27,11 +27,9 @@ A leg of a matrix that fails leaves the other running (`fail-fast: false`, in ev
 workflow): a cancelled leg saves nothing, and one architecture's fill has no reason to cost the
 other's.
 
-ci-caches.yaml does not fill go-docs: docs-pages.yaml saves it on this same push, from the build job
-of docs-site.yaml, which it calls. Nor the Bun cache: .github/actions/setup-bun reads and writes it
-on main, and the workflows that run there call it, ci-caches.yaml's dispatch-builds job too. The
-entries it fills that are no Go family are in
-.github/ci-notes/ci-caches.md#the-entries-that-are-no-go-family.
+The workflows that run on main use `.github/actions/setup-bun` to read and write the Bun cache,
+including ci-caches.yaml's dispatch-builds job.
+See [the entries that are no Go family](#the-entries-that-are-no-go-family) for the other caches.
 
 ## When the workflow runs, and why it has no paths
 

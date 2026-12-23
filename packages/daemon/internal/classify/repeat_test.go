@@ -229,6 +229,7 @@ func TestTheSameMoveMadeThreeTimesInAHeadRun(t *testing.T) {
 // two pushes of h0..h1 were made in the order they were delivered, which is the history itself or
 // that history with the two swapped.
 func TestEveryOrderOfAMoveMadeAgainIsJudgedAsOnAFreshCommit(t *testing.T) {
+	t.Parallel()
 	truth := func(by [3]bool) string {
 		return judged(delivered(t, redAtH0(), moveAgain(by, false, "h1b")...), "h1b", "h1")
 	}
