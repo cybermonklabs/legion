@@ -223,7 +223,7 @@ class SizeRatchetTest(unittest.TestCase):
                 ),
             )
 
-    def test_ci_uses_its_artifact_and_fails_if_missing_after_checking_head(self):
+    def test_ci_requires_explicit_base_after_checking_head(self):
         os.environ.pop("LEGION_BASE_SHA")
         self.check([rule(size="small")], summary="comparison UNKNOWN (no change base)")
         runner = self.work / "runner"
@@ -231,12 +231,13 @@ class SizeRatchetTest(unittest.TestCase):
         base_file = runner / "ci-targets/base.txt"
         base_file.parent.mkdir(parents=True, exist_ok=True)
         base_file.write_text(BASE + "\n")
-        self.check([rule(size="small")], summary=f"change base {BASE}")
-        base_file.unlink()
+        # A leftover base file from the retired workflow cannot authorize this run.
         self.check(
             [rule(MOVED)],
-            errors=("unlisted test budget", "comparison UNKNOWN: cannot read"),
+            errors=("unlisted test budget", "comparison UNKNOWN: LEGION_BASE_SHA"),
         )
+        os.environ["LEGION_BASE_SHA"] = BASE
+        self.check([rule(size="small")], summary=f"change base {BASE}")
 
     def test_bootstrap_compares_immutable_seed_and_rejects_foreign_base(self):
         # The real Git fixture proves ancestry and blob reads. Other cases only need base files;

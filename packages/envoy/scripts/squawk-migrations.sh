@@ -32,13 +32,11 @@
 # Usage: packages/envoy/scripts/squawk-migrations.sh <state>
 #   <state>  the change-base repository's state file: base, or the no-base fact none, or unset.
 #   SQUAWK   the Squawk command, split on spaces (default `squawk`). //packages/envoy:squawk_migrations
-#            runs the default: the squawk tool on its PATH, the release .github/ci-tools.yaml's
-#            squawk rows pin.
+#            puts the pinned Squawk binary on PATH.
 # Exit 0: no added migration, or no finding. Exit 1: the change is at fault: a finding, with
 # Squawk's own report, which names each rule, or an added migration whose name holds a control
-# character. Exit 2: the script could not run: no state file, a run with no base (none: the
-# no-base fact CI_COMPARISON_KIND=none, so no change is known; unset: no LEGION_BASE_SHA), a base
-# whose names lack *.up.sql or that holds no named listing, or a tree with no packages/envoy.
+# character. Exit 2: the script could not run: no state file or base was supplied, the base's
+# names lack *.up.sql or it holds no named listing, or the tree has no packages/envoy.
 #
 # squawk-migrations.test.sh is its test.
 set -uo pipefail
@@ -59,7 +57,7 @@ case $state in
     exit 2
     ;;
   unset)
-    echo "::error::squawk-migrations: no change base: LEGION_BASE_SHA is unset in Bazel's environment, which the change-base repository reads. CI's test legs export it (.github/scripts/ci-leg.sh); outside CI, run LEGION_BASE_SHA=<commit> bazel test //packages/envoy:squawk_migrations" >&2
+    echo "::error::squawk-migrations: no change base: LEGION_BASE_SHA is unset in Bazel's environment, which the change-base repository reads. Run bazel test --repo_env=LEGION_BASE_SHA=<commit> //packages/envoy:squawk_migrations" >&2
     exit 2
     ;;
   *)

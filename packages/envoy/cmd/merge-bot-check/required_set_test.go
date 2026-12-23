@@ -15,7 +15,7 @@ import (
 	"testing"
 )
 
-const ciWithoutMergeGroup = "on:\n  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]\n  workflow_dispatch:\njobs:\n  ci-ok:\n    # A condition that names merge_group is not a trigger.\n    if: github.event_name != 'merge_group'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: \"true\""
+const ciJobs = "\njobs:\n  ci:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: \"true\""
 
 func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any)) (int, string) {
 	t.Helper()
@@ -143,7 +143,6 @@ func TestRequiredSetFromFile(t *testing.T) {
 		code       int
 		fault      string
 	}{
-		{"today", "today", nil, 3, "lacks required check merge-bot"},
 		{"cutover-base", "cutover-base", nil, 0, ""},
 		{"cutover", "cutover", nil, 0, ""},
 		{"stage-d-b", "stage-d-b", nil, 0, ""},
@@ -178,7 +177,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"bypass-org-admin", "cutover", withBypass(bypassActor{new(int64(1)), "OrganizationAdmin", "pull_request"}), 1, `ruleset bypass actor OrganizationAdmin 1 in mode "pull_request" is not`},
 		{"bypass-mixed", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "pull_request"}, bypassActor{new(legionAppID), "Integration", "always"}), 1, `ruleset bypass actor Integration 5341240 in mode "always" is not`},
 		{"main-unread", "cutover", func(r *requiredSetRecord) { r.MainRules = nil }, 3, "holds no rules for main"},
-		{"main-no-rules", "cutover", func(r *requiredSetRecord) { r.MainRules = &[]branchRule{} }, 1, "main lacks required check pr-title"},
+		{"main-no-rules", "cutover", func(r *requiredSetRecord) { r.MainRules = &[]branchRule{} }, 1, "main lacks required check ci"},
 		{"main-other-ruleset", "cutover", func(r *requiredSetRecord) {
 			*r.MainRules = appendJSON(*r.MainRules, `{"type":"required_status_checks","ruleset_id":99,"parameters":{"required_status_checks":[{"context":"ci-ok","integration_id":15368}]}}`)
 		}, 1, "main has required checks from ruleset 99"},
@@ -199,10 +198,10 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"protection-unrecorded", "cutover", func(r *requiredSetRecord) { r.MainProtection = nil }, 3, "the record holds no classic branch protection for main"},
 		{"protection-disabled", "cutover", withProtection(`{"http_status":200,"enabled":false,"required_status_checks":{"contexts":["ci-ok"],"checks":[{"context":"ci-ok","app_id":15368}]}}`), 0, ""},
 		{"protection-no-required-checks", "cutover", withProtection(`{"http_status":200,"enabled":true}`), 0, ""},
-		{"lacks-ci-ok", "cutover", withoutCheck("ci-ok"), 1, "ruleset lacks required check ci-ok"},
-		{"ci-ok-other-app", "cutover", checkFrom("ci-ok", new(legionAppID)), 1, "ruleset accepts ci-ok from App 5341240, not App 15368"},
-		{"ci-ok-any-app", "cutover", checkFrom("ci-ok", nil), 1, "ruleset accepts ci-ok from any App, not only App 15368"},
-		{"cutover-extra-private-names", "cutover", withCheck("private-names", githubActionsAppID), 1, "ruleset has extra required check private-names"},
+		{"lacks-ci", "stage-d-b", withoutCheck("ci"), 1, "ruleset lacks required check ci"},
+		{"ci-other-app", "cutover", checkFrom("ci", new(legionAppID)), 1, "ruleset accepts ci from App 5341240, not App 15368"},
+		{"ci-any-app", "cutover", checkFrom("ci", nil), 1, "ruleset accepts ci from any App, not only App 15368"},
+		{"known-private-names", "cutover", withCheck("private-names", githubActionsAppID), 0, ""},
 		{"ruleset-merge-queue", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules = appendJSON(r.Ruleset.Rules, `{"type":"merge_queue","parameters":{"max_entries_to_build":5,"max_entries_to_merge":10,"grouping_strategy":"HEADGREEN","merge_method":"SQUASH","min_entries_to_merge":1,"min_entries_to_merge_wait_minutes":0,"check_response_timeout_minutes":180}}`)
 			*r.MainRules = append(*r.MainRules, branchRule{Type: "merge_queue", RulesetID: cutoverRulesetID})
@@ -233,25 +232,24 @@ func TestRequiredSetFromFile(t *testing.T) {
 		}, 1, "requires 2 approving reviews"},
 		{"cutover-extra-other", "cutover", withCheck("unexpected-check", legionAppID), 1, "unexpected-check"},
 		{"cutover-legion-verdict", "cutover", withCheck("legion-verdict", legionAppID), 1, "legion-verdict"},
-		{"ci-no-merge-group", "cutover", withCI(ciWithoutMergeGroup), 1, ".github/workflows/ci.yaml has no merge_group trigger"},
-		{"lacks-pr-title", "cutover", withoutCheck("pr-title"), 1, "lacks required check pr-title"},
-		{"lacks-merge-bot", "cutover", withoutCheck("merge-bot"), 1, "lacks required check merge-bot"},
-		{"pr-title-other-app", "cutover", checkFrom("pr-title", new(legionAppID)), 1, "pr-title from App 5341240"},
-		{"merge-bot-other-app", "cutover", checkFrom("merge-bot", new(githubActionsAppID)), 1, "merge-bot from App 15368"},
-		{"merge-bot-any-app", "cutover", checkFrom("merge-bot", nil), 1, "merge-bot from any App"},
-		{"dispatch-verification-other-app-with-review", "cutover", checkFrom("Dispatch verification", new(githubActionsAppID)), 1, "Dispatch verification from App 15368"},
-		{"ci-merge-group", "cutover", withCI("on:\n  pull_request:\n    types: [opened]\n  merge_group:\n    types: [checks_requested]\njobs: {}"), 0, ""},
-		{"ci-merge-group-list", "cutover", withCI("on: [pull_request, merge_group]\njobs: {}"), 0, ""},
-		{"ci-merge-group-scalar", "cutover", withCI("on: merge_group\njobs: {}"), 0, ""},
-		{"ci-alias-list", "cutover", withCI("run-name: &event merge_group\non: [pull_request, *event]\njobs: {}"), 0, ""},
-		{"ci-alias-key", "cutover", withCI("run-name: &event merge_group\non:\n  pull_request: {}\n  *event : {types: [checks_requested]}\njobs: {}"), 0, ""},
-		{"ci-alias-on", "cutover", withCI("jobs:\n  test:\n    strategy:\n      matrix:\n        events: &events [pull_request, merge_group]\non: *events"), 0, ""},
-		{"ci-alias-on-key", "cutover", withCI("run-name: &key on\n*key : [pull_request, merge_group]\njobs: {}"), 0, ""},
+		{"ci-push", "cutover", withCI("on: [pull_request, push]" + ciJobs), 1, ".github/workflows/ci.yaml has a push trigger"},
+		{"old-pr-title-required", "cutover", withCheck("pr-title", githubActionsAppID), 1, "ruleset has extra required check pr-title"},
+		{"known-merge-bot", "cutover", withCheck("merge-bot", legionAppID), 0, ""},
+		{"merge-bot-other-app", "cutover", withCheck("merge-bot", githubActionsAppID), 1, "merge-bot from App 15368"},
+		{"dispatch-verification-other-app-with-review", "cutover", withCheck("Dispatch verification", githubActionsAppID), 1, "Dispatch verification from App 15368"},
+		{"ci-merge-group", "cutover", withCI("on: [pull_request, merge_group]" + ciJobs), 1, "has a merge_group trigger"},
+		{"ci-unsupported-event", "cutover", withCI("on: [pull_request, workflow_dispatch]" + ciJobs), 1, "has a workflow_dispatch trigger"},
+		{"ci-pr-list", "cutover", withCI("on: [pull_request]" + ciJobs), 0, ""},
+		{"ci-push-scalar-only", "cutover", withCI("on: push" + ciJobs), 1, "has no pull_request trigger"},
+		{"ci-alias-list", "cutover", withCI("run-name: &event pull_request\non: [*event]" + ciJobs), 0, ""},
+		{"ci-alias-key", "cutover", withCI("run-name: &event pull_request\non:\n  *event : {}" + ciJobs), 0, ""},
+		{"ci-alias-on", "cutover", withCI("x-events: &events [pull_request]\non: *events" + ciJobs), 0, ""},
+		{"ci-alias-on-key", "cutover", withCI("run-name: &key on\n*key : [pull_request]" + ciJobs), 0, ""},
 		{"ci-merge-key", "cutover", withCI("jobs:\n  test:\n    strategy:\n      matrix:\n        events: &events {merge_group: {}}\non:\n  <<: *events\n  pull_request: {}"), 3, "merge key"},
 		{"ci-missing", "cutover", func(r *requiredSetRecord) { r.CIWorkflow = workflowFile{} }, 3, "holds no text"},
-		{"ci-other-path", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.Path = ".github/workflows/pr-title.yaml" }, 1, "holds .github/workflows/pr-title.yaml at main, not .github/workflows/ci.yaml at main"},
+		{"ci-other-path", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.Path = ".github/workflows/unrelated.yaml" }, 1, "holds .github/workflows/unrelated.yaml at main, not .github/workflows/ci.yaml at main"},
 		{"ci-other-ref", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.Ref = "refs/heads/not-main" }, 1, "holds .github/workflows/ci.yaml at refs/heads/not-main, not .github/workflows/ci.yaml at main"},
-		{"ci-sha-mismatch", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.SHA = "0000000000000000000000000000000000000001" }, 1, "text has git blob hash 958b0a80a9269d65f8d3b693de466e167ca5b95c, not its sha 0000000000000000000000000000000000000001"},
+		{"ci-sha-mismatch", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.SHA = "0000000000000000000000000000000000000001" }, 1, "text has git blob hash 6ace826a9acf182dad4e429a32cd415a8f2fb9be, not its sha 0000000000000000000000000000000000000001"},
 		{"ci-block-scalar", "cutover", withCI("on: |\n  merge_group\njobs: {}"), 3, "names an event as a block scalar"},
 		{"ci-no-triggers", "cutover", withCI("name: ci\njobs: {}"), 3, "has no on: key"},
 		{"ci-not-yaml", "cutover", withCI("on: [pull_request\njobs: {}"), 3, "not YAML"},
@@ -281,14 +279,14 @@ func TestRequiredSetFromFile(t *testing.T) {
 }
 
 func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
-	const workflow = "on:\n  pull_request:\n  push:\n    branches: [main, 'automation/merge-bot/**']\njobs:\n  ci:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Build and test\n        run: bazel test //...\n"
+	const workflow = "on: pull_request" + ciJobs + "\n"
 	for _, tc := range []struct {
 		name, text string
 		edit       func(*requiredSetRecord)
 		code       int
 		fault      string
 	}{
-		{"ci and the merge bot required", workflow, nil, 0, ""},
+		{"ci is required", workflow, nil, 0, ""},
 		{"optional checks from their own Apps", workflow, func(r *requiredSetRecord) {
 			withCheck("private-names", 15368)(r)
 			withCheck("Dispatch verification", 5341305)(r)
@@ -299,27 +297,26 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 			withCheck("Dispatch verification", 5341305)(r)
 		}, 3, "UNKNOWN: .github/workflows/ci.yaml: its jobs"},
 		{"merge bot from the wrong App", workflow, checkFrom("merge-bot", new(int64(15368))), 1, "merge-bot from App 15368"},
-		{"merge bot is not optional", workflow, withoutCheck("merge-bot"), 1, "lacks required check merge-bot"},
+		{"merge bot from any App", workflow, checkFrom("merge-bot", nil), 1, "merge-bot from any App"},
+		{"merge bot is optional", workflow, withoutCheck("merge-bot"), 0, ""},
 		{"ci from the wrong App", workflow, checkFrom("ci", new(int64(5341240))), 1, "ci from App 5341240"},
 		{"stale check names", workflow, withCheck("ci-ok", 15368), 1, "extra required check ci-ok"},
+		{"staging status is not a pull request check", workflow, withCheck("legion/full-suite", legionAppID), 1, "extra required check legion/full-suite"},
 		{"no required ci", workflow, func(r *requiredSetRecord) {
 			withoutCheck("ci")(r)
 		}, 1, "lacks required check ci"},
 		{"ci not required on main", workflow, func(r *requiredSetRecord) {
 			(*r.MainRules)[0].Parameters.RequiredChecks = nil
 		}, 1, "main lacks required check ci"},
-		{"missing push", strings.Replace(workflow, "  push:\n    branches: [main, 'automation/merge-bot/**']\n", "", 1), nil, 1, "no push trigger"},
-		{"old queue trigger", strings.Replace(workflow, "  push:", "  merge_group:\n  push:", 1), nil, 1, "has a merge_group trigger"},
+		{"missing pull request", strings.Replace(workflow, "pull_request", "push", 1), nil, 1, "has no pull_request trigger"},
+		{"old queue trigger", strings.Replace(workflow, "on: pull_request", "on: [pull_request, merge_group]", 1), nil, 1, "has a merge_group trigger"},
 		{"a second job is not the new layout", workflow + "  other: {runs-on: ubuntu-24.04}\n", nil, 1, "lacks required check ci-ok"},
 		{"renaming the only job is not the new layout", strings.Replace(workflow, "  ci:\n", "  ci:\n    name: other\n", 1), nil, 1, "lacks required check ci-ok"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
 			withCI(tc.text)(&r)
-			for _, legacy := range []string{"ci-ok", "pr-title"} {
-				withoutCheck(legacy)(&r)
-			}
-			withCheck("ci", 15368)(&r)
+			withCheck("merge-bot", legionAppID)(&r)
 			if tc.edit != nil {
 				tc.edit(&r)
 			}
@@ -330,6 +327,21 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRequiredSetReplaysSplitWorkflow(t *testing.T) {
+	r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+	withoutCheck("ci")(&r)
+	withCheck("ci-ok", githubActionsAppID)(&r)
+	withCheck("pr-title", githubActionsAppID)(&r)
+	withCheck("merge-bot", legionAppID)(&r)
+	const jobs = "\njobs:\n  ci-ok: {runs-on: ubuntu-24.04}\n  pr-title: {runs-on: ubuntu-24.04}\n"
+	withCI("on: merge_group" + jobs)(&r)
+	code, text := runRequiredSet(t, r, nil)
+	checkResult(t, fixtureCase{"split layout", 0, ""}, code, text)
+	withCI("on: pull_request" + jobs)(&r)
+	code, text = runRequiredSet(t, r, nil)
+	checkResult(t, fixtureCase{"missing split trigger", 1, "has no merge_group trigger"}, code, text)
 }
 
 func TestRequiredSetKeepsCodeOwnerReview(t *testing.T) {
@@ -401,9 +413,9 @@ func TestRequiredSetLiveRead(t *testing.T) {
 		code             int
 		want             string
 	}{
-		{name: "no merge_group trigger", edit: withCI(ciWithoutMergeGroup), protectionStatus: http.StatusNotFound, protection: notProtected, code: 1, want: "has no merge_group trigger"},
+		{name: "push trigger", edit: withCI("on: [pull_request, push]" + ciJobs), protectionStatus: http.StatusNotFound, protection: notProtected, code: 1, want: "has a push trigger"},
 		{name: "contents GitHub did not send", contents: `{"path":".github/workflows/ci.yaml","sha":"abc123","encoding":"none","content":""}`, protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: "ci.yaml"},
-		{name: "text that does not hash to its sha", sha: "abc123", protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: "whose git blob hash is 958b0a80a9269d65f8d3b693de466e167ca5b95c, not its sha abc123"},
+		{name: "text that does not hash to its sha", sha: "abc123", protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: "whose git blob hash is 6ace826a9acf182dad4e429a32cd415a8f2fb9be, not its sha abc123"},
 		{name: "main not protected", protectionStatus: http.StatusNotFound, protection: notProtected, code: 0, want: "PASS: required-set"},
 		{name: "protection the token cannot read", protectionStatus: http.StatusForbidden, protection: `{"message":"Resource not accessible by integration","status":"403"}`, code: 3, want: "main's classic branch protection is unreadable: HTTP 403"},
 		{name: "protection hidden as not found", protectionStatus: http.StatusNotFound, protection: `{"message":"Not Found","status":"404"}`, code: 3, want: "main's classic branch protection is unreadable: HTTP 404"},

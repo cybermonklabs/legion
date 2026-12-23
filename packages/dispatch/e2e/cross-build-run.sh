@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ -z "${DISPATCH_E2E_PG_IMAGE:-}" && -z "${DISPATCH_E2E_PG_BIN:-}" && -n "${PGBIN:-}" ]]; then
+  export DISPATCH_E2E_PG_BIN=$PGBIN
+fi
+
 case "${1:-}" in
 previous) variable=DISPATCH_PREVIOUS_BUILD target=e2e_cross_build_previous ;;
 *)

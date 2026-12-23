@@ -69,7 +69,7 @@ func TestRunCauseProjectionPreservesMetadataAndNeverMutatesInputs(t *testing.T) 
 const (
 	bazelBuildFailureStart = `{"id":{"started":{}},"started":{"uuid":"invocation-1","command":"build"}}
 `
-	// Bazel omits success when false, as in the captured TargetCompleted in tools/bazelci/bep.
+	// Bazel omits success when false.
 	bazelFailedCompletion = `{"id":{"targetCompleted":{"label":"//:uses_bad","configuration":{"id":"k8"}}},"children":[{"actionCompleted":{"label":"//:bad","primaryOutput":"bad.out"}}],"completed":{"failureDetail":{"message":"compile failed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}}}
 `
 	bazelBuildFailureFinish = `{"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}

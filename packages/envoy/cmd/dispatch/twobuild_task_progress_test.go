@@ -4,7 +4,7 @@
 // build is the captured main, never a moving release. The source is seeded by a fixture hook,
 // not by a version writer of the old build: its own startup reconciliation writes the old count.
 // Neither reconciliation writes a version. The shared harness is untagged so either this bare
-// tag or twobuild can use it (TaggedFilter in tools/bazelci/configurations/tagged.go), and the
+// tag or twobuild can use it (TaggedFilter in tools/tagged-tests), and the
 // two-build lane leaves these rows out by their own tag.
 //
 // The rows run this checkout's own commit, built and stamped by scripts/build-dispatch-build.sh,

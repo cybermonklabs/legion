@@ -137,6 +137,91 @@ func TestNativeLoadsCapturedSingleJobCI(t *testing.T) {
 	}
 }
 
+func TestRecordedSingleJobInventory(t *testing.T) {
+	text := readNativeFixtureFile(t, filepath.Join("testdata", "native", "50944622511"), "ci.yaml")
+	for _, row := range []struct {
+		name, text string
+		want       []string
+	}{
+		{"added step", text + "      - name: Check something new\n", []string{
+			`ci: step "Check something new" has no RequiredChecks entry`,
+		}},
+		{"renamed step", strings.Replace(text, "name: Build and test", "name: Replacement build", 1), []string{
+			`ci: step "Replacement build" has no RequiredChecks entry`,
+			`ci: RequiredChecks entry build-and-test names absent step "Build and test"`,
+		}},
+		{"selection continues", strings.Replace(text, "name: Select affected targets with bazel-diff", "name: Select affected targets with bazel-diff\n        continue-on-error: true", 1), []string{
+			`ci: RequiredChecks entry selection fails the group but step "Select affected targets with bazel-diff" continues on error`,
+		}},
+		{"build continues", strings.Replace(text, "name: Build and test", "name: Build and test\n        continue-on-error: true", 1), []string{
+			`ci: RequiredChecks entry build-and-test fails the group but step "Build and test" continues on error`,
+		}},
+		{"unmodified", text, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if problems := singleJobInventoryProblems(t, row.text); !slices.Equal(problems, row.want) {
+				t.Fatalf("inventory problems %q, want %q", problems, row.want)
+			}
+		})
+	}
+}
+
+func singleJobInventoryProblems(t *testing.T, text string) []string {
+	t.Helper()
+	workflow, err := ParseWorkflow([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs := workflow.GroupJobs()
+	if len(jobs) != 1 || jobs[0].Key != "ci" || len(jobs[0].Steps) == 0 {
+		t.Fatalf("the recorded group route has no sole ci job with steps: %+v", jobs)
+	}
+	entries := map[string]Check{}
+	var problems []string
+	for _, check := range RequiredChecks {
+		if check.Job != "ci" {
+			continue
+		}
+		if _, duplicate := entries[check.Step]; duplicate {
+			problems = append(problems, "ci: duplicate RequiredChecks entry for "+check.Step)
+		}
+		if (check.Runner == nil) == (check.NotNeeded == "") {
+			problems = append(problems, "ci: RequiredChecks entry "+check.ID+" needs exactly one runner or reason")
+		}
+		entries[check.Step] = check
+	}
+	for _, step := range jobs[0].Steps {
+		check, found := entries[step.Label]
+		delete(entries, step.Label)
+		switch {
+		case !found && !step.ContinueOnError:
+			problems = append(problems, `ci: step "`+step.Label+`" has no RequiredChecks entry`)
+		case step.ContinueOnError && check.FailsGroup:
+			problems = append(problems, `ci: RequiredChecks entry `+check.ID+` fails the group but step "`+step.Label+`" continues on error`)
+		}
+	}
+	for _, step := range slices.Sorted(maps.Keys(entries)) {
+		problems = append(problems, `ci: RequiredChecks entry `+entries[step].ID+` names absent step "`+step+`"`)
+	}
+	return problems
+}
+
+func TestPrivateNamesIsNotNeededForTheLegacyComparison(t *testing.T) {
+	found := false
+	for _, check := range RequiredChecks {
+		if check.Job != "private-names" {
+			continue
+		}
+		found = true
+		if check.Runner != nil || check.NotNeeded == "" {
+			t.Errorf("private-names step %q: want NotNeeded with a reason, got %+v", check.Step, check)
+		}
+	}
+	if !found {
+		t.Fatal("the legacy workflow has private-names but the inventory does not")
+	}
+}
+
 func TestNativeSingleJobCIRequiresCompleteEvidence(t *testing.T) {
 	capture := filepath.Join("testdata", "native", "50944622511")
 	workflow := readNativeFixtureFile(t, capture, "ci.yaml")

@@ -49,7 +49,6 @@ static_binaries = rule(
     implementation = _static_binaries_impl,
     attrs = {
         "binaries": attr.label_keyed_string_dict(
-            cfg = _pure,
             mandatory = True,
             doc = "Each go_binary or go_test, and the file name its binary takes in the directory.",
         ),
@@ -57,5 +56,7 @@ static_binaries = rule(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
         ),
     },
+    # Bazel 9 does not handle transitions on a label-keyed string dictionary.
+    cfg = _pure,
     doc = "A directory of the binaries, each built with cgo off and named as given.",
 )

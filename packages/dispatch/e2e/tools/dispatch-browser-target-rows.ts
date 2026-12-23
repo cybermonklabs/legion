@@ -259,8 +259,8 @@ export function targetRowFaults(
 const usage =
   "usage: bun packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts " +
   "--expected <browser-expected.json> --records <dir>\n" +
-  "  --expected  the browser targets ci.yaml's targets job selected, with their identities\n" +
-  "  --records   the test-browser legs' evidence: each leg artifact's ordinary/test-results.jsonl\n" +
+  "  --expected  the recorded browser target list, with its tags\n" +
+  "  --records   the downloaded browser leg artifacts, each with ordinary/test-results.jsonl\n" +
   "              and ordinary/testlogs/";
 
 export function readTargetRows(argv: readonly string[]): { status: 0 | 1 | 2; lines: string[] } {

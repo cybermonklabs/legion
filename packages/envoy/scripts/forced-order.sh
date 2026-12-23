@@ -45,10 +45,9 @@
 #                    not take the default.
 #   -prepare <dir>   runs no test and takes no package: builds the hooked copy and the copied
 #                    workspace file in <dir>, an existing directory, as before a test run, and
-#                    prints `GOWORK=<that file>`, so another command (the sleep check, //.github/scripts:check_test_sleeps)
-#                    can load the odatrace files against the hooked nats-server. A missing <dir>
-#                    is refused, and so is a module with no workspace, which no workspace file
-#                    builds.
+#                    prints `GOWORK=<that file>` so another command can load the odatrace files
+#                    against the hooked nats-server. It refuses a missing directory or a module
+#                    without a Go workspace.
 #
 #   -compile <dir>  build the test binaries into this directory and run none. Bazel uses this
 #                    mode in a build action, then runs the binaries without the Go compiler.
@@ -244,8 +243,7 @@ done
 # The source's tree ($source_module: the replacement module, or nats-server at the version),
 # read where the module cache extracted it: `go list -m -json` names that
 # directory and fetches nothing. `go mod download` fetches the module's zip whenever the cache holds
-# none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved without
-# their zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it would fetch
+# none (cmd/go/internal/modcmd/download.go calls DownloadZip), so it would fetch
 # the zip on every run. It is the fallback, for a version no cache holds (-server 2.10.29, which
 # no build links). Both run from the work directory with no workspace,
 # so the module's own go.sum is not touched.

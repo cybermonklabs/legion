@@ -17,9 +17,7 @@ import (
 // SqruffVersion is the sqruff release the report runs, which `sqruff --version` must print.
 const SqruffVersion = "0.44.0"
 
-// SqruffImage is the CI package's copy of sqruff 0.44.0's official image
-// (ghcr.io/quarylabs/sqruff:v0.44.0, for linux/amd64 and linux/arm64), by digest: the row of
-// .github/ci-images.yaml that copies it.
+// SqruffImage pins the mirrored sqruff 0.44.0 image for linux/amd64 and linux/arm64.
 const SqruffImage = "ghcr.io/cybermonklabs/legion/ci@sha256:15cd95b80257f7561f3382c8d08333de5992ec99ddfb0d079f51e630bfef3639"
 
 const sqruffConfig = ".sqruff"

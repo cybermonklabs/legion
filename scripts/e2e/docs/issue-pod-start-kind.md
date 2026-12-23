@@ -2,28 +2,26 @@
 
 - `issue-pod-start-kind.sh`
 
-  on two throwaway kind clusters with Agent Sandbox v1.0.3 and gVisor, made one after the other on one GitHub-hosted runner at a branch's head alone, the second of two issue pods of `rust-lang/crates.io-index` that Legion's own loader, `sandboxOptions` and Sandbox runtime build runs its `workspace-init` in no more time at the head than at the base, the head's merge base with `main`, each arm on its own commit's worker image;
-  at the head that pod's log gives each step's duration, and the durations add up to the run within 10 s, and in both arms its workspace holds the whole tree of a tip of the default branch with no change
+  On two throwaway kind clusters with Agent Sandbox v1.0.3 and gVisor, made one after the other on the same amd64 Linux host, the second issue pod's `workspace-init` must run in no more time at the head than at the base, each arm on its own commit's worker image.
+  At the head that pod's log gives each step's duration, and the durations add up to the run within 10 s.
+  In both arms its workspace holds the whole tree of a tip of the default branch with no change.
 
 ```sh
 bash scripts/e2e/issue-pod-start-kind.sh     # → "issue pod start kind e2e: PASS in <n>s", exit 0
 bash scripts/e2e/issue-pod-start-small-kind.sh     # → "issue pod start small kind e2e: PASS in <n>s", exit 0
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=issue-pod-start-kind     # the first, on a GitHub-hosted runner, at the branch's head
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=issue-pod-start-small-kind     # the second, the same way, only once the first e2e run's head-worker-image job has printed its build run, which this run then finds and waits on
 ```
 
 Where an issue pod of a large repository spends its start, and whether the head is no slower than the base.
 Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `git`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`, from a checkout whose `HEAD` is pushed to `cybermonklabs/legion`;
 it installs kind and takes its node image as `shared-clone-kind.sh` does.
-`.github/e2e-scripts.json` lists both scripts as hosted proofs, `dispatch_only`, for `shared-clone-kind.sh`'s reason:
-each arm runs the worker image of its own commit; e2e.yaml's `head-worker-image` job builds the head's image for a dispatch at a branch's head, and the nightly's `main` may have none yet.
+Before running either proof, make the worker image for each arm's commit available.
 
 The run has two arms, `base` and then `head`, on the one host, so the ratio compares one machine with itself.
 Each arm is a cluster of [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s of its own, `legion-issue-pod-start-<pid>-<arm>`, made and deleted in turn, and deleted on any exit.
 `head` is the checkout's commit, and `base` its merge base with `main`, as git reads it from `main`'s history and the head's, fetched without trees from `origin` ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)).
 Each arm's pods run `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of its commit>` by digest, and the run fails naming the tag when the registry has none:
-Before the proof starts, `e2e.yaml`'s `head-worker-image` job waits for a `worker-image.yaml` dispatch to publish the head's image.
-Production builds and pushes a `sha-` tag only for a verified main source.
+If the head tag is absent, dispatch `worker-image.yaml` on a ref at the head before running the proof.
+Production builds and publishes a `sha-` tag only for a verified main source.
 If the base has no image, run `gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <a branch at the base>`.
 Both arms run this checkout's script and driver, which build the same pod for both images, since the pod template, the init container's flags and its environment are the same at both commits.
 The driver's `legion.yaml` gives the issue pod a CPU limit of 4 and a memory limit of 12Gi, requesting 500m and 2Gi, and the repository cache 2 CPUs and 4Gi, requesting 500m and 1Gi, the same in both arms (`issuePodStartLiveResources`, `internal/daemon/issue_pod_start_kind_test.go`):

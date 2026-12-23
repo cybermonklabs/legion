@@ -151,20 +151,7 @@ def change_base():
             "comparison UNKNOWN: CI_COMPARISON_KIND=none is only for a local run without LEGION_BASE_SHA"
         )
     if actions and not base:
-        # The graph check is a separate step: only ci-leg.sh's child processes inherit its
-        # export. The targets job supplies the same base.txt to every graph-check route.
-        temp = os.environ.get("RUNNER_TEMP")
-        if not temp:
-            raise ValueError(
-                "comparison UNKNOWN: neither LEGION_BASE_SHA nor RUNNER_TEMP is set in GitHub Actions"
-            )
-        path = Path(temp, "ci-targets/base.txt")
-        try:
-            base = path.read_text().strip()
-        except OSError as error:
-            raise ValueError(
-                f"comparison UNKNOWN: cannot read {path}: {error.strerror}"
-            ) from error
+        raise ValueError("comparison UNKNOWN: LEGION_BASE_SHA is required in GitHub Actions")
     if (base or actions) and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
         raise ValueError(
             "comparison UNKNOWN: the change base must be a full Git commit ID"

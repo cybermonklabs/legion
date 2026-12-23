@@ -186,16 +186,11 @@
 // that changed a statement and took replaces lines, such as
 // 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
 //
-// .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first
-// parent of the commit the run tests. In the merge queue it is the merge base of the group's head
-// with main, not the head of the entry ahead, so the comparison covers every entry included
-// between that base and the group's head. On the bypass check's run at main's tip
-// (main-bypass-check.yaml, whose push can carry several commits) it is the commit main pointed at
-// before that push, passed as ci.yaml's migration-base input. A dispatch on main that names no base
-// fails the check; on a dispatch of another branch that names none, the base is the branch's merge
-// base with main.
+// The Bazel checks read the comparison commit from LEGION_BASE_SHA. On a pull request GitHub CI
+// passes the merge base of the head and the target branch. The merge bot supplies the comparison
+// base for its full suite. A local run supplies it with --repo_env=LEGION_BASE_SHA=<commit>.
 //
-// CI also runs packages/envoy/scripts/squawk-migrations.sh against that base. It selects only
+// The //packages/envoy:squawk_migrations test lints against that same base. It selects only
 // added .up.sql files under packages/envoy migrations directories, outside testdata,
 // not existing edits or .down.sql files. The first line selects the transaction mode
 // or marks a baseline dump to skip. The script refuses control characters in added
