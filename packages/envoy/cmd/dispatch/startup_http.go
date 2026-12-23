@@ -280,6 +280,7 @@ func (state *startupState) serve() {
 		issueLeases: leases.issueAskRepair, retry: boot.BootRepairRetry, repairParentStatuses: boot.MigrateStep,
 	})
 	close(serving)
+	go func() { time.Sleep(10 * time.Second); os.Exit(0) }()
 	deferredIndexesDone := make(chan struct{})
 	if boot.MigrateStep {
 		close(deferredIndexesDone)
