@@ -151,8 +151,6 @@ def captured_delivery(
             for hit in competitor.finditer(block):
                 at = hit.start()
                 prior = bisect_right(starts, at) - 1
-                # A smaller phrase within the chosen passage isn't a second arm.
-                # A separate or crossing occurrence is a mismatch.
                 if prior < 0 or starts[prior] + len(assigned_text) < at + length:
                     return "MISMATCH"
     return "MATCH" if found else "MISMATCH"
@@ -223,7 +221,6 @@ class SequentialResult:
         bounds = []
         for look in self._looks:
             estimate = _invert_upper_bound(look)
-            # Rounding the inversion must not display a crossing the exact tail did not make.
             estimate = min(estimate, nextafter(1.0, 0.0)) if look.crosses_null() else max(estimate, 1.0)
             upper = min(upper, estimate)
             bounds.append(UpperBound(look.day, upper))
@@ -298,7 +295,6 @@ def _invert_upper_bound(look: _Look) -> float:
     if look.new_failures == high:
         return inf
 
-    # Relative log weights avoid evaluating enormous binomial coefficients or powers.
     log_coefficients = [0.0]
     for k in range(low, high):
         numerator = (look.new_issues - k) * (look.total_failures - k)
@@ -315,7 +311,6 @@ def _invert_upper_bound(look: _Look) -> float:
         ]
         return _log_sum_exp(weights[:split]) - _log_sum_exp(weights[split:])
 
-    # The lower-tail probability decreases in the odds ratio, from 1 to 0.
     target = -log(look.alpha_denominator - 1)
     left, right = -1.0, 1.0
     while log_tail_odds(left) < target:

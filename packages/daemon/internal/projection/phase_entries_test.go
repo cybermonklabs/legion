@@ -117,7 +117,7 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 		// No role works held (record.Issue.RunWorkerAt names none), so neither number is
 		// written, however far behind the claim of its last phase stands.
 		"LEGION-60": {PhaseEntry: 0, GivenEntry: 0},
-		// At step the role is the running step's, a role the deployment defines.
+		// At step the role is the running step's, a role the issue's plan defines.
 		"LEGION-70": {PhaseEntry: 2, GivenEntry: 1},
 	} {
 		view, known := got.Issues[key]
