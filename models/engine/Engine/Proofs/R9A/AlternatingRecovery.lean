@@ -1650,7 +1650,7 @@ theorem pendingReleaseSendWithJointRecovery (merge : OpaqueMerge.State) :
           | none => simp [NativeDrain.captureQueue, stored] at queued
           | some stamp =>
             have storedAttempt : (NativeDrain.world s.fleet).daemon.attempts 3 = some attempt := rfl
-            simp only [NativeDrain.captureQueue, if_pos rfl, storedAttempt, stored] at queued
+            simp only [NativeDrain.captureQueue, storedAttempt, stored] at queued
             have impossible : attempt.key.issue ≠ i := Ne.symm exactIssue
             simp [impossible] at queued
       · simp [NativeDrain.captureQueue, exactId] at queued
@@ -1727,10 +1727,14 @@ private theorem workerTapeTracked (merge : OpaqueMerge.State) :
     (by intro _ impossible; cases impossible)
   have committed := addTracking (Proofs.R12a.workerTapeStep merge 12 (by decide)).1 c rfl trivial rfl
     (by intro _ impossible; cases impossible)
-  have fromBoot := RuleRunner.Path.next (trackedGrantPrefix merge) caughtUp
-  have pastStart := RuleRunner.Path.next (.next fromBoot starts) sends
-  have pastFirstTurn := RuleRunner.Path.next (.next pastStart ready) connects
-  have pastChoice := RuleRunner.Path.next (.next pastFirstTurn choice) reader
+  have fromBoot : RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge))
+      (tracked (grantLaunchState merge 4) c) := .next (trackedGrantPrefix merge) caughtUp
+  have pastStart : RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge))
+      (tracked (grantLaunchState merge 6) c) := .next (.next fromBoot starts) sends
+  have pastFirstTurn : RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge))
+      (tracked (Proofs.R12a.workerTapeState merge 8) c) := .next (.next pastStart ready) connects
+  have pastChoice : RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge))
+      (tracked (Proofs.R12a.workerTapeState merge 10) c) := .next (.next pastFirstTurn choice) reader
   exact .next (.next (.next pastChoice authored) enqueued) committed
 
 private def workerPaused (merge : OpaqueMerge.State) : RuleRunner.State :=
@@ -1793,6 +1797,10 @@ private theorem quietDrainRows (s : NativeDrain.State) (f t : TimedFleet.State) 
     funext a
     obtain ⟨kind, id⟩ := a
     rcases quiet with rfl | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases kind <;> rfl
+  change { (s.rows i) with
+    effects := fun a => (NativeDrain.captureQueue s f t e i a).orElse fun _ => (s.rows i).effects a
+    receipts := fun a => if NativeDrain.captureCommit f t e i a then
+      ((s.rows i).effects a).map OpaqueModeDrain.Effect.epoch else (s.rows i).receipts a } = s.rows i
   rw [effects, receipts]
 
 private theorem quietNativeRows (s : RuleRunner.State) (t : TimedFleet.State) (e : TimedFleet.Event)
@@ -1800,14 +1808,16 @@ private theorem quietNativeRows (s : RuleRunner.State) (t : TimedFleet.State) (e
     (s.native.captureFleet s.fleet e t).drain.rows = s.native.drain.rows := by
   cases cfg : s.native.limits
   · simp [RuleRunner.NativeState.captureFleet, cfg]
-  · simpa only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, cfg] using
+  · simpa only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, cfg,
+      Option.isSome_some, ite_true] using
       quietDrainRows s.native.drain s.fleet t e quiet
 
 private theorem phaseRows (w : OfflineWindow) (phase : Nat) :
     (phaseState w phase).native.drain.rows = w.state.native.drain.rows := by
   have onlineRows : (onlineState w).native.drain.rows = w.state.native.drain.rows := by
-    change ((crashState w).native.captureGap _ (.reconnect _) _).drain.rows = _
-    cases cfg : (crashState w).native.limits <;> simp [RuleRunner.NativeState.captureGap, cfg] <;> rfl
+    change ((crashState w).native.captureGap _ (.reconnect (downCursor w).published) _).drain.rows = _
+    cases cfg : (crashState w).native.limits <;>
+      simp [RuleRunner.NativeState.captureGap, RuleRunner.NativeState.afterFleet, cfg] <;> rfl
   have tickRows : (tickState w).native.drain.rows = w.state.native.drain.rows :=
     (quietNativeRows (onlineState w) _ .tick (Or.inl rfl)).trans onlineRows
   rcases phase with _ | _ | _ | _ | rest
@@ -1816,7 +1826,8 @@ private theorem phaseRows (w : OfflineWindow) (phase : Nat) :
   · exact onlineRows
   · exact tickRows
   · change ((tickState w).native.captureGap _ .disconnect _).drain.rows = _
-    cases cfg : (tickState w).native.limits <;> simpa [RuleRunner.NativeState.captureGap, cfg] using tickRows
+    cases cfg : (tickState w).native.limits <;>
+      simpa [RuleRunner.NativeState.captureGap, RuleRunner.NativeState.afterFleet, cfg] using tickRows
 
 private theorem workerReleaseRows (merge : OpaqueMerge.State) :
     (workerReleased merge).native.drain.rows = (Proofs.R12a.workerTapeState merge 13).native.drain.rows := by

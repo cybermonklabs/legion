@@ -36,8 +36,6 @@ private theorem sendCapture (s : RuleRunner.State) (id : SessionId) (ticket : St
   let w := NativeDrain.world before
   have readAttempt : w.daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩ := pending.2.2
   have markSent : after.sent id = some () := by simp [after, outgoing, put]
-  have exactOutbox : (NativeDrain.world after).daemon.runtimeOutbox id = some ticket.key := by
-    simp [after, outgoing, NativeDrain.world, put]
   refine ⟨fun i x known => ⟨x, known, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, other⟩ effect queued
     cases kind <;> try cases queued
@@ -45,21 +43,21 @@ private theorem sendCapture (s : RuleRunner.State) (id : SessionId) (ticket : St
     · subst other
       change NativeDrain.captureQueue s.native.drain before after (.send id) i (.executionGrant, id) = _ at queued
       unfold NativeDrain.captureQueue at queued
-      simp only [if_pos rfl, readAttempt] at queued
+      simp only [ite_true, readAttempt] at queued
       cases source : (s.native.drain.rows i).effects (.start, id) with
       | none => rw [source] at queued; cases queued
       | some old =>
         rw [source] at queued
         by_cases thisIssue : ticket.key.issue = i
         · subst i
-          rw [markSent, if_pos ⟨rfl, rfl⟩] at queued
+          simp only [markSent, and_self, ite_true] at queued
           have same : intent = old := Option.some.inj (stored.symm.trans source)
           subst old
           have effectEq := Option.some.inj queued
           subst effect
           refine ⟨?_, executionFresh, row, found, active⟩
-          unfold NativeDrain.address at identity ⊢
-          exact congrArg (fun addr : NativeDrain.Addr => (.executionGrant, addr.2)) identity
+          have idEq : intent.id = id := congrArg Prod.snd identity
+          simp [NativeDrain.address, idEq]
         · simp [thisIssue] at queued
     · simp [NativeDrain.captureQueue, thisId] at queued
   · rintro i ⟨kind, other⟩ took
