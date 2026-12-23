@@ -28,6 +28,9 @@ const meaningVectorIndexBuildStartLine = "dispatch: starting the meaning vector 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
 	boot, decisionStep := startup.boot, startup.decisionStep
+	if boot.CursorFillBatchSize != 0 {
+		database.CursorFillBatchSize = boot.CursorFillBatchSize
+	}
 	listenerHub, wakes, leases := startup.listenerHub, startup.wakes, startup.leases
 	schemaWake := wakes.schema
 	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices

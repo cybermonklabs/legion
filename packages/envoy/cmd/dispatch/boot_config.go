@@ -128,6 +128,8 @@ type bootConfig struct {
 	TestHooksEnabled bool
 	// BlockIndexTestWake lets a test wake the real index pass when a held lease is released.
 	BlockIndexTestWake bool
+	// CursorFillBatchSize is zero outside a small-fixture test; each fill then uses its own limit.
+	CursorFillBatchSize int
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
 	SettleDelay time.Duration

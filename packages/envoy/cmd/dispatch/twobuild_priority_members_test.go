@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -26,6 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const cursorFillFixtureBatch = 16
 
 // The previous build serves on this tree's schema, so its writes of an `advances` relation, of an
 // issue's parent and of an issue's status and claim fire the triggers this tree's migrations put on
@@ -246,7 +249,7 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 
 	// Take three fill batches without a large tail, so previous-build writes can land at
 	// either boundary. The previous build makes issues under c and e, on different priorities.
-	seeded := 2*store.PriorityMembersBatch + 2
+	seeded := 2*cursorFillFixtureBatch + 2
 	makeIssuesForTheFill(t, builds, previous, project, seeded, [2]string{c, e})
 	madeMany := fmt.Sprintf("the previous build makes %d issues under %s and %s", seeded, c, e)
 	requirePriorityMembersEqualTheWalk(t, builds, madeMany)
@@ -269,6 +272,9 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	}, older, olderID, fills, func(t *testing.T, builds *twoBuilds) bool {
 		return priorityMembersFillDone(t, builds) && priorityMembersFieldsFillDone(t, builds) && priorityMembersOrderFillDone(t, builds)
 	})
+	for _, fill := range []string{"priority_members", "priority_members fields", "priority_members order"} {
+		requireCursorFillFixtureBatch(t, fill, fromIssues, walking)
+	}
 	requirePriorityMembersEqualTheWalk(t, builds, "the fill, while the previous build wrote")
 }
 
@@ -466,7 +472,9 @@ func startWalkingBeside(t *testing.T, builds *twoBuilds, table, path string, don
 func startBehind(t *testing.T, builds *twoBuilds, olderID, table, path string, done func(*testing.T, *twoBuilds) bool) *dispatchProcess {
 	t.Helper()
 	holdBehind(t, builds, olderID, table)
-	process := builds.executable.start(t, builds.databaseURL(t), builds.options(nil))
+	process := builds.executable.start(t, builds.databaseURL(t), builds.options(map[string]string{
+		cursorFillBatchSetting: strconv.Itoa(cursorFillFixtureBatch),
+	}))
 	waitTwoBuildHealthy(t, process)
 	// The fill's record reads not done behind the open transaction. No request reached the process
 	// before the read below, so that read is its first read of the record; the record still reads
@@ -476,6 +484,22 @@ func startBehind(t *testing.T, builds *twoBuilds, olderID, table, path string, d
 		t.Fatalf("the %s record reads done after the new process's first read of %s, while transaction %s holds the fill back, so that process may read what that fill writes", table, path, olderID)
 	}
 	return process
+}
+
+// Check the new process really used the smaller batch. Otherwise this fixture might fit in one
+// production-sized batch and stop exercising the cursor advance.
+func requireCursorFillFixtureBatch(t *testing.T, fill string, readers ...*dispatchProcess) {
+	t.Helper()
+	start := "dispatch: the " + fill + " fill began"
+	want := "batch=" + strconv.Itoa(cursorFillFixtureBatch)
+	testwait.Eventually(t, start+" with "+want, func() bool {
+		for _, reader := range readers {
+			if slices.Contains(strings.Fields(reader.Output.Lines(start)), want) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // holdBehind sets the record of a fill (table) back to not done, behind the transaction whose id is

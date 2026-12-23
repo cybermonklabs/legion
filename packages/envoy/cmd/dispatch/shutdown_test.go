@@ -2141,15 +2141,15 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 		}
 	}
 	ctx := testwait.Context(t)
-	notListening := "no line " + strconv.Quote(listening) + " yet"
 	var failed error
+	testwait.UntilChanged(t, "Dispatch to log "+strconv.Quote(listening), func() (*cmdtest.LockedBuffer, bool, <-chan struct{}) {
+		output, changed := p.Output.Snapshot()
+		return p.Output, exited() || strings.Contains(output, listening), changed
+	})
 	testwait.Until(t, "Dispatch to serve on its own port", func() (withOutput[string], bool) {
 		if exited() {
 			failed = fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(), dispatchOutputHeading, p.Output.String())
 			return withOutput[string]{}, true
-		}
-		if !strings.Contains(p.Output.String(), listening) {
-			return readWith(notListening, p.Output), false
 		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
 		if err != nil {

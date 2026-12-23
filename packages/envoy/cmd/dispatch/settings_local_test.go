@@ -400,6 +400,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("migration retry budget = %s; want 6s", boot.MigrateTestRetryBudget)
 		}
 	},
+	cursorFillBatchSetting: func(t *testing.T) {
+		refusedWith(t, map[string]string{cursorFillBatchSetting: "16"}, "DISPATCH_TEST_HOOKS=1 required")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", cursorFillBatchSetting: "0"}, "expected a positive integer")
+		if boot := resolveWith(t, map[string]string{}); boot.CursorFillBatchSize != 0 {
+			t.Fatalf("default cursor-fill batch override = %d; want 0 to keep the production batch", boot.CursorFillBatchSize)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", cursorFillBatchSetting: "16"}); boot.CursorFillBatchSize != 16 {
+			t.Fatalf("cursor-fill batch override = %d; want 16", boot.CursorFillBatchSize)
+		}
+	},
 	"DISPATCH_TEST_EDIT_NOTICE_QUIET": func(t *testing.T) {
 		const shortQuiet = 3 * time.Second
 		boot := resolveWith(t, map[string]string{
