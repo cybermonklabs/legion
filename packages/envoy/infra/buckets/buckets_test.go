@@ -29,6 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+
 type world struct {
 	pods        string
 	nodes       string
@@ -132,7 +134,7 @@ func podJSON(namespace, name, uid, node, container string, terminated bool) stri
 
 func server(t *testing.T) (string, natsgo.JetStreamContext) {
 	t.Helper()
-	_, uri := testnats.Start(t)
+	uri := testnats.URL(t)
 	_, js := jetStream(t, uri)
 	return uri, js
 }
@@ -988,7 +990,8 @@ func TestNoLineTheCommandWritesCarriesTheURLsCredential(t *testing.T) {
 		}
 	}
 	const secret = "s3cret-token"
-	uri, js := server(t)
+	_, uri := testnats.Start(t)
+	_, js := jetStream(t, uri)
 	hub := strings.TrimPrefix(uri, "nats://")
 	code, stdout, stderr := runCommand(t, &world{}, nil, "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", "user:"+secret+"@"+hub)
 	if code != 0 || !strings.Contains(stderr, " on nats://"+hub+",") {

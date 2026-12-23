@@ -125,7 +125,7 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 			if row.copies == 3 {
 				uri = testnats.StartCluster(t, 3).Servers[0].URL()
 			} else {
-				_, uri = testnats.Start(t)
+				uri = testnats.URL(t)
 			}
 			_, js := jetStream(t, uri)
 			relay := startHoldingRelay(t, uri, "$JS.API.INFO")
@@ -339,7 +339,7 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, uri := testnats.Start(t)
+			uri := testnats.URL(t)
 			conn, js := jetStream(t, uri)
 			config, _ := bus.CopiedBucketConfig(c.bucket, 1)
 			if c.change != nil {

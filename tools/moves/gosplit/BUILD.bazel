@@ -1,4 +1,26 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_test")
+
+# keep
+go_binary(
+    name = "split_fixture",
+    testonly = True,
+    srcs = [
+        "common.go",
+        "split.go",
+    ],
+    gotags = ["ignore"],
+)
+
+# keep
+go_binary(
+    name = "join_fixture",
+    testonly = True,
+    srcs = [
+        "common.go",
+        "join.go",
+    ],
+    gotags = ["ignore"],
+)
 
 go_test(
     name = "gosplit_test",
@@ -6,7 +28,10 @@ go_test(
         "carry_test.go",
         "gosplit_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        ":join_fixture",
+        ":split_fixture",
+    ],  # keep
     embedsrcs = [
         "common.go",
         "join.go",
@@ -16,6 +41,10 @@ go_test(
         "testdata/model.go",
         "testdata/table",
     ],
+    env = {
+        "GOSPLIT_JOIN_FIXTURE": "$(rlocationpath :join_fixture)",
+        "GOSPLIT_SPLIT_FIXTURE": "$(rlocationpath :split_fixture)",
+    },  # keep
     tools = ["go"],  # keep
     deps = [
         "//packages/envoy/testwait",
