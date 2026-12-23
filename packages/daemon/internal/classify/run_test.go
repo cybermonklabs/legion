@@ -494,7 +494,7 @@ func TestARedeliveryWhoseCopyTheBoundCutIsAStepOfItsOwn(t *testing.T) {
 	c := reports("h1", 2, []record.AttemptRun{ran("ci", 5)}, "ci")
 	copied := func(pr record.PullRequest) bool {
 		return pr.Run != nil && slices.ContainsFunc(pr.Run.Steps, func(s record.RunStep) bool {
-			return s.Settlement != nil && sameSettlement(*s.Settlement, record.Settlement(*c.settlement))
+			return s.Settlement != nil && sameSettlement(*s.Settlement, settlementOf(*c.settlement))
 		})
 	}
 	pr := delivered(t, red, arrivesFrom("h0", "h1"), c, arrivesFrom("h1", "w"))

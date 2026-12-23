@@ -173,9 +173,7 @@ func ApplyCheckSettlement(pr record.PullRequest, candidate SettlementCandidate) 
 	if pr.Run == nil {
 		return settle(pr, candidate)
 	}
-	step := record.Settlement{Head: candidate.Head, CheckRuns: clone(candidate.CheckRuns), Generation: candidate.Generation,
-		Snapshot: candidate.Snapshot, Failing: clone(candidate.Failing), Cancelled: clone(candidate.Cancelled),
-		Concluded: clone(candidate.Concluded), Statuses: clone(candidate.Statuses), VerificationApps: clone(candidate.VerificationApps)}
+	step := settlementOf(candidate)
 	if redundantSettlement(pr, step) {
 		return pr, false
 	}
@@ -254,6 +252,12 @@ func settle(pr record.PullRequest, candidate SettlementCandidate) (record.PullRe
 		return stood, true
 	}
 	return pr, false
+}
+
+func settlementOf(in SettlementCandidate) record.Settlement {
+	return record.Settlement{Head: in.Head, CheckRuns: clone(in.CheckRuns), Generation: in.Generation,
+		Snapshot: in.Snapshot, Failing: clone(in.Failing), Cancelled: clone(in.Cancelled),
+		Concluded: clone(in.Concluded), Statuses: clone(in.Statuses), VerificationApps: clone(in.VerificationApps)}
 }
 
 func candidateOf(s record.Settlement) SettlementCandidate {
