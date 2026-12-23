@@ -355,6 +355,9 @@ export default function legionExtension(pi: PiApi): void {
     // reads no task, which would reach that turn a second time.
     turnPending: () =>
       paneContext?.isIdle?.() === false || paneContext?.hasPendingMessages?.() === true,
+    // Oh My Pi can keep a steered card with no turn of its own, so every send arms the timer that
+    // asks again where no turn started with it.
+    retainsCards: true,
     armTimer: (callback, delayMs) => paneContext?.setTimeout(callback, delayMs),
     saveEntry: (entry) => pi.appendEntry(PHASE_STALL_ENTRY, entry),
     claim: paneClaim,

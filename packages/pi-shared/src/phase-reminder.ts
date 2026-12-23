@@ -109,6 +109,12 @@ export interface PhaseReminderDeps {
    * queued (`ctx.hasPendingMessages()`). A due timer reads and sends nothing then, since the turn
    * the host starts settles and arms its own (`dueChoice`). Unset, no turn is ever pending. */
   readonly turnPending?: () => boolean;
+  /** Whether the host can keep a sent card with no turn of its own: Oh My Pi records a steered
+   * card it cannot start a turn on and may start none for it, resolving or rejecting the send
+   * either way. Then every send arms the post-send timer, which asks again where no turn started
+   * with the card (`send`); otherwise only a pending delivery's send arms it. Unset, the host
+   * starts a turn on every line it takes (the Claude Code inbox). */
+  readonly retainsCards?: boolean;
   /** The host's managed one-shot timer (`SessionContext.setTimeout`): it cannot be cancelled, so
    * every callback guards itself on the generation it was armed at. */
   readonly armTimer: (callback: () => void | Promise<void>, delayMs: number) => void;
@@ -429,12 +435,8 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   let turnRunning = false;
   /** The task this runner sent with the daemon's delivery id, until a turn carries it, the daemon
    * is told to forget it, or its send fails at once. `seen` where the host showed the card's text
-   * while no turn ran (`inputStarted`), so the next turn to start carries it; `kept` where the
-   * host reported the send failed late, having retained the card. Either is a card the host holds
-   * (`retained`), whose hold the daemon keeps. */
-  let carrying:
-    | { readonly id: string; readonly text: string; readonly seen: boolean; readonly kept: boolean }
-    | undefined;
+   * while no turn ran (`inputStarted`), so the next turn to start carries it. */
+  let carrying: { readonly id: string; readonly text: string; readonly seen: boolean } | undefined;
   /** The delivery the running turn, or the last one to start, carries (`turnCarried`). */
   let turnCarries: string | undefined;
   /** The wait the daemon's newest owed answer named: its id, and its wake where the answer gave a
@@ -901,11 +903,13 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * threshold, whatever the text: the owed reminder, the correction of a tool call written as
    * text, or the task the daemon records for the claim's step. An architect's send carries none:
    * it is not counted and tells no architect, since the count and the notice are a phase worker's.
-   * A send that fails, at once (`lost`) or later (`failed`), is uncounted and arms the next timer
-   * at the reminder's interval unless a turn started meanwhile; one timer comes of each outcome. A
-   * pending delivery's task is named back to the daemon to forget only where its send failed at
-   * once, since nothing of its text is left with the host then; a later failure, and a card that
-   * started no turn by the interval, keep the daemon's hold. */
+   * A send that fails at once (`lost`) is uncounted, names a pending delivery back to the daemon to
+   * forget, since nothing of its text is left with the host, and arms the next timer at the
+   * reminder's interval unless a turn started meanwhile. A send the host took has one retry
+   * decision of its own (`reasked`), which the host's later failure (`failed`) and the post-send
+   * timer share, whichever comes first: no turn started with the card, so the plugin asks again
+   * once at the reminder's interval, and names nothing back, since the host may still hold the
+   * card. */
   const send = async (
     text: string,
     counted: RemindingCheck | undefined,
@@ -935,7 +939,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       if (deliveryId !== undefined) await tellAnswer("forget", deliveryId);
       if (generation === sentAt) armReminder(lastText, deps.limits.reminderMs);
     };
-    if (deliveryId !== undefined) carrying = { id: deliveryId, text, seen: false, kept: false };
+    if (deliveryId !== undefined) carrying = { id: deliveryId, text, seen: false };
+    // The one retry decision of a send the host took, shared by its later failure and the
+    // post-send timer: whichever comes first asks again, and the other does nothing, so one
+    // send starts at most one retry chain.
+    let reasked = false;
     try {
       // A failure the host reports later (`failed`, Oh My Pi's rejected `sendMessage`): the
       // pinned host may have recorded the card with no turn of its own, and no later turn may
@@ -943,8 +951,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // the reminder's interval: a card the host still queues makes that due ask nothing
       // (`turnPending`); otherwise the daemon answers the same delivery and it is sent again, at
       // worst told twice, the lesser fault (table.go's own rule). Nothing is named back to the
-      // daemon: a forget would let it send a second copy while the first is still held. A delivery
-      // card is marked kept, so the post-send timer arms no second timer.
+      // daemon: a forget would let it send a second copy while the first is still held.
       await deps.sendReminder(
         text,
         (error) => {
@@ -953,11 +960,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
             { error: messageFor(error) }
           );
           uncountReminder(after, before);
-          const held = carrying;
-          if (held !== undefined && held.id === deliveryId && held.text === text) {
-            carrying = { ...held, kept: true };
-          }
-          if (generation === sentAt) armReminder(lastText, deps.limits.reminderMs);
+          if (reasked || generation !== sentAt) return;
+          reasked = true;
+          armReminder(lastText, deps.limits.reminderMs);
         },
         deliveryId
       );
@@ -965,16 +970,17 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       await lost(error);
       return;
     }
-    // A pending delivery's task the host took: where no turn has started with it by the
-    // reminder's interval, whether the host stored the card or dropped it, the plugin asks again
-    // while idle (`askAgain`) and keeps `carrying`, so a turn that takes the card later still
-    // names it as carried. Nothing is named back to the daemon: its hold stands until a turn that
-    // names nothing ends. A card the host reported failed has its timer already (`kept`). A turn
-    // that starts makes this timer stale.
-    if (deliveryId !== undefined && generation === sentAt) {
+    // The post-send timer, armed for a pending delivery's task on every host, and for every send
+    // on a host that can keep a card with no turn (`retainsCards`, Oh My Pi): where no turn has
+    // started with the card by the reminder's interval, whether the host stored it or dropped it,
+    // the plugin asks again while idle (`askAgain`) and keeps `carrying`, so a turn that takes the
+    // card later still names it as carried. Nothing is named back to the daemon: its hold stands
+    // until a turn that names nothing ends. A turn that starts makes this timer stale.
+    if (generation === sentAt && (deliveryId !== undefined || deps.retainsCards === true)) {
       deps.armTimer(() => {
-        if (generation !== sentAt || turnRunning || carrying?.id !== deliveryId) return;
-        if (carrying.kept) return;
+        if (generation !== sentAt || turnRunning || reasked) return;
+        if (deliveryId !== undefined && carrying?.id !== deliveryId) return;
+        reasked = true;
         askAgain(lastText);
       }, deps.limits.reminderMs);
     }

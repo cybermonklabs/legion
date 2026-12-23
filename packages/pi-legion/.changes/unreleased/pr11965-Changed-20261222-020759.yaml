@@ -11,9 +11,12 @@ body: >-
   again once the daemon has ended that wait. A timer that finds nothing owed asks again at the
   reminder's interval, and sends a pending delivery the task route still answers. When the card
   holding a task the daemon answered with its delivery id starts or joins a turn, the plugin tells
-  the daemon (`carried`), which confirms the task by that turn and by no other; a card Oh My Pi
-  drops is named back to the daemon (`forget`). A timer reads no task while Oh My Pi prepares a
-  turn, and a worker in a declared wait arms its timer for the wait's wake.
+  the daemon (`carried`), which confirms the task by that turn and by no other, and the
+  turn-outcome report of that turn names the same delivery (`carried`), so a refusal of that turn
+  alone takes the task back. A card Oh My Pi keeps or drops with no turn is asked about again at
+  the reminder's interval, once per send, and is not named back to the daemon. A timer reads no
+  task while Oh My Pi prepares a turn, and a worker in a declared wait arms its timer for the
+  wait's wake.
 time: 2026-12-22T02:07:59Z
 custom:
   Issue: pr11965

@@ -2914,8 +2914,8 @@ export type LegionOwed = z.output<typeof LegionOwedResponse>;
  * secret`, and a stale plugin with the stale-contract 409. A failed or retired claim, asked from
  * the session it records, is answered that nothing is to start. `forget` is the `deliveryId` of an
  * earlier answer the plugin could not put in front of its agent: the request then asks for no
- * task, and the daemon ends that answer's claim on the session's next turn, so the task stays
- * pending for the next ask. `carried` is the `deliveryId` of an earlier answer whose text the
+ * task, and the daemon ends that answer's claim at once, so its own sends of the task go on and the
+ * task stays pending for the next ask. `carried` is the `deliveryId` of an earlier answer whose text the
  * plugin saw start or join its agent's turn: the request then asks for no task, and the daemon
  * confirms that delivery by that turn, the only way a turn the daemon's own prompt did not start
  * is taken for an answered task. */
@@ -2935,10 +2935,10 @@ export type LegionClaimTaskRequestBody = z.output<typeof LegionClaimTaskRequest>
  * failed or retired. The answer is per claim: of a task with several open steps, each claim is
  * answered its own step's task. `deliveryId` names the pending delivery the task is, and is
  * present only then, so never beside an empty task. The phase reminder sends a task between turns
- * (`packages/pi-shared/src/phase-reminder.ts`), and sends one that names a `deliveryId` even when
- * a turn started while it was read, since the daemon takes the session's next turn as that
- * delivery's; it names the `deliveryId` back as `forget` where the send failed. The field is
- * optional because only a pending delivery's task carries it. */
+ * (`packages/pi-shared/src/phase-reminder.ts`); one that names a `deliveryId` it sends only where
+ * no turn started or ended while it was read, and otherwise names it back as `forget`, as it does
+ * where its send failed at once. The field is optional because only a pending delivery's task
+ * carries it. */
 export const LegionClaimTaskResponse = z
   .object({
     task: z.string(),

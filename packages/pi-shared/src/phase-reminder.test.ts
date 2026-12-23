@@ -235,6 +235,9 @@ function rig(options: {
   ) => void | Promise<void>;
   /** Whether the host prepares a turn now (`PhaseReminderDeps.turnPending`); never, unless given. */
   readonly turnPending?: () => boolean;
+  /** Whether the host can keep a card with no turn (`PhaseReminderDeps.retainsCards`); no, unless
+   * given. */
+  readonly retainsCards?: boolean;
   readonly publish?: EnvoyPublish;
   readonly owed?: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>;
   readonly restore?: PhaseStallEntry;
@@ -308,6 +311,7 @@ function rig(options: {
     ...(options.taskBoundMs === undefined ? {} : { taskBoundMs: options.taskBoundMs }),
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.turnPending === undefined ? {} : { turnPending: options.turnPending }),
+    ...(options.retainsCards === undefined ? {} : { retainsCards: options.retainsCards }),
   });
   if (options.restore !== undefined) reminder.restore(options.restore);
   return {
@@ -2717,6 +2721,84 @@ test("a pending delivery's card no turn started with asks again at the interval 
         taskReads.flatMap((input) => (input.carried === undefined ? [] : [input.carried])),
         label
       ).toEqual(seen ? ["outbox:42"] : []);
+    }
+  }
+});
+
+// One send has one retry decision, which Oh My Pi's late rejection and the post-send timer share:
+// whichever comes first asks again, and the other does nothing, so one send never starts two retry
+// chains. In both orders exactly one timer at the reminder's interval is added after the send's
+// own post-send timer, nothing is named back to the daemon, and that one live retry reads the task
+// again.
+test("a send's late rejection and its post-send timer share one retry, in either order", async () => {
+  for (const [label, timerFirst] of [
+    ["the post-send timer fires, then the host rejects the send", true],
+    ["the host rejects the send, then the post-send timer fires", false],
+  ] as const) {
+    const answer = Promise.withResolvers<void>();
+    const omp = ompReminderSender({ sendMessage: () => answer.promise });
+    const { reminder, timers, taskReads } = rig({
+      task: async () => ({ task: TASK, deliveryId: "outbox:42" }),
+      sendReminder: (text, failed) => omp(text, failed),
+    });
+    const forgets = () => taskReads.filter((input) => input.forget !== undefined);
+    const asks = () =>
+      taskReads.filter((input) => input.forget === undefined && input.carried === undefined);
+    await reminder.armResumeReminder();
+    await fireLast(timers);
+    expect(
+      timers.map((timer) => timer.delayMs),
+      label
+    ).toEqual([DEFAULT_STALL_LIMITS.resumeMs, DEFAULT_STALL_LIMITS.reminderMs]);
+    const postSend = timers[1];
+    if (timerFirst) {
+      await postSend?.callback();
+      answer.reject(new Error("the session began to dispose"));
+      await drained();
+    } else {
+      answer.reject(new Error("the session began to dispose"));
+      await drained();
+      await postSend?.callback();
+    }
+    expect(
+      timers.map((timer) => timer.delayMs),
+      label
+    ).toEqual([
+      DEFAULT_STALL_LIMITS.resumeMs,
+      DEFAULT_STALL_LIMITS.reminderMs,
+      DEFAULT_STALL_LIMITS.reminderMs,
+    ]);
+    expect(forgets(), label).toEqual([]);
+    await timers[2]?.callback();
+    await drained();
+    expect(asks(), label).toHaveLength(2);
+    expect(forgets(), label).toEqual([]);
+  }
+});
+
+// A card with no delivery id — the owed reminder, a resume or owner-step task the daemon answered
+// with no id — that a host able to keep a card with no turn (`retainsCards`, Oh My Pi) took arms
+// the post-send timer too: where no turn started with it by the reminder's interval, the plugin
+// asks again, with no wake reported. The controls: a turn that started makes the timer stale, and
+// a host that starts a turn on every line it takes arms no post-send timer for such a card.
+test("a card with no delivery id a host may keep with no turn is asked about again, and only there", async () => {
+  for (const [label, retainsCards, turnStarts, added] of [
+    ["a host that keeps cards, no turn started", true, false, 1],
+    ["a host that keeps cards, a turn started", true, true, 0],
+    ["a host that starts a turn on every line", false, false, 0],
+  ] as const) {
+    const { reminder, timers, sent } = rig({ retainsCards });
+    await reminder.armResumeReminder();
+    await fireLast(timers);
+    expect(sent, label).toEqual([reminderText("", WORK)]);
+    const armed = timers.length;
+    expect(armed, label).toBe(retainsCards ? 2 : 1);
+    if (turnStarts) reminder.turnStarted();
+    if (retainsCards) await timers[1]?.callback();
+    expect(timers.length - armed, label).toBe(added);
+    if (added > 0) {
+      expect(timers.at(-1)?.delayMs, label).toBe(DEFAULT_STALL_LIMITS.reminderMs);
+      expect(reminder.phaseWake(), label).toEqual({ nextReminderAt: null });
     }
   }
 });
