@@ -316,16 +316,18 @@ theorem stopFeedTimingControl (merge : OpaqueMerge.State) :
   obtain ⟨before, after, receipt, attempt, commit, _, present, issue, older, _, modes⟩ :=
     TimedFleet.GapControls.committedStopFixture
   let begin := wrap merge before
-  let stopped := { begin with fleet := after, native := begin.native.afterFleet before after }
+  let event : TimedFleet.Event := .base (.terminal (.answer 2))
+  let stopped := { begin with fleet := after, native := begin.native.captureFleet before event after }
   let once := ticked stopped
   let twice := ticked once
   let thrice := ticked twice
-  have one : Step {} stopped .daemon (.fleet .tick) once := tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl
-  have two : Step {} once .daemon (.fleet .tick) twice := tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl
-  have three : Step {} twice .daemon (.fleet .tick) thrice := tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl
+  have blank : stopped.native.drain = {} := NativeDrain.captureBlank (.terminalAnswer 2)
+  have one : Step {} stopped .daemon (.fleet .tick) once := tickStep _ rfl rfl ⟨trivial, trivial⟩ blank
+  have two : Step {} once .daemon (.fleet .tick) twice := tickStep _ rfl rfl ⟨trivial, trivial⟩ blank
+  have three : Step {} twice .daemon (.fleet .tick) thrice := tickStep _ rfl rfl ⟨trivial, trivial⟩ blank
   refine ⟨begin, stopped, receipt,
-    quietFleetStep (.native commit) rfl rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩
-      rfl (.terminalAnswer _) modes,
+    .fleet begin (.native commit) (by intro _ unattached; cases unattached) rfl trivial
+      (Or.inl rfl) ⟨trivial, trivial⟩ (permitOnBlank rfl (.terminalAnswer _) modes),
     fun extra => ?_⟩
   have finish (arrival : State)
       (unbuffered : arrival.native.pendingInput = none)

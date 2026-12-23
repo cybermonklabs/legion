@@ -158,6 +158,20 @@ def NativeState.captureGap (s : NativeState) (before : TimedFleet.State) (event 
     | .fleet event => s.captureFleet before event after
     | _ => s.afterFleet before after
 
+theorem NativeState.terminalAnswerSupersedesChoice (s : NativeState) (before after : TimedFleet.State)
+    (limits : NativeTiming.Limits) (configured : s.limits = some limits)
+    (id : Nat) (key : EscalationKey) (since : Nat) (owed : s.choice.candidate key since)
+    (invalidated : ¬ NativeChoice.idleScope after key) :
+    let ordinary := s.captureFleet before (.base (.terminal (.answer id))) after
+    let replayed := s.captureGap before (.fleet (.base (.terminal (.answer id)))) after
+    (¬ ordinary.choice.candidate key since ∧ ordinary.choice.superseded key since) ∧
+    (¬ replayed.choice.candidate key since ∧ replayed.choice.superseded key since) := by
+  have captured := s.choice.captureInvalidatedCandidate before after key since owed invalidated
+  simpa [NativeState.captureFleet, NativeState.captureGap, configured, NativeChoice.observesFleet] using
+    And.intro captured captured
+
+#print axioms NativeState.terminalAnswerSupersedesChoice
+
 def NativeState.sessionProvenance (s : NativeState) (id : Nat) : Option (SessionId × Nat) :=
   (s.workerSources.sourceFor id).orElse fun _ => s.duties.sourceFor id
 
