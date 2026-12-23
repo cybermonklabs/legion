@@ -770,24 +770,28 @@ for (const paused of [false, true]) {
         </QueryClientProvider>
       </MemoryRouter>
     );
-    // The opening pause's own timer would send the page's reads too, 5 s on; holding it leaves the
-    // near reply's open surface (`ReadTogether interactive`) the only way they go.
-    // A plain function, not a spy: Testing Library reads a mocked setTimeout as fake timers.
-    const timers = globalThis.setTimeout;
-    globalThis.setTimeout = ((
-      handler: (...args: unknown[]) => void,
+    // The opening pause's own timer, armed in the first render, would send the page's reads too,
+    // 5 s on; holding it unrun leaves the near reply's open surface (`ReadTogether interactive`)
+    // the only way they go.
+    const realTimeout = window.setTimeout.bind(window);
+    const held: TimerHandler[] = [];
+    const timer = spyOn(window, "setTimeout").mockImplementation(((
+      handler: TimerHandler,
       delay?: number,
       ...args: unknown[]
-    ) =>
-      delay === OPENING_PAUSE_MS
-        ? timers(() => {}, 0)
-        : timers(handler, delay, ...args)) as typeof setTimeout;
-    restores.push({
-      mockRestore: () => {
-        globalThis.setTimeout = timers;
-      },
-    });
-    const view = render(draw(false));
+    ) => {
+      if (delay !== OPENING_PAUSE_MS) return realTimeout(handler, delay, ...args);
+      held.push(handler);
+      return -held.length;
+    }) as typeof window.setTimeout);
+    const view = (() => {
+      try {
+        return render(draw(false));
+      } finally {
+        timer.mockRestore();
+      }
+    })();
+    expect(held).toHaveLength(paused ? 1 : 0);
     await userEvent
       .setup()
       .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
