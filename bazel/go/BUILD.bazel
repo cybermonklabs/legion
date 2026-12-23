@@ -1,4 +1,4 @@
-load("@rules_go//go:def.bzl", "nogo", _go_test = "go_test")
+load("@rules_go//go:def.bzl", "go_binary", "nogo", _go_test = "go_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -7,6 +7,8 @@ load("//packages/envoy/internal/lint:analyzers.bzl", "CODE_RULES")
 load(":module_proxy.bzl", "go_import_skeleton")
 load(":sdk_command.bzl", "go_sdk_command")
 load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test", "nogo_config")
+
+# gazelle:exclude go_action_driver.go
 
 all_files()
 
@@ -162,6 +164,12 @@ go_sdk_command(
     ],
 )
 
+# keep
+go_binary(
+    name = "go_action_driver",
+    srcs = ["go_action_driver.go"],
+)
+
 exports_files(
     ["service-test-run.sh"],
     visibility = ["//visibility:public"],
@@ -183,7 +191,6 @@ genrule(
     outs = ["worker-workspace-drops.txt"],
     cmd = "$(location worker-workspace-drops.sh) $(location //packages/daemon:docker/worker.Dockerfile) > $@",
     tools = ["worker-workspace-drops.sh"],
-    visibility = ["@go_module_proxy_graph//:__pkg__"],
 )
 
 tool_harness_test(
