@@ -202,8 +202,9 @@ test("a held part whose formatted paint fails lets go of the reader's line", asy
   };
   const view = render(<Thread cards={cards} holdLine={holdLine} />);
   const failure = new Error("The formatted paint failed");
-  // The page's tasks are held only for the failing paint, so the worker's start and the first
-  // answer run on the real clock.
+  // The page's tasks are held only for the failing paint. The render has set the fake worker's
+  // ready task on the real clock, and a clock installed before the first body would step
+  // waitForRequests's flush ticks ahead of that task, so the first body's wait would end empty.
   let clock: PageTasks | undefined;
   try {
     await act(() => worker.waitForRequests(1));
@@ -265,7 +266,7 @@ test("a held part whose sliced first paint fails while a newer answer waits keep
       formattedAs(body, lead)
     );
   const failure = new Error("The sliced paint failed");
-  // The page's tasks are held only from the held part's sliced paint on, so the worker's start and
+  // The page's tasks are held only from the held part's coming near on, so the worker's start and
   // the two answers that prime the cache run on the real clock.
   let clock: PageTasks | undefined;
   try {

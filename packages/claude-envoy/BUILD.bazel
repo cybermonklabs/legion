@@ -331,7 +331,7 @@ filegroup(
 # module loads, apart from reads_dispatch so that the web lane, which reads only the Codex frames,
 # does not take them.
 filegroup(
-    name = "reads_dispatch_claude_thinking",
+    name = "reads_dispatch_reasoning_open",
     srcs = ["tests/fixtures/claude/thinking-summaries.frames.json"],
     visibility = ["//packages/dispatch:__pkg__"],
 )

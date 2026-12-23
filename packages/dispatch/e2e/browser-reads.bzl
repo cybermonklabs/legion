@@ -11,7 +11,7 @@ E2E_READS = {
     "e2e/agent-codex-kinds.e2e.ts": ["//packages/claude-envoy:reads_dispatch"],
     "e2e/agent-reasoning-open.e2e.ts": [
         "//packages/claude-envoy:reads_dispatch",
-        "//packages/claude-envoy:reads_dispatch_claude_thinking",
+        "//packages/claude-envoy:reads_dispatch_reasoning_open",
     ],
     "e2e/ask-header-rows.ts": ["web/src/styles.css"],
     "e2e/broker-approval.e2e.ts": [
