@@ -118,7 +118,7 @@ predecessor that is gone or is the claimant's own client instance (dispatch://IN
 A5 of its spec); and once a session that holds a role restarts, the role lookup and the session
 listing name the same holder (dispatch://INFRA-2747). It is the only smoke here that needs
 neither a model provider nor a deployment, only the tools its prerequisites (below) list, so CI
-runs it as four Bazel targets, `//packages/pi-envoy:smoke_role_takeover_<group>`, each a group of
+runs it as five Bazel targets, `//packages/pi-envoy:smoke_role_takeover_<group>`, each a group of
 its rows (`--rows`).
 
 It builds natsd, fixturebuckets and the listener from the checkout, or uses those binaries from
