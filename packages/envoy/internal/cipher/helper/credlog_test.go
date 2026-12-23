@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/credlog_test.go
 //go:build linux
 
 package helper
@@ -55,15 +54,11 @@ func TestTheHelperLogsEveryChangeOfTheLauncherCredential(t *testing.T) {
 	f.mu.Lock()
 	f.loginOutcome = "issued"
 	f.mu.Unlock()
-	// The login's one token poll waits the interval the fake names on the Broker's fake
-	// (loginWait), and the row fires it only now, once it has set issued: that one poll issues.
 	fireFirstPoll(t, b)
 	testwait.Until(t, "the login to issue", func() (loginState, bool) {
 		ls := b.LoginStatus()
 		return ls, ls.State == "issued"
 	})
-	// pollLogin logs the login after it records it; wait for the line so it lands before the
-	// refusal's own.
 	waitForRecord(t, &out, "machine login issued; the helper holds a launcher credential")
 	credentialID, expiresAt := b.cred.Load().id, b.cred.Load().expiresAt.Format(time.RFC3339)
 	if _, _, err := b.EnrollIdentity(context.Background(), sess.identity()); err != nil {

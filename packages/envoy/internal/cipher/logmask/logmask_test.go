@@ -429,10 +429,6 @@ func TestTheMaskMasksEveryPlaceAPlaceholderReachesALine(t *testing.T) {
 			}
 		})
 	}
-	// A value read once: a LogValuer answers clean the first time and the placeholder after.
-	// The handler reads it once and the mask reads the line the handler wrote, never the value,
-	// so the line through the mask holds the clean answer, as the same value's line alone does;
-	// a mask that read the value before handing it on would have read it once more itself.
 	t.Run("a LogValuer whose second answer differs from its first", func(t *testing.T) {
 		alone, through := 0, 0
 		var plain, masked logtest.Buffer
@@ -461,13 +457,9 @@ func TestTheMaskMasksEachPlaceholderOfARun(t *testing.T) {
 		{"the prefix written twice before a placeholder", prefix + prefix + held, Mark + Mark + Mark},
 		{"a placeholder and letters past the minted length", held + "QqRr", Mark + "QqRr"},
 		{"a placeholder between words", "from " + held + "/" + other + " on", "from " + Mark + "/" + Mark + " on"},
-		// Go's case folding reads ſ as s and the Kelvin sign as k, as the prefix is read.
 		{"a placeholder whose letters hold ſ and the Kelvin sign", prefix + "AaBb\u017fCc\u212aDd" + strings.Repeat("Ee", 11), Mark},
-		// A placeholder's characters are digits as well as letters, from the first on or further in.
 		{"a placeholder whose characters start with digits", "from " + digitsFirst + " on", "from " + Mark + " on"},
 		{"a placeholder whose characters hold digits further in", "from " + digitsInside + " on", "from " + Mark + " on"},
-		// A minted grant's placeholder opens with the prefix, its kind's word and a hyphen, which
-		// no minted character is: its 32 characters are masked with it, in any case.
 		{"a minted grant's placeholder", "from " + mintedHeld + " on", "from " + Mark + " on"},
 		{"a minted grant's placeholder in upper case", "from " + strings.ToUpper(mintedHeld) + " on", "from " + Mark + " on"},
 		{"a minted grant's placeholder beside a release's", mintedHeld + held, Mark + Mark},
@@ -482,8 +474,6 @@ func TestTheMaskMasksEachPlaceholderOfARun(t *testing.T) {
 			}
 		})
 	}
-	// The string the mask writes again is JSON as slog's handler writes a string, HTML left as it
-	// came, so a reader of the line reads the caller's own characters.
 	t.Run("a string holding HTML, written as slog's handler writes one", func(t *testing.T) {
 		_, masked := brokerLines(t, nil, "a line", "v", "<b>&"+held)
 		if want := `"v":"<b>&` + Mark + `"`; !strings.Contains(masked, want) {
@@ -677,8 +667,6 @@ func TestAWriteOfManyLinesKeepsEachLineAndTheCallersBytes(t *testing.T) {
 			for _, l := range r.lines {
 				in = append(append(in, l.in...), '\n')
 			}
-			// p is the caller's buffer with room past its end, as a bytes.Buffer's has; the Write
-			// may change none of it.
 			p := append(make([]byte, 0, len(in)+64), in...)
 			whole := p[:cap(p)]
 			for i := len(p); i < len(whole); i++ {

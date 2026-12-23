@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/urlcredential_test.go
 //go:build linux
 
 package helper
@@ -130,7 +129,6 @@ func TestALoginRefusalPrintsNoCredentialItsDescriptionRepeats(t *testing.T) {
 				t.Errorf("the refusal's BrokerError holds %q: %+v", marker, be)
 			}
 		}
-		// Still the broker's refusal, of its status alone: not an unknown outcome, and no word of it.
 		var be *BrokerError
 		if !errors.As(err, &be) || be.Status != http.StatusBadRequest || be.Code != "" || err.Error() != "broker 400: "+cipheraddr.WordsNotPrinted {
 			t.Errorf("the refusal is %q, want the broker's 400 as a refusal of its status alone", err)
@@ -183,8 +181,6 @@ func TestAnEnrollRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 	}
 	signIns := &stubSignIns{authority: &cipherclient.Authority{Key: key, CredentialID: "credential-1", Operator: "ada@example.com"}}
 
-	// refusal is what the helper makes of an enrolment the broker at address refuses: the
-	// enrolment's error, and the log and the session's last error enrollLoop writes from it.
 	type refusal struct {
 		err       error
 		log       string
@@ -226,7 +222,6 @@ func TestAnEnrollRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 		return refusal{err: enrollErr, log: out.String(), lastError: sess.snapshot().LastError}
 	}
 
-	// renew is the renew of enrollment-1 at address, and the Broker it ran on, for a revoke after.
 	renew := func(t *testing.T, address string) (*Broker, error) {
 		t.Helper()
 		b := &Broker{URL: cipheraddr.New(address), HTTP: srv.Client(), SignIns: signIns}
@@ -235,7 +230,6 @@ func TestAnEnrollRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 		return b, err
 	}
 
-	// withheld is what the answerer wrote: the credential, the words that repeat it, the code.
 	withheld := append(slices.Clone(markers), "which is not this broker", "INVALID_SLOT")
 
 	t.Run("an address carrying a credential", func(t *testing.T) {

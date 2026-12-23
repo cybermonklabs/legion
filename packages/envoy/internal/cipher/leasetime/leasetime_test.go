@@ -45,10 +45,6 @@ func TestSurvivesWalksEachRenewersOwnRetrySchedule(t *testing.T) {
 		survives     bool
 	}{
 		{
-			// The helper's floor is its 30-second MinRenew, so a 90-second lease renews at 30 s
-			// and not at a third of 30. The gap begins there; the renewal is held for the whole
-			// timeout and fails at 60 s, the lease left is below MinRenew again, and the next
-			// renewal is at 90 s: the instant the lease ran out, one instant too late.
 			what:    "agent-secrets-helper, the largest lease that lapses at a 5-second sweep",
 			renewer: RenewerHelper, lease: 90 * time.Second, sweep: 5 * time.Second,
 			gapStart: 30 * time.Second,
@@ -63,13 +59,6 @@ func TestSurvivesWalksEachRenewersOwnRetrySchedule(t *testing.T) {
 			renewed:  90333333333 * ns, survives: true,
 		},
 		{
-			// agent-secrets renew at a 10-second sweep, where it is the stricter of the two.
-			// A 104-second lease renews at 34.67 s, into a 30-second gap. The renewals at 34.67
-			// and 36.67 s are refused at once, two and four seconds of backoff apart; the one at
-			// 40.67 s fails 16 s into its timeout, and its eight-second backoff puts the next at
-			// the last instant inside the gap; that one is held for the whole timeout and fails
-			// at 94.67 s, and the ten-second cap puts the renewal that gets through at 104.67 s,
-			// after the lease.
 			what:    "agent-secrets renew, the largest lease that lapses at a 10-second sweep",
 			renewer: RenewerAgentSecrets, lease: 104 * time.Second, sweep: 10 * time.Second,
 			gapStart: 34666666666 * ns,
@@ -84,11 +73,6 @@ func TestSurvivesWalksEachRenewersOwnRetrySchedule(t *testing.T) {
 			renewed:  104999999999 * ns, survives: true,
 		},
 		{
-			// The helper at a 60-second sweep, where the gap is three minutes. Two renewals
-			// refused at once, one that fails 17 s in and so goes out again at the last instant
-			// inside the gap, and that one held for the whole timeout: by then the lease has
-			// run out, which leaves the helper at its floor, and the renewal that gets through
-			// is 30 s later.
 			what:    "agent-secrets-helper, the largest lease that lapses at a 60-second sweep",
 			renewer: RenewerHelper, lease: 359 * time.Second, sweep: time.Minute,
 			gapStart: 119666666666 * ns,
@@ -103,9 +87,6 @@ func TestSurvivesWalksEachRenewersOwnRetrySchedule(t *testing.T) {
 			renewed:  359999999999 * ns, survives: true,
 		},
 		{
-			// The review's two worked lapses at leases the two-outcome model accepted. Each is
-			// the same shape: renewals refused at once, one that fails part of the way through
-			// its timeout, and the last one held for the whole of it.
 			what:    "agent-secrets renew, a lease the two-outcome model accepted",
 			renewer: RenewerAgentSecrets, lease: 100 * time.Second, sweep: 10 * time.Second,
 			gapStart: 33333333333 * ns,

@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/helper/dpop_test.go
-
 package helper
 
 import (

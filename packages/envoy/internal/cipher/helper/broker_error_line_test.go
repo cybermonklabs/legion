@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/broker_error_line_test.go
 //go:build linux
 
 package helper

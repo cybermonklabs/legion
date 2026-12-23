@@ -439,8 +439,6 @@ func TestAnAllExceptProtectedTokenServesAProfileOfNoRepositoriesAndNoOtherScopeI
 // refusal holds the token it carries.
 func TestAMalformedStoredValueIsRefusedNamingNoPartOfIt(t *testing.T) {
 	const canary = "ghs_canary_never_quoted"
-	// entries is the value holding one well-formed entry under each of keys, each as edit leaves
-	// it.
 	entries := func(edit func(map[string]any), keys ...string) string {
 		installations := map[string]any{}
 		for _, key := range keys {
@@ -458,7 +456,6 @@ func TestAMalformedStoredValueIsRefusedNamingNoPartOfIt(t *testing.T) {
 	entry := func(edit func(map[string]any)) string { return entries(edit, "ada") }
 	unedited := func(map[string]any) {}
 	good := entry(unedited)
-	// entryJSON is good's one entry as it was written, which the rows below write twice.
 	entryJSON := strings.TrimSuffix(strings.TrimPrefix(good, `{"installations":{"ada":`), `},"shapeVersion":1}`)
 	selectedList := func(repositories ...string) func(map[string]any) {
 		return func(e map[string]any) {
@@ -555,16 +552,9 @@ var mintedShapes = map[string]struct {
 	sha256                 string
 	servesNone, servesList bool
 }{
-	// A token the minter asked for with no repositories, of an installation on every repository:
-	// repository_selection "all", and no list.
-	"installation-all.json": {"f4e0a5a429f6cd9b70db330dd20acb07e79b959f738ce38f596d5afc9770338b", true, false},
-	// A token the minter asked for with no repositories, of an installation on selected
-	// repositories: its own list and the installation's, equal.
-	"installation-list.json": {"a458a3a14d8d42f2cdd329d01013f3dd922a35bd721c0f27f9f78f87bc9374fb", true, true},
-	// A token the minter cut to a profile's list: its own list alone.
-	"profile-list.json": {"438c881d54f387aed9c4c79597bc03d6dccba3befc15bb16ff6bb3bec6dac089", false, true},
-	// The seed minter's admin token, cut to every repository but the protected ones: the marker,
-	// and no list.
+	"installation-all.json":     {"f4e0a5a429f6cd9b70db330dd20acb07e79b959f738ce38f596d5afc9770338b", true, false},
+	"installation-list.json":    {"a458a3a14d8d42f2cdd329d01013f3dd922a35bd721c0f27f9f78f87bc9374fb", true, true},
+	"profile-list.json":         {"438c881d54f387aed9c4c79597bc03d6dccba3befc15bb16ff6bb3bec6dac089", false, true},
 	"all-except-protected.json": {"640b033e22a6d0fa42fb49e0cea0611629392b894b147670f32fa28e7cde3fb0", true, false},
 }
 

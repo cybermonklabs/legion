@@ -162,8 +162,6 @@ func TestADecisionRacingARevokeLeavesNoLiveApproveToken(t *testing.T) {
 	ctx := t.Context()
 	in.AskApprove = false
 
-	// As in the exchange, the recorder and token insert share one transaction. If a
-	// trade gets through after approval and before revocation, its token must end too.
 	trade := func() error {
 		return pgx.BeginFunc(ctx, svc.Store.Pool, func(tx pgx.Tx) error {
 			state, err := store.RecordPersonSignIn(ctx, tx, in)
