@@ -7,11 +7,22 @@ export function schemaCreatable(schema: BlockSchema): number {
       creatable = Math.max(creatable, element?.since ?? 1);
     }
   };
+  const countShapes = (shapes: BlockSchema["types"][number]["content_versions"]) => {
+    for (const shape of Object.values(shapes ?? {})) {
+      if (shape.creatable_since !== null && shape.creatable_since <= schema.version) {
+        creatable = Math.max(creatable, shape.since);
+      }
+    }
+  };
   for (const element of [...(schema.nodes ?? []), ...(schema.marks ?? [])]) {
     count(element);
   }
+  for (const node of schema.nodes ?? []) {
+    countShapes(node.content_versions);
+  }
   for (const type of schema.types) {
     count(type);
+    countShapes(type.content_versions);
     for (const attribute of Object.values(type.attributes)) {
       count(attribute);
       for (const choice of attribute.choices ?? []) {
