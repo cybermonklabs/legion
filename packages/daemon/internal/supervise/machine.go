@@ -4479,12 +4479,13 @@ func (m *Machine) stoppingProcess() func() {
 // goroutines and changes none of them. The sections that defer it are Handle, which every event
 // and every timer of this package comes through, ReleaseUncertainLaunch, markRound
 // (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, RetireLookTask,
-// AskTask, ReleaseNames, ReadProcess, ReviewHeadHolds, Retree, ForgetLaunchFailures,
-// TakeReadmission and the refresh gate's reclaimCredit; each but Handle names itself as it takes mu
-// (Machine.section), so a wake it drops names it as the cause (decisionCause). The sections that
-// take mu without it are Claim, OnDurableState, Wait, compaction, HoldForPodReplacement and the
-// two goroutine tails in delivery.go and secrets.go. It is that rule a section added later has to
-// keep, rather than this list of the sections there are now.
+// AskTask, ForgetAsk, AskCarried, ReleaseNames, ReadProcess, ReviewHeadHolds, Retree,
+// ForgetLaunchFailures, TakeReadmission and the refresh gate's reclaimCredit; each but Handle
+// names itself as it takes mu (Machine.section), so a wake it drops names it as the cause
+// (decisionCause). The sections that take mu without it are Claim, OnDurableState, Wait,
+// compaction, HoldForPodReplacement and the two goroutine tails in delivery.go and secrets.go. It
+// is that rule a section added later has to keep, rather than this list of the sections there are
+// now.
 func (m *Machine) unlock() {
 	if m.evicted.Load() {
 		m.section = ""
