@@ -5,11 +5,14 @@ harness_test(
     name = "unittest_test",
     size = "medium",
     src = "unittest.test.sh",
-    parts = "--list",
-    data = glob(["**"], exclude = ["unittest.test.sh"]) + [
+    data = glob(
+        ["**"],
+        exclude = ["unittest.test.sh"],
+    ) + [
         "//packages/envoy/scripts:reads_scripts_search_measure",
         "//scripts/e2e/lib:reads_scripts_search_measure",
     ],
+    parts = "--list",
     services = ["postgres"],
     shard_count = 3,
 )
