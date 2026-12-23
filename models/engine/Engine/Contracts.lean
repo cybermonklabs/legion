@@ -218,7 +218,9 @@ def DaemonService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ duty, Services r .daemon fun input => ∃ id, timedEvent input = some (.base (.work (.enqueue id duty)))) ∧
   (∀ key attempt, DutyService r (.parent key) attempt) ∧
   (∀ issue attempt, Services r .daemon (· = .drain (.cancelStart issue attempt))) ∧
-  (∀ attempt, Services r .daemon (· = .retireOlder attempt))
+  (∀ attempt, Services r .daemon (· = .retireOlder attempt)) ∧
+  (∀ attempt, Services r .daemon (· = .recoverReady attempt)) ∧
+  (∀ attempt, Services r .daemon (· = .retireReady attempt))
 
 def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ e, DispatchHandler e → Services r .dispatch fun input => timedEvent input = some e) ∧
@@ -566,11 +568,13 @@ def ReadyFrameService {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :
     StartSent r send id ticket.key → send < arrival → b.runtimeReady arrival id →
     (timed (r.state arrival)).now < ticket.dueAt → (timed (r.state arrival)).results id = none →
     (timed (r.state arrival)).current ticket.key →
-    ∀ n ≥ arrival,
-      (∀ k, arrival ≤ k → k < n → ¬ Seen r k (.connected id) ∧ ¬ StartNoLongerOwed r b k id ticket.key) →
-      (StartNoLongerOwed r b n id ticket.key ∨
-        ((timed (r.state n)).now < ticket.dueAt ∧ ¬ Seen r n (.timeout id) ∧
-          ¬ Seen r n (.runtimeRefused id) ∧ ¬ b.queueExpired n id))
+    ∃ settled ≥ arrival,
+      (Seen r settled (.connected id) ∨ StartNoLongerOwed r b settled id ticket.key) ∧
+      ∀ n, arrival ≤ n → n < settled →
+        (¬ Seen r n (.timeout id) ∧ ¬ Seen r n (.runtimeRefused id) ∧ ¬ b.queueExpired n id) ∧
+        ((timed (r.state n)).now < ticket.dueAt ∨
+          ∃ frame, (r.state n).native.savedReady id = some frame ∧ frame.ticket = ticket ∧
+            frame.arrival = (timed (r.state arrival)).now)
 
 def FreshDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key duty, FirstExecutable r n key duty →

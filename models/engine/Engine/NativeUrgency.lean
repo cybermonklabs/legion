@@ -2,19 +2,23 @@ import Engine.RuleRunner
 
 namespace Engine.V7.RuleRunner.NativeUrgency
 
+def handles : Ingress → Event → Prop
+  | .ready id, e => e = .acceptReady id ∨ e = .discardReady id ∨ e = .retainReady id
+  | .stopFeed stop, e => e = .applyStop stop
+
 theorem nativeReadyExit {rules : Rules} (s : State) (id : SessionId)
     (buffered : s.native.pendingInput = some (.ready id)) :
-    ∃ t, (Step rules s .daemon (.acceptReady id) t ∨ Step rules s .daemon (.discardReady id) t) ∧
+    ∃ event t, handles (.ready id) event ∧ Step rules s .daemon event t ∧
       t.native.pendingInput = none ∧ t.fleet.now = s.fleet.now := by
   classical
   by_cases actionable : rules.readyPermitted s id
   · obtain ⟨ticket, next, pending, sent, current, timely, work, mode, drain⟩ := actionable
-    exact ⟨_, Or.inl (.acceptReady _ _ ticket next buffered pending sent current timely work mode drain), rfl, rfl⟩
-  · exact ⟨_, Or.inr (.discardReady _ _ buffered actionable), rfl, rfl⟩
-
-def handles : Ingress → Event → Prop
-  | .ready id, e => e = .acceptReady id ∨ e = .discardReady id
-  | .stopFeed stop, e => e = .applyStop stop
+    exact ⟨_, _, Or.inl rfl, .acceptReady _ _ ticket next buffered pending sent current timely work mode drain,
+      rfl, rfl⟩
+  · by_cases deferred : ∃ frame, rules.deferReady s id frame
+    · obtain ⟨frame, openFrame⟩ := deferred
+      exact ⟨_, _, Or.inr (Or.inr rfl), .retainReady _ _ frame buffered openFrame, rfl, rfl⟩
+    · exact ⟨_, _, Or.inr (Or.inl rfl), .discardReady _ _ buffered actionable deferred, rfl, rfl⟩
 
 def permits (rules : Rules) (s : State) (event : Event) : Prop :=
   s.native.limits = none ∨ rules.allowsNormal s.native ∨
@@ -39,11 +43,7 @@ theorem sameItemExit {rules : Rules} (s : State) (buffer : Ingress)
     ∃ event t, handles buffer event ∧ Step rules s .daemon event t ∧
       t.native.pendingInput = none ∧ t.fleet.now = s.fleet.now := by
   cases buffer with
-  | ready id =>
-    obtain ⟨t, edge, empty, clock⟩ := nativeReadyExit (rules := rules) s id selected
-    rcases edge with accept | discard
-    · exact ⟨_, t, Or.inl rfl, accept, empty, clock⟩
-    · exact ⟨_, t, Or.inr rfl, discard, empty, clock⟩
+  | ready id => exact nativeReadyExit (rules := rules) s id selected
   | stopFeed stop =>
     exact ⟨_, _, rfl, .applyStop _ _ selected, rfl, rfl⟩
 

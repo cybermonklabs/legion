@@ -36,8 +36,47 @@ private def buffered (merge : OpaqueMerge.State) : State :=
 private theorem crashAndIntake (merge : OpaqueMerge.State) :
     Step {} (sent merge) .dispatch (.drain (.crash 0)) (crashed merge) ∧
     Step {} (crashed merge) .daemon (.ingress (.ready 8)) (buffered merge) := by
-  exact ⟨.drain _ rfl (.crash _ _ 0 (by decide))
-    (by simp [sent, State.keepsMode]), .ingress _ _⟩
+  exact ⟨.drain _ rfl (.crash _ _ 0 (show OpaqueModeDrain.Process.running ≠ .crashed by decide))
+    (by simp [sent, State.keepsMode]) (Or.inr (Or.inr (by simp [sent]))), .ingress _ _⟩
+
+private def stored : SavedReady := ⟨ticket, frame, 4⟩
+
+private theorem validBuffered (merge : OpaqueMerge.State) : (buffered merge).validReady 8 stored :=
+  ⟨⟨rfl, rfl, rfl⟩, rfl, rfl, by decide, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    row, rfl, rfl, Or.inl rfl, rfl, rfl, rfl⟩
+
+private theorem deferBuffered (merge : OpaqueMerge.State) :
+    ({} : Rules).deferReady (buffered merge) 8 stored :=
+  ⟨rfl, rfl, rfl, rfl, validBuffered merge, rfl⟩
+
+private def retained (merge : OpaqueMerge.State) : State :=
+  let s := buffered merge
+  { s with native := { s.native with
+    pendingInput := none
+    savedReady := put s.native.savedReady 8 (some stored) } }
+
+private def discarded (merge : OpaqueMerge.State) : State :=
+  let s := buffered merge
+  { s with native := { s.native with pendingInput := none } }
+
+private theorem tick {rules : Rules} (s : State)
+    (loose : s.gap = none) (unattached : s.modeIssue = none) (normal : rules.allowsNormal s.native) :
+    let f := { s.fleet with now := s.fleet.now + 1 }
+    Step rules s .daemon (.fleet .tick) { s with fleet := f, native := s.native.captureFleet s.fleet .tick f } := by
+  intro f
+  apply Step.fleet s (.native (.tick s.fleet)) (by simp [State.keepsMode, unattached]) loose trivial (Or.inl rfl)
+  · unfold Rules.permitsNativeFleet
+    split
+    · trivial
+    · exact ⟨normal, trivial⟩
+  · unfold Rules.permitsDrainFleet
+    split
+    · trivial
+    · refine ⟨fun i r found => ⟨r, found, rfl, rfl⟩, ?_, ?_⟩
+      · rintro i ⟨kind, addr⟩ effect impossible
+        cases kind <;> cases impossible
+      · rintro i ⟨kind, addr⟩ impossible
+        cases kind <;> cases impossible
 
 /-- The buffered frame is timely, exact and stamped in the current active mode.
 A transient crash is not permission to discard it. -/
@@ -45,8 +84,23 @@ theorem timelyCrashedReadyNotDiscarded (merge : OpaqueMerge.State) (next : State
     ¬ Step {} (buffered merge) .daemon (.discardReady 8) next := by
   intro step
   cases step
-  simp_all [buffered, crashed, sent]
+  exact (‹¬ ∃ frame, ({} : Rules).deferReady (buffered merge) 8 frame› ⟨stored, deferBuffered merge⟩)
+
+/-- Retaining the frame releases the global buffer and permits the clock
+to pass the start deadline without forgetting the sampled arrival. -/
+theorem timelyReadyIsDurableAcrossCrash (merge : OpaqueMerge.State) :
+    ∃ late, Step {} (sent merge) .dispatch (.drain (.crash 0)) (crashed merge) ∧
+      Step {} (crashed merge) .daemon (.ingress (.ready 8)) (buffered merge) ∧
+      Step {} (buffered merge) .daemon (.retainReady 8) (retained merge) ∧
+      Step {} (retained merge) .daemon (.fleet .tick) late ∧
+      late.fleet.now = 5 ∧ late.native.pendingInput = none ∧
+      late.native.savedReady 8 = some stored ∧ late.protectedReady 8 := by
+  obtain ⟨down, raw⟩ := crashAndIntake merge
+  refine ⟨_, down, raw, .retainReady _ _ _ rfl (deferBuffered merge), tick _ rfl rfl trivial,
+    rfl, rfl, rfl, ⟨stored, rfl, ?_⟩⟩
+  exact validBuffered merge
 
 #print axioms timelyCrashedReadyNotDiscarded
+#print axioms timelyReadyIsDurableAcrossCrash
 
 end Engine.V7.RuleRunner.ReadyRecoveryControl
