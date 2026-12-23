@@ -95,8 +95,8 @@ const heartbeatTimeout = 2 * time.Second
 // two processes booting at once are serialised and the second one's read sees the first one's row.
 // Every heartbeat takes it too, so a process whose heartbeat lapsed and a process registering
 // meanwhile are serialised the same way (Registration.renew).
-// The dashboard prune takes it after its asset lock. A registry transaction must not take the
-// asset lock, so registration, renewal and the prune cannot wait on one another in a cycle.
+// The dashboard prune holds it after its asset lock (RegistryKey). A registry transaction must not
+// take the asset lock, so registration, renewal and the prune cannot wait on one another in a cycle.
 // It is a single 64-bit key, the ASCII of "DPROCREG", which no other fixed key of the server is.
 // The server's other single-key advisory locks are each a fixed key of its own or a hash
 // of a name: a hashtext, which Postgres widens from 32 bits and so never reaches this value, or a
@@ -118,7 +118,14 @@ var registryKey = store.AdvisoryKey{
 	Args:    []any{registryLock},
 }
 
-// LockRegistry takes the registry's transaction advisory lock until tx ends.
+// RegistryKey is registryKey, for a transaction outside this package that reads the registry and
+// holds it before it begins: the dashboard prune.
+func RegistryKey() store.AdvisoryKey {
+	return registryKey
+}
+
+// LockRegistry takes the registry's transaction advisory lock until tx ends, as an earlier build's
+// registration does inside its transaction.
 func LockRegistry(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return fmt.Errorf("lock the server process registry: %w", err)
