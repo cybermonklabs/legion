@@ -364,8 +364,10 @@ _DISPATCH_TEST_PARTS = [
         ],
         rule = dict(
             name = "dispatch_posix_dsm_test",
+            size = "small",
+            timeout = "short",
             of = "dispatch_test",
-            deadline = 600,
+            deadline = 60,
             env = {
                 "DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_POSIX_DSM_DATABASE_URL",
                 "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
