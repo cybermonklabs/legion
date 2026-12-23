@@ -189,7 +189,10 @@ go_test(
         name = name,
         size = "small",
         of = "e2e_test",
-        args = ["-test.run", anchored(tests)],
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
         deadline = 60,
         shared = True,
         visibility = [

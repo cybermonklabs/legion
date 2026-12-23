@@ -52,7 +52,10 @@ go_test(
         "driver_test.go",
         "rig_test.go",
     ],
-    args = ["-test.skip", anchored(EXECUTOR_TESTS)],  # keep
+    args = [
+        "-test.skip",
+        anchored(EXECUTOR_TESTS),
+    ],  # keep
     # The tools of every test run under the legion-toolwrap binary the executor starts.
     data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
     deadline = 60,  # keep
@@ -89,7 +92,10 @@ go_test_part(
     name = "driver_executor_test",
     size = "small",
     of = "driver_test",
-    args = ["-test.run", anchored(EXECUTOR_TESTS)],
+    args = [
+        "-test.run",
+        anchored(EXECUTOR_TESTS),
+    ],
     deadline = 60,
     shared = True,
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
