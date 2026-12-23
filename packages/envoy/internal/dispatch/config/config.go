@@ -174,7 +174,7 @@ func moveFix(oldPath, newPath string, deviceOf func(string) (uint64, bool)) *Unr
 	}
 	return &UnreadFileError{
 		Notice:  oldPath + " is not read",
-		Command: "mkdir -p " + ShellQuote(filepath.Dir(newPath)) + " && mv " + ShellQuote(oldPath) + " " + ShellQuote(newPath),
+		Command: "mkdir -p " + filepath.Dir(newPath) + " && mv " + oldPath + " " + newPath,
 	}
 }
 
