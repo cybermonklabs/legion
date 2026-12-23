@@ -53,8 +53,9 @@ private theorem openProposalResolvesCarry (r : Runner Original) {m old : Nat}
         simp only [saved, Option.filter] at reduced
         split at reduced
         · rename_i accepted
-          have matching : proposal.key = debt.key ∧ proposal.since = debt.since ∧ proposal.deadline = debt.deadline ∧
-              ∀ stamp, proposal.nudged = some stamp → debt.nudged = some stamp := of_decide_eq_true accepted
+          have matching := @of_decide_eq_true _ (Classical.propDecidable _) accepted
+          change proposal.key = debt.key ∧ proposal.since = debt.since ∧ proposal.deadline = debt.deadline ∧
+              (∀ stamp, proposal.nudged = some stamp → debt.nudged = some stamp) at matching
           have sameRecord := Option.some.inj reduced
           subst record
           exact ⟨debt, writes, (NativeDutyDrain.eligibleSource saved).1,

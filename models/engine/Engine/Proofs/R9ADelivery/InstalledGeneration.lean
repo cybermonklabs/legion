@@ -171,14 +171,14 @@ private theorem nativeOwnershipFromGeneration {s : RuleRunner.State} {key : Esca
     (generation : ActiveIssueGenerationAt s key.issue .a2 epoch) (current : (timed s).current key) :
     RuleRunner.nativeDeciderOwns s.native.drain (timed s) key := by
   obtain ⟨⟨row, found, stamp, mode⟩, active, aligned⟩ := generation
-  obtain ⟨known, visible, matches, _⟩ := current
+  obtain ⟨known, visible, keyMatch, _⟩ := current
   have same := Option.some.inj (visible.symm.trans found)
   subst known
   have native : row.stepless = true := by
     cases h : row.stepless
     · simp [NativeDrain.issueMode, h] at mode
     · rfl
-  exact ⟨row, found, matches, native, active, aligned.trans stamp.symm⟩
+  exact ⟨row, found, keyMatch, native, active, aligned.trans stamp.symm⟩
 
 /-- A current architect's delivery cut is already owned by A2, lies in
 an exact ongoing drain on the launch reservation, or follows the actual
@@ -198,7 +198,7 @@ theorem runningArchitectEntryHasExactMode (r : Runner Original) (b : Boundary) (
           ActiveIssueGenerationAt (r.state k) key.issue .a1 installed ∧ CutoverRunAt (r.state k) key installed res := by
   cases phase : ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).phase with
   | active owner =>
-    cases owner
+    cases owner with
     | a1 => exact Or.inr (Or.inr (runningLegacyArchitectHasInstallingSwitch r b boot configured n key id running current phase))
     | a2 =>
       obtain ⟨launch, early, epoch, _, launched, _, _, _⟩ :=

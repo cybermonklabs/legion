@@ -295,9 +295,10 @@ private theorem completionEdge (s : RuleRunner.State) (addr : NativeDrain.Addr) 
     (phase : NativeDrain.InDrain s.native.drain s.fleet 0)
     (openEffect : NativeDrain.Open s.native.drain 0 addr effect)
     (receipt : (s.native.drain.rows 0).receipts addr = some 0)
-    (strict : 0 < (s.native.drain.ledger s.fleet 0).epoch) :
+    (strict : 0 < (s.native.drain.ledger s.fleet 0).epoch)
+    (settled : s.native.drain.mayCompleteStart s.fleet 0 effect 0 := by intro kind; cases kind) :
     RuleRunner.Step Original s .dispatch (.drain (.complete 0 addr)) (completed s addr) := by
-  have actual := NativeDrain.Step.complete s.native.drain s.fleet 0 addr effect 0 phase openEffect receipt strict
+  have actual := NativeDrain.Step.complete s.native.drain s.fleet 0 addr effect 0 phase openEffect receipt strict settled
   have agrees : s.keepsMode s.fleet := by intro i h; rw [unattached] at h; cases h
   simpa only [completed, gap, Option.map_none, RuleRunner.Rules.afterNativeDutyDrain] using
     (RuleRunner.Step.drain (rules := Original) s rfl actual agrees (Or.inr (Or.inl rfl)) trivial)
@@ -323,6 +324,7 @@ private theorem completesOrdinary (merge : OpaqueMerge.State) :
     ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (openAddr rfl rfl rfl (by intro h; cases h)) rfl (Nat.zero_lt_succ 0)
   have bEdge := completionEdge a (.start, 3) ⟨3, .start, .a2, 0⟩ rfl rfl
     ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (openAddr rfl rfl rfl (by intro h; cases h)) rfl (Nat.zero_lt_succ 0)
+    (by intro _; exact ⟨rfl, _, _, .running, rfl, rfl, rfl, rfl, by decide, rfl⟩)
   have cEdge := completionEdge b (.executionGrant, 3) ⟨3, .executionGrant, .a2, 0⟩ rfl rfl
     ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (openAddr rfl rfl rfl (by intro h; cases h)) rfl (Nat.zero_lt_succ 0)
   have dEdge := completionEdge c (.personAsk, 5) ⟨5, .personAsk, .a2, 0⟩ rfl rfl
@@ -734,6 +736,7 @@ private theorem lateCheckHasNoFinalRows (merge : OpaqueMerge.State) :
     ((withLateCheck merge).native.dutyDrain.conclude (withLateCheck merge).fleet 0 .a2 0 .a1 1).successors
       (0, 0, .work 9) = none
   simp [NativeDutyDrain.State.conclude, noResolution]
+  exact ⟨rfl, rfl⟩
 
 /-- A source born during the drain can first become executable after
 its legacy installation, without a typed carry under the old fence. -/
