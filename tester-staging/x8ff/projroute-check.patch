@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/api/v2_issues.go	2026-12-23 01:01:52.764288197 +0000
++++ b/packages/envoy/internal/dispatch/api/v2_issues.go	2026-12-23 01:01:52.790288154 +0000
+@@ -707,10 +707,6 @@
+ 		return
+ 	}
+ 	key := r.PathValue("key")
+-	if !viewer.All && !slices.Contains(viewer.Sees, key) {
+-		s.writeHandlerError(w, r, errProjectNotFound())
+-		return
+-	}
+ 	s.answerIssueListV2(w, r, viewer, []string{key}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2)
+ }
+ 
