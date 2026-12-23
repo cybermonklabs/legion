@@ -1,7 +1,7 @@
 import Engine.Proofs.R12b.ReplayOriginal
 import Engine.Proofs.R12b.EarlyAnswer
 import Engine.Proofs.R12b.WorkerLaunch
-import Engine.Proofs.R12b.AdmissionOrigin
+import Engine.Proofs.R12b.AdmissionLedger
 import Engine.Proofs.R12b.BlockerFork
 import Engine.Proofs.R12b.ReportFork
 import Engine.Proofs.R12b.ParentFork
