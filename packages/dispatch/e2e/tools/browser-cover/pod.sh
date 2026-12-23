@@ -241,10 +241,10 @@ fi
 export BROWSERSELECT_OUT=$W/cov BROWSERSELECT_COVER_DIR=$W/gocover GOCOVERDIR=$W/goexit TEST_UNDECLARED_OUTPUTS_DIR=$W/out RUNNER_TEMP=$W/rt
 mkdir -p "$W/gocover" "$W/rt"
 if [ "$BS_STACK" = real ]; then
-  suite=(--target $((900 + BS_SHARD)) full real --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
+  suite=(--target $((900 + BS_SHARD)) real --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
 else
   export TEST_SRCDIR=/
-  suite=(--target $((800 + BS_SHARD)) full stub --web-dist "${dist#/}" --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
+  suite=(--target $((800 + BS_SHARD)) stub --web-dist "${dist#/}" --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
 fi
 t=$(date +%s)
 say "suite starts"
