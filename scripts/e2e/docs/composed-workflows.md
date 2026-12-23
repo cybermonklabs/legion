@@ -3,7 +3,10 @@
 This proof checks the issue scalar's reader release through real Dispatch, the full daemon, the real `dispatch` CLI and local Git.
 The default selects the available `readers` case.
 
-`bazel test //scripts:composed_workflows_test` runs the `readers` case. The build takes the earlier server, CLI and daemon reader from one pinned archive and its frozen dependencies. The test uses no Git history or network download. `//packages/envoy/internal/dispatch/pmdoc:pmdoc_test` runs the manifest assertion separately.
+`bazel test //scripts:composed_workflows_test` runs the `readers` case.
+The build takes the earlier server, CLI and daemon reader from one pinned archive and its frozen dependencies.
+The test uses no Git history or network download.
+`//packages/envoy/internal/dispatch/pmdoc:pmdoc_test` runs the manifest assertion separately.
 
 Run this proof in CI or a build Job, not in an issue pod:
 
