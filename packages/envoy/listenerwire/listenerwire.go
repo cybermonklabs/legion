@@ -72,10 +72,11 @@ func Outage(status int) bool {
 	return httpoutage.Is(status) && status != FaultStatus
 }
 
-// SessionState is what a session's last registration says about it: live, unresponsive or gone.
-// The listener's internal/session declares its values (session.Live, session.Unresponsive and
-// session.Gone) and the rule that decides them (session.StateOf).
+// SessionState is the state of a registration, or a standing mark in a roster that requested it.
 type SessionState string
+
+// SessionSuspended is an opt-in roster state, not a presence state.
+const SessionSuspended SessionState = "suspended"
 
 // RoleState is what a role's claim came to when the listener resolved its holder: live, or one of
 // the no-holder reasons the listener's 404 carries, unclaimed and holder_lapsed. The listener's
@@ -549,12 +550,14 @@ type PublishResponse struct {
 // Any other listener leaves inbox messages to the owner silently.
 type SessionInfo struct {
 	SessionID string `json:"session_id"`
-	// State is what the session's last registration says about it (session.StateOf): live, or
-	// unresponsive for one past the live window that is not gone. LastSeen below is that
-	// registration, so the two together say how long it has been stalled.
-	State     SessionState `json:"state"`
-	MachineID string       `json:"machine_id"`
-	Host      string       `json:"host"`
+	// The registration decides the state unless the roster was asked to show a standing mark.
+	State SessionState `json:"state"`
+	// MarkedAt is the mark source message's time, never the time of a write to the mark record.
+	MarkedAt string `json:"marked_at,omitempty"`
+	// Projects carries verified scope only in an answer to Dispatch. Nil records no scope.
+	Projects  *[]string `json:"projects,omitempty"`
+	MachineID string    `json:"machine_id"`
+	Host      string    `json:"host"`
 	// MachineLabel is the machine a person finds the session under, as its registration named it
 	// (SubscribeRequest.MachineLabel): a list groups the session under it, else under Host. No
 	// delivery reads it. Absent for a session whose registration named none.

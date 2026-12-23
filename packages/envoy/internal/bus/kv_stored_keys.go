@@ -265,6 +265,26 @@ func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) 
 	return listed, nil
 }
 
+// StoredBucketKeys lists stored keys without opening a handle that could write to the bucket.
+func (c *Client) StoredBucketKeys(ctx context.Context, bucket, keys string) ([]string, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = clock.WithShownTimeout(c.ownClock(), ctx, c.ownBucketReadTimeout())
+		defer cancel()
+	}
+	return storedKeys(subjectsPrefix(bucket), 0, func(offset int) (subjectsPage, error) {
+		subject, request, err := subjectsRequest(bucket, keys, offset)
+		if err != nil {
+			return subjectsPage{}, err
+		}
+		answer, err := c.requestConfirmed(ctx, subject, request)
+		if err != nil {
+			return subjectsPage{}, err
+		}
+		return decodeSubjectsPage(answer.Data)
+	})
+}
+
 // subjectsPrefix is the prefix of every subject the stream of the bucket named bucket stores a
 // key under.
 func subjectsPrefix(bucket string) string {

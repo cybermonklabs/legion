@@ -1142,7 +1142,7 @@ func TestSessionReportsAnUnreachableListenerAsUnavailable(t *testing.T) {
 // listener does.
 func TestEverySessionReadAsksForTheUnresponsiveSessionsToo(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("include") != "unresponsive" {
+		if !slices.Contains(strings.Split(r.URL.Query().Get("include"), ","), "unresponsive") {
 			// The live-only answer: the stalled session is simply not in it.
 			switch r.URL.Path {
 			case "/v1/sessions":
@@ -1243,7 +1243,7 @@ func TestOnlyTheDeliveryReadAsksForStoppedSessions(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	want := map[string][]string{
-		"/v1/sessions":             {"include=unresponsive"},
+		"/v1/sessions":             {"include=unresponsive,suspended"},
 		"/v1/registry/s1":          {"include=unresponsive", "include=unresponsive,stopped"},
 		"/v1/roles/legion-planner": {"include=unresponsive"},
 	}
