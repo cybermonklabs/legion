@@ -51,6 +51,7 @@ step_test(
     ],
     deadline = 1500,
     tags = [
+        "cpu:16",
         "exclusive-if-local",
         "no-sandbox",
         "requires-network",
