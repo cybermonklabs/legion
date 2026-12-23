@@ -25,13 +25,24 @@ theorem AttemptsEnded.fleetOffers {f : TimedFleet.State} (ended : AttemptsEnded 
       ⟨_, _, by assumption⟩
     cases ended attempt _ running
 
+def EmptyDialogue (f : TimedFleet.State) : Prop × Prop :=
+  ((∀ issue, f.fleet.engine.world.daemon.personWaits issue = none),
+   (∀ id, f.fleet.engine.world.agents.personAskIntents id = none))
+
+structure FleetDialogueClosed (f : TimedFleet.State) : Prop where
+  noWake : ∀ issue id, f.fleet.engine.world.daemon.personWaits issue = some id →
+    f.fleet.engine.world.dispatch.personAnswers id = none
+  noCommit : ∀ id ask, f.fleet.engine.world.agents.personAskIntents id = some ask →
+    f.fleet.engine.world.dispatch.personAsks id ≠ none
+
 /-- Stored receipts and ended attempts may remain after their handlers have
 settled. Each field excludes an actual precondition of a queued service. -/
-structure NoQueuedFleetWork (f : TimedFleet.State) (attemptFrame : Prop := AttemptsEnded f) where
+structure NoQueuedFleetWork (f : TimedFleet.State) (attemptFrame : Prop := AttemptsEnded f)
+    (dialogue : Prop × Prop := EmptyDialogue f) where
   attemptsEnded : attemptFrame
-  waiters : ∀ issue, (f.fleet.engine.world).daemon.personWaits issue = none
+  waiters : dialogue.1
   noWorkOffer : ∀ duty : DispatchDuty, ¬ duty.effect.ready f.fleet.engine.world
-  askIntents : ∀ id, (f.fleet.engine.world).agents.personAskIntents id = none
+  askIntents : dialogue.2
   noCandidate : ∀ issue row route, ¬ f.fleet.admission.candidate issue row route
   noOverdue : ∀ (key : ParentDutyKey) since, f.fleet.engine.eligibleSince key.child = some since →
     ¬ key.current f.fleet.engine.world
@@ -51,6 +62,16 @@ structure NoQueuedFleetWork (f : TimedFleet.State) (attemptFrame : Prop := Attem
   grantsSettled : ∀ id res, f.fleet.grants id = some res → f.fleet.grantReplies id ≠ none
   workSettled : ∀ id req, f.fleet.workRequests id = some req → f.fleet.workReplies id ≠ none
   terminalSettled : ∀ id req, f.fleet.finalRequests id = some req → f.fleet.finalReplies id ≠ none
+
+theorem NoQueuedFleetWork.emptyDialogueClosed {f : TimedFleet.State} {frame : Prop}
+    (empty : NoQueuedFleetWork f frame) : FleetDialogueClosed f := by
+  constructor
+  · intro issue _ found
+    rw [empty.waiters issue] at found
+    cases found
+  · intro id _ found
+    rw [empty.askIntents id] at found
+    cases found
 
 def DaemonFleetNeed (e : TimedFleet.Event) : Prop :=
   DaemonHandler e ∨ match e with | .start .. | .base (.work (.enqueue ..)) => True | _ => False
@@ -82,8 +103,9 @@ theorem noWorkReadyWithoutSources (w : World) (noReport : ∀ id, w.agents.repor
     rw [noOwed] at found
     cases found
 
-private theorem noDaemonBase {f : TimedFleet.State} {frame : Prop} (empty : NoQueuedFleetWork f frame)
-    (attempts : FleetAttemptOffersClosed f)
+private theorem noDaemonBase {f : TimedFleet.State} {frame : Prop} {dialogue : Prop × Prop}
+    (empty : NoQueuedFleetWork f frame dialogue) (attempts : FleetAttemptOffersClosed f)
+    (dialog : FleetDialogueClosed f)
     {action : Fleet.Action} {next : Fleet.State}
     (move : Fleet.Step f.fleet .daemon action next) (guard : f.baseGuard action)
     (selected : DaemonFleetNeed (.base action)) : False := by
@@ -113,21 +135,22 @@ private theorem noDaemonBase {f : TimedFleet.State} {frame : Prop} (empty : NoQu
     case engine event =>
       cases event <;> try simp [DaemonFleetNeed, DaemonHandler] at selected
       case wakePersonWait =>
-        obtain ⟨_, _, _, found, _⟩ := guard
-        rw [empty.waiters] at found
-        cases found
+        obtain ⟨id, _, _, found, answered, _⟩ := guard
+        rw [dialog.noWake _ id found] at answered
+        cases answered
       case nudgeArchitect =>
         cases move
         cases ‹V7.Step _ _ _ _›
         exact attempts.noNudge _ _ (by assumption)
 
-private theorem noNeededDaemonFleetStepWith {f t : TimedFleet.State} {frame : Prop}
-    (empty : NoQueuedFleetWork f frame) (attempts : FleetAttemptOffersClosed f)
+private theorem noNeededDaemonFleetStepWith {f t : TimedFleet.State} {frame : Prop} {dialogue : Prop × Prop}
+    (empty : NoQueuedFleetWork f frame dialogue) (attempts : FleetAttemptOffersClosed f)
+    (dialog : FleetDialogueClosed f)
     {e : TimedFleet.Event} (move : TimedFleet.Step f .daemon e t)
     (notLaunch : ¬ FleetLaunch e) : ¬ DaemonFleetNeed e := by
   intro selected
   cases move
-  case base => exact noDaemonBase empty attempts (by assumption) (by assumption) selected
+  case base => exact noDaemonBase empty attempts dialog (by assumption) (by assumption) selected
   case start => exact notLaunch trivial
   case worker => exact notLaunch trivial
   case send => exact attempts.noPending _ _ (by assumption)
@@ -142,9 +165,10 @@ private theorem noNeededDaemonFleetStepWith {f t : TimedFleet.State} {frame : Pr
 theorem noNeededDaemonFleetStep {f t : TimedFleet.State} (empty : NoQueuedFleetWork f)
     {e : TimedFleet.Event} (move : TimedFleet.Step f .daemon e t)
     (notLaunch : ¬ FleetLaunch e) : ¬ DaemonFleetNeed e :=
-  noNeededDaemonFleetStepWith empty empty.attemptsEnded.fleetOffers move notLaunch
+  noNeededDaemonFleetStepWith empty empty.attemptsEnded.fleetOffers empty.emptyDialogueClosed move notLaunch
 
-private theorem noDispatchBase {f : TimedFleet.State} {frame : Prop} (empty : NoQueuedFleetWork f frame)
+private theorem noDispatchBase {f : TimedFleet.State} {frame : Prop} {dialogue : Prop × Prop}
+    (empty : NoQueuedFleetWork f frame dialogue) (dialog : FleetDialogueClosed f)
     {action : Fleet.Action} {next : Fleet.State}
     (move : Fleet.Step f.fleet .dispatch action next) (selected : DispatchFleetNeed (.base action)) : False := by
   cases action <;> try simp [DispatchFleetNeed, DispatchHandler] at selected
@@ -170,8 +194,7 @@ private theorem noDispatchBase {f : TimedFleet.State} {frame : Prop} (empty : No
       cases ‹Move _ _ _ _›
       obtain ⟨_, _, found⟩ : ∃ id ask, f.fleet.engine.world.agents.personAskIntents id = some ask :=
         ⟨_, _, by assumption⟩
-      rw [empty.askIntents] at found
-      cases found
+      exact dialog.noCommit _ _ found (by assumption)
     all_goals
       cases move
       cases ‹V7.Step _ _ _ _› <;> expose_names <;> first
@@ -181,17 +204,23 @@ private theorem noDispatchBase {f : TimedFleet.State} {frame : Prop} (empty : No
         | (rw [empty.noParentDecision] at decided; cases decided)
         | (rw [empty.noOwed] at received; cases received)
 
-theorem noNeededDispatchFleetStep {f t : TimedFleet.State} {frame : Prop} (empty : NoQueuedFleetWork f frame)
+private theorem noNeededDispatchFleetStepWith {f t : TimedFleet.State} {frame : Prop} {dialogue : Prop × Prop}
+    (empty : NoQueuedFleetWork f frame dialogue) (dialog : FleetDialogueClosed f)
     {e : TimedFleet.Event} (move : TimedFleet.Step f .dispatch e t) : ¬ DispatchFleetNeed e := by
   intro selected
   cases move
-  exact noDispatchBase empty (by assumption) selected
+  exact noDispatchBase empty dialog (by assumption) selected
+
+theorem noNeededDispatchFleetStep {f t : TimedFleet.State} {frame : Prop} (empty : NoQueuedFleetWork f frame)
+    {e : TimedFleet.Event} (move : TimedFleet.Step f .dispatch e t) : ¬ DispatchFleetNeed e :=
+  noNeededDispatchFleetStepWith empty empty.emptyDialogueClosed move
 
 #print axioms noNeededDaemonFleetStep
 #print axioms noNeededDispatchFleetStep
 
 structure NoQueuedNativeWork (s : RuleRunner.State) (attemptFrame : Prop := AttemptsEnded s.fleet)
-    extends NoQueuedFleetWork s.fleet attemptFrame where
+    (dialogue : Prop × Prop := EmptyDialogue s.fleet)
+    extends NoQueuedFleetWork s.fleet attemptFrame dialogue where
   noGap : s.gap = none
   noRequest : s.request = none
   noReady : ∀ id, s.native.savedReady id = none
@@ -312,9 +341,9 @@ theorem noSettledLaunchWithNoSlot {rules s t e} (profile : SettledProfile rules)
   · exact noLaunchOnEmptySlots empty launch (Or.inl ⟨_, actual⟩)
   · exact noLaunchOnEmptySlots empty launch (Or.inr observed)
 
-private theorem noSelectedTimed {rules s t e event p} {frame : Prop}
-    (profile : SettledProfile rules) (empty : NoQueuedNativeWork s frame)
-    (attempts : FleetAttemptOffersClosed s.fleet)
+private theorem noSelectedTimed {rules s t e event p} {frame : Prop} {dialogue : Prop × Prop}
+    (profile : SettledProfile rules) (empty : NoQueuedNativeWork s frame dialogue)
+    (attempts : FleetAttemptOffersClosed s.fleet) (dialog : FleetDialogueClosed s.fleet)
     (projectFleet : ∀ {a label f}, Audit.MoveWith rules.fleet s.fleet a label f →
       TimedFleet.Step s.fleet a label f ∨ ∃ i, label = .base (.admission (.eligibility i)))
     (noLaunch : ∀ {e t}, RuleRunner.Step rules s .daemon (.fleet e) t → FleetLaunch e → False)
@@ -326,8 +355,8 @@ private theorem noSelectedTimed {rules s t e event p} {frame : Prop}
     subst event
     rcases bareFleetProjection profile.admission profile.parent projectFleet move with actual | rfl | ⟨_, rfl⟩
     · rcases handler with ⟨rfl, wanted⟩ | ⟨rfl, wanted⟩
-      · exact noNeededDaemonFleetStepWith empty.toNoQueuedFleetWork attempts actual (noLaunch move) wanted
-      · exact noNeededDispatchFleetStep empty.toNoQueuedFleetWork actual wanted
+      · exact noNeededDaemonFleetStepWith empty.toNoQueuedFleetWork attempts dialog actual (noLaunch move) wanted
+      · exact noNeededDispatchFleetStepWith empty.toNoQueuedFleetWork dialog actual wanted
     all_goals rcases handler with ⟨_, impossible⟩ | ⟨_, impossible⟩ <;>
       change False ∨ False at impossible <;> exact impossible.elim id id
   cases move
@@ -367,9 +396,9 @@ structure NativeAttemptOffersClosed (rules : Rules) (s : RuleRunner.State) exten
   noRetire : ∀ attempt t, ¬ RuleRunner.Step rules s .daemon (.retireOlder attempt) t
   noSource : ∀ attempt since owed t, ¬ RuleRunner.Step rules s .dispatch (.workerDueSource (.commit attempt since owed)) t
 
-theorem noNeededNativeWithAttemptFrame {rules} {frame : Prop}
-    (profile : SettledProfile rules) (s : RuleRunner.State) (empty : NoQueuedNativeWork s frame)
-    (attempts : NativeAttemptOffersClosed rules s)
+theorem noNeededNativeWithOfferFrame {rules} {frame : Prop} {dialogue : Prop × Prop}
+    (profile : SettledProfile rules) (s : RuleRunner.State) (empty : NoQueuedNativeWork s frame dialogue)
+    (attempts : NativeAttemptOffersClosed rules s) (dialog : FleetDialogueClosed s.fleet)
     (projectFleet : ∀ {a label f}, Audit.MoveWith rules.fleet s.fleet a label f →
       TimedFleet.Step s.fleet a label f ∨ ∃ i, label = .base (.admission (.eligibility i)))
     (noLaunch : ∀ {e t}, RuleRunner.Step rules s .daemon (.fleet e) t → FleetLaunch e → False)
@@ -379,21 +408,21 @@ theorem noNeededNativeWithAttemptFrame {rules} {frame : Prop}
   rintro ⟨e, t, selected, move, _⟩
   cases need with
   | daemonTimed event handler =>
-    exact noSelectedTimed profile empty attempts.toFleetAttemptOffersClosed projectFleet noLaunch move selected
+    exact noSelectedTimed profile empty attempts.toFleetAttemptOffersClosed dialog projectFleet noLaunch move selected
       (Or.inl ⟨rfl, Or.inl handler⟩)
   | dispatchTimed event handler =>
-    exact noSelectedTimed profile empty attempts.toFleetAttemptOffersClosed projectFleet noLaunch move selected
+    exact noSelectedTimed profile empty attempts.toFleetAttemptOffersClosed dialog projectFleet noLaunch move selected
       (Or.inr ⟨rfl, Or.inl handler⟩)
   | start key =>
     obtain ⟨id, label⟩ := selected
-    exact noSelectedTimed profile empty attempts.toFleetAttemptOffersClosed projectFleet noLaunch move label
+    exact noSelectedTimed profile empty attempts.toFleetAttemptOffersClosed dialog projectFleet noLaunch move label
       (Or.inl ⟨rfl, Or.inr trivial⟩)
   | enqueue duty =>
     obtain ⟨id, label⟩ := selected
-    exact noSelectedTimed profile empty attempts.toFleetAttemptOffersClosed projectFleet noLaunch move label
+    exact noSelectedTimed profile empty attempts.toFleetAttemptOffersClosed dialog projectFleet noLaunch move label
       (Or.inl ⟨rfl, Or.inr trivial⟩)
   | commitAsk id =>
-    exact noSelectedTimed profile empty attempts.toFleetAttemptOffersClosed projectFleet noLaunch move selected
+    exact noSelectedTimed profile empty attempts.toFleetAttemptOffersClosed dialog projectFleet noLaunch move selected
       (Or.inr ⟨rfl, Or.inr trivial⟩)
   | endObsolete id =>
     subst e; cases move; expose_names
@@ -493,6 +522,18 @@ theorem endedNativeOffersClosed {rules s} (ended : AttemptsEnded s.fleet) :
   · intro attempt _ _ _ step
     cases step; cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; expose_names
     cases ended attempt _ running
+
+theorem noNeededNativeWithAttemptFrame {rules} {frame : Prop}
+    (profile : SettledProfile rules) (s : RuleRunner.State) (empty : NoQueuedNativeWork s frame)
+    (attempts : NativeAttemptOffersClosed rules s)
+    (projectFleet : ∀ {a label f}, Audit.MoveWith rules.fleet s.fleet a label f →
+      TimedFleet.Step s.fleet a label f ∨ ∃ i, label = .base (.admission (.eligibility i)))
+    (noLaunch : ∀ {e t}, RuleRunner.Step rules s .daemon (.fleet e) t → FleetLaunch e → False)
+    (noCarry : ∀ attempt, s.native.drain.workerCancellations attempt = none)
+    {part selects} (need : NativeNeed part selects) (sender : RuleRunner.SenderState) :
+    ¬ NativeOffer rules ⟨s, sender⟩ part selects :=
+  noNeededNativeWithOfferFrame profile s empty attempts empty.toNoQueuedFleetWork.emptyDialogueClosed
+    projectFleet noLaunch noCarry need sender
 
 theorem noNeededNativeWithProfile {rules} (profile : SettledProfile rules) (s : RuleRunner.State)
     (empty : NoQueuedNativeWork s)
