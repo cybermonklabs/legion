@@ -228,9 +228,9 @@ No read writes `approval_check_asked`, so a read that stored a run still running
 The refresh reads the asked pull requests with the approvals it reads, and ends each ask it took, whether the read wrote, failed, or found no pull request.
 An ask that no read of an open pull request answered, since the read failed or found the pull request missing or closed, ends with the check marked unread, with that pull request's own answer or failure as its reason, never another pull request's (`answerApprovalCheckAsks`), and no wake repeats the read of that run: a settlement of a newer run id still asks a read, a refresh that reads the pull request directly for another reason reads the check too, and otherwise the next repair pass reads it, since its check is unread.
 An ask recorded while the read was in flight, or one whose read an event fenced off, which stamps it again and asks for another refresh, stays due.
-The repair passes, cold starts and ordinary refreshes share their original reconcile lease.
-A separate reader takes the pull requests whose GitHub observations an event invalidated.
-It takes its own connection, so a delayed census does not stop that work.
+The repair passes, cold starts and ordinary refreshes share the `merge-window-reconcile` lease.
+The `merge-window-github-readiness-repair` lease covers the separate reader for pull requests whose GitHub observations an event invalidated.
+The `merge-window-github-readiness-sweep` lease covers the periodic sweep. Neither readiness reader needs the ordinary reconcile lease.
 A pull request whose reviews are unread is not read again by a refresh: the next repair pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due.
 If the queue read still fails after the applicable retries, the next repair pass reads the queue again, subject to GitHub's wait after a rate limit.
@@ -334,8 +334,8 @@ Status, ruleset and check-run deliveries use the Dispatch intake's explicit `not
 It starts at most once per five-minute period and allows six minutes and 30 seconds per repository.
 The separate readiness coverage clock records the start of the last sweep that covered every subject and read the queue.
 A missing page is not coverage.
-An explicit `UNKNOWN` conflict result covers its pull request but is not a mergeable result.
-If the ordinary base writer did not apply a push, that push does not establish an expected base for conflict. The next readiness read verifies the target ref and the test merge's two parents with GitHub.
+An explicit `UNKNOWN` conflict result does not mean the pull request is mergeable. A candidate with that result still needs readable review, rules and head checks to count toward coverage.
+A push to the target branch marks the conflict result `UNKNOWN` and the test-merge checks unread. The next readiness read verifies the target ref and the test merge's two parents with GitHub before it records those facts again.
 Each sweep logs the subject count, candidate count, rule reads, time spent on GitHub calls, total elapsed time, and whether the sweep completed.
 The independent observations do not change admission in this release.
 
