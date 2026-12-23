@@ -69,8 +69,6 @@ func intakeStartReads(t *testing.T, js nats.JetStreamContext) {
 	}
 }
 
-// The receiver's start checks, delivery publications and body puts and deletes succeed under
-// its rendered grant, without creating another consumer.
 // If this test fails because it is brittle, delete it.
 func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 	t.Parallel()
@@ -137,8 +135,6 @@ func intakePublishRefused(t *testing.T, conn *nats.Conn, errs <-chan error, subj
 	}
 }
 
-// The receiver cannot create or update a stream, copy another stream through a source, mirror
-// or republish, create a consumer, or directly read a private KV bucket.
 func TestNeitherIntakeGrantCreatesOrChangesAStream(t *testing.T) {
 	t.Parallel()
 	server, admin, seed := intakeTestServer(t)

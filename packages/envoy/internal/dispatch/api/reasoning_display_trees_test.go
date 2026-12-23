@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A risk's three texts - its heading, its early warning and its prevention - are markdown. The
-// write's own 201 answer and the lens read answer each beside its display tree when, and only
-// when, the request holds `Dispatch-Trees: 1`, and the lens read does so wherever it answers the
-// risk's lens: on the node, in a chain, and as the node itself. The write stores each text's tree
-// behind its commit, whether or not its caller asked for the trees. The tree is the one
-// pmdoc.ReadForDisplay makes of exactly that text, and the emitted document declares each where
-// the lens read carries it.
 // If this test fails because it is brittle, delete it.
 func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
@@ -72,12 +65,6 @@ func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	}
 }
 
-// A lens's verdict and each of its findings' texts are markdown. The lens create's and the
-// finding write's own 201 answers, and the lens read, answer each beside its display tree when, and
-// only when, the request holds `Dispatch-Trees: 1`, and the lens read the words of the lens's kind
-// beside theirs too. Each write stores the tree of each text it wrote behind its commit, whether
-// or not its caller asked for the trees. The tree is the one pmdoc.ReadForDisplay makes of exactly
-// that text, and the emitted document declares each where the lens read carries it.
 // If this test fails because it is brittle, delete it.
 func TestALensesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
@@ -129,13 +116,6 @@ func findingTexts(texts ...string) [][]writtenText {
 	return findings
 }
 
-// The pre-mortem conversion fills its lens's verdict and each risk's three texts from the
-// document's own sections, so they are markdown. Its report answers each beside its display tree
-// when, and only when, the request holds `Dispatch-Trees: 1`, a dry run's report as well as a
-// conversion's. A conversion stores each text's tree behind its commit, whether or not its caller
-// asked for the trees, and a dry run, which writes nothing, stores none. The lens read of the lens
-// a conversion wrote then answers the same trees. Each is the tree pmdoc.ReadForDisplay makes of
-// exactly that text.
 // If this test fails because it is brittle, delete it.
 func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
@@ -186,14 +166,6 @@ func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T)
 	requireNoTrees(t, "GET "+target, treesRequest(t, rig.handler, target, false))
 }
 
-// A constraint's fields are markdown: a standard with its reference, or a measurement with its
-// value and where it was taken. The constraint list, and the write's own 201 answer, carry each
-// field the constraint holds beside its display tree when, and only when, the request holds
-// `Dispatch-Trees: 1`; a field of the other shape, which the constraint holds none of, carries no
-// tree. The write stores each field's tree behind its commit, whether or not its caller asked for
-// the trees. The tree is the one pmdoc.ReadForDisplay makes of exactly that text, and the emitted
-// document declares each on the constraint the list answers, which is the shape the write answers
-// too (constraintRead).
 // If this test fails because it is brittle, delete it.
 func TestAConstraintsTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()

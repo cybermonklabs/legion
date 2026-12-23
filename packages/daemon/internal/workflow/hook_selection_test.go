@@ -22,20 +22,6 @@ func firedAt(t *testing.T, pool *pgxpool.Pool, hook string) []int {
 	return counts
 }
 
-// A hook counts the moves back it selects and fires on its own multiple of them.
-//
-// Two hooks stand on the work-back event here: one over every move back, every 5, and one over
-// the reviewing-implementing move alone, every 3. The run drives moves of four kinds and reads
-// each hook's firings by the counts they fired at, after every move.
-//
-// A build that counted every move back for both hooks fires the second hook at the third move
-// back of the run, which is a tester's and two reviews, where the hook has counted two of its
-// own; a build that read the first hook of the list and stopped leaves the second hook's firings
-// missing altogether. The review's request for changes made while the daemon's merge request of
-// the head is open (asksMergeAfterTechnicalReview) raises no pair and fires neither hook, though
-// the review-loop hook selects its kind. The move into implementing drops that request, so the
-// moves after it, at the same conflicting head, count as any other. Every move whose hook's count
-// is not a multiple fires nothing, which is what the steps between the firings read.
 func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

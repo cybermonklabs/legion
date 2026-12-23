@@ -24,7 +24,7 @@ import {
 } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
-import { movePageFocus } from "./focus-place";
+import { armHeldControl, movePageFocus, pressIsArmedOwn } from "./focus-place";
 import { useTooltips } from "./tooltips";
 
 const ON_PAGE = {
@@ -65,8 +65,14 @@ export function PeoplePicker({
   const opener = useRef(
     document.activeElement instanceof HTMLElement ? document.activeElement : null
   );
-  const pick = (login: string) => {
-    if (opener.current !== null) movePageFocus(opener.current);
+  const pick = (login: string, from: Element) => {
+    const back = opener.current;
+    const panel = from.closest<HTMLElement>('[role="dialog"]');
+    if (back !== null) movePageFocus(back);
+    if (back !== null && panel !== null && document.activeElement === back) {
+      armHeldControl(back, panel);
+      if (!pressIsArmedOwn(back)) armHeldControl(back);
+    }
     onClose();
     if (login !== waitingOn) onPick(login);
   };
@@ -88,7 +94,7 @@ export function PeoplePicker({
           const first = shown[0];
           if (event.key !== "Enter" || first === undefined) return;
           event.preventDefault();
-          pick(first);
+          pick(first, event.currentTarget);
         }}
         placeholder={`${label}…`}
         value={filter}
@@ -111,7 +117,7 @@ export function PeoplePicker({
               <button
                 className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg}` : ON_PAGE.person}`}
                 data-ask-hand-on-person={login}
-                onClick={() => pick(login)}
+                onClick={(event) => pick(login, event.currentTarget)}
                 type="button"
               >
                 <span

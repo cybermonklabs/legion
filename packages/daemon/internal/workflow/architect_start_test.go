@@ -103,16 +103,6 @@ func childDecision() record.KeptDecisions {
 		At: time.Unix(0, 0).UTC(), Issue: "LEGION-209", Decision: record.DecisionAskAnswered, Actor: "user:alice"}}}
 }
 
-// The whole text of each shape, pinned: this task is the one thing a fresh architect's first turn
-// has to go on, so what it says is the whole of what that turn knows. Each shape names the gate
-// the deployment arms, where its text speaks of the gate at all, so one gated step, two and none
-// are all pinned. Each ends in a closing of its own, and every clause of it holds of the root it
-// is sent to: no root but a fresh tree's is told that nothing else starts it and no message is
-// coming, since a carried root's phase worker, an open gate's first phase, a person's review of a
-// registered step and the re-admitted members of a tree that ran each start something or bring a
-// message. The closing of a root whose design gate is open is the one part not pinned: it is held
-// to its place after the instructions and its form alone, not to its words (assertArchitectTask,
-// openGateClosing).
 func TestTheArchitectTaskOfEachShape(t *testing.T) {
 	t.Parallel()
 	two := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
@@ -267,11 +257,6 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 	}
 }
 
-// Where the root's gate stands is said of every step the tree is gated on, each by what opened it.
-// A step open on an ancestor's approval names that approval, and that no person approved the
-// root's version, never that a person approved it (dispatch://INFRA-3320, R2). A Verification
-// document the architect registered under a deployment that gates the spec alone gates the tree
-// too (record.TreeSteps), so its clause stands beside the spec's.
 func TestTheArchitectTaskSaysEachStepTheTreeIsGatedOnByWhatOpenedIt(t *testing.T) {
 	t.Parallel()
 	basis := record.GateBasis{Issue: "LEGION-90", ArtifactID: "artifact-90", Version: 5, Approver: "user:alice", RegisteredAt: time.Unix(0, 0).UTC()}
@@ -313,11 +298,6 @@ func TestTheArchitectTaskSaysEachStepTheTreeIsGatedOnByWhatOpenedIt(t *testing.T
 var shapeLabels = []string{ArchitectFreshTreeLabel, ArchitectCarriedPhaseLabel, ArchitectGateRowsLabel, ArchitectGateOpenLabel,
 	ArchitectReadmittedLabel}
 
-// Every label is a label of one shape: a task carries its own shape's label, carries no other
-// shape's, and ends with its own shape's closing sentence. The closing of a root whose design gate
-// is open, held to its place and its form alone (openGateClosing), ends its task after its
-// instructions and is no other shape's. The decomposition is asked for by the one shape that opens
-// a tree.
 func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 	t.Parallel()
 	for i, label := range shapeLabels {
@@ -398,22 +378,6 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 	}
 }
 
-// The rule that chooses the shape, case by case. Seven readings of it are easy to get wrong: a
-// root at admitted whose architect claim served the root's own generation and no phase entry, and
-// whose run never stood in a phase of its own, is a tree nobody has architected, since a task of
-// this run and of no entry, a wake's, says nothing of an earlier run; a claim that served a phase
-// entry ran the tree before whatever run it served, which is the claim the upgrade leaves a
-// re-admitted tree of the release before (served entry 1, no run) and a claim that served a wake's
-// task of the root's own generation after an entry of an earlier one; a root re-admitted while a
-// member of its tree runs ran at an earlier generation though its claim served nothing, and the
-// same member at generation 1 leaves the tree one nobody has architected, told nothing that
-// member makes false; a root a hand-over carried in past admitted takes the carried shape
-// whatever its gate rows say; a carried root that never left admitted has no phase of its own to
-// take up, so it reads as any other root standing there; a root whose gate rows open its gate
-// reads apart from one whose rows stand part way, since the daemon starts its first phase itself;
-// and a root whose open next change a request started is told the request first, with the
-// hand-over's lines beside it where a hand-over carried it in past admitted, as one carries a child
-// that a request made a root of its own (admit's carryGateTo), and with no hand-over otherwise.
 func TestTheArchitectTaskShapeRule(t *testing.T) {
 	t.Parallel()
 	registered := registeredSpec()
@@ -566,24 +530,6 @@ func TestTheArchitectTaskShapeRule(t *testing.T) {
 	}
 }
 
-// The fourth rule reads what the tree's architect claim served, never the claim's launch count.
-// The claim is kept from one run to the next, and its generation (claims.generation) counts its
-// launches, so it can stand above the root's generation after relaunches in an earlier run, or
-// below it where the claim was never relaunched, whatever the tree has run. Each case is a root
-// re-admitted at generation 3, at admitted with no design gate row and no run of its own phase,
-// read from the record through ArchitectStartOf, which reads the claim's serving_generation and
-// served_entry (record.Store.ArchitectServed):
-//   - a claim that launched five times and last served generation 2 ran the tree at an earlier
-//     generation, so the task is of the fourth rule's shape;
-//   - a claim that served nothing took no task of any run, so the tree is one nobody has
-//     architected;
-//   - a claim that served generation 3 and no entry took a task of the run the root stands at and
-//     of no entry, a wake's, which says nothing of an earlier run, so the task is not of the
-//     fourth rule's shape;
-//   - a claim the upgrade settled, served entry 1 and no run, ran the tree on the release before,
-//     so the task is of the fourth rule's shape;
-//   - a claim that served entry 1 and then generation 3, a wake's task of this run, ran the tree
-//     at an earlier generation all the same, so the task is of the fourth rule's shape.
 func TestTheArchitectTaskReadsTheRunItsArchitectServedAndNotItsLaunches(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -633,15 +579,6 @@ func TestTheArchitectTaskReadsTheRunItsArchitectServedAndNotItsLaunches(t *testi
 	}
 }
 
-// Whether a member of the tree runs is read from the record (ArchitectStartOf, through
-// record.Store.TreeMembersRun): an issue of the root's tree other than the root, standing past
-// phase.Admitted in the workflow. Each case is the root of architectEntryRoot at admitted, at
-// generation 2, whose architect claim served nothing, beside one other issue:
-//   - a child in planning, in the workflow, runs, so the tree ran at an earlier generation;
-//   - a child at admitted waits for its first phase and runs nothing;
-//   - a child in planning that Dispatch has taken out of the workflow runs nothing;
-//   - a child whose phase is done runs nothing, whatever its status says;
-//   - an issue in planning of another tree is no member of this one.
 func TestTheArchitectStartReadsWhetherAMemberOfTheTreeRuns(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -694,16 +631,6 @@ func TestTheArchitectStartReadsWhetherAMemberOfTheTreeRuns(t *testing.T) {
 	}
 }
 
-// A root a hand-over carried into merging whose pull request has already merged stands in a phase
-// the merge itself ended (PhaseFinished), so the promotion that opens its tree starts no merger
-// (admit's startMidPhaseMembers), and its architect's task says so rather than that the daemon
-// starts that phase's worker. The reader reads it from the record (ArchitectStartOf), over the
-// same pull request the promotion reads. A pull request that merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) ended the merger's work too, but it is no merge of the
-// root: it closes nothing and moves no phase (merged, transition), so the task names the base it
-// merged into, says the root stays in merging and that a person closes it, as the merge's own
-// notice says (otherIssueBaseReason), and never that the root moves into verifying. The control
-// is the same root whose pull request is still open, whose merger the promotion does start.
 func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -757,14 +684,6 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 	}
 }
 
-// What a carried root's task says of the phase it stands in and of its design gate, read from the
-// record (ArchitectStartOf). The hand-over row names the issue, its generation and whether a gate
-// came with it, and no phase, so it does not say whether the root still stands in the phase that
-// came with it: the task names the phase it stands in now and the run the hand-over carried it
-// into, which holds of a root still in its carried phase and of one that has moved on in that
-// same run (dispatch://INFRA-2614 R3, R5). The gate clause is the row's own
-// (record.HandedOverRoot.GateCarried): a child handed over from a tree whose root was reopened in
-// its linger comes with none, and a task that said a gate came with it would be false of it.
 func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -823,12 +742,6 @@ func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *test
 	}
 }
 
-// The derivation gives no task for a root past admitted under its own power: one in a working
-// phase, one waiting on a person and one in accepting. Each of those is told its work by its
-// phase's own role, by the resume a person's answer composes, or by the notice that moved it, so
-// a first act stated here would be false. The answer is what a person decided on the tree and
-// the roots that rest on its approval (TestTheArchitectTaskNamesTheRootsRestingOnItInEveryShape)
-// and nothing else, the empty string where there is neither, and it carries no first-task tail.
 func TestTheArchitectTaskIsNoneForARootPastAdmitted(t *testing.T) {
 	t.Parallel()
 	registered := registeredSpec()
@@ -860,8 +773,6 @@ func TestTheArchitectTaskIsNoneForARootPastAdmitted(t *testing.T) {
 	}
 }
 
-// A person's decision on the tree is read before the work, so it leads whichever shape the root
-// gets: the decided text, a blank line, then the shape's own text.
 func TestTheArchitectTaskNamesAKeptDecisionFirstInEveryShape(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -888,12 +799,6 @@ const restingOnTheRoot = "These roots rest on the approval of LEGION-208 and are
 	"The daemon refuses the sign-off and the close of LEGION-208, and holds its retro where its task has no acceptance step, while any of them is in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). " +
 	"Each root's own architect, or a person, moves it."
 
-// The roots that rest on the root's approval are named in every shape, apart from what a person
-// decided (dispatch://INFRA-3320, R8): after the decided text and before the shape's own words, so
-// each shape still carries its own label alone and still ends on its own closing sentence. A root
-// past admitted under its own power, which the derivation gives no first act, is given them too,
-// and the narrowing of a held task writes them again, whether the task is of an entry or of none
-// and whether or not a decision is left, so a task with no decision left still names them.
 func TestTheArchitectTaskNamesTheRootsRestingOnItInEveryShape(t *testing.T) {
 	t.Parallel()
 	for _, label := range append(slices.Clone(shapeLabels), ArchitectDecompositionLabel) {
@@ -945,16 +850,6 @@ func TestTheArchitectTaskNamesTheRootsRestingOnItInEveryShape(t *testing.T) {
 	}
 }
 
-// Narrowing a root architect's held task writes it again from the decisions it still names. A
-// task of an entry carried the first-task instruction and keeps it, in the shape the record gives
-// the root now: a decision leaving the tree says nothing about whether the tree has been taken
-// up, and a rewrite that dropped the instruction would hand a fresh architect the empty task the
-// instruction exists to replace. A task of no entry carried no instruction, and is the decisions'
-// own text alone.
-//
-// What decides it is the entry and not the held task's text, which the narrowing is not given:
-// whatever wording a release wrote a derived task in, the instruction is written again, so a
-// closing sentence reworded by a later release costs no first act.
 func TestNarrowingARootsArchitectTaskKeepsItsShape(t *testing.T) {
 	t.Parallel()
 	stays := childDecision()
@@ -1013,9 +908,6 @@ func TestNarrowingARootsArchitectTaskKeepsItsShape(t *testing.T) {
 
 const heldEntry int64 = 3
 
-// A root that moved on while its task waited is served no first task, so the narrowing of a held
-// task of an entry writes the kept decisions' own text alone: the tree has been taken up, and its
-// phase's own role says what the work is.
 func TestNarrowingARootsArchitectTaskThatMovedOnDropsTheInstruction(t *testing.T) {
 	t.Parallel()
 	stays := childDecision()
@@ -1026,8 +918,6 @@ func TestNarrowingARootsArchitectTaskThatMovedOnDropsTheInstruction(t *testing.T
 	}
 }
 
-// A narrowing that leaves no decision at all writes the empty task its caller retires rather than
-// sends, where the held task is of no entry and so carried no first-task instruction.
 func TestNarrowingARootsKeptDecisionsToNothingWritesNoTask(t *testing.T) {
 	t.Parallel()
 	start := ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}}

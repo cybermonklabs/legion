@@ -60,8 +60,6 @@ export function installInboxApiMocks(): InboxApiMocks {
   return mocks;
 }
 
-/** The comment Dispatch answers a posted question back or reply with: `body` under `askId`, on
- *  `issueKey`, by alice. */
 export function postedComment(issueKey: string, askId: string, body: string): Comment {
   return {
     anchor: null,

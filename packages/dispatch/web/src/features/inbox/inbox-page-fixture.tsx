@@ -239,6 +239,15 @@ export function address(): string {
   return screen.getByTestId("location").textContent ?? "";
 }
 
+/** Whether the focus is on the Change answer of the ask's card in the reading column. */
+export function onChangeAnswer(): boolean {
+  const focused = document.activeElement;
+  return (
+    focused?.matches("[data-ask-change-answer]") === true &&
+    screen.getByTestId("inbox-pane").contains(focused)
+  );
+}
+
 export function mockIssueReads() {
   return spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails);
 }

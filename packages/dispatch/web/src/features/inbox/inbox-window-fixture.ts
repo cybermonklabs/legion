@@ -1,6 +1,8 @@
 import { spyOn } from "bun:test";
 
+import type { MyReplyRow } from "../../api/types";
 import { whereTheReaderIs } from "../../lib/readers-offset";
+import { replyRow } from "../threads/replies-fixture";
 
 const DISMISSED_ROW_PX = 50;
 export const DISMISSED_GAP_PX = 12;
@@ -70,4 +72,19 @@ export function layDismissedRows(boxTestId: string, pageScroll: boolean): () => 
       else Reflect.deleteProperty(HTMLElement.prototype, name);
     }
   };
+}
+
+/** `count` threads of the Dismissed view, newest dismissed first, from `d<from>` on. */
+export function dismissedThreads(count: number, from = 1): MyReplyRow[] {
+  return Array.from({ length: count }, (_, index) =>
+    replyRow(`d${from + index}`, {
+      dismissed_at: new Date(Date.UTC(2026, 9, 12, 2) - (from + index) * 1000).toISOString(),
+      unread: false,
+      unread_count: 0,
+    })
+  );
+}
+
+export function dismissedId(n: number): string {
+  return `reply:d${n}`;
 }

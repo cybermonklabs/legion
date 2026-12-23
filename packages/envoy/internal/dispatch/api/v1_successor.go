@@ -241,8 +241,6 @@ func (w *successorWriter) setLink(status int) {
 	w.Header()["Link"] = w.link.values(w.request, w.recorded.values, status)
 }
 
-// WriteHeader sets the Link on the answer's final status; an informational one (100 Continue)
-// carries none.
 func (w *successorWriter) WriteHeader(status int) {
 	if status >= http.StatusOK {
 		w.setLink(status)
@@ -250,19 +248,11 @@ func (w *successorWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
-// Write sets the Link for a handler that writes a body without a status of its own, which
-// net/http answers 200 for.
 func (w *successorWriter) Write(body []byte) (int, error) {
 	w.setLink(http.StatusOK)
 	return w.ResponseWriter.Write(body)
 }
 
-// ReadFrom, Flush and Hijack are forwarded as typedWriter forwards them (response_compression.go):
-// the v1 event stream
-// (GET /api/v1/going/requests/{id}/stream) flushes, and a file's bytes are copied with ReadFrom.
-// ReadFrom and Flush each set the Link first, since each can be the moment the answer's head goes
-// out; Hijack sets none, since past the upgrade the connection's bytes are the handler's frames,
-// not an answer.
 func (w *successorWriter) ReadFrom(body io.Reader) (int64, error) {
 	w.setLink(http.StatusOK)
 	if from, ok := w.ResponseWriter.(io.ReaderFrom); ok {
@@ -285,6 +275,4 @@ func (w *successorWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return hijacker.Hijack()
 }
 
-// Unwrap gives http.ResponseController the writer beneath, so a handler that moves its
-// connection's deadlines (the drain's read deadline) reaches it through this wrapper.
 func (w *successorWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

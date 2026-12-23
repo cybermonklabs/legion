@@ -6,6 +6,7 @@ import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskOptionWithTrees, AskRewriteAnswer } from "../../api/types";
 import { ARM_ON_PRESS, firstFocusableIn, movePageFocus } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -198,7 +199,6 @@ export function AskBody({
     reasonFieldShownBefore,
     reasonRequired,
     requiresReason,
-    refusedWhileOut,
     refusing,
     selectRealOption,
     selected,
@@ -219,6 +219,14 @@ export function AskBody({
     words,
   } = form;
   const inBlock = frame === "block";
+  // The kept answer's note stays drawn while its own Retry is out, that Retry held
+  // (`KeptWriteNotice`'s `retrying`), so the Retry keeps the focus while the answer is out again.
+  // A Retry pressed elsewhere, as in Pending changes, carries no press of this card.
+  const retriedNote = useRef<typeof mutation.kept>(undefined);
+  useLayoutEffect(() => {
+    if (mutation.kept !== undefined || !mutation.keptPending) retriedNote.current = undefined;
+  });
+  const keptAnswer = mutation.kept ?? (mutation.keptPending ? retriedNote.current : undefined);
   const source = askTextSource(displayedAsk);
   const askOwner = ask.document ?? owner;
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
@@ -320,12 +328,9 @@ export function AskBody({
     return choiceShown ? (
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
         <button
-          aria-disabled={(refusedWhileOut === true && !uploading) || undefined}
+          {...heldPress(refusing, sendClarification)}
           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${filledLook}`}
           disabled={uploading}
-          onClick={() => {
-            if (!refusing) sendClarification();
-          }}
           ref={focusAskBackInstead}
           type="button"
           {...marks?.pageChrome}
@@ -374,15 +379,12 @@ export function AskBody({
           {ASK_FORM_WORDS.save_answer}
         </RefusableButton>
         <button
-          aria-disabled={refusedWhileOut}
+          {...heldPress(refusing, cancelChanging)}
           className={
             tooltips
               ? secondaryButton
               : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`
           }
-          onClick={() => {
-            if (!refusing) cancelChanging();
-          }}
           type="button"
           {...marks?.pageChrome}
         >
@@ -398,6 +400,19 @@ export function AskBody({
       </div>
     );
   };
+  /** The body's half of the ask's one answer area (`inbox/AskAnswerArea.tsx`, which the reply box
+   *  under an answered ask mounts too): the draft and the field's paste, drop and keys are the
+   *  area's, and the box and these submits are the body's, because Answer, Save answer and Ask
+   *  back all post through `useAskAnswerForm` rather than as a comment of the box's own, and the
+   *  box is the ask's one row of the writing list. While the body refuses, the box is held:
+   *  `readOnly` in place of `disabled`, so it keeps the focus, and it takes no paste, drop or
+   *  Ctrl+Enter. The Inbox's Enter puts the caret in the box by its `data-ask-answer`
+   *  (`askAnswer`), as its 1 to 9 find an option by `data-ask-option` (`Inbox.tsx`). The box
+   *  grows with its text up to half the window
+   *  (`growingField`), so a reason that Dispatch wrote after a form refusal shows whole and Answer
+   *  stays on the screen. Below `xl` with a coarse pointer, under the touch floor, it is two of
+   *  its lines tall at least, the area's `rows` as the reply box draws them, which `growingField`
+   *  gives it. */
   const answerArea = (
     <AnswerBox
       quote={{
@@ -420,6 +435,7 @@ export function AskBody({
               askAnswer={true}
               className={`font-normal ${growingField}`}
               fieldRef={answerFieldRef}
+              held={refusing}
               issueKey={displayedAsk.issue_key ?? undefined}
               label={
                 menu.asksBack
@@ -444,7 +460,7 @@ export function AskBody({
             words.set(text);
             setQuestionChoice(false);
           }}
-          readOnly={refusedWhileOut === true}
+          readOnly={refusing}
           reasonMark={marks?.pageChrome}
           refusals={
             choiceShown
@@ -596,19 +612,21 @@ export function AskBody({
       {...marks?.authorText}
     >
       {(displayedAsk.options ?? []).length === 0 ? null : (
-        <fieldset aria-disabled={refusedWhileOut} className="min-w-0 space-y-2">
+        // Mark the group and its controls as held without removing the options from the
+        // tab order. AskChoiceRow refuses changes while held.
+        <fieldset aria-disabled={refusing || undefined} className="min-w-0 space-y-2">
           <legend className="sr-only" {...marks?.pageChrome}>
             {ASK_FORM_WORDS.options}
           </legend>
           {(displayedAsk.options ?? []).map((option) => (
             <AskChoiceRow
               checked={selected.includes(option.label)}
+              held={refusing}
               hotkey
               key={option.label}
               multiple={displayedAsk.multiple}
               name={`ask-${displayedAsk.id}`}
               onChange={() => {
-                if (refusing) return;
                 focusReasonOnShow.current = requiresReason(option.label);
                 selectRealOption(option.label);
               }}
@@ -621,11 +639,10 @@ export function AskBody({
           {isApproval ? null : (
             <AskChoiceRow
               checked={otherSelected}
+              held={refusing}
               multiple={displayedAsk.multiple}
               name={`ask-${displayedAsk.id}`}
-              onChange={() => {
-                if (!refusing) toggleOther();
-              }}
+              onChange={toggleOther}
               option={OTHER_OPTION}
               palette={palette}
               renderText={renderText}
@@ -651,16 +668,20 @@ export function AskBody({
           onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
           retrying={answerOut}
         />
-      ) : mutation.kept === undefined ? null : (
+      ) : keptAnswer === undefined ? null : (
         <KeptWriteNotice
-          alert={mutation.kept.alert}
+          alert={keptAnswer.alert}
           message={keptNote(
-            mutation.kept,
+            keptAnswer,
             ASK_FORM_WORDS.stopped.answer,
             ASK_FORM_WORDS.stopped.answer_done
           )}
-          onDiscard={mutation.kept.discard}
-          onRetry={mutation.kept.retry}
+          onDiscard={keptAnswer.discard}
+          onRetry={() => {
+            retriedNote.current = keptAnswer;
+            keptAnswer.retry();
+          }}
+          retrying={mutation.kept === undefined}
         />
       )}
       {clarification.error === null ? (

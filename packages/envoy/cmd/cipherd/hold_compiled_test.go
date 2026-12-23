@@ -1,10 +1,3 @@
-// cmd/cipherd/hold_compiled_test.go
-//
-// The hold of refused people (internal/cipher/hold) as the broker ships it: the compiled binary,
-// its BROKER_PROJECT_ACCESS_URL pointed at a stand-in for Dispatch's person route, read at each
-// place cmd/cipherd/main.go hands the gate to. Every package's own tests hand their package a gate
-// themselves, so a line of main that stopped handing it over would pass all of them; this test
-// reads what main wires, through the routes a person's credentials reach.
 package main
 
 import (

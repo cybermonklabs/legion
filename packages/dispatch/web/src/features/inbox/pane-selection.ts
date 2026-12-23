@@ -11,20 +11,10 @@ import { answerDraft } from "./answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "./entry-state";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+import { type KeepBegun, useKeepStart } from "./keep-start";
 import { type InboxListRow, rowId } from "./list-row";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
-import type { InboxSection } from "./sections";
-
-export interface PlacedRow {
-  group: string;
-  row: InboxListRow;
-  section: InboxSection;
-}
-
-interface Neighbours {
-  above: string | undefined;
-  below: string | undefined;
-}
+import { type PlacedRow, useSelectionPlace } from "./selection-place";
 
 type SelectMode = "column-default" | "push" | "replace";
 
@@ -72,6 +62,7 @@ function dropStrandedCaret(): void {
 }
 
 export interface PaneSelectionOptions {
+  answerRecorded: (id: string) => boolean;
   bulkSnoozing: ReadonlySet<string>;
   candidates: readonly InboxListRow[];
   changeUnderWay: (row: InboxListRow) => boolean;
@@ -80,6 +71,7 @@ export interface PaneSelectionOptions {
   filter: InboxRoute;
   focusUndrawnRow: (id: string) => boolean;
   leftByReader: (id: string) => boolean;
+  readerTook: (id: string) => boolean;
   listRef: RefObject<HTMLElement | null>;
   onOpenRowLeft: (id: string) => void;
   ownSendLanded: (id: string) => boolean;
@@ -107,6 +99,8 @@ export interface PaneSelection {
   selectedRow: () => HTMLElement | null;
   showing: (listed: readonly PlacedRow[]) => InboxListRow | undefined;
   retained: () => InboxListRow | undefined;
+  retainedRow: (id: string) => InboxListRow | undefined;
+  keepBegun: (id: string) => KeepBegun | undefined;
   keptForWriting: () => boolean;
   nextAfterSelected: () => string | undefined;
   dismissFromBar: (ids: readonly string[], dismiss: () => void) => void;
@@ -116,6 +110,7 @@ export interface PaneSelection {
 }
 
 export function usePaneSelection({
+  answerRecorded,
   bulkSnoozing,
   candidates,
   changeUnderWay,
@@ -124,6 +119,7 @@ export function usePaneSelection({
   filter,
   focusUndrawnRow,
   leftByReader,
+  readerTook,
   listRef,
   onOpenRowLeft,
   openFoldedBand,
@@ -156,9 +152,11 @@ export function usePaneSelection({
   const paneSubject = useRef<
     { row: InboxListRow; kept: boolean; keptForWriting: boolean; writing: boolean } | undefined
   >(undefined);
-  const stoodBetween = useRef<Neighbours>({ above: undefined, below: undefined });
-  const nextAfterSelected = (): string | undefined =>
-    stoodBetween.current.below ?? stoodBetween.current.above;
+  const keepBegun = useKeepStart(() =>
+    paneSubject.current?.kept === true ? paneSubject.current.row : undefined
+  );
+  const { movedSelected, neighbourOfSelected, nextAfterSelected, notePlace, stoodAt } =
+    useSelectionPlace(presented, selectedId, keepBegun);
   const revealNext = useRef(true);
 
   const leaving = useRef<string | undefined>(undefined);
@@ -217,10 +215,7 @@ export function usePaneSelection({
       const next = visible[at + delta];
       return next === undefined ? undefined : rowId(next.row);
     }
-    const { above, below } = stoodBetween.current;
-    const belowAt = visible.findIndex((placed) => rowId(placed.row) === below);
-    const aboveAt = visible.findIndex((placed) => rowId(placed.row) === above);
-    const stood = belowAt !== -1 ? belowAt : aboveAt !== -1 ? aboveAt + 1 : -1;
+    const stood = stoodAt(visible);
     const next =
       stood === -1
         ? visible[delta === 1 ? 0 : visible.length - 1]
@@ -462,17 +457,7 @@ export function usePaneSelection({
     listedRows.current = listed;
     listAnswered.current = true;
     const visible = presented.current;
-    if (selectedId === undefined) {
-      stoodBetween.current = { above: undefined, below: undefined };
-    } else if (!snoozing.has(selectedId) && bulkSnoozing.size === 0) {
-      const at = visible.findIndex(({ row }) => rowId(row) === selectedId);
-      if (at !== -1) {
-        stoodBetween.current = {
-          above: visible[at - 1] === undefined ? undefined : rowId(visible[at - 1].row),
-          below: visible[at + 1] === undefined ? undefined : rowId(visible[at + 1].row),
-        };
-      }
-    }
+    notePlace(selectedId !== undefined && (snoozing.has(selectedId) || bulkSnoozing.size !== 0));
     return paneRow(visible.find(({ row }) => rowId(row) === paneId)?.row);
   };
 
@@ -527,7 +512,7 @@ export function usePaneSelection({
     }
     if (paneSubject.current?.kept === true) return;
     const pressed = handedTo();
-    const next = pressed ?? nextAfterSelected();
+    const next = pressed ?? movedSelected() ?? neighbourOfSelected();
     if (shown(visible, next)) {
       select(next, entry.inboxDefaultPick === true ? "column-default" : "replace");
       revealNext.current = false;
@@ -550,7 +535,7 @@ export function usePaneSelection({
     }
     if (listedRows.current.length === 0) {
       if (listAnswered.current && paneSubject.current?.kept !== true) {
-        if (selectedId !== undefined && !leftByReader(selectedId)) {
+        if (selectedId !== undefined && !leftByReader(selectedId) && !readerTook(selectedId)) {
           dropStrandedCaret();
           onOpenRowLeft(selectedId);
         }
@@ -573,7 +558,12 @@ export function usePaneSelection({
         return;
       }
     }
-    if (selectedId !== undefined && !leftByReader(selectedId)) {
+    const moved = movedSelected();
+    if (moved !== undefined && shown(visible, moved)) {
+      select(moved);
+      return;
+    }
+    if (selectedId !== undefined && !leftByReader(selectedId) && !readerTook(selectedId)) {
       dropStrandedCaret();
       onOpenRowLeft(selectedId);
       leaveView();
@@ -635,6 +625,7 @@ export function usePaneSelection({
       return;
     }
     if (focusTo.current?.acted.has(left) === true) return;
+    if (answerRecorded(left)) return;
     const row = rowElement(left);
     if (row === null) {
       focusUndrawnRow(left);
@@ -656,6 +647,11 @@ export function usePaneSelection({
     nextAfterSelected,
     open: (id) => select(id, columns ? "replace" : "push"),
     retained: () => paneSubject.current?.row,
+    retainedRow: (id) => {
+      const row = paneSubject.current?.row;
+      return row !== undefined && rowId(row) === id ? row : undefined;
+    },
+    keepBegun,
     keptForWriting: () => paneSubject.current?.keptForWriting === true,
     select: (id) => (id === undefined && !columns ? leaveView() : select(id)),
     selectByKey,

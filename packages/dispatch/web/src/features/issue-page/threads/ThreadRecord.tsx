@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
+import { useFocusHandOff } from "../../../hooks/useFocusHandOff";
 import { useSending } from "../../../hooks/useSending";
 import { takesText } from "../../../lib/text-entry";
 import { compareTimestamps } from "../../../lib/timestamps";
@@ -28,6 +29,14 @@ import { useRowNames } from "./ThreadList";
 import { KindWords } from "./ThreadRow";
 import { nodeLink, type ThreadRecord } from "./thread-records";
 import { nameOf, threadRow } from "./thread-row";
+
+function entryControl(
+  record: HTMLElement | null,
+  mark: "data-entry-edit" | "data-entry-reply",
+  id: string | undefined
+): HTMLElement | null {
+  return record?.querySelector<HTMLElement>(`[${mark}="${id}"]`) ?? null;
+}
 
 type Post = CommentWithTrees | MessageWithTrees;
 
@@ -109,6 +118,27 @@ export function OpenedRecord({
     threadId: record.thread,
   });
   const leave = () => setOpen(undefined);
+  const replyClosed = useRef(false);
+  const replyBoxLeft = useFocusHandOff(
+    (left) => entryControl(article.current, "data-entry-reply", left.dataset.threadBox),
+    replyClosed
+  );
+  const leaveReply = (byReader: boolean) => {
+    replyClosed.current = byReader;
+    leave();
+  };
+  const editClosed = useRef(false);
+  const editBoxLeft = useFocusHandOff((left) => {
+    const id = left.dataset.threadEdit;
+    return (
+      entryControl(article.current, "data-entry-edit", id) ??
+      entryControl(article.current, "data-entry-reply", id)
+    );
+  }, editClosed);
+  const leaveEdit = (byReader: boolean) => {
+    editClosed.current = byReader;
+    leave();
+  };
   const askOpen = record.kind === "ask" && record.root.state === "open";
   const messageTarget = record.kind === "message" ? messageThread(record, thread) : undefined;
   const link = nodeLink(record, issue.key);
@@ -141,6 +171,7 @@ export function OpenedRecord({
       className={`min-w-0 ${ENTRY_INDENT}`}
       data-thread-box={post.id}
       key={`box-${post.id}`}
+      ref={record.kind === "message" ? undefined : replyBoxLeft}
       style={depthStyle(depth + 1)}
       {...(record.kind === "message" ? {} : authorText)}
     >
@@ -158,7 +189,7 @@ export function OpenedRecord({
         <CommentBox
           closed={closed}
           issueKey={issue.key}
-          onLeave={leave}
+          onLeave={leaveReply}
           parent={post}
           parentKind="comment"
           sendKey={["threads-reply", record.id, post.id]}
@@ -181,13 +212,13 @@ export function OpenedRecord({
         {...(editing
           ? {
               edit: (
-                <div {...authorText}>
+                <div {...authorText} data-thread-edit={post.id} ref={editBoxLeft}>
                   <CommentEditBox
                     body={post.body}
                     id={post.id}
                     inAsk={record.kind === "ask" || ("ask_id" in post && post.ask_id !== null)}
                     issueKey={issue.key}
-                    onLeave={leave}
+                    onLeave={leaveEdit}
                   />
                 </div>
               ),
@@ -234,6 +265,13 @@ export function OpenedRecord({
         if (event.key !== "Escape" || inputMethodKey(event)) return;
         if (!(event.target instanceof HTMLElement) || !takesText(event.target)) return;
         event.preventDefault();
+        if (
+          open?.kind === "reply" &&
+          record.kind !== "message" &&
+          event.target.closest(`[data-thread-box="${open.id}"]`) !== null
+        ) {
+          return;
+        }
         event.target.blur();
       }}
       ref={article}
@@ -276,6 +314,7 @@ export function OpenedRecord({
               <p className="flex gap-2 text-xs">
                 <button
                   className={ENTRY_CONTROL}
+                  data-entry-reply={record.root.id}
                   onClick={() => setOpen({ id: record.root.id, kind: "reply" })}
                   type="button"
                   {...pageChrome}
@@ -291,13 +330,14 @@ export function OpenedRecord({
           <li
             className={`min-w-0 ${ENTRY_INDENT}`}
             data-thread-box={record.root.id}
+            ref={replyBoxLeft}
             style={depthStyle(1)}
             {...authorText}
           >
             <CommentBox
               closed={closed}
               issueKey={issue.key}
-              onLeave={leave}
+              onLeave={leaveReply}
               parent={record.root}
               parentKind="ask"
               sendKey={["threads-reply", record.id, record.root.id]}

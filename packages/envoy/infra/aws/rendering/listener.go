@@ -12,21 +12,14 @@ import (
 )
 
 const (
-	// ListenerPort is the port the listener serves in the task, its default: its webhooks, /v1 and
-	// /healthz, and the port the target group sends traffic to.
-	ListenerPort = core.DefaultListenerPort
-	// ListenerContainerName names the task's one container, which the service attaches to the
-	// target group and whose log streams it prefixes.
+	ListenerPort          = core.DefaultListenerPort
 	ListenerContainerName = "envoy-listener"
 )
 
-// Webhook is one webhook a WebhookListener serves: its name in ENVOY_WEBHOOKS, the component input
-// holding its secret's ARN, and the variable ECS injects that secret as.
 type Webhook struct {
 	Name, SecretInput, SecretEnv string
 }
 
-// Webhooks are the webhooks this version knows, in the order the container lists their secrets.
 var Webhooks = []Webhook{
 	{Name: "github", SecretInput: "githubWebhookSecretArn", SecretEnv: "ENVOY_GITHUB_WEBHOOK_SECRET"},
 	{Name: "slack", SecretInput: "slackSigningSecretArn", SecretEnv: "ENVOY_SLACK_SIGNING_SECRET"},
@@ -34,15 +27,10 @@ var Webhooks = []Webhook{
 
 var supportedWebhooks = [][]string{{}, {"github", "slack"}}
 
-// WebhookOwner is the webhook named name as the Owner of its inputs: present while webhooks lists
-// it.
 func WebhookOwner(webhooks []string, name string) Owner {
 	return Owner{Name: fmt.Sprintf("webhook %q", name), Present: slices.Contains(webhooks, name), Absent: "which webhooks does not list"}
 }
 
-// ListenerEnv holds the inputs of a WebhookListener that its container's non-secret environment
-// is made of. The component checks it and writes its Variables into the container definitions;
-// `envoy-infra render webhook-listener-env` checks and prints it the same way.
 type ListenerEnv struct {
 	MachineID               string
 	NatsUrls                []string
@@ -56,12 +44,6 @@ type ListenerEnv struct {
 	SenderMessageBurst      *int
 }
 
-// Check refuses what the component refuses of these inputs before it registers anything: every
-// one but NatsUrls, which may come from another resource and which Variables refuses. A webhook's
-// input is checked against Webhooks before the list itself, so each refusal is the one its input
-// earns: a listed webhook's missing input, an unlisted webhook's input, then a list this version
-// does not take. The sender limit comes next, by core.CheckSenderLimit. Each refusal is a
-// core.InputError.
 func (e ListenerEnv) Check() error {
 	set := func(v *string) bool { return v != nil && strings.TrimSpace(*v) != "" }
 	github := WebhookOwner(e.Webhooks, "github")
@@ -108,15 +90,6 @@ func (e ListenerEnv) Check() error {
 	return nil
 }
 
-// Variables returns the container's non-secret environment, as NAME=value in the order the
-// container definitions list it: core.ListenerConfig.Env's, which writes the listen host after the
-// port where the reference lists it and the sender limit only when it is set, then the replicas
-// and the webhooks: ENVOY_WEBHOOKS only when one is listed, and the GitHub variables only with
-// github, ENVOY_VERDICT_APP_ID last and only when it is given. It refuses NatsUrls as Env does,
-// and the sender limit as Check does, since it reads the limit through the same rule; it expects
-// the rest to have passed Check, which the component and the render command run first, and runs
-// none of Check's other checks itself, so the container definitions are written for any webhook
-// list.
 func (e ListenerEnv) Variables() ([]string, error) {
 	config, err := e.config()
 	if err != nil {
@@ -153,8 +126,6 @@ func (e ListenerEnv) config() (core.ListenerConfig, error) {
 	}, nil
 }
 
-// SecretReadPolicy is the execution-role policy that reads the secret at arn into a container, as
-// the reference's json.dumps writes it.
 func SecretReadPolicy(arn string) string {
 	return core.PyJSON(core.Object{
 		{Key: "Version", Value: "2012-10-17"},
@@ -166,8 +137,6 @@ func SecretReadPolicy(arn string) string {
 	}, core.PyJSONOptions{EnsureASCII: true})
 }
 
-// ListenerContainer holds what a WebhookListener task's container takes from the component's
-// inputs and children.
 type ListenerContainer struct {
 	Image string
 	Env   ListenerEnv
@@ -181,10 +150,6 @@ type ListenerContainer struct {
 	EcsExec  bool
 }
 
-// ListenerContainerDefinitions returns a WebhookListener task's container definitions, written as
-// json.dumps writes the reference's list: its dict order, ensure_ascii on. The environment is the
-// Env's Variables, and each webhook's secret is written only with its webhook, from
-// WebhookSecretArns; a listed webhook with no ARN there is refused.
 func ListenerContainerDefinitions(c ListenerContainer) (string, error) {
 	env, err := c.Env.Variables()
 	if err != nil {

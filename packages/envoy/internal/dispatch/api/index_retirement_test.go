@@ -51,12 +51,6 @@ func recordedMessages(recorder *logtest.Recorder, level slog.Level) []string {
 	return messages
 }
 
-// The retirement (RunIndexRetirement) tries nothing until the process serves: with serving open,
-// it neither drops the graph nor logs a try. Once serving closes, it tries, finds the retirement's
-// key held by another session, says so, and tries again on its fixed interval: on a fake clock the
-// test moves past one interval it finds the key held again; once the key is free, the next
-// interval's try drops the graph, logs the removal with the index it dropped, and the task ends.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
 func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *testing.T) {
 	_, database := newTestHandlerWithStore(t)
@@ -133,11 +127,6 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 	}
 }
 
-// Each try the retirement defers is logged at WARN and each that fails at ERROR, each with its
-// error, and each is tried again an interval later; the try that answers drops nothing more and
-// ends the task, and one that dropped nothing logs no removal. The tries' answers are the test's
-// own, so each kind of try is one the task meets.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
 func TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain(t *testing.T) {
 	records := &logtest.Recorder{}

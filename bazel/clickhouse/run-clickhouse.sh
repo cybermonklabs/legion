@@ -2,7 +2,6 @@
 set -euo pipefail
 
 runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?}}
-# svcinit gives each service a port that stays the same across restarts. Keep its data too.
 dir="${TEST_TMPDIR:?}/clickhouse-${CLICKHOUSE_HTTP_PORT:?}"
 export CLICKHOUSE_DATA="$dir/data/"
 export CLICKHOUSE_ACCESS="$dir/access/"

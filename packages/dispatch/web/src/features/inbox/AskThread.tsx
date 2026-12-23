@@ -266,7 +266,7 @@ export function AskReplyComposer({
   const uploading = upload.pending > 0;
   const question = useQuestionLabel(ask);
   const mutationKey = ["ask-reply", ask.id];
-  const ownSending = useSending(mutationKey).sending;
+  const { sending: ownSending, sendingNow } = useSending(mutationKey);
   const placeQuote = useQuotePlacement(
     useFieldTextarea(fieldHandle),
     draft.text,
@@ -312,7 +312,6 @@ export function AskReplyComposer({
         focus
       );
       inboxHost?.onAskSendLanded(press, readBack);
-      return readBack;
     },
   };
   const inboxWrites = useContext(AskReplyWritesContext);
@@ -334,11 +333,12 @@ export function AskReplyComposer({
   const sending = ownSending || inboxHold?.pending === true || submit.keptPending;
   const writing = ownSending || inboxHold?.writing === true || submit.keptPending;
   const held = useHeldThroughAnswer(sending);
+  const replyHeld = () => held || sendingNow();
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
   const refusal = emptyDraftRefusal(draft.text);
 
   const sendReply = () => {
-    if (refusal !== null || held || uploading) return;
+    if (refusal !== null || replyHeld() || uploading) return;
     submit.mutate({
       ask,
       inboxSend: inInbox,
@@ -384,6 +384,14 @@ export function AskReplyComposer({
             labelClassName={
               tooltips ? `block text-sm font-medium ${textSecondaryOnCanvas}` : undefined
             }
+            onDrop={(event) => {
+              if (replyHeld()) event.preventDefault();
+              else props.onDrop?.(event);
+            }}
+            onPaste={(event) => {
+              if (replyHeld()) event.preventDefault();
+              else props.onPaste?.(event);
+            }}
             sharedDraft={{ askId: ask.id, store: "reply" }}
             writing={dispatchWritingBox("ask-thread-reply", "comment")}
           />
@@ -409,7 +417,13 @@ export function AskReplyComposer({
           />
         )
       ) : (
-        <QueryError message={replyRefusal(submit)} onRetry={submit.retry} retrying={sending} />
+        <QueryError
+          message={replyRefusal(submit)}
+          onRetry={() => {
+            if (!replyHeld()) submit.retry();
+          }}
+          retrying={sending}
+        />
       )}
     </form>
   );

@@ -79,9 +79,6 @@ func postEmbeddingWindows(t *testing.T, database *store.Store, ownerKey string) 
 	return windows
 }
 
-// A delete clears the body and every copy of the body that does not follow the cleared column:
-// the search vector, each block row with its stored excerpt, the document margin mark, and a
-// suggestion's replacement text.
 func TestDeleteCommentClearsEveryCopyOfItsBody(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -134,8 +131,6 @@ func TestDeleteCommentClearsEveryCopyOfItsBody(t *testing.T) {
 	}
 }
 
-// A suggestion's replacement text is the comment's text too, so the delete clears it with the
-// body.
 func TestDeleteCommentClearsItsSuggestion(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -156,8 +151,6 @@ func TestDeleteCommentClearsItsSuggestion(t *testing.T) {
 	}
 }
 
-// Each reply keeps its own text and its own place: the deleted root stays where it was in the
-// thread, with the reply under it, reading as it always did.
 func TestDeleteCommentKeepsEachReplysTextAndPlace(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -194,8 +187,6 @@ func TestDeleteCommentKeepsEachReplysTextAndPlace(t *testing.T) {
 	}
 }
 
-// A delivery still pending would send the text after the delete, so the delete fails it with
-// the one error that says why, and appends the comment.delivery receipt that settle owes.
 func TestDeleteCommentFailsEachPendingMentionAttempt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -240,9 +231,6 @@ func TestDeleteCommentFailsEachPendingMentionAttempt(t *testing.T) {
 	}
 }
 
-// The refusals are in one order on this write: the author first, then the post already deleted,
-// since a delete is final. A session deletes its own comment, and no other session's; each refusal
-// of a writer that is not the author names the author and that writer.
 func TestDeleteCommentIsAuthorOnlyAndFinal(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -272,12 +260,6 @@ func TestDeleteCommentIsAuthorOnlyAndFinal(t *testing.T) {
 	}
 }
 
-// R3: every read of a deleted post says that it is deleted. A block of a deleted comment is
-// gone with the body, so neither block read can give text; what each must not do is answer that
-// the block is missing and leave the deletion unsaid. Both reads of the withdrawn comment's
-// block - the unpinned one and a pin to the revision that recorded it - name the deletion in
-// the words every refusal of a deleted post uses, and give no part of the body. The same two
-// reads of a comment that stands are the control: unchanged, text and all.
 func TestABlockReferenceToADeletedCommentNamesTheDeletion(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -326,15 +308,6 @@ func TestABlockReferenceToADeletedCommentNamesTheDeletion(t *testing.T) {
 	}
 }
 
-// A pending suggestion is proof in the document as much as a row: its mark says the suggestion
-// stands, and an insert suggestion's text is in the document's own body. The delete rejects it,
-// so the mark goes and an insert's text goes with it; nothing else could, since an accept and a
-// reject of a deleted post answer 409 POST_DELETED and a resolve unmarks nothing. Each check
-// reads the document rather than the comment row.
-//
-// A closed issue takes that delete whole: its document takes the reject as it takes the
-// comment's own anchor writes (docs.RejectDeletedCommentSuggestion), so the withdrawn text
-// leaves the document there too, where an accept and a reject of the suggestion are refused.
 func TestDeleteCommentRejectsItsPendingSuggestion(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -439,24 +412,6 @@ func payloadAnchorQuote(payload map[string]any) (string, bool) {
 	return quote, ok
 }
 
-// R3 of dispatch://INFRA-1523: an insert suggestion's mark wraps the text it inserted, so a
-// comment anchored on that mark quotes its own suggested words (resolveAnchor). The delete
-// rejects the suggestion, which takes those words out of the document, and empties the quote with
-// the suggestion (clearDeletedPostBody). So the delete's answer, the comment's read, the
-// comment.deleted event as stored, every event the delete stores, and every event of the comment
-// the event log reads give the empty quote and none of the words, while the anchor keeps its
-// document, its block and its mark id. A replace suggestion's quote and a plain comment's quote
-// are document text, which stays in the document, and each keeps its quote everywhere: those
-// are the controls.
-//
-// Where the comment sits does not move with the quote. The anchor keeps its block, and the read
-// keeps its anchor_block, through a document edit after the delete, whose anchor refresh a
-// standing comment's comment.anchor_refreshed proves ran. A deleted suggestion's anchor reads
-// orphaned whether its quote was cleared or not: the reject takes the suggestion's mark out of
-// the document - an insert's with the text under it (docs/reject.go:23-56), a replace's by
-// unmarking it - and a refresh finds an anchor by its mark alone, never by its quote
-// (docs.refreshAnchors), so the delete's own margin write already finds no mark. A plain
-// comment's mark stays in the document, so it reads anchored.
 func TestDeletingAPendingInsertSuggestionClearsTheQuoteOfItsWords(t *testing.T) {
 	t.Parallel()
 	const words = "zarquoninserted"
@@ -610,10 +565,6 @@ func TestDeletingAPendingInsertSuggestionClearsTheQuoteOfItsWords(t *testing.T) 
 	}
 }
 
-// An anchor refresh written after a comment's delete is built from the stored row, and the
-// events table keeps it as built, where a read of the log masks it. It carries the comment's
-// delete mark, as every read of the comment does, so its stored payload never reads as a comment
-// that stands with an empty body.
 func TestAnAnchorRefreshAfterTheDeleteStoresTheDeleteMark(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -645,10 +596,6 @@ func TestAnAnchorRefreshAfterTheDeleteStoresTheDeleteMark(t *testing.T) {
 	}
 }
 
-// An orphaned suggestion's mark is already out of the document, so the delete has nothing to
-// reject: it records the orphaning on the anchor, as the accept and the reject arms do, and
-// stands with 200 where those two answer 409. A delete nothing can undo is what a withdrawn post
-// needs, and the orphaned mark is the one case the reject itself refuses.
 func TestDeleteCommentWithAnOrphanedSuggestionStands(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -675,10 +622,6 @@ func TestDeleteCommentWithAnOrphanedSuggestionStands(t *testing.T) {
 	}
 }
 
-// R3 of dispatch://INFRA-1523: every read that quotes a deleted post gives no part of its body.
-// An accept names the document version it makes after the suggestion's body
-// (Docs.NamedVersion), so that name is a copy of the body; the tester found it served by the
-// document read after the delete (test round at 55e4dfdf). The red row of that round.
 func TestADeletedAcceptedSuggestionLeavesNoPartOfItsBodyInTheDocumentRead(t *testing.T) {
 	t.Parallel()
 	_, handler, _ := browserDocumentService(t)
@@ -704,10 +647,6 @@ func TestADeletedAcceptedSuggestionLeavesNoPartOfItsBodyInTheDocumentRead(t *tes
 	}
 }
 
-// R3 of dispatch://INFRA-1523 again: a resolve sent under an Idempotency-Key keeps its first
-// answer, which holds the comment's body, and a repeat of that key replays it. After the author
-// deletes the comment, that replay is a read of the post that gives its body and no mark; the
-// tester found it within the key's lifetime (test round at 55e4dfdf). The red row of that round.
 func TestAKeyedReplayAfterTheDeleteGivesNoPartOfTheBody(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -729,12 +668,6 @@ func TestAKeyedReplayAfterTheDeleteGivesNoPartOfTheBody(t *testing.T) {
 	}
 }
 
-// R3 of dispatch://INFRA-1523 and the keyed-repeat rule: a related-item check kept under a key
-// keeps its snippet of each post it found, and a repeat of that key replays the stored bytes.
-// After the post's author deletes it, that replay gives part of the deleted body, where the
-// same check under a new key no longer finds the post. The tester found it at 286089e7 (POST
-// /api/v1/projects/{key}/related; the issue and ask creates and the decision-block edits carry
-// the same check in their advice). The red row of that round.
 func TestAKeyedRelatedCheckRepeatedAfterTheDeleteGivesNoSnippetOfThePost(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -757,12 +690,6 @@ func TestAKeyedRelatedCheckRepeatedAfterTheDeleteGivesNoSnippetOfThePost(t *test
 	}
 }
 
-// R3 of dispatch://INFRA-1523 again: a document write kept under a key keeps the document as it
-// answered it, every version's name included, and an accept named one version after the
-// suggestion's body. After the author deletes the suggestion, the delete renames that version for
-// every fresh read, but a repeat of the rename's key replays the name the key kept. The tester
-// found it at 286089e7 for PATCH /api/v1/artifacts/{id} and for an upload to an existing
-// document. The red row of that round.
 func TestAKeyedDocumentRenameRepeatedAfterTheDeleteGivesNoVersionNamedAfterTheBody(t *testing.T) {
 	t.Parallel()
 	_, handler, _ := browserDocumentService(t)
@@ -805,12 +732,6 @@ func TestAKeyedDocumentRenameRepeatedAfterTheDeleteGivesNoVersionNamedAfterTheBo
 	}
 }
 
-// A refusal kept under a key holds no part of any post's body, only the id of the post it names,
-// so a delete of that post gives the repeat of the key nothing to withhold. A reply naming a
-// block its parent does not have is refused 400 INVALID_COMMENT, naming the parent; after the
-// parent is deleted, the head's repeat answers 400 ANSWER_NOT_KEPT, "Dispatch ran this request
-// ... read what the request wrote to see it", for a request that wrote nothing, and the refusal's
-// own code is lost (test round at 5bd5c11d). The repeat keeps the refusal it was given.
 func TestAKeptRefusalRepeatedAfterTheDeleteOfThePostItNamesIsTheSameRefusal(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)

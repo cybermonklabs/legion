@@ -8,7 +8,15 @@ import {
 } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
-import { firstFocusableIn, focusableIn } from "../../components/focus-place";
+import {
+  armHeldControl,
+  firstFocusableIn,
+  focusableIn,
+  focusLossOwnerOf,
+  focusLost,
+  focusOnPressLandingFrom,
+  returnFromPlaceOf,
+} from "../../components/focus-place";
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
 import { takesText } from "../../lib/text-entry";
 import { selectionBarKeys } from "../threads/quote-reply";
@@ -75,9 +83,19 @@ export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
 
 const markedAncestors = new WeakMap<HTMLElement, HTMLElement>();
 
+interface ReturnTarget {
+  readonly element: HTMLElement;
+  readonly fromPlace: () => void;
+  readonly readLoss: (() => boolean) | null;
+}
+
+function returnTarget(element: HTMLElement): ReturnTarget {
+  return { element, fromPlace: returnFromPlaceOf(element), readLoss: focusLossOwnerOf(element) };
+}
+
 interface FocusRecord {
   firstFramePending: boolean;
-  giveBackTo: HTMLElement | null;
+  giveBackTo: ReturnTarget | null;
   madeFocusable: boolean;
   namedFieldTookFocus: boolean;
 }
@@ -99,10 +117,10 @@ function takeOverTargetOfInner(
 ): boolean {
   for (const [inner, innerRecord] of focusRecords) {
     const target = innerRecord.giveBackTo;
-    const targetOutside = target === null || !container.contains(target);
+    const targetOutside = target === null || !container.contains(target.element);
     if (container.contains(inner) && dialogOwnsFocus(inner, active) && targetOutside) {
       record.giveBackTo = target;
-      innerRecord.giveBackTo = container;
+      innerRecord.giveBackTo = returnTarget(container);
       return true;
     }
   }
@@ -124,7 +142,7 @@ function giveBackToEnclosing(container: HTMLElement, record: FocusRecord): void 
   if (nearest === undefined) return;
   const outerRecord = focusRecords.get(nearest);
   if (outerRecord?.firstFramePending !== true) return;
-  record.giveBackTo = nearest;
+  record.giveBackTo = returnTarget(nearest);
   makeFocusableFor(nearest, outerRecord);
 }
 
@@ -137,16 +155,16 @@ function ownField(container: HTMLElement): HTMLElement | undefined {
 
 function giveBackToField(container: HTMLElement, field: HTMLElement): void {
   for (const record of focusRecords.values()) {
-    if (record.giveBackTo === container) {
-      record.giveBackTo = field;
+    if (record.giveBackTo?.element === container) {
+      record.giveBackTo = returnTarget(field);
     }
   }
 }
 
-function handOverFocus(container: HTMLElement | null, giveBackTo: HTMLElement | null): boolean {
+function handOverFocus(container: HTMLElement | null, giveBackTo: ReturnTarget | null): boolean {
   if (giveBackTo === null && container !== null) {
     for (const record of focusRecords.values()) {
-      if (record.giveBackTo !== null && container.contains(record.giveBackTo)) {
+      if (record.giveBackTo !== null && container.contains(record.giveBackTo.element)) {
         record.giveBackTo = null;
       }
     }
@@ -161,7 +179,7 @@ function handOverFocus(container: HTMLElement | null, giveBackTo: HTMLElement | 
       continue;
     }
     held = true;
-    if (record.giveBackTo === null || container?.contains(record.giveBackTo) === true) {
+    if (record.giveBackTo === null || container?.contains(record.giveBackTo.element) === true) {
       record.giveBackTo = giveBackTo;
     }
   }
@@ -248,7 +266,8 @@ export function useDialog<T extends HTMLElement>({
     const before = container?.contains(active) === true ? openerRef.current : active;
     const record: FocusRecord = {
       firstFramePending: true,
-      giveBackTo: before instanceof HTMLElement && before !== document.body ? before : null,
+      giveBackTo:
+        before instanceof HTMLElement && before !== document.body ? returnTarget(before) : null,
       madeFocusable: false,
       namedFieldTookFocus: false,
     };
@@ -357,24 +376,48 @@ export function useDialog<T extends HTMLElement>({
       stopBeingFocusable();
       scrollLock.release();
       const override = restoreFocusToRef.current?.();
-      const giveBackTo = override === undefined ? (record?.giveBackTo ?? null) : override;
+      const giveBackTo =
+        override === undefined
+          ? (record?.giveBackTo ?? null)
+          : override === null
+            ? null
+            : returnTarget(override);
       if (handOverFocus(container, giveBackTo) || override === null) return;
       if (override !== undefined) {
         override.focus({ preventScroll: true });
         return;
       }
-      const returnTo = giveBackTo === null ? undefined : markedAncestors.get(giveBackTo);
+      const opener = giveBackTo?.element;
+      if (opener !== undefined && giveBackTo?.readLoss != null) {
+        if (!opener.isConnected) {
+          if (
+            !focusLost() &&
+            !(container !== null && dialogOwnsFocus(container, document.activeElement))
+          ) {
+            return;
+          }
+          if (giveBackTo.readLoss()) return;
+        } else if (container !== null && focusOnPressLandingFrom(container)) {
+          return;
+        }
+      }
+      const returnTo = opener === undefined ? undefined : markedAncestors.get(opener);
       if (
-        giveBackTo !== null &&
-        !document.contains(giveBackTo) &&
+        opener !== undefined &&
+        !document.contains(opener) &&
         returnTo !== undefined &&
         document.contains(returnTo)
       ) {
         returnTo.focus({ preventScroll: true });
         return;
       }
-      if (giveBackTo !== null && document.contains(giveBackTo)) {
-        giveBackTo.focus({ preventScroll: true });
+      if (opener !== undefined && document.contains(opener)) {
+        opener.focus({ preventScroll: true });
+        if (container !== null && document.activeElement === opener) {
+          armHeldControl(opener, container);
+        }
+      } else if (giveBackTo !== null) {
+        giveBackTo.fromPlace();
       } else {
         document.body.focus({ preventScroll: true });
       }

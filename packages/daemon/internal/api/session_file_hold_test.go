@@ -10,21 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// An Oh My Pi relaunch resumes the session FILE its claim recorded, whatever session id the claim
-// recorded: the Agent Sandbox runtime starts it with `--resume=<recorded file>`
-// (runtime/sandbox/manifest.go, agentArgv), and the launcher checks only that the deployment's one
-// session table holds that file (launcher's resumable). That is the takeover this pull request
-// closes for a Claude Code transcript (holdRecorded), and it is open for an Oh My Pi session file:
-// a role that registers a fresh id of its own with another claim's Oh My Pi session file is
-// admitted and records that file, and its next relaunch continues the other claim's session, its
-// transcript read and written. Its registration then reports that claim's id and is refused, so no
-// grant moves; the session itself is taken.
-//
-// Each case holds the outcome and not a mechanism: a registration naming another claim's session
-// file is refused 409 before anything of the claim changes and with no broker call; a claim whose
-// record names another claim's session file, as a daemon before the hold could write it, is never
-// resumed into it. At fb53e0e1f2 both cases fail: the registration is answered 200 and records
-// the file, and the relaunch resumes it.
 func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
 	t.Parallel()
 	const holderFile = "/sessions/ses_holder.jsonl"

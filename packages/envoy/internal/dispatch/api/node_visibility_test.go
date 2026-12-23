@@ -49,25 +49,6 @@ func (f privateNodeFixture) sharedCommentPrefix() string {
 	return f.publicComment[:sharedCommentLength]
 }
 
-// TestNoReadAnswersANodeTheActingPersonMayNotSee: a node whose `visibility` is `author` is
-// absent from every read a second person makes, and present in each of them for its author.
-//
-// The store's writer takes a node reserved for its author of no kind these reads answer - the
-// kinds cybermonklabs/legion#3178 registers, none of which every read binds the predicate of
-// (graphstore.ErrVisibilityNotAdmitted) - so the seed writes the rows such a write would store
-// straight into the store (graphseedtest.SeedAuthorOnly): the rule under test is the read, not
-// the write that asks for it.
-//
-// The bound of a node-level predicate: the keyword `document` arm of search ranks a document's
-// whole body, and the private block's text is part of its document's body, so that document
-// still matches a search for the phrase - for the second person as for the author. The node
-// itself is absent from every read; what a document's own text says is the document's, and the
-// document is public. The test asserts both halves of that where it meets them.
-//
-// The reads above are made under a person's cookie. The author rule answers alike under each
-// other credential that proves a person, a personal token and a session the secrets broker
-// verified (requireEveryCredentialReadsAsItsPerson), and for the shared bearer, which proves
-// none (requireOneAuthorRule).
 func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	t.Parallel()
 	held := seedPrivateNode(t, true)
@@ -404,15 +385,6 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	requireEveryCredentialReadsAsItsPerson(t, held)
 }
 
-// TestAWritersShortIDResolvesOnlyAmongTheNodesTheWriterMaySee: a short id a comment writes
-// resolves among the nodes its writer may see, and no other (refs.NewReader, R9, R19). The
-// fixture's author keeps a comment to herself whose id starts as her public comment's does
-// (sharedCommentPrefix), so that short id is one two comments carry. The second person, who may
-// not see the private comment, writes a comment naming that short id: its stored reference is the
-// public comment's whole id, with no ambiguity, and the short id is not left as the text wrote
-// it, which would tell the second person that a comment they may not see carries it. The author
-// may see both comments, so the same short id written by her is ambiguous, and her comment stores
-// it as she wrote it.
 func TestAWritersShortIDResolvesOnlyAmongTheNodesTheWriterMaySee(t *testing.T) {
 	t.Parallel()
 	fixture := seedPrivateNode(t, true)
@@ -446,15 +418,6 @@ func TestAWritersShortIDResolvesOnlyAmongTheNodesTheWriterMaySee(t *testing.T) {
 	}
 }
 
-// TestAnAnswersShortIDResolvesAmongTheNodesTheAnswererMaySee: an ask's parts are texts of two
-// writers, and each part's short ids resolve for the one who wrote it (R9): the question for the
-// ask's author, the answer for its answerer, the maker its part records (ask_blocks.made_by). The
-// fixture's author, who may see both her comments that carry the shared short id
-// (sharedCommentPrefix), asks a question naming it, and the second person, who may not see the
-// private one, answers naming it too. The answer part's stored link is the public comment's whole
-// id, not the short id as the answer wrote it, which would tell the answerer that a comment they
-// may not see carries it; the question part's stays the short id the author wrote, ambiguous to
-// her.
 func TestAnAnswersShortIDResolvesAmongTheNodesTheAnswererMaySee(t *testing.T) {
 	t.Parallel()
 	fixture := seedPrivateNode(t, true)

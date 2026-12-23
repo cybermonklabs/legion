@@ -39,14 +39,6 @@ func pairRoutedBundle(t *testing.T) string {
 	return root
 }
 
-// For a configured pair the routing key is the repository, and ghroute.DirFor is the one pick
-// both wrappers make by it (runGitCredential, runGh): the pair's `from` repository is answered
-// from the directory of the owner it moved to, whose installation holds it, and every other
-// repository of the `from` owner, and that owner named with no repository at all, from its own
-// directory, which is the only lease in the bundle that reaches the account's other
-// repositories. The pairs come from the bundle's own file and nowhere else
-// (ghconfig.PairsFile), so the two wrappers and the daemon that wrote the directories cannot
-// disagree about what moved.
 func TestThePairsRepositoryTakesTheDirectoryOfTheOwnerHoldingItAndItsSiblingsTheirOwn(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variable gitCredentialStdin (runGitCredentialHere).
 	root := pairRoutedBundle(t)
@@ -81,15 +73,6 @@ func TestThePairsRepositoryTakesTheDirectoryOfTheOwnerHoldingItAndItsSiblingsThe
 	}
 }
 
-// A gh command is routed by every repository it names, each through ghroute.DirFor, and by every
-// owner a selector names alone, to that owner's own directory, and it runs only where they all
-// route to one directory (ghroute.TargetOf). The pair's `from` repository beside a sibling of the
-// owner it moved from names one owner and two directories, and is refused naming both, as is the
-// moved repository beside its old owner named alone; the moved repository named by both of its
-// names is one directory, cybermonklabs's. A command naming one repository, two siblings, or the
-// owner alone runs with the directory it ran with before. The refusals the routing itself makes
-// stay: an owner the bundle holds no directory for, and a pair whose `to` owner it holds none
-// for, which names the pair.
 func TestAGhCommandRunsWithTheOneDirectoryEveryRepositoryItNamesRoutesTo(t *testing.T) {
 	t.Parallel()
 	root := pairRoutedBundle(t)
@@ -153,12 +136,6 @@ func TestAGhCommandRunsWithTheOneDirectoryEveryRepositoryItNamesRoutesTo(t *test
 	}
 }
 
-// A pair whose `to` owner the bundle holds no directory for — the App is installed on no such
-// account, or GitHub refused that owner's lease and the mint left the directory out — refuses the
-// request, naming the pair and the directory it has not. No token of the bundle reaches the
-// repository that pair moved, and the `from` owner's, which routing by owner would hand out, is
-// a push GitHub refuses at the remote and a read it answers 404: failing closed is what says so
-// where the request is made.
 func TestAPairWhoseNewOwnerHasNoDirectoryRefusesNamingThePair(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variable gitCredentialStdin (runGitCredentialHere).
 	root := filepath.Join(t.TempDir(), "gh")
@@ -190,11 +167,6 @@ func TestAPairWhoseNewOwnerHasNoDirectoryRefusesNamingThePair(t *testing.T) {
 	}
 }
 
-// A pairs file that is present and holds a line that is no pair refuses, naming the line: the
-// file is the daemon's own writing, so a line it cannot read means the bundle is not the one the
-// daemon wrote, and routing by owner there would hand a request for a moved repository the lease
-// that cannot reach it. The absent file above is the older daemon's bundle; this is a damaged
-// one, which is why the two answer differently.
 func TestAMalformedPairsFileRefusesNamingTheLine(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variable gitCredentialStdin (runGitCredentialHere).
 	root := pairRoutedBundle(t)

@@ -1,6 +1,12 @@
 import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 
-import { thePageLeftIt, thePageLeftItThere, whereTheReaderIs } from "../../lib/readers-offset";
+import {
+  thePageLeftIt,
+  thePageLeftItThereSince,
+  thePagesOwnScrollCount,
+  thePageWillScroll,
+  whereTheReaderIs,
+} from "../../lib/readers-offset";
 import {
   knowThePagesOwnScroll,
   theReaderIsScrolling,
@@ -65,14 +71,21 @@ function scrollOffset(within: HTMLElement): number {
   return whereTheReaderIs(whatScrolls(foldAnchor(within) as HTMLElement));
 }
 
-knowThePagesOwnScroll((scroll) =>
-  thePageLeftItThere(scroll.target instanceof HTMLElement ? scroll.target : null)
-);
+export function changeTheBoxRange(scroller: HTMLElement, change: () => void): void {
+  const top = scroller.scrollTop;
+  const across = scroller.scrollLeft;
+  thePageWillScroll(scroller);
+  change();
+  if (scroller.scrollTop !== top || scroller.scrollLeft !== across) thePageLeftIt(scroller);
+}
+
+knowThePagesOwnScroll(thePageLeftItThereSince, thePagesOwnScrollCount);
 
 export function moveTheBox(scroller: HTMLElement | null, moved: number, across = 0): void {
   if (moved === 0 && across === 0) {
     return;
   }
+  thePageWillScroll(scroller);
   if (scroller === null) {
     window.scrollBy(across, moved);
   } else {
@@ -94,6 +107,7 @@ export function putTheBoxAt(scroller: HTMLElement | null, top: number): void {
   if (top === whereTheReaderIs(scroller)) {
     return;
   }
+  thePageWillScroll(scroller);
   if (scroller === null) {
     window.scrollTo({ top });
   } else {

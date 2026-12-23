@@ -157,12 +157,6 @@ func spEntry(line []record.LineEntry, key string) *record.LineEntry {
 	return nil
 }
 
-// The admission pass moves a started parent an open Dispatch child holds into awaiting_children in
-// the three cases no transition meets (dispatch://INFRA-3320 R9): a parent in accepting, one whose
-// start is written and not delivered, and one whose worker is in the middle of its phase. Each
-// move goes through the engine's one move, so the parent shows in_progress and carries the moment
-// of the wait, its architect is told once, and no children-first notice is sent, since a started
-// parent's children are no children-first wait.
 func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 	t.Parallel()
 	t.Run("a parent in accepting holds accepting", func(t *testing.T) {
@@ -312,9 +306,6 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 	})
 }
 
-// A started parent the pass may not move stays where it stands, an open child or not: a parent
-// whose pull request has merged, a queued root whose tree has still to be opened, one held (its
-// release is the retry's to read), and one in retro or merging, past its acceptance.
 func TestTheAdmissionPassLeavesTheseParentsWhereTheyStand(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -361,8 +352,6 @@ func TestTheAdmissionPassLeavesTheseParentsWhereTheyStand(t *testing.T) {
 	}
 }
 
-// A second pass over a parent the first one moved writes nothing again: the held start, the
-// architect's notice and the worker's message are each the first pass's alone.
 func TestASecondPassOverAMovedParentSendsNothingAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -388,15 +377,6 @@ func TestASecondPassOverAMovedParentSendsNothingAgain(t *testing.T) {
 	}
 }
 
-// When no open child is left the pass takes the parent back with nobody acting
-// (dispatch://INFRA-3320 R12): a held planning or implementing starts that phase with the task it
-// held, and a held testing, reviewing or accepting starts testing with a task that names the held
-// start and its reason and, since the parent has a Dispatch child, asks for the round on the head
-// merged with its base's tip once (pnBaseMerge). No task asks for a forward merge. The start
-// raises a new phase entry, marked a move back's, clears the starting role's handoff, counts no
-// pass and no round, and reads no design gate (none is registered here). The parent holds no
-// slot, so with the cap full its start waits in the line among the issues whose work came back.
-// The seeded wait records no children (record.ChildrenWait.Children), so no task names one.
 func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 	t.Parallel()
 	const reason = "the tester completed testing, while these Dispatch children of LEGION-300 were open: LEGION-301 (todo)"
@@ -466,22 +446,6 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 	}
 }
 
-// A same-tree child's recorded close ends a started parent's wait even while the mirror still
-// shows testing: the daemon's own close changes neither the record's Dispatch status nor its
-// sequence. The close is the daemon's at the pass of the last step of a task that does not merge,
-// a tester's step, which takes the child from testing to done and needs no merge, so the record
-// holds no proof that the child's work merged. The active child is the control. A newer mirror
-// reading with the same status keeps the parent released. A mirror reading of the reopen holds the
-// parent again before intake applies the reopen's event, and that event restores the child's
-// workflow record in the next generation.
-//
-// Work that never merged runs again as today, but with no proof of a
-// merge a todo on the closed child starts nothing until a person confirms that the work never
-// merged, which is a person's backlog, then the todo (the workflow's closedHistoryMove and
-// RouteRequest). So a person's backlog of the child stands before the reopen, applied as the
-// daemon applies an event, mirror first. A child its record holds closed that Dispatch shows in
-// backlog is not open (record.ChildOpen), so the backlog holds the parent no more than the close
-// did, and each assertion of the parent and of the reopened child reads as it would without it.
 func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -562,12 +526,6 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 	}
 }
 
-// A parent whose pull request merged during the wait goes back to the very start it held, with
-// the task it held and no forward merge. A held testing goes back as testing, its tester started
-// on the held task, which as the testing task of a parent ends with the base-merge sentence once,
-// and its architect is told nothing of the return. A held accepting goes back as accepting, where
-// no worker starts, so its architect is told once, under the wait's own notice kind, that the issue
-// waits on its sign_off; the notice that moved the issue into accepting was replaced by the wait's.
 func TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld(t *testing.T) {
 	t.Parallel()
 	t.Run("a held testing starts its tester", func(t *testing.T) {
@@ -619,11 +577,6 @@ func TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld(t *testing.T) {
 	})
 }
 
-// A parent a blocked_by link still holds when its children are finished goes back to its start
-// all the same, and that start waits as an issue waiting on another issue (#3715's
-// record.LineWaitingOnIssue), placed by the moment its wait on the children ended: the start's own
-// row is written at the return. Two parents whose waits end in two passes stand in the order the
-// waits ended, whatever their keys.
 func TestABlockedByLinkHoldsAReturnedParentByTheMomentItsWaitEnded(t *testing.T) {
 	t.Parallel()
 	const (
@@ -677,10 +630,6 @@ func TestABlockedByLinkHoldsAReturnedParentByTheMomentItsWaitEnded(t *testing.T)
 	}
 }
 
-// A grandparent waits while its child waits, comes back while its child's children work and
-// returns: the child stays open in the workflow until it closes (record.ChildOpen reads a released
-// child by its Dispatch status), so the grandparent comes back only after the child has come back
-// and closed.
 func TestAGrandparentComesBackAfterItsChildHasComeBackAndClosed(t *testing.T) {
 	t.Parallel()
 	const (

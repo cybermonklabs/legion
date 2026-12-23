@@ -75,8 +75,6 @@ func threadRowsOf(t *testing.T, handler http.Handler, route, state string) []dis
 	return decodeBody[displaymodel.MyRepliesResponse](t, response).Rows
 }
 
-// A thread row carries the item its thread starts from - its kind, and on an ask's thread the
-// ask's type - in the Inbox and in the Dismissed view, through both reads.
 func TestAThreadRowCarriesTheTypeOfTheItemItsThreadStartsFrom(t *testing.T) {
 	t.Parallel()
 	seed := seedThreadTypes(t)
@@ -137,12 +135,6 @@ func dismissedByType(t *testing.T, handler http.Handler, login string, at time.T
 	return dismissedBy(t, writeByType(t, handler, inboxDismissByTypeRoute, "dismiss_through", login, at, narrowing))
 }
 
-// A list the Inbox narrows by type - the /replies address, Comment and Message - holds no ask's
-// thread, so its Mark all read and its Select all's dismissal by the narrowing take none: the ask
-// threads the list hides stay unread and in the Inbox. A narrowing to one ask type takes that
-// type's threads alone, and the Dismissed view's restore by the narrowing puts back only the
-// types it names. Both go through the routes by type: the routes by kind take no type (api/server.go,
-// decodeJSON), so a build that serves no route by type answers 404 rather than writing every kind.
 func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 	t.Parallel()
 	seed := seedThreadTypes(t)
@@ -190,10 +182,6 @@ func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 	}
 }
 
-// A write narrowed to one ask type takes the threads of that type's asks and no other ask's: Mark
-// all read under Question marks the question's thread and leaves the approval's and the decision's,
-// Mark all read under Approval then marks the approval's, and a dismissal under Approval takes the
-// approval's thread alone out of the Inbox.
 func TestAWriteNarrowedByAnAskTypeTakesThatTypesThreadsAlone(t *testing.T) {
 	t.Parallel()
 	seed := seedThreadTypes(t)
@@ -227,9 +215,6 @@ func TestAWriteNarrowedByAnAskTypeTakesThatTypesThreadsAlone(t *testing.T) {
 	}
 }
 
-// Each route by type refuses, by status and code, a body that names no type - none at all, an empty
-// list - and a type the Inbox draws no thread row as: reply, which is a kind, and the empty one. Each
-// needs its read mark, and a session, for whom the Inbox is nobody's, is refused.
 func TestAWriteByTypeRefusesWhatItCannotNarrow(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})

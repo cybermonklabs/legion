@@ -1,11 +1,3 @@
-// Package testexec writes the files a test then runs (a fake command, a stand-in script, a stub on
-// PATH), tests a place that writes one, and holds a module to writing each one under the fork
-// lock. WriteFile writes such a file with programfile.Write, whose doc says what a write by
-// package os meets while another goroutine of the process forks. RunsBeside runs the writes and
-// runs of a test of such a place beside forks, and fails the test if any run is refused as busy.
-// Unguarded names each write a module makes by package os that can meet the fault, and
-// RequireGuarded, which each module's internal/textcheck runs, fails the test on one.
-// docs/testing/a-file-a-test-runs.md, "A file a test runs", states the rule.
 package testexec
 
 import (
@@ -23,20 +15,10 @@ import (
 	"github.com/sjawhar/envoy/programfile"
 )
 
-// WriteFile is os.WriteFile for a file a test will run: programfile.Write with os.O_TRUNC, so a
-// file already at name is written over, as os.WriteFile writes over one, and given perm exactly.
 func WriteFile(name string, data []byte, perm os.FileMode) error {
 	return programfile.Write(name, os.O_TRUNC, perm, bytes.NewReader(data))
 }
 
-// RunsBeside runs run(i) for i from 0 to runs-1 while eight goroutines start true and start it
-// again as soon as it exits, until the test ends: the forks that the code a test calls meets in a
-// process whose other goroutines start commands, as a daemon's do and as tests running beside
-// each other do. run writes a file as the code under test writes it, runs it at once, and answers
-// the run's error. A run refused as busy, whose error is ETXTBSY, is counted and the trials go on;
-// any other error fails the test at once, naming the run. At the end the test fails if any run was
-// refused, naming how many and the first refusal's error. Nothing is run again. A machine with no
-// true command fails the test; busyRunVerdict says when the kernel makes it skip or fail.
 func RunsBeside(t testing.TB, runs int, run func(i int) error) {
 	t.Helper()
 	forkBeside(t)
@@ -123,9 +105,6 @@ func runHeldOpen(t testing.TB) error {
 	return exec.Command(path).Run()
 }
 
-// RequireGuarded fails the test once if Unguarded names a write under root, a module's root,
-// saying how many it named, each as file:line, and the writer to write each with, or if Unguarded
-// refuses root, saying what it could not read.
 func RequireGuarded(t testing.TB, root string) {
 	t.Helper()
 	offences, err := Unguarded(root)

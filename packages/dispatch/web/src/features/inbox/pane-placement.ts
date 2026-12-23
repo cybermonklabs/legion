@@ -1,6 +1,6 @@
 import { columnMoves } from "../../lib/column-moves";
 import { READER_ACTS } from "../../lib/reader-acts";
-import { thePageLeftItThere, whereThePageLeftIt } from "../../lib/readers-offset";
+import { thePageLeftItAtThisTop, whereThePageLeftIt } from "../../lib/readers-offset";
 import { mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 import { AnchoringHold } from "../shell/native-anchoring";
 import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
@@ -123,12 +123,12 @@ const placedAt = new WeakMap<HTMLElement, number>();
 
 function keepWherePlaced(column: HTMLElement): void {
   const left = whereThePageLeftIt(column);
-  if (left !== undefined && thePageLeftItThere(column)) placedAt.set(column, left);
+  if (left !== undefined && thePageLeftItAtThisTop(column)) placedAt.set(column, left);
   else placedAt.delete(column);
 }
 
 export function thePlacementLeftItThere(column: HTMLElement): boolean {
-  if (!thePageLeftItThere(column)) {
+  if (!thePageLeftItAtThisTop(column)) {
     placedAt.delete(column);
     return false;
   }

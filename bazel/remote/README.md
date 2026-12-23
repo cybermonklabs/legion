@@ -20,8 +20,10 @@ It holds:
 - `build:remote --remote_executor=grpcs://<executor>.internal.example:443`, the service's address.
 - `build:remote --remote_instance_name=<instance>`, the instance the service runs this repository's actions under.
 - One credential route: `build:remote --credential_helper=<executor>.internal.example=<path to a helper>`, or `build:remote --tls_client_certificate=<path>` with `build:remote --tls_client_key=<path>`.
-- `test:remote --test_env=LEGION_RUNNER_TOOLS=<identity>`, `test:remote --test_env=LEGION_SERVICE_IMAGES=<identity>` and `test:remote --test_env=LEGION_SERVICE_SETTINGS=<identity>`: the identities of the executor's tools, of the container image its actions run in, and of that container's settings, in the encoding `tools/bazelci/cmd/runtime-inputs` writes for a CI leg.
-  These three variables put the machine that runs a test into the test's key, as CI's legs set them for a runner and its container (`.bazelrc`, `test:ci`), so a change of an executor's tools, image or settings runs the tests on it again.
+- `test:remote --test_env=LEGION_PLATFORM=<digest>` when the client runs local-only test actions with system programs.
+- `test:remote --test_env=LEGION_SERVICE_IMAGES=<identity>` and `test:remote --test_env=LEGION_SERVICE_SETTINGS=<identity>` for a test's service image and settings.
+
+Put the pinned executor image in the execution platform so a change to the image changes remote action keys.
 
 Keep the file outside this checkout: every file of the checkout is an input of the tests that read the whole tree.
 
