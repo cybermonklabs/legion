@@ -90,15 +90,18 @@ private theorem noTimedBase {s : RuleRunner.State} (quiet : TimedOffersQuiet s)
       cases move
       cases ‹V7.Step _ _ _ _› <;>
         exact noRow (quiet.parents key.child.issue) (‹key.current (fleet s).engine.world›.1)
+    case cancelParentChoice key =>
+      cases move
+      cases ‹V7.Step _ _ _ _›
+      have received := ‹((fleet s).engine.owed key).isSome = true›
+      rw [quiet.parentOwed key] at received
+      cases received
     all_goals try (simp [RequiredTimed, DaemonHandler, DispatchHandler] at need)
     all_goals cases move; cases ‹V7.Step _ _ _ _›
     all_goals first
       | exact noRow (quiet.parentPending _) (by assumption)
       | exact noRow (quiet.parentChoice _) (by assumption)
       | exact noRow (quiet.parentDecision _) (by assumption)
-      | have received : ((fleet s).engine.owed _).isSome := by assumption
-        rw [quiet.parentOwed] at received
-        cases received
   | releaseBegan _ | releaseFinished _ | clock => simp [RequiredTimed, DaemonHandler, DispatchHandler] at need
 
 private theorem noTimedRaw {s : RuleRunner.State} (quiet : TimedOffersQuiet s) {grows : Bool}
