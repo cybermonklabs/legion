@@ -1,8 +1,7 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "all_files")  # keep
 
-# The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
-# outputs and the Go side's tables, each read by relative path.
+# Go output and fixture files for the generator freshness check.
 _GO_READS = [
     "//packages/daemon/internal/claudebridge:reads_contracts",
     "//packages/daemon/internal/dispatch:reads_contracts",
@@ -27,23 +26,21 @@ _GENERATED = [
     "src/dispatch-api-v2.generated.ts",
 ]
 
-# Job test-arm64: the package's test script (`bun run test`). Two cases of
-# scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions without
-# one. Four tests of src/ import schemas/dispatch-openapi.json, which the root postinstall
-# assembles; the install of bazel/bun/repositories.bzl runs no postinstall (--ignore-scripts), so
-# the copy holds it, built once from the committed entries (API_GENERATED).
+# Job test-arm64: run the package's Bun tests with the generated OpenAPI documents and types.
 bun_test(
     name = "bun_test",
+    size = "small",
     srcs = glob(["**/*.test.ts"]),
-    data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"] + _GENERATED,
-    ) + _GO_READS + [
-        # scripts/openapi-files.test.ts runs the root manifest's postinstall.
-        "//:package.json",
+    data = glob([
+        "fixtures/**",
+        "testdata/entry-fixture-examples/**",
+    ]) + [
+        ":api_documents",
+        ":srcs",
+        "//packages/daemon/internal/intake:reads_contracts",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
+        "//packages/envoy/internal/dispatch/text:reads_contracts",
         "//packages/test-fixtures:srcs",
-        # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
-        "//skills:tree",
     ],
     overlay = API_GENERATED,
 )
@@ -63,17 +60,22 @@ filegroup(
 # Job test-arm64: the typecheck (`bun run typecheck`: gen-api.ts, then tsc over src/).
 bun_script_test(
     name = "typecheck",
-    data = [":typecheck_files"],
+    size = "small",
+    data = glob([
+        "fixtures/**",
+        "src/**/*.test.ts",
+    ]) + [
+        ":api_documents",
+        ":srcs",
+        "//packages/test-fixtures:srcs",
+    ],
 )
 
 # Job test-arm64: exercise the developer's `bun run build` command.
 bun_script_test(
     name = "build",
-    data = glob(
-        ["**"],
-        exclude = _GENERATED,
-    ),
-    deadline = 900,
+    size = "small",
+    data = [":srcs"],
 )
 
 # Node consumes the default exports from this directory. Naming the output dist
@@ -90,11 +92,16 @@ bun_build(
 # pipes each through the host's gofmt (on PATH) and compares it with the committed file.
 bun_script_test(
     name = "check_go",
-    data = glob(
-        ["**"],
-        exclude = _GENERATED,
-    ) + _GO_READS,
-    deadline = 600,
+    size = "small",
+    data = glob(["scripts/gen-go*.ts"]) + [
+        "fixtures/dispatch-frame-verdicts.json",
+        "schemas/block-schema.schema.json",
+        "schemas/dispatch-frame.schema.json",
+        "schemas/envelope.schema.json",
+        "scripts/dispatch-frame-corpus.ts",
+        "scripts/gen-envelope.ts",
+        ":srcs",
+    ] + _GO_READS,
     script = "check:go",
     tags = ["x86_64"],
 )
@@ -177,7 +184,7 @@ filegroup(
         # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
         "fixtures/priority-ids.json",
         # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # e2e/__tests__/stub-recordings.test.ts and e2e/visual-guard.ts read.
+        # e2e/stub/recordings-contract.test.ts and e2e/visual-guard.ts read.
         ":api_documents",
     ],
     visibility = ["//packages/dispatch:__pkg__"],

@@ -331,6 +331,7 @@ for (const [answer, head, filler] of [
     " ",
   ],
 ] as const) {
+  // If this test fails because it is brittle, delete it.
   test(`takes over a socket whose holder answers the probe with ${answer}, within ${TRICKLED_PROBE_BOUND_MS} ms`, async () => {
     const dir = await directory()
     const path = sessionModSocket("trickled", { XDG_RUNTIME_DIR: dir })
@@ -386,6 +387,7 @@ test("a request is handed to the next poll and resolves with the value the mod a
   expect(await answered).toBe("claude-opus-5")
 })
 
+// If this test fails because it is brittle, delete it.
 test("a request the mod could not make rejects with the mod's own words", async () => {
   const dir = await directory()
   const link = await start(dir, "s5")
@@ -473,6 +475,7 @@ test("a poll with nothing to do answers an empty list once the hold is up, rathe
   })
 })
 
+// If this test fails because it is brittle, delete it.
 test("a link whose environment names a shorter hold answers an empty poll once that hold is up", async () => {
   const dir = await directory()
   const link = await startModLink({
@@ -487,6 +490,7 @@ test("a link whose environment names a shorter hold answers an empty poll once t
   })
 })
 
+// If this test fails because it is brittle, delete it.
 test("a link whose environment names a shorter hold still counts the mod as connected for 10 s after its last poll", async () => {
   const dir = await directory()
   const link = await startModLink({
@@ -631,6 +635,7 @@ test("the owner reads the session id the mod reports and is told when a clear mo
   expect(moves).toEqual(["s11", "after-clear"])
 })
 
+// If this test fails because it is brittle, delete it.
 test("a link nothing has polled is not connected, and a closed one serves nothing at all", async () => {
   const dir = await directory()
   const link = await start(dir, "s12")

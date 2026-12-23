@@ -176,13 +176,3 @@ go_binary(
         "//packages/daemon/internal/shimwire",
     ],
 )
-
-# keep
-exports_files(
-    [
-        "testdata/launch_spec_names.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
-    ],
-)

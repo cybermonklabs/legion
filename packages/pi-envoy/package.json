@@ -28,8 +28,8 @@
     "postpack": "rm -rf dist/skills",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
     "test": "bun run test:main && bun run test:omp",
-    "test:main": "bun test --timeout 266000 --path-ignore-patterns 'extensions/*-omp.test.ts'",
-    "test:omp": "bun test --timeout 266000 omp.test.ts",
+    "test:main": "bun test --timeout 50000 --path-ignore-patterns 'extensions/*-omp.test.ts'",
+    "test:omp": "bun test --timeout 50000 omp.test.ts",
     "test:orders:pi": "bun ./test/attempt-orders-pi-batches.ts bun test --timeout 60000 ./test/attempt-orders-pi-transitions.ts",
     "lint": "bunx biome lint extensions/ src/"
   },

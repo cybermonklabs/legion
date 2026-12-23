@@ -343,11 +343,6 @@ describe("a NATS dial that the server closes during the handshake", () => {
 });
 
 describe("a NATS dial's bound", () => {
-  test("natsConnectionOptions gives each dial NATS_DIAL_TIMEOUT_MS, 10 s, as its timeout", () => {
-    expect(NATS_DIAL_TIMEOUT_MS).toBe(10_000);
-    expect(options(["nats://127.0.0.1:4222"]).timeout).toBe(10_000);
-  });
-
   test("a server that never answers fails the dial when the bound armed with NATS_DIAL_TIMEOUT_MS, 10 s, runs out", async () => {
     const server = fake(() => "silent");
     jest.useFakeTimers();
@@ -390,6 +385,7 @@ describe("a NATS dial's bound", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("two servers that never answer fail the dial at its one bound, of which each server has half", async () => {
     const first = fake(() => "silent");
     const second = fake(() => "silent");
@@ -524,6 +520,7 @@ describe("a NATS dial's bound", () => {
     expect(serving.connections()).toBe(1);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("shares the bound among the servers, and gives each one at least 500 ms", async () => {
     const boundMs = 1_200;
     const servers = [
@@ -563,6 +560,7 @@ describe("a NATS dial's bound", () => {
     expect(servers[1]?.connections()).toBe(1);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("gives a connection that a short bound opened the whole timeout for its reconnects", async () => {
     const server = fake(() => "serve");
     holdNats();

@@ -54,7 +54,6 @@ test("AskRecipients names the count in its heading and lists every session at on
   );
 
   try {
-    // The count waits on the issue's subscriber read, which answers with nobody more.
     expect(await screen.findByRole("heading", { name: "Reaches 2" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Reaches/ })).not.toBeInTheDocument();
     expect(screen.getByRole("list", { name: "Followers" })).toBeTruthy();
@@ -95,8 +94,6 @@ test("AskRecipients names followers by registry title, else by shortened id, wit
   }
 });
 
-// The card's heading ("Reaches 2", or "Recipients" before the count) is drawn as written, as
-// the Inbox's other headings are, not in capitals.
 test("AskRecipients' heading shows its words as written, not in capitals", async () => {
   const page = await renderRecipients({});
   try {
@@ -193,7 +190,6 @@ test("AskRecipients adds the issue's subscribers once each, removes one through 
       removed.push([askId, sessionId]);
     },
     subscribers: [
-      // The follower again: the ask already reaches it, so it is not listed twice.
       subscriber("0123456789abcdef", "Planner"),
       subscriber("b0b0b0b0b0b0b0b0", "Platform PO"),
       subscriber("c0c0c0c0c0c0c0c0", "Everything", {
@@ -245,11 +241,6 @@ test("AskRecipients adds the issue's subscribers once each, removes one through 
   }
 });
 
-// An Unfollow is confirmed in a dialog, which closes in the confirming press and hands the focus
-// back to the Unfollow that opened it. Every Unfollow is held while the write is out, never
-// disabled: the browser takes the focus off a control that turns disabled, so the dialog's
-// hand-back would find nothing to take the focus and leave the keyboard reader on the page's
-// body. Held, the Unfollow takes the focus back and keeps it, and a press of it opens nothing.
 test("an Unfollow confirmed keeps the focus while its write is out, and a press of it then opens nothing", async () => {
   const out = Promise.withResolvers<void>();
   const removed: string[] = [];
@@ -265,7 +256,6 @@ test("an Unfollow confirmed keeps the focus while its write is out, and a press 
     const unfollow = within(section).getAllByRole("button", {
       name: "Unfollow",
     })[1] as HTMLButtonElement;
-    // Where the focus is, named, as a failed check prints it.
     const where = () =>
       document.activeElement === unfollow
         ? "the Unfollow pressed"
@@ -277,8 +267,6 @@ test("an Unfollow confirmed keeps the focus while its write is out, and a press 
     await page.user.keyboard("{Enter}");
     await waitFor(() => expect(removed).toEqual(["fedcba9876543210"]));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    // A frame and two tasks, by when the browser would have moved the focus of a control that
-    // turned disabled.
     await afterFrameAndTasks();
     expect(where()).toBe("the Unfollow pressed");
     expect(heldNotDisabled(unfollow, "Unfollow")).toBe(true);
@@ -295,11 +283,6 @@ test("an Unfollow confirmed keeps the focus while its write is out, and a press 
   }
 });
 
-// An Unsubscribe is held from its confirming press until the commit after its write's answer,
-// which takes in the read of the subscribers its landing starts. So the dialog hands the focus
-// back to it while the write is out, and it keeps the focus through that read until the read
-// takes its chip away. The read is held past the press's own frame and task, as a read over the
-// network takes longer than those, so only the hold keeps the Unsubscribe held that long.
 test("an Unsubscribe confirmed keeps the focus through its write and the read after it, until that read takes its chip away", async () => {
   const out = Promise.withResolvers<void>();
   const unsubscribed: string[] = [];
@@ -319,7 +302,6 @@ test("an Unsubscribe confirmed keeps the focus through its write and the read af
     const unsubscribe = within(viaIssue).getByRole("button", {
       name: "Unsubscribe",
     }) as HTMLButtonElement;
-    // Where the focus is, named, as a failed check prints it.
     const where = () => {
       const active = document.activeElement;
       if (active === unsubscribe) return "the Unsubscribe pressed";
@@ -338,7 +320,6 @@ test("an Unsubscribe confirmed keeps the focus through its write and the read af
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(unsubscribed).toHaveLength(1);
 
-    // The read of the subscribers the landing starts, held until the case answers it.
     const reread = Promise.withResolvers<Subscriber[]>();
     page.getIssueSubscribers.mockImplementationOnce(() => reread.promise);
     await act(async () => out.resolve());
@@ -358,11 +339,6 @@ test("an Unsubscribe confirmed keeps the focus through its write and the read af
   }
 });
 
-// Offline, the read of the subscribers an Unsubscribe's landing starts waits for the network:
-// the app's query client fetches the idle query itself, and TanStack pauses that fetch until the
-// browser is back online. The hold through that read has a bound of its own, the request deadline
-// (`REQUEST_DEADLINE_MS`), so the Unsubscribe is let go there rather than held until the network
-// returns, and the card says why its recipients are not read.
 test("offline, an Unsubscribe's hold through the read after its write ends at the request deadline, and the card says why", async () => {
   const out = Promise.withResolvers<void>();
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
@@ -384,7 +360,6 @@ test("offline, an Unsubscribe's hold through the read after its write ends at th
     const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
     await page.user.click(within(dialog).getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(unsubscribeIssueSession).toHaveBeenCalledTimes(1));
-    // The Unsubscribe as the reader meets it, and what the card says of its recipients' read.
     const drawn = () => ({
       said: within(section).queryByText(/^Could not load the recipients\./)?.textContent ?? null,
       unsubscribe: unsubscribe.getAttribute("aria-disabled") === "true" ? "held" : "free",
@@ -403,7 +378,6 @@ test("offline, an Unsubscribe's hold through the read after its write ends at th
     });
   } finally {
     page.unmount();
-    // The paused read goes with the cache, so the network's return starts no request.
     client.clear();
     onlineManager.setOnline(online);
     out.resolve();
@@ -411,9 +385,6 @@ test("offline, an Unsubscribe's hold through the read after its write ends at th
   }
 });
 
-// `Reaches N` counts the owner's subscribers with the rest, so it waits on their read: while that
-// read is out, a count would be of the followers alone and grow once the read answers. An ask whose
-// owner has no subscribers to read counts at once.
 test("AskRecipients draws no Reaches count while the subscriber read is out, and counts at once with none to read", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
   const held = Promise.withResolvers<Subscriber[]>();
@@ -457,7 +428,6 @@ test("AskRecipients draws no Reaches count while the subscriber read is out, and
       view.unmount();
     }
 
-    // Neither an issue nor a document: no subscriber read runs, so the count is whole at once.
     const unowned = draw({ artifact_id: null, issue_key: null });
     try {
       const section = screen.getByRole("region", { name: "Recipients" });
@@ -498,8 +468,6 @@ test("AskRecipients says when the subscribers fetch failed and retries it, inste
   }
 });
 
-// While Envoy's agent list refills, the card says so - not that the listener is unreachable -
-// counts nobody, and shows each follower's running state as unknown rather than not running.
 test("AskRecipients says the agent list is refilling and claims no count or offline follower", async () => {
   const refilling = new ApiError(503, { code: "ENVOY_REFILLING", error: AGENT_LIST_REFILLING });
   const page = await renderRecipients({ agents: refilling, subscribers: refilling });
@@ -599,9 +567,6 @@ test("AskRecipients never asks for subscribers unless the signed-in principal is
       { name: /^Reaches/ }
     );
     expect(heading.textContent).toBe("Reaches 2");
-    // The followers' names read the agent registry as the list draws them; once that read has
-    // begun, the card's fetches have all started, and the subscriber read, which the card makes
-    // only once the sign-in read says the principal is a person, is not among them.
     await waitFor(() => expect(listAgentStates).toHaveBeenCalled());
     expect(getIssueSubscribers).not.toHaveBeenCalled();
   } finally {
@@ -717,7 +682,6 @@ test("AskRecipients lists a role route nobody holds as the route itself, held by
     );
     expect(within(row).getByText("role:reviewer")).toHaveAttribute("title", "role:reviewer");
     expect(within(row).getByText("via route")).toBeTruthy();
-    // A role is not an agent: no running state, the issue's vacancy marker instead.
     expect(within(row).queryByRole("img")).not.toBeInTheDocument();
     expect(within(row).getByTestId("issue-route-unreachable")).toHaveTextContent(
       "Nobody holds it right now"
@@ -785,8 +749,6 @@ test("AskRecipients tells the human an unfollowed or unsubscribed session may st
     page.unmount();
   }
 
-  // A role nobody holds and a session route the listener did not judge both say who receives
-  // them, so a session they do not reach keeps today's text.
   for (const props of [
     { route: "role:reviewer", routeStatus: "no_holder" as const },
     { route: `session:${routed}`, routeStatus: "unknown" as const },
@@ -807,8 +769,6 @@ test("AskRecipients tells the human an unfollowed or unsubscribed session may st
 });
 
 test("AskRecipients still counts a session route's session when its reach is unknown, without calling it offline", async () => {
-  // The listener did not answer the registry read either, so the session's running state is
-  // unknown too.
   const page = await renderRecipients({
     agents: new Error("listener unreachable"),
     props: { route: `session:${routed}`, routeStatus: "unknown" },
@@ -1050,7 +1010,6 @@ test("reachRows counts an offline session route's own session, which the listene
   expect(reach.issueRows).toEqual([{ id: routed, reaches: true, via: "via route" }]);
   expect(reach.count).toBe(1);
   expect(reach.routeSession).toBe(routed);
-  // Live, the server names the same session as the route's holder: still one row.
   expect(reachRows({ ...noReach, route: `session:${routed}`, routeHolder: routed })).toEqual(reach);
 });
 

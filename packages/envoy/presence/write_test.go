@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
-// recordOf is p as a vector's record holds it: plain JSON values under the record's names.
 func recordOf(p native.Presence) map[string]any {
 	capabilities := make([]any, len(p.Capabilities))
 	for i, capability := range p.Capabilities {
@@ -112,9 +111,6 @@ func TestPresenceWritesMatchTheSharedVectors(t *testing.T) {
 	})
 }
 
-// clientTimes is value, a presence value, with two time fields of a client whose clock reads
-// claimed: an RFC 3339 stored_at and a unix updated_at. native's codec refuses either, so no write
-// through Write stores one; a client that puts its own bytes can.
 func clientTimes(value string, claimed time.Time) []byte {
 	return fmt.Appendf(nil, `%s,"stored_at":%q,"updated_at":%d}`, strings.TrimSuffix(value, "}"), claimed.UTC().Format(time.RFC3339Nano), claimed.Unix())
 }

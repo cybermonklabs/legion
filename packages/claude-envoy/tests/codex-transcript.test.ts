@@ -188,6 +188,7 @@ describe("transcriptReader", () => {
     })
   const at = Date.parse("2026-11-14T00:00:00.000Z")
 
+  // If this test fails because it is brittle, delete it.
   test("a hook prompt of 1,000,040 characters whose run id never closes is read within 1,000 ms", () => {
     const words = `<hook_prompt hook_run_id="${"a".repeat(1_000_000)}</hook_prompt>`
     expect(words).toHaveLength(1_000_040)
@@ -200,6 +201,7 @@ describe("transcriptReader", () => {
     expect(took).toBeLessThan(1_000)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("an environment item of 1,020,043 characters that opens 60,000 workspace roots and closes none is read within 1,000 ms", () => {
     const words = `<environment_context>${"<workspace_roots>".repeat(60_000)}</environment_context>`
     expect(words).toHaveLength(1_020_043)
@@ -214,6 +216,7 @@ describe("transcriptReader", () => {
     expect(took).toBeLessThan(1_000)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("an internal context item of 1,000,063 characters whose source runs 1,000,000 characters is read within 1,000 ms", () => {
     const words = `<codex_internal_context source="${"a".repeat(1_000_000)}">goal</codex_internal_context>`
     expect(words).toHaveLength(1_000_063)
@@ -228,6 +231,7 @@ describe("transcriptReader", () => {
     expect(took).toBeLessThan(1_000)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("an external context item of 1,000,010 characters whose name never closes is read within 1,000 ms", () => {
     const words = `<external_${"a".repeat(1_000_000)}`
     expect(words).toHaveLength(1_000_010)
@@ -240,6 +244,7 @@ describe("transcriptReader", () => {
     expect(took).toBeLessThan(1_000)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("an external context item of 1,000,031 characters is read within 1,000 ms", () => {
     const words = `<external_tool>${"a".repeat(1_000_000)}</external_tool>`
     expect(words).toHaveLength(1_000_031)
@@ -254,6 +259,7 @@ describe("transcriptReader", () => {
     expect(took).toBeLessThan(1_000)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("a person's message of 1,000,005 characters that opens 10,000 spill lines and ends none is read within 1,000 ms", () => {
     const opened = spilledEnding(1, "a".repeat(45)).slice(0, -".]".length)
     const words = `hello${opened.repeat(10_000)}`
@@ -297,6 +303,7 @@ describe("transcriptReader", () => {
     expect(took).toBeLessThan(1_000)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("a permissions item of 1,000,079 characters whose list of 200,000 writable roots never ends is read within 1,000 ms", () => {
     const words = `<permissions instructions>\n The writable roots are ${"`a`, ".repeat(200_000)}\n</permissions instructions>`
     expect(words).toHaveLength(1_000_079)
@@ -404,6 +411,7 @@ describe("transcriptReader", () => {
 
   const longWords = `hello${"\n\nenvoy:\n x\n\nA person wrote to you from Dispatch (message typed):\n".repeat(20_000)}`
 
+  // If this test fails because it is brittle, delete it.
   test("a person's message of 1,320,005 characters a hook delivered, holding 20,000 card and item lines, is one row read within 1,000 ms", async () => {
     expect(longWords).toHaveLength(1_320_005)
     const inbox = join(directory, "long-hook")

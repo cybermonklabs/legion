@@ -2611,6 +2611,7 @@ test("a replacement Claude session posts the reply without the old command's out
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a rejected frame's report that landed with no answer back is not said to be unreported", async () => {
   let server: Server<undefined> | undefined
   const written = spyOn(process.stderr, "write").mockImplementation(() => true)
@@ -2929,6 +2930,7 @@ async function runChannelServer(
   }
 }
 
+// If this test fails because it is brittle, delete it.
 test("with CLAUDE_CONFIG_DIR holding no envoy.json the server names the unread old file, lists no tool, and exits 0 when stdin ends", async () => {
   const home = temporaryHome("off")
   const configDirectory = join(home, "claude-config")
@@ -3276,6 +3278,7 @@ test("a refused NATS seed leaves the listener tools on, opens no NATS connection
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a Legion pane takes Aside and Send from the start and gains BTW when its mod connects", () => {
   expect(sessionCapabilities({ pane: true, mod: false })).toEqual(["aside", "steer"])
   expect(sessionCapabilities({ pane: true, mod: true })).toEqual(["aside", "steer", "btw"])

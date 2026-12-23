@@ -29,6 +29,7 @@ import { FakeNats, waitFor } from "./channel-session-harness"
 const { appendFile, mkdir, readFile, rename, writeFile } = fs
 const temp = temporaryDirectories("claude-live-history-")
 
+// If this test fails because it is brittle, delete it.
 test("a restart replays a bounded native tail and new turns do not duplicate a mounted view", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
@@ -737,6 +738,7 @@ test("a replay waiting on an old native restore cannot answer after a clear on a
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a fresh Claude session with no transcript answers a watch, probe and replay", async () => {
   const live = running(undefined, SESSION, {
     transcript: { configDir: temp(), sessionId: SESSION },

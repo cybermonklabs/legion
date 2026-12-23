@@ -1,8 +1,3 @@
-/**
- * The accept step both Envoy plugins take before a frame becomes a person's own turn
- * (INFRA-1026): what it asks Dispatch, in what order it records the attempt, and every frame it
- * leaves as the card it was.
- */
 import { afterEach, expect, spyOn, test } from "bun:test";
 import {
   DELIVERY_DUPLICATE_WINDOW_MS,
@@ -41,13 +36,8 @@ const SESSION = "ses_pi";
 const DIRECT = `notifications.agent.${SESSION}`;
 const MESSAGE = "44444444-4444-4444-8444-444444444444";
 
-// The accept step's records of open accepts and settled unaccepted paths are this process's, and
-// `bun test` runs every row in one process: each row starts as a fresh process does.
 afterEach(resetUserTurnAcceptsForTests);
 
-/** One of a person's direct messages to this session, as the listener publishes it: MESSAGE
- *  unless the row names another. `cut` marks the body as the first part of a longer one, which
- *  Dispatch's event cut. */
 function personSends(
   body: string,
   overrides: {
@@ -92,10 +82,6 @@ function personSends(
 
 type AcceptArgs = Parameters<DispatchClient["acceptMessageDelivery"]>;
 
-/** A host as thin as the step allows: the record of handled attempts, the accept route's answer,
- *  and what it was asked, in the order it happened. It holds no reservation a frame could
- *  recover, and retires none. Its frames end once the row calls `endFrame`, which ends their
- *  claims on their attempts' handoffs. */
 function host(
   input: {
     readonly accept?: (...args: AcceptArgs) => unknown;
@@ -104,8 +90,6 @@ function host(
   } = {}
 ) {
   const handled = new Set<string>(input.handledAlready ?? []);
-  /** What a host writing its record from the delivery would write (the Oh My Pi extension's
-   *  transcript entry), so the step is pinned to hand over the attempt it is about to spend. */
   const entries: { readonly attempt: number; readonly message_id: string }[] = [];
   const order: string[] = [];
   const refusals: UserTurnRefusal[] = [];
@@ -147,8 +131,6 @@ function host(
   };
 }
 
-// The attempt is recorded before Dispatch is asked: a frame forged inside the accept's minute
-// finds the attempt spent, whatever the accept answers.
 test("records the attempt before it asks Dispatch, and injects the stored body", async () => {
   const session = host();
   const accepted = await acceptUserTurn({
@@ -208,15 +190,9 @@ test("measures receipt to accept after the handled write and Dispatch setup", as
   }
 });
 
-/** The host's wall clock and monotonic clock as a held frame's accept reads them. */
 const ACCEPT_AT = 1_800_000_000_000;
 const ACCEPT_AT_MONOTONIC = 900_000;
 
-/** A frame's wait before its first accept, each time in milliseconds before that accept: Envoy's
- *  stream stored it `stored` before, this host received it `received` before, on its `delivered`th
- *  delivery, and the host's bridge held this session's lines unanswered without a break from
- *  `held.since` before, until `held.until` before or still at the accept, or held none (`held`
- *  undefined). */
 interface HeldWait {
   readonly stored: number;
   readonly received: number;
@@ -224,12 +200,6 @@ interface HeldWait {
   readonly held: { readonly since: number; readonly until?: number } | undefined;
 }
 
-/**
- * The first accept of a frame that waited `wait`, as a Dispatch that refuses it stale answers: an
- * accept that states why it is late is taken, any other refused `ACCEPT_STALE`, as the attempt was
- * opened as Envoy stored the frame, past the minute. Answers what the step returned and the
- * statement each accept carried ("none" for none).
- */
 async function acceptAfterWait(wait: HeldWait) {
   const statements: string[] = [];
   const session = host({
@@ -270,12 +240,6 @@ async function acceptAfterWait(wait: HeldWait) {
   }
 }
 
-// A person's Send the listener kept back behind the session's window of frames, which lines the
-// bridge held unanswered filled from before Envoy stored the Send, reaches the host on its first
-// delivery after Dispatch's minute: its accept states that it waited behind the bridge's hold, so
-// Dispatch takes it, and it becomes the person's own turn. The hold need run only to the frame's
-// receipt. The same frame with no hold of the bridge's states nothing and keeps its card, as
-// Dispatch refuses it stale.
 test("a frame the listener kept back behind lines the bridge held from its store states the hold and becomes the person's turn", async () => {
   for (const held of [{ since: 125_000 }, { since: 125_000, until: 500 }]) {
     const kept = await acceptAfterWait({ stored: 115_000, received: 1_000, delivered: 1, held });
@@ -298,8 +262,6 @@ test("a frame the listener kept back behind lines the bridge held from its store
   expect(unheld.refusals).toEqual(["failed"]);
 });
 
-// A frame the host received inside Dispatch's minute and held behind the bridge's hold from then
-// until its accept past that minute states the hold too, on any delivery.
 test("a frame received within the minute and held behind the bridge past it states the hold", async () => {
   const held = await acceptAfterWait({
     stored: 75_000,
@@ -311,22 +273,13 @@ test("a frame received within the minute and held behind the bridge past it stat
   expect(held.accepted).toMatchObject({ turn: { body: "Ship it.", messageId: MESSAGE } });
 });
 
-// A copy delivered before, received past the minute, may have reached a host already, and a wait
-// with a gap in the bridge's hold may have waited for another cause: neither states the hold, and
-// each keeps its card, as Dispatch refuses it stale.
 test("a late copy, or a wait the bridge's hold does not cover, states nothing and keeps its card", async () => {
   for (const wait of [
-    // Delivered before, and received past the minute.
     { stored: 115_000, received: 1_000, delivered: 2, held: { since: 125_000 } },
-    // The hold began after Envoy stored the frame.
     { stored: 115_000, received: 1_000, delivered: 1, held: { since: 100_000 } },
-    // The hold began after the host received the frame.
     { stored: 115_000, received: 1_000, delivered: 1, held: { since: 500 } },
-    // The hold ended before the host received the frame.
     { stored: 115_000, received: 1_000, delivered: 1, held: { since: 125_000, until: 2_000 } },
-    // Received within the minute, and the hold began after that receipt.
     { stored: 75_000, received: 70_000, delivered: 2, held: { since: 60_000 } },
-    // Received within the minute, and the hold ended before the accept.
     { stored: 75_000, received: 70_000, delivered: 2, held: { since: 80_000, until: 1_000 } },
   ]) {
     const late = await acceptAfterWait(wait);
@@ -368,8 +321,6 @@ test("does not ask Dispatch to accept when the recipient moves during configurat
   expect(client.order).toEqual([]);
 });
 
-// The route answers 404 for a transient database error too, so forgetting the attempt would let
-// a later forged frame spend it: the record stands whatever the accept answers.
 test("keeps the record and rejects the handoff when acceptance fails unresolved", async () => {
   const session = host({
     accept: () => {
@@ -403,8 +354,6 @@ test("an attempt this session already handled is never accepted twice", async ()
   expect(session.refusals.map((refusal) => refusal.reason)).toEqual(["handled"]);
 });
 
-// The accept's answer is JSON off the network: one without the stored body injects nothing, and
-// the frame's own text is never the turn.
 test("an accept answering without the stored body defers the frame instead of keeping a card", async () => {
   const session = host({ accept: () => ({ message_id: MESSAGE }) });
   await expect(
@@ -416,9 +365,6 @@ test("an accept answering without the stored body defers the frame instead of ke
   expect(session.order).toEqual([`handle:${MESSAGE}#1`, `accept:${MESSAGE}#1`, "warn:no-body"]);
 });
 
-// An accept Dispatch recorded and gave no copy of its answer for is no failure: the accept was
-// made, and only the stored body a turn is made of is missing. Its reason says so, so the host
-// says the accept was recorded and why no turn follows, never that Dispatch did not accept it.
 test("an accept that landed with no answer defers the frame under its own reason", async () => {
   for (const landed of [
     new DispatchWriteLandedError(IDEMPOTENCY_KEY_COMMITTED, 409, "POST", "https://dispatch.test"),
@@ -441,7 +387,6 @@ test("an accept that landed with no answer defers the frame under its own reason
   }
 });
 
-// A BTW is a side turn, never the session's own, so no attempt of one is ever spent.
 test("a frame no person's direct Send or Aside could be is never recorded or accepted", async () => {
   const session = host();
   const accepted = await acceptUserTurn({
@@ -454,13 +399,9 @@ test("a frame no person's direct Send or Aside could be is never recorded or acc
   expect([...session.recorded]).toEqual([]);
 });
 
-// An issue message's flow replies on its issue, so it keeps its envelope: no attempt of one is
-// spent, and Dispatch is never asked to accept it. It is the one kind of message its author can
-// edit or delete, so no turn this step makes is ever the text of a post its author withdrew.
 test("a person's message on an issue is never recorded or accepted, and keeps its card", async () => {
   const session = host();
   const rendered = renderInbound(personSends("Ship it?", { issueKey: "INFRA-7" }), SESSION, DIRECT);
-  // The frame is the delivery a direct Send is, a person's steer, in all but its issue key.
   expect(rendered.delivery).toMatchObject({
     resource: "message",
     id: MESSAGE,
@@ -478,8 +419,6 @@ test("a person's message on an issue is never recorded or accepted, and keeps it
   expect(session.refusals).toEqual([]);
 });
 
-// Dispatch not being configured is no refusal: there is nothing to accept with. The attempt is
-// recorded all the same, since this session has handled it as a card.
 test("a session with no Dispatch records the attempt and keeps the card without a word", async () => {
   const session = host({ dispatch: async () => undefined });
   const accepted = await acceptUserTurn({
@@ -573,8 +512,6 @@ test("a positive server receipt or stored reply prevents another native handoff"
       rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
     });
     expect(accepted?.receipt).toBe(outcome.write_receipt === "written" ? "written" : "settled");
-    // The host settles such an attempt and hands nothing over, and its frame ends, which ends
-    // the frame's claim.
     session.endFrame();
   }
 });
@@ -614,11 +551,6 @@ test("a final accept refusal drops only its reservation and a forged repeat stay
   }
 });
 
-// Under Oh My Pi, the client that asks for the accept can be another copy of `dispatch-http.ts` than
-// the one this module imports: the extension's import of it carries the loader's `?mtime=` query,
-// and this package's import does not (`moduleCopy`). Its firm refusal still keeps the card: the
-// accept answers no turn and leaves nothing unresolved, which the host would send back to the
-// listener as a nak.
 test("a final accept refusal made by another copy of the client's module keeps the card and leaves nothing unresolved", async () => {
   const other = await moduleCopy<typeof DispatchHttp>(
     Bun.resolveSync("@legion/envoy-client/dispatch-http", import.meta.dir),
@@ -683,8 +615,6 @@ test("an ambiguous accept 404 stays recoverable until the recovery route proves 
     },
     retireReservation,
   }).catch((error: unknown) => error);
-  // A pass that comes while this process's accept of the attempt is open waits for it, asking
-  // Dispatch nothing, and its step reads the reservation once that accept has ended.
   let refusal: Error = new DispatchProxyRefusalError("MESSAGE_NOT_FOUND", 404, "proxy");
   let recoveries = 0;
   let accepts = 0;
@@ -1036,8 +966,6 @@ for (const stage of ["no Dispatch", "configuration", "recipient", "token refusal
   });
 }
 
-// A server without write receipts leaves no receipt to recover, so its answer retires the
-// reservation: a failure to record that is this session's own, and leaves the frame unresolved.
 test("local receipt persistence cannot turn an accepted or recovered turn into a final refusal", async () => {
   for (const recovering of [false, true]) {
     const key = `${MESSAGE}#1`;
@@ -1181,7 +1109,6 @@ test("a reservation whose bounded handled marker was pruned still uses recovery,
   expect(session.entries).toEqual([{ attempt: 1, message_id: MESSAGE }]);
 });
 
-/** Dispatch's answer to a recovery when this session holds no acceptance of the attempt. */
 function noAcceptance(): DispatchServiceError {
   return new DispatchServiceError(
     "RECOVER_NO_ACCEPTANCE",
@@ -1190,7 +1117,6 @@ function noAcceptance(): DispatchServiceError {
   );
 }
 
-/** An accept's 200 for `message`: its stored body, unwritten unless `outcome` says more. */
 function acceptedAnswer(message: string, outcome: Record<string, unknown> = {}) {
   return {
     message_id: message,
@@ -1201,9 +1127,6 @@ function acceptedAnswer(message: string, outcome: Record<string, unknown> = {}) 
   };
 }
 
-/** A host's reservations in memory: a key stays in `reserved` until a receipt confirms it
- *  (`confirmed`), or a final refusal or a legacy answer retires it (`retired`). No row that uses
- *  it has native evidence. */
 function memoryReservations(keys: readonly string[]) {
   const reserved = new Set(keys);
   const confirmed: string[] = [];
@@ -1224,13 +1147,6 @@ function memoryReservations(keys: readonly string[]) {
   return { confirmed, reserved, retired, state };
 }
 
-/**
- * A session that reserved attempt 1 of `message` before a restart, so no accept of it is open in
- * this process, against a Dispatch whose recovery and accept answer as the row says (a throw is
- * the refusal). `recover` runs a recovery pass and `frame` takes a redelivered frame of the
- * attempt; `calls` holds each request either made, in order, and `acceptedWith` what each accept
- * asked as and the receipt it asked for.
- */
 function reservedSession(input: {
   readonly message: string;
   readonly recover: () => unknown;
@@ -1301,11 +1217,6 @@ function reservedSession(input: {
   };
 }
 
-// A recovery pass that comes while this process's accept of the attempt is open waits behind it
-// on the attempt's owner and asks Dispatch nothing meanwhile, whatever `/recover` would answer:
-// Dispatch's 200 once the accept committed, or its "no acceptance" before. Once the accept has
-// answered, the step finds the attempt accepted for its frame and leaves it: no `/recover`, no
-// accept and no handoff of its own.
 for (const recovered of ["200", "RECOVER_NO_ACCEPTANCE"] as const) {
   test(`a recovery pass while a frame's accept is open waits for it and leaves the accepted attempt to that frame (/recover would answer ${recovered})`, async () => {
     const key = `${MESSAGE}#1`;
@@ -1359,7 +1270,6 @@ for (const recovered of ["200", "RECOVER_NO_ACCEPTANCE"] as const) {
           waited.push(step.ended);
         },
       });
-      // The pass returned with its step still waiting, and asked Dispatch nothing.
       expect(waited).toHaveLength(1);
       expect(calls).toEqual(["accept"]);
     } finally {
@@ -1378,9 +1288,7 @@ for (const recovered of ["200", "RECOVER_NO_ACCEPTANCE"] as const) {
 
 test("with no accept of its attempt open, a pass makes one ordinary accept and settles its 200 as a recovery's", async () => {
   for (const [answer, recovery, settled] of [
-    // A host that hands an unwritten turn off gets it once.
     [{}, "handoff", "handed off"],
-    // A host that writes no turn itself waits for native evidence.
     [{}, "native-only", "kept"],
     [{ write_receipt: "written" }, "native-only", "confirmed"],
     [{ answered: true }, "native-only", "confirmed"],
@@ -1435,9 +1343,6 @@ test("a final refusal of that accept retires the reservation for good; any other
   }
 });
 
-/** A host's record of a Stop's withdrawal of attempt 1 of `message`, reserved in `reservations`,
- *  whose answer is owed at once while `owed` says so and otherwise only after the Stop's window,
- *  until a posted reply confirms the reservation. `calls` hears each reply it posts. */
 function withdrawalRecord(
   message: string,
   reservations: { readonly confirmed: readonly string[]; readonly state: UserTurnReservations },
@@ -1459,14 +1364,6 @@ function withdrawalRecord(
   };
 }
 
-// A Stop withdrew attempt 1 and its answer never reached Dispatch, which finds no acceptance of
-// the attempt. Dispatch refuses the unaccepted path's accept as stale (`ACCEPT_STALE`): no session
-// holds the attempt accepted or ever can, and Dispatch shows the Send as it last did. The
-// reservation stays, also while the withdrawal's answer is not owed yet, and once it is owed a
-// pass or a frame posts the Stop's error reply on the attempt, once, and confirms the
-// reservation. Dispatch's refusal for another attempt of the message (`ACCEPT_ALREADY_ACCEPTED`)
-// names another owner: it retires the reservation, nothing is posted, and a frame reports the
-// refusal once, as a failed accept.
 test("a stale refusal of a withdrawn attempt's unaccepted-path accept keeps its reservation until the Stop's error reply posts, and a refusal naming another attempt retires it with no reply", async () => {
   for (const entry of ["pass", "frame"] as const) {
     for (const refusal of ["ACCEPT_STALE", "ACCEPT_ALREADY_ACCEPTED"] as const) {
@@ -1544,10 +1441,6 @@ test("a stale refusal of a withdrawn attempt's unaccepted-path accept keeps its 
   }
 });
 
-// A frame of the attempt that comes back while this process's accept of it is open waits behind
-// that accept on the attempt's owner, asking Dispatch nothing. Once the accept has answered, the
-// attempt is the first frame's to hand over, and the second leaves it alone: it rejects as
-// unresolved, so the listener sends it again, with no request and no warning of its own.
 test("a frame of an attempt whose accept is open in this process waits for that accept and leaves the accepted attempt to its frame", async () => {
   const accepting = Promise.withResolvers<void>();
   const answered = Promise.withResolvers<void>();
@@ -1592,8 +1485,6 @@ test("a frame of an attempt whose accept is open in this process waits for that 
   session.endFrame();
 });
 
-// A frame of a reserved attempt that arrives while a recovery pass's step holds the attempt waits
-// for that step, asking Dispatch nothing, and recovers the attempt once the step has ended.
 test("a frame that arrives while a recovery pass's step holds its attempt waits for the step, then recovers the attempt", async () => {
   const message = crypto.randomUUID();
   const recovering = Promise.withResolvers<void>();
@@ -1629,9 +1520,6 @@ test("a frame that arrives while a recovery pass's step holds its attempt waits 
   expect(session.warnings).toEqual([]);
 });
 
-// A pass that runs while an earlier pass's step holds an attempt queues its own step behind it,
-// and that step reads the state the earlier one left: an attempt it settled asks Dispatch nothing
-// more.
 test("a recovery pass that overlaps another queues on the attempt and reads the state the earlier step left", async () => {
   const message = crypto.randomUUID();
   const recovering = Promise.withResolvers<void>();
@@ -1706,7 +1594,6 @@ test("a frame recovering an attempt Dispatch holds no acceptance of, with none o
       expect(session.retired).toEqual([session.key]);
       expect(session.refusals.map(({ reason }) => reason)).toEqual(["failed"]);
     } else {
-      // A token refusal keeps a card only on a first try, and this accept is recovery's.
       expect(result).toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
       expect((result as Error).cause).toBe(token);
       expect([...session.reserved]).toEqual([session.key]);
@@ -1743,8 +1630,6 @@ test("Dispatch's word that another attempt of the message was accepted retires a
   expect(redelivered.refusals.map(({ reason }) => reason)).toEqual(["failed"]);
 });
 
-// Dispatch's final refusal is final whatever this session's record of it does: a reservation the
-// session cannot retire changes neither the frame's card nor what a recovery pass reports.
 test("a final recovery refusal keeps the frame's card, and a pass reports it, when the reservation cannot be retired", async () => {
   const key = `${MESSAGE}#1`;
   const failure = new Error("the receipt file could not be written");
@@ -1803,10 +1688,6 @@ test("a final recovery refusal keeps the frame's card, and a pass reports it, wh
   expect(calls).toEqual(["recover", "recover"]);
 });
 
-// A server without write receipts leaves no receipt to recover, so a pass retires the reservation
-// its legacy answer names, and that one alone, with no confirmation, handoff or reply for it. A
-// retirement the host cannot save leaves the reservation in place and is reported, so the next
-// pass asks again and retires it once the host can.
 test("a recovery pass retires only a legacy answer's own reservation, and keeps it while the host cannot save the retirement", async () => {
   const legacy = crypto.randomUUID();
   const written = crypto.randomUUID();
@@ -1849,7 +1730,6 @@ test("a recovery pass retires only a legacy answer's own reservation, and keeps 
           handoffs.push(accepted.turn.messageId);
         },
       },
-      // A host with a Stop that withdrew neither attempt: any reply here is one the pass made.
       withdrawals: {
         withdrawn: () => false,
         now: () => 0,
@@ -1899,8 +1779,6 @@ test("once its unaccepted path is settled, neither heartbeat passes nor a frame 
       },
     });
     for (let pass = 0; pass < 4; pass++) await session.recover();
-    // A transient failure settles nothing, so the pass after it asks for recovery again. The
-    // settled path's reservation still waits for native evidence, and no later pass asks.
     const settling = firstAcceptFails
       ? ["recover", "accept", "recover", "accept"]
       : ["recover", "accept"];
@@ -1965,7 +1843,6 @@ test("a settled unaccepted path still confirms its native write, retrying a fail
     });
   await pass();
   expect(calls).toEqual(["recover", "accept"]);
-  // The redelivered frame writes the Send natively; its first confirmation is lost.
   native = true;
   await pass();
   expect(calls).toEqual(["recover", "accept", "written"]);
@@ -2014,18 +1891,8 @@ test("a queued recovery reads the required running-command predicate only under 
   expect([...reservations.reserved]).toEqual([key]);
 });
 
-/** When Dispatch stored MESSAGE and opened its attempt 1, as its thread shows it. */
 const CREATED_AT = "2026-12-15T12:11:10.405741Z";
 
-/** Dispatch as a frame of an attempt this session already handled finds it after a release that
- *  asked for no write receipts accepted the attempt (`legacy`), after a release with write
- *  receipts accepted it (`receipt`), or with no acceptance at all (`none`). Recovery runs the
- *  request's recipient check before it asks (`beforeFirstSend`), and fails with `recoverFails`
- *  where the row gives one, or answers with `answer` over the acceptance's fields; an accept answers
- *  with that acceptance too where `acceptRepeats`, as Dispatch answers a repeat accept of this
- *  session's acceptance. Its thread of the message, stored and its attempt opened at `createdAt`,
- *  shows `attempt` and `replies`, or `deliveries` in place of the attempt, unless `threadFails`.
- *  `order` hears each request: the host's own list. */
 function handledDispatch(
   order: string[],
   input: {
@@ -2102,7 +1969,6 @@ function handledDispatch(
     }) as unknown as DispatchClient;
 }
 
-/** The moved-Send reply a closing relay of this session posted on MESSAGE's attempt 1. */
 const movedReply = {
   id: "moved-reply",
   author: { id: SESSION, kind: "session" },
@@ -2110,24 +1976,14 @@ const movedReply = {
   in_reply_to: MESSAGE,
 };
 
-/** The host's word that a release before write receipts handled MESSAGE's attempt 1, and no other
- *  attempt (`HandledSendRecovery.handledBeforeReceipts`). */
 const handledBeforeReceipts = (key: string): boolean => key === `${MESSAGE}#1`;
 
-/** The host's record of attempts handled before receipts, which no frame of a row that gives it
- *  writes (`HandledSendRecovery.recordBeforeReceipts`): Dispatch answers each such row's accept
- *  with no acceptance a release before write receipts made. */
 const recordBeforeReceipts = async (key: string): Promise<void> => {
   throw new Error(`a frame recorded ${key} handled before receipts`);
 };
 
-/** The host's read that its record holds no row of the Send's words (`HandledSendRecovery.words`). */
 const noRowOfWords = async (): Promise<HandledSendWords> => "absent";
 
-/** Holds what a frame of MESSAGE's attempt 1 came to, `accepted`, and what its host did, `order`,
- *  to the rule for a handled attempt an earlier release accepted where the host's record of its
- *  words answered `words`: no row of them makes the person's turn, from recovery alone, and a row
- *  of them makes it one that cannot be told, with no turn and no card. */
 function expectHandledOutcome(words: "absent" | "row", accepted: unknown, order: string[]): void {
   if (words === "absent") {
     expect(accepted).toMatchObject({
@@ -2142,14 +1998,6 @@ function expectHandledOutcome(words: "absent" | "row", accepted: unknown, order:
 
 const HANDLED_WORDS = ["absent", "row"] as const;
 
-// An earlier release, beside a bridge that kept no journal, records each attempt handled before
-// it accepts, and posts the moved-Send reply for a frame its closing relay never handed over: the
-// frame that comes back to the restarted session is of a Send that never reached the host. It is
-// taken from Dispatch's existing acceptance, which recovery reads, and never from an accept. A
-// later process of that release may have shown the frame as a card since, so the host's own
-// record of the words decides too, from Dispatch's time of the message. A row of the words is
-// tied to the Send by nothing but its words, so it can be another input that said the same: the
-// Send is then one that cannot be told, and goes neither as the turn nor as the card.
 test("a handled attempt an earlier release accepted and answered only with this session's moved-Send reply becomes the person's turn, from recovery alone, where the host holds no row of its words, and cannot be told where a row holds them", async () => {
   for (const words of HANDLED_WORDS) {
     const asked: unknown[] = [];
@@ -2177,10 +2025,6 @@ test("a handled attempt an earlier release accepted and answered only with this 
   }
 });
 
-// A frame can come back once the Send ran, as its turn or as its card: the host's record of the
-// words then holds a row the host recorded delivered as the message, which more than the words ties
-// to the Send. Whether Dispatch names this session's moved-Send reply or no answer, the frame is
-// taken as it stands: no turn, no card, and nothing for the host to post.
 test("a handled attempt an earlier release accepted, answered only with this session's moved-Send reply or not at all, is taken as it stands where the host recorded its Send delivered", async () => {
   for (const answer of [{ attempt: { reply_id: movedReply.id }, replies: [movedReply] }, {}]) {
     const session = host({ handledAlready: [`${MESSAGE}#1`] });
@@ -2201,8 +2045,6 @@ test("a handled attempt an earlier release accepted, answered only with this ses
   }
 });
 
-// With no answer at all, the earlier process may have handed the Send over before it died, so the
-// host's own record decides, from Dispatch's time of the message.
 test("a handled attempt an earlier release accepted that Dispatch holds no answer of becomes the turn where the host holds no row of its words, and cannot be told where a row holds them", async () => {
   for (const words of HANDLED_WORDS) {
     const asked: unknown[] = [];
@@ -2226,12 +2068,6 @@ test("a handled attempt an earlier release accepted that Dispatch holds no answe
   }
 });
 
-// Where the host's record of the words cannot be read, a card could show the Send a second time,
-// since a later process of the earlier release may have shown it, or the process that accepted it
-// handed it over before it died, and nothing yet tells whether it never reached the host.
-// So the frame stays unresolved, with no card and no turn, and the listener brings it again. The
-// first read that succeeds decides it: no row of the words makes the person's turn, from recovery
-// alone, and a row of them makes it one that cannot be told.
 test("a handled attempt an earlier release accepted and answered only with this session's moved-Send reply, or not at all, stays unresolved while the host cannot read its record of the words, and the first good read decides it", async () => {
   for (const answer of [
     { attempt: { reply_id: movedReply.id }, replies: [movedReply] },
@@ -2270,9 +2106,6 @@ test("a handled attempt an earlier release accepted and answered only with this 
   }
 });
 
-// Dispatch's event cuts a long body to its first part, and an earlier release's card of it holds
-// that part alone. The host's record is read for the whole body Dispatch stored, never the
-// frame's cut one, and a row the host finds of it makes the Send one that cannot be told.
 test("a handled attempt whose frame carries a cut body is read in the host's record by the whole body Dispatch stored, and a row of it makes the Send one that cannot be told", async () => {
   const asked: unknown[] = [];
   const session = host({ handledAlready: [`${MESSAGE}#1`] });
@@ -2298,9 +2131,6 @@ test("a handled attempt whose frame carries a cut body is read in the host's rec
   expectHandledOutcome("row", accepted, session.order);
 });
 
-// The cannot-tell reply that answered an earlier frame of the attempt keeps its state at
-// Dispatch, which stores only its reason: a later frame of the attempt cannot be told either,
-// whatever the host's record holds, and goes neither as the turn nor as the card.
 test("a handled attempt Dispatch holds answered with the cannot-tell reason cannot be told, and the host's record is not read", async () => {
   const asked: unknown[] = [];
   const session = host({ handledAlready: [`${MESSAGE}#1`] });
@@ -2325,9 +2155,6 @@ test("a handled attempt Dispatch holds answered with the cannot-tell reason cann
   expectHandledOutcome("row", accepted, session.order);
 });
 
-/** A frame of MESSAGE's attempt 1, which an earlier release recorded handled, on a fresh host
- *  whose Dispatch is `dispatch` over the host's request list, whose record of the Send's words
- *  answers `words`, and whose recipient check is `checkRecipient` where the row gives one. */
 function handledFrame(
   dispatch: (order: string[]) => () => Promise<DispatchClient | undefined>,
   options: {
@@ -2350,21 +2177,14 @@ function handledFrame(
   return { frame, session };
 }
 
-/** Dispatch holding this session's acceptance of MESSAGE's attempt 1 without a write receipt, as
- *  `input` changes what it answers (`handledDispatch`). */
 const legacy =
   (input: Omit<Parameters<typeof handledDispatch>[1], "acceptance"> = {}) =>
   (order: string[]) =>
     handledDispatch(order, { acceptance: "legacy", ...input });
 
-/** The host steps that hand the Send over or keep its card: an accept, or the note of a card. */
 const handedOrCarded = (order: readonly string[]): string[] =>
   order.filter((step) => step.startsWith("accept:") || step === "warn:handled");
 
-// Where Dispatch cannot be read, answers in a way that says nothing of this attempt, or the host's
-// record of the words fails to answer, nothing tells whether the Send reached the host, and a card
-// could show it a second time. The frame stays undecided, with no card and no turn, so the
-// listener brings it again.
 test.each([
   [
     "Dispatch's client cannot be made",
@@ -2420,10 +2240,6 @@ test.each([
   }
 );
 
-// Dispatch's refusal of the recovery tells what became of the Send where it names another attempt
-// of the message accepted, which runs the Send on its own path, or a message that does not exist:
-// the Send runs in no form here, and the refusal is said. A refusal of this session's recovery
-// tells nothing of the Send, so the frame stays undecided.
 test.each([
   ["ACCEPT_ALREADY_ACCEPTED", 409, "settled"],
   ["MESSAGE_NOT_FOUND", 404, "settled"],
@@ -2445,10 +2261,6 @@ test.each([
   }
 );
 
-// Dispatch's record shows the attempt's outcome already reached the person: a withdrawal or a
-// failure told them the Send did not run, a reply answered it, or a release with write receipts
-// accepted it, which may have written it. The Send runs in no form here, neither as the turn nor
-// as a card, and nothing more is asked.
 test.each([
   ["a Stop withdrew it", legacy({ attempt: { withdrawn_at: "2026-12-15T12:11:12Z" } }), true],
   ["it failed", legacy({ attempt: { state: "failed", error: "the session never took it" } }), true],
@@ -2490,9 +2302,6 @@ test.each([
   }
 );
 
-// A card is what runs where the Send is a card's to run: an acceptance Dispatch records as no user
-// turn, a Send the host's record can match nothing of, and a session with no Dispatch, which has no
-// read that could ever decide the frame.
 test.each([
   [
     "Dispatch's acceptance is no user turn",
@@ -2517,12 +2326,6 @@ test.each([
   }
 );
 
-/** A frame of MESSAGE's attempt 1 on `session`, whose record holds no attempt handled, as a new
- *  pod's whose record died with the old pod's disk: Dispatch answers its first accept with an
- *  earlier release's acceptance, made without a write receipt (`handledDispatch` over `input`, with
- *  `acceptRepeats`), the host's record of the attempts handled before receipts is `beforeReceipts`,
- *  which `session`'s order hears each record of, and its record of the Send's words answers
- *  `words`. */
 function newPodFrame(
   input: Omit<Parameters<typeof handledDispatch>[1], "acceptance" | "acceptRepeats"> & {
     readonly acceptance?: "legacy" | "receipt";
@@ -2544,9 +2347,6 @@ function newPodFrame(
   return { frame, session, beforeReceipts };
 }
 
-/** A host's read of what reached it whose record of the attempts handled before receipts is
- *  `beforeReceipts`, saving each record in it and telling `order`, and whose record of the Send's
- *  words answers `words`. */
 function recordedBeforeReceipts(
   order: string[],
   beforeReceipts: Set<string>,
@@ -2562,21 +2362,13 @@ function recordedBeforeReceipts(
   };
 }
 
-/** Dispatch's thread showing MESSAGE's attempt 1 answered by this session's moved-Send reply. */
 const ownMovedReply = { attempt: { reply_id: movedReply.id }, replies: [movedReply] };
 
-/** The person's turn of MESSAGE, from the body Dispatch stored, with no write receipt to post. */
 const storedTurn = {
   receipt: "legacy",
   turn: { body: "stored words", messageId: MESSAGE, mode: "steer" },
 };
 
-// A pod replacement takes the host's record of handled attempts with the old pod's disk, so the new
-// pod makes a first accept of a Send an earlier release accepted, and Dispatch answers it with that
-// acceptance, which names this session's moved-Send reply. That reply says only that the relay
-// closed before the host had the Send, so it settles nothing: the host records the attempt handled
-// before receipts, and Dispatch's thread and the host's record of the words decide, as for a frame
-// of an attempt that release handled.
 test("a first accept Dispatch answers with an earlier release's acceptance naming this session's moved-Send reply makes the person's turn where the host holds no row of its words, and cannot be told where a row holds them", async () => {
   for (const words of HANDLED_WORDS) {
     const asked: unknown[] = [];
@@ -2600,9 +2392,6 @@ test("a first accept Dispatch answers with an earlier release's acceptance namin
   }
 });
 
-// An answer the person has read, another session's moved-Send reply or this session's own reply,
-// settles the attempt as the accept's answer says, and so does a reply on an acceptance with a
-// write receipt, which a release with write receipts made and may have written: none runs again.
 test.each([
   [
     "another session's moved-Send reply answered it",
@@ -2636,8 +2425,6 @@ test.each([
   }
 );
 
-// A host that reads no record of what reached it has nothing to decide such a frame by: the
-// accept's answer settles it, as it settles every answer that names a reply.
 test("a first accept Dispatch answers with an earlier release's acceptance naming this session's moved-Send reply settles where the host reads no record of what reached it", async () => {
   const session = host();
   const accepted = await acceptUserTurn({
@@ -2654,10 +2441,6 @@ test("a first accept Dispatch answers with an earlier release's acceptance namin
   expect(session.order).toEqual([`handle:${MESSAGE}#1`, `accept:${MESSAGE}#1`]);
 });
 
-// Where Dispatch's thread or the host's record of the words cannot be read, nothing tells whether
-// the Send reached the host: the frame stays undecided, with no card and no turn. The host holds
-// the attempt handled before receipts and no reservation of it, also after a restart, so the next
-// frame recovers Dispatch's acceptance and reads both again, and the first good read decides it.
 test.each([
   ["Dispatch's thread cannot be read", { threadFails: true as const }, noRowOfWords],
   [
@@ -2679,7 +2462,6 @@ test.each([
     ]);
     expect(session.refusals).toEqual([]);
 
-    // A restarted process starts this module's records afresh, and keeps the host's.
     resetUserTurnAcceptsForTests();
     session.order.splice(0);
     const next = newPodFrame(ownMovedReply, noRowOfWords, session, beforeReceipts);
@@ -2688,9 +2470,6 @@ test.each([
   }
 );
 
-/** A host's reservation of MESSAGE's attempt 1 whose accept never decided it, as an accept whose
- *  answer was lost leaves it, for a recovery pass: what the pass retires, confirms and settles as
- *  the host's native write (`settled`), and whether the host holds that write (`native`). */
 function lostAcceptReservation(native = false) {
   const key = `${MESSAGE}#1`;
   const reserved = new Set([key]);
@@ -2714,9 +2493,6 @@ function lostAcceptReservation(native = false) {
   return { key, state, ended };
 }
 
-/** A recovery pass over `state` as SESSION, beside Dispatch holding the earlier release's
- *  acceptance of MESSAGE's attempt 1 named by this session's moved-Send reply, with `options` over
- *  it. A failure of its step fails the row. */
 function passOverLostAccept(
   state: UserTurnReservations,
   order: string[],
@@ -2735,11 +2511,6 @@ function passOverLostAccept(
   });
 }
 
-// A reservation whose first accept never decided the Send, as an accept whose answer was lost
-// leaves it, can reach a recovery pass before its frame comes back. Dispatch answers the pass with
-// the earlier release's acceptance, which names this session's moved-Send reply, and no step hands
-// a Send to the host as the person's turn: the pass records the attempt handled before receipts
-// and retires the reservation, and the frame, when it comes back, makes the person's turn.
 test("a recovery pass Dispatch answers with an earlier release's acceptance naming this session's moved-Send reply leaves the Send to its frame, which makes the person's turn", async () => {
   const { key, state, ended } = lostAcceptReservation();
   const session = host({ handledAlready: [key] });
@@ -2763,9 +2534,6 @@ test("a recovery pass Dispatch answers with an earlier release's acceptance nami
   expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
 });
 
-// The pass settles such an answer as any reply's where the host decides no frame by what reached
-// it (no record of attempts handled before receipts), where the host holds the Send's own native
-// write, so it reached the host, and where a Stop withdrew it, which never runs.
 test.each([
   ["the host records no attempt handled before receipts", false, false, "confirmed"],
   ["the host holds the Send's native write", true, true, "settled"],
@@ -2806,10 +2574,6 @@ test.each([
   }
 );
 
-// A recipient check that fails proves the frame is no longer this session's to hand over: its
-// relay closed, or the session moved to another id. The frame runs in no form here, the host is
-// told why, and the check's own error goes back to the host, which returns the frame to whoever
-// takes it next.
 test.each([
   ["before Dispatch is asked", 1, legacy()],
   ["once Dispatch's client is made", 2, legacy()],
@@ -2843,13 +2607,6 @@ test.each([
   }
 );
 
-/** Dispatch after a release before write receipts recorded MESSAGE's attempt 1 handled and never
- *  accepted it, as a stop between the two leaves it: recovery finds no acceptance, and its thread
- *  shows the attempt this session's, never accepted and unanswered, but as `attempt` changes it,
- *  or `deliveries` in place of the attempt, with the stored body "stored words", stored at
- *  `createdAt`, except that `threadFails` says whether a read of it fails. An accept answers
- *  `accept`, or else the stored body with the write receipt pending; `accepts` hears each accept's
- *  options. `order` hears each request. */
 function unacceptedDispatch(
   order: string[],
   input: {
@@ -2914,15 +2671,6 @@ function unacceptedDispatch(
     }) as unknown as DispatchClient;
 }
 
-// A release before write receipts records an attempt handled before it accepts it, so a stop
-// between the two leaves a Send it never accepted and never showed, and the frame a restart brings
-// back is of that Send. Where Dispatch shows the attempt this session's, never accepted and
-// unanswered, and the host's record holds no row of its words, the frame makes the one accept such
-// an attempt gets: the attempt is recorded again, which saves its reservation, and the accept asks
-// for the write receipt and the handoff record and states that the earlier release recorded the
-// attempt handled, so Dispatch takes it past its minute. Its turn is the stored body, the person's
-// own. A row of its words, or a card's row naming its message, makes it one that cannot be told:
-// nothing is accepted and nothing is handed over.
 test("a handled attempt Dispatch holds never accepted and unanswered becomes the person's turn from one accept that states it was handled, where the host holds no row of its words, and cannot be told where a row holds them", async () => {
   for (const words of ["absent", "row"] as const) {
     const asked: unknown[] = [];
@@ -2970,11 +2718,6 @@ test("a handled attempt Dispatch holds never accepted and unanswered becomes the
   }
 });
 
-// A late first accept states why it comes late, and Dispatch can fail it without committing it, as
-// a 503 does: the frame stays unresolved and keeps its reservation. The ordinary accept a retry
-// makes once Dispatch holds no acceptance, from a redelivered frame or from a recovery pass, states
-// the same reason, which the host saved with the reservation, so Dispatch takes it past its minute
-// as it would have taken the first, and the Send becomes the person's turn, never a card.
 for (const reason of ["behind_bridge_hold", "before_receipts"] as const) {
   for (const retry of ["a redelivered frame", "a recovery pass"] as const) {
     test(`a late first accept stating ${reason} that Dispatch fails uncommitted states it again on ${retry}'s accept, and the Send becomes the person's turn`, async () => {
@@ -2998,7 +2741,6 @@ for (const reason of ["behind_bridge_hold", "before_receipts"] as const) {
         },
       });
       const session = host({ handledAlready: reason === "before_receipts" ? [key] : [] });
-      /** The host's reservations, each with the reason its first accept stated for coming late. */
       const reserved = new Map<string, LateAcceptReason | undefined>();
       const reservations = {
         canRecover: (attempt: string) => reserved.has(attempt),
@@ -3084,11 +2826,6 @@ for (const reason of ["behind_bridge_hold", "before_receipts"] as const) {
   }
 }
 
-// Where the host's record of the words cannot be read, whether the host has the Send stays
-// undecided: the frame neither becomes the turn nor keeps its card, but stays unresolved, so the
-// listener brings it again, and nothing is accepted. A redelivery reads again, and the first read
-// that succeeds decides it: no row of the words makes the person's turn, a row of them makes it one
-// that cannot be told.
 test("a handled attempt Dispatch holds never accepted stays unresolved while the host cannot read its record of the words, and the first good read decides it", async () => {
   for (const decided of ["absent", "row"] as const) {
     const reads: HandledSendWords[] = ["unread", decided];
@@ -3129,13 +2866,6 @@ test("a handled attempt Dispatch holds never accepted stays unresolved while the
   }
 });
 
-// An attempt Dispatch's thread shows withdrawn, failed or answered reached the person's view: it
-// runs in no form here. One Dispatch shows another session's is not this session's to run: it runs
-// in no form either, and the host is told why. One the thread shows accepted since recovery asked,
-// shows no attempt of, or gives no time, tells nothing yet: the frame stays undecided, and its next
-// frame recovers again. A Send the host's record can match nothing of keeps its card, and one
-// answered with the cannot-tell reason cannot be told, as a later frame of a Send that got that
-// reply.
 test.each([
   ["the host's record can match nothing of the Send", {}, "card", true],
   [
@@ -3200,9 +2930,6 @@ test.each([
   }
 );
 
-// The one accept a Send never accepted gets is made with the Dispatch client the frame's reads
-// used: a second making of the client, which can fail where the reads did not, would keep a card
-// of a Send that never reached the host.
 test("a handled attempt Dispatch holds never accepted is accepted with the client its reads used", async () => {
   let made = 0;
   const { frame } = handledFrame((order) => {
@@ -3218,10 +2945,6 @@ test("a handled attempt Dispatch holds never accepted is accepted with the clien
   expect(made).toBe(1);
 });
 
-// An accept Dispatch refuses because the attempt failed, another attempt of the message is
-// accepted, or a newer attempt superseded it shows the Send's outcome lies elsewhere: the person
-// was told it failed, or another attempt runs it. The Send runs in no form here, and the refusal
-// is said. A refusal of another kind keeps the card, as a fresh accept's does.
 test.each([
   ["ACCEPT_FAILED", "settled"],
   ["ACCEPT_ALREADY_ACCEPTED", "settled"],
@@ -3249,9 +2972,6 @@ test.each([
   }
 );
 
-// A read of Dispatch's thread that fails tells nothing of the attempt: the frame stays unresolved,
-// with no card and no turn, and nothing is accepted. The redelivery reads the thread again, and the
-// first read that succeeds decides the Send, once.
 test("a handled attempt Dispatch holds no acceptance of stays unresolved while its thread cannot be read, and the first good read decides it once", async () => {
   let threads = 0;
   const session = host({ handledAlready: [`${MESSAGE}#1`] });
@@ -3278,9 +2998,6 @@ test("a handled attempt Dispatch holds no acceptance of stays unresolved while i
   ]);
 });
 
-// A Dispatch older than the late accept's exemption refuses it as stale past the minute: the frame
-// keeps its card, as any first accept Dispatch refuses for good does, and says that refusal, not
-// that the attempt was delivered already.
 test("a handled attempt's accept that Dispatch refuses for good keeps the card and says the refusal", async () => {
   const session = host({ handledAlready: [`${MESSAGE}#1`] });
   const accepted = await acceptUserTurn({
@@ -3308,9 +3025,6 @@ test("a handled attempt's accept that Dispatch refuses for good keeps the card a
   ]);
 });
 
-// A host saves a reservation of each attempt it handles, then retires or settles it, or records
-// one it refuses before any accept: a frame of such an attempt keeps its card, and Dispatch is
-// asked nothing, even where Dispatch holds this session's acceptance of it with no write receipt.
 test("a handled attempt no release before write receipts handled keeps its card and asks Dispatch nothing", async () => {
   const asked: string[] = [];
   const session = host({ handledAlready: [`${MESSAGE}#1`] });
@@ -3337,10 +3051,6 @@ test("a handled attempt no release before write receipts handled keeps its card 
   expect(session.order).toEqual(["warn:handled"]);
 });
 
-// Envoy's stream keeps a frame for its duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`), and the
-// host holds the Send to no bound of its own: a frame of an attempt Dispatch opened a minute short
-// of that window before this host process started, long past the listener's gone horizon,
-// becomes the person's turn, moved-Send reply or no answer alike, with nothing else asked.
 test("a handled attempt answered only with this session's moved-Send reply, or not at all, becomes the turn however long before this host started Dispatch opened it", async () => {
   const createdAt = new Date(
     performance.timeOrigin - DELIVERY_DUPLICATE_WINDOW_MS + 60_000

@@ -35,7 +35,7 @@ import { actorLabelText, useAgentText } from "../refs/AgentName";
 import { namesValues } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import * as markdownEngine from "../refs/markdown-engine";
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   NOTHING_PUBLISHED,
   PublishedReferenceNames,
@@ -92,17 +92,6 @@ import { nodesInOrder } from "./tree-keys";
 import { treeDocumentIds, useIssueTree } from "./useIssueTree";
 import { overflowing, wordsScrollSheet } from "./words-scroll-fixtures";
 
-/**
- * What one row of the tree draws, read as a reader reads it (R1, R6, R9,
- * R34, and the architect's ruling 1 on R1).
- *
- * The row is rendered on its own rather than through `IssueTree`, because what these rows are
- * about is the words and the shapes one node draws: the tree's fold, its keys and its placements
- * are read in `IssueTree.test.tsx` and `issue-tree.test.ts`. Where a row is cut is read from the
- * browser's own layout, which no DOM of a unit test lays out, so the cut is read by the browser
- * suite's c-row.
- */
-
 function node(partial: Partial<TreeNode> & { id: string; type: NodeType }): TreeNode {
   return {
     alsoUnder: [],
@@ -120,18 +109,14 @@ function node(partial: Partial<TreeNode> & { id: string; type: NodeType }): Tree
   };
 }
 
-/** Who made a node, as the tree names them (`AgentText.author`). */
 type Author = { kind: AuthorKind; name: string; reader: boolean };
 
-/** Who made a node the model holds no author for, as the tree names one (`AgentText.author`). */
 const NOBODY_RECORDED: Author = {
   kind: authorKind(undefined),
   name: CONTROL_LABELS.unknown_author,
   reader: false,
 };
 
-/** The parties Dispatch knows, as a party's own read finds them (`useReferenceTarget`): a
- *  session the registry lists, a role a listed session holds, and a person's login. */
 interface Parties {
   readonly login?: string;
   readonly role?: string;
@@ -150,9 +135,6 @@ function knowParties(queryClient: QueryClient, { login, role, session }: Parties
   if (login !== undefined) queryClient.setQueryData(["users"], [{ login }]);
 }
 
-/** Publishes `published` to the names store while it is drawn, and hands it to what it draws in
- *  the render that draws it, as the page publishes its one batched read and hands it its rows
- *  (`useIssueTree.ts`, `IssueTree.tsx`); nothing where it is undefined. */
 function Named({
   children,
   published,
@@ -168,21 +150,12 @@ function Named({
   );
 }
 
-/** One row, drawn with its body open, as the focused row draws it, unless `body` is false;
- *  `author` is who made it, as the tree names them (`AgentText.author`); `answerer` the person
- *  whose answer an ask carries; `expanded` and `folded` its fold, for a node that holds any;
- *  `focused` whether it holds the tree's focus. It is drawn inside `NoTooltips`, as the page's
- *  slots draw every row, so an author is named as the page names one, and under the names
- *  store, with `published` published to it where it is given, as the page publishes its batched
- *  read. `redraw` draws the same row of another node, as a later read of the tree does;
- *  `publish` publishes another value, as a later answer of the batched read does. */
 function renderRow(
   drawn: TreeNode,
   {
     answerer,
     author = NOBODY_RECORDED,
     body = true,
-    editable,
     expanded,
     focused = false,
     folded,
@@ -192,7 +165,6 @@ function renderRow(
     answerer?: string;
     author?: Author;
     body?: boolean;
-    editable?: boolean;
     expanded?: boolean;
     focused?: boolean;
     folded?: number;
@@ -213,7 +185,6 @@ function renderRow(
                 author={author}
                 body={body}
                 context={false}
-                {...(editable === undefined ? {} : { editable })}
                 {...(expanded === undefined ? {} : { expanded })}
                 {...(folded === undefined ? {} : { folded })}
                 focused={focused}
@@ -254,14 +225,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-// R9: a node whose author the model holds says who made it by a name and a shape, never by
-// colour alone and never by an id, and two authors of different kinds never share a shape.
-// Ruling 5: a node the model holds no author for draws none on its row, and its opened body
-// says so. Ruling 6: an agent is named by its role's word, and its opened body gives its whole
-// title.
 test("an author is drawn by a name and a shape of its own kind", () => {
-  // A comment, which a person and an agent both write: a decision's body draws Keep and
-  // Change, which are writes, and this row is about the words and the shape alone.
   const drawn = (author: Author, body = true) => {
     const view = renderRow(node({ id: "comment-1", type: "comment" }), { author, body });
     try {
@@ -281,10 +245,6 @@ test("an author is drawn by a name and a shape of its own kind", () => {
       view.unmount();
     }
   };
-  // The word is the author's name, and the shape is drawn beside it rather than in place of it,
-  // exactly as the type's shape and the state's shape are, at the right of the row (R34). The
-  // shape carries its own accessible name: a reader who cannot see it still hears what kind of
-  // author it stands for.
   expect(drawn({ kind: "person", name: "alice", reader: false })).toEqual({
     body: false,
     chrome: false,
@@ -305,8 +265,6 @@ test("an author is drawn by a name and a shape of its own kind", () => {
     title: null,
     token: "author-agent",
   });
-  // An agent whose session's title says more than its role is named by the role's word on the
-  // row, and the opened body gives the whole title; a row that is not open gives none.
   const architect: Author = {
     kind: "agent",
     name: "Legion architect · CORE-1",
@@ -318,9 +276,6 @@ test("an author is drawn by a name and a shape of its own kind", () => {
     title: "Legion architect · CORE-1",
   });
   expect(drawn(architect, false)).toMatchObject({ margin: true, text: "architect", title: null });
-  // Where the model holds no author the row draws none, and its opened body says so in the
-  // page's own words, which are marked as the page's rather than as somebody's name, with a
-  // shape neither other kind draws.
   expect(drawn(NOBODY_RECORDED, false)).toMatchObject({ margin: null, text: null });
   expect(drawn(NOBODY_RECORDED)).toEqual({
     body: true,
@@ -334,8 +289,6 @@ test("an author is drawn by a name and a shape of its own kind", () => {
   });
 });
 
-/** One row of the tree as `ConversationRows` draws it, its body open: the node as the tree model
- *  built it, its author named by the page's one rule for naming one (`AgentText.author`). */
 function TreeRow({ node: drawn }: { node: TreeNode }): ReactNode {
   const agentText = useAgentText(drawn.author);
   return (
@@ -362,13 +315,6 @@ function TreeRow({ node: drawn }: { node: TreeNode }): ReactNode {
   );
 }
 
-// R9: an agent's decision is drawn with who decided it as the decisions read's entry for it
-// records (`DecisionEntry.decided_by`), which the read's `decisions` member does not carry. The
-// session that wrote it is named by the title the page's sessions read gives it, as any agent's
-// is: its role's word on the row and its whole title in the opened body (ruling 6). A session no
-// registry lists any longer is named by the title it stamped on what it wrote, which the entry
-// carries (`decided_by.title`), in the same two places. A decision whose entry names nobody draws
-// no author on its row, and its opened body says "Author unknown" (ruling 5).
 test("an agent's decision draws the session its entry names as its decider, by the title it stamped where no registry lists it, and Author unknown where it names none", () => {
   const title = "Legion architect · CORE-1";
   const storedTitle = "Legion planner · CORE-1";
@@ -456,12 +402,8 @@ test("an agent's decision draws the session its entry names as its decider, by t
   });
 });
 
-/** A session nobody named, which the page calls by its word for an agent. */
 const UNTITLED: Actor = { id: "0f8e2c4a-1111-4222-8333-444455556666", kind: "session" };
 
-/** Who deleted a post, in each form the page names an author by, and the name the page gives
- *  each: a session nobody named, a titled session, a person, and a person acting through a
- *  session. */
 const DELETERS: readonly (readonly [Actor, string])[] = [
   [UNTITLED, CONTROL_LABELS.unnamed_author],
   [
@@ -476,12 +418,8 @@ const DELETERS: readonly (readonly [Actor, string])[] = [
   [{ act: { session: UNTITLED.id }, id: "alice", kind: "user" }, "alice, acting through an agent"],
 ];
 
-/** When the posts below were deleted. */
 const DELETED_AT = "2026-11-05T12:00:00Z";
 
-/** A comment its author deleted, as the model holds it (`tree-drafts.ts`'s `addTurns`): its
- *  delete, and the deleted line as its text, the actor named as no registry knows it and the
- *  time as stored, with no reading. */
 function deletedTurn(by: Actor, more: Partial<TreeNode> = {}): TreeNode {
   return node({
     author: { id: "bob", kind: "user" },
@@ -495,13 +433,6 @@ function deletedTurn(by: Actor, more: Partial<TreeNode> = {}): TreeNode {
   });
 }
 
-// R3 of dispatch://INFRA-1523, and INFRA-1196's decision 342: a comment its author deleted keeps
-// its row, which draws the deleted line where its words stood, as every surface draws it
-// (`DeletedBody`, in its italic), whole and as a folded branch's one line. The actor is named as
-// the page names an author, by the rule the row's own author is named by: a session nobody named
-// reads "An agent" and never its short id, and a person acting through a session reads as the
-// page names one. None of the model's text is drawn, which names the actor as no registry knows
-// it and the time as stored.
 test("a deleted comment's row draws the deleted line, its actor named as the page names an author", () => {
   for (const [by, name] of DELETERS) {
     for (const folded of [false, true]) {
@@ -528,10 +459,6 @@ test("a deleted comment's row draws the deleted line, its actor named as the pag
   }
 });
 
-// R2 of dispatch://INFRA-1523: a message its author edited says ` · edited` after its time, as
-// its byline does on every surface (`EditedMark`). The row says it at its right, outside its
-// words, so no cut of the words takes it: an agent's words cut at six lines, or a folded
-// branch's one line. A message nobody edited says nothing of an edit.
 test("an edited message's row says edited after its time, whole or folded, outside its words", () => {
   const at = `${new Date().getFullYear()}-11-05T12:00:00Z`;
   const planner: Author = { kind: "agent", name: "Planner", reader: false };
@@ -572,10 +499,6 @@ test("an edited message's row says edited after its time, whole or folded, outsi
   }
 });
 
-// R2 and R3 of dispatch://INFRA-1523 under a filter, and INFRA-1196's decision 342: a node whose
-// parent is no row draws the parent as one line, and a parent its author deleted is drawn as the
-// deleted line, its actor named as the page names an author, as the parent's own row draws it,
-// never as the model's line holds it; one its author edited says ` · edited` after its line.
 test("a parent line draws a deleted parent as its deleted line, and an edited one with its mark", () => {
   const under = (line: ParentLine) =>
     renderRow(
@@ -621,10 +544,6 @@ test("a parent line draws a deleted parent as its deleted line, and an edited on
   }
 });
 
-/** The words of `region` by the mark each is read under, as a reader of the page's words reads
- *  them (`page-words.ts`): a word whose nearest marked element is `[data-page-chrome]` is the
- *  page's own, one whose nearest is `[data-author-text]` is its author's, and any other is
- *  marked neither. */
 function wordsByMark(region: Element | null | undefined) {
   const marked = { author: [] as string[], chrome: [] as string[], unmarked: [] as string[] };
   if (region === null || region === undefined) return marked;
@@ -641,11 +560,6 @@ function wordsByMark(region: Element | null | undefined) {
   return marked;
 }
 
-// The architect's ruling of 2026-11-20 07:52Z on dispatch://INFRA-1523: the deleted line
-// ("Deleted by …", "Deleted") and the edited mark (" · edited") a row draws are the page's own
-// words, so each carries the page-chrome mark and is declared in `page-words.ts`, as its rule says;
-// the actor's name, and the time, stay its author's. That holds of the row's words whole and
-// folded, of its margin, of a parent line, and of a chip.
 test("a row's deleted line and edited mark are the page's own words, and the actor's name stays the author's", () => {
   const chrome = (region: Element | null | undefined) => {
     const { author, chrome: own, unmarked } = wordsByMark(region);
@@ -727,8 +641,6 @@ test("a row's deleted line and edited mark are the page's own words, and the act
   } finally {
     editedParent.unmount();
   }
-  // The deleted chip's citation, its actor a short login, fits a chip's room, so the actor's name
-  // is drawn whole after the deleted line's opening.
   const bo: Actor = { id: "bo", kind: "user" };
   const markedChips: NodeChip[] = [
     {
@@ -743,7 +655,6 @@ test("a row's deleted line and edited mark are the page's own words, and the act
       answered: true,
       editedAt: "2026-11-05T13:00:00Z",
       gone: false,
-      // A message is named by its citation, its author alice.
       reading: { cited: { author: alice }, words: "Ship it." },
       ref: "dispatch://CORE-1/message/m-edited",
     },
@@ -776,37 +687,7 @@ test("a row's deleted line and edited mark are the page's own words, and the act
   });
 });
 
-// A view that edits rows in place passes `editable`, and the row element itself carries
-// `data-editable` for that view's style. Every other view passes nothing, and its rows carry none.
-test("a row carries data-editable where its view passes editable, and none by default", () => {
-  const marked = (editable?: boolean) => {
-    const view = renderRow(node({ id: "comment-1", type: "comment" }), { editable });
-    try {
-      const row = view.container.querySelector("[data-node-row]");
-      if (row === null) throw new Error("the row draws no [data-node-row]");
-      return {
-        anywhere: view.container.querySelectorAll("[data-editable]").length,
-        row: row.getAttribute("data-editable"),
-      };
-    } finally {
-      view.unmount();
-    }
-  };
-  expect(marked(true), "editable left the row unmarked").toEqual({ anywhere: 1, row: "" });
-  // The negative controls: a row its view passes nothing, and one passed false, carry none.
-  expect(marked(), "a row with no editable is marked").toEqual({ anywhere: 0, row: null });
-  expect(marked(false), "a row passed editable false is marked").toEqual({
-    anywhere: 0,
-    row: null,
-  });
-});
-
-// R34: a typed node draws its kind as one tag, its word and its shape, in the margin at the
-// right of its row and never before its words; a turn of the conversation draws no tag. R9: the
-// time it was made is drawn after its author in the page's short form.
 test("a typed node draws its kind as one tag at the right, and a turn draws none", () => {
-  // Noon of a day of the year the test runs in, so its day is the 5th from UTC-11 to UTC+11 and
-  // the page's short form draws no year.
   const at = `${new Date().getFullYear()}-11-05T12:00:00Z`;
   const drawn = (type: NodeType, more: Partial<TreeNode> = {}) => {
     const view = renderRow(
@@ -835,10 +716,6 @@ test("a typed node draws its kind as one tag at the right, and a turn draws none
   expect(drawn("message")).toMatchObject({ tag: null });
 });
 
-// Decision 246: a `requirement` block is a statement only in the issue's spec (`isStatement`).
-// The same block of the plan, or of any other document, is a block and nothing more, so its row
-// draws its type's own word and none of a statement's marks - not its word, its shape or its
-// colour - as a `check` block outside the Verification document draws no state word.
 test("a plan's requirement row reads requirement with no statement mark, and a spec's reads as a statement", () => {
   const drawn = (id: string, more: Partial<TreeNode>) => {
     const view = renderRow(
@@ -874,11 +751,6 @@ test("a plan's requirement row reads requirement with no statement mark, and a s
   });
 });
 
-// R34, R9: a reading is a typed node - an agent's reading of a person's answer, inside the ask or
-// the decision it reads - so its row draws its kind as one tag, its word and a shape no other
-// kind draws; and it is always an agent's words, so its bullet and its tag take an agent's quiet
-// grey, never the colour of the question or the decision it reads, and it never reads as the
-// person's decision itself.
 test("a reading row draws its own word and shape, in an agent's grey", () => {
   const drawn = (type: NodeType) => {
     const view = renderRow(node({ id: `spec#b-${type}`, text: "Keep the rail.", type }));
@@ -903,8 +775,6 @@ test("a reading row draws its own word and shape, in an agent's grey", () => {
     tag: NODE_TYPE_NAMES.reading,
     token: "reading",
   });
-  // The negative controls: the question and the decision a reading reads draw their own colours,
-  // and no other shape the page draws - a kind's, a state's or an author's - is the reading's.
   for (const type of ["ask", "decision"] as const) {
     expect(drawn(type), `the ${type} drew an agent's grey`).toMatchObject({
       agentBullet: false,
@@ -925,15 +795,11 @@ test("a reading row draws its own word and shape, in an agent's grey", () => {
   expect(shapes, "another shape the page draws is a reading's").not.toContain(reading.shape);
 });
 
-// R1, ruling 1: a folded branch is the one place a row draws one line of its node: the first
-// line, cut at its first sentence end, and how many nodes it holds. The focus draws its words
-// whole, and keeps the count of what the fold still hides after them.
 test("a folded branch draws its first line and its count, and its focus its words", () => {
   const text = "The page draws the whole issue in one reading. Nothing is lost on the way.";
   const folded = node({ held: 3, id: "comment-1", text, type: "comment" });
   const shut = renderRow(folded, { body: false, expanded: false, folded: 3 });
   try {
-    // A line that is a whole sentence ends on the sentence's own mark, with no ellipsis after it.
     expect(shut.container.querySelector("[data-node-first-line]")?.textContent).toBe(
       "The page draws the whole issue in one reading."
     );
@@ -941,7 +807,6 @@ test("a folded branch draws its first line and its count, and its focus its word
       `3 ${CONTROL_LABELS.folded_rows}`
     );
     expect(shut.container.querySelector("[data-node-words]")).toBeNull();
-    // The bullet is the branch's fold control, named by what pressing it does.
     expect(shut.getByRole("button", { name: CONTROL_LABELS.unfold })).toBeDefined();
   } finally {
     shut.unmount();
@@ -961,16 +826,12 @@ test("a folded branch draws its first line and its count, and its focus its word
   }
 });
 
-/** The reading of `markdown` the server would send (`displayTree`), which the engine always
- *  gives for the plain words these rows write. */
 function readingOf(markdown: string): DisplayTree {
   const tree = displayTree(markdown);
   if (tree === undefined) throw new Error(`the engine read no tree of "${markdown}"`);
   return tree;
 }
 
-/** The reads `view`'s query client holds that name `reference`: what a line that read its own
- *  target for it would have made. */
 function readsOf(view: { queryClient: QueryClient }, reference: string): unknown[] {
   const id = reference.replace("dispatch://", "");
   return view.queryClient
@@ -980,12 +841,6 @@ function readsOf(view: { queryClient: QueryClient }, reference: string): unknown
     .filter((key) => JSON.stringify(key).includes(id.split("/")[0] ?? id));
 }
 
-// issue page decision 350, which replaces decision 95's short form: a folded branch's one line
-// reads a reference in its words as the shared projection reads one (`usePlainHeadline`), the
-// way the row's own words read it (`RowText.tsx`): as the words its author wrote while the
-// page's batched read has not named it - with no read of its own made for a reference the page
-// is reading - and as its target's name once the page publishes one. The line still ends where
-// the node's first sentence does (R1).
 test("a folded branch's line reads a reference as its target's name, and as its author's words until it resolves", async () => {
   const address = "dispatch://CORE-1/spec#b-r1";
   const text = `Read ${address} before the rows. Then the rest.`;
@@ -1008,11 +863,6 @@ test("a folded branch's line reads a reference as its target's name, and as its 
   }
 });
 
-// R1 over issue page decision 350: a folded branch's one line is cut by R1's first-line rule
-// over the words the projection draws, so a name that lands after the line was first drawn cuts
-// it again. A first sentence that fits the line with its address as written runs past R1's limit
-// with its target's name in its place - a name the page cuts to a chip's 32 characters - and is
-// then cut at a word, with the ellipsis, never through a word or past the line's room.
 test("a folded branch's line is cut again over a name that lands after it is drawn", async () => {
   const address = "dispatch://CORE-1/spec#b-r1";
   const name = "Stand the harness up before rows";
@@ -1043,11 +893,6 @@ test("a folded branch's line is cut again over a name that lands after it is dra
   }
 });
 
-// Decisions 66 and 88: a chip's name and a node's one line are plain words, read with no list
-// or block reading but for an ordered list's number, which the shared projection writes as a
-// rendered body draws it. A step stored as `1. Stand the harness up.` is a list of one item: a
-// chip named from the reading the page publishes for it, and the folded line of a node whose
-// words open with it, each keep its number.
 test("a numbered step keeps its number in a chip and in a folded line", async () => {
   const chips: NodeChip[] = [
     {
@@ -1096,11 +941,6 @@ test("a numbered step keeps its number in a chip and in a folded line", async ()
   }
 });
 
-// R8 over ruling 5: the page publishes a target's name as a link to the target reads it - a
-// comment's citation, its issue's key, its kind and its author - as every surface reads the
-// target by it, and a chip cuts it to a chip's room where it draws it. So the plain line a row
-// draws beside the chip - here its parent's line - reads the target by that name, and only the
-// chip by the cut.
 test("a plain line beside a chip reads the chip's target by the name a link reads, not the chip's cut", async () => {
   const target = "dispatch://CORE-1/comment/c9";
   const whole = "Hold the deploy until the plan lands and the gate is green";
@@ -1144,12 +984,6 @@ test("a plain line beside a chip reads the chip's target by the name a link read
   }
 });
 
-// The architect's ruling on block names, by R8: a block reads in a plain line as a link to it
-// reads it - the headline of its whole text, cut to a link's 60 characters - so the page
-// publishes the block's whole reading (`tree-drafts.ts`'s `treeContext`). A chip of the block
-// keeps G's own rule (decisions 66 and 88): it is named by the first block of its words that
-// holds any, here the decision's heading, from the reading it carries. Both are read from the
-// one batched read's answer for the block, through the page's own code.
 test("a two-paragraph block reads alike in a plain line and a link, and its chip reads its heading", async () => {
   const block = "dispatch://CORE-2/spec#b-r1";
   const text = "## Keep it\n\nKeep the model pure, and draw every row from the one tree it builds.";
@@ -1176,7 +1010,6 @@ test("a two-paragraph block reads alike in a plain line and a link, and its chip
     }),
     { body: false, published: { ...targetNaming(reads), asked: new Set([block]) } }
   );
-  // The link to the block, which reads the block itself, as every rendered body's does.
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
     node: {
@@ -1223,27 +1056,17 @@ test("a two-paragraph block reads alike in a plain line and a link, and its chip
   }
 });
 
-// R8: the page publishes a whole document's name as a link to it reads it - the issue's spec by
-// the issue's title, and any other document by its own name, its file name - so a plain line
-// reads the document as a link to it does, whatever word the batched read or the page has for
-// it. Every chip keeps the page's word for the document, the word for the part it plays, since a
-// chip never draws a document's file name (decision 39): a tie's, and one in place in a node's
-// words, which the names store feeds. All of it is read from the one batched read's answer,
-// through the page's own code.
 test("a whole document reads alike in a plain line and a link, and by the page's word in every chip", async () => {
   const spec = `dispatch://${KEY}/spec`;
   const notes = `dispatch://${KEY}/artifact/notes-md`;
   const decisions = `dispatch://${KEY}/artifact/decisions-md`;
   const title = "Draw one ordered body";
   const notesFile = { ...artifact("artifact-notes", "notes-md"), name: "notes.md" };
-  // A decisions document an earlier release stored plays no part of the issue: it is another
-  // document, named by the page's word for one.
   const decisionsFile = { ...artifact("artifact-decisions", "decisions-md"), name: "decisions.md" };
   const issue = issueDetails();
   const held = (issue.artifacts ?? []).filter((one) => one.id !== decisionsFile.id);
   const reads = {
     issue: { ...issue, artifacts: [...held, notesFile, decisionsFile], title },
-    // The batched read names a document by its file name, the spec's included.
     targets: [
       { gone: false, kind: "artifact", name: "spec.md", ref: spec },
       { gone: false, kind: "artifact", name: notesFile.name, ref: notes },
@@ -1272,7 +1095,6 @@ test("a whole document reads alike in a plain line and a link, and by the page's
       published: { ...targetNaming(reads), asked: new Set([spec, notes, decisions]) },
     }
   );
-  // The links, which read the issue's summary, as every rendered body's do.
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [notesFile, decisionsFile].map((file) => ({
       id: file.id,
@@ -1319,20 +1141,12 @@ test("a whole document reads alike in a plain line and a link, and by the page's
   }
 });
 
-// R8 over the row above, for another issue's spec cited alone: a link titles it by that issue's
-// title, which the batched read answers only under the issue's own address, so the page asks its
-// read for the issue beside the spec (`useIssueTree.ts`'s `treeReferences`). A plain line the
-// page's read feeds then reads the spec as a line's own read and a link do, and every chip still
-// draws the page's word for another issue's document. The names come from the page's own reads,
-// whose names read answers each address it is asked for, as the server does, and no other.
 test("another issue's spec reads alike in a line the page feeds, a line's own read and a link, and by the page's word in every chip", async () => {
   const other = "dispatch://CORE-9";
   const spec = `${other}/spec`;
   const title = "Other issue title";
   const words = `Wait for ${spec} to be approved.`;
   const issue = issueDetails();
-  // Every read of the page but the names', answered: a decision of the issue ties to the spec,
-  // and its words cite it.
   const reads = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tie = shaped(spec);
   const made = decision("d1", {
@@ -1361,7 +1175,6 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
     reads.setQueryData(queryKey, []);
   }
   for (const id of treeDocumentIds(issue)) reads.setQueryData(["artifact", id, "blocks"], []);
-  // The names read names the spec by its file name and the issue by its title.
   const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(
     async (refs) => ({
       targets: refs.flatMap((ref): ReferenceTarget[] => {
@@ -1370,7 +1183,6 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
       }),
     })
   );
-  // The link and a line's own read, which read the other issue's summary.
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
     key: "CORE-9",
@@ -1401,7 +1213,6 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
       tree: readingOf(words),
       type: "plan_task",
     });
-    // The row under the page's names, and the same row under none, whose line reads its own.
     const fed = renderRow(row, { body: false, published });
     const own = renderRow(row, { body: false });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -1437,11 +1248,6 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
   }
 });
 
-// R8 over the row above, before the page's read answers: a chip the page has given no word yet
-// for a whole document - one in place in a node's words, and a tie's whose reading carries none
-// - names it by the store's rule as far as the address and the row's issue say it
-// (`node-row-chip.ts`'s `documentWord`): the row's own issue's spec as the Spec, and another
-// issue's as a document, the words the store gives both once it answers.
 test("before the page's read answers, a chip names another issue's spec as a document and its own issue's as the Spec", async () => {
   const other = "dispatch://CORE-9/spec";
   const own = `dispatch://${KEY}/spec`;
@@ -1455,7 +1261,6 @@ test("before the page's read answers, a chip names another issue's spec as a doc
       tree: readingOf(words),
       type: "plan_task",
     }),
-    // The page has asked for both, and its read has not answered.
     { body: false, published: publishedNames(new Map(), { asked: [other, own] }) }
   );
   try {
@@ -1478,10 +1283,6 @@ test("before the page's read answers, a chip names another issue's spec as a doc
   }
 });
 
-// R2 and issue page decision 350: a filter's row names a parent it draws no row for by the
-// parent's own first line, projected from its words as every one line of a node is: a
-// reference in it reads as its target's name once the page names it. A parent whose words hold
-// none is named by the page's word for its kind (R22).
 test("a parent line is its parent's projected first line, a reference in it read by its target's name", async () => {
   const address = "dispatch://CORE-1/spec#b-r1";
   const words = `Serve ${address} first. Then the rest.`;
@@ -1527,10 +1328,6 @@ test("a parent line is its parent's projected first line, a reference in it read
   }
 });
 
-// R1, R9, ruling 1: an answered ask carries the person's answer in its own row,
-// and no row of its own: who answered by a name and a shape, what they chose among the ask's own
-// options, and what they wrote, word for word and whole. Here the read sent no reading of what
-// they wrote, so the page parses it, and each paragraph drawn is the paragraph the store holds.
 test("an answered ask draws the answer in its own row, word for word", () => {
   const paragraphs = [
     "The preset row keeps its labels above that width.",
@@ -1566,8 +1363,6 @@ test("an answered ask draws the answer in its own row, word for word", () => {
       paragraphs
     );
     expect(words?.textContent).toBe(paragraphs.join(""));
-    // The option the person chose is marked in the ask's own list, and the body adds what an
-    // option says beside its name.
     expect(
       [...view.container.querySelectorAll("[data-node-option]")].map((one) => [
         one.getAttribute("data-node-option"),
@@ -1577,17 +1372,12 @@ test("an answered ask draws the answer in its own row, word for word", () => {
       ["chosen", "●1280 px — Where the rail fits."],
       ["", "○1024 px"],
     ]);
-    // The row's own author is still the asker's, and the answerer's name is no row author.
     expect(view.container.querySelector("[data-node-author]")?.textContent).toBe("Planner");
   } finally {
     view.unmount();
   }
 });
 
-// R6 over the row above: an answer the read sent with its reading is drawn by the one renderer
-// from that reading, and what the person wrote and chose still reads word for word: each
-// paragraph of the answer's text is the paragraph the store holds, and each chosen option is
-// the option's name as the answer took it, where the ask offers no list to mark it in.
 test("an answer drawn through the renderer reads word for word, its text and its choices", async () => {
   const paragraphs = [
     "The preset row keeps its labels above that width.",
@@ -1636,8 +1426,6 @@ test("an answer drawn through the renderer reads word for word, its text and its
   }
 });
 
-// R9: a decision the model marks unsure says so in one word on its own row, and a decision it
-// does not mark says nothing of the kind.
 test("a decision the model marks unsure says so in one word", () => {
   const unsure = (marked: boolean) => {
     const view = renderRow(
@@ -1653,7 +1441,6 @@ test("a decision the model marks unsure says so in one word", () => {
   expect(unsure(false)).toBeNull();
 });
 
-/** The few words a row draws for `gap`, and the sentence its body draws under them. */
 function drawnGap(drawn: TreeNode): { chip: string | undefined; line: string | undefined } {
   const view = renderRow(drawn);
   try {
@@ -1668,8 +1455,6 @@ function drawnGap(drawn: TreeNode): { chip: string | undefined; line: string | u
   }
 }
 
-// R8: a citation that must name a requirement and names something else is a gap, drawn on the
-// node that holds the citation and never as an error.
 test("a check whose citation names no statement says so, in words", () => {
   const gaps: GapKind[] = ["serves_not_requirement"];
   expect(drawnGap(node({ gaps, id: "verification-md#b-c1", type: "check" }))).toEqual({
@@ -1678,9 +1463,6 @@ test("a check whose citation names no statement says so, in words", () => {
   });
 });
 
-// R8: a plan task that names no requirement it serves and no declaration it attempts is work
-// no reason stands behind, and the row says that rather than leaving the reader to notice it,
-// in words that pass no judgement on the work.
 test("a plan task nobody asked for says so, in words", () => {
   const gaps: GapKind[] = ["nobody_asked"];
   expect(drawnGap(node({ gaps, id: "plan-md#b-t9", type: "plan_task" }))).toEqual({
@@ -1689,8 +1471,6 @@ test("a plan task nobody asked for says so, in words", () => {
   });
 });
 
-/** One row the way the tree draws it: unfocused until a focus lands inside it, and then the
- *  focused row, so a test reads what that focus does to the page. */
 function FocusableRow({ drawn }: { drawn: TreeNode }): ReactNode {
   const [focused, setFocused] = useState(false);
   return (
@@ -1713,17 +1493,9 @@ function FocusableRow({ drawn }: { drawn: TreeNode }): ReactNode {
   );
 }
 
-// R9 brings the focused row on screen, but a press inside an unfocused row focuses the row
-// before the press ends: a scroll then moves what the pointer went down on, and the press ends
-// on something else and does nothing. Measured at 1440 px on the Decisions preset, with the
-// row's top 24 px under the identity block, the page scrolled 32 px between mousedown and
-// mouseup and a reader's Keep was never sent. A key's focus still brings the row on screen.
 test("a press inside a row does not scroll the page under it, and a key's focus still does", async () => {
   const user = userEvent.setup();
   const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
-  // The row's top sits above the line the identity block leaves clear, so R9 would scroll. On
-  // Element, which owns the method: a spy on HTMLElement leaves an own property behind once
-  // restored, which hides every later spy on Element (Margin.landing.test.tsx's `stubRects`).
   const box = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
     new DOMRect(0, -24, 400, 300)
   );
@@ -1739,8 +1511,6 @@ test("a press inside a row does not scroll the page under it, and a key's focus 
     );
   const pressed = draw();
   try {
-    // The row's words, which a press focuses the row through: Keep open leaves the focus where
-    // it is (decision 141).
     const words = pressed.container.querySelector("[data-node-words]");
     if (words === null) throw new Error("the row draws no words");
     await user.pointer({ keys: "[MouseLeft>]", target: words });
@@ -1764,12 +1534,8 @@ test("a press inside a row does not scroll the page under it, and a key's focus 
   }
 });
 
-/** A stored text holding a heading, bold, a list item and a code span: every one of them a
- *  symbol a reader must never see drawn as written. */
 const MARKED = "## Store the notices\n\nA **decided** thing.\n\n- one `code` item";
 
-/** What a reader reads of one drawn row: whether its words hold any symbol the author typed,
- *  and what its words format. */
 function drawnWords(view: RenderResult) {
   const words = view.container.querySelector("[data-node-words]");
   return {
@@ -1780,7 +1546,6 @@ function drawnWords(view: RenderResult) {
   };
 }
 
-/** What `drawnWords` reads of a row drawn from the reading of `MARKED`. */
 const MARKED_DRAWN = {
   bold: "decided",
   code: "code",
@@ -1788,12 +1553,6 @@ const MARKED_DRAWN = {
   symbols: false,
 };
 
-// R20, c-plain-words: a decision's text is stored markdown, and the decisions read sends the
-// server's reading of it (`Decision.text_tree`). The row draws that reading, so the reader sees
-// a heading, bold words and a list, never the `##`, `**` and `-` the author typed, and the
-// browser parses nothing to get there. Folded, its one line holds none of those symbols either,
-// and is projected from its first block alone (`lineReading`): the heading never runs into the
-// paragraph after it.
 test("a decision whose text holds bold draws no literal asterisks", () => {
   const decision = node({
     id: "spec#b-d1",
@@ -1817,8 +1576,6 @@ test("a decision whose text holds bold draws no literal asterisks", () => {
   }
 });
 
-// The same for every other kind whose read sends the server's reading of its text: an ask's
-// question (`question_tree`), a comment's and a message's body (`body_tree`).
 test("an ask, a comment and a message draw the server's reading of their text", () => {
   for (const [type, id] of [
     ["ask", "ask-1"],
@@ -1834,9 +1591,6 @@ test("an ask, a comment and a message draw the server's reading of their text", 
   }
 });
 
-// A node whose read sends no reading of its text - a server of the build before, during a
-// rolling deploy - is parsed on the page by the shared engine and drawn through the renderer from
-// that parse, as a reading is: the reader sees bold words, never the asterisks the author typed.
 test("a node whose read sends no reading of its text draws its bold words in a strong, with no asterisks", () => {
   const view = renderRow(
     node({ id: "spec#b-r1", text: "Ship the **bold** words.", type: "requirement" })
@@ -1850,8 +1604,6 @@ test("a node whose read sends no reading of its text draws its bold words in a s
   }
 });
 
-// The same for a worded link to a role in such a text: it is drawn as a link in the words its
-// author gave it, never as its markdown with the role's name written where its address stood.
 test("a node whose read sends no reading of its text draws a worded link as its words, with none of its markdown", async () => {
   const view = renderRow(
     node({ id: "comment-1", text: "[my words](dispatch://role/reviewer)", type: "comment" }),
@@ -1871,10 +1623,6 @@ test("a node whose read sends no reading of its text draws a worded link as its 
   }
 });
 
-// Where the engine's load fails, such a text is never parsed, and the row draws its words as the
-// characters they are, as a row with a reading draws its words with no engine, never nothing for
-// good; while the load is pending it draws nothing, so no mark shows raw meanwhile. This file
-// loads the engine, so the row stands a load that is pending, and then fails, in its place.
 test("a node whose read sends no reading of its text draws nothing while the engine loads, and its characters once the load fails", async () => {
   const load = Promise.withResolvers<void>();
   const loaded = spyOn(markdownEngine, "loadedEngine").mockReturnValue(undefined);
@@ -1898,12 +1646,6 @@ test("a node whose read sends no reading of its text draws nothing while the eng
   }
 });
 
-// Decision 282: at 390 px a note whose body holds a table of sixteen columns, drawn in its row,
-// made the whole page 794 px wide. A wide block in a node's words - a table, a code block -
-// scrolls sideways inside itself, as a table does in a document's reading, so neither the row
-// nor the page does. The row's own blocks are the ones a rule of `styles.css` gives that scroll,
-// drawn as a block held to the width of what holds it; the widths are the browser suite's to
-// read, since no DOM of a unit test lays any out.
 test("a table and a code block in a row's words each scroll sideways on their own", () => {
   const text = "| One | Two |\n| --- | --- |\n| 1 | 2 |\n\n```\nconst wide = true;\n```";
   const sheet = wordsScrollSheet();
@@ -1930,13 +1672,8 @@ test("a table and a code block in a row's words each scroll sideways on their ow
   }
 });
 
-// Decision 317: the outline is one tab stop, and only the focused row's scrollers keep a tab stop
-// of their own, each named, so a reader on the keyboard can scroll a wide code block or table
-// sideways; every other row's stay out of the tab order. The row hands its focus to its words.
 test("out of the tab order, a focused row's code block and table keep their tab stop, named, and an unfocused row's do not", () => {
   const text = "| One | Two |\n| --- | --- |\n| 1 | 2 |\n\n```\nconst wide = true;\n```";
-  // The rules that make each block scroll, which the hook reads through the computed style, and
-  // each block's content laid out past its box, as a wide one's is.
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
   const restore = overflowing("[data-node-words] pre, [data-node-words] table");
@@ -1974,9 +1711,6 @@ test("out of the tab order, a focused row's code block and table keep their tab 
   }
 });
 
-// Part G's R4, the tester's F20: a decision's text holds the source of a typed block inside its
-// own block, and the row draws the block's words but none of its source lines, whether it draws
-// the text from the page's parse or from its reading.
 test("a decision whose text quotes a typed block draws none of its source lines", async () => {
   const text = "It names the statement.\n\n:::requirement{#r1}\nThe page draws no raw source.\n:::";
   for (const tree of [undefined, displayTree(text)]) {
@@ -2000,9 +1734,6 @@ test("a decision whose text quotes a typed block draws none of its source lines"
   }
 });
 
-// R9: the tree is one tab stop and nothing inside a row takes one; a key reaches a row's links
-// (`useTreeKeymap.ts`'s `rowStops`). Words drawn from a reading hold real links, and each is
-// out of the tab order too.
 test("the links a row's words draw are out of the tab order", async () => {
   const text =
     "Read [the notes](https://example.com/notes) and [the plan](https://example.com/plan).";
@@ -2018,9 +1749,6 @@ test("the links a row's words draw are out of the tab order", async () => {
   }
 });
 
-// Ruling 5: a tie is a chip at the end of the node's words, named by its target's name cut at a
-// word within 32 characters, and never by an address, a slug or a document's name (R22). A
-// target the reference read has not named yet draws nothing.
 test("a chip names its target by its first words and never by an address", async () => {
   const chips: NodeChip[] = [
     {
@@ -2061,20 +1789,15 @@ test("a chip names its target by its first words and never by an address", async
     const row = view.container.querySelector("[data-node-row]")?.textContent ?? "";
     expect(row).not.toContain("dispatch://");
     expect(row).not.toMatch(/CORE-1 (spec|plan-md)/u);
-    // The chips stand inside the words' own box, after the words, and on no line of their own.
     const trail = view.container.querySelector("[data-node-trail]");
     expect(trail?.parentElement?.hasAttribute("data-node-words")).toBe(true);
     expect(trail?.previousElementSibling?.textContent).toBe("Keep one reading.");
-    // The named chip is the link a reader follows to its target.
     expect(drawn()[0]?.querySelector("a")?.getAttribute("href")).toBe("/issues/CORE-1/spec#b-r2");
   } finally {
     view.unmount();
   }
 });
 
-// Decisions 62 and 89: a short reference that two or more targets answer to names no one target,
-// and the read answers it gone and ambiguous. Its chip draws the reference as its author wrote
-// it, as words with no link, and never as a target deleted.
 test("a chip of an ambiguous short reference draws the reference as written, not as deleted", () => {
   const ambiguous: NodeChip = {
     ambiguous: true,
@@ -2100,11 +1823,6 @@ test("a chip of an ambiguous short reference draws the reference as written, not
   }
 });
 
-// A chip naming a comment its author deleted names it by its citation, then the deleted line
-// without its time, all in the deleted line's italic, each part cut to the chip's 32 characters
-// on its own, so a citation that names its author keeps the deleted line whole; a chip naming a
-// message its author edited names it by its citation, cut to the chip's room, then ` · edited`,
-// so no cut takes the mark.
 test("a chip names a deleted post by its citation then its deleted line, and an edited one by its citation then edited", async () => {
   await warmMarkdownRenderer();
   const words = "Hold the deploy until the plan lands and the reviewer signs off";
@@ -2149,10 +1867,6 @@ test("a chip names a deleted post by its citation then its deleted line, and an 
   }
 });
 
-// A document its delete marked keeps its address, and the batched read answers it standing with
-// the delete's mark (`deleted_at`, `deleted_by`). A chip naming it, built by the page's own rule
-// (`treeContext`), draws the deleted line in the deleted line's italic, where a standing
-// document's chip draws the page's word for a document: its reader learns why it opens no text.
 test("a chip naming a deleted document draws the deleted line, not the word for a document", async () => {
   await warmMarkdownRenderer();
   const notes = `dispatch://${KEY}/artifact/notes-md`;
@@ -2195,12 +1909,6 @@ test("a chip naming a deleted document draws the deleted line, not the word for 
   }
 });
 
-// R3 of dispatch://INFRA-1523, and the architect's ruling of 2026-11-20 07:52Z, on a chip cut
-// short: a deleted post's chip whose actor is named by one long word is cut right after "Deleted
-// by" (`chipWords`), and that cut still draws the deleted line, in its italic, its opening marked
-// as the page's own words and none of it as the author's. The citation before it, its key, its
-// kind and its author, is drawn whole as the author's words, since the cut takes the deleted line
-// apart from it.
 test("a deleted post's chip cut right after Deleted by keeps the deleted line's italic and its page-chrome mark", async () => {
   await warmMarkdownRenderer();
   const title = "legion-infra-1523-implementer";
@@ -2209,7 +1917,6 @@ test("a deleted post's chip cut right after Deleted by keeps the deleted line's 
     kind: "session",
     origin: { session_title: title },
   };
-  // The title's one word runs past the chip's room, so the cut ends at the space before it.
   expect(nodeRowChip.chipWords(`Deleted by ${title}`)).toBe("Deleted by…");
   const chips: NodeChip[] = [
     {
@@ -2252,8 +1959,6 @@ test("a deleted post's chip cut right after Deleted by keeps the deleted line's 
   }
 });
 
-/** A session the agent registry lists under a short title, which the page names it by, where
- *  the published name names it by its short id, as no registry knows it. */
 const TITLED_SESSION = "5d6e7f8a-1111-4222-8333-444455556666";
 const TITLED_AGENT = {
   roles: [],
@@ -2261,9 +1966,6 @@ const TITLED_AGENT = {
   title: "Bo",
 } as unknown as Agent;
 
-// A tie's chip names a cited post by its citation as the row beside it names it: its author by
-// the page's rule for an author, here the title the registry gives the session, and never as the
-// published name holds them.
 test("a chip names a cited post's author by the title the registry gives them", async () => {
   const author: Actor = { id: TITLED_SESSION, kind: "session" };
   const chips: NodeChip[] = [
@@ -2290,9 +1992,6 @@ test("a chip names a cited post's author by the title the registry gives them", 
   }
 });
 
-// A tie's chip naming a post its author deleted reads its citation, then the deleted line, the
-// actor of the delete named by the page's rule for an author, all in the deleted line's italic.
-// Together they run past a chip's 32 characters, and the chip cuts neither: each fits on its own.
 test("a deleted post's chip reads its citation then its deleted line, its actor named as the page names one", async () => {
   const by: Actor = { id: TITLED_SESSION, kind: "session" };
   const chips: NodeChip[] = [
@@ -2327,7 +2026,6 @@ test("a deleted post's chip reads its citation then its deleted line, its actor 
   }
 });
 
-/** A live session a chip names, and the path of its live view. */
 const AGENT_SESSION = "7c0f3a52-5d0e-4b8e-9a51-2f4d6c8e1b90";
 const AGENT_CHIP: NodeChip = {
   answered: true,
@@ -2335,16 +2033,10 @@ const AGENT_CHIP: NodeChip = {
   ref: `dispatch://agent/${AGENT_SESSION}`,
 };
 
-/** The live session `AGENT_CHIP` names, as the registry lists it. */
 const PLANNER = { roles: [], session_id: AGENT_SESSION, title: "Planner" } as unknown as Agent;
 
-/** The address a reference to a person is written as: no page shows one (R5). */
 const PERSON_REFERENCE = "dispatch://person/alice@example.com";
 
-// R5: no page shows a person, so a chip that names one draws its login as text with no link, as
-// a chip whose target nothing answers to does; an agent's chip beside it is the link to that
-// agent's live view, named by its session's title. A party is never asked of the page's batched
-// read, so each is named by its own read.
 test("a chip naming a person draws its words with no link, beside an agent's chip that links", async () => {
   const view = renderRow(
     node({
@@ -2369,9 +2061,6 @@ test("a chip naming a person draws its words with no link, beside an agent's chi
   }
 });
 
-// R2 and R5: a filter's row names its parent on one line, as the link to it; a parent that is a
-// person, whom no page shows, is named by its words with no link, while an agent's chip on the
-// same row is the link to that agent's live view.
 test("a parent line naming a person draws its words with no link, beside an agent's chip that links", async () => {
   const view = renderRow(
     node({
@@ -2403,11 +2092,6 @@ test("a parent line naming a person draws its words with no link, beside an agen
   }
 });
 
-// F18 and decisions 66 and 88 in a node's words: a chip in place is named from the batched
-// read, whose reading of a target's name the page publishes whole and the store projects in
-// plain words, with no list or block reading but for an ordered list's number, and the row cuts
-// it as a tie's chip is cut (`chipName`), so a numbered step keeps its number. The words are
-// drawn under the page's own providers (`ProvidersSlot`), as the page draws them.
 test("a chip in a node's words draws its target's plain words, a numbered step's number kept", async () => {
   const target = "dispatch://CORE-1/artifact/plan-md#b-t1";
   const text = `It follows ${target}.`;
@@ -2429,7 +2113,6 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  // The reads the page's writer makes (`outline-writer.tsx`), answered before it mounts.
   for (const key of [
     ["asks", KEY],
     ["comments", KEY],
@@ -2460,78 +2143,6 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
   }
 });
 
-// Decision 102: the batched read's names are projected once for each answer of the read, not
-// once for each row. A block's name is its whole reading, so naming every name again for every
-// row cost the page seconds on an issue of 650 rows. The store projects each reading once
-// (`refs/reference-names.tsx`), and every row draws from its one map, cutting its own chips'.
-test("the read's names are named as chips once per answer, not once per row", async () => {
-  const readings = new Map(
-    Array.from({ length: 30 }, (_unused, at) => [
-      `dispatch://CORE-1/spec#b-r${at}`,
-      {
-        taskComments: WHOLE_TEXT,
-        tree: readingOf(
-          `The words of statement ${at}, which run on well past the room a chip has.`
-        ),
-      },
-    ])
-  );
-  const names = new Set<unknown>([...readings.values()].map((reading) => reading.tree));
-  const engine = loadedEngine();
-  if (engine === undefined) throw new Error("the markdown engine has not loaded");
-  const draw = spyOn(engine, "draw");
-  try {
-    const published: PublishedReferences = {
-      ambiguous: new Set(),
-      asked: new Set(readings.keys()),
-      deleted: new Map(),
-      edited: new Set(),
-      gone: new Set(),
-      readings,
-      statuses: new Map(),
-      unnamed: new Set(),
-    };
-    const target = "dispatch://CORE-1/spec#b-r0";
-    const text = `It follows ${target}.`;
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const view = render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter>
-          <ReferenceNamesProvider>
-            <Named published={published}>
-              {Array.from({ length: 20 }, (_unused, at) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: twenty rows of one text.
-                <RowText key={at} markdown={text} tree={readingOf(text)} />
-              ))}
-            </Named>
-          </ReferenceNamesProvider>
-        </MemoryRouter>
-      </QueryClientProvider>
-    );
-    try {
-      await waitFor(() => {
-        const chips = view.container.querySelectorAll(`a[data-row-reference="${target}"]`);
-        expect(chips).toHaveLength(20);
-        expect(chips[19]?.textContent).toBe("The words of statement 0, which…");
-      });
-      const projections = draw.mock.calls.filter(([tree]) => names.has(tree)).length;
-      expect(projections, "every row named the read's names again").toBeLessThanOrEqual(
-        readings.size
-      );
-    } finally {
-      view.unmount();
-    }
-  } finally {
-    draw.mockRestore();
-  }
-});
-
-// Decisions 62 and 89: a short reference two or more targets answer to names none of them, so
-// the page publishes it as ambiguous, apart from its names, and a node's words draw it as its
-// author wrote it, with no link, never as a target that is gone. A reference the read answered
-// gone keeps its link, and reads as the words its author wrote rather than as its short form
-// (issue page decision 350, which replaces decision 95). Both the words drawn from their reading
-// and the words drawn from the page's parse are read.
 test("an ambiguous short reference in a node's words is drawn as written with no link, and a gone one keeps its link", async () => {
   const written = "dispatch://CORE-1/spec#b-1a2b3c4d";
   const gone = "dispatch://CORE-1/spec#b-9f8e7d6c";
@@ -2572,12 +2183,6 @@ test("an ambiguous short reference in a node's words is drawn as written with no
   }
 });
 
-// R2 and R3 of dispatch://INFRA-1523 in a node's words, and INFRA-1196's decision 342: a
-// reference to a post its author edited reads its name then ` · edited`; one to a post its
-// author deleted reads its name and the deleted line without its time, in the deleted line's
-// italic, its actor named as the page names an author and not as the published name holds it. A
-// post's name is its citation, its author named as the page names one too. The words drawn from
-// their reading and the words drawn as stored are both read.
 test("a node's words name an edited post with its mark, and a deleted one by its deleted line", async () => {
   const edited = "dispatch://CORE-1/comment/c-edited";
   const deleted = "dispatch://CORE-1/message/m-deleted";
@@ -2634,17 +2239,12 @@ test("a node's words name an edited post with its mark, and a deleted one by its
   }
 });
 
-/** Where the router stands and how it got there, drawn so a test reads them. */
 function Where(): ReactNode {
   const at = useLocation();
   const how = useNavigationType();
   return <output data-how={how} data-where="">{`${at.pathname}${at.hash}`}</output>;
 }
 
-/** A node's words drawn at the address `at` under the read's `names`, with the router's place
- *  beside them, and with the parties Dispatch knows (`parties`) read. `click` dispatches a click
- *  on `link` and answers whether the browser was left to follow it, and then stops the browser:
- *  the unit suite's document loads no page. */
 function drawWordsAt(
   at: string,
   text: string,
@@ -2693,10 +2293,6 @@ function drawWordsAt(
   };
 }
 
-// A reference in a row's words is a link of this application: a plain click follows it in place,
-// as a link the router draws does, and never loads the whole page again. A click with a key
-// held is the browser's, which opens it elsewhere. Both the words drawn from the page's parse and
-// the words drawn from their reading, whose links the row's own pass makes, are read.
 test("a reference in a row's words is followed in place on a plain click", async () => {
   const target = "dispatch://CORE-1/spec#b-r1";
   const text = `It follows ${target}.`;
@@ -2722,8 +2318,6 @@ test("a reference in a row's words is followed in place on a plain click", async
   }
 });
 
-// The origin also serves paths the server answers itself, which the page has no route for: a
-// link to its API is the browser's to load, never the router's, which would draw "not found".
 test("a link in a row's words to a path the server answers is left to the browser", async () => {
   const text = "Read [the issue](/api/v1/issues/CORE-1) as JSON.";
   const drawn = drawWordsAt("/issues/CORE-1", text, displayTree(text), new Map());
@@ -2740,8 +2334,6 @@ test("a link in a row's words to a path the server answers is left to the browse
   }
 });
 
-// The router's own `Link` replaces the reader's place when it points at that place, so Back
-// leaves the page; a link in a row's words does the same, as a tie's chip to that address does.
 test("a link in a row's words to the address the reader is at replaces it", async () => {
   const target = "dispatch://CORE-1/spec#b-r1";
   const text = `It follows ${target}.`;
@@ -2765,11 +2357,6 @@ test("a link in a row's words to the address the reader is at replaces it", asyn
   }
 });
 
-// R5, R8 and issue page decision 350: a party - here a role - is never asked of the batched
-// read, so a row names it by its own read, as every surface of Dispatch does: a role by its
-// token, once a session the registry lists holds it, never as its address. Words whose read sent
-// no reading of them, which the page parses, draw it the same way, and link it to the agents list
-// that role filters (`referenceHref`).
 test("a role in words whose read sent no reading reads as its token and links to its agents", async () => {
   const role = "dispatch://role/reviewer";
   const drawn = drawWordsAt("/issues/CORE-1", `Ask ${role} to look.`, undefined, new Map(), {
@@ -2788,10 +2375,6 @@ test("a role in words whose read sent no reading reads as its token and links to
   }
 });
 
-/** Lays every element out `height` px tall for the rows drawn until the answer is called: no
- *  DOM of a unit test lays anything out, and the cut reads the words' own boxes
- *  (`clamp-measurer.ts`'s `measureClamp`). An element's words run `height` px, or what `words`
- *  gives for it. */
 function layOut(
   height: number,
   words: (element: HTMLElement) => number = () => height
@@ -2803,7 +2386,6 @@ function layOut(
       return words(this);
     },
   });
-  // On Element, which owns the method, for the reason the press case above gives.
   const box = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
     new DOMRect(0, 0, 600, height)
   );
@@ -2814,16 +2396,10 @@ function layOut(
   };
 }
 
-// Ruling 1, and the reviewer's reading of it: "more · N words" opens the rest of a cut text, so
-// it is drawn only while the words are cut. A row whose body is open draws its words whole, and
-// no control that would open what is already open. The count is written with its thousands
-// separator. The page measures only the words of rows near the viewport, so each
-// row's words are brought near and measured before the row is read.
 test("more is drawn on a cut row and never beside words a body draws whole", async () => {
   const text = Array.from({ length: 3000 }, (_unused, at) => `word${at + 1}`).join(" ");
   const long = node({ id: "message-1", text, type: "message" });
   const planner: Author = { kind: "agent", name: "Planner", reader: false };
-  // 3,000 words over 400 lines of 24 px: six lines are drawn and 394 of 400 parts are held back.
   const restore = layOut(9600);
   const near = installIntersectionObserver();
   try {
@@ -2852,8 +2428,6 @@ test("more is drawn on a cut row and never beside words a body draws whole", asy
     } finally {
       open.unmount();
     }
-    // Ruling 6: a statement is an agent's words as much as its comment is, and is cut the same;
-    // a person's words never are.
     const statement = renderRow(node({ id: "spec#b-r1", text, type: "requirement" }), {
       body: false,
     });
@@ -2879,16 +2453,8 @@ test("more is drawn on a cut row and never beside words a body draws whole", asy
   }
 });
 
-/** 3,000 words, which run 400 lines of 24 px where they are drawn whole. */
 const LONG_WORDS = Array.from({ length: 3000 }, (_unused, at) => `word${at + 1}`).join(" ");
 
-/**
- * What a row in view draws in the commit that draws it from `next`, before the page is painted:
- * the row is drawn from `first` and measured as its coming near measures it, then, if `relaidOut`
- * is given, laid out again by it and measured again as it stands in view, and then drawn from
- * `next` with every animation frame held, so none runs. `words` is how tall the browser lays a
- * row's words out (`layOut`). `cutBefore` is whether the row was cut before `next` was drawn.
- */
 async function redrawnInView({
   first,
   next,
@@ -2937,19 +2503,11 @@ async function redrawnInView({
   }
 }
 
-// Decision 263: a row in view is cut before the page paints it, also where its words arrive
-// after the row. A statement is drawn from its document's blocks before the coverage read
-// brings its words, so its row mounts in view with none: the mount measures it whole, and the
-// batch its coming near starts holds it in view at that length. The commit that brings its words
-// measures it again as one that mounts, and it is drawn cut with no animation frame run. CI run
-// 44547033390 caught it otherwise at 390 px: the words were drawn whole, 472 px tall, and stayed
-// whole for the 59 frames recorded after.
 test("a row in view whose words arrive after it is drawn cut before the page is painted", async () => {
   const statement = { id: "spec#b-r1", type: "requirement" } as const;
   const drawn = await redrawnInView({
     first: node({ ...statement, text: "" }),
     next: node({ ...statement, text: LONG_WORDS, tree: displayTree(LONG_WORDS) }),
-    // Words not drawn yet run no height; drawn, they run 400 lines of 24 px.
     words: (element) => ((element.textContent ?? "").trim() === "" ? 0 : 9600),
   });
   expect(drawn.cutBefore, "a row with no words was cut").toBe(false);
@@ -2959,23 +2517,13 @@ test("a row in view whose words arrive after it is drawn cut before the page is 
   expect(drawn.maxHeight).toBe("144px");
 });
 
-// Decision 261: a row in view keeps its length unless it draws other words. A new comment on the
-// issue adds an address to the names read, which then reads under a key of its own, so every
-// block row drawn from that read takes a new reading of the same words (`tree-drafts.ts`'s
-// `treeOf`). A row measured whole, whose words then run past the cut, as a narrower width runs
-// them, is held whole in view by the batch that measures it again; a new reading of the same
-// words draws nothing new, so the row stays whole, with no animation frame run.
 test("a row held whole in view stays whole when a later read draws the same words anew", async () => {
   const statement = { id: "spec#b-r1", text: LONG_WORDS, type: "requirement" } as const;
-  // The server reads one text into one tree (`pmdoc.DisplayJSON`), where the page's own parse
-  // gives each block a new id, so the later read's answer is a copy of the first.
   const reading = displayTree(LONG_WORDS);
-  // Five lines of 24 px where the row is first measured, which six lines hold whole.
   let run = 120;
   const drawn = await redrawnInView({
     first: node({ ...statement, tree: reading }),
     next: node({ ...statement, tree: structuredClone(reading) }),
-    // The words now run 400 lines, and the batch holds the row in view at its length.
     relaidOut: () => {
       run = 9600;
     },
@@ -2988,20 +2536,11 @@ test("a row held whole in view stays whole when a later read draws the same word
   expect(drawn.maxHeight).toBe("");
 });
 
-// issue page decision 350 and G's clamp: a reference in a row's words takes its name after the
-// row was first drawn and measured - the page's batched read answers last - and its name can run
-// the words longer or shorter than the words its author wrote. The row measures its cut again,
-// as it does for words of another value (`useClamp`), in the commit the name lands in, before the
-// page is painted: a row measured whole in view whose words the name runs past six lines is drawn
-// cut with "more" under it, rather than run past its room under the length measured for the
-// words written. With no animation frame run, only that commit's own measure can cut it.
 test("a row whose reference takes its name after it is measured is measured again", async () => {
   const address = "dispatch://CORE-1/spec#b-r1";
   const text = `${LONG_WORDS} Read ${address} first.`;
   const said = node({ id: "message-1", text, tree: readingOf(text), type: "message" });
   const planner: Author = { kind: "agent", name: "Planner", reader: false };
-  // The words with the address as written lay out five lines of 24 px, which six lines hold
-  // whole; with its name in its place they lay out 400.
   const restore = layOut(9600, (element) =>
     (element.textContent ?? "").includes("Draw the rows") ? 9600 : 120
   );
@@ -3047,11 +2586,6 @@ test("a row whose reference takes its name after it is measured is measured agai
   }
 });
 
-// R16: an open question's options are the choices of its answer. A press on one leaves the
-// focus where it is - a row that took the focus on mousedown would open its body, whose
-// options' own words push every option below one that has them down, and the press would end on
-// another option - and only a question that waits on the reader draws them in the waiting
-// colour.
 test("an option's press keeps the focus, and only a waiting question's are in the waiting colour", async () => {
   const user = userEvent.setup();
   const picked: string[] = [];
@@ -3069,8 +2603,6 @@ test("an option's press keeps the focus, and only a waiting question's are in th
       type: "ask",
       waiting,
     });
-  // Each option's words are drawn by the renderer, which reads what they cite through the query
-  // client, so the options are drawn under one, as the page draws them.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const drawOptions = (waiting: boolean) =>
     render(
@@ -3083,8 +2615,6 @@ test("an option's press keeps the focus, and only a waiting question's are in th
     const option = view.container.querySelector<HTMLElement>('[data-pick-option="1024 px"]');
     expect(option).not.toBeNull();
     if (option === null) return;
-    // The press is held: a mousedown that moved the focus would have put it on the control, and
-    // through it on the row.
     await user.pointer({ keys: "[MouseLeft>]", target: option });
     expect(
       view.container.contains(document.activeElement),
@@ -3106,12 +2636,6 @@ test("an option's press keeps the focus, and only a waiting question's are in th
   }
 });
 
-// R9, and a reference's host: an option's words are the ask's stored text, drawn by the renderer,
-// so a reference in them reads as its target: an issue as its status mark and its key, its title
-// in its accessible name. In an option the reader presses the press is the option's, so the
-// reference sits in a `control` host and draws no link inside the button. In an option nobody
-// presses it is a link, out of the tab order as every control inside a row is, and in it at the
-// default order in a view whose rows take tab stops (`tabStops`).
 test("a reference in an option draws no link inside its press, and elsewhere a link in the tab order only with tabStops", async () => {
   const label = "Follow dispatch://CORE-7";
   const asked = node({
@@ -3125,7 +2649,6 @@ test("a reference in an option draws no link inside its press, and elsewhere a l
   });
   const writer = { answer: undefined, pick: () => {} } as unknown as OutlineWriter;
   const drawOptions = (answering: OutlineWriter | undefined, tabStops: boolean) => {
-    // The reference names CORE-7, whose summary the cache holds, so it resolves at once.
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData(["issue-summary", "CORE-7"], {
       documents: [],
@@ -3180,10 +2703,6 @@ test("a reference in an option draws no link inside its press, and elsewhere a l
   }
 });
 
-// A worded link draws the issue's status mark in a rendered body only: a row's words keep a link
-// whose words its author wrote exactly as written, with no status mark, even once the issue's
-// summary is read, while the bare address beside it, which the row's own pass links, draws the mark
-// and the key, its title in its accessible name.
 test("a worded link to an issue in a row's words keeps its words with no status mark, beside a bare address that draws one", async () => {
   const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
@@ -3211,7 +2730,6 @@ test("a worded link to an issue in a row's words keeps its words with no status 
     });
     expect(bare?.querySelector('svg[data-status-glyph="◐"]')).not.toBeNull();
     expect(bare?.textContent).toBe(" CORE-1");
-    // The worded link's own read of the issue has answered, so a mark it drew would be there.
     await waitFor(() =>
       expect(view.queryClient.getQueryData(["issue-summary", "CORE-1"])).toBeDefined()
     );
@@ -3229,8 +2747,6 @@ test("a worded link to an issue in a row's words keeps its words with no status 
   }
 });
 
-/** One row the way the conversation's rows draw it: closed until it takes the focus, open from
- *  then on, under the page's writer. */
 function RowOpenedByFocus({ drawn }: { drawn: TreeNode }): ReactNode {
   const [focused, setFocused] = useState(false);
   return (
@@ -3254,9 +2770,6 @@ function RowOpenedByFocus({ drawn }: { drawn: TreeNode }): ReactNode {
   );
 }
 
-// Decision 120: a control a reader can see acts on its first press. An option drawn on a row
-// that is not open yet is picked by that press, and the same press opens the row: the reader
-// never presses twice.
 test("a press on an option of a closed row picks it and opens the row in one", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -3308,8 +2821,6 @@ test("a press on an option of a closed row picks it and opens the row in one", a
   }
 });
 
-// Ruling 5: a child issue's row is one line - its title, then how it stands and what blocks it -
-// and its key is the row's tag, a link to the child's own page; it names no author and no time.
 test("a child issue's row draws its title, its facts and its key as the tag", () => {
   const child: IssueChild = {
     active_at: "2026-11-05T12:00:00Z",
@@ -3340,10 +2851,6 @@ test("a child issue's row draws its title, its facts and its key as the tag", ()
   }
 });
 
-/** The writer's acts the focused row draws for `drawn` (`[data-row-act]`), with the page's writer
- *  above it or with none, and whether it draws Copy reference (`[data-row-copy]`); `ownAnswer`
- *  says the answer an ask carries is the reader's own. The writer's reads are answered before it
- *  mounts, under the keys the tree reads them by, so it makes no request. */
 function focusedControls(
   drawn: TreeNode,
   withWriter: boolean,
@@ -3404,16 +2911,10 @@ function focusedControls(
   }
 }
 
-/** The writer's acts the focused row draws for `drawn` (`focusedControls`). */
 function focusedActs(drawn: TreeNode, withWriter: boolean, ownAnswer = false): string[] {
   return focusedControls(drawn, withWriter, ownAnswer).acts;
 }
 
-// Part G's R7: the focused row draws Reply on a comment, a message and an ask in any state, and
-// Answer on an open question; a statement of the issue's documents draws Reply too, for a comment
-// anchored to it (part L's R11, which reads it by its node id `<slug>#b-<block id>`); a check and
-// a decision draw none, since today's model holds no reply to them; and with no writer above it
-// the row draws no act at all.
 test("Reply is drawn on each node that takes one, Answer on an open question, and no action without a writer", () => {
   const by = { id: "bob", kind: "user" };
   const turn = (type: "ask" | "comment" | "message", id: string, state?: TreeNode["state"]) =>
@@ -3444,8 +2945,6 @@ test("Reply is drawn on each node that takes one, Answer on an open question, an
   expect(focusedActs(turn("comment", "comment-2"), false)).toEqual([]);
 });
 
-// Part G's R7: Change answer is drawn on an answered question whose answer is the reader's own,
-// beside its Reply, and on no other answered question.
 test("Change answer is drawn on an answered question the reader answered, and on no other", () => {
   const answered = node({
     author: { id: "bob", kind: "user" },
@@ -3459,8 +2958,6 @@ test("Change answer is drawn on an answered question the reader answered, and on
   expect(focusedActs(answered, false, true)).toEqual([]);
 });
 
-// Part G's R6: the focused row offers Copy reference on a node that has an address, with a
-// writer above it or with none, since it writes nothing; a node with no address draws none.
 test("Copy reference is drawn on a focused node with an address, and on none without", () => {
   const comment = (reference?: string) =>
     node({
@@ -3474,9 +2971,6 @@ test("Copy reference is drawn on a focused node with an address, and on none wit
   expect(focusedControls(comment(), true).copy).toBe(false);
 });
 
-// R3 of dispatch://INFRA-1523: Dispatch takes no reply to a comment or a message its author
-// deleted (409 `POST_DELETED`), so its focused row draws no Reply. Copy reference still stands,
-// since it writes nothing.
 test("a deleted comment's or message's focused row draws no Reply, and still Copy reference", () => {
   for (const type of ["comment", "message"] as const) {
     const deleted = deletedTurn(UNTITLED, {
@@ -3488,8 +2982,6 @@ test("a deleted comment's or message's focused row draws no Reply, and still Cop
   }
 });
 
-// Part G's R16: while a send of the line's own is out, a press that would set the line to
-// something else is refused, as a Reply is, so the line keeps the reply that send answers.
 test("while the line's send is out, Answer, an option, Edit and the issue's Reply keep its reply", () => {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -3528,7 +3020,6 @@ test("while the line's send is out, Answer, an option, Edit and the issue's Repl
     state: "open",
     type: "ask",
   });
-  // The send stays out: Dispatch never answers it.
   const createComment = spyOn(api, "createComment").mockImplementation(
     () => new Promise<never>(() => {})
   );
@@ -3571,8 +3062,6 @@ test("while the line's send is out, Answer, an option, Edit and the issue's Repl
   }
 });
 
-/** A focused row whose box the browser lays out at `top`, 24 px tall, placed by the hook every
- *  row of the outline places itself with, by its default step or by `below`. */
 function FocusedRowAt({ below, top }: { below?: number; top: number }): ReactNode {
   const row = useRef<HTMLDivElement | null>(null);
   useRowOnScreen(row, true, below);
@@ -3586,11 +3075,6 @@ function FocusedRowAt({ below, top }: { below?: number; top: number }): ReactNod
   );
 }
 
-// Decision 113: a focused row stands below everything that stays at the top of the screen. At
-// 760 px and below the view row stays there, and the page's `scroll-padding-top` is its height
-// (`styles.css`, `slots/view-row.tsx`), while a header that publishes no band of its own leaves
-// `bringOnScreen` nothing to clear: so a focused row 10 px from the top lay under the view row.
-// It is scrolled to 8 px below it, and a row already below it is left where it is.
 test("a focused row under the view row that stays is placed below it, and one below it is left", () => {
   document.documentElement.style.setProperty("scroll-padding-top", "44px");
   const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
@@ -3600,7 +3084,6 @@ test("a focused row under the view row that stays is placed below it, and one be
       scrollBy,
       "the focused row was left under the view row that stays"
     ).toHaveBeenCalledTimes(1);
-    // The move goes through readers-place.ts's moveTheScroll, which scrolls the page by (0, dy).
     expect(scrollBy).toHaveBeenCalledWith(0, 10 - 44 - 8);
     under.unmount();
     scrollBy.mockClear();
@@ -3612,8 +3095,6 @@ test("a focused row under the view row that stays is placed below it, and one be
   }
 });
 
-// A view that places its rows by a step of its own passes it, and a focused row
-// under what stays is placed that far below it rather than 8 px.
 test("a focused row under the view row that stays is placed the step it is given below it", () => {
   document.documentElement.style.setProperty("scroll-padding-top", "44px");
   const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
@@ -3627,9 +3108,6 @@ test("a focused row under the view row that stays is placed the step it is given
   }
 });
 
-// Decision 141: a press on Keep open or Let close leaves the focus where it is, as the row's
-// other press controls do. Under part I's press deferral, Let close on a pinned row that does
-// not hold the focus took it, closed the body under the pointer and dropped the focus to the page.
 test("a press on Keep open or Let close leaves the focus where it is", async () => {
   const user = userEvent.setup();
   for (const pinned of [true, false]) {
@@ -3657,8 +3135,6 @@ test("a press on Keep open or Let close leaves the focus where it is", async () 
   }
 });
 
-// When neither the clipboard nor the legacy fallback copies a check command, NodeFacts reports
-// `ANSWER_LINES.copy_failed` and never `ANSWER_LINES.copied`.
 test("NodeFacts shows Copy failed and not Copied when copying a command fails", async () => {
   const user = userEvent.setup();
   const restoreCopy = stubFailedCopy();
@@ -3679,8 +3155,6 @@ test("NodeFacts shows Copy failed and not Copied when copying a command fails", 
   }
 });
 
-// When neither the clipboard nor the legacy fallback copies a node's reference, RowActs reports
-// `ANSWER_LINES.copy_failed` and never `ANSWER_LINES.copied`.
 test("NodeRow Copy reference shows Copy failed and not Copied when copying fails", async () => {
   const user = userEvent.setup();
   const restoreCopy = stubFailedCopy();

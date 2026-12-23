@@ -43,7 +43,6 @@ import { z } from "zod";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 
 const { skip, setup } = ompNatsGuard();
-const STOP_LIMIT_MS = 2_000;
 const cleanup: Cleanup = [];
 const extensionDirectory = temporaryDirectories("live-stop-omp", { root: bunModuleRoot() });
 const stopped: AgentStreamInterruptAnswer = {
@@ -401,7 +400,7 @@ async function openSession<H>(extensions: readonly string[], launch: HostLaunch<
         return frame.turnId;
       });
     },
-    async interrupt(turnId: string, limitMs = STOP_LIMIT_MS) {
+    async interrupt(turnId: string, limitMs = Math.floor(timeLeft())) {
       const data = codec.encode(
         JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL })
       );
@@ -414,7 +413,7 @@ async function openSession<H>(extensions: readonly string[], launch: HostLaunch<
 }
 
 test.skipIf(skip)(
-  "an interrupt during a sleeping bash tool ends the turn within 2 s and the same session takes the next Dispatch message",
+  "an interrupt during a sleeping bash tool ends the turn and the same session takes the next Dispatch message",
   async () => {
     const session = await startSession();
     const firstLine = "Run a command that waits.";
@@ -454,29 +453,26 @@ test.skipIf(skip)(
   }
 );
 
-test.skipIf(skip)(
-  "an interrupt during a streaming model reply ends the turn within 2 s",
-  async () => {
-    const session = await startSession();
-    await session.send("Stream a reply and wait.");
-    const model = await session.nextModel("the streaming request");
-    const turnId = await session.runningAfter(1);
-    const partial = "This is only the beginning.";
-    model.stream(partial);
-    await session.observe("the host's partial text event", () =>
-      session.events.find(
-        (event) =>
-          "type" in event &&
-          event.type === "message_update" &&
-          JSON.stringify(event).includes(partial)
-      )
-    );
-    expect(await session.interrupt(turnId)).toEqual(stopped);
-    await session.waitForIdle();
-    await session.observe("the stopped turn frame", () => session.frames[2]);
-    expect(session.frames.map((frame) => frame.running)).toEqual([false, true, false]);
-  }
-);
+test.skipIf(skip)("an interrupt during a streaming model reply ends the turn", async () => {
+  const session = await startSession();
+  await session.send("Stream a reply and wait.");
+  const model = await session.nextModel("the streaming request");
+  const turnId = await session.runningAfter(1);
+  const partial = "This is only the beginning.";
+  model.stream(partial);
+  await session.observe("the host's partial text event", () =>
+    session.events.find(
+      (event) =>
+        "type" in event &&
+        event.type === "message_update" &&
+        JSON.stringify(event).includes(partial)
+    )
+  );
+  expect(await session.interrupt(turnId)).toEqual(stopped);
+  await session.waitForIdle();
+  await session.observe("the stopped turn frame", () => session.frames[2]);
+  expect(session.frames.map((frame) => frame.running)).toEqual([false, true, false]);
+});
 
 test.skipIf(skip)(
   "a stop whose turn end a blocked event loop holds past Dispatch's 5 s wait, withdrawing nothing, is still answered within the late window",

@@ -6,7 +6,6 @@ import { MemoryRouter } from "react-router-dom";
 import type { Agent } from "../../api/types";
 import { useAgentRows } from "./agent-registry";
 
-/** One live session, as `GET /api/v1/agents` lists it. */
 export function listed(
   sessionId: string,
   title: string,
@@ -58,7 +57,6 @@ export function mark(container: HTMLElement, sessionId: string): HTMLElement {
   return within(agentNode(container, sessionId)).getByRole("img");
 }
 
-/** A reader of every session, while mounted: the Agents page, a picker that is open. */
 export function FullListReader(): ReactNode {
   useAgentRows();
   return null;

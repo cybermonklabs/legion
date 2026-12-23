@@ -369,6 +369,7 @@ describe("the Codex session record", () => {
     expect(readFileSync(file ?? "", "utf8")).toBe(long)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("the plugin's state directory follows from where Codex installed it", () => {
     expect(
       codexPluginDataDirectory("/h/.codex/plugins/cache/legion-plugins/claude-envoy/1.2.3"),
@@ -725,6 +726,7 @@ describe("the Codex live view", () => {
     stream.stop()
   })
 
+  // If this test fails because it is brittle, delete it.
   test("a control subscription that ends on a live connection is taken again a second later, and not after a /new or a stop", async () => {
     useRowGuard(15_000)
     const nats = new FakeNats()
@@ -924,6 +926,7 @@ describe("the Codex router of a person's messages", () => {
     })
   }
 
+  // If this test fails because it is brittle, delete it.
   test("a BTW answer that landed with no answer back is followed by no error reply", async () => {
     const { replies, router, warned, warnings } = await harness("unused", { repliesLand: true })
     expect(await router.route(frame("btw", "which file?"))).toBe(true)
@@ -934,6 +937,7 @@ describe("the Codex router of a person's messages", () => {
     ])
   })
 
+  // If this test fails because it is brittle, delete it.
   test("a reply to a / message that landed with no answer back is not said to have missed Dispatch", async () => {
     const { replies, router, warned, warnings } = await harness("/model gpt-y", {
       repliesLand: true,

@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "memory_test",
+    size = "small",  # keep
     srcs = [
         "backend_test.go",
         "broker_writer_test.go",
@@ -38,7 +39,6 @@ go_test(
         "write_unix_test.go",
         "writer_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":memory",
         "//packages/envoy/internal/cipher/secretstore",

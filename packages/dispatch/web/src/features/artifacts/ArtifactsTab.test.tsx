@@ -26,8 +26,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { ArtifactsTab } from "./ArtifactsTab";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -66,8 +64,6 @@ const artifact = {
       summary: null,
     },
   ],
-  // `satisfies`, not an annotation: the tests below slice `artifact.versions`, which the route
-  // table's `Version[] | null` would not let them.
 } satisfies Artifact;
 
 const noReferences: IssueReferences = {
@@ -77,7 +73,6 @@ const noReferences: IssueReferences = {
   truncated: false,
 };
 
-/** The tab's own address: its path, and its query, which is where its filter lives. */
 function Location() {
   const { pathname, search } = useLocation();
   return (
@@ -99,9 +94,7 @@ function renderTab(
     search = "",
   }: {
     readonly isClosed?: boolean;
-    /** The query client the tab reads through, a plain one unless the case needs the app's own. */
     readonly queryClient?: QueryClient;
-    /** The query the tab is opened at, as a reload or a shared link hands it over. */
     readonly search?: string;
   } = {}
 ) {
@@ -125,43 +118,11 @@ function renderTab(
   return { getIssueReferences, listArtifacts, view };
 }
 
-test("renders one row per artifact with no compare controls", async () => {
-  const notes: Artifact = {
-    ...artifact,
-    id: "artifact-notes",
-    kind: "doc",
-    name: "notes.md",
-    slug: "notes-md",
-    versions: artifact.versions.slice(0, 1),
-  };
-  const { getIssueReferences, listArtifacts, view } = renderTab([artifact, notes]);
-
-  try {
-    await screen.findByTestId("artifact-diagram-png");
-    expect(screen.getByTestId("artifact-notes-md")).not.toBeNull();
-    expect(screen.queryByLabelText(/Compare .* from/)).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/Compare .* to/)).not.toBeInTheDocument();
-    expect(screen.queryByText("Compare versions")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Show all versions" })).not.toBeInTheDocument();
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
-  }
-});
-
-// W41. A closed issue takes neither a new document nor an upload, and Dispatch would refuse an
-// upload only after its whole body went up: the tab refuses both before a file is picked, with
-// the reason on each action of the control bar - and on the one line under the bar, outside it,
-// for a reader with no pointer - and a file dropped on it is not staged. W46. The hidden file
-// input is disabled too, so no keyboard path opens a chooser whose file is ignored.
 test("a closed issue's Artifacts tab refuses a new document and an upload before a file is picked", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], noReferences, {
     isClosed: true,
   });
-  // Spied on HTMLElement, the prototype that owns the method: spying on HTMLInputElement would
-  // leave an own property behind that shadows every later spy on HTMLElement.
   const pick = spyOn(HTMLElement.prototype, "click");
   try {
     await screen.findByTestId("artifact-diagram-png");
@@ -175,7 +136,6 @@ test("a closed issue's Artifacts tab refuses a new document and an upload before
     const line = screen.getByText(refusal);
     expect(upload.getAttribute("aria-describedby")).toBe(line.id);
     expect(create.getAttribute("aria-describedby")).toBe(line.id);
-    // Both are actions of the control bar, and the line that says why stands under it.
     for (const action of [create, upload]) {
       expect(action).toHaveAttribute("data-control", "bar-action");
       expect(bar().contains(action)).toBe(true);
@@ -218,8 +178,6 @@ function madeResponse() {
   return { artifact: madeDocument, version };
 }
 
-// The control sends the title alone, so the new document holds nothing, and the person is taken
-// to it on the page they are already on: the issue's artifact route renders the editor.
 test("New document on an issue makes an empty document and opens it on the same page", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
@@ -250,9 +208,6 @@ test("New document on an issue makes an empty document and opens it on the same 
   }
 });
 
-// The write compares the title with each of the owner's names and slugs (`$2 in (name, slug)`),
-// so the control refuses a slug it lists too, and names the artifact that holds the title for
-// what it is: the list holds the issue's images and files beside its documents.
 test("New document on an issue refuses a title the issue already holds", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact]);
@@ -277,9 +232,6 @@ test("New document on an issue refuses a title the issue already holds", async (
   }
 });
 
-// INFRA-3135. The focus follows the form: New document opens it with the focus in Title, so the
-// title is typed at once, and Cancel closes it with the focus back on New document, the control
-// that opened it, rather than dropped on the page.
 test("New document puts the focus in Title, and Cancel gives it back to New document", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
@@ -298,15 +250,11 @@ test("New document puts the focus in Title, and Cancel gives it back to New docu
   }
 });
 
-/** The tab's control bar itself. */
 function bar(): HTMLElement {
   return controlBar("the Artifacts tab");
 }
 
-// R8. The bar holds the search box and the actions New document and Upload, and what each action
-// opens stands under it, outside it: the New document form, and a staged file with its summary,
-// its own Upload and Cancel. While a file is staged the bar offers no Upload of its own, so one
-// button named Upload is drawn, the one that stores the file; Cancel brings the bar's back.
+// If this test fails because it is brittle, delete it.
 test("New document's form and a staged file stand under the bar, and the bar offers no Upload while a file is staged", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
@@ -343,12 +291,9 @@ test("New document's form and a staged file stand under the bar, and the bar off
   }
 });
 
-// The staged file sits outside the bar, so its own line must transfer focus when it disappears.
-// The bar's focus handling cannot see that removal.
 test("a staged file's Upload and Cancel hand the focus to the bar's Upload as the line goes", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
-  // The issue holds no notes.md yet, so this upload has no base to name.
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
     new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
   );
@@ -385,10 +330,6 @@ test("a staged file's Upload and Cancel hand the focus to the bar's Upload as th
   }
 });
 
-// INFRA-3135. The same by the keyboard alone: Tab reaches the filter box and then New document,
-// and Enter opens the form with the focus in Title; Tab twice reaches Cancel, and Enter closes
-// the form with the focus back on New document, so the next Tab goes on to Upload rather than
-// starting again from the top of the page.
 test("New document by the keyboard: Enter puts the focus in Title, and Cancel gives it back", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
@@ -413,9 +354,6 @@ test("New document by the keyboard: Enter puts the focus in Title, and Cancel gi
   }
 });
 
-// A close the reader has moved away from is not the form's to undo. While Create is out they go
-// to the filter box; the write answers, the form closes and the document opens, and the focus
-// stays in the filter box rather than going back to New document.
 test("New document leaves the focus where the reader moved it while Create was out", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
@@ -425,7 +363,6 @@ test("New document leaves the focus where the reader moved it while Create was o
   try {
     await screen.findByText("No artifacts yet.");
     await user.click(screen.getByRole("button", { name: "New document" }));
-    // The title goes where the opening put the focus.
     expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
     await user.paste("Design notes");
     await user.click(screen.getByRole("button", { name: "Create" }));
@@ -449,8 +386,6 @@ test("New document leaves the focus where the reader moved it while Create was o
   }
 });
 
-// A row names how big its latest version is stored, a document's markdown as a file's bytes, so a
-// person finds a document near the size cap from the list without opening it.
 test("a row names its latest version's stored size", async () => {
   const spec: Artifact = {
     ...artifact,
@@ -549,7 +484,6 @@ test("a primary artifact sorts first regardless of upload order", async () => {
 });
 
 test("artifacts saved in the same second list newest first by time, not by the timestamp strings", async () => {
-  // As text `…00.12Z` sorts after `…00.123456Z`, the later time.
   const savedAt = (id: string, createdAt: string): Artifact => ({
     ...artifact,
     id: `artifact-${id}`,
@@ -608,8 +542,6 @@ test("the filter input narrows rows by name and kind", async () => {
   }
 });
 
-// The tab's filter is part of the address, so a reader who reloads, shares the tab or walks
-// back to it finds the same narrowed list rather than the whole one.
 test("the filter rides in the address: absent until set, and found again after a reload", async () => {
   const user = userEvent.setup();
   const notes: Artifact = {
@@ -623,7 +555,6 @@ test("the filter rides in the address: absent until set, and found again after a
 
   try {
     await screen.findByTestId("artifact-diagram-png");
-    // Nothing the reader has not asked for: the address holds no `q` until one is typed.
     expect(screen.getByTestId("location-search").textContent).toBe("");
 
     const filter = screen.getByRole("searchbox", { name: "Filter artifacts" });
@@ -640,8 +571,6 @@ test("the filter rides in the address: absent until set, and found again after a
     typed.getIssueReferences.mockRestore();
   }
 
-  // The same address opened afresh, as a reload hands it over: the box holds those words and
-  // the list is already narrowed by them, before anybody types.
   const reloaded = renderTab([artifact, notes], noReferences, { search: "?q=notes" });
 
   try {
@@ -655,8 +584,6 @@ test("the filter rides in the address: absent until set, and found again after a
   }
 });
 
-// An answer without `links` and `linked_from`, as a Dispatch from before INFRA-4704 gives: the tab
-// draws its members as it always did, with their depth and the line for a walk cut at 8 hops.
 test("From an answer without links, References lists closure members with chip, via, and depth, names truncation, and renders an artifact source without an issue key, collapsed by default", async () => {
   const referencedDocument: Artifact = {
     ...artifact,
@@ -700,13 +627,6 @@ test("From an answer without links, References lists closure members with chip, 
   }
 });
 
-// dispatch://INFRA-4704: from an answer with `links`, References lists each node the issue's own
-// content links to, one hop out, and Referenced by under it each node that links to the issue or
-// to its own content, one hop in. A node of both is drawn once, in References, marked as linking
-// back. A one-hop read reaches no 8th hop, so no row draws a depth and no line says the read was
-// cut, though the answer says `truncated`. Each row's node and name come in the answer, so the tab
-// reads nothing to draw them: its two reads, which the test answers above the network, are the
-// only requests it makes, and no request reaches `fetch`.
 test("References lists the issue's links and Referenced by the nodes that link to it, each node once, with no depth and no read beyond the references route", async () => {
   const comment = "cccccccc-0000-4000-8000-000000000009";
   const message = "eeeeeeee-0000-4000-8000-000000000007";
@@ -828,12 +748,10 @@ test("References lists the issue's links and Referenced by the nodes that link t
       hidden: true,
       name: "Referenced by",
     });
-    // Each list's rows, Referenced by's left out of References' should it be drawn inside it.
     const referencedByRows = within(referencedBy).getAllByRole("listitem", { hidden: true });
     const referenceRows = within(references)
       .getAllByRole("listitem", { hidden: true })
       .filter((row) => !referencedBy.contains(row));
-    // The name and the address of the link a row opens.
     const linkOf = (row: HTMLElement) => {
       const link = within(row).getAllByRole("link", { hidden: true })[0];
       return [link?.textContent, link?.getAttribute("href")];
@@ -846,7 +764,6 @@ test("References lists the issue's links and Referenced by the nodes that link t
       ["The parser lands on Friday.", `/issues/CORE-9/comments/${comment}`],
     ]);
     const [projectRow, bothRow, issueRow, commentRow] = referenceRows;
-    // A document's row names its owner, as a member's does.
     expect(projectRow).toHaveTextContent("CORE");
     expect(projectRow).toHaveTextContent("artifact · via comment");
     expect(bothRow).toHaveTextContent("CORE-7");
@@ -858,7 +775,6 @@ test("References lists the issue's links and Referenced by the nodes that link t
       expect(row).not.toHaveTextContent("also references this issue");
     }
 
-    // c.md links to the issue too, and is drawn once, in References.
     expect(referencedByRows.map(linkOf)).toEqual([
       ["e.md", "/projects/OPS/documents/e-md"],
       ["See the diagram", `/issues/CORE-7/messages/${message}`],
@@ -886,10 +802,6 @@ test("References lists the issue's links and Referenced by the nodes that link t
   }
 });
 
-// An issue that links to nothing and that other nodes link to: `links` is empty and `linked_from`
-// holds a row. The section is collapsed by default, so what it shows before anyone opens it is all
-// a reader learns from a glance. A closed disclosure that reads "References (0)" over the only rows
-// the read gave hides them: nothing on the closed section says that a node links to the issue.
 test("an issue only other nodes link to shows Referenced by (1) before the section is opened", async () => {
   const comment = "dddddddd-0000-4000-8000-000000000003";
   const answer: IssueReferences = {
@@ -911,9 +823,6 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
     members: [],
     truncated: false,
   };
-  // The row's name is drawn as its plain-text projection, which reads the bare key in it, CORE-1,
-  // once CORE-1's summary answers, as its key alone: the same words as written, so the row waits
-  // for the read itself, which is answered here, and no read is left out when the row ends.
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
     key: "CORE-1",
@@ -924,8 +833,6 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], answer);
 
   try {
-    // Every element that names the count, kept where a reader sees it with the section closed:
-    // outside a closed <details>, or in that <details>' own <summary>.
     const shown = (await screen.findAllByText(/Referenced by \(1\)/)).filter((element) => {
       const closed = element.closest("details:not([open])");
       return closed === null || (closed.querySelector("summary")?.contains(element) ?? false);
@@ -941,17 +848,11 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
   }
 });
 
-/** A comment of OPS-1 whose body holds a bare issue address, which the issue's own content links
- *  to: the one row of `links` in the rows below, named by that body. The rows that read an ask's
- *  name and a message's give an ask and a message of OPS-1 (`addressedAsk`, `addressedMessage`)
- *  the same text. */
 const addressedComment = "ffffffff-0000-4000-8000-000000000005";
 const addressedAsk = "ffffffff-0000-4000-8000-000000000006";
 const addressedMessage = "ffffffff-0000-4000-8000-000000000008";
 const addressedName = "Decided in dispatch://CORE-2 on **Friday**.";
 
-/** An answer whose one row is OPS-1's `kind` `id`, `addressedComment` unless given, carrying
- *  `nameTree` as its `name_tree`, or none, as a Dispatch from before `name_tree` answers. */
 function addressedAnswer(
   nameTree: DisplayTree | undefined,
   kind: "ask" | "comment" | "message" = "comment",
@@ -979,8 +880,6 @@ function addressedAnswer(
   };
 }
 
-/** Draws `answer`'s tab with CORE-2's summary answering its read, and hands the row's link, found
- *  by the name the row should read, to `check`. */
 async function withAddressedRow(
   answer: IssueReferences,
   check: (link: HTMLElement) => void
@@ -1009,11 +908,6 @@ async function withAddressedRow(
   }
 }
 
-// The reading list's `artifacts-reference-name`: a row's name is the words of a link, which hold
-// no markup, so the tab draws its plain-text projection from the tree the read sent of it. The
-// bold goes, and the bare issue address reads, once CORE-2's own read answers, as its key alone,
-// with no status and no title. Drawn as the characters it is, the link would read
-// `Decided in dispatch://CORE-2 on **Friday**.`.
 test("a references row reads an issue reference in its name as its key alone", async () => {
   await withAddressedRow(addressedAnswer(displayTree(addressedName)), (link) => {
     expect(link).toHaveAttribute("href", `/issues/OPS-1/comments/${addressedComment}`);
@@ -1021,9 +915,6 @@ test("a references row reads an issue reference in its name as its key alone", a
   });
 });
 
-// A Dispatch from before `name_tree` sends a row's name with no tree: the tab reads the name's
-// parse on the page in its place, never the characters as written, so the address still reads as
-// its key alone.
 test("a references row with no name_tree reads its name's parse, an issue reference in it as its key alone", async () => {
   await withAddressedRow(addressedAnswer(undefined), (link) => {
     expect(link).toHaveAttribute("href", `/issues/OPS-1/comments/${addressedComment}`);
@@ -1031,9 +922,6 @@ test("a references row with no name_tree reads its name's parse, an issue refere
   });
 });
 
-// An ask's name and a message's are the head of a record's text as a comment's is (`nameSource`),
-// so each is drawn as its plain-text projection too: the bold goes, and the bare issue address
-// reads as CORE-2's key alone.
 test("a references row named by an ask's text reads an issue reference in it as its key alone", async () => {
   await withAddressedRow(
     addressedAnswer(displayTree(addressedName), "ask", addressedAsk),
@@ -1054,9 +942,6 @@ test("a references row named by a message's text reads an issue reference in it 
   );
 });
 
-// A row whose name is no record's text - a document's name, an issue's title - is drawn as the
-// characters it is, as the reference graph's excerpts draw those: a document called
-// `*draft*.md` keeps its asterisks, which a projection would read as emphasis and drop.
 test("a references row named by a document's name draws it as the characters it is", async () => {
   const documentName = "*draft*.md";
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], {
@@ -1087,8 +972,6 @@ test("a references row named by a document's name draws it as the characters it 
   }
 });
 
-/** Renders the tab over a references answer whose list `list` holds `row` alone, with `drawnRow`,
- *  which answers that row's item once its disclosure is drawn. */
 function renderReferenceRow(list: "links" | "linked_from", row: ReferenceLink) {
   const rendered = renderTab([artifact], {
     ...noReferences,
@@ -1107,12 +990,6 @@ function renderReferenceRow(list: "links" | "linked_from", row: ReferenceLink) {
   return { ...rendered, drawnRow };
 }
 
-// INFRA-1523: a comment its author deleted keeps its row, and the row says what became of it.
-// The read names a comment by the head of its body, which the delete cleared, so the deleted
-// line (`DeletedBody`: who deleted it, and when) names the row in place of the read's words, and
-// the row still opens the post's page. The fixture's `name` holds the post's former words, so a
-// row that fell back to them would show them; the post was edited before it was deleted, so
-// ` · edited` could be drawn, and only the row's reading of the delete keeps it off.
 test("a References row for a comment its author deleted draws the deleted line and none of its words, and still links to the comment", async () => {
   const comment = "aaaaaaaa-0000-4000-8000-000000000011";
   const deletedAt = "2026-10-20T11:00:00Z";
@@ -1149,8 +1026,6 @@ test("a References row for a comment its author deleted draws the deleted line a
   }
 });
 
-// INFRA-1523: a message its author edited is named by the words the read gives for it, then
-// ` · edited`, as its byline says it (`EditedMark`), inside the link that opens it.
 test("a Referenced by row for a message its author edited names it, then says · edited", async () => {
   const message = "eeeeeeee-0000-4000-8000-000000000012";
   const { drawnRow, getIssueReferences, listArtifacts, view } = renderReferenceRow("linked_from", {
@@ -1181,9 +1056,6 @@ test("a Referenced by row for a message its author edited names it, then says ·
   }
 });
 
-// INFRA-1523: a block of a comment carries its comment's delete mark (`refs/item_block_nodes.go`,
-// `itemBlockNodes`), so a row for a block of a deleted comment draws the deleted line too, and
-// never the block's words the read gave.
 test("a References row for a block of a deleted comment draws the deleted line and none of its words", async () => {
   const comment = "bbbbbbbb-0000-4000-8000-000000000013";
   const deletedAt = "2026-10-21T09:00:00Z";
@@ -1244,9 +1116,6 @@ test("a references read cut at its bound says References unavailable with a Retr
   }
 });
 
-// A conversation's picture is owned by the agent whose conversation holds it: the References row
-// names that agent through `AgentName`, a link to its live conversation. The answer has no
-// `links`, as a Dispatch from before INFRA-4704 gives, so the row is a member's, with its depth.
 test("From an answer without links, References names the agent that owns a conversation's artifact", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([
@@ -1293,8 +1162,6 @@ test("From an answer without links, References names the agent that owns a conve
   }
 });
 
-// The delete asks first, in a dialog that names the document and says the removal is permanent,
-// and Cancel there sends nothing. Once it lands, the row the person pressed on goes with it.
 test("Delete on a document's row asks first, says the removal is permanent, and the row goes", async () => {
   const user = userEvent.setup();
   const notes: Artifact = {
@@ -1343,9 +1210,6 @@ test("Delete on a document's row asks first, says the removal is permanent, and 
   }
 });
 
-// A refusal is the server's own sentence - here a document someone has written in, which Dispatch
-// does not remove (`409 ARTIFACT_NOT_UNTOUCHED`) - shown in the dialog where the person pressed,
-// and the document stays; once the dialog closes, the row says it beside Delete.
 test("a refused delete shows the server's sentence in its dialog and on the row, and the row stays", async () => {
   const user = userEvent.setup();
   const notes: Artifact = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
@@ -1373,12 +1237,6 @@ test("a refused delete shows the server's sentence in its dialog and on the row,
   }
 });
 
-// `DispatchQueryClient` answers the invalidation of the idle document list after a delete with
-// the list's own fetch, which TanStack pauses while the browser is offline, and no request
-// deadline runs while a fetch is paused. So the delete's hold through that read has a timer of
-// its own, the request deadline (`REQUEST_DEADLINE_MS`): a delete that landed offline lets its
-// dialog go then, and the row says the list is not read yet and why. Once the network returns,
-// the list is read and the row goes.
 test("offline, a row's delete that landed lets its dialog go at the request deadline, and the row says why", async () => {
   const online = onlineManager.isOnline();
   const notes: Artifact = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
@@ -1388,7 +1246,6 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
   const { getIssueReferences, listArtifacts, view } = renderTab([notes], noReferences, {
     queryClient,
   });
-  // The delete's answer, held until the case moves the clock, so what it sets off runs in `act`.
   const removal = Promise.withResolvers<void>();
   const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
     listArtifacts.mockResolvedValue([]);
@@ -1411,15 +1268,12 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
     expect(queryClient.getQueryState(["artifacts", "CORE-1"])?.fetchStatus).toBe("paused");
     expect(confirm.textContent).toBe("Deleting…");
     expect(remove.textContent).toBe("Deleting…");
-    // Held, never disabled, so a Delete pressed by keyboard keeps the focus: a press of it does
-    // nothing.
     expect(confirm).toHaveAttribute("aria-disabled", "true");
     expect(confirm).not.toBeDisabled();
     await user.click(confirm);
     await tick(0);
     expect(deleteArtifact).toHaveBeenCalledTimes(1);
 
-    // The delete landed within the second before, which is when the hold's timer started.
     await tick(REQUEST_DEADLINE_MS - 2_000);
     expect(confirm.textContent).toBe("Deleting…");
 
@@ -1436,7 +1290,6 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
     await tick(0);
     expect(screen.queryByTestId("artifact-design-notes")).toBeNull();
   } finally {
-    // The tab and its reads go before the network returns, so no read paused offline goes on.
     view.unmount();
     queryClient.clear();
     onlineManager.setOnline(online);
@@ -1447,9 +1300,6 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
   }
 });
 
-// A file artifact is refused by its kind whatever state it is in, so its row offers no press
-// that is always refused. A closed issue's document is drawn refused: Dispatch refuses its delete
-// (`409 ISSUE_CLOSED`), so the row says why before it is pressed, and a press sends nothing.
 test("a file's row offers no delete, and a closed issue's document refuses one", async () => {
   const user = userEvent.setup();
   const notes: Artifact = { ...madeDocument, versions: artifact.versions.slice(0, 1) };

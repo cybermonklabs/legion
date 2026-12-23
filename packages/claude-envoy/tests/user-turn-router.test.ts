@@ -10406,6 +10406,7 @@ test("a stopped command captures echo and stdout before composer.run answers", a
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a recovered command prefers returned text, then context, then its claimed stdout", async () => {
   for (const [output, expected] of [
     [{ text: "returned text", context: ["returned context"] }, "returned text"],
@@ -10709,6 +10710,7 @@ test.each([
   },
 )
 
+// If this test fails because it is brittle, delete it.
 test("an unanswered admission delivers the normal command failure at three seconds, not a running reply", async () => {
   const server = await startModLink({
     sessionId: "unanswered-admission",

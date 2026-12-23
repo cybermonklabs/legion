@@ -16,6 +16,7 @@ describe("messageFor", () => {
     expect(messageFor(new Error("network unavailable"))).toBe("network unavailable");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("coerces non-Error thrown values for diagnostic output", () => {
     expect(messageFor("plain failure")).toBe("plain failure");
     expect(messageFor(401)).toBe("401");

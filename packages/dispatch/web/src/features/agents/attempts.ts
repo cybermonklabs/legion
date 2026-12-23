@@ -6,12 +6,6 @@ import type { ReplyDelivery } from "../conversation/ReplyTurn";
 import type { RetryCapabilities } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
-/** The latest attempt of `message` that went to `sessionId`. Dispatch reads a message with every
- *  attempt it has, so after a role hands off, a later attempt can name another session. An
- *  attempt goes to the session it names. One that names none was written before any session was
- *  resolved, such as a send whose listener read failed, and Dispatch sends it to the message's
- *  own target, so it goes to `sessionId` only when the message is addressed to that session.
- *  Dispatch lists attempts in ascending order. */
 export function latestAttemptTo(
   message: {
     readonly deliveries?: readonly MessageDelivery[] | null;
@@ -31,9 +25,6 @@ export function latestAttemptTo(
   return undefined;
 }
 
-/** Whether a Stop withdrew the message from this session, by the same outcome classifier the
- *  card and live view read. A stored body or non-expiry error reply wins over withdrawal. Only
- *  the latest attempt to this session (`latestAttemptTo`) can mark the message. */
 export function withdrawnFromSession(
   message: Parameters<typeof latestAttemptTo>[0],
   sessionId: string
@@ -42,11 +33,6 @@ export function withdrawnFromSession(
   return latest !== undefined && attemptOutcome(deliveryOutcome(latest)) === "withdrawn";
 }
 
-/** A message's delivery attempts as `TargetedMessageCard` shows them. Each names the session it
- *  reached (an agent part, drawn by `AgentName`), so an earlier attempt keeps naming that session
- *  after a role hands off; an attempt that recorded none names `targetName`. `target` is the
- *  message's address, which says whether a queued attempt that recorded no session was kept for
- *  a role (`keptForRole`). */
 export function deliveryAttempts(
   deliveries: readonly MessageDelivery[],
   targetName: AgentPart,
@@ -61,8 +47,6 @@ export function deliveryAttempts(
       sessionGone:
         liveAgents !== undefined &&
         !liveAgents.some((agent) => agent.session_id === attempt.session_id),
-      // A mode the route table leaves a plain string, narrowed to the closed list the picker
-      // offers; Dispatch writes no other, and the card's own default for a missing mode is Send.
       delivery: deliveryMode(attempt.delivery) ?? "steer",
       keptForRole: outcome.state === "queued" && keptForRole(target, attempt.session_id),
       targetName:
@@ -73,8 +57,6 @@ export function deliveryAttempts(
   });
 }
 
-/** The Retry row a delivered reply's turn offers (`ReplyTurn`): what it judges its target's modes
- *  by (`RetryCapabilities`), and the write that retries it. */
 export function replyRetry(
   capabilities: RetryCapabilities,
   retry: { readonly mutate: (delivery: MessageDeliveryMode) => void; readonly isPending: boolean }

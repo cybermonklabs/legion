@@ -17,9 +17,6 @@ import { ReplyButton } from "./ReplyButton";
 import { ReplyQuote } from "./ReplyQuote";
 import { DeliveryRetry, type RetryCapabilities } from "./TargetedMessageCard";
 
-/** A turn's action icons - copy-reference, Reply, Pin - beside its body: a row on desktop, a
- *  column on the phone so three 44 px targets do not squeeze the text to a sliver. The column
- *  is reversed so the last icon (Pin) keeps the turn's top-right corner on both layouts. */
 export function TurnActions({ children }: { children: ReactNode }): ReactNode {
   return (
     <div className="flex shrink-0 flex-col-reverse items-center self-start sm:flex-row">
@@ -28,9 +25,6 @@ export function TurnActions({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
-/** The replies beneath a thread's root, in the reader's own thread order
- *  (`features/threads/thread-layout.ts`), indented under a rule so the exchange reads as one
- *  thread. */
 export function ThreadReplies({ children }: { children: ReactNode }): ReactNode {
   return (
     <ol
@@ -53,11 +47,6 @@ export interface ReplyDelivery {
   readonly targetName: AgentPart;
 }
 
-/** One reply in a thread: author, time, the quoted parent, the body, and - when the reply was
- *  itself delivered to a session - what became of that delivery. `actions` sit beside the Reply
- *  button (the Conversation adds copy-reference). `edited` marks the byline where the reply's
- *  author replaced its body, and `deleted` keeps that mark off a reply whose author then deleted
- *  it; the deleted line itself is in `body`, which its host draws through `PostBody`. */
 export function ReplyTurn({
   actions,
   at,
@@ -78,22 +67,11 @@ export function ReplyTurn({
   author: Actor;
   body: ReactNode;
   current?: boolean;
-  /** The reply's deletion, where its author deleted it: it keeps ` · edited` off the byline,
-   *  since the deleted line in `body` already says what became of the text, the retry row off a
-   *  delivered reply, which is sent again in no mode (`resendable`), and its Reply: a post its
-   *  author deleted takes no reply (`409 POST_DELETED`), as the margin's card offers no reply
-   *  composer under a deleted root. */
   deleted?: PostDeletion | null;
   delivery?: ReplyDelivery;
-  /** When the reply's author last replaced its body; null or absent on one nobody edited. */
   edited?: string | null;
-  /** The shared thread read mark (`useMarkThreadRead`), on the newest reply of a thread: the
-   *  element it watches. */
   markRef?: DwellRef;
   onReply?: () => void;
-  /** The parent the reply quotes: its author, its body, the block of it the reply answers (its
-   *  `reply_block`), the record that text is (`TextSource`), its deletion and its edit, and its
-   *  turn's path. */
   quote?: {
     readonly author: Actor | undefined;
     readonly block?: ReplyBlockWithTrees | null;
@@ -104,12 +82,9 @@ export function ReplyTurn({
     readonly source?: TextSource;
     readonly to?: string;
   };
-  /** Holds the Reply button while the composer it would address is busy with a send. */
   replyDisabled?: boolean;
   turnID: string;
 }): ReactNode {
-  // The retry row a delivered reply keeps until the session answers it or took it as its turn,
-  // and while its author has not deleted it.
   const retry =
     delivery !== undefined &&
     delivery.answeredBy === undefined &&

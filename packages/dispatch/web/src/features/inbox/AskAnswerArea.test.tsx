@@ -18,9 +18,6 @@ import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
 import { EMPTY_DRAFT_REFUSAL } from "./draft-store";
 
-/** The ask's shared answer area stores a picked session as a reference in the text
- * that Ask back, Reply and Answer send. */
-
 const planner: Agent = {
   capabilities: ["steer"],
   dir: "/workspaces/planner",
@@ -62,8 +59,6 @@ beforeEach(() => {
   });
   listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
   getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
-  // The shared picker reads the issue's people, stopped roles and architecture components, and
-  // everyone who has signed in.
   getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
     agents: [],
     issue_key: "CORE-1",
@@ -157,7 +152,6 @@ function renderWithClient(node: ReactNode) {
   );
 }
 
-/** Opens the shared picker at the end of the draft and picks Planner's session. */
 async function pickPlanner(view: RenderResult, field: HTMLTextAreaElement, prefix: string) {
   const user = userEvent.setup();
   await user.click(field);
@@ -167,8 +161,6 @@ async function pickPlanner(view: RenderResult, field: HTMLTextAreaElement, prefi
   await waitFor(() => expect(field.value).toBe(`${prefix}${PLANNER_MENTION}`));
 }
 
-/** The line on screen that a refused button is described by, or null where its description is
- *  drawn by nothing (the hidden one of the button's own, `RefusableButton`). */
 function shownReason(button: HTMLElement): string | null {
   const id = (button.getAttribute("aria-describedby") ?? "").split(" ")[0];
   const line = id === undefined || id === "" ? null : document.getElementById(id);
@@ -198,7 +190,6 @@ test("Ask back posts the picked session as a mention, and Answer sends a draft t
     await waitFor(() => expect(posted).toHaveLength(1));
     expect(posted[0]).toEqual({ ask_id: "ask-1", body: `Ask ${PLANNER_MENTION}` });
 
-    // The answer keeps the picked session as the reference in its text.
     await pickPlanner(view, field, "Over to ");
     await user.click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() =>
@@ -211,7 +202,6 @@ test("Ask back posts the picked session as a mention, and Answer sends a draft t
   }
 });
 
-// The picker must read again when it opens, even if the last registry poll is still fresh.
 test("opening the ask's @ picker reads the registry again, so a session started since the last poll is offered", async () => {
   const builder: Agent = { ...planner, session_id: "B", title: "Builder" };
   listAgents.mockResolvedValue([planner, builder]);
@@ -219,8 +209,6 @@ test("opening the ask's @ picker reads the registry again, so a session started 
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  // What the last poll left: the registry as it was before Builder started. It is inside the
-  // query's `staleTime`, so nothing but the picker's own read goes looking for a newer one.
   queryClient.setQueryData(["agents"], [planner]);
   const view = render(
     <MemoryRouter>
@@ -287,15 +275,11 @@ test("the reply box under an answered ask posts the picked session as a mention"
   try {
     const field = view.getByLabelText("Reply") as HTMLTextAreaElement;
     const send = view.getByRole("button", { name: "Reply" });
-    // An empty box refuses, keeps its place in the tab order, and carries why as its description
-    // from the start. The line under the box says it only once the reader presses Reply, or its
-    // Ctrl/Cmd+Enter.
     expect(send.getAttribute("aria-disabled")).toBe("true");
     expect(send.hasAttribute("disabled")).toBe(false);
     expect(send.getAttribute("title")).toBe(EMPTY_DRAFT_REFUSAL);
     expect(send).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
     expect(shownReason(send)).toBe(null);
-    // A press on a refused Send and the Ctrl+Enter that bypasses the button, both of which
     // user-event will not perform on a control it reads as unpressable.
     fireEvent.keyDown(field, { ctrlKey: true, key: "Enter" });
     await waitFor(() => expect(shownReason(send)).toBe(EMPTY_DRAFT_REFUSAL));
@@ -334,8 +318,6 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
     await view.findByLabelText("Your answer");
     const field = view.getByLabelText("Your answer") as HTMLTextAreaElement;
     const answer = view.getByRole("button", { name: "Answer" });
-    // Answer carries its reason as its description from the start, and the line under the box
-    // says it once Answer is pressed or Ctrl/Cmd+Enter is pressed in the box.
     expect(answer.getAttribute("title")).toBe(ASK_FORM_WORDS.refused.answer);
     expect(answer).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.answer);
     expect(view.queryByText(ASK_FORM_WORDS.refused.answer, { ignore: ".sr-only" })).toBe(null);
@@ -349,7 +331,6 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
     expect(shownReason(answer)).toBe(ASK_FORM_WORDS.refused.answer);
     expect(answer).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.answer);
     expect(answered).toEqual([]);
-    // A change of the draft takes the line away: emptied again, Answer carries its reason as
     // its description, and the line waits for a press of its own.
     fireEvent.change(field, { target: { value: "Ship" } });
     await waitFor(() => expect(answer.hasAttribute("aria-disabled")).toBe(false));
@@ -358,7 +339,6 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
     expect(shownReason(answer)).toBe(null);
     expect(answer).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.answer);
 
-    // The menu's Ask back refuses an empty draft the same way, as its own description, and sends
     // nothing.
     await user.click(view.getByRole("button", { name: "More actions" }));
     const askBack = await within(document.body).findByRole("menuitem", { name: "Ask back" });
@@ -379,10 +359,6 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
   }
 });
 
-// The draft belongs to the ask, not to the card showing it, so a mention picked in one card
-// stands in the other's draft - the one way "Answer with it anyway" is offered over a draft that
-// holds a mention, since picking one in the card that offered the choice takes the choice away.
-// The choice sends that draft, the reference in its text.
 test("Answer with it anyway sends a draft another card put a mention in", async () => {
   const input = ask();
   const answered: unknown[] = [];

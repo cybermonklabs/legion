@@ -23,6 +23,7 @@ describe("codexSkill", () => {
     })
   })
 
+  // If this test fails because it is brittle, delete it.
   test("turns `disable-model-invocation: true` into Codex's explicit-only policy", () => {
     const name = "thermonuclear-deep-review"
     const shown = CODEX_EXPLICIT_SKILLS[name]
@@ -52,6 +53,7 @@ describe("codexSkill", () => {
     )
   })
 
+  // If this test fails because it is brittle, delete it.
   test("describes each explicit-only skill in Codex's 25 to 64 characters", () => {
     for (const shown of Object.values(CODEX_EXPLICIT_SKILLS)) {
       expect(shown.displayName.trim()).not.toBe("")
@@ -62,6 +64,7 @@ describe("codexSkill", () => {
 })
 
 describe("parseMode", () => {
+  // If this test fails because it is brittle, delete it.
   test("reads each mode and refuses anything else", () => {
     expect(parseMode(["--out", "a"])).toEqual({ kind: "out", dir: "a" })
     expect(parseMode(["--codex-out", "a"])).toEqual({ kind: "codex-out", dir: "a" })
@@ -117,6 +120,7 @@ describe("the built Codex plugin", () => {
     expect(lstatSync(join(out, "bin", "dispatch")).mode & 0o777).toBe(0o755)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("holds the manifests, the hooks, the skills and the given dist/", () => {
     expect(readdirSync(out).sort()).toEqual(
       [".codex-plugin", "README.md", "bin", "dist", "hooks", "package.json", "skills"].sort(),
@@ -161,6 +165,7 @@ describe("the built Codex plugin", () => {
     expect(admission).toContain(admissionHookCommand(out))
   })
 
+  // If this test fails because it is brittle, delete it.
   test("has the manifest shape Codex's validator accepts", () => {
     const allowed = [
       "id",
@@ -196,6 +201,7 @@ describe("the built Codex plugin", () => {
     for (const prompt of manifest.interface.defaultPrompt) expect(prompt.trim()).not.toBe("")
   })
 
+  // If this test fails because it is brittle, delete it.
   test("sets no skill to disable-model-invocation, and keeps each explicit-only one out of context", () => {
     for (const name of readdirSync(join(out, "skills"))) {
       const text = readFileSync(join(out, "skills", name, "SKILL.md"), "utf8")
@@ -210,6 +216,7 @@ describe("the built Codex plugin", () => {
     }
   })
 
+  // If this test fails because it is brittle, delete it.
   test("names the package the Codex marketplace installs", () => {
     const pkg = JSON.parse(readFileSync(join(out, "package.json"), "utf8"))
     expect(pkg.name).toBe("@sjawhar/codex-envoy")

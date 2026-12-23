@@ -1,7 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
   "ignore": [
-    "packages/proof-editor/copies/**",
     "docs/research/**",
     "**/testdata/**",
     "**/fixtures/**",
@@ -18,7 +17,6 @@
         "packages/daemon/internal/daemon/agents-probe.mjs",
         "tools/moves/internal/tsbridge/bridge.ts",
         "packages/envoy/scripts/airlock/slack.ts",
-        "packages/envoy/scripts/approve/*.test.ts",
         "packages/envoy/scripts/approve/scan.ts",
         "packages/envoy/scripts/approve/session.ts",
         "packages/envoy/scripts/count-filters/run.ts",
@@ -68,9 +66,12 @@
     },
     "packages/dispatch": {
       "entry": [
-        "web/src/__tests__/act-rule*.fixture.tsx",
+        "web/src/asset-sizes-in-build.ts",
         "web/src/__tests__/hold-lazy-loads.ts",
-        "web/src/__tests__/hold-read-answers.ts"
+        "web/src/__tests__/hold-read-answers.ts",
+        "scripts/expert-path/expert-path-timing.ts",
+        "scripts/search-speed.ts",
+        "web/scripts/page-weight.vite.config.ts"
       ]
     },
     "packages/dispatch/e2e": {
@@ -92,7 +93,23 @@
         "tools/leg-rows.ts",
         "tools/module-timing-preload.cjs",
         "tools/module-timing-records.ts",
-        "tools/row-map.ts"
+        "tools/row-map.ts",
+        "acceptance/page-reads-verdict.ts",
+        "browser-imports.ts",
+        "delivery-live-probe.ts",
+        "fake-envoy.ts",
+        "pg-notify-relay.ts",
+        "tools/check-slow-rows.ts",
+        "tools/dispatch-browser-target-rows.ts",
+        "tools/excerpt-log-lines.ts",
+        "tools/shard-weights.ts",
+        "tools/lane-cost.ts",
+        "tools/selection-replay.ts",
+        "witness/report.ts",
+        "tools/measure-summary.ts",
+        "tools/planted-fault.ts",
+        "tools/row-diff.ts",
+        "row-moves.ts"
       ],
       "playwright": {
         "config": ["playwright.config.ts"],

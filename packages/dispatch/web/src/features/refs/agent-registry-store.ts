@@ -50,7 +50,6 @@ class Subscribed {
   }
 }
 
-// Notify only at zero crossings, so adding names does not redraw readers of the polling mode.
 class ReaderCount extends Subscribed {
   #count = 0;
 
@@ -69,14 +68,6 @@ function countDown(counts: Map<string, number>, value: string): void {
   else counts.delete(value);
 }
 
-/**
- * Kept names survive unmounts to avoid changing requests when rows scroll away.
- * Draft names leave with their last reader, so typed prefixes do not accumulate.
- * A route restart retains only mounted readers' names. The page cuts no set while any
- * `awaitHold` is unreleased: the poller's, from the route's commit to its passive restart, or a
- * restarted text reader's, until it has named what it draws at the new route or let its names go.
- * Batch notifications in a microtask so one commit adds all its names before a read begins.
- */
 class RegistryPage extends Subscribed {
   readonly #held = new Map<string, number>();
   readonly #keeping = new Map<string, number>();
@@ -84,16 +75,12 @@ class RegistryPage extends Subscribed {
   #values: string[] = [];
   #at = new Map<string, number>();
   #chunks: readonly (readonly string[])[] = [];
-  // The chunk each value of the last cut is in: what `chunksOf` answers while a cut waits.
   #chunkOf = new Map<string, number>();
   #stale = false;
   #telling = false;
   #awaiting = 0;
-  // Stable chunk arrays prevent external-store readers from seeing a change on every snapshot.
   #views = new Map<string, readonly (readonly string[])[]>();
-  // The views the cut before this one answered (`chunksOf`).
   #earlierViews = new Map<string, readonly (readonly string[])[]>();
-  // Readers of the polling mode must not subscribe to every change in page membership.
   readonly full = new ReaderCount();
   #statesReaders = 0;
   #poll: PollState = { chunks: [], full: false, states: false };
@@ -111,10 +98,6 @@ class RegistryPage extends Subscribed {
     return this.#poll;
   };
 
-  /** A wait before the page's next cut: the poller's, from a route change's commit to its
-   *  restart, and a text reader's, restarted there, until it has named what it draws at the new
-   *  route or let its names go. So the first set read after the change holds each name still
-   *  drawn and no name drawn only at the route before. */
   awaitHold(): () => void {
     this.#awaiting += 1;
     let done = false;
@@ -185,8 +168,6 @@ class RegistryPage extends Subscribed {
     let chunks = this.#views.get(view);
     if (chunks === undefined) {
       const next = ordered.map((index) => this.#chunks[index] ?? []);
-      // A cut that left this reader's chunks as they were answers the array it answered before,
-      // so a name joining another chunk draws no reader of this one again.
       const earlier = this.#earlierViews.get(view);
       chunks =
         earlier?.length === next.length && earlier.every((chunk, index) => chunk === next[index])
@@ -229,16 +210,11 @@ class RegistryPage extends Subscribed {
     });
   }
 
-  /** Cuts a changed set only after every `awaitHold` is released: the poller's, from the route's
-   *  commit to its passive restart, and each restarted text reader's hold of its new names. */
   #cut(): void {
     if (!this.#stale || this.#awaiting > 0) return;
     this.#stale = false;
     const chunks: (readonly string[])[] = [];
     for (let at = 0; at < this.#values.length; at += KNOWN_SESSIONS_MAX) {
-      // Sorted after the cut, which leaves each name in its chunk, so one set of names is one
-      // query key and one address in whatever order the page named them: a browser revalidates
-      // only the address it cached.
       const next = this.#values.slice(at, at + KNOWN_SESSIONS_MAX).sort();
       const previous = this.#chunks[chunks.length];
       chunks.push(previous !== undefined && sameValues(previous, next) ? previous : next);
@@ -254,13 +230,8 @@ class RegistryPage extends Subscribed {
 }
 
 interface StatesEntry {
-  /** The rows of the last answer the value took (`#settle`), kept through a newer failure, so a
-   *  session's title goes on naming it. */
   readonly rows: readonly AgentStateRow[] | undefined;
   readonly current: boolean;
-  /** Why the newest read naming the value failed, kept until a newer read naming it answers,
-   *  whatever time passes: a view that mounts or draws again in that window names the same
-   *  reason as the views around it. */
   readonly failure: Error | undefined;
 }
 
@@ -275,7 +246,6 @@ function valueRow<Row extends AgentRow>(
     : registeredAgent(rows, session);
 }
 
-// Null lists draw as empty lists, so they do not warrant a new snapshot.
 function sameStateRow(left: AgentStateRow | undefined, right: AgentStateRow | undefined): boolean {
   if (left === undefined || right === undefined) return left === right;
   return (
@@ -296,8 +266,6 @@ function sameStateRow(left: AgentStateRow | undefined, right: AgentStateRow | un
 
 class StatesSnapshot {
   #titles: ReadonlyMap<string, string> | undefined;
-  /** The titles a snapshot before this one gave, which this one gives again while its own are
-   *  the same, until it has given its own. */
   #earlier: ReadonlyMap<string, string> | undefined;
 
   constructor(
@@ -315,9 +283,6 @@ class StatesSnapshot {
     return this.entries.get(SESSION + sessionId);
   }
 
-  /** The titles of the sessions named by id: the same map as the snapshot before gave while they
-   *  are the same, so a reader of titles alone is drawn again only when a title changes, never
-   *  when a state does. */
   titles(): ReadonlyMap<string, string> {
     if (this.#titles === undefined) {
       const titles = new Map<string, string>();
@@ -334,8 +299,6 @@ class StatesSnapshot {
     return this.#titles;
   }
 
-  /** The titles this snapshot gave, else the ones it holds from before: what the next snapshot
-   *  gives again while its own are the same. */
   lastTitles(): ReadonlyMap<string, string> | undefined {
     return this.#titles ?? this.#earlier;
   }
@@ -352,25 +315,14 @@ function sameTitles(
   return true;
 }
 
-/**
- * Keep answers by value, not query: chunk membership and routes can change before a new answer.
- * The newest read sent decides each value, in whatever order the reads settle: a read sent before
- * the one whose settlement a value holds changes nothing for it, so a slow read neither hides nor
- * undoes a newer answer. A failure stands until a newer read answers; elapsed time cannot clear it.
- * Forget values only after both the query cache and page membership release them.
- */
 class StatesLedger extends Subscribed {
   #snapshot = new StatesSnapshot(new Map());
-  // The number of the read whose settlement each value holds (`nextRead`). It lives beside the
-  // entries, not in them, so a newer read that answers the same row keeps the entry's identity.
   readonly #reads = new Map<string, number>();
 
   readonly snapshot = (): StatesSnapshot => this.#snapshot;
 
-  /** The titles of the current snapshot (`StatesSnapshot.titles`). */
   readonly titles = (): ReadonlyMap<string, string> => this.#snapshot.titles();
 
-  // Readers use only their value's row, so unchanged rows must retain their entry identity.
   answered(values: readonly string[], rows: readonly AgentStateRow[], read: number): void {
     this.#settle(values, read, (previous, value) =>
       previous?.current === true &&
@@ -403,7 +355,6 @@ class StatesLedger extends Subscribed {
     this.notify();
   }
 
-  // Equal numbers settle in arrival order, so the seed's success then failure of one query stand.
   #settle(
     values: readonly string[],
     read: number,
@@ -425,18 +376,8 @@ class StatesLedger extends Subscribed {
   }
 }
 
-/** Why each client's full list last failed, kept until a read of it succeeds, whatever time
- *  passes: the query clears its own error while a later read is out, and a view that mounts or
- *  draws again in that window must name the same reason as the views around it. Keyed by the
- *  query itself, so the reason goes with the query it explains - when its client drops it, or the
- *  client goes - and a second client, another page's or another case's, reads nothing of this
- *  one's. The states reads keep theirs by value (`StatesLedger`). */
 const failures = new WeakMap<Query, Error>();
 
-/** The number of each query's read, taken as its fetch starts (`nextRead`), so a settlement
- *  carries when its read was sent, not when it landed. A retry is the same fetch and keeps the
- *  number. A query whose fetch started before its client's registry subscribed has none and
- *  counts as 0, sent before every numbered read. */
 const sentReads = new WeakMap<Query, number>();
 let readsSent = 0;
 
@@ -474,7 +415,6 @@ function settleQuery(
   }
 }
 
-// Removing a query must not discard the last answer for a value still named by the page or cache.
 function forgetUnnamed(registry: ClientRegistry, cache: QueryCache, removed: Query): void {
   const values = chunkValues(removed.queryKey);
   if (values === undefined) return;
@@ -487,13 +427,6 @@ function forgetUnnamed(registry: ClientRegistry, cache: QueryCache, removed: Que
   );
 }
 
-/**
- * One cache subscription owns settlement even when no hook is mounted.
- * The cache retains this registry for the client's lifetime, so it needs no separate unsubscribe.
- * Seed successes before failures so cached rows remain available after a failed read.
- * Seeded queries count as read 0. A write by hand (`setQueryData`) is the newest fact, so it takes
- * a number when it lands.
- */
 function registryOf(client: QueryClient): ClientRegistry {
   const registry = registries.get(client);
   if (registry !== undefined) return registry;
@@ -529,10 +462,6 @@ interface Settled {
   readonly refilling: boolean;
 }
 
-/**
- * TanStack clears an initial error while retrying and returns to pending.
- * Keep the settled failure visible until success, rather than alternating failure and loading.
- */
 function listSettled(
   client: QueryClient,
   {
@@ -551,9 +480,6 @@ function listSettled(
   return { current, failure, isError, refilling: isError && isAgentListRefilling(failure) };
 }
 
-/** A listed row's own `state` decides: the listener judged it from the session's last
- *  registration, which is the one thing a list's membership cannot say, since both reads carry
- *  the unresponsive sessions beside the live ones. */
 function rowState(row: AgentRow | undefined): AgentState {
   if (row === undefined) return "not-running";
   return row.state === "unresponsive" ? "unresponsive" : "running";
@@ -610,10 +536,6 @@ function statesRegistry(states: StatesSnapshot, values: readonly string[]): Agen
   };
 }
 
-/** The rows a press needs before it can judge these parties' capabilities. Reuse the registry's
- *  answered source, or await its read: no answer is not an empty list. Names added by the press
- *  are transient, so a send before a draft's debounce neither keeps prefixes nor starts another
- *  poller. While a full-list reader is open, await that list instead of reading states beside it. */
 export async function readAgentStates(
   client: QueryClient,
   names: RegistryNames
@@ -631,10 +553,8 @@ export async function readAgentStates(
   try {
     const chunks = [...page.chunksOf(values)];
     const chunked = new Set(chunks.flat());
-    // A route's hold can leave new names outside the last cut, but a press must read them too.
     const outside = values.filter((value) => !chunked.has(value));
     for (let at = 0; at < outside.length; at += KNOWN_SESSIONS_MAX) {
-      // Sorted as the page sorts its own chunks, so these names too are one key and one address.
       chunks.push(outside.slice(at, at + KNOWN_SESSIONS_MAX).sort());
     }
     const answers = await Promise.all(
@@ -650,21 +570,15 @@ export async function readAgentStates(
   }
 }
 
-// Restart generations only for changed sources or routes, so memoized text recollects names once.
 class TextNames extends Subscribed {
   readonly #page: RegistryPage;
-  // Outside a draft, its names stay in the page's set past the reader until the route changes
-  // (`DraftNaming`).
   readonly #keep: boolean;
   readonly #pending = new Set<string>();
   readonly #held = new Set<string>();
   #releases: (() => void)[] = [];
-  // The names of the generation before a route restart, held (not kept) until the reader's next
-  // hold has named what it draws at the new route, and the page's cut that waits on that hold.
   #retired: (() => void)[] = [];
   #awaited: (() => void) | undefined;
   #uncount: (() => void) | undefined;
-  // How the host's hold of this generation counted its names, once it has run (`#holdLater`).
   #counted: boolean | undefined;
   #holdQueued = false;
   #name = this.#makeName();
@@ -686,10 +600,6 @@ class TextNames extends Subscribed {
     return name;
   }
 
-  /** A component under the host can render without it, as a list that folds by its own state
-   *  does, and no effect of the host follows: what a render of this generation names after the
-   *  host's hold of it is held on a microtask, kept and counted as that hold was. Before that
-   *  hold, and from a render of a generation before, the host's next hold takes the names. */
   #holdLater(): void {
     if (this.#counted === undefined || this.#holdQueued) return;
     this.#holdQueued = true;
@@ -699,7 +609,6 @@ class TextNames extends Subscribed {
     });
   }
 
-  /** Holds the names collected since the last hold in the page's set. */
   #take(): void {
     if (this.#pending.size === 0) return;
     const sessions = [...this.#pending];
@@ -709,10 +618,6 @@ class TextNames extends Subscribed {
     if (values.length > 0) this.#releases.push(this.#page.name(values, this.#keep));
   }
 
-  /** A route change: the names held so far stay in the page's set, no longer kept, and the page
-   *  cuts no new set until the reader's next hold names what it draws now. A name it still draws
-   *  so never leaves the set, which would send a read of the smaller set and then one of the whole
-   *  set again; a name it no longer draws leaves at that hold, before any read can name it. */
   readonly restart = (): void => {
     this.#awaited ??= this.#page.awaitHold();
     const values = namesValues({ sessions: [...this.#held] });
@@ -726,10 +631,6 @@ class TextNames extends Subscribed {
     this.notify();
   };
 
-  /** Holds what the render that used `name` collected. A render before the latest restart used the
-   *  name of the generation before: its hold leaves the count and that restart's wait as they are,
-   *  for the render with the new name to settle. The hold of this generation says how a name
-   *  collected after it is held (`#holdLater`). */
   hold(name: (sessionId: string) => void, counted: boolean): void {
     this.#take();
     if (name !== this.#name) return;
@@ -742,7 +643,6 @@ class TextNames extends Subscribed {
     this.#settle();
   }
 
-  /** Ends the wait of a restart: the names before it go, and the page may cut again. */
   #settle(): void {
     for (const release of this.#retired) release();
     this.#retired = [];
@@ -750,8 +650,6 @@ class TextNames extends Subscribed {
     this.#awaited = undefined;
   }
 
-  /** Lets every name and the count go, to be held and counted again by a mount that follows
-   *  (StrictMode's second one). */
   release(): void {
     this.#uncount?.();
     this.#uncount = undefined;

@@ -21,8 +21,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { DocumentPage } from "./DocumentPage";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -31,8 +29,6 @@ const getReferences = spyOn(api, "getReferences").mockResolvedValue({
   edges: [],
   node: graphNode({ id: "artifact-1", kind: "artifact" }),
 });
-// The document's own blocks and the asks anchored in it: every rendered page reads both, and
-// none of these rows carries either.
 const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
 const listArtifactAsks = spyOn(api, "listArtifactAsks").mockResolvedValue([]);
 
@@ -65,8 +61,6 @@ const artifact: Artifact = {
   ],
 };
 
-/** The document page at `design-notes`, with `beside` drawn next to its routes: a way to another
- *  address, for a case that moves the page while it stays mounted. */
 function renderDocumentPage(beside: ReactNode = null) {
   const runtime = fakeDocumentRuntime({ text: "# Design notes" });
   const queryClient = new QueryClient({
@@ -124,8 +118,6 @@ test("renders the header, the document, versions, and Referenced by for an unlin
       ref: "dispatch://CORE/artifact/design-notes",
     }),
   });
-  // The citing comment's excerpt is the head of its body, which the renderer draws, so the
-  // reference in it reads the document's summary for its name.
   const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
     id: "artifact-1",
     kind: "doc",
@@ -149,7 +141,6 @@ test("renders the header, the document, versions, and Referenced by for an unlin
     expect(screen.queryByRole("combobox", { name: "Artifact version" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: pickNamed("Version") })).not.toBeNull();
     const referencedBy = screen.getByRole("region", { name: "Referenced by" });
-    // Nothing discloses this panel, so it is its own heading and carries the count.
     expect(within(referencedBy).getByRole("heading", { name: "Referenced by (1)" })).toBeTruthy();
     expect(referencedBy).toHaveTextContent("Comment · CORE-1");
     expect(within(referencedBy).getByRole("link", { name: "Comment · CORE-1" })).toHaveAttribute(
@@ -166,8 +157,6 @@ test("renders the header, the document, versions, and Referenced by for an unlin
   }
 });
 
-// During a release a newer Dispatch can answer with an edge kind, or a node kind at its other end,
-// that this page does not render. The page leaves such an edge out of the list and its count.
 test("Referenced by leaves out an edge whose kind or node kind the page does not render", async () => {
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
@@ -246,10 +235,6 @@ test("shows Document not found with a way back for an unknown slug", async () =>
   }
 });
 
-// A project's document is not removed, so its page offers no Delete. A document a database already
-// holds marked answers its read `410 ARTIFACT_DELETED`, and the page draws the deleted page from
-// the project's list with its deleted documents: who deleted it and when, that this Dispatch does
-// not restore documents yet, and no Restore, with none of its text.
 test("a project's document offers no Delete, and a marked one draws the deleted page with no Restore", async () => {
   const deleted: Artifact = {
     ...artifact,
@@ -396,9 +381,6 @@ test("shows Subscribed agents and unsubscribes after confirming the dialog", asy
   }
 });
 
-/** The page with one removable subscriber, its unsubscribe answered by `unsubscribe`, which is
- *  handed the subscribers the list reads so it can empty them. Presses Unsubscribe and answers
- *  the dialog's Confirm button, for the case to press. */
 async function unsubscribing(unsubscribe: (subscribers: Subscriber[]) => Promise<void>) {
   const subscribers: Subscriber[] = [
     {
@@ -445,8 +427,6 @@ async function unsubscribing(unsubscribe: (subscribers: Subscriber[]) => Promise
   };
 }
 
-// An unsubscribe the reader stopped may have been made: the page says so, and that its Retry
-// sends the same `DELETE` again, which is the same however often it is made.
 test("an unsubscribe the reader stopped says Retry sends it again, not that it failed", async () => {
   const page = await unsubscribing(() =>
     Promise.reject(new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed")))
@@ -455,7 +435,6 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
     jest.useFakeTimers();
     await userOnFakeClock().click(page.confirm);
     await stopTheLateWrite(page.queryClient);
-    // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("this agent's unsubscribe from “Design notes”", "made", {
         method: "DELETE",
@@ -468,9 +447,6 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
   }
 });
 
-// A `DELETE` sends no key, so one made again after an unsubscribe that landed finds the session
-// unsubscribed already and is answered `404 SUBSCRIBER_NOT_FOUND`: the unsubscribe done, which
-// the page takes as it takes a `204`, not as a refusal.
 test("an unsubscribe answered SUBSCRIBER_NOT_FOUND is the unsubscribe done, not a refusal", async () => {
   const page = await unsubscribing(async (subscribers) => {
     subscribers.splice(0);
@@ -487,7 +463,6 @@ test("an unsubscribe answered SUBSCRIBER_NOT_FOUND is the unsubscribe done, not 
   }
 });
 
-/** A second document of the project, which the reader moves to from the first by a link. */
 const releaseNotes: Artifact = {
   ...artifact,
   id: "artifact-2",
@@ -496,7 +471,6 @@ const releaseNotes: Artifact = {
   slug: "release-notes",
 };
 
-/** Presses Unsubscribe on the page's one subscribed agent and confirms it in the dialog. */
 async function confirmUnsubscribe(user: UserEvent): Promise<void> {
   const subscribed = await screen.findByRole("region", { name: "Subscribed agents" });
   await user.click(await within(subscribed).findByRole("button", { name: "Unsubscribe" }));
@@ -505,11 +479,6 @@ async function confirmUnsubscribe(user: UserEvent): Promise<void> {
   );
 }
 
-// The page stays mounted as the reader follows a link to another document, and an unsubscribe
-// belongs to the document it was made on: its refusal, and the Retry beside it. The reader who
-// moves on is shown none of it, and the Retry of a refusal on the next document's page
-// unsubscribes from that document alone: a Retry of the first document's unsubscribe there would
-// take the agent off a document the reader is no longer reading.
 test("after a refused unsubscribe, the next document's page shows no refusal and its Retry stays with that document", async () => {
   const unsubscribeArtifactSession = spyOn(api, "unsubscribeArtifactSession").mockRejectedValue(
     new ApiError(403, { code: "FORBIDDEN", error: "not allowed to unsubscribe this session" })
@@ -576,10 +545,6 @@ test("after a refused unsubscribe, the next document's page shows no refusal and
   }
 });
 
-// The header's Name version is held, not disabled, while the version its dialog names is
-// saving. A reader who cancels the dialog while that save is out is given the focus back on
-// Name version as the dialog closes, which is still held then; a disabled one took no focus
-// there, and it fell to the page's body.
 test("the header's Name version takes the focus back from its dialog cancelled while the save is out", async () => {
   const user = userEvent.setup();
   const mocks = [
@@ -619,7 +584,6 @@ test("the header's Name version takes the focus back from its dialog cancelled w
       expect(screen.queryByRole("dialog", { name: "Name this version" })).not.toBeInTheDocument()
     );
     await afterFrameAndTasks();
-    // What holds the focus, as a string a failed check prints whole.
     const active = document.activeElement;
     expect(active === document.body ? "the body" : active?.textContent).toBe("Name version");
   } finally {

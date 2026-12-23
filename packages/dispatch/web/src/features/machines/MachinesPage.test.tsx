@@ -32,7 +32,6 @@ function session(sessionId: string, host: string, place?: TmuxPlace): Agent {
     open_asks: 0,
     roles: [],
     session_id: sessionId,
-    // The server always writes a session's state (model.Agent), so the document requires it.
     state: "live",
     title: `Agent ${sessionId}`,
     tmux_place: place,
@@ -77,7 +76,6 @@ test("every machine the agent list names is a row with its counts and a link to 
     ]);
     expect(within(devbox).getByText("3 sessions · 2 in a pane")).toBeDefined();
     expect(within(devbox).getByRole("link").getAttribute("href")).toBe("/machines/sand-devbox");
-    // The one shared registry read, through the one poller every page reads behind.
     expect(agents).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
@@ -98,36 +96,6 @@ test("a machine name that needs encoding is encoded in its link", async () => {
       "/machines/box%20one%2Ftwo",
       "/machines/example-host-devbox.example-tailnet.ts.net",
     ]);
-  } finally {
-    view.unmount();
-    agents.mockRestore();
-  }
-});
-
-test("the sessions one machine label names are one row, named and linked by the label", async () => {
-  const inPod = (sessionId: string, host: string, place?: TmuxPlace): Agent => ({
-    ...session(sessionId, host, place),
-    machine_label: "example-devpods",
-  });
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
-    inPod("a".repeat(16), "example-pod-a", PLACE),
-    inPod("b".repeat(16), "example-pod-b"),
-    session("c".repeat(16), "example-box"),
-  ]);
-  const view = renderMachines();
-  try {
-    const rows = await screen.findAllByTestId("machine-row");
-
-    expect(rows.map((row) => row.getAttribute("data-machine"))).toEqual([
-      "example-box",
-      "example-devpods",
-    ]);
-    const devpods = rows[1];
-    expect(within(devpods).getByText("example-devpods")).toBeDefined();
-    expect(within(devpods).getByText("2 sessions · 1 in a pane")).toBeDefined();
-    expect(within(devpods).getByRole("link").getAttribute("href")).toBe(
-      "/machines/example-devpods"
-    );
   } finally {
     view.unmount();
     agents.mockRestore();

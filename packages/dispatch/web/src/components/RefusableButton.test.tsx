@@ -6,8 +6,6 @@ import { type MouseEvent, type ReactNode, useState } from "react";
 import { pressHeld } from "../__tests__/held-press";
 import { RefusableButton } from "./RefusableButton";
 
-/** A form whose submit starts a write that stays out, and whose Save reads `Saving…` while it
- *  is: the form's own submit refuses nothing, so a second press that submits is a second write. */
 function SaveForm({ onSave }: { onSave: () => void }): ReactNode {
   const [saving, setSaving] = useState(false);
   return (
@@ -25,9 +23,6 @@ function SaveForm({ onSave }: { onSave: () => void }): ReactNode {
   );
 }
 
-/** A button whose press starts a write that stays out, and which reads `Removing…` while it is.
- *  It is refused too while the write is out, so a press the busy hold let through to the refusal
- *  would be a refused press. */
 function RemoveButton({
   onRefusedPress,
   onRemove,
@@ -51,10 +46,6 @@ function RemoveButton({
   );
 }
 
-// A busy button is held, never disabled: the browser takes the focus off a button that turns
-// disabled (`emulateChromiumFocusFixup`, on in `pressHeld`), which would leave the reader who
-// pressed it on the page's body. Held, it keeps the focus and reads its busy label, and a press
-// of it - Enter, or a click - does nothing: a submit button's submits no form.
 test("a busy submit button keeps the focus, and a press of it submits nothing", async () => {
   const user = userEvent.setup();
   let saves = 0;
@@ -89,10 +80,6 @@ test("a busy button keeps the focus, and a press of it does nothing and is no re
   }
 });
 
-// A host that keeps the focus where it is (main's #6046: the live view's composer keeps the
-// phone's keyboard up) hears the press start through `onMouseDown` and prevents its default. A
-// held button - busy, or refused - still hands that event on, so the focus the host keeps stays
-// put through a press of a held button too.
 test("a held button still hands its mousedown to the host, so a host that keeps the focus keeps it", async () => {
   const user = userEvent.setup();
   const pressStarts: string[] = [];
