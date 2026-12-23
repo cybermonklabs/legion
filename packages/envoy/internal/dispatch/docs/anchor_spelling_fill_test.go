@@ -15,35 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// anchorSpellingFillFinished is the one line the rewrite logs when it is over, and
-// anchorSpellingFillNothing the line a pass whose record reads done writes instead.
 const (
 	anchorSpellingFillFinished = "dispatch: the anchor artifact spelling fill finished"
 	anchorSpellingFillNothing  = "dispatch: the anchor artifact spelling fill has nothing to do: every anchor names its document in the canonical spelling"
 )
 
-// The rewrite gives every anchor whose artifact_id casts to a uuid the canonical spelling of
-// that id, and leaves every other value exactly as it stands. An upper-case, a braced and an
-// unhyphenated spelling all cast, so each is rewritten; the canonical one needs nothing; a value
-// that casts to no uuid names no document and is left; and a JSON number of 32 digits, which
-// reads through ->> as an unhyphenated uuid while the anchor it stands in names no document at
-// all (model.DecodeAnchor), is left too, where the same digits quoted are rewritten.
-//
-// A comment's row is written beside its anchored_to tuple, which names the artifact the row
-// already named, so the comment's edges are the same before and after; a comment the store holds
-// no node of - one past the store's address bound, and one no writer has given a node yet -
-// keeps its null node columns and answers its edges off its row, as it did before.
 func TestTheAnchorArtifactSpellingFillCanonicalisesEveryCastableSpelling(t *testing.T) {
-	// Not parallel: it reads the line the rewrite logs, which goes to the process's default
-	// logger (logtest.SetDefault).
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	ctx := context.Background()
 	service, document := newTestService(t)
 	seedServiceText(t, service, document, "Alpha beta.\n")
 
-	// A document whose address is past the store's bound: a comment anchored to it is left whole
-	// out of the store, so no writer gives it a node (refs.CommentInTheStore).
 	var longDocument string
 	if err := service.store.Pool.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
@@ -53,8 +36,6 @@ func TestTheAnchorArtifactSpellingFillCanonicalisesEveryCastableSpelling(t *test
 		t.Fatalf("seed the document whose address is past the store's bound: %v", err)
 	}
 
-	// The spellings of one document id that ::uuid takes, and a run of 32 digits, which it takes
-	// as a uuid too.
 	const digits = "12345678901234567890123456789012"
 	const digitsCanonical = "12345678-9012-3456-7890-123456789012"
 	quoted := func(spelling string) string { return `"` + spelling + `"` }
@@ -62,11 +43,11 @@ func TestTheAnchorArtifactSpellingFillCanonicalisesEveryCastableSpelling(t *test
 		name     string
 		table    string
 		id       string
-		stored   string // the raw JSON the row's anchor holds under artifact_id
-		want     string // the raw JSON it must hold once the rewrite has run
-		owned    string // the document a document-owned comment belongs to, "" for an issue's
-		block    string // the ask's block_artifact_id, "" for none
-		noNode   bool   // the store holds no node of this comment, and no writer gives it one
+		stored   string
+		want     string
+		owned    string
+		block    string
+		noNode   bool
 		rewrites bool
 	}{
 		{name: "the comment spelled in upper case", table: "comments", id: "00000000-0000-4000-8000-0000000000c1",
@@ -182,18 +163,12 @@ func TestTheAnchorArtifactSpellingFillCanonicalisesEveryCastableSpelling(t *test
 	oneSpellingFillLine(t, records, anchorSpellingFillNothing)
 }
 
-// A pass stopped after it committed one row leaves that row counted on the record, and the pass
-// that finishes counts its own beside it: the record's counts and the line the finishing pass
-// logs are the whole rewrite's, not one pass's.
 func TestTheAnchorArtifactSpellingFillCountsTheWholeRewriteAcrossAStop(t *testing.T) {
-	// Not parallel: it reads the line the rewrite logs, which goes to the process's default
-	// logger (logtest.SetDefault).
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	ctx := context.Background()
 	service, document := newTestService(t)
 	seedServiceText(t, service, document, "Alpha beta.\n")
-	// A second issue, so that the two rows have two owners and the test can hold one of them.
 	createIssueDocument(t, service.store, 2, "Other.\n")
 
 	const askID = "00000000-0000-4000-8000-0000000000b1"
@@ -212,8 +187,6 @@ func TestTheAnchorArtifactSpellingFillCountsTheWholeRewriteAcrossAStop(t *testin
 		t.Fatalf("seed the comment the first pass never reaches: %v", err)
 	}
 
-	// The comment's owner, held by this test: the pass rewrites the ask, which is DOC-1's, and
-	// then parks on this lock, so the stop below can never land past one row.
 	hold, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the hold of the comment's owner: %v", err)
@@ -264,12 +237,6 @@ func TestTheAnchorArtifactSpellingFillCountsTheWholeRewriteAcrossAStop(t *testin
 	}
 }
 
-// The settlement's sweep keeps the mark of a row the rewrite reached. The sweep removes a mark no
-// comment, ask or suggestion row records, and it finds the rows of a document by the text its
-// anchors name it with, so before the rewrite a row spelled in a legacy form records nothing: its
-// own mark, restored on its own words, reads as a stranger's and is swept, which orphans the
-// comment. After the rewrite the row is found, the mark is kept however long the document settles
-// and the comment stands on the words it was restored to.
 func TestTheSweepKeepsARewrittenRowsRestoredMark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -288,8 +255,6 @@ func TestTheSweepKeepsARewrittenRowsRestoredMark(t *testing.T) {
 		t.Fatalf("the comment holds artifact_id %s after the fill, want the canonical spelling", held)
 	}
 
-	// The marked words deleted and then restored with the mark, which is what makes the mark one
-	// the sweep sees for the first time and would age from the settlement below.
 	editLiveTree(t, service, artifactID, deleteRun("brown"))
 	editLiveTree(t, service, artifactID, replaceRun("quick ", "quick brown"))
 	browserMark(t, service, artifactID, "proofComment", commentID, "brown")
@@ -306,8 +271,6 @@ func TestTheSweepKeepsARewrittenRowsRestoredMark(t *testing.T) {
 	}
 }
 
-// anchorArtifactID is the raw JSON the row's anchor holds under artifact_id, so a test tells a
-// quoted spelling from a JSON number of the same digits.
 func anchorArtifactID(t *testing.T, service *Service, table, id string) string {
 	t.Helper()
 	var held *string
@@ -321,8 +284,6 @@ func anchorArtifactID(t *testing.T, service *Service, table, id string) string {
 	return *held
 }
 
-// commentEdges is every edge graph_edges answers out of the comment, in one sorted list, so a
-// test holds the edges a row answers before a write against the ones it answers after it.
 func commentEdges(t *testing.T, service *Service, id string) []string {
 	t.Helper()
 	rows, err := service.store.Pool.Query(context.Background(), `
@@ -348,7 +309,6 @@ func commentEdges(t *testing.T, service *Service, id string) []string {
 	return edges
 }
 
-// commentNamesANode is whether the comments row names its node in the store.
 func commentNamesANode(t *testing.T, service *Service, id string) bool {
 	t.Helper()
 	var kind, address *string
@@ -362,7 +322,6 @@ func commentNamesANode(t *testing.T, service *Service, id string) bool {
 	return kind != nil
 }
 
-// anchorSpellingRecord is the rewrite's record of how many comments and asks it has rewritten.
 func anchorSpellingRecord(t *testing.T, service *Service) (comments, asks int64) {
 	t.Helper()
 	if err := service.store.Pool.QueryRow(context.Background(),
@@ -372,7 +331,6 @@ func anchorSpellingRecord(t *testing.T, service *Service) (comments, asks int64)
 	return comments, asks
 }
 
-// anchorSpellingRecordDone is whether the rewrite has recorded itself finished.
 func anchorSpellingRecordDone(t *testing.T, service *Service) bool {
 	t.Helper()
 	var done bool
@@ -383,8 +341,6 @@ func anchorSpellingRecordDone(t *testing.T, service *Service) bool {
 	return done
 }
 
-// oneSpellingFillLine is the one record of message in records, failing t where the rewrite logged
-// that line any other number of times.
 func oneSpellingFillLine(t *testing.T, records *logtest.Recorder, message string) slog.Record {
 	t.Helper()
 	var found []slog.Record
@@ -399,8 +355,6 @@ func oneSpellingFillLine(t *testing.T, records *logtest.Recorder, message string
 	return found[0]
 }
 
-// loggedCounts are the comments and asks a finishing line reports, and it fails t unless the line
-// also reports how long the whole rewrite ran.
 func loggedCounts(t *testing.T, line slog.Record) (comments, asks int64) {
 	t.Helper()
 	var ran time.Duration

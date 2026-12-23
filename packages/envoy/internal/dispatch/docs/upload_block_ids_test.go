@@ -13,14 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// uploadThread is a comment the test anchors on one paragraph before an upload: its id, its quote
-// and the text of the paragraph that holds the quote.
 type uploadThread struct {
 	id, quote, paragraph string
 }
 
-// anchorUploadThread marks thread's quote with a comment mark and inserts the comment row behind
-// it, its anchor naming the block the mark landed in, as a comment's create writes it.
 func anchorUploadThread(t *testing.T, service *Service, artifactID string, thread uploadThread) {
 	t.Helper()
 	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
@@ -47,9 +43,6 @@ func anchorUploadThread(t *testing.T, service *Service, artifactID string, threa
 	}
 }
 
-// blockIDsByContent is the id of each block of tree, at every depth, keyed by its type and the
-// text it holds. Each test document holds no two blocks of one type and text, so a key names one
-// block before an upload and the same block after it, wherever the upload put it.
 func blockIDsByContent(t *testing.T, tree *pmdoc.Node) map[string]string {
 	t.Helper()
 	ids := map[string]string{}
@@ -71,9 +64,6 @@ func blockIDsByContent(t *testing.T, tree *pmdoc.Node) map[string]string {
 	return ids
 }
 
-// requireThreadOnItsParagraph holds a comment after the upload and the settlement that follows it
-// to its own paragraph: its row names the block id the paragraph holds, which is where its
-// anchor_block places it, and its quote and its orphaned flag are as before.
 func requireThreadOnItsParagraph(t *testing.T, service *Service, tree *pmdoc.Node, thread uploadThread) {
 	t.Helper()
 	var paragraphID string
@@ -102,8 +92,6 @@ func requireThreadOnItsParagraph(t *testing.T, service *Service, tree *pmdoc.Nod
 	}
 }
 
-// requireUnchangedBlocksKeepTheirIDs holds each block the two trees both hold, by its type and
-// its text, to the id it held before the upload.
 func requireUnchangedBlocksKeepTheirIDs(t *testing.T, before, after map[string]string, want int) {
 	t.Helper()
 	kept := 0
@@ -122,9 +110,6 @@ func requireUnchangedBlocksKeepTheirIDs(t *testing.T, before, after map[string]s
 	}
 }
 
-// A whole-document upload keeps the id of each block it leaves unchanged where it moves a block
-// past that block, and the block it moves without change keeps its own where no other block of
-// either text holds the same content. A comment on such a block keeps naming it.
 func TestAnUploadThatMovesABlockKeepsTheIDsOfTheBlocksItDoesNotChange(t *testing.T) {
 	t.Parallel()
 	opening := "# Upload keeps ids\n\nOpening paragraph.\n\n"
@@ -166,9 +151,6 @@ func TestAnUploadThatMovesABlockKeepsTheIDsOfTheBlocksItDoesNotChange(t *testing
 	}
 }
 
-// A whole-document upload keeps the id of each block it leaves unchanged where it inserts blocks
-// before it, the paragraphs inside a typed block that keeps its id included, and a comment on such
-// a paragraph keeps naming it.
 func TestAnUploadThatInsertsBlocksBeforeTypedBlocksKeepsTheIDsOfTheirParagraphs(t *testing.T) {
 	t.Parallel()
 	intro := "# Plan\n\nIntro paragraph.\n\n"
@@ -205,16 +187,12 @@ func TestAnUploadThatInsertsBlocksBeforeTypedBlocksKeepsTheIDsOfTheirParagraphs(
 	settleCurrentGeneration(t, service, artifactID)
 
 	after := liveTree(t, service, artifactID)
-	// The heading and the intro, the three plan tasks and their five paragraphs.
 	requireUnchangedBlocksKeepTheirIDs(t, before, blockIDsByContent(t, after), 10)
 	for _, thread := range threads {
 		requireThreadOnItsParagraph(t, service, after, thread)
 	}
 }
 
-// A block an upload moves without change under another parent - into a typed block, or out of
-// one to the top level - keeps its id where no other block of either text holds its content, and
-// stands for its live block, so a comment on it keeps naming it.
 func TestAnUploadThatMovesABlockUnderAnotherParentKeepsItsIDAndItsComment(t *testing.T) {
 	t.Parallel()
 	callout := func(body string) string { return ":::callout{#c1 kind=\"note\" title=\"\"}\n" + body + "\n:::\n\n" }
@@ -241,8 +219,6 @@ func TestAnUploadThatMovesABlockUnderAnotherParentKeepsItsIDAndItsComment(t *tes
 	if inside := after.Children[1]; inside.Type != "callout" || len(inside.Children) != 2 || pmdoc.TextContent(inside.Children[1]) != "Mover unique words." {
 		t.Fatalf("block 1 after the upload is a %s holding %q, want the callout holding the moved paragraph", inside.Type, pmdoc.TextContent(inside))
 	}
-	// The intro, the two moved paragraphs, the callout's first paragraph and the outro: the
-	// callout itself holds other content now and keeps the id its markdown names.
 	requireUnchangedBlocksKeepTheirIDs(t, before, blockIDsByContent(t, after), 5)
 	if got := after.Children[1].ID(); got != "c1" {
 		t.Errorf("the callout has id %q, want the c1 its markdown names", got)
@@ -252,12 +228,6 @@ func TestAnUploadThatMovesABlockUnderAnotherParentKeepsItsIDAndItsComment(t *tes
 	}
 }
 
-// An upload of a document's own text over an answered ask resets the ask's server state as an
-// upload takes it (asUploaded), so the uploaded ask differs from the one the parse aligned with
-// the live document; the anchor step finds each stand-in in that tree all the same (StandIns.In),
-// so a comment on one of the ask's option paragraphs keeps its mark, its quote and its block, and
-// the upload is taken. The base keeps the comment too: the row guards that reading of the
-// stand-ins, which a stand-in dropped inside the ask would break.
 func TestAnUploadOverAnAnsweredAskKeepsTheCommentOnItsOption(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -285,9 +255,6 @@ func TestAnUploadOverAnAnsweredAskKeepsTheCommentOnItsOption(t *testing.T) {
 	requireThreadOnItsParagraph(t, service, liveTree(t, service, artifactID), thread)
 }
 
-// A typed block that keeps its id aligns its children within itself alone, so an upload that
-// moves a block past two plan tasks and changes one line of the first keeps the id of each line of
-// each task it leaves unchanged, also where the same line repeats in the other task.
 func TestAnUploadThatReordersTypedBlocksKeepsTheIDsOfTheirUnchangedChildren(t *testing.T) {
 	t.Parallel()
 	task := func(id, last string) string {
@@ -331,21 +298,6 @@ func TestAnUploadThatReordersTypedBlocksKeepsTheIDsOfTheirUnchangedChildren(t *t
 	}
 }
 
-// A reupload of a large document keeps the id of each block it leaves unchanged: an unchanged
-// table of 2,000 rows whose second column repeats one value, 6,000 equal paragraphs whose two
-// unique ends the upload swaps, and, with one paragraph inserted before them, 4,000 named callouts
-// of one body and 6,000 code blocks of one text in distinct languages, whose blocks differ in an
-// attribute alone; and those code blocks with the first and the last swapped, where a key blind
-// to the language would carry each end's id onto the other. An upload that reverses unique
-// paragraphs, 6,000 of them or as many short ones as one upload may hold (mostShortParagraphs),
-// keeps each one's id past the alignment's bound on its work, where a unique block still pairs by
-// its key. Where every tenth of those short paragraphs is the same TBD. and the upload reverses
-// the unique ones of the first half, writes the first paragraph as TBD. and changes the last,
-// each unique paragraph it keeps keeps its id, and so does each TBD. of the second half, the one
-// TBD. on each side of a gap between two unique paragraphs that kept their order. 6,000 paragraphs of 3,000 texts each written twice, reversed, are timed
-// alone: past the bound a repeated block may take a fresh id. Each reupload's time is logged,
-// before the ids are held; the head-against-base bound on it is
-// TestAReuploadCostsAtMostTwiceTheBase's (cmd/dispatch, tag basebuild).
 func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) {
 	t.Parallel()
 	var table strings.Builder
@@ -390,12 +342,8 @@ func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) 
 	}
 	for _, test := range []struct {
 		name, live, upload string
-		// from is the index of the live top-level block whose ids the upload's block at index
-		// holds, counting after the inserted ones, or -1 where the upload may give it fresh ids;
-		// nil holds each block at its own index. inserted is how many new blocks open the upload,
-		// before the live ones.
-		from     func(index int) int
-		inserted int
+		from               func(index int) int
+		inserted           int
 	}{
 		{name: "an unchanged table of 2,000 rows", live: table.String(), upload: table.String()},
 		{
@@ -468,19 +416,10 @@ func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) 
 	}
 }
 
-// shortParagraph is a short paragraph of its own text, each as long as the others up to the
-// 100,000th, so that one paragraph measures what each adds to a document (mostShortParagraphs).
-// Its text holds no space: a space parts a paragraph's text into two inline nodes, which weigh
-// it a quarter more, so a document would hold a fifth fewer such paragraphs.
 func shortParagraph(index int) string {
 	return fmt.Sprintf("Short-%05d.", index)
 }
 
-// mostShortParagraphs is how many short paragraphs (shortParagraph) one upload may hold: as many
-// as both caps of a document, pmdoc.MaxDocumentBytes of markdown and pmdoc.MaxDocumentElements,
-// accept, each paragraph's bytes and weight, and what the document adds beside them, measured as
-// an upload's parse counts them (pmdoc.MeasureDocument). That many measure within both caps, and
-// one more past one of them.
 func mostShortParagraphs(t *testing.T) int {
 	t.Helper()
 	measure := func(count int) pmdoc.DocumentSize {
@@ -498,7 +437,6 @@ func mostShortParagraphs(t *testing.T) int {
 	return most
 }
 
-// numberedParagraphs is the texts of count paragraphs, text(index) each.
 func numberedParagraphs(count int, text func(index int) string) []string {
 	texts := make([]string, count)
 	for index := range texts {
@@ -507,25 +445,16 @@ func numberedParagraphs(count int, text func(index int) string) []string {
 	return texts
 }
 
-// joinParagraphs is markdown of one paragraph of each text, parted by blank lines.
 func joinParagraphs(texts []string) string {
 	return strings.Join(texts, "\n\n") + "\n"
 }
 
-// reversedParagraphs is texts in reverse order.
 func reversedParagraphs(texts []string) []string {
 	reversed := slices.Clone(texts)
 	slices.Reverse(reversed)
 	return reversed
 }
 
-// firstHalfReversed is texts with the texts of the first half other than repeated in reverse order
-// among the places they hold, each repeated text and the rest of the second half left where they
-// stand, the first text written as repeated and the last one changed, with no space added, which
-// would weigh it more than the cap leaves: the second half's repeated texts then stand at neither
-// end of the list, nor in the same places among the repeated texts alone. It answers too, for each
-// place of the upload, the place in texts its text comes from, or -1 for a repeated text of the
-// first half, which an upload may give a fresh id, and for the changed last text.
 func firstHalfReversed(texts []string, repeated string) ([]string, []int) {
 	upload := slices.Clone(texts)
 	from := make([]int, len(texts))
@@ -551,7 +480,6 @@ func firstHalfReversed(texts []string, repeated string) ([]string, []int) {
 	return upload, from
 }
 
-// blockIDsOfTree is the id of node and of each block under it, in document order.
 func blockIDsOfTree(node *pmdoc.Node) []string {
 	var ids []string
 	pmdoc.Walk(node, func(child *pmdoc.Node) bool {
@@ -567,18 +495,12 @@ func uploadThreadID(index int) string {
 	return fmt.Sprintf("00000000-0000-4000-8000-%012d", 900+index)
 }
 
-// A whole-document upload keeps each copy of a repeated block among the blocks it stood among: a
-// copy keeps its own id or takes a fresh one, never an equal copy's, however the upload moves a
-// unique block past the copies or writes another copy among them. A comment on the TBD of section
-// B stays on that paragraph when section A moves to the end.
 func TestAnUploadKeepsEqualCopiesAmongTheBlocksTheyStoodAmong(t *testing.T) {
 	t.Parallel()
 	sections := "## A\n\nTBD.\n\n## B\n\nTBD.\n\n## C\n\nTBD.\n"
 	for _, test := range []struct {
 		name, live, upload string
-		// kept is the live block, by its top-level index, whose id each top-level block of the
-		// upload keeps; every other block of the upload takes a fresh id.
-		kept map[int]int
+		kept               map[int]int
 	}{
 		{
 			name: "section A moved to the end", live: sections,
@@ -681,8 +603,6 @@ func TestAnUploadKeepsEqualCopiesAmongTheBlocksTheyStoodAmong(t *testing.T) {
 	}
 }
 
-// swappedEnds is markdown with its first and its last block swapped, its blocks parted by blank
-// lines.
 func swappedEnds(markdown string) string {
 	blocks := strings.Split(strings.TrimRight(markdown, "\n"), "\n\n")
 	blocks[0], blocks[len(blocks)-1] = blocks[len(blocks)-1], blocks[0]

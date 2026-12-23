@@ -277,15 +277,10 @@ func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testin
 			want: `the open ask anchored on "run the tests" would land in a code block`,
 		},
 		{
-			name: "a comment into the front matter", kind: MarkComment, quote: "Hello world",
-			seed: "Hello world\n\nIntro.\n", upload: "---\ntitle: Hello world\n---\n\nIntro.\n",
-			want: `the open comment anchored on "Hello world" would land in the front matter`,
-		},
-		{
 			name: "an ask into the front matter and a code block", kind: MarkAsk, quote: "run the tests",
 			seed:   "Intro.\n\nrun the tests\n",
 			upload: "---\ntitle: run the tests\n---\n\nIntro.\n\n```\nrun the tests\n```\n",
-			want: `the open ask anchored on "run the tests" would land in a code block`,
+			want:   `the open ask anchored on "run the tests" would land in a code block`,
 		},
 		{
 			name: "an ask into a code block where it stood and the front matter far above", kind: MarkAsk, quote: "run the tests",
@@ -318,36 +313,52 @@ func TestAnUploadThatLeavesNoStandInForAnAnchorOrphansIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, seed, upload, quote string
+		kind                      MarkKind
 	}{
 		{
 			name:   "an ask into two code blocks",
 			seed:   "Intro.\n\nrun the tests\n",
 			quote:  "run the tests",
 			upload: "Intro.\n\n```\nrun the tests\n```\n\nAnd again:\n\n```\nrun the tests\n```\n",
+			kind:   MarkAsk,
 		},
 		{
 			name:   "an ask into one code block twice",
 			seed:   "Intro.\n\nrun the tests\n",
 			quote:  "run the tests",
 			upload: "Intro.\n\n```\nrun the tests\nand run the tests\n```\n",
+			kind:   MarkAsk,
+		},
+		{
+			name:   "a comment's paragraph rewritten as front matter",
+			seed:   "Hello world\n\nIntro.\n",
+			quote:  "Hello world",
+			upload: "---\ntitle: Hello world\n---\n\nIntro.\n",
+			kind:   MarkComment,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.seed)
-			placed := placeUploadAnchors(t, service, artifactID, []uploadAnchor{{kind: MarkAsk, quote: test.quote}})
+			placed := placeUploadAnchors(t, service, artifactID, []uploadAnchor{{kind: test.kind, quote: test.quote}})
+			settleCurrentGeneration(t, service, artifactID)
+			held, _ := anchorBlockAndClear(t, service, placed[0].table, placed[0].id)
 
 			if _, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
 				t.Fatalf("the upload = %v, want it taken", err)
 			}
 
-			if _, quote, found := pmdoc.FindMark(liveTree(t, service, artifactID), string(MarkAsk), placed[0].id); found {
-				t.Errorf("the ask on %q is marked again over %q after the upload, want no mark", test.quote, quote)
+			if _, quote, found := pmdoc.FindMark(liveTree(t, service, artifactID), string(test.kind), placed[0].id); found {
+				t.Errorf("the %s on %q is marked again over %q after the upload, want no mark", test.kind, test.quote, quote)
 			}
 			settleCurrentGeneration(t, service, artifactID)
 			if stored := loadAnchor(t, service, placed[0].table, placed[0].id); !stored.Orphaned {
-				t.Errorf("the ask on %q after settlement is not orphaned, want it orphaned", test.quote)
+				t.Errorf("the %s on %q after settlement is not orphaned, want it orphaned", test.kind, test.quote)
+			}
+			if block, cleared := anchorBlockAndClear(t, service, placed[0].table, placed[0].id); block != "" || held == "" || cleared != held {
+				t.Errorf("the %s on %q names the block %q and records cleared_block_id %q after settlement, want none and the clear of %q",
+					test.kind, test.quote, block, cleared, held)
 			}
 		})
 	}
@@ -723,6 +734,20 @@ func TestAnUploadMarksAQuoteAgainOnlyAtTheOccurrenceThatStandsForIt(t *testing.T
 		service, artifactID := newUploadOccurrenceService(t, "A\n\nB\n")
 		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "A B", nil)
 		uploadOver(t, service, artifactID, "A\n")
+		requireClearedByTheUpload(t, service, artifactID, placed)
+	})
+
+	t.Run("red Q deleted, blue Q changed and a paragraph added", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t, "red Q\n\nblue Q\n")
+		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", new(0))
+		uploadOver(t, service, artifactID, "blue Q!\n\nUnrelated.\n")
+		requireClearedByTheUpload(t, service, artifactID, placed)
+	})
+
+	t.Run("two items swapped and edited", func(t *testing.T) {
+		service, artifactID := newUploadOccurrenceService(t, "- TBD\n\n  see alpha\n- TBD\n\n  see beta\n")
+		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "see", new(0))
+		uploadOver(t, service, artifactID, "- TBD\n\n  see beta!\n- TBD\n\n  see alpha!\n")
 		requireClearedByTheUpload(t, service, artifactID, placed)
 	})
 

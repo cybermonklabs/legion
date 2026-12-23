@@ -10,15 +10,11 @@ import (
 	"testing"
 )
 
-// The artifact a stamped version belongs to in this file, and another document's.
 const (
 	stampedArtifact = "f2b4a2a4-5a1f-4e4a-9d3b-6f5a0b9c1d2e"
 	otherArtifact   = "0b0f9c6e-3d84-4a22-8c41-2f6d5e7a8b90"
 )
 
-// stampedPaths is the block id of every block of markdown, read as a past version and stamped for
-// artifactID, by the block's path from the document: the indexes of the children walked to reach
-// it, joined by dots. It answers the tree beside them, so a test can read one block's own content.
 func stampedPaths(t *testing.T, artifactID, markdown string) (map[string]string, *Node) {
 	t.Helper()
 	tree := ReadForDisplay(markdown, DisplayVersion)
@@ -44,14 +40,12 @@ func stampedPaths(t *testing.T, artifactID, markdown string) (map[string]string,
 	return ids, tree
 }
 
-// stampedIDs is stampedPaths' ids alone.
 func stampedIDs(t *testing.T, artifactID, markdown string) map[string]string {
 	t.Helper()
 	ids, _ := stampedPaths(t, artifactID, markdown)
 	return ids
 }
 
-// requireStampedID fails t unless the block at path holds want.
 func requireStampedID(t *testing.T, what string, ids map[string]string, path, want string) {
 	t.Helper()
 	if got := ids[path]; got != want {
@@ -59,17 +53,10 @@ func requireStampedID(t *testing.T, what string, ids map[string]string, path, wa
 	}
 }
 
-// nestedVersion is a document of every shape a block id stands on: a heading, a paragraph, a
-// bullet list of two items, a quote holding a paragraph, a table of a header row and a row, and a
-// callout the markdown names.
 const nestedVersion = "# Head\n\nA paragraph.\n\n- One\n- Two\n\n> Quoted.\n\n" +
 	"| Name | Value |\n| --- | --- |\n| a | 1 |\n\n" +
 	":::callout{#note kind=\"note\" title=\"\"}\nKept.\n:::\n"
 
-// A past version's blocks take ids derived from the artifact and their own content: the same ids
-// at every stamp, one id to a block, the id the markdown writes where it writes one, and an id
-// that follows a block's content and its rank among the blocks of that content rather than where
-// the block stands.
 func TestAVersionsBlocksTakeIDsDerivedFromTheArtifactAndTheirContent(t *testing.T) {
 	t.Parallel()
 	for _, held := range []struct {
@@ -244,10 +231,6 @@ func TestAVersionsBlocksTakeIDsDerivedFromTheArtifactAndTheirContent(t *testing.
 		{
 			name: "a derived id is the one the version's naming fixed for good",
 			check: func(t *testing.T) {
-				// A reader may have written a derived id down, so a change to how a block's
-				// content is named, which gives every block of every version another id, fails
-				// here. The id is the list's: its own encoding and its children's digests,
-				// three levels deep, with an attribute and a mark among them.
 				ids := stampedIDs(t, stampedArtifact, "- One **two**\n")
 				requireStampedID(t, "the list of one item holding a strong word", ids, "0", "18d141af-69e4-5568-a150-c54cb5f16fd7")
 			},
@@ -255,11 +238,6 @@ func TestAVersionsBlocksTakeIDsDerivedFromTheArtifactAndTheirContent(t *testing.
 		{
 			name: "a derived id names the block's canonical content: names in order, one form for each number",
 			check: func(t *testing.T) {
-				// An item of an ordered list starting at 3, whose paragraph links a word and holds
-				// an attribute map no markdown writes, its names out of order and its number of
-				// either type. The digest of a block reads each node's canonical bytes, a zero
-				// byte and its children's digests (blockDigests), so these bytes and the id are
-				// what the name of a past version's block holds, fixed for good.
 				want := []string{
 					`{"type":"ordered_list","attrs":{"order":3}}`,
 					`{"type":"list_item","attrs":{"spread":false}}`,

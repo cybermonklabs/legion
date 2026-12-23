@@ -1674,10 +1674,6 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		return abandon(fmt.Errorf("begin document transaction: %w", err))
 	}
 	defer tx.Rollback(storeCtx)
-	// The document owner's lock before the room lock, the order every writer that takes both
-	// takes them in (settleRoomWithin, lockDocumentRoom): the anchor refresh below appends an
-	// event, whose write takes that owner's row (events.Broker), and a backfill that took the
-	// room lock first could deadlock with a settlement that took the owner's.
 	if _, _, err := lockArtifactOwner(storeCtx, tx, artifactID); err != nil {
 		return abandon(err)
 	}
@@ -1690,13 +1686,6 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	if err := recordStampedAskAuthors(storeCtx, tx, artifactID, renamed, carried); err != nil {
 		return abandon(err)
 	}
-	// The repair this backfill commits is a write of the document's live tree with no settlement
-	// after it, so it refreshes the document's anchors itself, in this transaction and before
-	// its commit: each anchor takes the block its mark lies in once the repair has renamed the
-	// repeated ids. The tree is the document as the store holds it with this transaction's
-	// appends run (committedTree, which the backfill's unqueued writes have already stored), not
-	// the room the stamp was written into: the backfill stamps the resident room, which can lack
-	// a write already committed and still hold a mark that write removed.
 	stamped, err := s.committedTree(storeCtx, tx, artifactID, nil)
 	if err != nil {
 		return abandon(err)

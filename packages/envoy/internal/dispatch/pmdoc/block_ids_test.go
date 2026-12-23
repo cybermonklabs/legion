@@ -99,8 +99,6 @@ func TestBlockIDForRangeUsesTheLowestContainingBlock(t *testing.T) {
 	}
 }
 
-// markedText is a text node carrying one comment mark of each id, which gives the test a range
-// for each case without counting positions: FindMarks reads the range the mark covers.
 func markedText(text string, ids ...string) *Node {
 	node := &Node{Type: "text", Text: text}
 	for _, id := range ids {
@@ -109,16 +107,8 @@ func markedText(text string, ids ...string) *Node {
 	return node
 }
 
-// A batch of ranges gets the block id each range gets alone (BlockIDForRange), and the one walk
-// reads beside it what tells a second holder's range from the first holder's and a range no block
-// holds from one in a block that carries no id. The batch reads its ranges in the order of their
-// starts, so it is given them in document order and in the reverse of it, and answers each range
-// in its own place either way.
 func TestABatchOfRangesGetsTheBlockIDsEachRangeGetsAlone(t *testing.T) {
 	t.Parallel()
-	// Two top-level paragraphs hold one id, as a peer's split leaves them until the settlement
-	// repairs it; the list item carries an id its paragraphs do not; the last paragraph carries
-	// none, as a peer's new paragraph does until the settlement stamps it.
 	tree := &Node{Type: "doc", Children: []*Node{
 		{Type: "paragraph", Attrs: Attrs{BlockID: Some("b")}, Children: []*Node{markedText("Alpha", "alpha", "across")}},
 		{Type: "paragraph", Attrs: Attrs{BlockID: Some("b")}, Children: []*Node{markedText("Beta", "beta", "across")}},
@@ -196,9 +186,6 @@ func TestABatchOfRangesGetsTheBlockIDsEachRangeGetsAlone(t *testing.T) {
 	}
 }
 
-// TextblocksForRanges answers each range with the textblocks it lies in, the one that holds it
-// whole or else each one it covers in document order, whatever order the ranges are given in: its
-// one walk reads them in the order of their starts.
 func TestTextblocksForRangesAnswersEachRangeInItsOwnPlace(t *testing.T) {
 	t.Parallel()
 	paragraph := func(text *Node) *Node { return &Node{Type: "paragraph", Children: []*Node{text}} }

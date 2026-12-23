@@ -782,485 +782,676 @@ func blockPaths(tree *Node) map[*Node]string {
 	return paths
 }
 
+type standInRow struct {
+	name, live, upload string
+	noBlocks           bool
+	outside            []string
+	stands             map[string]string
+}
+
+var standInRows = []standInRow{
+	{
+		name: "two blocks the upload leaves alone", live: "A\n\nB\n", upload: "A\n\nB\n",
+		stands: map[string]string{"0": "0", "1": "1"},
+	},
+	{
+		name: "two unchanged blocks moved", live: "A\n\nB\n", upload: "B\n\nA\n",
+		stands: map[string]string{"0": "1", "1": "0"},
+	},
+	{
+		name: "one block changed in place", live: "A\n\nB\n\nC\n", upload: "A\n\nB!\n\nC\n",
+		stands: map[string]string{"0": "0", "1": "1", "2": "2"},
+	},
+	{
+		name: "one block retyped in place", live: "A\n\nB\n\nC\n", upload: "A\n\n```\nB\n```\n\nC\n",
+		stands: map[string]string{"0": "0", "1": "1", "2": "2"},
+	},
+	{
+		name: "two blocks holding the quote, one deleted and one changed",
+		live: "red Q\n\nblue Q\n", upload: "blue Q!\n",
+		stands: map[string]string{},
+	},
+	{
+		name: "two blocks of equal text, one deleted",
+		live: "Same.\n\nSame.\n\nC\n", upload: "Same.\n\nC\n",
+		stands: map[string]string{"2": "1"},
+	},
+	{
+		name: "two blocks of equal text, both kept",
+		live: "Same.\n\nSame.\n", upload: "Same.\n\nSame.\n\nD\n",
+		stands: map[string]string{"0": "0", "1": "1"},
+	},
+	{
+		name: "one block uploaded as two", live: "A\n\nB\n", upload: "A\n\nB1\n\nB2\n",
+		stands: map[string]string{"0": "0"},
+	},
+	{
+		name: "two blocks of one type, both changed", live: "A\n\nB\n", upload: "A!\n\nB!\n",
+		stands: map[string]string{},
+	},
+	{
+		name: "two blocks of one type, one deleted and one added",
+		live: "red Q\n\nblue Q\n", upload: "blue Q!\n\nUnrelated.\n",
+		stands: map[string]string{},
+	},
+	{
+		name: "one block changed beside a block the upload leaves alone", live: "A\n\nB\n", upload: "A!\n\nB\n",
+		stands: map[string]string{"0": "0", "1": "1"},
+	},
+	{
+		name: "two equal paragraphs, the second edited", live: "S.\n\nS.\n", upload: "S.\n\nS!\n",
+		stands: map[string]string{},
+	},
+	{
+		name: "two equal paragraphs, the second replaced", live: "Same.\n\nSame.\n", upload: "Same.\n\nOther.\n",
+		stands: map[string]string{},
+	},
+	{
+		name: "a changed paragraph moved past two equal ones", live: "Plan Q.\n\nS.\n\nS.\n", upload: "S.\n\nS.\n\nPlan Q revised.\n",
+		stands: map[string]string{"1": "0", "2": "1"},
+	},
+	{
+		name: "a changed paragraph moved to the front past one of two equal ones", live: "S.\n\nE.\n\nS.\n", upload: "E!\n\nS.\n\nS.\n",
+		stands: map[string]string{"0": "1", "2": "2"},
+	},
+	{
+		name: "a table whose paragraph, row and cell changed",
+		live: "Intro.\n\n" + standInTable("second cell"), upload: "Intro, revised.\n\n" + standInTable("other cell"),
+		stands: map[string]string{
+			"0": "0", "1": "1",
+			"1/0": "1/0", "1/0/0": "1/0/0", "1/0/0/0": "1/0/0/0", "1/0/1": "1/0/1", "1/0/1/0": "1/0/1/0",
+			"1/1": "1/1", "1/1/0": "1/1/0", "1/1/0/0": "1/1/0/0", "1/1/1": "1/1/1", "1/1/1/0": "1/1/1/0",
+			"1/2": "1/2", "1/2/0": "1/2/0", "1/2/0/0": "1/2/0/0", "1/2/1": "1/2/1", "1/2/1/0": "1/2/1/0",
+		},
+	},
+	{
+		name: "a list whose second item changed", live: "- x\n- y\n", upload: "- x\n- y!\n",
+		stands: map[string]string{"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/1": "0/1", "0/1/0": "0/1/0"},
+	},
+	{
+		name: "the one block deleted", live: "A\n", noBlocks: true,
+		stands: map[string]string{},
+	},
+	{
+		name: "a written id naming another block",
+		live: standInCallout("old", "Q"), upload: standInCallout("new", "Q"),
+		stands: map[string]string{"0/0": "0/0"},
+	},
+	{
+		name: "a changed typed block naming no id",
+		live: standInCallout("old", "Q"), upload: standInCallout("", "Q!"),
+		stands: map[string]string{"0": "0", "0/0": "0/0"},
+	},
+	{
+		name: "a changed typed block naming its own id",
+		live: standInCallout("k", "Q"), upload: standInCallout("k", "Q!"),
+		stands: map[string]string{"0": "0", "0/0": "0/0"},
+	},
+	{
+		name: "a typed block that moved across a changed block",
+		live: "P\n\n" + standInCallout("k", "K"), upload: standInCallout("k", "K") + "\nP!\n",
+		stands: map[string]string{"1": "0", "1/0": "0/0"},
+	},
+	{
+		name:   "an unchanged block of unique content moved into a callout",
+		live:   "Intro.\n\nMover unique words.\n\n" + standInCallout("c1", "Inside one.") + "\nOutro.\n",
+		upload: "Intro.\n\n" + standInCallout("c1", "Inside one.\n\nMover unique words.") + "\nOutro.\n",
+		stands: map[string]string{"0": "0", "1": "1/1", "2": "1", "2/0": "1/0", "3": "2"},
+	},
+	{
+		name:   "an unchanged block of unique content moved out of a callout",
+		live:   "Intro.\n\n" + standInCallout("c1", "Inside one.\n\nLeaver unique words.") + "\nOutro.\n",
+		upload: "Intro.\n\n" + standInCallout("c1", "Inside one.") + "\nLeaver unique words.\n\nOutro.\n",
+		stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0", "1/1": "2", "2": "3"},
+	},
+	{
+		name: "an unchanged paragraph in a changed list item whose sibling item is deleted",
+		live: "Q\n\n- Q\n\n  red\n- Z\n", upload: "Q\n\n- Q\n\n  red!\n",
+		stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0", "1/0/0": "1/0/0", "1/0/1": "1/0/1"},
+	},
+	{
+		name: "an unchanged paragraph whose copy sits in an item whose sibling item is deleted",
+		live: "Q\n\n- Q\n- Z\n", upload: "Q\n\n- Q\n",
+		stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0", "1/0/0": "1/0/0"},
+	},
+	{
+		name:   "an unchanged paragraph whose copy sits in an unchanged item of a changed list",
+		live:   "## Status\n\nTBD.\n\n- TBD.\n- Owner: Ann\n",
+		upload: "## Status\n\nTBD.\n\n- TBD.\n- Owner: Bob\n",
+		stands: map[string]string{"0": "0", "1": "1", "2": "2", "2/0": "2/0", "2/0/0": "2/0/0", "2/1": "2/1", "2/1/0": "2/1/0"},
+	},
+	{
+		name:   "an unchanged paragraph whose copies sit in two items swapped and edited",
+		live:   "TBD\n\n- TBD\n\n  a\n- TBD\n\n  b\n",
+		upload: "TBD\n\n- TBD\n\n  b!\n- TBD\n\n  a!\n",
+		stands: map[string]string{"0": "0", "1": "1"},
+	},
+	{
+		name:   "two items of one paragraph's words, each with another paragraph edited",
+		live:   "- TBD\n\n  a\n- TBD\n\n  b\n",
+		upload: "- TBD\n\n  a!\n- TBD\n\n  b!\n",
+		stands: map[string]string{"0": "0"},
+	},
+	{
+		name:   "two equal paragraphs of a changed item whose sibling item is deleted",
+		live:   "- TBD\n\n  TBD\n\n  alpha\n- Z\n",
+		upload: "- TBD\n\n  TBD\n\n  alpha!\n",
+		stands: map[string]string{"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/0/1": "0/0/1", "0/0/2": "0/0/2"},
+	},
+	{
+		name:   "two quotes of one paragraph swapped and edited",
+		live:   "> Q\n>\n> a\n\n> Q\n>\n> b\n",
+		upload: "> Q\n>\n> b!\n\n> Q\n>\n> a!\n",
+		stands: map[string]string{},
+	},
+	{
+		name:   "two quotes of one paragraph swapped across a unique heading and edited",
+		live:   "> Q\n>\n> a\n\n## Notes\n\n> Q\n>\n> b\n",
+		upload: "> Q\n>\n> b!\n\n## Notes\n\n> Q\n>\n> a!\n",
+		stands: map[string]string{"0": "0", "0/0": "0/0", "0/1": "0/1", "1": "1", "2": "2", "2/0": "2/0", "2/1": "2/1"},
+	},
+	{
+		name:   "two quotes of one paragraph swapped and edited before a unique heading, a third edited after it",
+		live:   "> Q\n>\n> a\n\n> Q\n>\n> b\n\n## Notes\n\n> Q\n>\n> c\n",
+		upload: "> Q\n>\n> b!\n\n> Q\n>\n> a!\n\n## Notes\n\n> Q\n>\n> c!\n",
+		stands: map[string]string{"2": "2", "3": "3", "3/0": "3/0", "3/1": "3/1"},
+	},
+	{
+		name:   "the first of two equal quotes when the second changes",
+		live:   "Start unique.\n\n> Q\n>\n> X\n\n> Q\n>\n> X\n\nEnd unique.\n",
+		upload: "Start unique.\n\n> Q\n>\n> X\n\n> Q\n>\n> X!\n\nEnd unique.\n",
+		stands: map[string]string{"0": "0", "3": "3"},
+	},
+	{
+		name:   "a changed quote beside a paragraph whose content its list also holds",
+		live:   "> Q\n>\n> - Q\n> - U\n> - red\n\nU\n\n> Other\n",
+		upload: "> Q\n>\n> - Q\n> - U\n> - blue!\n\nU\n",
+		stands: map[string]string{
+			"0": "0", "0/0": "0/0", "0/1": "0/1", "0/1/0": "0/1/0", "0/1/0/0": "0/1/0/0", "0/1/1": "0/1/1",
+			"0/1/1/0": "0/1/1/0", "0/1/2": "0/1/2", "0/1/2/0": "0/1/2/0", "1": "1",
+		},
+	},
+	{
+		name: "two repeated paragraphs that swap, each with a copy in a list",
+		live: "Q\n\nS\n\n- Q\n- S\n", upload: "S\n\nQ\n\n- Q\n- S\n",
+		stands: map[string]string{"0": "1", "1": "0", "2": "2", "2/0": "2/0", "2/0/0": "2/0/0", "2/1": "2/1", "2/1/0": "2/1/0"},
+	},
+	{
+		name: "an unchanged paragraph that a unique paragraph moved past, its copy in an item",
+		live: "Q\n\nU\n\n- Q\n", upload: "U\n\nQ\n\n- Q\n",
+		stands: map[string]string{"0": "1", "1": "0", "2": "2", "2/0": "2/0", "2/0/0": "2/0/0"},
+	},
+	{
+		name:   "an unchanged cell in a changed row whose sibling row is deleted",
+		live:   "| k | v |\n| --- | --- |\n| a | TBD |\n| c | x |\n| d | TBD |\n",
+		upload: "| k | v |\n| --- | --- |\n| a2 | TBD |\n| d | TBD |\n",
+		stands: map[string]string{
+			"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/0/0/0": "0/0/0/0", "0/0/1": "0/0/1", "0/0/1/0": "0/0/1/0",
+			"0/1": "0/1", "0/1/0": "0/1/0", "0/1/0/0": "0/1/0/0", "0/1/1": "0/1/1", "0/1/1/0": "0/1/1/0",
+			"0/3": "0/2", "0/3/0": "0/2/0", "0/3/0/0": "0/2/0/0", "0/3/1": "0/2/1", "0/3/1/0": "0/2/1/0",
+		},
+	},
+	{
+		name: "a quoted paragraph changed to the text of a deleted paragraph",
+		live: "> red Q\n\nblue Q\n\nblue Q\n", upload: "> blue Q\n\nblue Q\n",
+		stands: map[string]string{"0": "0"},
+	},
+	{
+		name: "an unchanged paragraph of one of two equal items, a copy of it inserted above them",
+		live: "- Q\n\n  red\n- Q\n\n  blue\n", upload: "Q\n\n- Q\n\n  blue!\n",
+		stands: map[string]string{"0": "1"},
+	},
+	{
+		name: "an unchanged paragraph whose equal is deleted past a unique neighbour",
+		live: "a\n\nQ\n\nb\n\nQ\n", upload: "a\n\nQ\n\nb\n",
+		stands: map[string]string{"0": "0", "1": "1", "2": "2"},
+	},
+	{
+		name: "a copy of an item pasted past a unique sibling",
+		live: "- red Q\n- blue\n", upload: "- red Q\n- blue\n- red Q\n",
+		stands: map[string]string{"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/1": "0/1", "0/1/0": "0/1/0"},
+	},
+	{
+		name: "a copy of an item pasted beside it",
+		live: "- red Q\n- blue\n", upload: "- red Q\n- red Q\n- blue\n",
+		stands: map[string]string{"0": "0", "0/1": "0/2", "0/1/0": "0/2/0"},
+	},
+	{
+		name: "an item's paragraph beside a new item of the same paragraph",
+		live: "- Q\n\n  blue\n", upload: "- Q\n\n  red\n- Q\n\n  blue!\n",
+		stands: map[string]string{"0": "0"},
+	},
+	{
+		name: "two items of one paragraph swapped and edited",
+		live: "- TBD\n\n  alpha\n- TBD\n\n  beta\n", upload: "- TBD\n\n  beta!\n- TBD\n\n  alpha!\n",
+		stands: map[string]string{"0": "0"},
+	},
+	{
+		name: "an edited item beside a copy of its words",
+		live: "- red Q\n- blue\n", upload: "- red Q!\n- red Q\n- blue\n",
+		stands: map[string]string{"0": "0", "0/0": "0/1", "0/0/0": "0/1/0", "0/1": "0/2", "0/1/0": "0/2/0"},
+	},
+	{
+		name: "a paragraph unique in both texts moved without change",
+		live: "x\n\nunique Q\n\ny\n", upload: "unique Q\n\nx\n\ny\n",
+		stands: map[string]string{"0": "1", "1": "0", "2": "2"},
+	},
+	{
+		name: "a typed block's paragraph whose equal is deleted with another typed block",
+		live: standInCallout("x", "TBD") + "\n" + standInCallout("y", "TBD"), upload: standInCallout("x", "TBD"),
+		stands: map[string]string{"0": "0", "0/0": "0/0"},
+	},
+	{
+		name:   "an unchanged unique row whose neighbour row moved and changed",
+		live:   "| k | v |\n| --- | --- |\n| a | x |\n| b | y |\n",
+		upload: "| k | v |\n| --- | --- |\n| b | y! |\n| a | x |\n",
+		stands: map[string]string{
+			"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/0/0/0": "0/0/0/0", "0/0/1": "0/0/1", "0/0/1/0": "0/0/1/0",
+			"0/1": "0/2", "0/1/0": "0/2/0", "0/1/0/0": "0/2/0/0", "0/1/1": "0/2/1", "0/1/1/0": "0/2/1/0",
+			"0/2/0": "0/1/0", "0/2/0/0": "0/1/0/0", "0/2/1": "0/1/1", "0/2/1/0": "0/1/1/0",
+		},
+	},
+	{
+		name: "a quoted paragraph changed to the text of a live item the run rule pairs as changed",
+		live: "> red Q\n\n- blue Q\n\nblue Q\n", upload: "> blue Q\n\n- green\n\nblue Q\n",
+		stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0", "1/0/0": "0/0", "2": "2"},
+	},
+	{
+		name: "a quoted paragraph changed beside two new copies of its old words",
+		live: "> red Q\n\nred Q\n", upload: "> blue Q!\n\nred Q\n\nred Q\n",
+		stands: map[string]string{"0": "0"},
+	},
+	{
+		name: "a quoted paragraph changed to the words of a live item that stands",
+		live: "> red Q\n\n- blue Q\n", upload: "> blue Q\n\n- blue Q\n",
+		stands: map[string]string{"0": "0", "0/0": "0/0", "1": "1", "1/0": "1/0", "1/0/0": "1/0/0"},
+	},
+	{
+		name: "a paragraph changed to the words of the paragraph after it",
+		live: "red Q\n\nblue Q\n", upload: "blue Q\n\nblue Q\n",
+		stands: map[string]string{},
+	},
+	{
+		name: "the first of two equal paragraphs changed",
+		live: "red Q\n\nred Q\n", upload: "blue Q\n\nred Q\n",
+		stands: map[string]string{},
+	},
+	{
+		name: "the first of two equal paragraphs changed between unique neighbours",
+		live: "a\n\nred Q\n\nb\n\nred Q\n", upload: "a\n\nblue Q\n\nb\n\nred Q\n",
+		stands: map[string]string{"0": "0", "1": "1", "2": "2", "3": "3"},
+	},
+	{
+		name:   "a section of a heading and a repeated paragraph moved past two others",
+		live:   "## A\n\nTBD.\n\n## B\n\nTBD.\n\n## C\n\nTBD.\n",
+		upload: "## B\n\nTBD.\n\n## C\n\nTBD.\n\n## A\n\nTBD.\n",
+		stands: map[string]string{"0": "4", "2": "0", "3": "1", "4": "2"},
+	},
+	{
+		name:   "a repeated paragraph moved past a unique block that the longest common subsequence leaves out",
+		live:   "TBD.\n\n## Section\n\nWords five.\n\nTBD.\n\nFinal words.\n",
+		upload: "## Section\n\nWords five.\n\nTBD. Changed.\n\nFinal words.\n\nTBD.\n",
+		stands: map[string]string{"1": "0", "2": "1", "4": "3"},
+	},
+	{
+		name:   "two paragraphs changed on either side of a unique heading, while two repeated paragraphs trade places",
+		live:   "S\n\nT\n\na\n\n## H\n\nb\n\nT\n\nS\n",
+		upload: "S\n\nT\n\na!\n\n## H\n\nb!\n\nS\n\nT\n",
+		stands: map[string]string{"0": "0", "1": "1", "2": "2", "3": "3", "4": "4", "5": "6", "6": "5"},
+	},
+	{
+		name:   "a paragraph changed before two repeated ones, between two unique ones that swap",
+		live:   "U1.\n\na\n\nS\n\nS\n\nU2.\n",
+		upload: "U2.\n\na!\n\nS\n\nS\n\nU1.\n",
+		stands: map[string]string{"0": "4", "1": "1", "2": "2", "3": "3", "4": "0"},
+	},
+	{
+		name:   "a paragraph changed after the last copy of a repeated one, a deleted rule and another changed paragraph before it",
+		live:   "> TBD.\n\nS\n\nT\n\nT\n\nS\n\nx1\n\n---\n\nTBD.\n\nc\n",
+		upload: "> TBD.\n\nS\n\nT\n\nS\n\nT\n\ny1\n\nTBD.\n\nc!\n",
+		stands: map[string]string{"0": "0", "0/0": "0/0", "1": "1", "4": "3", "7": "6"},
+	},
+	{
+		name: "a copy pasted before a unique block, after which the original stays",
+		live: "Status: open.\n\nDo thing 1.\n", upload: "Do thing 1.\n\nStatus: open.\n\nDo thing 1.\n",
+		stands: map[string]string{"0": "1", "1": "2"},
+	},
+	{
+		name:   "one of two equal lists in places their unique neighbours tell apart changed in place",
+		live:   "Unique words 4.\n\n- TBD\n- Same\n\n## Notes\n\n- TBD\n- Same\n",
+		upload: "Unique words 4.\n\n- TBD\n- Same!\n\n## Notes\n\n- TBD\n- Same\n",
+		stands: map[string]string{
+			"0": "0", "1": "1", "1/0": "1/0", "1/0/0": "1/0/0", "1/1": "1/1", "1/1/0": "1/1/0",
+			"2": "2", "3": "3", "3/0": "3/0", "3/0/0": "3/0/0", "3/1": "3/1", "3/1/0": "3/1/0",
+		},
+	},
+	{
+		name:    "a table whose words another table holds but for a value no markdown writes",
+		live:    "Intro.\n\n" + standInTable("b") + "\nMiddle.\n\n" + standInTable("d"),
+		upload:  "Intro.\n\n" + standInTable("d") + "\nMiddle.\n",
+		outside: []string{"3/2/0/0"},
+		stands: map[string]string{
+			"0": "0", "2": "2", "3": "1",
+			"3/0": "1/0", "3/0/0": "1/0/0", "3/0/0/0": "1/0/0/0", "3/0/1": "1/0/1", "3/0/1/0": "1/0/1/0",
+			"3/1": "1/1", "3/1/0": "1/1/0", "3/1/0/0": "1/1/0/0", "3/1/1": "1/1/1", "3/1/1/0": "1/1/1/0",
+			"3/2": "1/2", "3/2/0": "1/2/0", "3/2/0/0": "1/2/0/0", "3/2/1": "1/2/1", "3/2/1/0": "1/2/1/0",
+		},
+	},
+	{
+		name:   "the second of two equal paragraphs either side of a unique one changed",
+		live:   "red Q\n\nUnique words.\n\nred Q\n",
+		upload: "red Q\n\nUnique words.\n\nblue Q\n",
+		stands: map[string]string{"0": "0", "1": "1", "2": "2"},
+	},
+	{
+		name:   "a paragraph and its copy deeper in its own changed item, the other item, which holds neither, deleted",
+		live:   "- Q\n\n  - Q\n\n  red\n- Z\n",
+		upload: "- Q\n\n  - Q\n\n  red!\n",
+		stands: map[string]string{"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/0/1": "0/0/1", "0/0/1/0": "0/0/1/0", "0/0/1/0/0": "0/0/1/0/0", "0/0/2": "0/0/2"},
+	},
+	{
+		name:   "a paragraph beside a sibling unique among the root's children whose words repeat deeper, its own copy deleted",
+		live:   "Q\n\nS\n\nQ\n\n- S\n",
+		upload: "Q\n\nS\n\n- S\n",
+		stands: map[string]string{"0": "0", "1": "1", "3": "2", "3/0": "2/0", "3/0/0": "2/0/0"},
+	},
+	{
+		name:   "a paragraph changed beside a sibling whose words repeat deeper, its old words again past that sibling",
+		live:   "red Q\n\nx\n\nred Q\n\n- x\n",
+		upload: "blue Q\n\nx\n\nred Q\n\n- x\n",
+		stands: map[string]string{"0": "0", "1": "1", "2": "2", "3": "3", "3/0": "3/0", "3/0/0": "3/0/0"},
+	},
+	{
+		name:   "a sibling unique among the root's children whose deeper copy's item changes",
+		live:   "Q\n\nS\n\nQ\n\n- S\n\n  X\n",
+		upload: "Q\n\nS\n\n- X\n",
+		stands: map[string]string{"0": "0", "1": "1", "3": "2", "3/0": "2/0", "3/0/1": "2/0/0"},
+	},
+	{
+		name:   "a paragraph whose words repeat deeper moved past two equal paragraphs, which keep their places",
+		live:   "S\n\nA\n\nA\n\n> S\n",
+		upload: "A\n\nA\n\nS\n\n> S\n",
+		stands: map[string]string{"0": "2", "1": "0", "2": "1", "3": "3", "3/0": "3/0"},
+	},
+	{
+		name:   "a paragraph swapped with a quote of its words",
+		live:   "Q\n\n> Q\n",
+		upload: "> Q\n\nQ\n",
+		stands: map[string]string{"0": "1", "1": "0", "1/0": "0/0"},
+	},
+	{
+		name:   "a list holding a paragraph's words moved above it",
+		live:   "Q\n\n- Q\n- Z\n",
+		upload: "- Q\n- Z\n\nQ\n",
+		stands: map[string]string{"0": "1", "1": "0", "1/0": "0/0", "1/0/0": "0/0/0", "1/1": "0/1", "1/1/0": "0/1/0"},
+	},
+	{
+		name:   "a paragraph swapped with a quote of its words that changes",
+		live:   "Q\n\n> Q\n>\n> x\n",
+		upload: "> Q\n>\n> y\n\nQ\n",
+		stands: map[string]string{"0": "1", "1/0": "0/0", "1/1": "0/1"},
+	},
+	{
+		name:   "an item's paragraph beside an item that holds its words below, the first item edited",
+		live:   "- TBD\n\n  a\n- x\n\n  - TBD\n",
+		upload: "- TBD\n\n  a!\n- x\n\n  - TBD\n",
+		stands: map[string]string{
+			"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/0/1": "0/0/1", "0/1": "0/1", "0/1/0": "0/1/0",
+			"0/1/1": "0/1/1", "0/1/1/0": "0/1/1/0", "0/1/1/0/0": "0/1/1/0/0",
+		},
+	},
+	{
+		name:   "an item's paragraph in a changed item, beside items that stand in and hold its words below",
+		live:   "- TBD\n\n  a\n- Z\n- x\n\n  - TBD\n- x\n\n  - TBD\n",
+		upload: "- TBD\n\n  a!\n- x\n\n  - TBD\n- x\n\n  - TBD\n",
+		stands: map[string]string{
+			"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/0/1": "0/0/1", "0/2": "0/1", "0/2/0": "0/1/0", "0/2/1": "0/1/1",
+			"0/2/1/0": "0/1/1/0", "0/2/1/0/0": "0/1/1/0/0", "0/3": "0/2", "0/3/0": "0/2/0", "0/3/1": "0/2/1",
+			"0/3/1/0": "0/2/1/0", "0/3/1/0/0": "0/2/1/0/0",
+		},
+	},
+	{
+		name:   "a paragraph's two unique containers of its words swapped across unique blocks that stay, each copy beside them unique in its gap",
+		live:   "Q\n\n> Q\n\nA\n\nL\n\nB\n\n- Q\n\nQ\n",
+		upload: "Q\n\n- Q\n\nA\n\nL\n\nB\n\n> Q\n\nQ\n",
+		stands: map[string]string{
+			"0": "0", "1": "5", "1/0": "5/0", "2": "2", "3": "3", "4": "4", "5": "1", "5/0": "1/0", "5/0/0": "1/0/0", "6": "6",
+		},
+	},
+	{
+		name:   "a paragraph and its equal either side of a sibling whose words repeat deeper, past a unique block outside the kept run",
+		live:   "A\n\nS\n\nQ\n\nU\n\nQ\n\nB\n\n- S\n",
+		upload: "U\n\nA\n\nQ\n\nS\n\nQ\n\nB\n\n- S\n",
+		stands: map[string]string{"0": "1", "1": "3", "3": "0", "5": "5", "6": "6", "6/0": "6/0", "6/0/0": "6/0/0"},
+	},
+	{
+		name:   "two siblings whose words repeat deeper swapped, the first taking the tie",
+		live:   "S\n\nT\n\nQ\n\n- S\n- T\n",
+		upload: "T\n\nS\n\nQ\n\n- S\n- T\n",
+		stands: map[string]string{"0": "1", "1": "0", "2": "2", "3": "3", "3/0": "3/0", "3/0/0": "3/0/0", "3/1": "3/1", "3/1/0": "3/1/0"},
+	},
+	{
+		name:   "a unique paragraph and the equal paragraphs either side of it reversed, which keep their order",
+		live:   "Start\n\nP\n\nP\n\nP\n\nEnd\n",
+		upload: "End\n\nP\n\nP\n\nP\n\nStart\n",
+		stands: map[string]string{"0": "4", "1": "1", "2": "2", "3": "3", "4": "0"},
+	},
+	{
+		name:   "a unique paragraph between two equal ones moved to the front, which ties the subsequence",
+		live:   "S\n\nU\n\nS\n",
+		upload: "U\n\nS\n\nS\n",
+		stands: map[string]string{"1": "0"},
+	},
+	{
+		name:   "a unique paragraph among equal ones moved one place, which ties the subsequence",
+		live:   "S\n\nS\n\nU\n\nS\n",
+		upload: "S\n\nU\n\nS\n\nS\n",
+		stands: map[string]string{"2": "1"},
+	},
+	{
+		name:   "a unique paragraph moved to the front past two of four equal ones, which a cut and paste of two can also explain",
+		live:   "S\n\nS\n\nU\n\nS\n\nS\n",
+		upload: "U\n\nS\n\nS\n\nS\n\nS\n",
+		stands: map[string]string{"0": "1", "1": "2", "2": "0", "3": "3", "4": "4"},
+	},
+	{
+		name:   "a unique paragraph between two equal ones, the second moved before it",
+		live:   "S\n\nU\n\nS\n",
+		upload: "S\n\nS\n\nU\n",
+		stands: map[string]string{"1": "2"},
+	},
+	{
+		name:   "a repeated paragraph after a unique one, its equal before it deleted",
+		live:   "X\n\nQ\n\nT\n\nQ\n",
+		upload: "T\n\nQ\n",
+		stands: map[string]string{"2": "0", "3": "1"},
+	},
+	{
+		name:    "a repeated paragraph after a paragraph whose equal holds a value no markdown writes",
+		live:    "T\n\nQ\n\nT\n\nQ\n",
+		upload:  "T\n\nQ\n",
+		outside: []string{"0"},
+		stands:  map[string]string{},
+	},
+	{
+		name:   "a repeated paragraph between two unique ones that swap, its equal after them",
+		live:   "U\n\nS\n\nV\n\nS\n",
+		upload: "V\n\nS\n\nU\n\nS\n",
+		stands: map[string]string{"0": "2", "2": "0"},
+	},
+	{
+		name:   "a unique paragraph moved past several unique ones, between equal paragraphs that straddle it",
+		live:   "S\n\nS\n\nA1\n\nA2\n\nA3\n\nU\n\nS\n\nS\n",
+		upload: "S\n\nU\n\nS\n\nA1\n\nA2\n\nA3\n\nS\n\nS\n",
+		stands: map[string]string{"0": "0", "1": "2", "2": "3", "3": "4", "4": "5", "5": "1", "6": "6", "7": "7"},
+	},
+	{
+		name:   "a paragraph between two unique ones that cross, its words on both sides of them in the upload",
+		live:   "U\n\nS\n\nV\n",
+		upload: "S\n\nV\n\nU\n\nS\n",
+		stands: map[string]string{"0": "2", "2": "1"},
+	},
+	{
+		name:   "a paragraph whose words repeat deeper between two unique ones that swap",
+		live:   "U\n\nS\n\nV\n\n> S\n",
+		upload: "V\n\nS\n\nU\n\n> S\n",
+		stands: map[string]string{"0": "2", "1": "1", "2": "0", "3": "3", "3/0": "3/0"},
+	},
+	{
+		name:   "two equal paragraphs before a unique one, one moved past it and a quote of their words inserted",
+		live:   "S\n\nS\n\nU\n",
+		upload: "S\n\n> S\n\nU\n\nS\n",
+		stands: map[string]string{"2": "2"},
+	},
+	{
+		name:   "a unique paragraph moved past two equal paragraphs and another unique one, an equal paragraph after them all",
+		live:   "U\n\nS\n\nS\n\nT\n\nS\n",
+		upload: "S\n\nS\n\nT\n\nU\n\nS\n",
+		stands: map[string]string{"0": "3", "1": "0", "2": "1", "3": "2", "4": "4"},
+	},
+	{
+		name:   "a repeated paragraph after a unique one, the three blocks before that one reversed",
+		live:   "T\n\nS\n\nc\n\nf\n\nT\n",
+		upload: "c\n\nS\n\nT\n\nf\n\nT\n",
+		stands: map[string]string{"0": "2", "1": "1", "2": "0", "3": "3", "4": "4"},
+	},
+	{
+		name:   "a left-over paragraph whose one edit in order before a common end costs the left a run",
+		live:   "Alpha.\n\nBeta.\n\nDelta.\n\nFoxtrot.\n\nTBD.\n",
+		upload: "TBD.\n\nAlpha.\n\nBeta.\n\nFoxtrot.\n\nTBD.\n",
+		stands: map[string]string{"0": "1", "1": "2", "3": "3", "4": "4"},
+	},
+	{
+		name:   "two equal paragraphs among unique ones that all move, as many crossing them as they hold and one more",
+		live:   "A.\n\nB.\n\nS.\n\nS.\n\nC.\n",
+		upload: "C.\n\nS.\n\nS.\n\nA.\n\nB.\n",
+		stands: map[string]string{"0": "3", "1": "4", "4": "0"},
+	},
+	{
+		name:   "a row of four equal counts edited into five, two of them kept",
+		live:   "| A | B | C | D |\n| --- | --- | --- | --- |\n| 0 | 0 | 0 | 0 |\n",
+		upload: "| A | B | C | D | E |\n| --- | --- | --- | --- | --- |\n| 2 | 1 | 1 | 0 | 0 |\n",
+		stands: map[string]string{"0/0/0/0": "0/0/0/0", "0/0/0": "0/0/0", "0/0/1/0": "0/0/1/0", "0/0/1": "0/0/1", "0/0/2/0": "0/0/2/0", "0/0/2": "0/0/2", "0/0/3/0": "0/0/3/0", "0/0/3": "0/0/3", "0/0": "0/0", "0/1": "0/1", "0": "0"},
+	},
+	{
+		name:   "a count shared by two edited rows, edited past its surplus",
+		live:   "Alpha unique.\n\n| A | B |\n| --- | --- |\n| 0 | 0 |\n| 0 | 0 |\n\nBeta unique.\n\nSame.\n\nGamma unique.\n",
+		upload: "Beta unique.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 1 | 0 |\n| 1 | 0 | 0 |\n\nGamma unique.\n\nSame.\n\nAlpha unique.\n",
+		stands: map[string]string{"0": "4", "1/0/0/0": "1/0/0/0", "1/0/0": "1/0/0", "1/0/1/0": "1/0/1/0", "1/0/1": "1/0/1", "1/0": "1/0", "2": "0", "3": "3", "4": "2"},
+	},
+	{
+		name:   "a column added to two of three tables and the third deleted",
+		live:   "Alpha unique.\n\n| H1 | H2 |\n| --- | --- |\n| 0 | 0 |\n\n| K1 | K2 |\n| --- | --- |\n| 0 | 0 |\n\n| M1 | M2 |\n| --- | --- |\n| 0 | z |\n\nBeta unique.\n\nGamma unique.\n",
+		upload: "Beta unique.\n\n| H1 | H2 | H3 |\n| --- | --- | --- |\n| 1 | 0 | 0 |\n\n| K1 | K2 | K3 |\n| --- | --- | --- |\n| 1 | 0 | 0 |\n\nGamma unique.\n\nAlpha unique.\n",
+		stands: map[string]string{"0": "4", "1": "1", "1/0/0/0": "1/0/0/0", "1/0/0": "1/0/0", "1/0/1/0": "1/0/1/0", "1/0/1": "1/0/1", "1/0": "1/0", "1/1/0/0": "1/1/1/0", "1/1/0": "1/1/1", "1/1/1/0": "1/1/2/0", "1/1/1": "1/1/2", "1/1": "1/1", "2": "2", "2/0/0/0": "2/0/0/0", "2/0/0": "2/0/0", "2/0/1/0": "2/0/1/0", "2/0/1": "2/0/1", "2/0": "2/0", "2/1/0/0": "2/1/1/0", "2/1/0": "2/1/1", "2/1/1/0": "2/1/2/0", "2/1/1": "2/1/2", "2/1": "2/1", "4": "0", "5": "3"},
+	},
+	{
+		name:   "three edited table rows whose unique cells rotate, so that the rows taken in turn keep as many in place",
+		live:   "| X | Y |\n| --- | --- |\n| Alpha | Bravo |\n| Charlie | Delta |\n| Echo | Foxtrot |\n",
+		upload: "| X | Y |\n| --- | --- |\n| Alpha | Foxtrot |\n| Bravo | Charlie |\n| Delta | Echo |\n",
+		stands: map[string]string{"0/0/0/0": "0/0/0/0", "0/0/0": "0/0/0", "0/0/1/0": "0/0/1/0", "0/0/1": "0/0/1", "0/0": "0/0", "0/1/0/0": "0/1/0/0", "0/1/0": "0/1/0", "0/1/1/0": "0/2/0/0", "0/1/1": "0/2/0", "0/2/0/0": "0/2/1/0", "0/2/0": "0/2/1", "0/2/1/0": "0/3/0/0", "0/2/1": "0/3/0", "0/3/0/0": "0/3/1/0", "0/3/0": "0/3/1", "0/3/1/0": "0/1/1/0", "0/3/1": "0/1/1", "0": "0"},
+	},
+	{
+		name:   "two edited table rows that may trade places, an unchanged cell moved from the second row to the first",
+		live:   "Unique words 18 stand here.\n\n- 0\n\n  Unique words 19 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 0 | 0 | 1 |\n| 1 | 0 | 1 |\n\nUnique words 20 stand here.\n",
+		upload: "Unique words 18 stand here.\n\n- 0\n\n  Unique words 19 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 1 |\n| 2 | 0 | 1 |\n\nUnique words 20 stand here.\n\n1\n",
+		stands: map[string]string{"0": "0", "1/0/0": "1/0/0", "1/0/1": "1/0/1", "1/0": "1/0", "1": "1", "2/0/0/0": "2/0/0/0", "2/0/0": "2/0/0", "2/0/1/0": "2/0/1/0", "2/0/1": "2/0/1", "2/0/2/0": "2/0/2/0", "2/0/2": "2/0/2", "2/0": "2/0", "2/2/0/0": "2/1/0/0", "2/2/0": "2/1/0", "2": "2", "3": "3"},
+	},
+	{
+		name:   "two counts each edited in two list items past what their surplus leaves over",
+		live:   "Alpha unique.\n\n- 0\n\n  x\n- 0\n\n  y\n\nGamma unique.\n\n- 9\n\n  v\n- 9\n\n  w\n\nBeta unique.\n",
+		upload: "Beta unique.\n\n- 1\n\n  x\n- 2\n\n  y\n\n0\n\nGamma unique.\n\n- 8\n\n  v\n- 7\n\n  w\n\n9\n\nAlpha unique.\n",
+		stands: map[string]string{"0": "6", "1": "1", "1/0/1": "1/0/1", "1/0": "1/0", "1/1/1": "1/1/1", "1/1": "1/1", "2": "3", "3": "4", "3/0/1": "4/0/1", "3/0": "4/0", "3/1/1": "4/1/1", "3/1": "4/1", "4": "0"},
+	},
+	{
+		name:   "a count that binds again once its cells are capped",
+		live:   "Alpha unique.\n\n| A | B |\n| --- | --- |\n| 0 | 0 |\n\n- 0\n\n  x\n- 0\n\n  y\n\nBeta unique.\n",
+		upload: "Beta unique.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 1 | 0 |\n\n- 1\n\n  x\n- 2\n\n  y\n\n0\n\nAlpha unique.\n",
+		stands: map[string]string{"0": "4", "1": "1", "1/0/0/0": "1/0/0/0", "1/0/0": "1/0/0", "1/0/1/0": "1/0/1/0", "1/0/1": "1/0/1", "1/0": "1/0", "1/1": "1/1", "2": "2", "2/0/1": "2/0/1", "2/0": "2/0", "2/1/1": "2/1/1", "2/1": "2/1", "3": "0"},
+	},
+	{
+		name:   "an item copied to the end of a list that holds two equal items",
+		live:   "1. Unique seven.\n2. TBD.\n3. Unique eight.\n4. Note nine.\n5. Note ten.\n6. Status: open.\n7. TBD.\n",
+		upload: "1. Unique seven.\n2. TBD.\n3. Unique eight.\n4. Note ten.\n5. Status: open.\n6. TBD.\n7. Unique seven.\n",
+		stands: map[string]string{"0/0/0": "0/0/0", "0/0": "0/0", "0/1/0": "0/1/0", "0/1": "0/1", "0/2/0": "0/2/0", "0/2": "0/2", "0/4/0": "0/3/0", "0/4": "0/3", "0/5/0": "0/4/0", "0/5": "0/4", "0/6/0": "0/5/0", "0/6": "0/5", "0": "0"},
+	},
+	{
+		name:   "two pairs of equal paragraphs that trade places, each pair moved by one best reading",
+		live:   "S.\n\nS.\n\nT.\n\nT.\n",
+		upload: "T.\n\nT.\n\nS.\n\nS.\n",
+		stands: map[string]string{},
+	},
+	{
+		name:   "two tables of one header each edited in place, the second as good an edit of the first's upload alone",
+		live:   "U.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 1 | 2 |\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 1 | 0 |\n\nV.\n",
+		upload: "U.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 1 | 1 |\n\n1\n\n| A | B | C |\n| --- | --- | --- |\n| 0 | 1 | 0 |\n\nV.\n",
+		stands: map[string]string{"0": "0", "1/0/0/0": "1/0/0/0", "1/0/0": "1/0/0", "1/0/1/0": "1/0/1/0", "1/0/1": "1/0/1", "1/0/2/0": "1/0/2/0", "1/0/2": "1/0/2", "1/0": "1/0", "1/1/0/0": "1/1/0/0", "1/1/0": "1/1/0", "1/1": "1/1", "1": "1", "2/0/0/0": "3/0/0/0", "2/0/0": "3/0/0", "2/0/1/0": "3/0/1/0", "2/0/1": "3/0/1", "2/0/2/0": "3/0/2/0", "2/0/2": "3/0/2", "2/0": "3/0", "2/1/0/0": "3/1/0/0", "2/1/0": "3/1/0", "2/1/1/0": "3/1/1/0", "2/1/1": "3/1/1", "2/1/2/0": "3/1/2/0", "2/1/2": "3/1/2", "2/1": "3/1", "2": "3", "3": "4"},
+	},
+	{
+		name:   "a list of counts, two edited, a copy of each edited count's item kept whole on both sides",
+		live:   "Unique words 1 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 1 | 0 |\n| 0 | 1 | 2 |\n\n- 0\n\n  Unique words 2 stand here.\n\n- 1\n\n  Unique words 3 stand here.\n\n- 1\n\n  Unique words 4 stand here.\n\n- 1\n\n  Unique words 5 stand here.\n\n- 0\n\n  Unique words 6 stand here.\n\n- 1\n\n  Unique words 7 stand here.\n\n- 2\n\n  Unique words 8 stand here.\n\nUnique words 9 stand here.\n",
+		upload: "Unique words 1 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 0 | 1 | 0 |\n| 0 | 2 | 2 |\n\n1\n\n- 0\n\n  Unique words 2 stand here.\n\n- 1\n\n  Unique words 3 stand here.\n\n- 1\n\n  Unique words 4 stand here.\n\n- 2\n\n  Unique words 5 stand here.\n\n- 0\n\n  Unique words 6 stand here.\n\n- 1\n\n  Unique words 7 stand here.\n\n- 0\n\n  Unique words 8 stand here.\n\nUnique words 9 stand here.\n",
+		stands: map[string]string{"0": "0", "1/0/0/0": "1/0/0/0", "1/0/0": "1/0/0", "1/0/1/0": "1/0/1/0", "1/0/1": "1/0/1", "1/0/2/0": "1/0/2/0", "1/0/2": "1/0/2", "1/0": "1/0", "1/1/1/0": "1/1/1/0", "1/1/1": "1/1/1", "1/1/2/0": "1/1/2/0", "1/1/2": "1/1/2", "1/1": "1/1", "1/2/0/0": "1/2/0/0", "1/2/0": "1/2/0", "1/2": "1/2", "1": "1", "2/0/0": "3/0/0", "2/0/1": "3/0/1", "2/0": "3/0", "2/1/0": "3/1/0", "2/1/1": "3/1/1", "2/1": "3/1", "2/2/0": "3/2/0", "2/2/1": "3/2/1", "2/2": "3/2", "2/3/1": "3/3/1", "2/3": "3/3", "2/4/0": "3/4/0", "2/4/1": "3/4/1", "2/4": "3/4", "2/5/0": "3/5/0", "2/5/1": "3/5/1", "2/5": "3/5", "2/6/0": "3/3/0", "2/6/1": "3/6/1", "2/6": "3/6", "2": "3", "3": "4"},
+	},
+	{
+		name:   "a cell moved from an edited table into another, whose rows repeat, as good kept either way of two",
+		live:   "Unique words 12 stand here.\n\n| A | B |\n| --- | --- |\n| 2 | 0 |\n\n| A | B |\n| --- | --- |\n| 2 | 1 |\n| 2 | 1 |\n| 0 | 1 |\n\nUnique words 13 stand here.\n",
+		upload: "Unique words 12 stand here.\n\n| A | B |\n| --- | --- |\n| 1 | 1 |\n\n| A | B |\n| --- | --- |\n| 0 | 1 |\n| 2 | 1 |\n| 0 | 1 |\n\n0\n\n1\n\nUnique words 13 stand here.\n",
+		stands: map[string]string{"0": "0", "1/0/0/0": "1/0/0/0", "1/0/0": "1/0/0", "1/0/1/0": "1/0/1/0", "1/0/1": "1/0/1", "1/0": "1/0", "1/1/1/0": "2/1/0/0", "1/1/1": "2/1/0", "1/1": "1/1", "1": "1", "2/0/0/0": "2/0/0/0", "2/0/0": "2/0/0", "2/0/1/0": "2/0/1/0", "2/0/1": "2/0/1", "2/0": "2/0", "2/3/0/0": "2/3/0/0", "2/3/0": "2/3/0", "2/3/1/0": "2/3/1/0", "2/3/1": "2/3/1", "2/3": "2/3", "2": "2", "3": "5"},
+	},
+	{
+		name:   "a cell edited in a table row whose rows the loose readings may cross, which the edited ones keep in order",
+		live:   "Unique words 3 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 1 | 2 |\n| 0 | 1 | 2 |\n| 2 | 0 | 2 |\n\n- 0\n\n  Unique words 4 stand here.\n\nUnique words 5 stand here.\n",
+		upload: "0\n\nUnique words 3 stand here.\n\n0\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 1 | 0 |\n| 2 | 1 | 2 |\n| 2 | 0 | 1 |\n\n- 0\n\n  Unique words 4 stand here.\n\nUnique words 5 stand here.\n",
+		stands: map[string]string{"0": "1", "1/0/0/0": "3/0/0/0", "1/0/0": "3/0/0", "1/0/1/0": "3/0/1/0", "1/0/1": "3/0/1", "1/0/2/0": "3/0/2/0", "1/0/2": "3/0/2", "1/0": "3/0", "1/1/0/0": "3/1/0/0", "1/1/0": "3/1/0", "1/1/1/0": "3/1/1/0", "1/1/1": "3/1/1", "1/1": "3/1", "1/2": "3/2", "1/3": "3/3", "1": "3", "2/0/0": "4/0/0", "2/0/1": "4/0/1", "2/0": "4/0", "2": "4", "3": "5"},
+	},
+	{
+		name:   "a count list item copied whole on both sides beside an edited one, the count's other copies in a table",
+		live:   "Unique words 4 stand here.\n\n- 2\n\n  Unique words 5 stand here.\n\n- 1\n\n  Unique words 6 stand here.\n\n- 0\n\n  Unique words 7 stand here.\n\n- 1\n\n  Unique words 8 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 1 |\n| 2 | 1 | 1 |\n\nUnique words 9 stand here.\n",
+		upload: "Unique words 4 stand here.\n\n1\n\n- 0\n\n  Unique words 5 stand here.\n\n- 0\n\n  Unique words 6 stand here.\n\n- 0\n\n  Unique words 7 stand here.\n\n- 1\n\n  Unique words 8 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 2 |\n| 1 | 1 | 1 |\n\nUnique words 9 stand here.\n",
+		stands: map[string]string{"0": "0", "1/0/0": "2/0/0", "1/0/1": "2/0/1", "1/0": "2/0", "1/1/0": "1", "1/1/1": "2/1/1", "1/1": "2/1", "1/2/0": "2/2/0", "1/2/1": "2/2/1", "1/2": "2/2", "1/3/0": "2/3/0", "1/3/1": "2/3/1", "1/3": "2/3", "1": "2", "2/0/0/0": "3/0/0/0", "2/0/0": "3/0/0", "2/0/1/0": "3/0/1/0", "2/0/1": "3/0/1", "2/0/2/0": "3/0/2/0", "2/0/2": "3/0/2", "2/0": "3/0", "2/1/0/0": "3/1/0/0", "2/1/0": "3/1/0", "2/1": "3/1", "2/2": "3/2", "2": "3", "3": "4"},
+	},
+	{
+		name:   "a cell moved between two edited tables whose last rows repeat",
+		live:   "Unique words 6 stand here.\n\n- 1\n\n  Unique words 7 stand here.\n- 1\n\n  Unique words 8 stand here.\n- 2\n\n  Unique words 9 stand here.\n\n| A | B |\n| --- | --- |\n| 2 | 0 |\n| 0 | 2 |\n\n| A | B |\n| --- | --- |\n| 1 | 1 |\n\n| A | B |\n| --- | --- |\n| 2 | 1 |\n| 0 | 1 |\n| 2 | 1 |\n\nUnique words 10 stand here.\n",
+		upload: "Unique words 6 stand here.\n\n1\n\n- 1\n\n  Unique words 7 stand here.\n- 0\n\n  Unique words 8 stand here.\n- 2\n\n  Unique words 9 stand here.\n\n| A | B |\n| --- | --- |\n| 2 | 0 |\n| 0 | 2 |\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n| A | B |\n| --- | --- |\n| 2 | 1 |\n| 0 | 1 |\n| 0 | 1 |\n\nUnique words 10 stand here.\n",
+		stands: map[string]string{"0": "0", "1/0/0": "2/0/0", "1/0/1": "2/0/1", "1/0": "2/0", "1/1/1": "2/1/1", "1/1": "2/1", "1/2/0": "2/2/0", "1/2/1": "2/2/1", "1/2": "2/2", "1": "2", "2/0/0/0": "3/0/0/0", "2/0/0": "3/0/0", "2/0/1/0": "3/0/1/0", "2/0/1": "3/0/1", "2/0": "3/0", "2/1/0/0": "3/1/0/0", "2/1/0": "3/1/0", "2/1/1/0": "3/1/1/0", "2/1/1": "3/1/1", "2/1": "3/1", "2/2/0/0": "3/2/0/0", "2/2/0": "3/2/0", "2/2/1/0": "3/2/1/0", "2/2/1": "3/2/1", "2/2": "3/2", "2": "3", "3/0/0/0": "4/0/0/0", "3/0/0": "4/0/0", "3/0/1/0": "4/0/1/0", "3/0/1": "4/0/1", "3/0": "4/0", "3/1": "4/1", "3": "4", "4/0/0/0": "5/0/0/0", "4/0/0": "5/0/0", "4/0/1/0": "5/0/1/0", "4/0/1": "5/0/1", "4/0": "5/0", "4/1/0/0": "5/1/0/0", "4/1/0": "5/1/0", "4/1/1/0": "5/1/1/0", "4/1/1": "5/1/1", "4/1": "5/1", "4/3/0/0": "4/1/1/0", "4/3/0": "4/1/1", "4": "5", "5": "6"},
+	},
+	{
+		name:   "a table header repeated in a second edited table, kept in place by every reading",
+		live:   "Unique words 9 stand here.\n\n| A | B |\n| --- | --- |\n| 1 | 0 |\n| 2 | 0 |\n| 1 | 0 |\n\n| A | B |\n| --- | --- |\n| 2 | 1 |\n\n- 2\n\n  Unique words 10 stand here.\n- 2\n\n  Unique words 11 stand here.\n- 1\n\n  Unique words 12 stand here.\n\nUnique words 13 stand here.\n",
+		upload: "Unique words 9 stand here.\n\n| A | B |\n| --- | --- |\n| 1 | 0 |\n| 2 | 0 |\n| 0 | 0 |\n\n| A | B |\n| --- | --- |\n| 2 | 0 |\n\n- 2\n\n  Unique words 10 stand here.\n- 2\n\n  Unique words 11 stand here.\n- 1\n\n  Unique words 12 stand here.\n\nUnique words 13 stand here.\n\n2\n",
+		stands: map[string]string{"0": "0", "1/0/0/0": "1/0/0/0", "1/0/0": "1/0/0", "1/0/1/0": "1/0/1/0", "1/0/1": "1/0/1", "1/0": "1/0", "1/1/0/0": "1/1/0/0", "1/1/0": "1/1/0", "1/1/1/0": "1/1/1/0", "1/1/1": "1/1/1", "1/1": "1/1", "1/2/0/0": "1/2/0/0", "1/2/0": "1/2/0", "1/2/1/0": "1/2/1/0", "1/2/1": "1/2/1", "1/2": "1/2", "1/3": "1/3", "1": "1", "2/0/0/0": "2/0/0/0", "2/0/0": "2/0/0", "2/0/1/0": "2/0/1/0", "2/0/1": "2/0/1", "2/0": "2/0", "2/1/0/0": "2/1/0/0", "2/1/0": "2/1/0", "2/1/1/0": "2/1/1/0", "2/1/1": "2/1/1", "2/1": "2/1", "2": "2", "3/0/0": "3/0/0", "3/0/1": "3/0/1", "3/0": "3/0", "3/1/0": "3/1/0", "3/1/1": "3/1/1", "3/1": "3/1", "3/2/0": "3/2/0", "3/2/1": "3/2/1", "3/2": "3/2", "3": "3", "4": "4"},
+	},
+	{
+		name:   "a list item's count edited in place where a cell's copy of it could be the one kept at a pasted copy instead",
+		live:   "Unique words 2 stand here.\n\n| A | B |\n| --- | --- |\n| 2 | 0 |\n| 0 | 2 |\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 0 | 1 |\n\n- 0\n\n  Unique words 3 stand here.\n\nUnique words 4 stand here.\n",
+		upload: "Unique words 2 stand here.\n\n0\n\n| A | B |\n| --- | --- |\n| 2 | 0 |\n| 2 | 1 |\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 0 | 1 |\n\n- 1\n\n  Unique words 3 stand here.\n\n2\n\nUnique words 4 stand here.\n",
+		stands: map[string]string{"0": "0", "1/0/0/0": "2/0/0/0", "1/0/0": "2/0/0", "1/0/1/0": "2/0/1/0", "1/0/1": "2/0/1", "1/0": "2/0", "1/1/0/0": "2/1/0/0", "1/1/0": "2/1/0", "1/1/1/0": "2/1/1/0", "1/1/1": "2/1/1", "1/1": "2/1", "1/2/1/0": "2/2/0/0", "1/2/1": "2/2/0", "1/2": "2/2", "1": "2", "2/0/0/0": "3/0/0/0", "2/0/0": "3/0/0", "2/0/1/0": "3/0/1/0", "2/0/1": "3/0/1", "2/0/2/0": "3/0/2/0", "2/0/2": "3/0/2", "2/0": "3/0", "2/1/0/0": "3/1/0/0", "2/1/0": "3/1/0", "2/1/1/0": "3/1/1/0", "2/1/1": "3/1/1", "2/1/2/0": "3/1/2/0", "2/1/2": "3/1/2", "2/1": "3/1", "2": "3", "3/0/1": "4/0/1", "3/0": "4/0", "3": "4", "4": "6"},
+	},
+	{
+		name:   "a cell's count paragraph that an edited reading moves into the next cell, whose own moves out to a pasted copy",
+		live:   "Unique words 7 stand here.\n\n- 0\n\n  Unique words 8 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 0 | 0 | 1 |\n\n- 1\n\n  Unique words 9 stand here.\n- 0\n\n  Unique words 10 stand here.\n\nUnique words 11 stand here.\n",
+		upload: "0\n\nUnique words 7 stand here.\n\n- 0\n\n  Unique words 8 stand here.\n\n0\n\n| A | B | C |\n| --- | --- | --- |\n| 0 | 2 | 2 |\n\n- 2\n\n  Unique words 9 stand here.\n- 0\n\n  Unique words 10 stand here.\n\nUnique words 11 stand here.\n",
+		stands: map[string]string{"0": "1", "1/0/0": "2/0/0", "1/0/1": "2/0/1", "1/0": "2/0", "1": "2", "2/0/0/0": "4/0/0/0", "2/0/0": "4/0/0", "2/0/1/0": "4/0/1/0", "2/0/1": "4/0/1", "2/0/2/0": "4/0/2/0", "2/0/2": "4/0/2", "2/0": "4/0", "2/1": "4/1", "2": "4", "3/0/0": "5/0/0", "3/0/1": "5/0/1", "3/0": "5/0", "3/1/0": "5/1/0", "3/1/1": "5/1/1", "3/1": "5/1", "3": "5", "4": "6"},
+	},
+	{
+		name:   "a count cell every reading edits in order beside cells that repeat",
+		live:   "Unique words 5 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 0 | 2 |\n| 1 | 0 | 2 |\n\n- 2\n\n  Unique words 6 stand here.\n\n- 0\n\n  Unique words 7 stand here.\n\nUnique words 8 stand here.\n",
+		upload: "Unique words 5 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 2 | 2 |\n| 1 | 0 | 2 |\n\n- 0\n\n  Unique words 6 stand here.\n\n- 1\n\n  Unique words 7 stand here.\n\n1\n\nUnique words 8 stand here.\n",
+		stands: map[string]string{"0": "0", "1/0/0/0": "1/0/0/0", "1/0/0": "1/0/0", "1/0/1/0": "1/0/1/0", "1/0/1": "1/0/1", "1/0/2/0": "1/0/2/0", "1/0/2": "1/0/2", "1/0": "1/0", "1/1": "1/1", "1/2/0/0": "1/2/0/0", "1/2/0": "1/2/0", "1/2/1/0": "1/2/1/0", "1/2/1": "1/2/1", "1/2/2/0": "1/2/2/0", "1/2/2": "1/2/2", "1/2": "1/2", "1": "1", "2/0/1": "2/0/1", "2/0": "2/0", "2/1/1": "2/1/1", "2/1": "2/1", "2": "2", "3": "4"},
+	},
+	{
+		name:   "two tables of one run, the first copied and the copy's twin edited, which the readings with the free order match in any order",
+		live:   "Alpha.\n\n| Ay | Bee |\n| --- | --- |\n| Zero | One |\n\n| Ay | Bee |\n| --- | --- |\n| One | Two |\n\nBeta.\n",
+		upload: "Alpha.\n\n| Ay | Bee |\n| --- | --- |\n| Zero | One |\n\n| Ay | Bee |\n| --- | --- |\n| Zero | One |\n\n| Ay | Bee |\n| --- | --- |\n| One | Zero |\n\nBeta.\n",
+		stands: map[string]string{"0": "0", "3": "4"},
+	},
+}
+
 func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		name, live, upload string
-		noBlocks bool
-		outside []string
-		stands map[string]string
-	}{
-		{
-			name: "two blocks the upload leaves alone", live: "A\n\nB\n", upload: "A\n\nB\n",
-			stands: map[string]string{"0": "0", "1": "1"},
-		},
-		{
-			name: "two unchanged blocks moved", live: "A\n\nB\n", upload: "B\n\nA\n",
-			stands: map[string]string{"0": "1", "1": "0"},
-		},
-		{
-			name: "one block changed in place", live: "A\n\nB\n\nC\n", upload: "A\n\nB!\n\nC\n",
-			stands: map[string]string{"0": "0", "1": "1", "2": "2"},
-		},
-		{
-			name: "one block retyped in place", live: "A\n\nB\n\nC\n", upload: "A\n\n```\nB\n```\n\nC\n",
-			stands: map[string]string{"0": "0", "1": "1", "2": "2"},
-		},
-		{
-			name: "two blocks holding the quote, one deleted and one changed",
-			live: "red Q\n\nblue Q\n", upload: "blue Q!\n",
-			stands: map[string]string{},
-		},
-		{
-			name: "two blocks of equal text, one deleted",
-			live: "Same.\n\nSame.\n\nC\n", upload: "Same.\n\nC\n",
-			stands: map[string]string{"2": "1"},
-		},
-		{
-			name: "two blocks of equal text, both kept",
-			live: "Same.\n\nSame.\n", upload: "Same.\n\nSame.\n\nD\n",
-			stands: map[string]string{"0": "0", "1": "1"},
-		},
-		{
-			name: "one block uploaded as two", live: "A\n\nB\n", upload: "A\n\nB1\n\nB2\n",
-			stands: map[string]string{"0": "0"},
-		},
-		{
-			name: "two blocks of one type, both changed", live: "A\n\nB\n", upload: "A!\n\nB!\n",
-			stands: map[string]string{},
-		},
-		{
-			name: "two blocks of one type, one deleted and one added",
-			live: "red Q\n\nblue Q\n", upload: "blue Q!\n\nUnrelated.\n",
-			stands: map[string]string{},
-		},
-		{
-			name: "a table whose paragraph, row and cell changed",
-			live: "Intro.\n\n" + standInTable("second cell"), upload: "Intro, revised.\n\n" + standInTable("other cell"),
-			stands: map[string]string{
-				"0": "0", "1": "1",
-				"1/0": "1/0", "1/0/0": "1/0/0", "1/0/0/0": "1/0/0/0", "1/0/1": "1/0/1", "1/0/1/0": "1/0/1/0",
-				"1/1": "1/1", "1/1/0": "1/1/0", "1/1/0/0": "1/1/0/0", "1/1/1": "1/1/1", "1/1/1/0": "1/1/1/0",
-				"1/2": "1/2", "1/2/0": "1/2/0", "1/2/0/0": "1/2/0/0", "1/2/1": "1/2/1", "1/2/1/0": "1/2/1/0",
-			},
-		},
-		{
-			name: "a list whose second item changed", live: "- x\n- y\n", upload: "- x\n- y!\n",
-			stands: map[string]string{"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/1": "0/1", "0/1/0": "0/1/0"},
-		},
-		{
-			name: "the one block deleted", live: "A\n", noBlocks: true,
-			stands: map[string]string{},
-		},
-		{
-			name: "a written id naming another block",
-			live: standInCallout("old", "Q"), upload: standInCallout("new", "Q"),
-			stands: map[string]string{"0/0": "0/0"},
-		},
-		{
-			name: "a changed typed block naming no id",
-			live: standInCallout("old", "Q"), upload: standInCallout("", "Q!"),
-			stands: map[string]string{"0": "0", "0/0": "0/0"},
-		},
-		{
-			name: "a changed typed block naming its own id",
-			live: standInCallout("k", "Q"), upload: standInCallout("k", "Q!"),
-			stands: map[string]string{"0": "0", "0/0": "0/0"},
-		},
-		{
-			name: "a typed block that moved across a changed block",
-			live: "P\n\n" + standInCallout("k", "K"), upload: standInCallout("k", "K") + "\nP!\n",
-			stands: map[string]string{"1": "0", "1/0": "0/0"},
-		},
-		{
-			name:   "an unchanged block of unique content moved into a callout",
-			live:   "Intro.\n\nMover unique words.\n\n" + standInCallout("c1", "Inside one.") + "\nOutro.\n",
-			upload: "Intro.\n\n" + standInCallout("c1", "Inside one.\n\nMover unique words.") + "\nOutro.\n",
-			stands: map[string]string{"0": "0", "1": "1/1", "2": "1", "2/0": "1/0", "3": "2"},
-		},
-		{
-			name:   "an unchanged block of unique content moved out of a callout",
-			live:   "Intro.\n\n" + standInCallout("c1", "Inside one.\n\nLeaver unique words.") + "\nOutro.\n",
-			upload: "Intro.\n\n" + standInCallout("c1", "Inside one.") + "\nLeaver unique words.\n\nOutro.\n",
-			stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0", "1/1": "2", "2": "3"},
-		},
-		{
-			name: "an unchanged paragraph in a changed list item whose sibling item is deleted",
-			live: "Q\n\n- Q\n\n  red\n- Z\n", upload: "Q\n\n- Q\n\n  red!\n",
-			stands: map[string]string{"0": "0", "1": "1", "1/0/0": "1/0/0"},
-		},
-		{
-			name: "an unchanged paragraph whose copy sits in an item whose sibling item is deleted",
-			live: "Q\n\n- Q\n- Z\n", upload: "Q\n\n- Q\n",
-			stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0", "1/0/0": "1/0/0"},
-		},
-		{
-			name:   "an unchanged paragraph whose copy sits in an unchanged item of a changed list",
-			live:   "## Status\n\nTBD.\n\n- TBD.\n- Owner: Ann\n",
-			upload: "## Status\n\nTBD.\n\n- TBD.\n- Owner: Bob\n",
-			stands: map[string]string{"0": "0", "1": "1", "2": "2", "2/0": "2/0", "2/0/0": "2/0/0", "2/1": "2/1", "2/1/0": "2/1/0"},
-		},
-		{
-			name:   "an unchanged paragraph whose copies sit in two items swapped and edited",
-			live:   "TBD\n\n- TBD\n\n  a\n- TBD\n\n  b\n",
-			upload: "TBD\n\n- TBD\n\n  b!\n- TBD\n\n  a!\n",
-			stands: map[string]string{"0": "0", "1": "1"},
-		},
-		{
-			name:   "two equal paragraphs of a changed item whose sibling item is deleted",
-			live:   "- TBD\n\n  TBD\n\n  alpha\n- Z\n",
-			upload: "- TBD\n\n  TBD\n\n  alpha!\n",
-			stands: map[string]string{"0": "0", "0/0/0": "0/0/0", "0/0/1": "0/0/1"},
-		},
-		{
-			name:   "two quotes of one paragraph swapped and edited",
-			live:   "> Q\n>\n> a\n\n> Q\n>\n> b\n",
-			upload: "> Q\n>\n> b!\n\n> Q\n>\n> a!\n",
-			stands: map[string]string{},
-		},
-		{
-			name:   "two quotes of one paragraph swapped across a unique heading and edited",
-			live:   "> Q\n>\n> a\n\n## Notes\n\n> Q\n>\n> b\n",
-			upload: "> Q\n>\n> b!\n\n## Notes\n\n> Q\n>\n> a!\n",
-			stands: map[string]string{"0": "0", "0/0": "0/0", "0/1": "0/1", "1": "1", "2": "2", "2/0": "2/0", "2/1": "2/1"},
-		},
-		{
-			name:   "the first of two equal quotes when the second changes",
-			live:   "Start unique.\n\n> Q\n>\n> X\n\n> Q\n>\n> X\n\nEnd unique.\n",
-			upload: "Start unique.\n\n> Q\n>\n> X\n\n> Q\n>\n> X!\n\nEnd unique.\n",
-			stands: map[string]string{"0": "0", "3": "3"},
-		},
-		{
-			name:   "a changed quote beside a paragraph whose content its list also holds",
-			live:   "> Q\n>\n> - Q\n> - U\n> - red\n\nU\n\n> Other\n",
-			upload: "> Q\n>\n> - Q\n> - U\n> - blue!\n\nU\n",
-			stands: map[string]string{
-				"0": "0", "0/0": "0/0", "0/1": "0/1", "0/1/0": "0/1/0", "0/1/0/0": "0/1/0/0", "0/1/1": "0/1/1",
-				"0/1/1/0": "0/1/1/0", "0/1/2": "0/1/2", "0/1/2/0": "0/1/2/0", "1": "1",
-			},
-		},
-		{
-			name: "two repeated paragraphs that swap, each with a copy in a list",
-			live: "Q\n\nS\n\n- Q\n- S\n", upload: "S\n\nQ\n\n- Q\n- S\n",
-			stands: map[string]string{"0": "1", "2": "2", "2/0": "2/0", "2/0/0": "2/0/0", "2/1": "2/1", "2/1/0": "2/1/0"},
-		},
-		{
-			name: "an unchanged paragraph that a unique paragraph moved past, its copy in an item",
-			live: "Q\n\nU\n\n- Q\n", upload: "U\n\nQ\n\n- Q\n",
-			stands: map[string]string{"1": "0", "2": "2", "2/0": "2/0", "2/0/0": "2/0/0"},
-		},
-		{
-			name:   "an unchanged cell in a changed row whose sibling row is deleted",
-			live:   "| k | v |\n| --- | --- |\n| a | TBD |\n| c | x |\n| d | TBD |\n",
-			upload: "| k | v |\n| --- | --- |\n| a2 | TBD |\n| d | TBD |\n",
-			stands: map[string]string{
-				"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/0/0/0": "0/0/0/0", "0/0/1": "0/0/1", "0/0/1/0": "0/0/1/0",
-				"0/1/1": "0/1/1", "0/1/1/0": "0/1/1/0",
-				"0/3": "0/2", "0/3/0": "0/2/0", "0/3/0/0": "0/2/0/0", "0/3/1": "0/2/1", "0/3/1/0": "0/2/1/0",
-			},
-		},
-		{
-			name: "a quoted paragraph changed to the text of a deleted paragraph",
-			live: "> red Q\n\nblue Q\n\nblue Q\n", upload: "> blue Q\n\nblue Q\n",
-			stands: map[string]string{"0": "0"},
-		},
-		{
-			name: "an unchanged paragraph of one of two equal items, a copy of it inserted above them",
-			live: "- Q\n\n  red\n- Q\n\n  blue\n", upload: "Q\n\n- Q\n\n  blue!\n",
-			stands: map[string]string{"0": "1"},
-		},
-		{
-			name: "an unchanged paragraph whose equal is deleted past a unique neighbour",
-			live: "a\n\nQ\n\nb\n\nQ\n", upload: "a\n\nQ\n\nb\n",
-			stands: map[string]string{"0": "0", "1": "1", "2": "2"},
-		},
-		{
-			name: "a copy of an item pasted past a unique sibling",
-			live: "- red Q\n- blue\n", upload: "- red Q\n- blue\n- red Q\n",
-			stands: map[string]string{"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/1": "0/1", "0/1/0": "0/1/0"},
-		},
-		{
-			name: "a copy of an item pasted beside it",
-			live: "- red Q\n- blue\n", upload: "- red Q\n- red Q\n- blue\n",
-			stands: map[string]string{"0": "0", "0/1": "0/2", "0/1/0": "0/2/0"},
-		},
-		{
-			name: "an item's paragraph beside a new item of the same paragraph",
-			live: "- Q\n\n  blue\n", upload: "- Q\n\n  red\n- Q\n\n  blue!\n",
-			stands: map[string]string{"0": "0"},
-		},
-		{
-			name: "two items of one paragraph swapped and edited",
-			live: "- TBD\n\n  alpha\n- TBD\n\n  beta\n", upload: "- TBD\n\n  beta!\n- TBD\n\n  alpha!\n",
-			stands: map[string]string{"0": "0"},
-		},
-		{
-			name: "an edited item beside a copy of its words",
-			live: "- red Q\n- blue\n", upload: "- red Q!\n- red Q\n- blue\n",
-			stands: map[string]string{"0": "0", "0/0": "0/1", "0/0/0": "0/1/0", "0/1": "0/2", "0/1/0": "0/2/0"},
-		},
-		{
-			name: "a paragraph unique in both texts moved without change",
-			live: "x\n\nunique Q\n\ny\n", upload: "unique Q\n\nx\n\ny\n",
-			stands: map[string]string{"0": "1", "1": "0", "2": "2"},
-		},
-		{
-			name: "a typed block's paragraph whose equal is deleted with another typed block",
-			live: standInCallout("x", "TBD") + "\n" + standInCallout("y", "TBD"), upload: standInCallout("x", "TBD"),
-			stands: map[string]string{"0": "0", "0/0": "0/0"},
-		},
-		{
-			name:   "an unchanged unique row whose neighbour row moved and changed",
-			live:   "| k | v |\n| --- | --- |\n| a | x |\n| b | y |\n",
-			upload: "| k | v |\n| --- | --- |\n| b | y! |\n| a | x |\n",
-			stands: map[string]string{
-				"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/0/0/0": "0/0/0/0", "0/0/1": "0/0/1", "0/0/1/0": "0/0/1/0",
-				"0/1": "0/2", "0/1/0": "0/2/0", "0/1/0/0": "0/2/0/0", "0/1/1": "0/2/1", "0/1/1/0": "0/2/1/0",
-				"0/2/0": "0/1/0", "0/2/0/0": "0/1/0/0",
-			},
-		},
-		{
-			name: "a quoted paragraph changed to the text of a live item the run rule pairs as changed",
-			live: "> red Q\n\n- blue Q\n\nblue Q\n", upload: "> blue Q\n\n- green\n\nblue Q\n",
-			stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0", "2": "2"},
-		},
-		{
-			name: "a quoted paragraph changed beside two new copies of its old words",
-			live: "> red Q\n\nred Q\n", upload: "> blue Q!\n\nred Q\n\nred Q\n",
-			stands: map[string]string{"0": "0"},
-		},
-		{
-			name: "a quoted paragraph changed to the words of a live item that stands",
-			live: "> red Q\n\n- blue Q\n", upload: "> blue Q\n\n- blue Q\n",
-			stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0", "1/0/0": "1/0/0"},
-		},
-		{
-			name: "a paragraph changed to the words of the paragraph after it",
-			live: "red Q\n\nblue Q\n", upload: "blue Q\n\nblue Q\n",
-			stands: map[string]string{},
-		},
-		{
-			name: "the first of two equal paragraphs changed",
-			live: "red Q\n\nred Q\n", upload: "blue Q\n\nred Q\n",
-			stands: map[string]string{},
-		},
-		{
-			name: "the first of two equal paragraphs changed between unique neighbours",
-			live: "a\n\nred Q\n\nb\n\nred Q\n", upload: "a\n\nblue Q\n\nb\n\nred Q\n",
-			stands: map[string]string{"0": "0", "1": "1", "2": "2", "3": "3"},
-		},
-		{
-			name:   "a section of a heading and a repeated paragraph moved past two others",
-			live:   "## A\n\nTBD.\n\n## B\n\nTBD.\n\n## C\n\nTBD.\n",
-			upload: "## B\n\nTBD.\n\n## C\n\nTBD.\n\n## A\n\nTBD.\n",
-			stands: map[string]string{"0": "4", "2": "0", "3": "1", "4": "2"},
-		},
-		{
-			name:   "a repeated paragraph moved past a unique block that the longest common subsequence leaves out",
-			live:   "TBD.\n\n## Section\n\nWords five.\n\nTBD.\n\nFinal words.\n",
-			upload: "## Section\n\nWords five.\n\nTBD. Changed.\n\nFinal words.\n\nTBD.\n",
-			stands: map[string]string{"1": "0", "2": "1", "4": "3"},
-		},
-		{
-			name: "a copy pasted before a unique block, after which the original stays",
-			live: "Status: open.\n\nDo thing 1.\n", upload: "Do thing 1.\n\nStatus: open.\n\nDo thing 1.\n",
-			stands: map[string]string{"0": "1", "1": "2"},
-		},
-		{
-			name:   "one of two equal lists in places their unique neighbours tell apart changed in place",
-			live:   "Unique words 4.\n\n- TBD\n- Same\n\n## Notes\n\n- TBD\n- Same\n",
-			upload: "Unique words 4.\n\n- TBD\n- Same!\n\n## Notes\n\n- TBD\n- Same\n",
-			stands: map[string]string{
-				"0": "0", "1": "1", "1/0": "1/0", "1/0/0": "1/0/0", "1/1": "1/1", "1/1/0": "1/1/0",
-				"2": "2", "3": "3", "3/0": "3/0", "3/0/0": "3/0/0", "3/1": "3/1", "3/1/0": "3/1/0",
-			},
-		},
-		{
-			name:    "a table whose words another table holds but for a value no markdown writes",
-			live:    "Intro.\n\n" + standInTable("b") + "\nMiddle.\n\n" + standInTable("d"),
-			upload:  "Intro.\n\n" + standInTable("d") + "\nMiddle.\n",
-			outside: []string{"3/2/0/0"},
-			stands:  map[string]string{"0": "0", "2": "2", "3/2/1": "1/2/1", "3/2/1/0": "1/2/1/0"},
-		},
-		{
-			name:   "the second of two equal paragraphs either side of a unique one changed",
-			live:   "red Q\n\nUnique words.\n\nred Q\n",
-			upload: "red Q\n\nUnique words.\n\nblue Q\n",
-			stands: map[string]string{"0": "0", "1": "1", "2": "2"},
-		},
-		{
-			name:   "a paragraph and its copy deeper in its own changed item, the other item, which holds neither, deleted",
-			live:   "- Q\n\n  - Q\n\n  red\n- Z\n",
-			upload: "- Q\n\n  - Q\n\n  red!\n",
-			stands: map[string]string{"0": "0", "0/0/0": "0/0/0", "0/0/1": "0/0/1", "0/0/1/0": "0/0/1/0", "0/0/1/0/0": "0/0/1/0/0"},
-		},
-		{
-			name:   "a paragraph beside a sibling unique among the root's children whose words repeat deeper, its own copy deleted",
-			live:   "Q\n\nS\n\nQ\n\n- S\n",
-			upload: "Q\n\nS\n\n- S\n",
-			stands: map[string]string{"0": "0", "1": "1", "3": "2", "3/0": "2/0", "3/0/0": "2/0/0"},
-		},
-		{
-			name:   "a paragraph changed beside a sibling whose words repeat deeper, its old words again past that sibling",
-			live:   "red Q\n\nx\n\nred Q\n\n- x\n",
-			upload: "blue Q\n\nx\n\nred Q\n\n- x\n",
-			stands: map[string]string{"0": "0", "1": "1", "2": "2", "3": "3", "3/0": "3/0", "3/0/0": "3/0/0"},
-		},
-		{
-			name:   "a sibling unique among the root's children whose deeper copy's item changes",
-			live:   "Q\n\nS\n\nQ\n\n- S\n\n  X\n",
-			upload: "Q\n\nS\n\n- X\n",
-			stands: map[string]string{"0": "0", "1": "1", "3": "2", "3/0": "2/0", "3/0/1": "2/0/0"},
-		},
-		{
-			name:   "a paragraph whose words repeat deeper moved past two equal paragraphs, which keep their places",
-			live:   "S\n\nA\n\nA\n\n> S\n",
-			upload: "A\n\nA\n\nS\n\n> S\n",
-			stands: map[string]string{"1": "0", "2": "1", "3": "3", "3/0": "3/0"},
-		},
-		{
-			name:   "a paragraph whose words repeat deeper moved past a unique one",
-			live:   "Q\n\nU\n\n- Q\n",
-			upload: "U\n\nQ\n\n- Q\n",
-			stands: map[string]string{"1": "0", "2": "2", "2/0": "2/0", "2/0/0": "2/0/0"},
-		},
-		{
-			name:   "a paragraph swapped with a quote of its words",
-			live:   "Q\n\n> Q\n",
-			upload: "> Q\n\nQ\n",
-			stands: map[string]string{"1": "0", "1/0": "0/0"},
-		},
-		{
-			name:   "a list holding a paragraph's words moved above it",
-			live:   "Q\n\n- Q\n- Z\n",
-			upload: "- Q\n- Z\n\nQ\n",
-			stands: map[string]string{"1": "0", "1/0": "0/0", "1/0/0": "0/0/0", "1/1": "0/1", "1/1/0": "0/1/0"},
-		},
-		{
-			name:   "a paragraph swapped with a quote of its words that changes",
-			live:   "Q\n\n> Q\n>\n> x\n",
-			upload: "> Q\n>\n> y\n\nQ\n",
-			stands: map[string]string{"0": "1"},
-		},
-		{
-			name:   "an item's paragraph beside an item that holds its words below, the first item edited",
-			live:   "- TBD\n\n  a\n- x\n\n  - TBD\n",
-			upload: "- TBD\n\n  a!\n- x\n\n  - TBD\n",
-			stands: map[string]string{
-				"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/0/1": "0/0/1", "0/1": "0/1", "0/1/0": "0/1/0",
-				"0/1/1": "0/1/1", "0/1/1/0": "0/1/1/0", "0/1/1/0/0": "0/1/1/0/0",
-			},
-		},
-		{
-			name:   "an item's paragraph in a changed item that does not stand in, beside items that stand in and hold its words below",
-			live:   "- TBD\n\n  a\n- Z\n- x\n\n  - TBD\n- x\n\n  - TBD\n",
-			upload: "- TBD\n\n  a!\n- x\n\n  - TBD\n- x\n\n  - TBD\n",
-			stands: map[string]string{
-				"0": "0", "0/0/0": "0/0/0", "0/2": "0/1", "0/2/0": "0/1/0", "0/2/1": "0/1/1", "0/2/1/0": "0/1/1/0",
-				"0/2/1/0/0": "0/1/1/0/0", "0/3": "0/2", "0/3/0": "0/2/0", "0/3/1": "0/2/1", "0/3/1/0": "0/2/1/0",
-				"0/3/1/0/0": "0/2/1/0/0",
-			},
-		},
-		{
-			name:   "a paragraph's two unique containers of its words swapped across unique blocks that stay, each copy beside them unique in its gap",
-			live:   "Q\n\n> Q\n\nA\n\nL\n\nB\n\n- Q\n\nQ\n",
-			upload: "Q\n\n- Q\n\nA\n\nL\n\nB\n\n> Q\n\nQ\n",
-			stands: map[string]string{
-				"0": "0", "1": "5", "1/0": "5/0", "2": "2", "3": "3", "4": "4", "5": "1", "5/0": "1/0", "5/0/0": "1/0/0", "6": "6",
-			},
-		},
-		{
-			name:   "a paragraph and its equal either side of a sibling whose words repeat deeper, past a unique block outside the kept run",
-			live:   "A\n\nS\n\nQ\n\nU\n\nQ\n\nB\n\n- S\n",
-			upload: "U\n\nA\n\nQ\n\nS\n\nQ\n\nB\n\n- S\n",
-			stands: map[string]string{"0": "1", "1": "3", "3": "0", "5": "5", "6": "6", "6/0": "6/0", "6/0/0": "6/0/0"},
-		},
-		{
-			name:   "two siblings whose words repeat deeper swapped, the first taking the tie",
-			live:   "S\n\nT\n\nQ\n\n- S\n- T\n",
-			upload: "T\n\nS\n\nQ\n\n- S\n- T\n",
-			stands: map[string]string{"0": "1", "2": "2", "3": "3", "3/0": "3/0", "3/0/0": "3/0/0", "3/1": "3/1", "3/1/0": "3/1/0"},
-		},
-		{
-			name:   "a unique paragraph and the equal paragraphs either side of it reversed, which keep their order",
-			live:   "Start\n\nP\n\nP\n\nP\n\nEnd\n",
-			upload: "End\n\nP\n\nP\n\nP\n\nStart\n",
-			stands: map[string]string{"0": "4", "1": "1", "2": "2", "3": "3", "4": "0"},
-		},
-		{
-			name:   "a unique paragraph between two equal ones moved to the front, which ties the subsequence",
-			live:   "S\n\nU\n\nS\n",
-			upload: "U\n\nS\n\nS\n",
-			stands: map[string]string{"1": "0"},
-		},
-		{
-			name:   "a unique paragraph among equal ones moved one place, which ties the subsequence",
-			live:   "S\n\nS\n\nU\n\nS\n",
-			upload: "S\n\nU\n\nS\n\nS\n",
-			stands: map[string]string{"2": "1"},
-		},
-		{
-			name:   "a unique paragraph moved to the front past two of four equal ones, which a cut and paste of two can also explain",
-			live:   "S\n\nS\n\nU\n\nS\n\nS\n",
-			upload: "U\n\nS\n\nS\n\nS\n\nS\n",
-			stands: map[string]string{"2": "0"},
-		},
-		{
-			name:   "a unique paragraph between two equal ones, the second moved before it",
-			live:   "S\n\nU\n\nS\n",
-			upload: "S\n\nS\n\nU\n",
-			stands: map[string]string{"1": "2"},
-		},
-		{
-			name:   "a repeated paragraph after a unique one, its equal before it deleted",
-			live:   "X\n\nQ\n\nT\n\nQ\n",
-			upload: "T\n\nQ\n",
-			stands: map[string]string{"2": "0", "3": "1"},
-		},
-		{
-			name:    "a repeated paragraph after a paragraph whose equal holds a value no markdown writes",
-			live:    "T\n\nQ\n\nT\n\nQ\n",
-			upload:  "T\n\nQ\n",
-			outside: []string{"0"},
-			stands:  map[string]string{},
-		},
-		{
-			name:   "a repeated paragraph between two unique ones that swap, its equal after them",
-			live:   "U\n\nS\n\nV\n\nS\n",
-			upload: "V\n\nS\n\nU\n\nS\n",
-			stands: map[string]string{"0": "2", "2": "0"},
-		},
-		{
-			name:   "a unique paragraph moved past several unique ones, between equal paragraphs that straddle it",
-			live:   "S\n\nS\n\nA1\n\nA2\n\nA3\n\nU\n\nS\n\nS\n",
-			upload: "S\n\nU\n\nS\n\nA1\n\nA2\n\nA3\n\nS\n\nS\n",
-			stands: map[string]string{"2": "3", "3": "4", "4": "5", "5": "1", "6": "6", "7": "7"},
-		},
-		{
-			name:   "a paragraph between two unique ones that cross, its words on both sides of them in the upload",
-			live:   "U\n\nS\n\nV\n",
-			upload: "S\n\nV\n\nU\n\nS\n",
-			stands: map[string]string{"0": "2", "2": "1"},
-		},
-		{
-			name:   "a paragraph whose words repeat deeper between two unique ones that swap",
-			live:   "U\n\nS\n\nV\n\n> S\n",
-			upload: "V\n\nS\n\nU\n\n> S\n",
-			stands: map[string]string{"0": "2", "2": "0", "3": "3", "3/0": "3/0"},
-		},
-		{
-			name:   "two equal paragraphs before a unique one, one moved past it and a quote of their words inserted",
-			live:   "S\n\nS\n\nU\n",
-			upload: "S\n\n> S\n\nU\n\nS\n",
-			stands: map[string]string{"2": "2"},
-		},
-		{
-			name:   "a unique paragraph moved past two equal paragraphs and another unique one, an equal paragraph after them all",
-			live:   "U\n\nS\n\nS\n\nT\n\nS\n",
-			upload: "S\n\nS\n\nT\n\nU\n\nS\n",
-			stands: map[string]string{"0": "3", "3": "2", "4": "4"},
-		},
-	} {
+	for _, test := range standInRows {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			live, err := Parse(test.live)
@@ -1299,6 +1490,17 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 			if !maps.Equal(stands, test.stands) {
 				t.Errorf("the blocks standing in are %v, want %v", standInPaths(stands), standInPaths(test.stands))
 			}
+			if !test.noBlocks {
+				unstamped, err := parseUnstamped(test.upload, NewWriteBudget())
+				if err != nil {
+					t.Fatalf("parse the upload: %v", err)
+				}
+				compared := StripAnchorMarks(live)
+				written := writtenBlockIDs(unstamped)
+				if failure := theWholeSearchAgrees(compared, unstamped, written, alignForTest(compared, unstamped, written, alignBudget)); failure != "" {
+					t.Errorf("the search's pools and bounds change its answer: %s", failure)
+				}
+			}
 		})
 	}
 }
@@ -1307,8 +1509,8 @@ func TestAnUploadedBlockHoldsItsLiveContentButForWhatNoMarkdownWrites(t *testing
 	t.Parallel()
 	for _, row := range []struct {
 		name, live, upload string
-		outside   bool
-		unchanged bool
+		outside            bool
+		unchanged          bool
 	}{
 		{name: "the same words and link", live: "Q and [Q](https://q.example)\n", upload: "Q and [Q](https://q.example)\n", unchanged: true},
 		{name: "the same words and link, a value outside the schema on the block and the link", live: "Q and [Q](https://q.example)\n", upload: "Q and [Q](https://q.example)\n", outside: true, unchanged: true},
@@ -1353,46 +1555,6 @@ func standInPaths(stands map[string]string) string {
 	}
 	slices.Sort(pairs)
 	return "[" + strings.Join(pairs, " ") + "]"
-}
-
-func TestAnUploadChargesEveryBlockItsLandmarkWalksRead(t *testing.T) {
-	t.Parallel()
-	const deleted, moved, kept = 5000, 200, 300
-	var liveText, nextText strings.Builder
-	for at := range deleted {
-		fmt.Fprintf(&liveText, "Deleted words %d.\n\n", at)
-	}
-	for at := range moved {
-		fmt.Fprintf(&liveText, "Moved words %d.\n\n", at)
-	}
-	for at := range kept {
-		fmt.Fprintf(&liveText, "Kept words %d.\n\n", at)
-		fmt.Fprintf(&nextText, "Kept words %d.\n\n", at)
-	}
-	for at := range moved {
-		fmt.Fprintf(&nextText, "Moved words %d.\n\n", at)
-	}
-	live, err := Parse(liveText.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	next, err := Parse(nextText.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := alignUpload(live, next, nil, alignBudget)
-	if got.fellBack {
-		t.Fatalf("the upload fell back at the code's budget, having charged %d", got.charged)
-	}
-	for _, held := range live.Children[deleted:] {
-		if pair, ok := got.pairs[held]; !ok || !pair.standsIn {
-			t.Fatalf("live %q does not stand in", held.Children[0].Text)
-		}
-	}
-	reads := moved * (len(live.Children) + len(next.Children))
-	if got := alignUpload(live, next, nil, reads); !got.fellBack {
-		t.Errorf("at a budget of %d, what the reads of the %d moved paragraphs' walks cost, the upload did not fall back, having charged %d", reads, moved, got.charged)
-	}
 }
 
 func TestThePairingOfAnUploadGrowsWithTheDocumentNotItsSquare(t *testing.T) {
@@ -1443,7 +1605,7 @@ func TestThePairingOfAnUploadGrowsWithTheDocumentNotItsSquare(t *testing.T) {
 	}
 }
 
-func TestTheStandInsOfAnUploadGrowWithAGroupOfCrossingLandmarksNotItsSquare(t *testing.T) {
+func TestTheStandInsOfAnUploadGrowWithTheBlocksAMovePassesNotTheirSquare(t *testing.T) {
 	allocated := func(moved int) uint64 {
 		var liveText, nextText strings.Builder
 		liveText.WriteString("Same words.\n\nSame words.\n\n")
@@ -1465,7 +1627,7 @@ func TestTheStandInsOfAnUploadGrowWithAGroupOfCrossingLandmarksNotItsSquare(t *t
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
-		got := alignUpload(live, next, nil, alignBudget)
+		got := alignForTest(live, next, nil, alignBudget)
 		runtime.ReadMemStats(&after)
 		if got.fellBack {
 			t.Fatalf("the upload of %d moved-past paragraphs fell back, having charged %d", moved, got.charged)
@@ -1494,6 +1656,60 @@ func asUploadedCopy(parsed *Node) *Node {
 	return uploaded
 }
 
+func TestABlockOfAWholeContentUniqueInBothTextsKeepsItsIDAtEveryBudget(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, live, upload  string
+		outside, unique, at int
+		stands              map[int]int
+	}{
+		{name: "TBD. holding a value, X. and TBD. uploaded as TBD. and X.", live: "TBD.\n\nX.\n\nTBD.\n", upload: "TBD.\n\nX.\n",
+			outside: 0, unique: 2, at: 0, stands: map[int]int{0: 0, 1: 1}},
+		{name: "TBD. holding a value and TBD. uploaded as TBD.", live: "TBD.\n\nTBD.\n", upload: "TBD.\n",
+			outside: 0, unique: 1, at: 0, stands: map[int]int{}},
+		{name: "One., Two. and Two. holding a value uploaded as One., See. and Two.", live: "One.\n\nTwo.\n\nTwo.\n", upload: "One.\n\nSee.\n\nTwo.\n",
+			outside: 2, unique: 1, at: 2, stands: map[int]int{0: 0}},
+	} {
+		for _, budget := range []int{alignBudget, 0} {
+			t.Run(fmt.Sprintf("%s, at budget %d", row.name, budget), func(t *testing.T) {
+				t.Parallel()
+				live, err := Parse(row.live)
+				if err != nil {
+					t.Fatal(err)
+				}
+				EnsureBlockIDs(live)
+				live.Children[row.outside].Attrs.carried = carriedAttrs{"outside": "a browser's value"}
+				next, err := parseUnstamped(row.upload, NewWriteBudget())
+				if err != nil {
+					t.Fatal(err)
+				}
+				aligned, err := carryBlockIDsWithin(next, live, writtenBlockIDs(next), budget)
+				if err != nil {
+					t.Fatal(err)
+				}
+				EnsureBlockIDs(next)
+				if got, want := next.Children[row.at].ID(), live.Children[row.unique].ID(); got != want {
+					t.Errorf("uploaded block %d holds %q, want live block %d's %q", row.at, got, row.unique, want)
+				}
+				if budget != alignBudget {
+					return
+				}
+				stands, err := aligned.In(live, next)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := map[int]int{}
+				for held, stand := range stands {
+					got[slices.Index(live.Children, held)] = slices.Index(next.Children, stand)
+				}
+				if !maps.Equal(got, row.stands) {
+					t.Errorf("the stand-ins are %v, want %v", got, row.stands)
+				}
+			})
+		}
+	}
+}
+
 func TestTheParseAnswersTheStandInsOfItsOwnAlignment(t *testing.T) {
 	t.Parallel()
 	for _, row := range alignStandRows() {
@@ -1511,10 +1727,6 @@ func TestTheParseAnswersTheStandInsOfItsOwnAlignment(t *testing.T) {
 			got := alignStandPaths(live, uploaded, stands)
 			if !maps.Equal(got, row.stands) {
 				t.Errorf("the parse's stand-ins are %v, want %v", standInPaths(got), standInPaths(row.stands))
-			}
-			_, _, _, ref := alignRowsAtBudget(t, live, row.upload, alignBudget)
-			if reference := alignRefStands(ref, ref.align(alignBudget)); !maps.Equal(got, reference) {
-				t.Errorf("the parse's stand-ins are %v, the reference's %v", standInPaths(got), standInPaths(reference))
 			}
 		})
 	}

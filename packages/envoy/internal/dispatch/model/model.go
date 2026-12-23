@@ -2838,15 +2838,8 @@ type AskEventPayload struct {
 	// raw SQL makes) and on every event written before the field. It is never on Ask itself,
 	// which is /api/v1's ask answer, whose bytes do not change.
 	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
-	// ClearedBlockID and OrphanedBefore are carried by ask.anchor_refreshed alone: the block id
-	// the refresh took off the ask's anchor, absent where it took none, and the orphaned flag it
-	// read on the row before it wrote, which it always carries, true or false, so a read at a cut
-	// before the event knows the flag the event changed. A reader of an event an earlier release
-	// wrote finds neither (asof's anchorBlocksNotGiven, CommentAnchorsOrphanedNotGivenStatement).
-	// Restored, beside them, means the settlement's restored decision block and keeps that
-	// meaning.
-	ClearedBlockID string `json:"cleared_block_id,omitempty"`
-	OrphanedBefore *bool  `json:"orphaned_before,omitempty"`
+	ClearedBlockID  string `json:"cleared_block_id,omitempty"`
+	OrphanedBefore  *bool  `json:"orphaned_before,omitempty"`
 }
 
 // NewReferenceChangesPayload states what a write moved on a typed event payload.
@@ -4291,14 +4284,8 @@ type CommentEventPayload struct {
 	// comment event, on a delete that renamed no version, and on an event a server older than the
 	// field wrote.
 	RenamedVersion *RenamedVersion `json:"renamed_version,omitempty"`
-	// ClearedBlockID and OrphanedBefore are carried by comment.anchor_refreshed alone: the block
-	// id the refresh took off the comment's anchor, absent where it took none, and the orphaned
-	// flag it read on the row before it wrote, which it always carries, true or false, so a read
-	// at a cut before the event knows the flag the event changed. A reader of an event an earlier
-	// release wrote finds neither (asof's anchorBlocksNotGiven,
-	// CommentAnchorsOrphanedNotGivenStatement).
-	ClearedBlockID string `json:"cleared_block_id,omitempty"`
-	OrphanedBefore *bool  `json:"orphaned_before,omitempty"`
+	ClearedBlockID string          `json:"cleared_block_id,omitempty"`
+	OrphanedBefore *bool           `json:"orphaned_before,omitempty"`
 }
 
 // RenamedVersion is a document version the delete of a comment renamed

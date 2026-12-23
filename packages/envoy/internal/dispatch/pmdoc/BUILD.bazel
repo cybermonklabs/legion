@@ -3,7 +3,9 @@ load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
+# gazelle:build_tags capped20000
 # gazelle:build_tags corpus
+# gazelle:build_tags drawn40
 
 # The web app's display-tree fixture check (pmdoc_web_fixture_test).
 # keep

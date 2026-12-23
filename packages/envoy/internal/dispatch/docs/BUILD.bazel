@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
+# gazelle:build_tags corpus
+
 workspace_sources(name = "tree")
 
 go_library(
@@ -538,7 +540,6 @@ go_test(
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
-        # block_id_corpus_test.go reads the shared block-id corpus the proof editor's runner reads.
         "//packages/envoy/internal/dispatch/pmdoc:testdata/block-id-corpus.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep

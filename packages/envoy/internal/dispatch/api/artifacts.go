@@ -1431,12 +1431,6 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.text(&answer.MarkdownTree, markdown)
 		reader.resolve()
-		// The version's own ids, which no row holds: each block of the tree takes the id the
-		// artifact and the block's own content derive (pmdoc.StampVersionBlockIDs), on a tree of
-		// this answer's own, so the bytes the process cache and text_trees hold are untouched and
-		// a hit of either answers the ids a rebuild answers. An empty version registers no text
-		// (textIn), so it carries no tree and takes no stamp. A refusal is a defect of the writer
-		// or of the store - bytes that are no tree - and never anything the caller sent.
 		if answer.MarkdownTree != nil {
 			stamped, err := pmdoc.VersionDisplayTree(artifact.ID, answer.MarkdownTree)
 			if err != nil {

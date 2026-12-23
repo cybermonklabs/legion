@@ -100,16 +100,16 @@ var (
 const (
 	docsStandStatement           = "insert into document_block_versions (artifact_id, version, store_version, windows_owed_at)"
 	docsSettlementFenceStatement = "select 1 from document_block_versions where artifact_id = $1 for no key update"
-	docsNodeStatement = "insert into graph_nodes ("
-	docsBlockRowStatement = "insert into document_blocks ("
-	docsAskRowStatement = "insert into asks ("
-	docsEventStatement = "with appended as ( insert into events ("
-	docsTupleStatement = "with written as ("
-	docsPlainTupleStatement = "insert into graph_tuples ("
-	docsCursorStatement = "insert into block_index_event_cursors (build_commit,"
-	docsMarkingStatement = "with held as ( select b.artifact_id from document_block_versions b"
-	docsCommentRowStatement = "update comments c set node_kind"
-	docsCommentAnchorStatement = "update comments set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text))"
+	docsNodeStatement            = "insert into graph_nodes ("
+	docsBlockRowStatement        = "insert into document_blocks ("
+	docsAskRowStatement          = "insert into asks ("
+	docsEventStatement           = "with appended as ( insert into events ("
+	docsTupleStatement           = "with written as ("
+	docsPlainTupleStatement      = "insert into graph_tuples ("
+	docsCursorStatement          = "insert into block_index_event_cursors (build_commit,"
+	docsMarkingStatement         = "with held as ( select b.artifact_id from document_block_versions b"
+	docsCommentRowStatement      = "update comments c set node_kind"
+	docsCommentAnchorStatement   = "update comments set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text))"
 )
 
 func (r *docsWriterRig) tick() docsWriter {

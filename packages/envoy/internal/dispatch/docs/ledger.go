@@ -335,8 +335,8 @@ type PendingAnchor struct {
 	ID     string
 	Kind   MarkKind
 	Anchor model.Anchor
-	Open bool
-	Event func(ctx context.Context, tx pgx.Tx) (func(refreshed AnchorRefresh) (model.Event, error), error)
+	Open   bool
+	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed AnchorRefresh) (model.Event, error), error)
 }
 
 func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {

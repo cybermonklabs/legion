@@ -83,9 +83,9 @@ type liveOperation struct {
 	panicked   bool
 	capRebuild capRebuildKind
 	// kept for one release: decisions-step
-	decisionsStep bool
+	decisionsStep  bool
 	decidedComment string
-	logger *slog.Logger
+	logger         *slog.Logger
 }
 
 func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liveOperation, error) {
@@ -182,8 +182,8 @@ type liveWriteOptions struct {
 	rendered   *renderedTree
 	capRebuild capRebuildKind
 	// kept for one release: decisions-step
-	decisionsStep bool
-	refuse *batchWrite
+	decisionsStep  bool
+	refuse         *batchWrite
 	decidedComment string
 }
 
@@ -686,8 +686,10 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	var written renderedTree
 	var repaired bool
 	var roomRead *pmdoc.Node
+	var orphans int
 	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, capRebuild: capRebuildUpload}, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
+		orphans = 0
 		valid, err := startTree(start, doc)
 		current := valid.Node()
 		var currentMarkdown string
@@ -763,11 +765,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				return err
 			}
 			upload := uploadAnchors{
-				live: current, target: target, stands: stands,
+				live: current, target: target, stands: stands, aligned: aligned,
 				liveQuotes: valid.QuoteFinder(), uploaded: pmdoc.NewQuoteFinder(target),
 			}
 			var places map[pmdoc.MarkRef]pmdoc.Range
-			if places, decided, err = upload.decide(anchors, marks); err != nil {
+			if places, decided, orphans, err = upload.decide(anchors, marks); err != nil {
 				return err
 			}
 			for index, mark := range anchors {
@@ -833,6 +835,8 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	ledger := ledgerFrom(ctx)
 	ledger.wroteReadBack(artifactID, read)
 	ledger.wroteWholeText(artifactID, canonical, written.tree, repaired)
+	s.log().Info("dispatch: an upload orphaned the open anchors of blocks its alignment's bound left undecided",
+		"artifact", artifactID, "orphans", orphans)
 	return Stored{Markdown: canonical, Tree: written.tree}, nil
 }
 
@@ -840,10 +844,11 @@ type uploadAnchors struct {
 	live, target         *pmdoc.Node
 	liveQuotes, uploaded *pmdoc.QuoteFinder
 	stands               map[*pmdoc.Node]*pmdoc.Node
+	aligned              *pmdoc.StandIns
 }
 
 func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc.MarkFound) (
-	map[pmdoc.MarkRef]pmdoc.Range, map[pmdoc.MarkRef]markRecord, error,
+	places map[pmdoc.MarkRef]pmdoc.Range, decided map[pmdoc.MarkRef]markRecord, orphans int, err error,
 ) {
 	stands := u.stands
 	ranges, at := markRanges(rows, marks)
@@ -858,7 +863,7 @@ func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc
 	}
 	spans := pmdoc.BlockSpansOf(u.target, wanted)
 	order := textblockOrder(u.target, blocks)
-	places := make(map[pmdoc.MarkRef]pmdoc.Range, len(rows))
+	places = make(map[pmdoc.MarkRef]pmdoc.Range, len(rows))
 	for _, row := range rows {
 		ref := row.markRef()
 		found, ok := marks[ref]
@@ -870,13 +875,13 @@ func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc
 		}
 		place, placed, err := u.placeOf(blocks[at[ref]], stands, spans, order, found)
 		if err != nil {
-			return nil, nil, reanchorError(row, err)
+			return nil, nil, 0, reanchorError(row, err)
 		}
 		if placed {
 			places[ref] = place
 		}
 	}
-	decided := make(map[pmdoc.MarkRef]markRecord, len(rows))
+	decided = make(map[pmdoc.MarkRef]markRecord, len(rows))
 	held := make(map[string]struct{}, len(rows))
 	for _, row := range rows {
 		if _, placed := places[row.markRef()]; placed || row.anchor.BlockID == nil {
@@ -890,12 +895,21 @@ func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc
 		if _, placed := places[ref]; placed {
 			continue
 		}
+		if index, found := at[ref]; found {
+			if slices.ContainsFunc(blocks[index], func(block pmdoc.BlockSpan) bool { return u.aligned.Unread(block.Node) }) {
+				orphans++
+			}
+		} else if row.anchor.BlockID != nil {
+			if blocks := holders[*row.anchor.BlockID]; len(blocks) == 1 && u.aligned.Unread(blocks[0]) {
+				orphans++
+			}
+		}
 		if _, read := decided[ref]; read {
 			continue
 		}
 		decided[ref] = u.keptBlock(row, at, stands, holders)
 	}
-	return places, decided, nil
+	return places, decided, orphans, nil
 }
 
 func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, stands map[*pmdoc.Node]*pmdoc.Node,
@@ -1074,7 +1088,7 @@ type refusedPlace struct {
 
 func (p refusedPlace) String() string {
 	count := len(p.at)
-	if count < 2 || p.plural == "" {
+	if count < 2 {
 		return p.singular
 	}
 	if count < len(spelledCounts) {

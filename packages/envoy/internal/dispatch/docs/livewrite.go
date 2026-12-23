@@ -14,34 +14,34 @@ import (
 )
 
 type liveWrite struct {
-	artifactID string
-	state      *roomState
-	ownerClosed bool
-	deletes int64
-	clientID crdt.ClientID
-	fork     *crdt.Doc
-	point    roomPoint
-	forkSeq  uint64
-	forkHold *roomHold
-	cold     bool
-	rebuilt   bool
-	rebuiltAt int
-	updates   [][]byte
-	renderings []publishedRendering
-	versions []persistence.Version
-	flushed  *RoomFlush
-	shadow *roomShadow
-	tree     *pmdoc.Node
-	markdown string
-	offsets  []pmdoc.BlockOffset
-	forkMarkdown *string
-	forkRead forkReadMark
-	anchorsTree *pmdoc.Node
-	removedMarkBlocks map[pmdoc.MarkRef]markRecord
-	readTree *pmdoc.Node
-	credits    map[string]model.Actor
-	creditedBy map[string]persistence.Version
-	actor      *model.Actor
+	artifactID         string
+	state              *roomState
+	ownerClosed        bool
+	deletes            int64
+	clientID           crdt.ClientID
+	fork               *crdt.Doc
+	point              roomPoint
+	forkSeq            uint64
+	forkHold           *roomHold
+	cold               bool
+	rebuilt            bool
+	rebuiltAt          int
+	updates            [][]byte
+	renderings         []publishedRendering
+	versions           []persistence.Version
+	flushed            *RoomFlush
+	shadow             *roomShadow
+	tree               *pmdoc.Node
+	markdown           string
+	offsets            []pmdoc.BlockOffset
+	forkMarkdown       *string
+	forkRead           forkReadMark
+	anchorsTree        *pmdoc.Node
+	removedMarkBlocks  map[pmdoc.MarkRef]markRecord
+	readTree           *pmdoc.Node
+	credits            map[string]model.Actor
+	creditedBy         map[string]persistence.Version
+	actor              *model.Actor
 	creditSeq          uint64
 	addedAskBlockIDs   map[string]struct{}
 	renamedAskBlockIDs map[string]struct{}

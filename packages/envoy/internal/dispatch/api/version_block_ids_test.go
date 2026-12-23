@@ -20,26 +20,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// versionTreeNode is a node of a version's markdown_tree, read with encoding/json as any client
-// reads it: its type, the attributes the server wrote and its children. Nothing here calls pmdoc
-// to read a tree, so every test of this file states what a reader of the route is handed and
-// compiles against a build that stamps no id at all.
 type versionTreeNode struct {
 	Type    string            `json:"type"`
 	Attrs   map[string]any    `json:"attrs"`
 	Content []versionTreeNode `json:"content"`
 }
 
-// versionTreeAnswer is a document version as a reader that sent Dispatch-Trees: 1 is handed it.
 type versionTreeAnswer struct {
 	Markdown string           `json:"markdown"`
 	Number   int              `json:"number"`
 	Tree     *versionTreeNode `json:"markdown_tree"`
 }
 
-// inlineVersionNodeType reports whether a node of a display tree is one of the inline types,
-// which carry no block id: the list pmdoc's isInlineNodeType holds, written out here so that a
-// build with no stamp reads the same blocks as a build with one.
 func inlineVersionNodeType(nodeType string) bool {
 	switch nodeType {
 	case "text", "hardbreak", "image", "html", "footnote_reference":
@@ -49,8 +41,6 @@ func inlineVersionNodeType(nodeType string) bool {
 	}
 }
 
-// versionBlock is one block node of a version's tree: where it stands, what it is and the id the
-// answer gives it.
 type versionBlock struct {
 	path    string
 	node    string
@@ -58,10 +48,6 @@ type versionBlock struct {
 	written bool
 }
 
-// versionBlocksOf is every block node of tree in document order - every node but the document
-// itself and the inline types - each with its path from the root (the indexes of the children
-// walked to reach it, joined by dots), its type and its block id, which is "" where the answer
-// gives it none.
 func versionBlocksOf(tree *versionTreeNode) []versionBlock {
 	var blocks []versionBlock
 	var walk func(node *versionTreeNode, path string, root bool)
@@ -83,8 +69,6 @@ func versionBlocksOf(tree *versionTreeNode) []versionBlock {
 	return blocks
 }
 
-// blockIDsByPath is the id of each block of tree by its path (versionBlocksOf), so two readings
-// of one version compare block for block wherever each block stands.
 func blockIDsByPath(tree *versionTreeNode) map[string]string {
 	ids := make(map[string]string)
 	for _, block := range versionBlocksOf(tree) {
@@ -93,15 +77,11 @@ func blockIDsByPath(tree *versionTreeNode) map[string]string {
 	return ids
 }
 
-// readVersionTree reads target with Dispatch-Trees: 1 and answers the version it carries, failing
-// t unless the route answers 200 with a body a reader can decode.
 func readVersionTree(t *testing.T, handler http.Handler, target string) versionTreeAnswer {
 	t.Helper()
 	return decodeBody[versionTreeAnswer](t, treesRequest(t, handler, target, true))
 }
 
-// requireStableVersionIDs fails t unless every block of the version at target holds an id no
-// other block of it holds, and answers those ids by path. what names the read in the failure.
 func requireStableVersionIDs(t *testing.T, handler http.Handler, what, target string) map[string]string {
 	t.Helper()
 	answer := readVersionTree(t, handler, target)
@@ -128,7 +108,6 @@ func requireStableVersionIDs(t *testing.T, handler http.Handler, what, target st
 	return blockIDsByPath(answer.Tree)
 }
 
-// requireSameIDs fails t unless two readings of one version give every block of it the same id.
 func requireSameIDs(t *testing.T, what string, first, second map[string]string) {
 	t.Helper()
 	if len(first) != len(second) {
@@ -141,8 +120,6 @@ func requireSameIDs(t *testing.T, what string, first, second map[string]string) 
 	}
 }
 
-// versionRoutePatterns is every GET route of the table whose pattern ends in /versions/{number},
-// each as "<method> <pattern>" with the version prefix it is served under.
 func versionRoutePatterns() []string {
 	var patterns []string
 	for _, declaration := range routeRegistry {
@@ -163,21 +140,7 @@ func versionRoutePatterns() []string {
 	return patterns
 }
 
-// Every route that answers a numbered version gives each block of the tree it carries an id, and
-// the same id at every read of that version: the route table is walked first, so a version route
-// added later is covered or fails here. The ids come from the artifact and the block's own
-// content, so one read builds the tree and every later read of the same version - on another
-// route, with blocks=true, or after the process cached it - answers the ids the first read gave.
-// Two versions give a block of the same content and the same rank the same id, which a block that
-// moved and a block left when its twin was deleted keep. A typed block inside a container takes an
-// id of its own beside the container's, and a change inside it gives new ids to it, its changed
-// child and the container alone; a block's content leaves out every id under it, so the container
-// takes its earlier id back where a later version writes its earlier text under a typed block of
-// another id. The route of an agent's conversation holds files and images alone, so it is held to
-// the file version it serves today.
 func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
-	// Not parallel: it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees
-	// built, across its reads, and a parallel test's read moves that count too.
 	wantRoutes := []string{
 		"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}",
 		"GET /api/v1/artifacts/{id}/versions/{number}",
@@ -199,8 +162,6 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 
 	handler, _, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	issue := createArtifactIssue(t, handler)
-	// Version 2 deletes the first of the two equal paragraphs, so the one left takes the rank, and
-	// the id, of the first; version 3 moves the beta paragraph above it, which keeps its own.
 	const head = "# Release\n\n"
 	const kept = ":::callout{#note kind=\"note\" title=\"\"}\nKeep this.\n:::\n"
 	artifactID := uploadVersionsTo(t, handler, issue.Key, "plan.md",
@@ -211,8 +172,6 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		return "/api/v1/artifacts/" + artifactID + "/versions/" + strconv.Itoa(number)
 	}
 
-	// The first read of each version is cold: nothing stores a version's tree before a read asks
-	// for it, so each costs one reading of the markdown and every later read of it costs none.
 	first := make([]map[string]string, 3)
 	for number := 1; number <= 3; number++ {
 		builds := pmdoc.DisplayTreeBuilds()
@@ -236,10 +195,6 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		}
 	}
 
-	// A written {#k} is k, and a block of the same content and rank keeps its id from version to
-	// version: the heading, the callout the version names, the paragraph left when its twin was
-	// deleted, and the paragraph that moved.
-	// Version 1 holds the two equal paragraphs, so its callout stands one place later.
 	for number, at := range map[int]string{1: "4", 2: "3", 3: "3"} {
 		if ids := first[number-1]; ids[at] != "note" {
 			t.Errorf("version %d names its callout %q, want the id its markdown writes, note", number, ids[at])
@@ -255,7 +210,6 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		t.Errorf("the paragraph that moved is %q in version 2 and %q in version 3, want one id", first[1]["2"], first[2]["1"])
 	}
 
-	// The ids are the same with and without blocks=true, on both spellings of that parameter.
 	for number := 1; number <= 3; number++ {
 		for what, target := range map[string]string{
 			"blocks=true":    byID(number) + "?blocks=true",
@@ -266,8 +220,6 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		}
 	}
 
-	// A check inside a blockquote whose markdown names no id: each upload that changes the check
-	// mints it a fresh id, so version 3, which writes version 1's text again, holds a third.
 	const quoted = "# Checks\n\nBefore.\n\n> Context.\n>\n> :::check{surface=\"api\" run=\"go test ./x\"}\n" +
 		"> First line.\n>\n> %s\n> :::\n\nAfter.\n"
 	checksID := uploadVersionsTo(t, handler, issue.Key, "checks.md",
@@ -311,8 +263,6 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		}
 	}
 
-	// A project's document answers on the project route, and its first read is cold in the same
-	// way: the ids are the artifact's and the block's, not the route's.
 	const project = "/api/v1/projects/TEST"
 	for _, text := range []string{"# Notes\n\nOne.\n", "# Notes\n\nTwo.\n", "# Notes\n\nThree.\n"} {
 		uploadDocument(t, handler, project, "notes.md", text)
@@ -329,8 +279,6 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		t.Errorf("reading the project document's version 2 again made %d display trees, want none", built)
 	}
 
-	// An agent's conversation holds files and images alone, so its version route answers the
-	// file's bytes and no tree at all.
 	const agentVersionSession = "01a1058e-f14f-7684-87eb-3dc885955561"
 	image := pngBytes("version block ids")
 	if upload := multipartRequest(t, handler, "/api/v1/agents/"+agentVersionSession+"/artifacts",
@@ -344,10 +292,6 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 	}
 }
 
-// Two documents of byte-equal text share no derived id: each id is computed from its artifact, so
-// a reader cannot take a block of one for a block of the other. The two reads of the first
-// document stand on either side of the second's, which serves the same bytes out of the process's
-// display cache, so a stamp that wrote into those shared bytes would show here.
 func TestTwoDocumentsOfEqualTextShareNoDerivedID(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -380,15 +324,11 @@ func TestTwoDocumentsOfEqualTextShareNoDerivedID(t *testing.T) {
 			t.Errorf("document A and document B, of byte-equal text, both hold the block id %q", id)
 		}
 	}
-	// The typed block's id is the one its markdown writes, which is the same text in both.
 	if alphaIDs["2"] != "shared" || betaIDs["2"] != "shared" {
 		t.Errorf("the callout is %q in document A and %q in document B, want the written id shared in both", alphaIDs["2"], betaIDs["2"])
 	}
 }
 
-// A version that writes one id on two blocks - which a document-socket peer can leave, since no
-// route's checks hold its update - is served with that id on the first block and a derived id on
-// the second, the same at each read: an id unique in its document can stand on one block alone.
 func TestAVersionWritingOneIDOnTwoBlocksGivesTheSecondADerivedID(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -433,8 +373,6 @@ func TestAVersionWritingOneIDOnTwoBlocksGivesTheSecondADerivedID(t *testing.T) {
 		requireStableVersionIDs(t, handler, "the version holding the repeat with blocks=true", target+"?blocks=true"))
 }
 
-// A version holding nothing has no block, so the server sends no tree at all: the empty paragraph
-// a reader's editor shows for it is the editor's, not the version's.
 func TestAnEmptyVersionAnswersNoTree(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -451,27 +389,17 @@ func TestAnEmptyVersionAnswersNoTree(t *testing.T) {
 	}
 }
 
-// A tree another build of a rolling deploy stored is served as it stands, with the ids this build
-// derives: a stored tree is chosen by its text, its mode and the display version, never by the
-// block schema the build that wrote it held, so this read meets a callout carrying an attribute
-// its own manifest does not declare. The read is a table hit - it builds nothing - answers 200,
-// keeps that attribute and gives every block an id.
 func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
-	// Not parallel: it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees
-	// built, across its read, and a parallel test's read moves that count too.
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
 	issue := createArtifactIssue(t, handler)
 	text := "# Rolled\n\n" + unshownText("Before.") + "\n\n:::callout{#rolled kind=\"note\" title=\"\"}\nFrom another build.\n:::\n"
 	artifactID := uploadVersionsTo(t, handler, issue.Key, "rolled.md", text)
 	target := "/api/v1/artifacts/" + artifactID + "/versions/1"
 
-	// The stored text as this read will ask for it, which is the version's own markdown.
 	stored := decodeBody[versionTreeAnswer](t, treesRequest(t, handler, target, false)).Markdown
 	if stored == "" {
 		t.Fatalf("the version answers no markdown")
 	}
-	// DisplayTreeToStore reads the markdown without putting the reading in the process's display
-	// cache, so the read under test still has to ask the table for it.
 	var tree map[string]any
 	if err := json.Unmarshal(pmdoc.DisplayTreeToStore(stored, pmdoc.DisplayVersion), &tree); err != nil {
 		t.Fatalf("decode the version's own tree: %v", err)
@@ -528,10 +456,6 @@ func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
 	}
 }
 
-// The read of a large past version with its tree: what the stamp costs a reader on a document of
-// a real spec's size, in time, in allocations and in the bytes the answer carries. The first read
-// of each version fills the process's display cache, so the loop measures the read a reader of a
-// busy document makes.
 func BenchmarkAPastVersionReadWithTrees(b *testing.B) {
 	handler, _, _ := newTestServer(b, testServerOptions{})
 	issue := createInteractionIssue(b, handler, "BIG", "A large past version", "A spec.\n")
@@ -579,11 +503,6 @@ var realSizeWords = []string{
 	"résumé", "the", "of", "a", "and", "keeps", "reads", "once",
 }
 
-// realSizeMarkdown is a deterministic markdown document of at least targetBytes bytes shaped like
-// a real spec: sections and subsections, paragraphs of sentences carrying inline code, strong,
-// emphasis and links, bullet lists with nested items, ordered lists, tables and Go code blocks, in
-// words that include accented, astral and emoji characters. It is pmdoc's own generator
-// (find_marks_test.go), copied because a _test.go file of that package is not importable.
 func realSizeMarkdown(targetBytes int, seed int64) string {
 	rng := rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15))
 	word := func() string { return realSizeWords[rng.IntN(len(realSizeWords))] }
@@ -614,7 +533,6 @@ func realSizeMarkdown(targetBytes int, seed int64) string {
 			}
 		}
 		text := strings.Join(parts, " ")
-		// The first rune, not the first byte: a word can open with a multi-byte character.
 		first, width := utf8.DecodeRuneInString(text)
 		return string(unicode.ToUpper(first)) + text[width:] + "."
 	}

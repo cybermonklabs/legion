@@ -180,9 +180,6 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The delete's mark write refreshed this row's anchor, from the row as this route leaves it -
-	// the reject of a pending suggestion leaves the row to this route - so comment.deleted names the
-	// anchor that write left (anchorAsTheWriteLeftIt).
 	anchorAsTheWriteLeftIt(ledger, &comment)
 	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, &comment, artifactName, referenceChanges)
 	if err != nil {
