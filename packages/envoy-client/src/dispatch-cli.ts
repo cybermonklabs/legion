@@ -775,6 +775,7 @@ export async function runDispatchCli(
   // standard output is the object alone. `dispatch api`'s are held until its answer is known (`held`).
   const wholeJson =
     parsed.tool === "dispatch_delivery_rank" ||
+    parsed.tool === "dispatch_engine_events" ||
     parsed.tool.startsWith("dispatch_work_") ||
     printsJson(parsed.args);
   const note = (line: string): void => {
