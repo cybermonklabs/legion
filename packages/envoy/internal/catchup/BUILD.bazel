@@ -110,6 +110,7 @@ go_test(
         "commit_hold_live_test.go",
         "context_reply_live_test.go",
         "contexts_live_test.go",
+        "controlwalk_seam_test.go",
         "daemonread_live_test.go",
         "deadletter_live_test.go",
         "dispatch_unfollow_live_test.go",
@@ -129,6 +130,8 @@ go_test(
         "hub_export_test.go",
         "hub_gate_live_test.go",
         "ids_live_test.go",
+        "index_collect_live_test.go",
+        "index_keys_live_test.go",
         "keyread_export_test.go",
         "landing_recovery_export_test.go",
         "landing_recovery_live_test.go",
@@ -176,6 +179,8 @@ go_test(
         "start_export_test.go",
         "start_live_test.go",
         "storage_rows_live_test.go",
+        "store_again_export_test.go",
+        "store_again_live_test.go",
         "stored_read_bound_live_test.go",
         "tail_landing_live_test.go",
         "tail_live_test.go",
@@ -190,8 +195,8 @@ go_test(
     data = [
         "//packages/contracts:fixtures/envoy-native/scope-permits.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
-        "//packages/envoy/scripts:files_fixtures_github_any",  # keep
         "//packages/envoy/listenerwire:test_files",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
     embed = [":catchup"],
     deps = [
