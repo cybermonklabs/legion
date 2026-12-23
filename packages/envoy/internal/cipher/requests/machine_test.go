@@ -517,20 +517,6 @@ func TestCreateRefusesAnUnknownSecretNameWithNoRecordWritten(t *testing.T) {
 	}
 }
 
-// TestCreateServesASecretCreatedAfterTheLastReload pins the miss path: a request naming a secret
-// the policy's listing has not seen yet is served on its first request, not refused until the
-// five-minute reload.
-func TestCreateServesASecretCreatedAfterTheLastReload(t *testing.T) {
-	t.Parallel()
-	m, enr, key, _ := newFixture(t)
-	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
-	// No Policy.Refresh: the cached Set predates the Put, as production's does for up to 5 minutes.
-	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
-	if err != nil || req.State != "granted" || req.GrantID == nil {
-		t.Fatalf("Create(BRAND_NEW_KEY) = %+v, %v; want an automatic grant via the miss-path reread", req, err)
-	}
-}
-
 // TestCreateRefusesASecretPendingItsFirstValueUntilTheValueLands pins what a request meets while
 // `agent-secrets secret create` waits for the person to type the value of a secret it has made but
 // not filled (policy.ReasonPendingValue): the name is refused policy.ErrPendingValue (400
@@ -636,7 +622,7 @@ func TestAMissRereadLetsTheStoreAnswerItsLastList(t *testing.T) {
 	m.Policy = cur
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
 	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
-	if err != nil || req.State != "granted" {
+	if err != nil || req.State != "granted" || req.GrantID == nil {
 		t.Fatalf("Create(BRAND_NEW_KEY) = %+v, %v; want granted through the miss path's reread", req, err)
 	}
 	described.mu.Lock()

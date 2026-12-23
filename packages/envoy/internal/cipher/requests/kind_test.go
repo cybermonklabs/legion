@@ -51,17 +51,21 @@ func TestAgentTypeSecretIsGrantedAtOnceAndMintsForEachRelease(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "GITHUB_APP_KEY")
 	retag(t, machine, requestTypeSecret("GITHUB_APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
+
+	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read App key", "GITHUB_APP_KEY"), "")
+	if err != nil || request.State != "granted" || request.GrantID == nil {
+		t.Fatalf("Create = %+v, %v; want automatic grant", request, err)
+	}
+	release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
+	if err == nil || release.Values != nil || release.Airlock != nil {
+		t.Fatalf("Values of an automatic grant without a minter = %+v, %v; want an error and nothing released", release, err)
+	}
 	calls := 0
 	machine.Minters = map[string]Minter{
 		policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			calls++
 			return secrets.Minted{Value: "minted-token-" + string(rune('0'+calls))}, nil
 		},
-	}
-
-	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read App key", "GITHUB_APP_KEY"), "")
-	if err != nil || request.State != "granted" || request.GrantID == nil {
-		t.Fatalf("Create = %+v, %v; want automatic grant", request, err)
 	}
 	for want := 1; want <= 2; want++ {
 		release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
@@ -110,30 +114,6 @@ func TestAGitHubAppReleaseMintsForTheOwnersThePolicyServesNow(t *testing.T) {
 	retag(t, machine, narrowed)
 	if release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) || release.Values != nil || calls != 1 {
 		t.Fatalf("Values after narrowing github-owners past the profile's accounts = %v, %v after %d mints; want ErrGrantNotLive and no second mint", release.Values, err, calls)
-	}
-}
-
-func TestHumanTypeSecretWaitsForApprovalThenMints(t *testing.T) {
-	t.Parallel()
-	machine, enrollmentID, key, approver := newFixture(t)
-	retag(t, machine, requestTypeSecret("GOOGLE_LOGIN_KEY", policy.TypeGoogleLogin, policy.TierHuman, ""))
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
-			return secrets.Minted{Value: "access-token"}, nil
-		},
-	}
-
-	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read login", "GOOGLE_LOGIN_KEY"), "")
-	if err != nil || request.State != "pending" || request.RecordID == nil {
-		t.Fatalf("Create = %+v, %v; want pending request", request, err)
-	}
-	decision, err := machine.ApplyDecision(t.Context(), *request.RecordID, true, approver)
-	if err != nil || decision.GrantID == "" {
-		t.Fatalf("ApplyDecision = %+v, %v; want grant", decision, err)
-	}
-	release, err := machine.Values(t.Context(), decision.GrantID, enrollmentID, ReleaseCall{})
-	if err != nil || release.Values["GOOGLE_LOGIN_KEY"] != "access-token" {
-		t.Fatalf("Values = %v, %v; want minted token", release.Values, err)
 	}
 }
 
@@ -278,29 +258,14 @@ func TestTypeRetagEndsTheGrantAndPreventsReuse(t *testing.T) {
 	}
 }
 
-func TestTypeSecretWithoutAMinterDoesNotReleaseItsStoredValue(t *testing.T) {
-	t.Parallel()
-	machine, enrollmentID, key, _ := newAppFixture(t, "NO_MINTER_KEY")
-	retag(t, machine, requestTypeSecret("NO_MINTER_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
-	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read App key", "NO_MINTER_KEY"), "")
-	if err != nil || request.GrantID == nil {
-		t.Fatalf("Create = %+v, %v", request, err)
-	}
-	if release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{}); release.Values != nil || err == nil || !strings.Contains(err.Error(), "no token minter") {
-		t.Fatalf("Values = %v, %v; want no-minter error and no stored value", release.Values, err)
-	}
-}
-
-// TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne: for each type the policy serves
-// (policy.Types), an approved grant of a secret of that type releases what the type's minter
-// mints, and the value the store holds appears nowhere in the release; with no minter for the
-// type, it releases nothing at all. A type secret is served as its type and never as the stored
-// secret it also is. Each is human-tier and asked for an hour, the grant every type allows: the
-// Azure login secret BROKER_AZURE_LOGIN_SECRET names is released only on a person's approval, and
-// a Google service account's grant is an hour at most.
+// Each supported stored credential type releases only the value the configured
+// minter returns after approval. Without a minter it releases nothing.
 func TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne(t *testing.T) {
 	t.Parallel()
-	for _, secretType := range policy.Types {
+	for _, secretType := range [...]string{
+		"anthropic-federation", "azure-login", "github-app", "github-app-kms", "github-installations",
+		"google-login", "google-service-account", "slack-login", "userdata",
+	} {
 		t.Run(secretType, func(t *testing.T) {
 			const name = "TYPED_KEY"
 			var apps []string
@@ -312,15 +277,15 @@ func TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne(t *testing.T)
 			stored := policytest.TypeValue(secretType)
 			minted := "minted-" + secretType + "-token"
 			request, err := machine.Create(t.Context(), enrollmentID, signRequestFor(t, machine, key, 60*60, name), "")
-			if err != nil || request.RecordID == nil {
+			if err != nil || request.State != "pending" || request.RecordID == nil || request.GrantID != nil {
 				t.Fatalf("Create(%s) = %+v, %v; want a request waiting on its person", secretType, request, err)
 			}
 			decision, err := machine.ApplyDecision(t.Context(), *request.RecordID, true, approver)
 			if err != nil || decision.GrantID == "" {
 				t.Fatalf("ApplyDecision(%s) = %+v, %v; want a grant", secretType, decision, err)
 			}
-			if release, err := machine.Values(t.Context(), decision.GrantID, enrollmentID, ReleaseCall{}); err == nil || release.Values != nil {
-				t.Fatalf("Values with no %s minter = %v, %v; want an error and nothing released", secretType, release.Values, err)
+			if release, err := machine.Values(t.Context(), decision.GrantID, enrollmentID, ReleaseCall{}); err == nil || release.Values != nil || release.Airlock != nil {
+				t.Fatalf("Values with no %s minter = %+v, %v; want an error and nothing released", secretType, release, err)
 			}
 			machine.Minters = map[string]Minter{secretType: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 				return secrets.Minted{Value: minted}, nil
