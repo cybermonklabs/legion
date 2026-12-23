@@ -16,6 +16,10 @@ import (
 func collectVerdictTime(ctx context.Context, c *apiClient, o options, r *verdictTimeRecord) error {
 	r.Repo, r.Day = o.repo, o.day
 	day, _ := time.Parse(time.DateOnly, o.day)
+	manifest, err := readVerdictSourceManifest(o.sourceManifest, r.Repo, r.Day)
+	if r.readOK(err) {
+		r.SourceManifest = manifest
+	}
 	c.collectVerdictDispatch(ctx, r, day)
 	c.collectVerdictGitHub(ctx, r, day)
 	return nil
