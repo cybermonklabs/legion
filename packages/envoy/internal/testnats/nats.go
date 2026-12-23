@@ -189,32 +189,12 @@ func (s *sharedTB) Errorf(format string, args ...any) {
 	fmt.Fprintf(report, format+"\n", args...)
 }
 
-// Deadline is the deadline of the test sharedTB stands in for, when it has one, so the shared
-// server's start waits as long as that test may run (awaitReady). After the last test
-// (runAfterTests) every wait there gives up at the test binary's deadline itself rather than
-// testwait's margin before it (testwait.DeadlineGivingUpAt): the margin is room for go test's
-// alarm, which m.Run has turned off by then. That deadline is the earlier of the test's, where it
-// has one (a benchmark has none), and the one a TestMain counts (testwait.MainDeadline): when go
-// test's alarm rings, or, for a Bazel target given a deadline, the end of bazel/sh/deadline.sh's
-// budget where that comes first, which ends the script's lead before the TERM it sends (5 s, or
-// less for a deadline under 6 s, whose budget it floors at 1 s; the exported end is rounded down).
-// So a shutdown that has not ended by then is reported, naming the server, before that TERM.
+// Deadline is the real deadline of the test sharedTB stands in for (testwait.Deadline): the
+// shared server's start takes testwait's margin off it, as every wait does. After the last test
+// m.Run has turned go test's alarm off, so the shutdown (cleanup) waits to this deadline itself
+// and reports a server that has not stopped by then, before the outer budget's TERM.
 func (s *sharedTB) Deadline() (time.Time, bool) {
-	var deadline time.Time
-	bounded := false
-	if timed, ok := s.TB.(interface{ Deadline() (time.Time, bool) }); ok {
-		deadline, bounded = timed.Deadline()
-	}
-	if !s.afterTests {
-		return deadline, bounded
-	}
-	if counted, ok := testwait.MainDeadline(); ok && (!bounded || counted.Before(deadline)) {
-		deadline, bounded = counted, true
-	}
-	if !bounded {
-		return time.Time{}, false
-	}
-	return testwait.DeadlineGivingUpAt(deadline), true
+	return testwait.Deadline(s.TB)
 }
 
 func (s *sharedTB) run() {
@@ -443,13 +423,19 @@ func (s *Server) stop(t testing.TB) {
 
 func (s *Server) cleanup(t testing.TB) {
 	t.Helper()
-	if _, shared := t.(*sharedTB); shared {
+	if shared, ok := t.(*sharedTB); ok {
+		if shared.afterTests {
+			end, bounded := testwait.Deadline(t)
+			s.stopBy(t, end, bounded, "at the test binary's deadline")
+			return
+		}
 		s.stop(t)
 		return
 	}
-	end := time.Now().Add(testwait.CleanupShare)
-	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
-		latest := testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare)
+	share := testwait.CleanupShare()
+	end := time.Now().Add(share)
+	if deadline, bounded := testwait.Deadline(t); bounded {
+		latest := deadline.Add(-share)
 		if latest.Before(end) {
 			end = latest
 		}
@@ -920,18 +906,13 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 
 const unbounded = time.Duration(math.MaxInt64)
 
-const startMargin = 30 * time.Second
-
 func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
-	timed, ok := t.(interface{ Deadline() (time.Time, bool) })
-	if !ok {
-		return time.Time{}, false
-	}
-	if deadline, bounded = timed.Deadline(); !bounded {
+	deadline, bounded = testwait.Deadline(t)
+	if !bounded {
 		return time.Time{}, false
 	}
 	remaining := max(time.Until(deadline), 0)
-	return deadline.Add(-min(startMargin, remaining/2)), true
+	return deadline.Add(-min(testwait.Margin(), remaining/2)), true
 }
 
 type waitEnd struct {
@@ -1715,10 +1696,10 @@ func RequestTimeout(t testing.TB) jetstream.JetStreamOpt {
 // wall clock unless natsgo.MaxWait sets another, and a test's requests rarely carry that option.
 // So a server that answers late on a loaded machine would fail the test with "context deadline
 // exceeded". With this option such a request waits as long as left says: until testDeadline, the
-// end of every wait of this package on a server's own fact, 30 s before the test binary's deadline
-// or halfway to it with less than a minute left, and with no deadline (-timeout 0) for no span a
-// test can reach, so a late answer costs the test time and not its result. The span is measured
-// once, when the option is made, and nats.go gives every request of the context that same span: a
+// end of every wait of this package on a server's own fact, testwait.Margin() before the test
+// binary's deadline, or halfway to it with less time left. With no deadline (-timeout 0) it waits
+// for no span a test can reach, so a late answer costs the test time and not its result. The span
+// is measured once, when the option is made, and nats.go gives every request that same span: a
 // request a test sends long after it made the context can wait past testDeadline by that much, and
 // is then still ended by the binary's own -timeout. The same wait is the default expiry of a pull
 // subscription's Fetch and the time a KV watcher waits for its initial values, so neither ends

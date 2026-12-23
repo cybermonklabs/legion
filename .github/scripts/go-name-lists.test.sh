@@ -441,6 +441,51 @@ $step_inner
 run_check leg_unlisted
 check "a model's leg whose manifest entry lists no go_tests package of its inner fails by name" \
   "$(contains "$out" "^$pkg:daemon_model_step: its models leg runs other, whose manifest entry lists no go_tests package $dir, so the inner test it holds runs nowhere")"
+
+echo "case: a with_tools model leg checks the package of the inner held only in data"
+extra="$(RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/sh:checkout.sh)' \
+  RULE_SRCS="//bazel/sh:deadline.sh" rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" \
+  "$pkg:daemon_model_step_inner,//bazel/sh:checkout.sh,//bazel/tools:with-tools.sh,//tools/models/cmd/models,//:bazel_pins" \
+  900 '$(rootpath //bazel/tools:with-tools.sh)' -- bash tests/models/matrix-leg.sh run \
+  '$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)' model)
+$step_inner
+"
+run_check models_leg_with_tools
+check "exits 0 when the wrapped checkout runs the model's mapped package" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+
+extra="$(RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/sh:harness.sh)' \
+  RULE_SRCS="//bazel/sh:deadline.sh" rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" \
+  "$pkg:daemon_model_step_inner,//bazel/sh:harness.sh,//bazel/tools:with-tools.sh,//tools/models/cmd/models,//:bazel_pins" \
+  900 '$(rootpath //bazel/tools:with-tools.sh)' -- bash tests/models/matrix-leg.sh run \
+  '$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)' model)
+$step_inner
+"
+run_check leg_by_tools_harness
+check "exits 1 with another wrapped runner" "$(is "$status" 1)"
+check "names the wrapper and its unnamed inner" "$(contains "$out" "$unnamed_step")"
+
+extra="$(RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/sh:checkout.sh)' \
+  RULE_SRCS="//bazel/sh:deadline.sh" rule "$pkg:daemon_model_step" sh_test - "deadline:900" \
+  "$pkg:daemon_model_step_inner,//bazel/sh:checkout.sh,//bazel/tools:with-tools.sh,//:bazel_pins" \
+  900 '$(rootpath //bazel/tools:with-tools.sh)' -- bash scripts/other-step.sh)
+$step_inner
+"
+run_check tools_checkout_not_models
+check "exits 1 when the wrapped checkout runs another command" "$(is "$status" 1)"
+check "names the wrapper and its unnamed inner" "$(contains "$out" "$unnamed_step")"
+
+extra="$(RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/sh:checkout.sh)' \
+  RULE_SRCS="//bazel/sh:deadline.sh" rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" \
+  "$pkg:daemon_model_step_inner,//bazel/sh:checkout.sh,//bazel/tools:with-tools.sh,//tools/models/cmd/models,//:bazel_pins" \
+  900 '$(rootpath //bazel/tools:with-tools.sh)' -- bash tests/models/matrix-leg.sh run \
+  '$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)' other)
+$step_inner
+"
+run_check tools_leg_unlisted
+check "exits 1 when the selected model has no mapping for the held inner" "$(is "$status" 1)"
+check "names the selected model and its unmapped inner package" \
+  "$(contains "$out" "^$pkg:daemon_model_step: its models leg runs other, whose manifest entry lists no go_tests package $dir, so the inner test it holds runs nowhere")"
 extra=
 printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
 

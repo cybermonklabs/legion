@@ -36,7 +36,7 @@ func SetUpDone(t testing.TB) {
 	if !bounded {
 		t.Fatalf("testwait: %s: SetUpDone has no moment to give up at: the child has no deadline, and a child its parent runs (RunChild) takes the hang guard its parent gives it as its -timeout", t.Name())
 	}
-	useStepClock(t, end, end.Add(margin))
+	useStepClock(t, end, end.Add(Margin()))
 }
 
 // RunChild runs binary, the test binary that runs t, again, once, as a child of t: with env added

@@ -145,7 +145,8 @@
           "module": "packages/envoy",
           "package": "./internal/dispatch/legion/fencemodel",
           "run": "^TestTheFenceCodeAgreesWithItsModel$",
-          "postgres": true
+          "postgres": true,
+          "binary": "MODELS_DISPATCH_FENCE_REPLAY_TEST"
         }
       ],
       "faults": [

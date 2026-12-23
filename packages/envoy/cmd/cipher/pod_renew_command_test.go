@@ -82,7 +82,7 @@ func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 	bare.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	output, err := bare.CombinedOutput()
 	if bareCtx.Err() != nil {
-		t.Fatalf("the command without the key directory had not exited %s before the test binary's deadline; it found an identity it should not have. Output %q", waitMargin, output)
+		t.Fatalf("the command without the key directory had not exited %s before the test binary's deadline; it found an identity it should not have. Output %q", waitMargin(), output)
 	}
 	if err == nil {
 		t.Fatalf("the command without the key directory succeeded, output %q; want it refused", output)
@@ -114,7 +114,7 @@ func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 	}
 	for !renewed() {
 		if waitsGaveUp(t) {
-			t.Fatalf("the printed command sent no renewal, %s before the test binary's deadline; stderr %q", waitMargin, renewErr.String())
+			t.Fatalf("the printed command sent no renewal, %s before the test binary's deadline; stderr %q", waitMargin(), renewErr.String())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

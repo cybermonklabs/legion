@@ -80,9 +80,10 @@ and that reader reads either).
   (packages/envoy/testwait/run.go), which first shortens the alarm to the budget's end
   (LEGION_DEADLINE_END), and a check holds every TestMain of the repository to that. So the alarm,
   which prints every goroutine's stack, comes about 5 s before deadline.sh's TERM, and a wait of
-  testwait gives up 30 s before the alarm. The TERM reaches every process of the run: the inner
-  ignores it (rules_go does when TEST_TIMEOUT is set) while the processes the test started stop,
-  and a service runner kills its inner on it. KILL ends the run 30 s after the TERM.
+  testwait gives up by its module's cleanup margin before the alarm (docs/testing/bazel-test-deadlines.md).
+  The TERM reaches every process of the run: the inner ignores it (rules_go does when TEST_TIMEOUT
+  is set) while the processes the test started stop, and a service runner kills its inner on it.
+  KILL ends the run 30 s after the TERM.
 - tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag], and the
   public test runs only the tag's tests: //tools/bazelci/cmd/tagged-tests names them from the
   package's test files when the test runs, so nothing writes them into a BUILD file.

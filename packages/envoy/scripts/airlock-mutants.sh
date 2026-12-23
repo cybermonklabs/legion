@@ -28,7 +28,7 @@ tests fail there is not run, is reported UNKNOWN, and the run exits 3. By defaul
 each of them in both runs of the proxy package's TestMain, the HTTP/1.1 one and the h2-only one,
 and must pass each in both on the unpatched copy. Each named test runs in a test binary run of its
 own in each run, under a deadline of its own: AIRLOCK_MUTANT_RUN_TIMEOUT, whole seconds or
-minutes above 30s (90s by default). A requests-*.patch needs the Postgres
+minutes, positive and at most 9223372036s (90s by default). A requests-*.patch needs the Postgres
 BROKER_TEST_DATABASE_URL names; without one it is not run, reported UNKNOWN, and the run exits 3.
 
 A proxy-*.patch header can instead name the one run its defect is in: `# fails in: http/1.1`
@@ -88,8 +88,8 @@ if [[ "$RUN_TIMEOUT" =~ ^0*([0-9]+)([sm])$ && ${#BASH_REMATCH[1]} -le 10 ]]; the
 		run_seconds=$((run_seconds * 60))
 	fi
 fi
-if [[ $run_seconds -le 30 || $run_seconds -gt 9223372036 ]]; then
-	printf 'airlock-mutants: invalid AIRLOCK_MUTANT_RUN_TIMEOUT %q: use whole seconds (s) or minutes (m), greater than 30s and at most 9223372036s\n' "$RUN_TIMEOUT" >&2
+if [[ $run_seconds -le 0 || $run_seconds -gt 9223372036 ]]; then
+	printf 'airlock-mutants: invalid AIRLOCK_MUTANT_RUN_TIMEOUT %q: use positive whole seconds (s) or minutes (m), at most 9223372036s\n' "$RUN_TIMEOUT" >&2
 	exit 2
 fi
 KILL_TIMEOUT="$((run_seconds + 60))s"

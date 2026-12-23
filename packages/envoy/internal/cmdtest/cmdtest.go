@@ -324,7 +324,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir, cmd.Env = c.Dir, c.Env
 	procgroup.Prepare(cmd)
-	cmd.WaitDelay = testwait.CleanupShare
+	cmd.WaitDelay = testwait.CleanupShare()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	_, err := testgo.Output(cmd)
@@ -362,9 +362,10 @@ func Start(t testing.TB, name string, cmd *exec.Cmd) *Process {
 // StartThen is Start with afterExit, which runs once cmd.Wait has returned and before Exited is
 // closed, in the goroutine that waits on the process. So whoever sees Exited closed sees what
 // afterExit did. afterExit never runs for a process that did not start, and nil runs nothing.
-// The test's end waits for Exited after its kill for stopWait, and after a second kill for
-// secondKillWait; then it fails the test with Errorf, naming the process's pid and command, with
-// every goroutine's stack, and returns while the process's wait goes on.
+// The test's end waits for Exited after its kill for testwait.CleanupShare(), and after a second
+// kill for secondKillWait, or that share where it is shorter, so both waits fit within testwait's
+// margin; then it fails the test with Errorf, naming the process's pid and command, with every
+// goroutine's stack, and returns while the process's wait goes on.
 func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Process {
 	t.Helper()
 	exited := make(chan struct{})
@@ -418,23 +419,23 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 			return group
 		}
 		kill()
-		if exitedWithin(exited, stopWait) {
+		share := testwait.CleanupShare()
+		if exitedWithin(exited, share) {
 			return
 		}
 		secondKill := "a second kill of it"
 		if kill() {
 			secondKill += " and of the process group it leads"
 		}
-		if exitedWithin(exited, secondKillWait) {
+		secondWait := min(secondKillWait, share)
+		if exitedWithin(exited, secondWait) {
 			return
 		}
 		t.Errorf("%s (pid %d, %s) was still not reported exited %s after the test's end killed it and %s after %s: a child it left may hold its output, which its wait reads to the end, or afterExit has not returned; every goroutine:\n%s",
-			name, cmd.Process.Pid, cmd, stopWait, secondKillWait, secondKill, strings.Join(goroutinetest.Traces(), "\n\n"))
+			name, cmd.Process.Pid, cmd, share, secondWait, secondKill, strings.Join(goroutinetest.Traces(), "\n\n"))
 	})
 	return process
 }
-
-const stopWait = testwait.CleanupShare
 
 const secondKillWait = 2 * time.Second
 

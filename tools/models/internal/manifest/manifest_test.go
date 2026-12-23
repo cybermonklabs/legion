@@ -145,3 +145,26 @@ func TestSimulateTimeoutMustBeAPositiveDuration(t *testing.T) {
 		f.refused("depths.deep.simulate.timeout", "expected a positive Go duration")
 	}
 }
+
+func TestAGoTestBinaryIsTheNameOfAnEnvironmentVariable(t *testing.T) {
+	f := newFixture(t)
+	test := f.addGo(f.model, "replay")
+	addComparison(f.model, "goAgrees", "replay")
+	test["binary"] = "MODELS_FIXTURE_REPLAY_TEST"
+	if got := f.load().Models()[0].GoTests[0].Binary; got != "MODELS_FIXTURE_REPLAY_TEST" {
+		t.Fatalf("binary = %q, want the variable's name", got)
+	}
+	for _, value := range []any{"", "1REPLAY", "REPLAY-TEST", "REPLAY TEST", "$REPLAY", "/bin/replay.test", 7, true, nil} {
+		test["binary"] = value
+		f.refused("go_tests[0].binary", "expected an environment variable name")
+	}
+}
+
+func TestAGoFuzzTargetNamesNoPrebuiltBinary(t *testing.T) {
+	f := newFixture(t)
+	lean := f.addLean()
+	test := f.addGo(lean, "compare")
+	addComparison(lean, "agrees", "compare")
+	test["fuzz"], test["binary"] = "FuzzCompare", "MODELS_LEAN_COMPARE_TEST"
+	f.refused("go_tests[0].binary", "an entry with fuzz builds its test binary with go test -fuzz, so it cannot name a prebuilt one", "models[1] (lean)")
+}

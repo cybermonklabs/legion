@@ -783,11 +783,11 @@ const stopGrace = 90 * time.Second
 // stopWait leaves cmdtest's exact-child kill and join a cleanup share before the binary's
 // deadline. Under -timeout 0 the broker gets its full graceful-stop budget.
 func stopWait(t *testing.T) time.Duration {
-	deadline, bounded := t.Deadline()
+	deadline, bounded := testwait.Deadline(t)
 	if !bounded {
 		return stopGrace
 	}
-	return min(stopGrace, time.Until(deadline)-testwait.CleanupShare)
+	return min(stopGrace, time.Until(deadline)-testwait.CleanupShare())
 }
 
 // brokerOptions varies how startBroker starts a broker.

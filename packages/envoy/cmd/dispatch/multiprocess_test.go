@@ -6000,9 +6000,9 @@ func (typing *typist) disconnected() string {
 // keystroke. It answers an error when the typist cannot be reconnected, when the store does not
 // come to hold what the reconnected tab holds, or when the keystroke cannot be sent. A keystroke
 // that is sent but is neither stored nor ended with its socket fails the test itself, in the
-// shared wait (testwait.Until), which gives up 30 s before the test binary's deadline naming the
-// typist and the last stored head; the calling row then logs nothing more of its own, neither its
-// room counters nor the keystroke it stopped at.
+// shared wait (testwait.Until), which gives up testwait's margin before the test binary's deadline
+// naming the typist and the last stored head; the calling row then logs nothing more of its own,
+// neither its room counters nor the keystroke it stopped at.
 func (p *dispatchPair) keystroke(t *testing.T, artifactID string, typing *typist) error {
 	t.Helper()
 	for attempt := 1; ; attempt++ {
@@ -9434,8 +9434,8 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	last := ids[len(ids)-1]
 	url := databaseURLOf(t, database)
 	// What a wait for a process to take the hold gets, read as it starts: the binary's deadline
-	// less 30 s for the row's cleanups, a day where the binary has none.
-	patience := func() time.Duration { return testwait.Bounded(t, 24*time.Hour, 30*time.Second) }
+	// less testwait's margin for the row's cleanups, a day where the binary has none.
+	patience := func() time.Duration { return testwait.Bounded(t, 24*time.Hour, testwait.Margin()) }
 
 	step := keywordFillStepper(t, database)
 	options := keywordFillFailoverOptions()

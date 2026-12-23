@@ -14,7 +14,42 @@ import (
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
-const margin = 30 * time.Second
+// Margin is how long before the test binary's deadline a wait of this package gives up
+// (GiveUpAt, MainGiveUpAt; Eventually keeps its own end): the time the failing test's cleanups,
+// each later wait of the test (which then fails at once) and the test's report have before go
+// test's alarm panics the binary, which prints no running test's log. It is a quarter
+// (marginShare) of the binary's budget, the span from the process's start to its deadline, and at
+// most marginCap, which a binary with no deadline (-timeout 0) takes too. So a short binary keeps
+// most of its budget for its waits, while a long one keeps 30 s for its cleanups and its failure.
+// A budget already exhausted at the process's start leaves no margin. The deadline
+// is the one go test's alarm rings at (Run's, else -test.timeout counted from the process's
+// start), or bazel/sh/deadline.sh's outer deadline (LEGION_DEADLINE_END) where that comes first.
+// The first call reckons it, parsing the flags if they are not parsed yet, and every later call in
+// the binary answers the same.
+func Margin() time.Duration { return margin() }
+
+const (
+	marginCap   = 30 * time.Second
+	marginShare = 4
+)
+
+var margin = sync.OnceValue(func() time.Duration {
+	if !flag.Parsed() {
+		flag.Parse()
+	}
+	return marginBefore(shared.ByOuterDeadline(flagDeadline()))
+})
+
+func marginBefore(deadline time.Time, bounded bool) time.Duration {
+	if !bounded {
+		return marginCap
+	}
+	return marginOf(deadline.Sub(started))
+}
+
+func marginOf(budget time.Duration) time.Duration {
+	return min(marginCap, max(budget, 0)/marginShare)
+}
 
 const pace = 10 * time.Millisecond
 
@@ -34,7 +69,7 @@ func Eventually(t testing.TB, what string, holds func() bool) {
 
 func eventuallyEnd(t testing.TB, now time.Time) (end time.Time, when, description string) {
 	end, when, description = now.Add(time.Minute), afterTheMinute, "Eventually's one minute"
-	if deadline, bounded := deadlineOf(t); bounded && deadline.Add(-eventuallySpare).Before(end) {
+	if deadline, bounded := Deadline(t); bounded && deadline.Add(-eventuallySpare).Before(end) {
 		end, when, description = deadline.Add(-eventuallySpare), aSecondBeforeTheDeadline, shared.DeadlineLess(eventuallySpare)
 	}
 	return end, when, description
@@ -204,14 +239,25 @@ func Next[T any](t testing.TB, what string, s *Stream[T], match func(T) bool) T 
 }
 
 func GiveUpAt(t testing.TB) (time.Time, bool) {
-	return lessMargin(deadlineOf(t))
+	return lessMargin(Deadline(t))
+}
+
+// Deadline is t's real deadline, with no margin taken off: the earliest of t's own, the one go
+// test's alarm rings at and bazel/sh/deadline.sh's outer deadline (LEGION_DEADLINE_END), which
+// also bounds a TestMain's setup before Run sets that alarm. A caller that keeps a spare of its own
+// counts it back from here, so it cannot wait past the wrapper that ends the binary.
+func Deadline(t testing.TB) (time.Time, bool) {
+	return shared.ByOuterDeadline(deadlineOf(t))
 }
 
 func deadlineOf(t testing.TB) (time.Time, bool) {
+	deadline, bounded := flagDeadline()
 	if named, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
-		return named.Deadline()
+		if testDeadline, set := named.Deadline(); set && (!bounded || testDeadline.Before(deadline)) {
+			return testDeadline, true
+		}
 	}
-	return flagDeadline()
+	return deadline, bounded
 }
 
 func Context(t testing.TB) context.Context {
@@ -221,7 +267,7 @@ func Context(t testing.TB) context.Context {
 		t.Cleanup(cancel)
 		return ctx
 	}
-	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(margin), Caller: packagePrefix})
+	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(Margin()), Caller: packagePrefix})
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	t.Cleanup(cancel)
 	return ctx
@@ -274,7 +320,7 @@ func InHelper(helper, what string, holds func() bool) error {
 	if asked(end, bounded, holds) {
 		return nil
 	}
-	return errors.New(announce(helper, what, beforeTheDeadline, nil))
+	return errors.New(announce(helper, what, beforeTheDeadline(), nil))
 }
 
 func ReceiveInHelper[T any](helper, what string, ch <-chan T) (T, error) {
@@ -282,7 +328,7 @@ func ReceiveInHelper[T any](helper, what string, ch <-chan T) (T, error) {
 	defer stop()
 	value, ok := received(ch, expired)
 	if !ok {
-		return value, errors.New(announce(helper, what, beforeTheDeadline, nil))
+		return value, errors.New(announce(helper, what, beforeTheDeadline(), nil))
 	}
 	return value, nil
 }
@@ -359,7 +405,7 @@ func MainGiveUpAt() (time.Time, bool) {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
-	return lessMargin(flagDeadline())
+	return lessMargin(MainDeadline())
 }
 
 func MainDeadline() (time.Time, bool) {
@@ -369,15 +415,11 @@ func MainDeadline() (time.Time, bool) {
 	return shared.ByOuterDeadline(flagDeadline())
 }
 
-func DeadlineGivingUpAt(end time.Time) time.Time {
-	return end.Add(margin)
-}
-
 func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	if !bounded {
 		return time.Time{}, false
 	}
-	return deadline.Add(-margin), true
+	return deadline.Add(-Margin()), true
 }
 
 func flagDeadline() (time.Time, bool) {
@@ -401,7 +443,9 @@ func flagDeadline() (time.Time, bool) {
 
 var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 
-var beforeTheDeadline = fmt.Sprintf("%s before the test binary's deadline", margin)
+func beforeTheDeadline() string {
+	return fmt.Sprintf("%s before the test binary's deadline", Margin())
+}
 
 const afterTheMinute = "after Eventually's one minute"
 
@@ -419,6 +463,6 @@ func announce(name, what, when string, reading func() string) string {
 
 func gaveUp(t testing.TB, what string, began, end time.Time, reading func() string) {
 	t.Helper()
-	text := announce(t.Name(), what, beforeTheDeadline, reading)
-	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: currentClock().Now(), EndDescription: shared.DeadlineLess(margin)})
+	text := announce(t.Name(), what, beforeTheDeadline(), reading)
+	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: currentClock().Now(), EndDescription: shared.DeadlineLess(Margin())})
 }

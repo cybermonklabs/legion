@@ -63,12 +63,12 @@ scenarios), which only the wrapper's public test runs, so it is no target here: 
 by its own label, read as its inner (the inner's package, race and build) with the arguments it
 passes the inner (its effective -test.run and -test.skip). A shell service test holds no inner Go
 test, so it is no target here either. Nor is a model's leg: a step whose command, in the checkout
-(bazel/sh:checkout.sh), is tests/models/matrix-leg.sh, and which names the inner it holds in no
-$(rootpath) and no LEGION_WRAPPED_TEST (formal_model_dispatch_fence): the models command builds and
-runs the inner's package with go test itself, so the step passes the inner no arguments of its own
-to read; its model's manifest entry (tests/models/manifest.json) must list that package under
-go_tests, or the inner runs nowhere and the check fails. Any other step that holds an inner and
-names it nowhere fails.
+(bazel/sh:checkout.sh, named in its args or LEGION_WRAPPED_TEST), is tests/models/matrix-leg.sh,
+and which names the inner it holds in neither (formal_model_dispatch_fence): the models command
+builds and runs the inner's package with go test itself, so the step passes the inner no arguments
+of its own to read; its model's manifest entry (tests/models/manifest.json) must list that package
+under go_tests, or the inner runs nowhere and the check fails. Any other step that holds an inner
+and names it nowhere fails.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -105,9 +105,7 @@ TELEMETRY_MEMORY_TAG = f"resources:memory:{TELEMETRY_MEMORY_MB}"
 RESERVATION_TAG = "resources:memory:"
 # A label a test's args name by a make variable, as $(rootpath <label>) and its kin write it.
 LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
-# A model's leg: the runner of a step's command in the checkout (bazel/sh/defs.bzl, step_test), the
-# command, whose models command runs a model's Go test with go test itself, and the manifest whose
-# go_tests name each model's Go test packages (read from the repository's root, as the check runs).
+# A model's leg runs its held Go test through the manifest, not as its wrapped executable.
 CHECKOUT_RUNNER = "//bazel/sh:checkout.sh"
 MODELS_LEG = "tests/models/matrix-leg.sh"
 MANIFEST = Path("tests/models/manifest.json")
@@ -340,13 +338,16 @@ def label_of(word: str, package: str):
     return absolute(variable.group(1), package) if variable else None
 
 
-def models_leg_inners(args: list, package: str, held: list):
+def models_leg_inners(args: list, package: str, held: list, wrapped: str):
     """For a model's leg (a step whose command in the checkout is tests/models/matrix-leg.sh, its
     last word the model's id), the problems of the inners it holds: each must be a go_tests package
     of that model's manifest entry, which the models command runs; None for any other wrapper.
-    step_test writes each word of its command shell-quoted ('tests/models/matrix-leg.sh')."""
+    The checkout runner may be named in args or wrapped (LEGION_WRAPPED_TEST); step_test
+    shell-quotes each command word ('tests/models/matrix-leg.sh')."""
     words = [word.strip("'") for word in args]
-    if MODELS_LEG not in words or CHECKOUT_RUNNER not in (label_of(word, package) for word in args):
+    if (MODELS_LEG not in words
+            or (label_of(wrapped, package) != CHECKOUT_RUNNER
+                and CHECKOUT_RUNNER not in (label_of(word, package) for word in args))):
         return None
     model = words[-1]
     entries = [entry for entry in json.loads(MANIFEST.read_text()).get("models", []) if entry.get("id") == model]
@@ -436,7 +437,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             continue
         named = [at for at, word in enumerate(args) if label_of(word, package) in held]
         in_env = label_of(wrapped, package) in held
-        if not named and not in_env and (leg := models_leg_inners(args, package, held)) is not None:
+        if not named and not in_env and (leg := models_leg_inners(args, package, held, wrapped)) is not None:
             problems.extend(f"{label}: {problem}" for problem in leg)
             continue
         if len(named) + bool(in_env) != 1:

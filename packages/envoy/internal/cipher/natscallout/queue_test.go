@@ -448,21 +448,21 @@ func startPatientDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*t
 	return server, url
 }
 
-// patientTimeout is the time left before the test binary's deadline less 15 s, in whole seconds:
-// past testwait's give-up, 30 s before the deadline, so the hub times out no request that a wait of
-// the test still waits on, and before the binary's alarm, so a callout that no answer reaches ends
-// before it and the run ends at its own failure; in a failing run, a callout that starts more than
-// 15 s after the hub can outlast the alarm, and the run then still ends failed, at the alarm. It
-// fails the test at once when that is not above the deployed hub's timeout
-// (testnats.CalloutAuthTimeout). Under -timeout 0 there is no deadline, as testwait's doc says of
-// its own waits, so it is a day.
+// patientTimeout is the time left before the test binary's deadline less half of testwait's margin
+// (testwait.Margin()), in whole seconds: past testwait's give-up, the whole margin before the
+// deadline, so the hub times out no request that a wait of the test still waits on, and before the
+// binary's alarm, so a callout that no answer reaches ends before it and the run ends at its own
+// failure; in a failing run, a callout that starts more than half the margin after the hub can
+// outlast the alarm, and the run then still ends failed, at the alarm. It fails the test at once
+// when that is not above the deployed hub's timeout (testnats.CalloutAuthTimeout). Under -timeout 0
+// there is no deadline, as testwait's doc says of its own waits, so it is a day.
 func patientTimeout(t *testing.T) time.Duration {
 	t.Helper()
-	deadline, ok := t.Deadline()
+	deadline, ok := testwait.Deadline(t)
 	if !ok {
 		return 24 * time.Hour
 	}
-	timeout := (time.Until(deadline) - 15*time.Second).Truncate(time.Second)
+	timeout := (time.Until(deadline) - testwait.Margin()/2).Truncate(time.Second)
 	if deployed := testnats.CalloutAuthTimeout * time.Second; timeout <= deployed {
 		t.Fatalf("the test binary's deadline %s leaves a patient hub %s, not above the deployed %s", deadline.Format(time.RFC3339Nano), timeout, deployed)
 	}

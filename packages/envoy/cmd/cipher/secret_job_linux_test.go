@@ -130,7 +130,7 @@ func TestPromptJobSignalInTheBackgroundEndsItWithoutFg(t *testing.T) {
 					break
 				}
 				if waitsGaveUp(t) {
-					t.Fatalf("the prompt was still there after SIG%s in the background, %s before the test binary's deadline: %q; terminal: %q", tc.signal, waitMargin, stat, s.out.String())
+					t.Fatalf("the prompt was still there after SIG%s in the background, %s before the test binary's deadline: %q; terminal: %q", tc.signal, waitMargin(), stat, s.out.String())
 				}
 			}
 			s.pid = 0
@@ -838,8 +838,8 @@ func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
 				_ = controller.Close()
 				select {
 				case <-captured:
-				case <-time.After(testwait.CleanupShare):
-					t.Errorf("the terminal capture had not ended %s after its files closed", testwait.CleanupShare)
+				case <-time.After(testwait.CleanupShare()):
+					t.Errorf("the terminal capture had not ended %s after its files closed", testwait.CleanupShare())
 				}
 			})
 			go func() { _ = cmd.Wait(); close(waited) }()

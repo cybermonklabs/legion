@@ -9,8 +9,6 @@ import (
 
 const Poll = pace
 
-const Margin = margin
-
 const PastTheRun = 24 * time.Hour
 
 func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read func() (T, bool)) T {
@@ -32,7 +30,7 @@ func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read fun
 }
 
 func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
-	if testDeadline, ok := t.Deadline(); ok {
+	if testDeadline, ok := Deadline(t); ok {
 		if left := time.Until(testDeadline) - spare; left < bound {
 			shared.Watch(t, shared.Bound{Function: "Bounded", End: testDeadline.Add(-spare), EndDescription: shared.DeadlineLess(spare), Caller: packagePrefix})
 			return left

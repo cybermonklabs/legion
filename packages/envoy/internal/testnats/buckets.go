@@ -50,8 +50,11 @@ func sendCreate(t testing.TB, conn *natsgo.Conn, what string, sendWait time.Dura
 
 func sendWithin(t testing.TB, sendWait time.Duration, send func() error) error {
 	bound := sendWait
+	// A send may run on past the shared wait's give-up by createSendWait, or by half the margin
+	// where that is shorter, so it still ends before go test's alarm.
+	past := min(createSendWait, testwait.Margin()/2)
 	if end, bounded := testwait.GiveUpAt(t); bounded {
-		bound = max(min(bound, end.Add(createSendWait).Sub(testwait.Now())), 0)
+		bound = max(min(bound, end.Add(past).Sub(testwait.Now())), 0)
 	}
 	if bound == sendWait && !testwait.Stepped() {
 		return send()
@@ -61,7 +64,7 @@ func sendWithin(t testing.TB, sendWait time.Duration, send func() error) error {
 	if err, ok := testwait.Within(answered, bound); ok {
 		return err
 	}
-	return fmt.Errorf("%w: no answer %s into the send, which ends %s past the shared wait's give-up at the latest", natsgo.ErrTimeout, bound, createSendWait)
+	return fmt.Errorf("%w: no answer %s into the send, which ends %s past the shared wait's give-up at the latest", natsgo.ErrTimeout, bound, past)
 }
 
 func refusalOf(conn *natsgo.Conn, before error, subjects []string) error {

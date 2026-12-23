@@ -34,11 +34,8 @@ import (
 
 func rowDeadline(t *testing.T) time.Time {
 	t.Helper()
-	deadline, bounded := t.Deadline()
-	if !bounded {
-		return time.Time{}
-	}
-	return deadline.Add(-roomWaitMargin)
+	deadline, _ := testwait.GiveUpAt(t)
+	return deadline
 }
 
 func rowWait(t *testing.T) time.Duration {

@@ -16,14 +16,14 @@ import (
 // it is still not reported a short wait after that. A stopped NATS server is not one of these:
 // its shutdown is a fact testnats.Server.stop waits for, up to the moment every wait for a fact
 // gives up.
-const CleanupShare = Margin / 3
+func CleanupShare() time.Duration { return Margin() / 3 }
 
 // UntilGiveUp is how long is left before the moment every wait for a fact gives up: the test
 // binary's deadline less Margin, the clamp Bounded gives. The day passed to it stands for no bound
 // of the wait's own: Bounded answers what is left before that moment when it is sooner, and the
 // day itself where there is no deadline (-timeout 0). It is negative once that moment has passed.
 func UntilGiveUp(t *testing.T) time.Duration {
-	return Bounded(t, 24*time.Hour, Margin)
+	return Bounded(t, 24*time.Hour, Margin())
 }
 
 // NoteGaveUp writes to stderr, at once, that a wait of t gave up at the binary's deadline less
@@ -32,7 +32,7 @@ func UntilGiveUp(t *testing.T) time.Duration {
 // test's log, so this line is what still names the test whose wait gave up. The caller then fails
 // the test with the text that says what it waited for.
 func NoteGaveUp(t *testing.T) {
-	_, _ = fmt.Fprintf(os.Stderr, "testwait: %s: gave up waiting %s before the test binary's deadline\n", t.Name(), Margin)
+	_, _ = fmt.Fprintf(os.Stderr, "testwait: %s: gave up waiting %s before the test binary's deadline\n", t.Name(), Margin())
 }
 
 func HeldBeforeGiveUp(t *testing.T, condition func() bool) bool {
@@ -210,7 +210,7 @@ func EndsByItsDeadline[T any](t *testing.T, meter *StallMeter, what string, star
 	t.Helper()
 	v, ok := Received(t, ch)
 	if !ok {
-		t.Fatalf("%s had not ended %s after it started, past its %s deadline, %s before the test binary's deadline", what, time.Since(start).Round(time.Millisecond), deadline, Margin)
+		t.Fatalf("%s had not ended %s after it started, past its %s deadline, %s before the test binary's deadline", what, time.Since(start).Round(time.Millisecond), deadline, Margin())
 	}
 	OnTimeWithin(t, meter, what, start, deadline, LateSlack)
 	return v

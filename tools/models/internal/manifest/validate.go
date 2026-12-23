@@ -472,7 +472,7 @@ func (v validator) goTests(ctx context.Context, m object, kind string) (set, int
 	}
 	for i, item := range tests {
 		field := fmt.Sprintf("go_tests[%d]", i)
-		test, err := v.fields(item, field, "name module package run", "fuzz tags postgres parallel")
+		test, err := v.fields(item, field, "name module package run", "fuzz tags postgres parallel binary")
 		if err != nil {
 			return nil, 0, err
 		}
@@ -510,6 +510,14 @@ func (v validator) goTests(ctx context.Context, m object, kind string) (set, int
 		if test.has("parallel") {
 			if _, err := strconv.Atoi(number(test, "parallel").String()); !positive(test.get("parallel")) || err != nil {
 				return nil, 0, v.error(field+".parallel", "expected a positive integer")
+			}
+		}
+		if test.has("binary") {
+			if !identPattern.matches(test.get("binary")) {
+				return nil, 0, v.error(field+".binary", "expected an environment variable name")
+			}
+			if test.has("fuzz") {
+				return nil, 0, v.error(field+".binary", "an entry with fuzz builds its test binary with go test -fuzz, so it cannot name a prebuilt one")
 			}
 		}
 		if test.has("fuzz") {

@@ -5045,7 +5045,7 @@ func awaitRoomAppends(t *testing.T, service *Service, room, what string, wait fu
 		return progress{landed: service.appendFigures.batches.Load(), pending: pending, durable: durable}
 	}
 	last, movedAt := read(), time.Now()
-	deadline, bounded := t.Deadline()
+	deadline, bounded := testwait.Deadline(t)
 	check := time.NewTicker(100 * time.Millisecond)
 	defer check.Stop()
 	for {
@@ -5063,8 +5063,8 @@ func awaitRoomAppends(t *testing.T, service *Service, room, what string, wait fu
 			switch {
 			case now.Sub(movedAt) >= appendStall:
 				why = fmt.Sprintf("no append landed in the service for %s", appendStall)
-			case bounded && deadline.Sub(now) < 30*time.Second:
-				why = "the run's deadline is 30 s away"
+			case bounded && deadline.Sub(now) < testwait.Margin():
+				why = fmt.Sprintf("the run's deadline is %s away", testwait.Margin())
 			default:
 				continue
 			}

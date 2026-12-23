@@ -23,6 +23,16 @@ import (
 
 const poolHoldEnv = "STORETEST_POOL_HOLD"
 
+func TestTheHangGuardComesAfterTheReportAndBeforeTheDeadline(t *testing.T) {
+	t.Parallel()
+	for _, margin := range []time.Duration{time.Second, 8750 * time.Millisecond, 10 * time.Second, 30 * time.Second} {
+		past := hangGuardPast(margin)
+		if report := margin / 2; report >= past || past >= margin {
+			t.Errorf("with a %s margin: failure report at %s, hang guard at %s, deadline at %s past the connect end; want them in that order", margin, report, past, margin)
+		}
+	}
+}
+
 type stopsOnFatal struct {
 	*testing.T
 	failed   chan<- string
@@ -137,7 +147,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		defer close(done)
 		Empty(stopsOnFatal{T: t, failed: failed, returned: done})
 	}()
-	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin / 2)))
+	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin() / 2)))
 	defer giveUp.Stop()
 	select {
 	case <-done:
@@ -158,6 +168,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		select {
 		case <-done:
 		case <-guard.C:
+			t.Fatalf("Empty had not returned at the hang guard, %s past the connect end; its goroutine is still running", hangGuardPast(testwait.Margin()))
 		}
 	}
 }
@@ -242,7 +253,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldC
 		defer close(done)
 		Empty(stopsOnFatal{T: t, failed: failure, returned: done})
 	}()
-	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin / 2)))
+	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin() / 2)))
 	defer giveUp.Stop()
 	select {
 	case <-done:
@@ -263,6 +274,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldC
 		select {
 		case <-done:
 		case <-guard.C:
+			t.Fatalf("Empty had not returned after the held connections were released by the hang guard, %s past the connect end; its goroutine is still running", hangGuardPast(testwait.Margin()))
 		}
 	}
 }

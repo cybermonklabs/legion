@@ -104,22 +104,18 @@ func (o *processOutput) deliverReady(line []byte) {
 }
 
 func helperTimeoutArg(t testing.TB) string {
-	if timed, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
-		if deadline, bounded := timed.Deadline(); bounded {
-			remaining := max(time.Until(deadline), time.Millisecond)
-			return "-test.timeout=" + remaining.String()
-		}
+	if deadline, bounded := testwait.Deadline(t); bounded {
+		remaining := max(time.Until(deadline), time.Millisecond)
+		return "-test.timeout=" + remaining.String()
 	}
 	return "-test.timeout=0"
 }
 
 func cleanupBound(t testing.TB) waitEnd {
-	share := testwait.CleanupShare
-	if timed, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
-		if deadline, bounded := timed.Deadline(); bounded {
-			remaining := time.Until(deadline)
-			share = min(share, max(remaining/3, 100*time.Millisecond))
-		}
+	share := testwait.CleanupShare()
+	if deadline, bounded := testwait.Deadline(t); bounded {
+		remaining := time.Until(deadline)
+		share = min(share, max(remaining/3, 100*time.Millisecond))
 	}
 	return waitEnd{end: time.Now().Add(share), bounded: true}
 }

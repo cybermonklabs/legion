@@ -55,6 +55,7 @@ go_test(
         "lean_test.go",
         "limit_test.go",
         "owned_endpoint_test.go",
+        "prebuilt_test.go",
         "quint_test.go",
         "replacement_chain_test.go",
         "replacements_test.go",
@@ -70,9 +71,10 @@ go_test(
         "-test.skip",
         anchored(["TestActualNestedModelCommand"]),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + ["//bazel/go:test2json"],  # keep
     deadline = 120,  # keep
     embed = [":runner"],
+    env = {"MODELS_TEST2JSON": "$(rlocationpath //bazel/go:test2json)"},  # keep
     tools = ["go"],  # keep
     deps = [
         "//packages/envoy/testwait",
@@ -125,6 +127,7 @@ go_test_part(
         "//tests/models:nested_manifest_paths",
     ],
     deadline = 60,
+    env = {},  # keep
     tools = [
         "go",
         "source_tree",

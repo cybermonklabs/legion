@@ -18,6 +18,10 @@ const OMITTED: Record<string, string> = {
     "Operational publication or manual revocation, not a setting; non-null publication requires the project's daemon.",
   "PUT /api/v1/projects/{key}/gated-steps":
     "The daemon publishes its configured steps at boot; config only reads them.",
+  "GET /api/v1/projects/{key}/legion/fence":
+    "Reads the daemon's operational writer fence, not configuration.",
+  "PUT /api/v1/projects/{key}/legion/fence":
+    "The daemon raises its writer fence; config does not manage its epoch.",
   "GET /api/v1/settings/architecture-sources":
     "Cross-project aggregate; config reads each project's sources through the project route.",
   "POST /api/v1/settings/new-issue/_test":
@@ -54,6 +58,8 @@ const OMITTED_V2: Record<string, string> = {
     "Searches related issues without writing a setting.",
   "POST /api/v2/projects/{key}/legion-outages":
     "The daemon's outage report, an operational publication rather than a setting.",
+  "PUT /api/v2/projects/{key}/legion/fence":
+    "The daemon raises its writer fence, an operational publication rather than a setting.",
   "PUT /api/v2/projects/{key}/access":
     "Writes who sees the project, the access record its owners and administrators manage; access control, not a setting.",
   "PUT /api/v2/projects/{key}/access/persons/{email}":

@@ -120,10 +120,10 @@ type Property struct {
 	Depths                                      []string
 }
 type GoTest struct {
-	Name, Module, Package, Run, Fuzz string
-	Tags                             []string
-	Postgres                         bool
-	Parallel                         int
+	Name, Module, Package, Run, Fuzz, Binary string
+	Tags                                     []string
+	Postgres                                 bool
+	Parallel                                 int
 }
 
 type Fault struct{ Name, Patch, Violates, Stage, Timeout string }
@@ -189,7 +189,7 @@ func (m Manifest) Models() []Model {
 			}),
 			GoTests: array(o, "go_tests", func(t object) GoTest {
 				parallel, _ := strconv.Atoi(number(t, "parallel").String())
-				return GoTest{Name: t.text("name"), Module: t.text("module"), Package: t.text("package"), Run: t.text("run"), Fuzz: t.text("fuzz"), Tags: texts(t, "tags"), Postgres: t.get("postgres") == true, Parallel: parallel}
+				return GoTest{Name: t.text("name"), Module: t.text("module"), Package: t.text("package"), Run: t.text("run"), Fuzz: t.text("fuzz"), Binary: t.text("binary"), Tags: texts(t, "tags"), Postgres: t.get("postgres") == true, Parallel: parallel}
 			}),
 			Inputs: array(o, "inputs", func(t object) Input {
 				shards, _ := strconv.Atoi(number(t, "shards").String())

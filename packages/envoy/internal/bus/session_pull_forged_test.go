@@ -39,23 +39,9 @@ func (f *forger) publish(t *testing.T, ctx context.Context, inbox, reply, data s
 	}
 }
 
-const rowWaitMargin = 30 * time.Second
-
 func rowWait(t *testing.T) context.Context {
 	t.Helper()
-	deadline, bounded := t.Deadline()
-	if !bounded {
-		ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
-		t.Cleanup(cancel)
-		return ctx
-	}
-	if time.Until(deadline) <= rowWaitMargin {
-		t.Fatalf("the test binary's deadline leaves %s, not more than rowWaitMargin (%s): raise -timeout",
-			time.Until(deadline).Round(time.Millisecond), rowWaitMargin)
-	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(-rowWaitMargin))
-	t.Cleanup(cancel)
-	return ctx
+	return testwait.Context(t)
 }
 
 func requireSubscribed(t *testing.T, ctx context.Context, pull *SessionPull) {

@@ -1,6 +1,7 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 # gazelle:build_tags e2e
 
@@ -128,6 +129,8 @@ filegroup(
     srcs = ["keyed_generated.go"],
     visibility = ["//packages/contracts:__pkg__"],
 )
+
+workspace_sources(name = "tree")
 
 # Every non-test Go file of this package and of each below it, which holds the files of the client
 # that daemonclient.Read reads from disk: the data of api's tests that hold the client's write

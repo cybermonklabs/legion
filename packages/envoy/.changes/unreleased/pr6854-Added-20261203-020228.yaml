@@ -61,6 +61,11 @@ body: |-
   client (each non-test Go file of `packages/daemon/internal/dispatch`) calls to one `fencewrite`
   walks, and fails on a send of the client it cannot read.
   `keyedwrite` no longer allows `persistSuggestions`, which writes in a transaction of its own.
+
+  The fence model runs its generated-trace replay and planted faults within a 60-second Bazel
+  target. Bazel supplies its model tools and unpatched replay binary; each Go fault still builds
+  its patched source. Envoy's test helpers reserve at most 30 seconds, or a quarter of a short
+  test binary's budget, for cleanup instead of consuming a fixed 30 seconds of every test.
 time: 2026-12-03T02:02:28Z
 custom:
   Issue: pr6854

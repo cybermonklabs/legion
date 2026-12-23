@@ -39,6 +39,7 @@ The validator refuses unknown fields.
 | `go_tests[].tags` | Optional array of Go build tags, each matching `[A-Za-z0-9_.]+`. |
 | `go_tests[].postgres` | Optional `true` for a Go check that needs PostgreSQL. Omit the field otherwise. |
 | `go_tests[].parallel` | Optional positive integer passed to `go test -parallel` for subtests within this check. |
+| `go_tests[].binary` | Optional environment variable name matching `[A-Za-z_][A-Za-z0-9_]*`. Its non-empty value names a prebuilt test binary for the unpatched run. See [Run checks](#run-checks). Not allowed with `fuzz`. |
 | `faults` | Array of planted faults, each with a unique `name`, a unified diff `patch` that applies with `-p1`, and a `violates` property name. |
 | `faults[].stage` | Optional `simulate` or `exhaustive` on a Quint fault, restricted to a stage that checks its property. |
 | `faults[].timeout` | Optional positive Go duration for this fault's TLC run, in place of the `fault` bound. A fault with no TLC run is refused: one in a Lean model, one on a Go property, one that runs only in `simulate`, by its own `stage` or by its property's, and one whose property no depth with `exhaustive` bounds checks. |
@@ -190,6 +191,41 @@ The CPUs the runner may use are the fewest of Go's own count (`GOMAXPROCS`, at m
 Go itself reads the quota of the process's own cgroup alone. On a box whose cgroup root grants 8 of 288 CPUs to the cgroups below it, the airlock's two-minute fuzz with no count, in a scope capped at 24 GiB, started 288 workers, each with its own model process: it reached that cap and its fuzz stage used 797 s of CPU, where 8 workers peaked at 2.6 GB and used 348 s.
 `fuzz` reports the size of the target's corpus in Go's build cache.
 The runner saves new failing inputs next to `--report`, or under the system temporary directory without a report.
+
+An entry's `binary` field names an environment variable.
+When that variable has a non-empty value, the unpatched run uses the test binary at that path instead of building the package.
+When the variable is unset or empty, the runner uses `go test`.
+Every fault still builds its patched tree with `go test`.
+An entry with `fuzz` cannot name a prebuilt binary because fuzzing requires an instrumented build.
+
+The path can be absolute or relative to `$RUNFILES_DIR`, or to `$TEST_SRCDIR` when `$RUNFILES_DIR` is unset or empty.
+This accepts the path Bazel's `$(rlocationpath)` supplies.
+A relative path requires one of those directories.
+Both the binary and test2json must be regular executable files.
+An invalid path gives `NORESULT` naming its variable before the runner copies the tree.
+
+The runner invokes `test2json -t -p <import path> <binary> -test.v=test2json -test.run <run> -test.count=1`.
+An entry with `parallel` also receives `-test.parallel N`.
+The binary runs in its package's directory within the scratch tree.
+`go list` still reads the package's import path.
+For a `run` pattern that is not a list of literal names, the binary's own `-test.list` lists the selected tests.
+The caller must supply a binary built from the intended source files.
+The runner does not verify that correspondence.
+
+Set `MODELS_TEST2JSON` to use a prebuilt test2json, with the same absolute or runfiles-relative path rules.
+Bazel targets can supply `//bazel/go:test2json`.
+When `MODELS_TEST2JSON` is unset or empty, the runner uses `go tool test2json`.
+The Go distribution ships no test2json binary, so the first such call builds it into Go's build cache.
+A non-empty `MODELS_TEST2JSON` that names no executable gives `NORESULT` naming that variable.
+
+The binary receives the environment described above, with `GO_TEST_WRAP=0` and these enclosing Bazel test variables removed:
+
+- `XML_OUTPUT_FILE`, so rules_go cannot overwrite the enclosing test's XML report.
+- `GO_TEST_RUN_FROM_BAZEL`, so rules_go cannot change the working directory to its runfiles.
+- `TEST_TOTAL_SHARDS`, `TEST_SHARD_INDEX` and `TEST_SHARD_STATUS_FILE`, so the enclosing test's shard settings cannot select fewer tests.
+- `TESTBRIDGE_TEST_ONLY` and `TESTBRIDGE_TEST_RUNNER_FAIL_FAST`, so the enclosing test's filter and fail-fast setting do not apply.
+- `TEST_TIMEOUT`, so the enclosing test's whole timeout does not start again when the binary starts.
+
 `build-go` builds each Go test entry in a scratch tree, as `run` does, with the entry's tags, `-trimpath` and `-count=1`, and starts the test binary with `-run '^$'`, so it runs no test. It starts the binary rather than writing it with `-c`: `go test` compiles the test main of a binary it runs without DWARF, and that of a binary `-c` writes with it, and the compile's action ID hashes that choice (`cmd/go/internal/test/test.go` and `cmd/go/internal/work/exec.go` at go1.27.3), so after a `-c` fill every check would compile its test main again. The binary's `TestMain` runs, so `build-go` fails, naming the entry and the binary's output, where a `TestMain` cannot start with what the fill gives it.
 What the binary's environment shares with `run --depth deep`'s check of the entry is `GOWORK` at its tree's own workspace, so both build the same build list, `MODELS_DEPTH=deep`, the `deep` depth's Go inputs, whichever depth then runs, and its `LEGION_MODEL_SEEDS` and `LEGION_MODEL_CASES`, in place of any the caller set; a `ci` run gives the `ci` depth's name, its Go inputs, which leave out the `deep`-only ones, and its seeds and cases instead. Its `LEGION_TEST_MODEL_TRACE_CACHE` is a directory of its own, not the run's. It does not share what `run` adds: `NO_COLOR`, `FORCE_COLOR`, the pinned Quint tools and the Lean executable. `build-go` starts from the caller's environment and names no Lean executable, so a check that needs one still builds but cannot run from this cache alone.
 An entry whose module, package and tags another entry shares is built once.
@@ -277,6 +313,7 @@ An unreported count stays `states=unknown` or `samples=unknown`, not zero.
 A check that did not start a checker omits `time=`.
 A check that uses several checker commands adds their wall times.
 A `go test` row also gives `build=` and `run=`: the time `go test` took to build the test binary, up to the `start` event it prints when the binary starts, and the time the binary ran after that.
+A prebuilt run reports `build=0.0s` and counts the converter command's whole elapsed time as `run=`.
 A row leaves the split out where no binary ran: a build that failed, for which `go` prints a `start` event of its own, and a command the limit stopped before the event. It also leaves it out for a `start` outside the command's own span, which a clock step can produce.
 As each of a model's stages (typecheck, test, simulate, exhaustive, go-tests, build, fuzz, faults) starts and ends, `run` writes a line with a UTC time and the seconds since the model's checks began to standard error, for example `models: stall-notice: stage go-tests ended at 09:10:28.408Z (+300.0s, 298.1s wall)`.
 These lines appear in a CI job log while the stages run.

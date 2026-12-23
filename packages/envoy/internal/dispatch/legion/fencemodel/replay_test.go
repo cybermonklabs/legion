@@ -49,15 +49,7 @@ const (
 func TestTheFenceCodeAgreesWithItsModel(t *testing.T) {
 	t.Parallel()
 	seeds, traces := modelBounds(t)
-	database := storetest.Open(t)
-	for _, table := range []string{
-		`create table fence_model_writes (project_key text not null, epoch bigint not null, primary key (project_key, epoch))`,
-		`create table fence_model_probes (project_key text not null, epoch bigint not null)`,
-	} {
-		if _, err := database.Pool.Exec(t.Context(), table); err != nil {
-			t.Fatalf("create the tables the transactions write: %v", err)
-		}
-	}
+	database := replayDatabase(t)
 	quint := modelreplay.Quint(t)
 	var seen coverage
 	n := 0
@@ -78,9 +70,31 @@ func TestTheFenceCodeAgreesWithItsModel(t *testing.T) {
 		}
 	}
 	if missing := seen.missing(); len(missing) > 0 {
-		t.Fatalf("the traces replayed no %s, so a code that differs there from the model would pass: give the replay more traces or another seed",
+		t.Fatalf("model replay unavailable: the traces replayed no %s, so a code that differs there from the model would pass: give the replay more traces or another seed",
 			strings.Join(missing, ", no "))
 	}
+}
+
+func replayDatabase(t *testing.T) *store.Store {
+	t.Helper()
+	ready := false
+	// storetest.Open ends the test itself, so its setup failures need a marker before the test exits.
+	defer func() {
+		if !ready {
+			t.Log("model replay unavailable: prepare the replay database")
+		}
+	}()
+	database := storetest.Open(t)
+	for _, table := range []string{
+		`create table fence_model_writes (project_key text not null, epoch bigint not null, primary key (project_key, epoch))`,
+		`create table fence_model_probes (project_key text not null, epoch bigint not null)`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), table); err != nil {
+			t.Fatalf("create the tables the transactions write: %v", err)
+		}
+	}
+	ready = true
+	return database
 }
 
 // modelBounds is the replay's seeds and traces per seed: the depth's that the models command
@@ -95,7 +109,7 @@ func modelBounds(t *testing.T) ([]string, int) {
 	if named := os.Getenv("LEGION_MODEL_CASES"); named != "" {
 		count, err := strconv.Atoi(named)
 		if err != nil || count < 1 {
-			t.Fatalf("LEGION_MODEL_CASES %q is no positive count of traces", named)
+			t.Fatalf("model replay unavailable: LEGION_MODEL_CASES %q is no positive count of traces", named)
 		}
 		traces = count
 	}
@@ -216,7 +230,7 @@ func newReplay(t *testing.T, database *store.Store, project string) *replay {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(),
 		`insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project); err != nil {
-		t.Fatalf("seed the project %s: %v", project, err)
+		t.Fatalf("model replay unavailable: seed the project %s: %v", project, err)
 	}
 	r := &replay{
 		t: t, ctx: t.Context(), database: database, project: project,

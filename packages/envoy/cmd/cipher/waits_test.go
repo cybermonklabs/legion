@@ -15,12 +15,13 @@ import (
 // No wait has a span of its own: that would measure how fast the machine runs the process being
 // waited for, not whether the expected fact comes.
 //
-// 30 s is the time a wait that gave up leaves for what must still run before go test's alarm panics
-// the binary: the failing test's cleanups (a kill of what it started, and the wait for it), each
-// later wait of the test, which then fails at once, and the test's report. The alarm prints no
+// The margin is the time a wait that gave up leaves for what must still run before go test's alarm
+// panics the binary: the failing test's cleanups (a kill of what it started, and the wait for it),
+// each later wait of the test, which then fails at once, and the test's report. The alarm prints no
 // running test's log, and without -v a failed subtest's text is printed only once its parent test
-// ends, so a margin those steps outlast loses the text that names the wait. It is testwait's.
-const waitMargin = testwait.Margin
+// ends, so a margin those steps outlast loses the text that names the wait. It is testwait's, and
+// testwait.Margin() says how long it is.
+func waitMargin() time.Duration { return testwait.Margin() }
 
 // waitsGaveUp reports whether the moment every wait for a fact in these tests gives up has passed
 // (testwait.UntilGiveUp). Under -timeout 0 it never has. The prompt job helper has the deadline

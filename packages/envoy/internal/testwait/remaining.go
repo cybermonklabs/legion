@@ -18,7 +18,7 @@ func Remaining(t *testing.T, spare time.Duration) time.Duration {
 	left, err := leftOf(t, spare, "Remaining")
 	if err != nil {
 		began := time.Now()
-		deadline, _ := t.Deadline()
+		deadline, _ := Deadline(t)
 		text := err.Error()
 		_, _ = os.Stderr.WriteString(text + "\n")
 		shared.Fail(t, text, shared.Wait{Began: began, End: deadline.Add(-spare), EndDescription: shared.DeadlineLess(spare)})
@@ -31,7 +31,7 @@ func Left(t *testing.T, spare time.Duration) (time.Duration, error) {
 }
 
 func leftOf(t *testing.T, spare time.Duration, fn string) (time.Duration, error) {
-	deadline, bounded := t.Deadline()
+	deadline, bounded := Deadline(t)
 	if !bounded {
 		return unbounded, nil
 	}
