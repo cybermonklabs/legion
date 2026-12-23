@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 go_library(
     name = "cipherd_lib",
     srcs = [
+        "activation.go",
         "approvals.go",
         "approve.go",
         "boot.go",
@@ -12,6 +13,7 @@ go_library(
         "logs.go",
         "main.go",
         "natscallout_boot.go",
+        "policyaddresses.go",
         "policyconfig.go",
         "policyhead.go",
         "profilescheck.go",
@@ -164,6 +166,7 @@ go_test(
     name = "cipherd_test",
     srcs = [
         "account_powers_test.go",
+        "activation_test.go",
         "airlock_cluster_ranges_test.go",
         "airlock_reread_test.go",
         "airlock_settings_test.go",
