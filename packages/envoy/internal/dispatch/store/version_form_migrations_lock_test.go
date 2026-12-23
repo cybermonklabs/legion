@@ -76,15 +76,16 @@ var previousReleaseLocks = []struct{ table, mode, lockMode string }{
 // another change's migrations.
 // The lock read names the control's ACCESS EXCLUSIVE lock on its table, and the runner, beside the
 // same held locks, queues behind them and gives up after its last attempt, naming the lock and
-// the sessions holding it. A control's store runs under production's Timeout on a fake clock, as
-// TestMigrateBoundsTheWaitForALockAnotherTransactionHolds does: the error's lock and holders are
-// what the lock watch read during a wait, a reading that must land before Postgres ends that wait
-// (watchReadsTheWait says why that keeps production's Timeout), and the runner's pauses between
-// attempts run on the fake, which the test moves past (everyAttemptTimesOut). Each control's store
-// retries under threeAttempts, so its runner gives up after three attempts rather than go on for
-// production's three minutes (pgmigrate.LockTimeoutRetryBudget). It gives up threeAttemptCount waits
-// of LockTimeout after its first wait began, 15 s, and takes no pause on the wall clock; the control
-// fails a runner that gives up sooner.
+// the sessions holding it. A control's store runs under pgmigrate.LockTimeout, 5 s, on a fake
+// clock, as TestMigrateBoundsTheWaitForALockAnotherTransactionHolds does: the error's lock and
+// holders are what the lock watch read during a wait, a reading that must land before Postgres
+// ends that wait, which production's MigrationLockTimeout is too short to hold on a slowed machine
+// (watchReadsTheWait), and the runner's pauses between attempts run on the fake, which the test
+// moves past (everyAttemptTimesOut). Each control's store retries under threeAttempts, so its
+// runner gives up after three attempts rather than go on for production's three minutes
+// (pgmigrate.LockTimeoutRetryBudget). It gives up under its runner's Timeout
+// (Store.migrationLocking), threeAttemptCount waits of it after its first wait began, 15 s, and
+// takes no pause on the wall clock; the control fails a runner that gives up sooner.
 func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -141,7 +142,8 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 			statement := "alter table " + table + " add column lock_control integer"
 			control := controlMigration(t, name, statement)
 			store.locking = threeAttempts
-			fake := underLocking(store, 0)
+			fake := underLocking(store, pgmigrate.LockTimeout)
+			timeout := store.migrationLocking().Timeout
 
 			locks := migrationLocks(t, store, control)
 			for _, lock := range locks {
@@ -187,6 +189,9 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 			if !errors.As(err, &lockTimeout) || lockTimeout.Migration != name {
 				t.Fatalf("the runner beside the held locks answered %v, want a lock timeout of %s", err, name)
 			}
+			if lockTimeout.Timeout != timeout {
+				t.Errorf("the runner gave up under a lock_timeout of %v, want its Timeout, %v", lockTimeout.Timeout, timeout)
+			}
 			wants := []string{
 				fmt.Sprintf("after %d attempts:", threeAttemptCount),
 				"gave up waiting for AccessExclusiveLock on " + table,
@@ -202,9 +207,9 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 					t.Errorf("the runner's error lacks %q: %v", want, err)
 				}
 			}
-			if gaveUp := threeAttemptCount * pgmigrate.LockTimeout; waited < gaveUp {
-				t.Errorf("the runner gave up %s after its first wait for the lock began, on the database's clock, short of %d attempts of the %s lock timeout",
-					waited.Round(time.Millisecond), threeAttemptCount, pgmigrate.LockTimeout)
+			if gaveUp := threeAttemptCount * timeout; waited < gaveUp {
+				t.Errorf("the runner gave up %s after its first wait for the lock began, on the database's clock, short of %d attempts of its %s lock timeout",
+					waited.Round(time.Millisecond), threeAttemptCount, timeout)
 			}
 			if slices.Contains(recordedVersions(t, store), control.Version) {
 				t.Errorf("the runner recorded %s, which gave up", name)

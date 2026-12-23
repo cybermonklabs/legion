@@ -35,11 +35,11 @@ const (
 // that statement's text, else the statement's start, so a finding inside a routine body, an
 // EXECUTE it reads or a ts_stat query names the statement that holds it. Safe is a sequence call
 // that draws no event id: the one pg_catalog.currval read of the latest event id
-// (store.LatestEventID), or a nextval or setval of one plain string literal naming another
-// sequence. A SequenceFunctionNamed finding is nextval or setval named other than as the function
-// a call calls, where no call shows which sequence it draws from. A TextReadingSetting finding is
-// SQL that sets, or may set, one of TextReadingSettings, by its name or by a change whose setting
-// no literal names.
+// (store.LatestEventID), or a nextval or setval of one string literal, plain or cast to regclass
+// (regclassLiteral), naming another sequence. A SequenceFunctionNamed finding is nextval or setval
+// named other than as the function a call calls, where no call shows which sequence it draws from.
+// A TextReadingSetting finding is SQL that sets, or may set, one of TextReadingSettings, by its
+// name or by a change whose setting no literal names.
 type Finding struct {
 	Kind      FindingKind
 	Name      string
@@ -1652,10 +1652,11 @@ var sequenceNameLiteral = func() *regexp.Regexp {
 }()
 
 // otherSequenceLiteral reports a call of Postgres's own nextval or setval, bare or as
-// pg_catalog's, whose sequence is one plain string literal naming a sequence other than
-// events_id_seq: such a call draws no event id. A sequence named any other way (a cast, an
-// expression, a parameter, an OID) is not one the guard can read, and a function of that name in
-// another schema can draw in its body, so neither is safe.
+// pg_catalog's, whose sequence is one string literal, plain or cast to regclass
+// (regclassLiteral), naming a sequence other than events_id_seq: such a call draws no event id. A
+// sequence named any other way (another cast, an expression, a parameter, an OID) is not one the
+// guard can read, and a function of that name in another schema can draw in its body, so neither
+// is safe.
 func otherSequenceLiteral(fields map[string]json.RawMessage, name string) bool {
 	if !functionIs(fields["funcname"], name) && !functionIs(fields["funcname"], "pg_catalog", name) {
 		return false
@@ -1665,6 +1666,9 @@ func otherSequenceLiteral(fields map[string]json.RawMessage, name string) bool {
 		return false
 	}
 	literal, ok := plainStringConstant(args[0])
+	if !ok {
+		literal, ok = regclassLiteral(args[0])
+	}
 	if !ok {
 		return false
 	}
@@ -1689,6 +1693,36 @@ func asciiLower(identifier string) string {
 		}
 		return r
 	}, identifier)
+}
+
+// regclassLiteral is a plain string constant cast to regclass, bare or as pg_catalog's, with no
+// type modifier, array bound or SETOF: the cast runs regclass's input on the literal, as the
+// coercion of a plain literal to nextval's or setval's regclass argument does, so it names the
+// relation the literal alone would. A cast to any other type runs that type's input or cast, which
+// a migration can define. That a bare regclass, or pg_catalog's, is Postgres's own type is the
+// catalog guard's check.
+func regclassLiteral(raw json.RawMessage) (string, bool) {
+	body, ok := namedNode(raw, "TypeCast")
+	if !ok {
+		return "", false
+	}
+	fields, ok := objectFields(body)
+	if !ok {
+		return "", false
+	}
+	typeName, ok := objectFields(fields["typeName"])
+	if !ok {
+		return "", false
+	}
+	if !functionIs(typeName["names"], "regclass") && !functionIs(typeName["names"], "pg_catalog", "regclass") {
+		return "", false
+	}
+	for _, field := range []string{"typmods", "arrayBounds", "setof"} {
+		if _, set := typeName[field]; set {
+			return "", false
+		}
+	}
+	return plainStringConstant(fields["arg"])
 }
 
 // plainStringConstant is a string constant with no cast around it.

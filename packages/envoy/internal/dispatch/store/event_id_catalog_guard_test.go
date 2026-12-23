@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,8 +41,13 @@ import (
 // 21, int4 23, int8 20, typtype b): the grammar maps smallint, integer, int and bigint to them, and
 // the migration guard reads a variable declared with one of those keywords as an integer, so a
 // superuser's domain moved into pg_catalog under one of the names, or the type moved out, changes
-// what the keyword declares. And so is a function in a language other than sql and plpgsql
-// (internal, c, plpython3u, plperlu) that neither initdb made (an oid below 16384,
+// what the keyword declares. So is a type named regclass, in any schema, that is not Postgres's own
+// (pg_type.dat: regclass 2205, typtype b, in pg_catalog), and so is the lack of Postgres's own: the
+// migration guard reads a string literal cast to a bare regclass, or to pg_catalog's, as Postgres's
+// regclass, whose input names the relation the literal names, and a type of that name in a schema
+// placed before pg_catalog, or put in pg_catalog in its place, takes the cast instead and converts
+// it to whatever relation its migration chooses. And so is a function in a language other than sql
+// and plpgsql (internal, c, plpython3u, plperlu) that neither initdb made (an oid below 16384,
 // FirstNormalObjectId) nor an extension owns, in pg_catalog too: the migration guard reads no such
 // body, which can run SQL it computes. It answers one row per offence, and a row also when
 // events.id has no nextval('events_id_seq') default, since the read would then see nothing. It
@@ -113,6 +119,14 @@ const eventIDCatalogOffences = `
 		left join pg_type t on t.typname = want.typname and t.typnamespace = 'pg_catalog'::regnamespace
 	where t.oid is distinct from want.oid or t.typtype is distinct from 'b'
 	union all
+	select n.nspname || '.' || t.typname || ' is a type of regclass''s name that is not Postgres''s own'
+	from pg_type t join pg_namespace n on n.oid = t.typnamespace
+	where t.typname = 'regclass' and not (t.oid = 2205 and n.nspname = 'pg_catalog' and t.typtype = 'b')
+	union all
+	select 'pg_catalog.regclass is not Postgres''s own regclass type'
+	where not exists (select 1 from pg_type
+		where oid = 2205 and typname = 'regclass' and typnamespace = 'pg_catalog'::regnamespace and typtype = 'b')
+	union all
 	select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
 		|| ' is in language ' || l.lanname || ', whose body the migration guard does not read'
 	from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
@@ -168,9 +182,10 @@ func readEventIDCatalogOffences(ctx context.Context, t *testing.T, db *Pool) []s
 // pg_catalog or put in place of Postgres's own, as pg_catalog's (store.LatestEventID names
 // pg_catalog's). The other rows name what the migration guard cannot have read: a function whose
 // SET clause changes how its body reads, one that imitates set_config, pg_reload_conf, lo_export or
-// format, an integer type of pg_catalog that is not Postgres's own, and one in a language other
-// than sql or plpgsql that no extension owns. Each is removed, not excused: the SET clause dropped,
-// the imitation renamed, the type put back, the body rewritten in sql or plpgsql.
+// format, an integer type of pg_catalog that is not Postgres's own, a type named regclass that is
+// not Postgres's own, and one in a language other than sql or plpgsql that no extension owns. Each
+// is removed, not excused: the SET clause dropped, the imitation renamed, the type put back, the
+// body rewritten in sql or plpgsql.
 func TestOnlyTheEventsIDDefaultDrawsFromItsSequence(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -182,12 +197,54 @@ func TestOnlyTheEventsIDDefaultDrawsFromItsSequence(t *testing.T) {
 			"function or type the migration guard cannot have read:\n\t%s\nLet only events.id's default draw from "+
 			"events_id_seq, keep events_id_seq at CACHE 1, INCREMENT 1 and NO CYCLE and events a plain table "+
 			"with no child or partition, define no function of a sequence function's, set_config's, "+
-			"pg_reload_conf's, lo_export's or format's name or code but Postgres's own, and leave pg_catalog's "+
-			"int2, int4 and int8 Postgres's own. Give no function a SET clause "+
-			"of %s, and write "+
+			"pg_reload_conf's, lo_export's or format's name or code but Postgres's own, leave pg_catalog's "+
+			"int2, int4, int8 and regclass Postgres's own, and define no other type named regclass. "+
+			"Give no function a SET clause of %s, and write "+
 			"each function that no extension owns in sql or plpgsql: the safe horizon dates a writer by the "+
 			"RowExclusiveLock its insert takes on events (events/horizon.go), and the migration guard reads "+
 			"each body under PostgreSQL's default settings.", strings.Join(offences, "\n\t"), textReadingSettingNames())
+	}
+}
+
+// The catalog guard refuses a type named regclass that is not Postgres's own. A domain of that
+// name in a schema of its own takes a bare regclass cast, which the migration guard reads as
+// Postgres's, under a search path that puts the schema before pg_catalog; the fixture checks that
+// it does, so the refusal is of a shadow that works.
+func TestTheCatalogGuardRefusesATypeThatShadowsRegclass(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	ctx := context.Background()
+	for _, sql := range []string{
+		`create schema regclass_shadow`,
+		`create domain regclass_shadow.regclass as pg_catalog.regclass`,
+	} {
+		if _, err := store.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `set local search_path = regclass_shadow, pg_catalog`); err != nil {
+		t.Fatal(err)
+	}
+	var castTo uint32
+	if err := tx.QueryRow(ctx, `select pg_typeof('pg_class'::regclass)::oid`).Scan(&castTo); err != nil {
+		t.Fatal(err)
+	}
+	if castTo == 2205 {
+		t.Fatalf("a bare regclass cast names Postgres's own regclass (oid 2205) under the search path regclass_shadow, pg_catalog: the fixture shadows nothing")
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	offences := readEventIDCatalogOffences(ctx, t, store.Pool)
+	if !slices.ContainsFunc(offences, func(offence string) bool {
+		return strings.HasPrefix(offence, "regclass_shadow.regclass is a type of regclass's name")
+	}) {
+		t.Fatalf("the catalog guard answered %q over a domain regclass_shadow.regclass, want it named", offences)
 	}
 }
 
