@@ -355,6 +355,35 @@ private theorem noSilentDischarge {merge : OpaqueMerge.State} (pair : SilencePai
     change (world (pair.bad.state n)).daemon.personWaits 0 = some ask at seen
     rw [saved.2.2.2] at seen; cases seen
 
+theorem SilencePair.goodDeadlineTrigger {merge : OpaqueMerge.State} (pair : SilencePair merge) :
+    (world (pair.good.state 10)).dispatch.obligations 9 = some owed ∧
+    (world (pair.good.state 10)).currentArchitect owed.key 3 ∧
+    owed.deadline ≤ (timed (pair.good.state 10)).now ∧
+    (world (pair.good.state 10)).dispatch.decided 9 = none ∧
+    ¬ AlreadyRetained pair.good (project pair.good (silenceScript false)) 10 9 owed := by
+  have found := (pair.states 10 (by decide)).1
+  refine ⟨(by rw [found]; rfl), (by rw [found]; exact ⟨rfl, rfl⟩),
+    (by rw [found]; exact Nat.le_refl 1), (by rw [found]; rfl), ?_⟩
+  rintro ⟨m, earlier, _, retained, _⟩
+  simp only [project, (pair.labels m).1] at retained
+  split_silence_sample m <;> first | omega | cases retained
+
+theorem SilencePair.badDeadlineTrigger {merge : OpaqueMerge.State} (pair : SilencePair merge) :
+    (world (pair.bad.state 10)).dispatch.obligations 9 = some owed ∧
+    (world (pair.bad.state 10)).currentArchitect owed.key 3 ∧
+    owed.deadline ≤ (timed (pair.bad.state 10)).now ∧
+    (world (pair.bad.state 10)).dispatch.decided 9 = none ∧
+    ¬ AlreadyRetained pair.bad (project pair.bad (silenceScript true)) 10 9 owed := by
+  have found := (pair.states 10 (by decide)).2.1
+  refine ⟨(by rw [found]; rfl), (by rw [found]; exact ⟨rfl, rfl⟩),
+    (by rw [found]; exact Nat.le_refl 1), (by rw [found]; rfl), ?_⟩
+  rintro ⟨m, _, _, retained, _⟩
+  rw [noRetained pair] at retained
+  cases retained
+
+#print axioms SilencePair.goodDeadlineTrigger
+#print axioms SilencePair.badDeadlineTrigger
+
 /-- The original replaces the exact nudged architect; the mutant retains
 that live owner forever without deciding, retaining work, or acquiring a wait. -/
 theorem matchedSilentReplacement (merge : OpaqueMerge.State) :
