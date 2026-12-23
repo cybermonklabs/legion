@@ -1,0 +1,168 @@
+# shellcheck shell=bash disable=SC2154
+
+architect_a2_instructions() {
+  cat >"$work/instructions.md" <<'EOF'
+# Single-node A2 acceptance
+
+Work only on the test issue and the branch Legion or your brief names. Make only the change the issue specifies.
+
+For the implementer's checkout, use the issue's branch as `ref`, and `legion/<issue-key>.overlay` as `base`. The fixture puts its role overlay only on that separate base. The implementer still opens its pull request against `main`.
+Architect: use task ID `build`. It has one planned step, the implementer. The implementer may begin once you request the session, but its brief must tell it to wait to report until `$LEGION_E2E_RUN/architect-a2-implementer-release` exists. Include `e1-implementer-handle-proof` in the brief so the driver can identify the handle on the session transcript. Open the PR through the implementer, not from your pane. Once its report passes, bind the pull request. Request one retro and one merger. Pass the pull request to the merger and give it the exact head and base. Set the merger brief to wait for `$LEGION_E2E_RUN/architect-a2-check-release` before recording the after-merge result.
+
+The driver releases the check after observing your verified close refused twice: once with the bound PR open (before requesting the merger), and once after Dispatch records the merge while the check is still pending. After each attempt, if the check is still pending, declare a wait for new owed items. Complete every opened owed item and close only when Dispatch says the basis holds.
+
+Implementer and merger: a release file is a signal from the driver, not an agreed check. Wait for it before making the gated report or recording the agreed result. The driver will create it from the evidence it sees; leave the file alone.
+EOF
+}
+
+architect_a2_operator() {
+  env -u AGENT_SECRETS_URL -u DISPATCH_TOKEN -u DISPATCH_TOKEN_BROKER -u DISPATCH_BROKER_TOKEN_FILE \
+    -u DISPATCH_BROKER_DPOP_KEY_FILE DISPATCH_URL="$dispatch_base" \
+    DISPATCH_TOKEN_FILE="$work/architect-a2-operator-token" DISPATCH_SESSION_ID=staging-run-probe \
+    ENVOY_CONFIG_FILE="$work/dispatch-operator.envoy.json" \
+    bun "$source_root/packages/envoy-client/bin/dispatch.ts" "$@"
+}
+
+architect_a2_read() {
+  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-human-header" "$dispatch_base/api/v2/$1"
+}
+
+architect_a2_approve() {
+  local id=$1
+  dispatch_human POST "artifacts/$id/versions/1/reviews" '{"state":"approved"}' | jq -e '.state == "approved"' >/dev/null
+}
+
+architect_a2_setup() {
+  local request status
+  (umask 077 && dispatch_human POST me/agent-tokens '{"name":"architect-a2 setup","scopes":["person"]}' |
+    jq -er .token >"$work/architect-a2-operator-token")
+  if ! architect_a2_operator project-update --project "$project" --default-mode a2 >"$evidence/project-default-mode.txt" 2>&1; then
+    if ! "$kit/legion" engine view --help >/dev/null 2>&1; then
+      printf 'UNKNOWN architect-a2: source lacks the Legion engine fact surface\n'
+    fi
+    fail "could not set the rig's default mode to a2 (project-default-mode.txt)"
+  fi
+  request=$(jq -cn --arg id "$(uuidgen)" \
+    '{request_id:$id,run_epoch:0,mode_epoch:0,expected_revision:0,authority_epoch:null,base_refs:["main"]}')
+  status=$(curl -sS --max-time 20 -o "$evidence/protected-bases.json" -w '%{http_code}' \
+    -H "@$work/dispatch-human-header" -H 'Content-Type: application/json' -X PUT --data "$request" \
+    "$dispatch_base/api/v2/repositories/$repo/protected-bases")
+  [[ $status == 2* ]] || fail "could not set main as the protected base (HTTP $status, protected-bases.json)"
+}
+
+architect_a2_overlay() {
+  local branch="legion/$issue.overlay" head
+  head=$(timeout 120 gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)
+  timeout 120 gh api -X POST "repos/$repo/git/refs" -f "ref=refs/heads/$branch" -f "sha=$head" >/dev/null
+  runner track-branch --name "$branch" >/dev/null
+  timeout 120 gh api -X PUT "repos/$repo/contents/.legion/roles/implementer.md" \
+    -f "branch=$branch" -f 'message=Add the fixture role overlay' \
+    -f "content=$(printf '%s\n' 'Include e1-implementer-base-overlay in the report summary.' | base64 -w0)" >/dev/null
+}
+
+architect_a2_records() {
+  architect_a2_read "issues/$issue/work-record" >"$run_dir/work-record.json.new" &&
+    mv "$run_dir/work-record.json.new" "$run_dir/work-record.json"
+}
+
+architect_a2_events() {
+  env "${dispatch_broker_daemon_env[@]}" "$kit/legion" engine events --config "$work/legion.yaml" \
+    --project "$project" --after 0 >"$run_dir/engine-page.json.new" &&
+    jq -e --arg issue "$issue" '.events | select(length < 500) | map(select(.issue_key == $issue))' "$run_dir/engine-page.json.new" \
+      >"$run_dir/engine-events.json.new" && mv "$run_dir/engine-events.json.new" "$run_dir/engine-events.json"
+}
+
+architect_a2_open_handle() {
+  architect_a2_records && jq -er '
+    select(any(.session_facts[]; .role == "architect" and .state == "waiting")) |
+    [.session_requests[] | select(.role == "implementer" and .state == "open" and .current_attempt != null)] |
+    select(length == 1) | .[0].runtime_handle | strings' "$run_dir/work-record.json" >"$run_dir/implementer-handle"
+}
+
+architect_a2_check_still_pending() {
+  architect_a2_records && architect_a2_events &&
+    jq -e 'any(.finalized[]; .outcome == "merged" and .protected_base)' "$run_dir/work-record.json" >/dev/null &&
+    jq -e '([.[] | select(.type == "pull_request.finalized") | .event_seq] | last) as $merged |
+      $merged != null and any(.[]; .type == "request.answered" and .payload.reason == "close_basis_unmet" and
+        .event_seq > $merged and any(.payload.result.unmet[]; .condition == "after_merge") and
+        all(.payload.result.unmet[]; .condition != "delivery"))' "$run_dir/engine-events.json" >/dev/null
+}
+
+architect_a2_judge() {
+  jq -ner --arg repo "$repo" --slurpfile record "$run_dir/work-record.json" \
+    --slurpfile events "$run_dir/engine-events.json" --slurpfile architect_events "$1" \
+    -f "$root/scripts/e2e/lib/architect-a2.jq"
+}
+
+architect_a2_receipts() {
+  local pull merged head tested session
+  read -r pull merged < <(jq -er '.finalized[] | select(.outcome == "merged" and .protected_base and .in_delivery_set) |
+    [.number, .merged_commit] | @tsv' "$run_dir/work-record.json")
+  session=$(jq -er '[.session_facts[] | select(.role == "merger" and .state == "running") | .session_id] | unique |
+    select(length == 1) | .[0] | strings' "$run_dir/work-record.json")
+  dispatch_get "issues/$issue/results" >"$run_dir/results.json"
+  tested=$(jq -er --arg session "$session" '[.checks[] | select(.when == "after_merge" and .pass_stands.answer == "yes") |
+    .results[] | select(.session == $session and .verdict == "pass" and .retracted == null and .not_counted == null) |
+    .commit_sha] | select(length == 1) | .[0]' "$run_dir/results.json")
+  timeout 120 gh api "repos/$repo/pulls/$pull" >"$run_dir/merged-pr.json"
+  head=$(jq -er --arg merged "$merged" --arg merger "$implement_app_login" '
+    select(.merged and .base.ref == "main" and .merge_commit_sha == $merged and .merged_by.login == $merger) | .head.sha' \
+    "$run_dir/merged-pr.json")
+  timeout 120 gh api "repos/$repo/commits/$head/check-runs?check_name=gate&per_page=100" >"$run_dir/gate.json"
+  jq -e --slurpfile pr "$run_dir/merged-pr.json" '
+    any(.check_runs[]; .name == "gate" and .conclusion == "success" and (.completed_at | type == "string") and
+      .completed_at <= $pr[0].merged_at)' "$run_dir/gate.json" >/dev/null
+  timeout 120 gh api "repos/$repo/compare/$merged...$tested" --jq .status >"$run_dir/tested-merge-ancestry"
+  [[ $(<"$run_dir/tested-merge-ancestry") =~ ^(identical|ahead)$ ]] || fail "check ran at a commit without the merge"
+  timeout 120 gh api "repos/$repo/contents/runs/$issue/build.txt?ref=$tested" --jq .content |
+    base64 -d >"$run_dir/tested-build.txt"
+  cmp "$run_dir/tested-build.txt" <(printf '%s\n' "$issue")
+}
+
+run_architect_a2() {
+  local id handle name
+  printf '%s\n' '# One delivered change' '' "Add \`runs/<issue-key>/build.txt\` with the issue key as its only line." >"$work/spec.md"
+  cat >"$work/plan.md" <<'EOF'
+:::plan_task{#build steps="implementer" merges="true"}
+Add `runs/{{ISSUE}}/build.txt` with the issue key as its only line. Open a pull request to `main` and return its URL and head with your report.
+:::
+EOF
+  cat >"$work/verification.md" <<'EOF'
+# Verification
+
+:::check{#file-on-main run="Read runs/{{ISSUE}}/build.txt at the exact default branch commit you tested." when="after_merge"}
+The file holds exactly the issue key {{ISSUE}} and the tested commit contains the merge.
+:::
+EOF
+  new_run architect-a2 "$work/spec.md" "$work/plan.md" "$work/verification.md"
+  dispatch_get "issues/$issue/artifacts" >"$run_dir/artifacts.json"
+  for name in spec.md verification.md; do
+    id=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .id' "$run_dir/artifacts.json")
+    architect_a2_approve "$id"
+  done
+  architect_a2_overlay
+  runner start >/dev/null
+  runner watch --until-role architect --timeout 600 >/dev/null
+  until_true 600 "the architect to open one implementer handle" architect_a2_open_handle
+  handle=$(<"$run_dir/implementer-handle")
+  "$kit/legion" runtime resolve --config "$work/legion.yaml" --handle "$handle" >"$run_dir/runtime-resolve.txt"
+  grep -Fq e1-implementer-handle-proof "$run_dir/runtime-resolve.txt" || fail "resolved prompt lost the implementer brief"
+  grep -Fq "$repo" "$run_dir/runtime-resolve.txt" || fail "resolved handle lost its checkout repository"
+  daemon_state >"$run_dir/state-with-implementer.json"
+  : >"$work/architect-a2-implementer-release"
+  until_true 1800 "the protected merge and the second refused close" architect_a2_check_still_pending
+  : >"$work/architect-a2-check-release"
+  runner watch --until 'done' --timeout 1800 >"$run_dir/done.json"
+  runner capture --label end >/dev/null
+  architect_a2_records
+  architect_a2_events
+  architect_a2_receipts
+  jq '[.[] | select(.type != "work.task_terminal")]' "$run_dir/snapshots/end/events.json" >"$run_dir/without-task-terminal.json"
+  if architect_a2_judge "$run_dir/without-task-terminal.json" >"$run_dir/judge-control.txt" 2>&1; then
+    fail "the judge passed with the terminal event removed"
+  fi
+  grep -Fq 'build did not record exactly one done transition' "$run_dir/judge-control.txt" ||
+    fail "the judge failed its planted control for the wrong reason (judge-control.txt)"
+  architect_a2_judge "$run_dir/snapshots/end/events.json" >"$run_dir/judge.txt"
+  cat "$run_dir/judge.txt"
+}
