@@ -342,7 +342,7 @@ func shapeRules() []shapeRule {
 			},
 		},
 		{
-			name: "list-envelope", rule: "R1.4: every list answers {items, total, limit, offset} and takes limit and offset within declared bounds",
+			name: "list-envelope", rule: "R1.4: every list answers {items, total, limit, offset} and takes limit and offset within declared bounds; the global board-ranked Issues list also continues by cursor",
 			faults: func(route apiRoute, _ shapeTable) []string {
 				fields := queryFieldsOf(route)
 				_, limit := fields["limit"]
@@ -363,7 +363,13 @@ func shapeRules() []shapeRule {
 				case !list && route.Method == http.MethodGet && isListEnvelope(route.Shape.Response):
 					faults = append(faults, "a read of no list answering an envelope")
 				}
-				for _, key := range []string{"cursor", "page", "per_page", "page_size"} {
+				if _, cursor := fields["cursor"]; cursor {
+					_, nextCursor := shapeMembersOf(reflect.TypeOf(route.Shape.Response))["next_cursor"]
+					if !list || route.Pattern != "/api/v2/issues" || !nextCursor {
+						faults = append(faults, "only the global Issues list declares cursor with its next_cursor answer")
+					}
+				}
+				for _, key := range []string{"page", "per_page", "page_size"} {
 					if _, named := fields[key]; named {
 						faults = append(faults, "pages by "+key+", not limit and offset")
 					}

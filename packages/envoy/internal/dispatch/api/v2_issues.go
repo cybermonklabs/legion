@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -264,7 +265,8 @@ type issueListV2Query struct {
 	Project []string `query:"project"`
 	// Ref keeps the issues an issue reference names (issueRefKeys), which GET
 	// /api/v1/issues/resolve answered the one key of.
-	Ref *string `query:"ref"`
+	Ref    *string `query:"ref"`
+	Cursor string  `query:"cursor"`
 }
 
 // projectIssuesV2Query is GET /api/v2/projects/{key}/issues's query.
@@ -629,6 +631,27 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[issueListV2Query](r)
+	viewer, held := viewerFrom(r.Context())
+	if !held {
+		s.writeHandlerError(w, r, errNoRequestViewer)
+		return
+	}
+	collection := issueCollectionRead{
+		viewer: viewer,
+		keyset: query.Sort.Field == issuelist.SortRank && !query.Sort.Descending && query.Offset == 0 && query.RouteStatus == "",
+	}
+	if query.Cursor != "" {
+		if !collection.keyset {
+			writeError(w, r, apicode.InvalidQuery, "cursor requires sort=rank without a nonzero offset or route_status")
+			return
+		}
+		after, err := decodeIssueRankCursor(query.Cursor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		collection.after = after
+	}
 	projects := make([]string, 0, len(query.Project))
 	for _, project := range query.Project {
 		projects = append(projects, strings.TrimSpace(project))
@@ -642,7 +665,7 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		}
 		keys = named
 	}
-	s.answerIssueListV2(w, r, projects, keys, query.issueFiltersV2)
+	s.answerIssueListV2(w, r, projects, keys, query.issueFiltersV2, &collection)
 }
 
 // listProjectIssuesV2 answers GET /api/v2/projects/{key}/issues: the rows GET
@@ -656,14 +679,16 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueListV2(w, r, []string{key}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2)
+	s.answerIssueListV2(w, r, []string{key}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2, nil)
 }
 
 // answerIssueListV2 answers one page of the issues of projects - every project where it names
 // none - that filters keep, and of keys alone where keys is not nil (ref=), through the statement
 // /api/v1 runs with the filters of /api/v2 (issueListFiltersV2). The caller has already been held
 // to a credential that resolves.
-func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, projects, keys []string, filters issueFiltersV2) {
+func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, projects, keys []string, filters issueFiltersV2, collection *issueCollectionRead) {
+	scoped := collection.scoped()
+	keyset := collection != nil && collection.keyset
 	login := ""
 	if filters.Pinned {
 		actor, ok := s.actingPerson(w, r)
@@ -717,7 +742,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	inSQL := routeStatus == ""
 	// The project route carries its project in the path, and ref= supplies keys outside the
 	// query's membership filter. Neither can use the single-priority statement.
-	if inSQL && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
+	if inSQL && !scoped && !keyset && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
 		// The decoder records only the keys the request gave, including false and empty values.
 		decoded, _ := decodedV2(r)
 		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
@@ -732,6 +757,10 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		}
 	}
 	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+	if scoped {
+		// Stored resolutions can come from an ancestor outside the viewer's projects.
+		source = listingWalk
+	}
 	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
 	var listed *routeRoster
 	var argument []byte
@@ -742,7 +771,11 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 			arguments[0] = projects[0]
 		}
 		var ok bool
-		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV2[filters.Sort.Descending][scope], filters.Pinned, true, source, routeStatus); !ok {
+		texts := rankListingsV2[filters.Sort.Descending][scope]
+		if keyset && collection.after != nil {
+			texts = rankListingsAfterV2[scope]
+		}
+		if listQuery, listed, argument, ok = s.rankListing(w, r, texts, filters.Pinned, true, source, routeStatus); !ok {
 			return
 		}
 		if listed != nil { // the page is cut in SQL with the filter (rankListing)
@@ -752,18 +785,36 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		listQuery = reverseStatusListingsV2.query(filters.Pinned, inSQL, source)
 	}
 	if inSQL {
-		arguments = append(arguments, filters.Limit, filters.Offset)
+		limit := filters.Limit
+		if keyset {
+			limit++
+		}
+		arguments = append(arguments, limit, filters.Offset)
 	}
 	if argument != nil {
 		arguments = append(arguments, argument)
+	}
+	if keyset && collection.after != nil {
+		after := collection.after
+		arguments = append(arguments, after.Rank, after.CreatedAt, after.Key)
+	}
+	if scoped {
+		arguments = append(arguments, access.VisibilityArgument(collection.viewer))
+		listQuery = scopedIssueCollection(listQuery, len(arguments))
 	}
 	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
 	if !ok {
 		return
 	}
+	if scoped {
+		if err := visibleIssueSummaryLinks(r.Context(), s.deps.Store.Pool, issues); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if inSQL {
 		s.shapeComponentsReasons(r, issues)
-		WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
+		WriteJSON(w, http.StatusOK, issueCollectionAnswer(issues, total, filters.pageQuery, keyset))
 		return
 	}
 	answer := pageOf(issues, filters.pageQuery)

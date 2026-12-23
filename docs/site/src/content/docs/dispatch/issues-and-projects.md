@@ -10,8 +10,8 @@ as `CORE`, and its issues are numbered under it: `CORE-1`, `CORE-2`.
 
 ## Issues across projects
 
-Open **Issues** in the sidebar to see open issues from across your projects in board order.
-The table shows up to the first 100 open issues. Select an issue's key or title to open it.
+Open **Issues** in the sidebar to see open issues from projects you can read, in board order.
+Scroll down or select **Show more** to load the next page. Select an issue's key or title to open it.
 
 ## Projects
 

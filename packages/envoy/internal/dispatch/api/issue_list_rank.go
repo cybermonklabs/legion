@@ -1,11 +1,21 @@
 package api
 
 import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // rankScope is the project scope of a listing in the one board order, which picks its text: every
@@ -41,8 +51,8 @@ var (
 	// rankListingsV1 are /api/v1's texts in the one board order, by scope: each scope before
 	// rankScopeProjects, since /api/v1 names one project at most.
 	rankListingsV1 = [rankScopeProjects]rankListingTexts{
-		rankScopeAll:        rankListingTextsOf(false, rankArmAllV1, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), true),
-		rankScopeOneProject: rankListingTextsOf(false, rankArmOne, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), true),
+		rankScopeAll:        rankListingTextsOf(false, rankArmAllV1, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), true, false),
+		rankScopeOneProject: rankListingTextsOf(false, rankArmOne, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), true, false),
 	}
 	// rankListingsV2 are /api/v2's texts in the one board order, by whether they read it
 	// descending, then by scope.
@@ -52,16 +62,24 @@ var (
 			order := issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank, Descending: descending})
 			var scoped [rankScopeProjects + 1]rankListingTexts
 			for scope, arm := range [rankScopeProjects + 1]string{rankScopeAll: rankArmAllV2, rankScopeOneProject: rankArmOne, rankScopeProjects: rankArmProjects} {
-				scoped[scope] = rankListingTextsOf(true, arm, order, true)
+				scoped[scope] = rankListingTextsOf(true, arm, order, true, false)
 			}
 			texts[descending] = scoped
 		}
 		return texts
 	}()
+	rankListingsAfterV2 = func() [rankScopeProjects + 1]rankListingTexts {
+		order := issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank})
+		var scoped [rankScopeProjects + 1]rankListingTexts
+		for scope, arm := range [rankScopeProjects + 1]string{rankArmAllV2, rankArmOne, rankArmProjects} {
+			scoped[scope] = rankListingTextsOf(true, arm, order, true, true)
+		}
+		return scoped
+	}()
 	// reverseStatusListingsV2 are /api/v2's texts for sort=-status: every term of the status order
 	// reversed, in main's terms, so the read with no sort and this one list ties as mirror images.
 	reverseStatusListingsV2 = rankListingTextsOf(true, issueListProjectFilterV2,
-		issueStatusCase+` desc, i.rank desc, i.created_at desc, i.key desc`, false)
+		issueStatusCase+` desc, i.rank desc, i.created_at desc, i.key desc`, false, false)
 )
 
 // rankScopeOf is the scope of a listing that names projects.
@@ -75,7 +93,7 @@ func rankScopeOf(projects int) rankScope {
 // filter is a test of each row behind OFFSET 0, so a generic plan, which multiplies the unknown
 // selectivities of those filters down to one row, still reads the order's index into the page's
 // limit instead of sorting every issue.
-func rankListingTextsOf(v2 bool, arm, order string, indexed bool) rankListingTexts {
+func rankListingTextsOf(v2 bool, arm, order string, indexed, after bool) rankListingTexts {
 	filters, projectArm, parameters := issueListFilters, issueListProjectFilter, issueListFiltersParameters
 	if v2 {
 		filters, projectArm, parameters = issueListFiltersV2, issueListProjectFilterV2, issueListFiltersV2Parameters
@@ -96,6 +114,13 @@ func rankListingTextsOf(v2 bool, arm, order string, indexed bool) rankListingTex
 		if indexed && paged && source != listingAtCut {
 			pageFilters = "where " + arm + " and exists (select 1 " +
 				strings.Replace(filters, "where "+arm, "where true", 1) + " offset 0)"
+			if after {
+				first := parameters + 3
+				if pinned {
+					first++
+				}
+				pageFilters += fmt.Sprintf(` and (i.rank, i.created_at, i.key collate "C") > ($%d::text, $%d::timestamptz, $%d::text)`, first, first+1, first+2)
+			}
 		}
 		return orderedIssueListingQuery(filters, priorityTerms, parameters, pinned, paged, true, source, order, pageFilters)
 	}
@@ -105,7 +130,7 @@ func rankListingTextsOf(v2 bool, arm, order string, indexed bool) rankListingTex
 	texts := rankListingTexts{present: listingTexts{
 		walk: shapes(listingWalk, false), stored: shapes(listingStored, false), resolved: shapes(listingResolved, false),
 	}}
-	if indexed {
+	if indexed && !after {
 		texts.routed = listingTexts{walk: shapes(listingWalk, true), stored: shapes(listingStored, true), resolved: shapes(listingResolved, true)}
 	}
 	if !v2 {
@@ -173,4 +198,112 @@ func (texts rankListingTexts) query(pinned, paged bool, source issueListingSourc
 		return texts.atCut
 	}
 	return texts.present.selectText(pinned, paged, source)
+}
+
+type issueRankCursor struct {
+	Rank      string    `json:"rank"`
+	CreatedAt time.Time `json:"created_at"`
+	Key       string    `json:"key"`
+}
+
+func decodeIssueRankCursor(value string) (*issueRankCursor, error) {
+	refusal := errorf(apicode.InvalidQuery, "cursor must be a next_cursor from an ascending board-ranked issues page")
+	if len(value) > 4096 {
+		return nil, refusal
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil {
+		return nil, refusal
+	}
+	var cursor issueRankCursor
+	if err := json.Unmarshal(raw, &cursor); err != nil || cursor.CreatedAt.IsZero() ||
+		cursor.Rank == "" || cursor.Key == "" || !text.Storable(cursor.Rank) || !text.Storable(cursor.Key) {
+		return nil, refusal
+	}
+	return &cursor, nil
+}
+
+type issueCollectionPage struct {
+	page[displaymodel.IssueSummary]
+	NextCursor string `json:"next_cursor,omitempty"`
+}
+
+type issueCollectionRead struct {
+	viewer model.Viewer
+	keyset bool
+	after  *issueRankCursor
+}
+
+func (r *issueCollectionRead) scoped() bool {
+	return r != nil && !viewerSeesEveryRow(r.viewer)
+}
+
+// scopedIssueCollection applies the issue-detail project predicate to the project of each
+// issue already in the query. Both the index walk and all counts read the same visible relation.
+func scopedIssueCollection(query string, parameter int) string {
+	visibility := access.ProjectClause("visible.project_key", fmt.Sprintf("$%d", parameter))
+	return strings.Replace(query, "with recursive ", `with recursive issues as not materialized (
+		select visible.*, visible.ctid from public.issues visible where `+visibility+`
+	), `, 1)
+}
+
+func visibleIssueSummaryLinks(ctx context.Context, q store.Queryer, issues []displaymodel.IssueSummary) error {
+	var keys []string
+	for i := range issues {
+		row := &issues[i]
+		keys = append(keys, row.BlockedBy...)
+		if row.Parent != nil {
+			keys = append(keys, *row.Parent)
+		}
+		if row.PriorityFrom != nil {
+			keys = append(keys, *row.PriorityFrom)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	seen, err := seenIssueKeys(ctx, q, keys)
+	if err != nil {
+		return err
+	}
+	visible := make(map[string]bool, len(seen))
+	for _, key := range seen {
+		visible[key] = true
+	}
+	keep := func(keys []string) []string {
+		out := keys[:0]
+		for _, key := range keys {
+			if visible[key] {
+				out = append(out, key)
+			}
+		}
+		return out
+	}
+	for i := range issues {
+		row := &issues[i]
+		row.BlockedBy = keep(row.BlockedBy)
+		row.Needs = row.BlockedBy
+		if row.Parent != nil && !visible[*row.Parent] {
+			row.Parent = nil
+		}
+		if row.PriorityFrom != nil && !visible[*row.PriorityFrom] {
+			row.PriorityFrom = nil
+			row.ResolvedPriority = row.Priority
+		}
+	}
+	return nil
+}
+
+func issueCollectionAnswer(issues []displaymodel.IssueSummary, total int, requested pageQuery, keyset bool) issueCollectionPage {
+	next := ""
+	if keyset && len(issues) > requested.Limit {
+		issues = issues[:requested.Limit]
+		last := issues[len(issues)-1]
+		bits, err := json.Marshal(issueRankCursor{Rank: last.Rank, CreatedAt: last.CreatedAt.UTC(), Key: last.Key})
+		if err != nil {
+			panic("encode board-ranked issues cursor: " + err.Error())
+		}
+		next = base64.RawURLEncoding.EncodeToString(bits)
+	}
+	return issueCollectionPage{page: newPage(issues, total, requested), NextCursor: next}
 }

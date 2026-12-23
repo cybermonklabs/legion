@@ -57,11 +57,14 @@ test("a restricted member's ranked Issues pages and totals include only their pr
   await createProject({ key: "AA", name: "Alpha" });
   await createProject({ key: "BB", name: "Beta" });
   await createProject({ key: "CC", name: "Private project" });
+  await createProject({ key: "DD", name: "Unlisted public project" });
   const first = await createIssue({ project: "AA", title: "Visible first" });
   const second = await createIssue({ project: "BB", title: "Visible second" });
   const closed = await createIssue({ project: "AA", title: "Already closed" });
   await patchIssue(closed.key, { status: "done" });
   const hidden = await createIssue({ project: "CC", title: "Unseen private work" });
+  const unlisted = await createIssue({ project: "DD", title: "Unlisted public work" });
+  await patchIssue(first.key, { blocked_by: [hidden.key] });
   await sql(
     "update projects set owner = 'alice', visibility = 'private' where key = 'CC'",
     "insert into people (email, member_kind) values ('bob', 'restricted') on conflict (email) do update set member_kind = excluded.member_kind",
@@ -73,6 +76,7 @@ test("a restricted member's ranked Issues pages and totals include only their pr
   const context = await asUser(browser, "bob", { viewport: { width: 1440, height: 900 } });
   try {
     expect((await context.request.get(`/api/v2/issues/${hidden.key}`)).status()).toBe(404);
+    expect((await context.request.get(`/api/v2/issues/${unlisted.key}`)).status()).toBe(404);
     const read = async (cursor?: string) => {
       const response = await context.request.get("/api/v2/issues", {
         params: { limit: 1, open: true, sort: "rank", ...(cursor === undefined ? {} : { cursor }) },
@@ -84,21 +88,76 @@ test("a restricted member's ranked Issues pages and totals include only their pr
     expect(pageOne.items.map((issue: { key: string }) => issue.key)).toEqual([first.key]);
     expect(pageOne.total).toBe(2);
     expect(pageOne.next_cursor).toEqual(expect.any(String));
+    expect(pageOne.items[0].blocked_by).toEqual([]);
+    const refused = await context.request.get("/api/v2/issues", {
+      params: { cursor: pageOne.next_cursor, limit: 1, offset: 1, open: true, sort: "rank" },
+    });
+    expect(refused.status()).toBe(400);
     const pageTwo = await read(pageOne.next_cursor);
     expect(pageTwo.items.map((issue: { key: string }) => issue.key)).toEqual([second.key]);
     expect(pageTwo.total).toBe(2);
     expect(pageTwo.next_cursor).toBeUndefined();
+    const hiddenPage = await context.request.get("/api/v2/issues", {
+      params: new URLSearchParams([
+        ["project", "CC"],
+        ["project", "DD"],
+        ["open", "true"],
+        ["sort", "rank"],
+      ]),
+    });
+    expect(hiddenPage.status()).toBe(200);
+    expect(await hiddenPage.json()).toMatchObject({ items: [], total: 0 });
 
     const page = await context.newPage();
-    await page.goto("/issues");
+    await page.goto("/");
+    await page
+      .getByRole("navigation", { name: "Navigation" })
+      .getByRole("link", { name: /^Issues\b/ })
+      .click();
+    await expect(page).toHaveURL(/\/issues$/);
     const rows = page
       .getByRole("table", { name: "Issues across projects" })
       .locator('[data-list-part="issue-row"]');
     await expect(rows).toHaveCount(2);
     await expect(rows.nth(0)).toHaveAccessibleName(`${first.key} Visible first`);
     await expect(rows.nth(1)).toHaveAccessibleName(`${second.key} Visible second`);
-    await expect(page.getByRole("button", { name: "Load more issues" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Show more" })).toHaveCount(0);
   } finally {
     await context.close();
   }
+});
+
+test("scrolling the ranked Issues list loads its next page from the server cursor", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await createProject({ key: "AA", name: "Alpha" });
+  for (let batch = 0; batch < 10; batch++) {
+    await Promise.all(
+      Array.from({ length: 10 }, (_, index) =>
+        createIssue({ project: "AA", title: `Ranked issue ${batch * 10 + index + 1}` })
+      )
+    );
+  }
+  const last = await createIssue({ project: "AA", title: "Last ranked issue" });
+  const reads: URL[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (request.method() === "GET" && url.pathname === "/api/v2/issues") reads.push(url);
+  });
+  await page.goto("/issues");
+  await expect(page.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+  expect(reads).toHaveLength(1);
+  const box = page.getByTestId("issues-across-scroll");
+  await box.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(page.getByText("101 open issues in board order.", { exact: true })).toBeVisible();
+  expect(reads).toHaveLength(2);
+  expect(reads[1]?.searchParams.get("cursor")).toEqual(expect.any(String));
+  expect(reads[1]?.searchParams.has("offset")).toBe(false);
+  await box.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(page.getByRole("row", { name: `${last.key} Last ranked issue` })).toBeVisible();
 });

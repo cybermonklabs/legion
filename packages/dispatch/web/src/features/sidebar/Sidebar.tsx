@@ -249,6 +249,17 @@ export function Sidebar({
         <span aria-hidden="true">‹</span>
       </button>
     );
+  const issuesLink = (
+    <RailRow
+      badge={undefined}
+      detail="Open issues across projects"
+      detailUnder
+      label="Issues"
+      onNavigate={onNavigate}
+      selected={location.pathname === ISSUES_PATH}
+      to={ISSUES_PATH}
+    />
+  );
 
   if (pinned.isPending || projects.isPending) {
     return (
@@ -267,7 +278,10 @@ export function Sidebar({
     return (
       <>
         {hideControl}
-        <p className={`mt-8 text-sm ${railDangerText}`}>Could not load navigation.</p>
+        <nav aria-label="Navigation" className="mt-8 space-y-5">
+          <ul>{issuesLink}</ul>
+          <p className={`text-sm ${railDangerText}`}>Could not load the rest of navigation.</p>
+        </nav>
       </>
     );
   }
@@ -357,15 +371,7 @@ export function Sidebar({
         </section>
         <section>
           <ul className="mt-1 space-y-0.5">
-            <RailRow
-              badge={undefined}
-              detail="Open issues across projects"
-              detailUnder
-              label="Issues"
-              onNavigate={onNavigate}
-              selected={location.pathname === ISSUES_PATH}
-              to={ISSUES_PATH}
-            />
+            {issuesLink}
             <RailRow
               badge={priorityFaults}
               detail="Priorities and the work under them"

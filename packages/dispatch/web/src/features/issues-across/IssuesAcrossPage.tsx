@@ -1,5 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { type ReactNode, useCallback, useEffect, useMemo } from "react";
 
 import { api } from "../../api/client";
 import type { IssueSummary } from "../../api/types";
@@ -12,10 +12,12 @@ import {
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { IssueRow } from "../../components/list/IssueRow";
 import { QueryError } from "../../components/QueryError";
+import { ShowMore } from "../../components/ShowMore";
 import { useTableLayout } from "../../components/table-layout";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { issueTableLayout, useIssueTableColumns } from "../project/issues-table-columns";
 import {
+  ALL_ROWS,
   buildItems,
   ISSUE_GROUP_ATTRIBUTE,
   ISSUE_LINK_ATTRIBUTE,
@@ -43,7 +45,7 @@ const TABLE_STATE: DataTableState = {
   columnFilters: [],
   globalFilter: "",
   grouping: [],
-  pagination: { pageIndex: 0, pageSize: PAGE_SIZE },
+  pagination: { pageIndex: 0, pageSize: ALL_ROWS },
   sorting: [],
 };
 const SHOWN_COLUMNS = new Set<string>(COLUMNS);
@@ -53,9 +55,17 @@ const ignoreTableChange = () => {};
 
 function IssuesAcrossTable({
   issues,
+  hasMore,
+  loadingMore,
+  moreError,
+  onLoadMore,
   total,
 }: {
   issues: readonly IssueSummary[];
+  hasMore: boolean;
+  loadingMore: boolean;
+  moreError: Error | undefined;
+  onLoadMore: () => void;
   total: number;
 }): ReactNode {
   useKeymapScope("project");
@@ -94,14 +104,25 @@ function IssuesAcrossTable({
     state: TABLE_STATE,
     viewKey: "open-rank",
   });
+  const lastDrawn = model.virtualizer.getVirtualItems().at(-1)?.index;
+  useEffect(() => {
+    if (
+      hasMore &&
+      !loadingMore &&
+      moreError === undefined &&
+      lastDrawn !== undefined &&
+      lastDrawn >= rows.length - 20
+    ) {
+      onLoadMore();
+    }
+  }, [hasMore, lastDrawn, loadingMore, moreError, onLoadMore, rows.length]);
 
   return (
     <>
       <div className="mb-3" ref={layout.attachAbove}>
         <p className={`text-sm ${textSecondaryOnCanvas}`}>
-          {issues.length < total
-            ? `Showing the first ${issues.length} of ${total} open issues in board order.`
-            : "Open issues in board order."}
+          {issues.length < total ? `Showing ${issues.length} of ` : ""}
+          {total} {total === 1 ? "open issue" : "open issues"} in board order.
         </p>
       </div>
       <DataTable
@@ -132,18 +153,45 @@ function IssuesAcrossTable({
         )}
         scrollTestId="issues-across-scroll"
       />
+      {moreError === undefined ? (
+        <ShowMore fetching={loadingMore} hasMore={hasMore} onFetch={onLoadMore} />
+      ) : (
+        <QueryError
+          error={moreError}
+          message="Could not load more issues."
+          onRetry={onLoadMore}
+          retrying={loadingMore}
+        />
+      )}
     </>
   );
 }
 
 export function IssuesAcrossPage(): ReactNode {
   useDocumentTitle("Issues · Dispatch");
-  const issues = useQuery({
+  const issues = useInfiniteQuery({
+    getNextPageParam: (page) => page.next_cursor,
+    initialPageParam: undefined as string | undefined,
     queryKey: ["issues-across", "open-rank"],
-    queryFn: () => api.get("/api/v2/issues", {}, { limit: PAGE_SIZE, open: true, sort: "rank" }),
+    queryFn: ({ pageParam }) =>
+      api.get(
+        "/api/v2/issues",
+        {},
+        { cursor: pageParam, limit: PAGE_SIZE, open: true, sort: "rank" }
+      ),
     refetchOnWindowFocus: false,
     staleTime: 0,
   });
+  const { fetchNextPage } = issues;
+  const loadMore = useCallback(() => void fetchNextPage({ cancelRefetch: false }), [fetchNextPage]);
+  const rows = useMemo(() => {
+    const byKey = new Map<string, IssueSummary>();
+    for (const page of issues.data?.pages ?? []) {
+      for (const issue of page.items ?? []) byKey.set(issue.key, issue);
+    }
+    return [...byKey.values()];
+  }, [issues.data]);
+  const total = issues.data?.pages.at(-1)?.total;
 
   return (
     <section className="min-w-0">
@@ -152,17 +200,24 @@ export function IssuesAcrossPage(): ReactNode {
           Issues
         </h1>
       </header>
-      {issues.isError ? (
+      {issues.isError && total === undefined ? (
         <QueryError
           error={issues.error}
           message="Could not load open issues."
           onRetry={() => void issues.refetch()}
           retrying={issues.isFetching}
         />
-      ) : issues.data === undefined ? (
+      ) : total === undefined ? (
         <LoadingSkeleton label="Loading open issues" />
       ) : (
-        <IssuesAcrossTable issues={issues.data.items ?? []} total={issues.data.total} />
+        <IssuesAcrossTable
+          hasMore={issues.hasNextPage}
+          issues={rows}
+          loadingMore={issues.isFetchingNextPage}
+          moreError={issues.isFetchNextPageError ? issues.error : undefined}
+          onLoadMore={loadMore}
+          total={total}
+        />
       )}
     </section>
   );
