@@ -2,6 +2,7 @@ package leakguard
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -146,6 +147,36 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 				t.Errorf("got %v, want the setup failure %q caused by %q", err, want, tc.cause)
 			}
 		})
+	}
+}
+
+// The reread of a source is made under the push's own locale, as git's push resolves the source:
+// git matches a `^{/regex}` by LC_CTYPE. Under C.UTF-8 the "." of HEAD^{/^a.b} matches é, one
+// character, so once the check moves HEAD from the commit "axb" to its child "aéb", the source
+// names "aéb" and the push is refused as moved. Under the C locale "." matches one byte of é's two,
+// and the source would still name "axb", the commit checked, while git sends "aéb".
+func TestPushRereadsASourceUnderThePushsOwnLocale(t *testing.T) {
+	t.Parallel()
+	const source = "HEAD^{/^a.b}"
+	repo := t.TempDir()
+	git := fixturegit.Isolated(t, t.TempDir())
+	git.Run(repo, fixturegit.InitWorkTree("", "main")...)
+	git.Run(repo, "git", "commit", "--allow-empty", "-qm", "axb")
+	checked := git.Run(repo, "git", "rev-parse", "HEAD")
+	git.Run(repo, "git", "commit", "--allow-empty", "-qm", "aéb")
+	later := git.Run(repo, "git", "rev-parse", "HEAD")
+	for locale, want := range map[string]string{"C.UTF-8": later, "C": checked} {
+		if got := git.With("LC_ALL="+locale).Run(repo, "git", "rev-parse", source); got != want {
+			t.Fatalf("under LC_ALL=%s git reads %s as %s, want %s, so the case no longer tells the two locales apart", locale, source, got, want)
+		}
+	}
+	git.Run(repo, "git", "update-ref", "refs/heads/main", checked)
+	check := leakguardtest.Write(t, t.TempDir(), fmt.Sprintf("cat >/dev/null\ngit update-ref refs/heads/main %s\n", later))
+	guard := New(Options{Check: check, Env: append(fixtureenv.Isolated(t.TempDir()), "LC_ALL=C.UTF-8")})
+	err := checkedPush(t, guard, PushRequest{Dir: repo, Remote: "origin", URL: "https://example.invalid/repo", Updates: []Update{{LocalRef: source, LocalSHA: checked, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}}})
+	want := []string{shownText(source) + " was " + checked + " and now names " + later + "; nothing was sent; push again"}
+	if refused := refusal(t, err); refused.By != byMovedRef || !slices.Equal(refused.Lines, want) {
+		t.Errorf("the push was refused by %v with %q, want it refused as moved with %q", refused.By, refused.Lines, want)
 	}
 }
 
