@@ -1,57 +1,12 @@
 import Engine.Proofs.Outbox.TodoDrainCoverage
 import Engine.Proofs.R9.TypedDrainSupport
 import Engine.Proofs.R9BSilent.TypedConclusion
+import Engine.Proofs.R9BSilent.FrozenMarker
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
 open Engine.V6 TimedFleet
 open OpaqueModeDrain (Mode)
-
-private theorem rulesKeepFrozenMarker (s : RuleRunner.State) (issue epoch : Nat)
-    (phase : OpaqueModeDrain.Phase) (action : Option (Option Mode)) :
-    (Original.afterDutyDrain s issue phase epoch action).growingCuts = s.native.dutyDrain.growingCuts := by
-  unfold RuleRunner.Rules.afterDutyDrain
-  split
-  · rfl
-  · cases phase with
-    | active old => cases old <;> cases action with
-      | none => rfl
-      | some action => cases action <;> rfl
-    | draining old target => cases old <;> cases action with
-      | none => rfl
-      | some action => cases action <;> rfl
-
-private theorem nativeMarkerFrame {s t : RuleRunner.State} {p event}
-    (move : RuleRunner.Step Original s p event t) :
-    t.native.dutyDrain.growingCuts = s.native.dutyDrain.growingCuts := by
-  cases move <;> try rfl
-  case mode =>
-    expose_names
-    cases e <;> first | rfl | exact rulesKeepFrozenMarker _ _ _ _ _
-  case drain =>
-    expose_names
-    cases e <;> try rfl
-    case fence | finishSwitch | abortSwitch => exact rulesKeepFrozenMarker _ _ _ _ _
-    case transfer =>
-      cases move
-      cases identified
-      simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit] <;> split <;> rfl
-    case cancelWorkerReservation owner attempt source successor =>
-      cases move
-      cases identified
-      cases successor <;> cases stamp : source.nudge <;>
-        simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit,
-          NativeDutyDrain.State.seedWorkerNudge, stamp]
-  case dutyDrain =>
-    expose_names
-    cases conclusion : disposition.conclusion <;> simp [NativeDutyDrain.State.record, conclusion]
-  case gap =>
-    unfold RuleRunner.NativeState.captureGap
-    split
-    · rfl
-    · cases ‹GapControls.Event› <;> rfl
-  case ingress => cases ‹RuleRunner.Ingress› <;> rfl
-  case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd; split <;> rfl
 
 private theorem composedNativeAt (r : Runner Original) (k : Nat) (localEdge : r.senderEvent k = none) :
     RuleRunner.Step Original (r.state k) (r.owner k) (r.event k) (r.state (k+1)) := by
@@ -59,17 +14,6 @@ private theorem composedNativeAt (r : Runner Original) (k : Nat) (localEdge : r.
   rw [localEdge] at valid
   simpa only [Runner.policy, ite_self] using valid.1
 
-/-- No Original edge can select the growing-cut policy. -/
-theorem bootedTypedCutIsFrozen (r : Runner Original) (boot : Boots r) (n issue epoch : Nat) :
-    (r.state n).native.dutyDrain.growingCuts (issue, epoch) = none := by
-  induction n with
-  | zero =>
-    obtain ⟨_, _, _, _, _, blank⟩ := boot
-    rw [blank]
-  | succ k prior =>
-    cases transport : r.senderEvent k with
-    | some a => rwa [((r.senderMoveAt k a).mp transport).2.1]
-    | none => exact (congrFun (nativeMarkerFrame (composedNativeAt r k transport)) (issue, epoch)).trans prior
 
 private theorem snapshotAtFence (s : NativeDutyDrain.State) (f : TimedFleet.State) (issue epoch : Nat)
     (empty : Outbox.TypedEmpty s issue epoch) (duty : NativeDuties.Duty) :
@@ -204,7 +148,6 @@ theorem typedProposalHasSnapshot (r : Runner Original) (boot : Boots r) (limits 
 
 #print axioms typedSnapshotStaysInDrain
 #print axioms typedProposalHasSnapshot
-#print axioms bootedTypedCutIsFrozen
 #print axioms typedSnapshotAtWorkFence
 
 end Engine.V7.Contracts.Proofs.R9BSilent
