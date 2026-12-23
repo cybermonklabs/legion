@@ -31,6 +31,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/promptrefs",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
@@ -52,7 +53,10 @@ go_test(
     ],
     embed = [":prompts"],
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/claim"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/plan",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

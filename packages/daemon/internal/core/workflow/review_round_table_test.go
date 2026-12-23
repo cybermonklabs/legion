@@ -9,7 +9,7 @@ import (
 
 // Site (ii): a reviewer's completion whose round moves nothing asks for the round's obligation
 // (round), which no route opens; a move on or a return asks for none, and neither does a task still
-// owed. The states are the Lean copy's site (ii) cases; the dump is mergedStandsDump's.
+// owed.
 
 const msRoundWordsC = "task c's review round at place 1 has answered nothing: no task moved and none returned. " +
 	"Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. " +
@@ -49,7 +49,7 @@ func TestRoundTable(t *testing.T) {
 		want  []string
 		check func(t *testing.T, got State, effects []Effect)
 	}{
-		// (ii-a), ProgressProof's state: a linked pull request requests changes while c's own row holds no
+		// (ii-a) A linked pull request requests changes while c's own row holds no
 		// decision: the reviewer is told the request names no task, and the round is asked for.
 		{name: "ii_a_linked_rejection_own_undecided", start: msIntegration(PullRequestOpen, ReviewDecision{}, linked),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
