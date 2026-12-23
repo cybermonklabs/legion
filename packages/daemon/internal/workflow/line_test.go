@@ -515,6 +515,7 @@ func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A move to verifying is checked as a move to done (moveTask): record.PhaseAt derives no
 // verifying, so the place and state the move names must derive done. On a stored walk of
 // `implementer`, then Legion's retro and merge, the move to verifying of the task running at its

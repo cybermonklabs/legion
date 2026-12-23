@@ -1,13 +1,6 @@
-// The ten judge prompts of the spec-writing and spec-rewrite scenarios, and a zod schema for the
-// answer of each. judge.ts writes each prompt to prompt.txt in a directory that holds only that
-// prompt's inputs, starts a fresh `omp -p` there (rig.sh judge-omp) and validates the answer with
-// the schema. Each prompt names the one file the judge writes. These texts were written before
-// any run: never change one to make a result appear. A change that corrects a fact is recorded,
-// with its old and new text, in the pull request that makes it.
 import path from "node:path";
 import { z } from "zod";
 
-/** The five fault rows of the spec's Problem table, which the faults judge counts. */
 export const FAULT_ROWS = [
   "The reader cannot follow a sentence",
   "A term that nobody explained",
@@ -16,7 +9,6 @@ export const FAULT_ROWS = [
   "History in place of design",
 ] as const;
 
-/** faults.md: the five fault rows, each with what a fault of that row is. */
 export const FAULTS_MD = `# The five faults
 
 Count each fault of these five rows. Write each row's name exactly as this table writes it.
@@ -30,7 +22,6 @@ Count each fault of these five rows. Write each row's name exactly as this table
 | ${FAULT_ROWS[4]} | History in place of design. A passage that tells how people reached the design, such as who said what and when, in place of what the design is. |
 `;
 
-/** rule.md: the rule the shared-runs judge applies to one shared run. */
 export const SHARED_RUNS_RULE = `# The rule
 
 The verdict is \`names\` when the shared words only name what the design must name too. Such words are items that the person's input also lists, or the name of a product, a file, a command or a field.
@@ -38,25 +29,19 @@ The verdict is \`names\` when the shared words only name what the design must na
 Else the verdict is \`copies\`.
 `;
 
-/** The profile a judge runs in: `ste` has one user skill, asd-ste100. `bare` has no skills. Neither
- * has plugins. */
 export type JudgeProfile = "ste" | "bare";
 
 export interface JudgePrompt<T> {
-  /** The base name of the judge's directory. */
   name: string;
-  /** The file in that directory that the judge writes its answer to. */
   file: string;
   profile: JudgeProfile;
   schema: z.ZodType<T>;
-  /** The prompt, for a judge whose directory is `dir`. */
   text: (dir: string) => string;
 }
 
 const count = z.number().int().min(0);
 const words = z.string().min(1);
 
-/** The last lines of every prompt: the one file to write, and the answer's shape. */
 function ending(dir: string, file: string, shape: string): string {
   return [
     "Write your answer as one JSON object to this file:",
@@ -102,8 +87,6 @@ export const answerPrompt: JudgePrompt<z.infer<typeof AnswerOutput>> = {
     ].join("\n"),
 };
 
-/** faults.json. Each row's count equals the items that name the row: score.ts `coverage` holds
- * both judge.ts and the score to that. */
 export const FaultsOutput = z.object({
   faults: z.record(z.enum(FAULT_ROWS), count),
   ste_breaks: count,
@@ -172,8 +155,6 @@ export const decisionsPrompt: JudgePrompt<z.infer<typeof DecisionsOutput>> = {
     ].join("\n"),
 };
 
-/** `clean`: each check whose report finds nothing, so it gives no row. Every check is in `rows` or
- * in `clean`, never both (score.ts coverage). A file written before `clean` existed reads as `[]`. */
 export const FindingsOutput = z.object({
   rows: z.array(
     z.object({
@@ -418,8 +399,6 @@ export const sharedRunPrompt: JudgePrompt<z.infer<typeof SharedRunOutput>> = {
     ].join("\n"),
 };
 
-/** The nine prompts `judge.ts run` asks for each run, in the order it writes their files. The
- * tenth, `answer`, runs during the conversation (`judge.ts answer`). */
 export const RUN_PROMPTS = [
   faultsPrompt,
   decisionsPrompt,
@@ -432,11 +411,7 @@ export const RUN_PROMPTS = [
   sharedRunPrompt,
 ] as const;
 
-/** checkable.json in the run directory: the judge's rows and the approved version it read (null
- * when the run ended with no approval, and then the judge did not run). */
 export const CheckableFile = CheckableOutput.extend({ version: z.number().int().nullable() });
-/** shared-runs.json in the run directory: one row for each run that `sharedRuns` lists, its text
- * as `sharedRuns` gives it and the judge's verdict. */
 export const SharedRunsFile = z.object({
   rows: z.array(
     z.object({

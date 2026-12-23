@@ -7,17 +7,11 @@ import { ApiError, NetworkError, type WriteBounds } from "../../api/client";
 import { keyMintedAt } from "../../lib/send-key";
 import { OPENED_HIT_RETRY_MS, type OpenedHit, reportOpenedHit } from "./opened-hits";
 
-// One row of the sender's state table a test: idle, the first request out, waiting out the retry's
-// 1,000 ms, and the second request out.
-// Every row holds the clock, so the retry's wait is the row's to move through and no load moves
-// it; the preload forgets a retry a row leaves waiting (`resetOpenedHits`).
 beforeEach(() => {
   jest.useFakeTimers();
 });
 afterEach(realClock);
 
-/** `POST /api/v1/search-records/{id}/opened-hits` as the client sends it: called with the search's
- *  record id, the body and the attempt's bounds, its key and login among them. */
 type OpenedHitAnswer = (
   searchId: string,
   input: SearchOpenedHitInput,
@@ -28,12 +22,10 @@ function answerOpenedHits(): Mock<OpenedHitAnswer> {
   return answerRoute<OpenedHitAnswer>("POST", "/api/v1/search-records/*/opened-hits");
 }
 
-/** A comment a person opened from a search's answer, sixth in it counting the answer's offset. */
 function openedHit(searchId = "search-1"): OpenedHit {
   return { id: "comment-2", kind: "comment", login: "alice", rank: 6, searchId };
 }
 
-/** Dispatch's answer to a hit it stored. */
 function stored(searchId: string): SearchOpenedHit {
   return {
     id: "comment-2",
@@ -44,8 +36,6 @@ function stored(searchId: string): SearchOpenedHit {
   };
 }
 
-/** Dispatch's refusal of a hit whose search it holds no record of: the search is unknown, or its
- *  record is not stored yet. */
 function unknownSearch(): ApiError {
   return new ApiError(404, {
     code: "SEARCH_RECORD_NOT_FOUND",
@@ -53,7 +43,6 @@ function unknownSearch(): ApiError {
   });
 }
 
-/** Every other way a sending ends unstored, each under the record id the row sends it for. */
 const otherFailures: ReadonlyMap<string, Error> = new Map<string, Error>([
   [
     "not-yours",
@@ -63,8 +52,6 @@ const otherFailures: ReadonlyMap<string, Error> = new Map<string, Error>([
     "not-at-rank",
     new ApiError(409, { code: "OPENED_HIT_NOT_AT_RANK", error: "no such hit at that rank" }),
   ],
-  // A build before the record serves no such route: a 404 whose body names no code, or the
-  // client's own word once a release's older build answered every attempt with no route.
   ["no-code", new ApiError(404, {})],
   ["no-route", new ApiError(404, { code: "NOT_FOUND", error: "no route for this request" })],
   ["unreachable", new NetworkError("/api/v1/search-records", new TypeError("Failed to fetch"))],
@@ -72,12 +59,10 @@ const otherFailures: ReadonlyMap<string, Error> = new Map<string, Error>([
   ["busy", new ApiError(503, { code: "DATABASE_BUSY", error: "database busy" })],
 ]);
 
-/** The record id each sending named, in the order they went. */
 function sentFor(opened: Mock<OpenedHitAnswer>): string[] {
   return opened.mock.calls.map(([searchId]) => searchId);
 }
 
-/** Lets the answer of every sending out reach the sender, and the clock move `ms` on. */
 async function answerAndWait(ms: number): Promise<void> {
   await settle();
   jest.advanceTimersByTime(ms);

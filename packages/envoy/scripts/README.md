@@ -223,9 +223,11 @@ The listener's watcher reads its bucket's stream every 2 s, so it finds a recrea
 and starts the read of the new bucket at once. The `reread` and `interrupt` scenarios observe that
 read of a whole bucket, so the rig stops the listener (`SIGSTOP`) while it deletes, creates and
 fills the bucket, and continues it once the bucket is full. The listener logs readiness before
-arming its self-health monitor's 30 s ticker and logs the monitor start afterwards. Those lines
+arming its self-health monitor's ticker and logs the monitor start afterwards. Those lines
 bound its scheduled tick times: the rig begins a phase only when at least 15 s (`reread`) or
-20 s (`interrupt`) remain before the earliest possible next scheduled tick. A phase whose
+20 s (`interrupt`) remain before the earliest possible next scheduled tick. The listeners of
+`--binaries` tick once an hour, so no tick falls inside a part; a production `--listener-bin` ticks
+every 30 s, and the rig places each phase between its ticks. A phase whose
 observation reaches that time, or logs a self-health failure or rebuild, is `INVALID` unless the
 judge found a failure. A healthy tick's work can run late and is not itself logged. The polls stop
 after each list has answered ten times past the judge's settle window following the read; a missing
@@ -286,18 +288,15 @@ post-settle answer cannot pass.
   `same` records. `refillrig recreate -fill-log` records when each record of the fill was acknowledged, so a
   read that begins before the fill is done is judged against what the bucket held. NATS can send
   2 MB before the listener acknowledges more (the push consumer's flow-control window); the 9,001
-  records exceed that window, so the stop can hold the read back. A shape that is `INVALID` runs
-  again on a fresh NATS and listener, up to three attempts in all, with a later attempt's evidence
-  in `recreate-live/<shape>-attempt-<n>`. A missed window is never a
-  pass, so another attempt changes no judgement. A `PASS` or `FAIL` on a later attempt says so and
-  quotes the `INVALID` reason of each earlier attempt. Three `INVALID` attempts give `INVALID`, with
-  all three reasons.
+  records exceed that window, so the stop can hold the read back. Each shape runs once: an
+  `INVALID` shape is the part's verdict.
 - `refuse`: a start on 12,000-record buckets, where every list answer is the refilling `503` with
   `Retry-After: 5` or the whole bucket and no gauge has a sample while its list refuses. With NATS
-  down, both lists must serve their copies within the stale bound. Past the bound, they must
-  answer the refilling `503`, and `/metrics` must have neither gauge's sample. The test then checks
-  for a complete `200` within 30 s of NATS's return with both gauges equal to the lists.
-  It also checks empty buckets, which answer `200 []` and `0` samples. NATS stays down until
+  down, both lists must serve their copies within the stale bound (10 s for the
+  `listener-short-stale` of `--binaries`, 2 minutes for a production listener). Past the bound,
+  they must answer the refilling `503`, and `/metrics` must have neither gauge's sample. The test
+  then checks for a complete `200` within 30 s of NATS's return with both gauges equal to the
+  lists. It also checks empty buckets, which answer `200 []` and `0` samples. NATS stays down until
   each poll has answered ten times at least 5 s past the bound.
   `--during-refuse <command>` runs while both lists refuse and `--after-refuse <command>` once they
   are whole again, each with `bash -c`, `ENVOY_URL` and `REFILL_RIG_ROLE`, `REFILL_RIG_HOLDER` (a
@@ -310,19 +309,15 @@ Each scenario prints `verdict <scenario> PASS <what it saw>`, `FAIL <reason>`, o
 a hold of a `reread` read that reached its limit, a scan that finished before the interruption, a
 read that began before the bucket was filled, a self-health tick inside the read of
 `recreate-live`), which is never a pass.
-`recreate-live` runs an `INVALID` shape again, up to three attempts (above).
 It exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with no `FAIL`.
 
 The Bazel target runs seven shards: reread, each interrupt mode, each live recreate shape, boot
 and empty buckets together, and outage. A shard fails if it does not record its assigned verdict.
 Each shard uses its own NATS loopback address and listener port. The test is Linux-only.
+The listener test `TestListsRefuseAfterTheBoundWhileNATSIsDown` checks the two-minute default
+bound against a controlled clock.
 
-The outage shard gives both buckets a 72 s maximum record age. The listener uses half that age
-as its stale bound, so the same queries exercise the 36 s bound on real NATS and the real listener.
-A direct run uses the default two-minute bound. The listener test
-`TestListsRefuseAfterTheBoundWhileNATSIsDown` checks that default against a controlled clock.
-
-`--binaries <dir>` runs the refill rig, `fixturebuckets`, `loopbackhost`, the listener, `listener-quick-reread` and natsd of that directory, built from this checkout, and builds none of them, so the run needs no Go.
+`--binaries <dir>` runs the refill rig, `fixturebuckets`, `loopbackhost`, the listener, `listener-quick-reread`, `listener-short-stale` and natsd of that directory, built from this checkout, and builds none of them, so the run needs no Go.
 Without it the script builds each with the host `go` into `<out>/bin`.
 With it, the script refuses, before it creates or removes anything, an `--out` that shares a tree with that directory: the same directory, one inside the other, or either reached through a link to the other.
 `e2e-refill.test.sh` (`e2e_refill_test`) checks each of those refusals, and that disjoint directories pass, with stand-in programs and no NATS or listener.
@@ -1045,9 +1040,9 @@ and created again, a JetStream API request held while its server shuts down, rel
 `Stop` returns, a committed stream entry held before one server stores it.
 
 ```bash
-packages/envoy/scripts/forced-order.sh ./internal/testnats/hooktest/
-packages/envoy/scripts/forced-order.sh -server 2.10.29 ./internal/testnats/hooktest/
-packages/envoy/scripts/forced-order.sh -drop write.preIO ./internal/testnats/hooktest/
+packages/envoy/scripts/forced-order.sh ./internal/bus/
+packages/envoy/scripts/forced-order.sh -server 2.10.29 ./consumernames/
+packages/envoy/scripts/forced-order.sh -drop write.preIO ./internal/bus/
 packages/envoy/scripts/forced-order.sh -timeout 25m ./internal/bus/
 ```
 
@@ -1112,65 +1107,15 @@ The `consumernames` row whose held candidate reads absent holds `vote.request` o
 candidate's group but the candidate's, so the candidate answers its info with no leader, and it
 deletes the candidate only once its votes are released and it is led: no member answers a
 delete of a consumer whose group has no leader.
-The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
+The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
+Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
-All forced-order tests keep the 10-minute Go timeout and the 900-second Bazel deadline. Compilation is outside the test deadline for the linked and intake targets.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 Where `RUNNER_TEMP` is set, the script keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`; elsewhere it deletes
 the temporary events file on exit.
-
-## store-live-check.sh
-
-Runs one secret store's live contract tests against that store's real service and counts
-what they did, so a live run that ran nothing cannot read as a pass. Run it from
-`packages/envoy`, where its `go test` finds the store's package:
-
-```bash
-BROKER_GCP_LIVE_PROJECT=<project number> BROKER_GCP_LIVE_KMS_KEY=<key name> \
-  scripts/store-live-check.sh gcp
-BROKER_ONEPASSWORD_LIVE_VAULT=<test vault id> OP_SERVICE_ACCOUNT_TOKEN=<read-write token> \
-  OP_SERVICE_ACCOUNT_TOKEN_READONLY=<read-only token> scripts/store-live-check.sh onepassword
-```
-
-The store is named by its registry id. Two stores have live tests. `gcp`
-(`go test -tags gcplive -run Live ./internal/cipher/secretstore/gcp/`) runs
-`TestGCPLiveRunsTheStoreContract` and `TestGCPLiveRunsTheWriterContract`, which make each contract
-case's secrets under a random `broker-live-<hex>-` prefix of that project and delete them when
-the case ends. The writer contract signs in from the environment, as `agent-secrets` does, and
-arms its lost answers and refusals between the writer and the wire. `onepassword`
-(`go test -tags onepasswordlive -run Live ./internal/cipher/secretstore/onepassword/`) runs
-`TestOnePasswordLiveRunsTheStoreContract` and `TestOnePasswordLiveRunsTheWriterContract` against
-the vault `BROKER_ONEPASSWORD_LIVE_VAULT` names, under a random `cipher-live-<hex>-` title prefix,
-beside its read-only token's denial and its two concurrent-write cases. The tests refuse the
-vault named `Agent`, by name or by id, and the `op` case needs `op` on `PATH`. Each store's run
-gets a `go test -timeout` of its own: `gcp` 10 minutes, `go test`'s default, and `onepassword`
-30 minutes. Its store contract waits out the store's read lag, and a run against the test vault
-took 907 s, so the default would cut it off as a failure.
-
-It prints `passed=N skipped=M failed=K`, each skipped or failed test's name, how many cases
-of each of the store's two live contracts passed, and where the event stream is kept
-(`STORE_LIVE_CHECK_EVENTS`, else a file of its own). It exits 0 only when N is above zero, M
-and K are both zero, and each live contract (`TestGCPLiveRunsTheStoreContract` and
-`TestGCPLiveRunsTheWriterContract` for `gcp`, `TestOnePasswordLiveRunsTheStoreContract` and
-`TestOnePasswordLiveRunsTheWriterContract` for `onepassword`) passed with its store's level and at least one
-case, so a run of some other live test alone, or of one contract alone, a contract renamed or
-deleted, is no pass. A skip counts as a failure because a
-live test skips when its variables are unset, which is the shape a live run fails in: the
-tests pass, nothing ran, and the run looks green. A run that wrote no event at all prints
-`UNKNOWN: go test wrote no events` and exits 1, so an empty set is never read as a pass, and
-a run whose store variables are unset is refused by name before go test runs.
-`store-live-check.test.sh` holds it to its rows behind a stub `go` on `PATH`, which the
-`test-x86_64` legs run as `store_live_check_test`: a run whose tests all
-passed, with each contract's cases counted and its events kept, also with no events path set;
-one of another live test alone; one of the read contract alone; one of the contract with no
-case; one with a skip; one with a failed case; one that wrote no event; one with the store's
-variables unset; one naming no store; one naming a store with no live tests; and the
-`onepassword` row's own: a run of both its contracts, which also reads that the stub `go` was
-given `-timeout 30m`, one of its read contract alone, one whose live tests skipped, and one with
-its three variables unset.
 
 ## aws-moto-check.sh
 
