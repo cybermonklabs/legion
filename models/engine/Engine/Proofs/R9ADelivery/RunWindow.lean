@@ -1,6 +1,7 @@
 import Engine.Proofs.R9A.AdmittedSlotFrame
 import Engine.Proofs.R9A.CurrentRunFrame
 import Engine.Proofs.Outbox.GrantSlotFrame
+import Engine.Proofs.Ownership.GrantHandover
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -84,5 +85,39 @@ theorem admittedReservationThroughCurrentInterval (r : Runner Original) (boot : 
 
 #print axioms currentBetweenExactCuts
 #print axioms admittedReservationThroughCurrentInterval
+
+theorem cutoverHasConclusionLabel (r : Runner Original) {m issue epoch : Nat}
+    {owner target : OpaqueModeDrain.Mode} {abort : Bool}
+    (cutover : CutoverConclusion r m issue epoch owner target abort) :
+    Ownership.Concludes (r.state m) (r.event m) issue (if abort then epoch + 1 else epoch) := by
+  have label := cutover.2.1
+  cases abort <;> rcases label with ran | ⟨attached, ran⟩
+  · exact Or.inl ⟨epoch, target, ran, rfl⟩
+  · exact Or.inr (Or.inr ⟨attached, Or.inl ⟨epoch, target, ran, rfl⟩⟩)
+  · exact Or.inr (Or.inl ⟨epoch, ran, rfl⟩)
+  · exact Or.inr (Or.inr ⟨attached, Or.inr ⟨epoch, ran, rfl⟩⟩)
+
+/-- The actual installed issue row agrees with the new decider on the
+same run and reservation, including on an abort. -/
+theorem conclusionReflectsExactRun (r : Runner Original) {m epoch : Nat}
+    {key : EscalationKey} {res : Admission.Reservation} {limits : Limits}
+    {owner target : OpaqueModeDrain.Mode} {abort : Bool}
+    (configured : (r.state m).native.limits = some limits)
+    (cutover : CutoverConclusion r m key.issue epoch owner target abort)
+    (run : CutoverRunAt (r.state (m + 1)) key (if abort then epoch + 1 else epoch) res) :
+    ∃ row, (world (r.state (m + 1))).dispatch.issues key.issue = some row ∧ row.key key.issue = key ∧
+      row.modeEpoch = (if abort then epoch + 1 else epoch) ∧
+      NativeDrain.issueMode row = (if abort then owner else target) := by
+  obtain ⟨installed, actual⟩ := Ownership.certifiedConclusionAt r m key.issue
+    (if abort then epoch + 1 else epoch) configured (cutoverHasConclusionLabel r cutover)
+  have sameOwner := OpaqueModeDrain.Phase.active.inj (actual.installed.1.symm.trans cutover.2.2.2.2.2.1)
+  obtain ⟨row, found, epochMatches, mode⟩ := actual.reflection
+  obtain ⟨⟨expected, exactRow, sameRun, _⟩, _⟩ := run
+  have sameRow := Option.some.inj (exactRow.symm.trans found)
+  subst expected
+  exact ⟨row, found, sameRun, epochMatches, mode.trans sameOwner⟩
+
+#print axioms cutoverHasConclusionLabel
+#print axioms conclusionReflectsExactRun
 
 end Engine.V7.Contracts.Proofs.R9ADelivery

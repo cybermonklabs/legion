@@ -1,4 +1,5 @@
-import Engine.Contracts
+import Engine.Proofs.R9ADelivery.RunWindow
+import Engine.Proofs.R9ADelivery.SourceBirth
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -24,8 +25,8 @@ theorem directDutySwitchExit {rules : Rules} {r : Runner rules} {n m fence old :
     DutyModeDispositionAt r n key duty old fence := by
   obtain ⟨canRecord, recorded⟩ := dutyRecordEdge (r.nativeStepAt m _ taken (by intro _ h; cases h))
   obtain ⟨_, _, epoch, clean, target, draining, _⟩ := canRecord
-  refine ⟨fenced, m, late, during, ⟨epoch, target, draining⟩, record, taken, same, clock,
-    Or.inl ⟨final, ⟨clean, ?_⟩, ?_⟩⟩
+  refine ⟨fenced, m, during, ⟨epoch, target, draining⟩, record, taken, same, clock,
+    Or.inl ⟨late, final, ⟨clean, ?_⟩, ?_⟩⟩
   · rw [recorded]
     cases shape : record.conclusion <;> simp_all [NativeDutyDrain.State.record, put]
   · rw [recorded]
@@ -329,9 +330,9 @@ theorem checkedResolutionWritesExactRows (r : Runner Original) {m issue old : Na
 same drain records the final disposition and installs the same debt. -/
 theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence proposed settled old : Nat}
     {key : EscalationKey} {duty : DutyId} {debt : NativeDutyDrain.Debt}
-    {target : OpaqueModeDrain.Mode} {abort : Bool} {limits : NativeTiming.Limits}
+    {target : OpaqueModeDrain.Mode} {abort : Bool} {limits : NativeTiming.Limits} {res : Admission.Reservation}
     (configured : (r.state settled).native.limits = some limits)
-    (fenced : DutyFenceAt r key.issue old fence) (later : n ≤ proposed) (during : fence < proposed)
+    (fenced : DutyFenceAt r key.issue old fence) (later : n ≤ settled) (during : fence < proposed)
     (draining : DutyDrainAt (r.state proposed) key.issue old)
     (selected : r.event proposed = .dutyDrain key.issue old duty.native ⟨debt, .carry⟩)
     (fresh : (r.state proposed).native.dutyDrain.proposals (key.issue, old, duty.native) = none)
@@ -342,10 +343,8 @@ theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence propo
     (uninstalled : (r.state settled).native.dutyDrain.successors (key.issue, old, duty.native) = none)
     (resolution : (r.state settled).native.dutyDrain.resolve (timed (r.state settled)) key.issue old duty.native =
       some ⟨debt, .carry⟩)
-    (source : NativeDutyDrain.source (timed (r.state (settled + 1))) duty.native = some debt)
-    (installedRow : ∃ row, (world (r.state (settled + 1))).dispatch.issues key.issue = some row ∧
-      row.key key.issue = key ∧ row.modeEpoch = (if abort then old + 2 else old + 1) ∧
-      NativeDrain.issueMode row = (if abort then .a2 else target)) :
+    (source : NativeDutyDrain.source (timed (r.state settled)) duty.native = some debt)
+    (installedRun : CutoverRunAt (r.state (settled + 1)) key (if abort then old + 2 else old + 1) res) :
     DutyModeDispositionAt r n key duty old fence := by
   have edge := r.nativeStepAt proposed _ selected (by intro _ h; cases h)
   obtain ⟨written, _⟩ := carryProposalIsNotInstallation edge rfl
@@ -356,11 +355,57 @@ theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence propo
     · exact ⟨⟨stamp, target, phase⟩, Or.inl ⟨rfl, label⟩⟩
     · exact ⟨⟨stamp, target, phase⟩, Or.inr ⟨rfl, rfl, label⟩⟩
   obtain ⟨final, successor⟩ := checkedResolutionWritesExactRows r configured cutover unwritten uninstalled resolution
-  exact ⟨fenced, proposed, later, during, draining, ⟨debt, .carry⟩, selected, same, clock,
-    Or.inr ⟨rfl, fresh, written, settled, concludesLater, ⟨debt, .carry⟩, final,
-      same, rfl, rfl, (fun _ h => h), Or.inr ⟨rfl, _, _, installed, successor, source, installedRow⟩⟩⟩
+  have installedRow := conclusionReflectsExactRun r configured cutover installedRun
+  have sourceAtInstall := (conclusionKeepsDutySource r cutover duty.native).trans source
+  exact ⟨fenced, proposed, during, draining, ⟨debt, .carry⟩, selected, same, clock,
+    Or.inr ⟨rfl, fresh, written, settled, concludesLater, later, ⟨debt, .carry⟩, final,
+      same, rfl, rfl, (fun _ h => h), Or.inr ⟨rfl, _, _, installed, successor, sourceAtInstall, installedRow⟩⟩⟩
 
 #print axioms nativeCarrySettlesAtExactConclusion
+
+/-- A historical carry can supply the legacy exit only while the exact
+run, reservation and source have not returned to native ownership. -/
+theorem historicalLegacyCarryAtExactConclusion (r : Runner Original) (boot : Boots r)
+    {n fence settled old : Nat} {key : EscalationKey} {duty : DutyId} {res : Admission.Reservation}
+    {snapshot debt : NativeDutyDrain.Debt} {limits : NativeTiming.Limits}
+    (configured : (r.state settled).native.limits = some limits)
+    (fencedBefore : fence < settled) (settledBefore : settled < n)
+    (fenced : IssueFenceAt r key.issue old fence .a2 .a1)
+    (before : CutoverRunAt (r.state fence) key old res)
+    (captured : (r.state (fence + 1)).native.dutyDrain.snapshots (key.issue, old, duty.native) = some snapshot)
+    (snapshotKey : snapshot.key = key) (debtKey : debt.key = key)
+    (sameSince : debt.since = snapshot.since) (sameDeadline : debt.deadline = snapshot.deadline)
+    (keepsNudge : ∀ stamp, snapshot.nudged = some stamp → debt.nudged = some stamp)
+    (scope : ∀ k, fence < k → k ≤ settled →
+      CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue .a2 .a1)
+    (cutover : CutoverConclusion r settled key.issue (old + 1) .a2 .a1 false)
+    (unwritten : (r.state settled).native.dutyDrain.dispositions (key.issue, old, duty.native) = none)
+    (uninstalled : (r.state settled).native.dutyDrain.successors (key.issue, old, duty.native) = none)
+    (resolution : (r.state settled).native.dutyDrain.resolve (timed (r.state settled)) key.issue old duty.native =
+      some ⟨debt, .carry⟩)
+    (source : NativeDutyDrain.source (timed (r.state settled)) duty.native = some debt)
+    (installed : CutoverRunAt (r.state (settled + 1)) key (old + 1) res)
+    (initialCurrent : (timed (r.state (settled + 1))).current key)
+    (initialAdmitted : (fleet (r.state (settled + 1))).hasAdmittedSlot key)
+    (current : (timed (r.state n)).current key)
+    (noResume : ∀ k, settled < k → k ≤ n →
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2)
+    (sameSource : NativeDutyDrain.source (timed (r.state n)) duty.native = some debt)
+    (legacy : LegacyDeciderOwns r n key) :
+    LegacyCarriedDuty r n key duty := by
+  obtain ⟨final, successor⟩ := checkedResolutionWritesExactRows r configured cutover unwritten uninstalled resolution
+  have sourceAtInstall := (conclusionKeepsDutySource r cutover duty.native).trans source
+  have sameRun := currentBetweenExactCuts r (settled + 1) n key initialCurrent current
+  have sameSlot := admittedReservationThroughCurrentInterval r boot (settled + 1) n key res initialAdmitted
+    installed.2.1 installed.2.2 initialCurrent current
+  have clock := dutyClockReadsSource (r.state n) duty
+  rw [sameSource] at clock
+  exact ⟨fence, settled, old, res, snapshot, debt, fencedBefore, settledBefore, fenced, before, captured,
+    snapshotKey, debtKey, sameSince, sameDeadline, keepsNudge, scope, cutover, final, successor, sourceAtInstall,
+    fun k later upper => ⟨sameSlot k (Nat.succ_le_of_lt later) upper, sameRun k (Nat.succ_le_of_lt later) upper,
+      noResume k later upper⟩, clock.symm, legacy⟩
+
+#print axioms historicalLegacyCarryAtExactConclusion
 
 /-- A post-fence source without an old proposal or inherited legacy cut
 gets no final row or successor under the old fence at installation. -/

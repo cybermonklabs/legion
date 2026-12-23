@@ -1,4 +1,3 @@
-import Engine.Proofs.R9ADelivery.SourceBirth
 import Engine.Proofs.R9ADelivery.SwitchExit
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
@@ -33,10 +32,8 @@ theorem lateDutyCutoverOfSourceHistory (r : Runner Original) (b : Boundary)
     (stillOpen : DutyOpen (r.state (settled + 1)) key duty)
     (noSuccessor : (r.state settled).native.dutyDrain.successors (key.issue, old, duty.native) = none)
     (noLegacyCut : (r.state settled).native.dutyDrain.legacyWorkerCuts (key.issue, old, duty.native) = none)
-    (resumes : match if abort then owner else target with
-      | .a2 => InstalledNativeDutySettlement r b (settled + 1) key duty (if abort then old + 2 else old + 1) res debt
-      | .a1 => ∃ row, (world (r.state (settled + 1))).dispatch.issues key.issue = some row ∧
-          row.key key.issue = key ∧ row.modeEpoch = (if abort then old + 2 else old + 1) ∧ row.stepless = false) :
+    (resumes : (if abort then owner else target) = .a2 →
+        InstalledNativeDutySettlement r b (settled + 1) key duty (if abort then old + 2 else old + 1) res debt) :
     LateDutyCutover r b n key duty := by
   obtain ⟨_, _, _, _, noProposal, noDisposition⟩ := inside settled (by omega) (Nat.le_refl _)
   obtain ⟨finalMissing, successorMissing⟩ := conclusionLeavesLateDutyUnrecorded r duty.native configured
@@ -51,9 +48,18 @@ theorem lateDutyCutoverOfSourceHistory (r : Runner Original) (b : Boundary)
       have clock := dutyClockReadsSource (r.state (settled + 1)) duty
       rw [sourceAtInstall] at clock
       exact ⟨stillOpen, clock.symm⟩
-  exact ⟨old, fence, source, settled, res, debt, abort, owner, target, afterFence, beforeObservation,
+  refine ⟨old, fence, source, settled, res, debt, abort, owner, target, afterFence, beforeObservation,
     observationInDrain, fenced, before, writer, notOpen, sameKey, notWritten, born, inside, openAndClock,
-    cutover, newRun, finalMissing, successorMissing, resumes⟩
+    cutover, newRun, finalMissing, successorMissing, ?_⟩
+  cases decider : (if abort then owner else target) with
+  | a2 => exact resumes decider
+  | a1 =>
+    obtain ⟨row, found, exactKey, epoch, mode⟩ := conclusionReflectsExactRun r configured cutover newRun
+    rw [decider] at mode
+    refine ⟨row, found, exactKey, epoch, ?_⟩
+    cases native : row.stepless
+    · rfl
+    · simp [NativeDrain.issueMode, native] at mode
 
 #print axioms lateDutyCutoverOfSourceHistory
 
