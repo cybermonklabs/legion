@@ -1,9 +1,5 @@
 package main
 
-// relay_socket_transport_test.go holds the relay socket rows' transport stand-ins: a client
-// connection that counts what it reads, and the replica's held writes, which keep a socket's
-// writer inside a write for as long as a row takes.
-
 import (
 	"context"
 	"net"
@@ -17,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countedConn is a client's connection that counts what it has read.
 type countedConn struct {
 	net.Conn
 	read atomic.Int64
@@ -29,9 +24,6 @@ func (c *countedConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// countingDialer is a client of the relay subprotocol whose upgrade may take handshake, and the
-// connection it dialed last, which counts what the client reads (countedConn), for a row to read
-// once its dial has returned.
 func countingDialer(handshake time.Duration) (*websocket.Dialer, func() *countedConn) {
 	var counted *countedConn
 	dialer := &websocket.Dialer{
@@ -49,35 +41,17 @@ func countingDialer(handshake time.Duration) (*websocket.Dialer, func() *counted
 	return dialer, func() *countedConn { return counted }
 }
 
-// heldWrites wraps the socket replica's listener (withHeldWrites) so a row can hold a socket's
-// writer inside a write, as a client that reads nothing holds it, and know that it stays held until
-// the row lets it go, or, under deadlines, until the write's own deadline, whichever comes first:
-// the shape of internal/dispatch/api's heldWrites. gorilla/websocket holds its
-// connection's write lock for the whole of each write to the connection, so a writer held at the
-// gate holds that lock, and a close or a ping (WriteControl) waits for it. Holding the writer with
-// TCP backpressure instead (a client that reads nothing, through the least buffers the kernel
-// allows) holds the lock only while the kernel blocks a write: between two fragments of a frame the
-// writer holds no lock, and a close or a ping that comes then takes it at once.
 type heldWrites struct {
-	mu sync.Mutex
-	// gate is open (nil) or, while the row holds writes, the channel release closes.
-	gate chan struct{}
-	// waiting counts the writes waiting at the gate.
-	waiting atomic.Int32
-	// deadlines ends a write waiting at the gate at its write deadline, as the kernel ends a write
-	// that a client reading nothing has blocked, with the timeout a real connection's write returns.
-	// Without it a write waits for the row's release alone.
+	mu        sync.Mutex
+	gate      chan struct{}
+	waiting   atomic.Int32
 	deadlines bool
 }
 
-// listen is newRelaySocketRig's: every connection the server accepts writes through the gate.
 func (held *heldWrites) listen(listener net.Listener) net.Listener {
 	return heldListener{Listener: listener, held: held}
 }
 
-// hold makes every write wait until release, however long the row takes, or, under deadlines,
-// until each write's own deadline. Cleanup releases the gate ahead of the rig's cleanup, so no
-// writer is left waiting.
 func (held *heldWrites) hold(t *testing.T) {
 	t.Helper()
 	held.mu.Lock()
@@ -88,7 +62,6 @@ func (held *heldWrites) hold(t *testing.T) {
 	t.Cleanup(held.release)
 }
 
-// release lets every waiting write through and opens the gate.
 func (held *heldWrites) release() {
 	held.mu.Lock()
 	defer held.mu.Unlock()
@@ -98,9 +71,6 @@ func (held *heldWrites) release() {
 	}
 }
 
-// waitHeld returns once a write waits at the gate, bounded only by the test binary's deadline: from
-// then on its writer holds the connection's write lock until release, or, under deadlines, until
-// the write's own deadline.
 func (held *heldWrites) waitHeld(t *testing.T, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (int32, bool) {
@@ -128,10 +98,6 @@ func (l heldListener) Accept() (net.Conn, error) {
 	return &heldConn{Conn: conn, held: l.held}, nil
 }
 
-// heldConn is one accepted connection whose writes wait at the gate. Without heldWrites.deadlines a
-// write waits there for the row's release alone: the write deadline the writer set moves on by the
-// time the write waited, so a release later than that deadline still lets the write through rather
-// than failing it. With it, a write still at the gate at its deadline fails as a timeout.
 type heldConn struct {
 	net.Conn
 	held     *heldWrites
@@ -176,10 +142,6 @@ func (c *heldConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// writeByDeadline is Write's wait at gate under heldWrites.deadlines: the write goes on at the
-// row's release, or fails at the write deadline its writer set, with the timeout a real
-// connection's blocked write fails with, whichever comes first. A write with no deadline waits for
-// the release alone.
 func (c *heldConn) writeByDeadline(gate chan struct{}, p []byte) (int, error) {
 	c.mu.Lock()
 	deadline := c.deadline

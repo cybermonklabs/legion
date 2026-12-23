@@ -228,7 +228,6 @@ func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnsw
 	t.Helper()
 	ctx := testwait.Context(t)
 	if time.Since(s.renewed) > relayLiveTokenLife/2 {
-		// Refresh sends on a context of its own with ctx's deadline.
 		renewed, err := s.login.Refresh(t, s.key, s.machine)
 		if err != nil {
 			if testwait.PastGiveUp(ctx) {
@@ -289,8 +288,6 @@ func (r *relayLiveRig) mustTrade(t *testing.T, s *relayLiveSession) tradeAnswer 
 	return answer
 }
 
-// mustTradeInWait is mustTrade for a wait's trade: a trade that fails from the give-up on answers
-// its error, as tradeInWait's does.
 func (r *relayLiveRig) mustTradeInWait(t *testing.T, s *relayLiveSession) (tradeAnswer, error) {
 	t.Helper()
 	answer, gaveUp := r.tradeInWait(t, s)
@@ -344,10 +341,6 @@ func (r *relayLiveRig) call(t *testing.T, s *relayLiveSession, edge *listenerPro
 	return status, answer
 }
 
-// callInWait is call for a wait's call, on a context that ends where the waits give up: a call that
-// fails, or whose answer's read fails, from that moment on answers its error, for the wait to report
-// its give-up (testwait.PastGiveUp). An earlier failure of the call fails the row at once, as call's
-// does.
 func (r *relayLiveRig) callInWait(t *testing.T, s *relayLiveSession, edge *listenerProcess, token, method, path, body string) (int, string, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -432,9 +425,6 @@ func (r *relayLiveRig) open(t *testing.T, s *relayLiveSession, token string) *re
 	return client
 }
 
-// openInWait is open for a wait's reopen: a dial, a ping or a close from the test's give-up on, or
-// a first pong still missing there, answers its error, for the wait to report its give-up. An
-// earlier failure fails the row at once, as open's does.
 func (r *relayLiveRig) openInWait(t *testing.T, s *relayLiveSession, token string) (*relaySocketClient, error) {
 	t.Helper()
 	client, response, err := r.dial(t, s, r.b, token)
@@ -534,13 +524,9 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 			t.Fatalf("a sub to %s was answered %s, want err %s for sid %d", subject, frame.raw, relayErrSubjectNotGranted, sid)
 		}
 	}
-	// Unsubscribing sid 1 flushes B's NATS connection before the reader answers the next ping,
-	// so Dispatch cannot overtake a stray SUB queued while the refused frames were handled.
 	client.send(map[string]any{"op": "unsub", "sid": 1})
 	client.ping()
 	testwait.Receive(t, "B's pong after the refused subscriptions and the unsubscribe", client.pongs)
-	// The server answers no responders when no subscription holds the subject, and Dispatch's
-	// connection is on the server that holds B's.
 	if _, err := rig.dispatch.Connection().RequestWithContext(testwait.Context(t), bus.DeliverSubject(other), nil); !errors.Is(err, natsgo.ErrNoResponders) {
 		t.Fatalf("a request on the other session's relay subject %s was answered %v, want no responders", bus.DeliverSubject(other), err)
 	}

@@ -59,7 +59,6 @@ func readKeptRoleCopyWithin(ctx context.Context, t *testing.T, client *bus.Clien
 	return item, at, ok
 }
 
-// readKeptRoleCopyOrError is readKeptRoleCopyWithin with a failed read answered as its error.
 func readKeptRoleCopyOrError(ctx context.Context, t *testing.T, client *bus.Client, role string) (contracts.Envelope, time.Time, bool, error) {
 	t.Helper()
 	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
@@ -489,8 +488,6 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		giveUp := testwait.Context(t)
 		go func() {
 			kept, err := storeKeptRoleCopy(giveUp, cfg, role, item, publish, bus.Keep{})
-			// giveUp ends where the waits give up: a keep that fails from then on failed because
-			// they gave up and answers nothing, so each wait on done names its give-up.
 			if deadline, bounded := giveUp.Deadline(); err == nil || !bounded || time.Now().Before(deadline) {
 				done <- keepResult{kept: kept, err: err}
 			}
@@ -549,8 +546,6 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			_, err := storeKeptRoleCopy(ctx, cfg, role, item, publish, bus.Keep{})
-			// A keep that fails once giveUp has ended failed because the waits gave up and answers
-			// nothing, so the wait on done names its give-up.
 			if deadline, bounded := giveUp.Deadline(); err == nil || !bounded || time.Now().Before(deadline) {
 				done <- err
 			}
@@ -884,8 +879,6 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 			info := testwait.Until(t, "the durable to have nothing pending and nothing unacknowledged once the copy is kept", func() (*natsgo.ConsumerInfo, bool) {
 				info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
 				if err != nil {
-					// ctx ends where the wait gives up: a read that fails from then on is the
-					// give-up, which the wait names.
 					if deadline, bounded := ctx.Deadline(); bounded && !time.Now().Before(deadline) {
 						return last, false
 					}

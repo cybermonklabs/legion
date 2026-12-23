@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// payloadSendPath is one stored send of
-// TestEverySendHoldsItsSizeCheckUnderEachHeaderAndWindowDeadline: header is the header block it
-// writes, which counts against the max payload with its data.
 type payloadSendPath struct {
 	name, header string
 	send         func(context.Context, *Client, string, contracts.Envelope) error
@@ -24,16 +21,6 @@ type payloadSendPath struct {
 
 const everySendMsgID = "every-send-id"
 
-// Each send's size check holds where the rows of
-// TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext and the keep rows of
-// TestStoredKeepHeadersCountTowardThePhysicalPayloadLimit do not reach. Under an ended context, which
-// nats.go's own publish reads before it weighs a message, so only the send's own check can refuse
-// it for its size: the CI lane's stored publish, with its Nats-Expected-Stream; a stored publish
-// under a keep that asks for receipts and owes one; and a stored forward under each keep. Each of
-// those headers counts, so each send has a cell whose body fits only without them. And a publish
-// window's send and request whose deadline passes once the size check has begun, after the send's
-// first read of the deadline: each answers ErrWindowDeadline, not ErrTooLarge (window.checkSend),
-// while a live window refuses the same message for its size.
 func TestEverySendHoldsItsSizeCheckUnderEachHeaderAndWindowDeadline(t *testing.T) {
 	t.Parallel()
 	receipt := Keep{For: 3 * time.Hour, Key: "every-send-key", Since: time.UnixMilli(1700000000000), Receipts: true,
@@ -89,8 +76,6 @@ func TestEverySendHoldsItsSizeCheckUnderEachHeaderAndWindowDeadline(t *testing.T
 	}
 }
 
-// checkOrdinaryPayloadRefusal sends, under a cancelled and an expired context, a body past the max
-// payload by itself and a body within it that path's header takes one byte past it.
 func checkOrdinaryPayloadRefusal(t *testing.T, path payloadSendPath) {
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
 	if err != nil {
@@ -131,11 +116,6 @@ func checkOrdinaryPayloadRefusal(t *testing.T, path payloadSendPath) {
 	}
 }
 
-// checkWindowPayloadDeadline sends a message past the max payload on a live window whose clock
-// passes its deadline once the send's size check has read the max payload (sizeCheckAnswered),
-// after the send's first read of the deadline. The control is the same message on a window that
-// stays live: it is refused for its size, so the row's message is one only a read of the deadline
-// after the size read can answer.
 func checkWindowPayloadDeadline(t *testing.T, request bool) {
 	windowClock := clocktest.New(time.Unix(0, 0))
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1), WithWindowClock(windowClock))...)
@@ -167,7 +147,6 @@ func checkWindowPayloadDeadline(t *testing.T, request bool) {
 	}
 }
 
-// payloadWindowImmediate is the outcome a window's send put in its channel before it returned.
 func payloadWindowImmediate(t *testing.T, outcome <-chan error) error {
 	t.Helper()
 	select {

@@ -183,9 +183,6 @@ func failIfReturned[A any](t *testing.T, call, what string, answered <-chan A) {
 	failIfReturnedWithin(context.Background(), t, call, what, answered)
 }
 
-// failIfReturnedWithin is failIfReturned for a call made on ctx, which ends where the wait gives
-// up: an answer read from that moment on is the call's end at the give-up, not a return before
-// what, and counts as none, so the wait names its give-up (testwait.PastGiveUp).
 func failIfReturnedWithin[A any](ctx context.Context, t *testing.T, call, what string, answered <-chan A) {
 	t.Helper()
 	select {
@@ -598,8 +595,6 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 
 	logs := clientLogs.fromHere()
 	proxy.arm("$JS.API.CONSUMER.INFO.")
-	// The bind waits out the client's request wait (Answered), which ends just past the give-up: a
-	// bind that fails from then on answers nothing, so each wait on bound names its own give-up.
 	giveUp := testwait.Context(t)
 	go func() {
 		_, err := client.Subscribe("", func(msg *natsgo.Msg) {

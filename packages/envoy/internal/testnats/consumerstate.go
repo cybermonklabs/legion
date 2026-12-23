@@ -68,8 +68,6 @@ func AwaitConsumerStored(t testing.TB, conn *natsgo.Conn, stream, consumer strin
 			return "the server holds no such consumer", true
 		}
 		if err != nil {
-			// until asks once more after end, where the read's MaxWait has run out: a read that
-			// fails from end on failed because the wait gave up, which until names.
 			if end.bounded && !time.Now().Before(end.end) {
 				return fmt.Sprintf("%s; the next read of the consumer had no answer by the end of the wait: %v", last, err), false
 			}

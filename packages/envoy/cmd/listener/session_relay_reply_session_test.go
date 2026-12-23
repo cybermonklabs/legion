@@ -121,13 +121,6 @@ authorization {
 	return uri, listenerURI, listener
 }
 
-// requireNotAcknowledged reads sessionID's consumer for a wait on it and answers what the server
-// reports, or nil while there is no consumer: a relay that restarts at the ack floor deletes the
-// consumer and creates it again there before it sends the message again (sessionRelays.restart).
-// A read that fails from ctx's end at the give-up on is handed back as its error with no info, for
-// the wait to give up on and name (testwait.PastGiveUp). It fails the test at once on an earlier
-// error, and when the ack floor reaches seq, since the message at seq was then acknowledged, in the
-// words acknowledged makes of what the server reported.
 func requireNotAcknowledged(ctx context.Context, t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq uint64, acknowledged func(info *jetstream.ConsumerInfo) string) (*jetstream.ConsumerInfo, error) {
 	t.Helper()
 	info, err := consumers.Info(ctx, sessionID)
@@ -182,17 +175,12 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	s1, s2 := newSessionUser(t, "ses_one_"), newSessionUser(t, "ses_two_")
 	uri, listenerURI, listener := startSessionGrantHub(t, "relay-reply-sessions", s1, s2)
 	consumers := observeConsumers(t, listenerURI)
-	// The row's own publisher, whose publishes wait to the test's give-up (eventPublisherBounds): its
-	// two publishes end when the stream acknowledges them, not at the bus's publish bound on the
-	// machine's clock (publishBound in internal/bus, 5 s), which a loaded server's acknowledgement
-	// outlasts.
 	publisher := connectPublisher(t, listenerURI)
 	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
 	var holdFrame atomic.Bool
 	frameHeld, releaseFrame := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(releaseFrame) }) }
-	// lateReply is written before frameHeld closes and read only after that close is received.
 	var lateReply string
 	two := startSessionStandInOn(t, s2.connect(t, uri), s2.id, func(frame relayedFrame) []string {
 		if holdFrame.CompareAndSwap(true, false) {
@@ -225,8 +213,6 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		}
 	}
 	token := func(frame relayedFrame) string { return frame.msg.Reply[strings.LastIndex(frame.msg.Reply, ".")+1:] }
-	// newest drains the frames s2 has received since frame and returns the newest, whose token the
-	// relay holds now. A frame of an earlier run of the relay is the same message again.
 	newest := func(frame relayedFrame) relayedFrame {
 		for {
 			select {
@@ -287,10 +273,6 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		return "the last forgery " + forged + "; the listener's output: " + output, false
 	})
 	if lateFrame {
-		// Keep an epoch-1 delivery inside the stand-in's callback, before it enters
-		// two.frames. A lost consumer followed by a session heartbeat recreates the consumer
-		// once the relay has met the loss: before that, an unchanged heartbeat writes only the
-		// session's entry (causeConsumerMissing), so the heartbeat waits for the relay's pause.
 		holdFrame.Store(true)
 		before := len(listener.Output.String())
 		if err := publisher.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, s2.id), natsgo.Context(ctx)); err != nil {
@@ -315,8 +297,6 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	newest(heldFrame)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-2"))
 	if lateFrame {
-		// Releasing after new_epoch makes the held frame arrive after that line, even though
-		// the queue was drained before registration.
 		testwait.Until(t, "the listener to log new_epoch for "+s2.id, func() (string, bool) {
 			output := listener.Output.String()
 			for line := range strings.SplitSeq(output, "\n") {
@@ -331,8 +311,6 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	again := two.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{again}, held)
 	if lateFrame {
-		// The stand-in's callback takes one message at a time, so epoch 2's delivery queues
-		// behind the held frame and the held frame comes first.
 		if again.msg.Reply != lateReply {
 			t.Fatalf("the first frame after the listener logged new_epoch for %s carries reply subject %s, want the held epoch-1 frame's reply subject %s", s2.id, again.msg.Reply, lateReply)
 		}

@@ -116,12 +116,11 @@ type RequestOptions struct {
 // (internal/dispatch/outbox's sendChains). Then come a send's own refusals, each before the wait
 // for a connection: a Request with no message id, a subject NATS does not take, a topic the stream
 // does not capture (PublishAsync, PublishStoredAsync), and last a message past the server's max
-// payload, headers included (window.checkSend), after which the deadline is read again before
-// that check's verdict, since nats.go's connection lock can hold the check's read of the max
-// payload past the deadline. Its first send waits for a connection no later than the deadline, and
-// every send checks it again once pinned, the last act before the write; a send that finds it
-// passed at any of these answers ErrWindowDeadline, in the channel when the send returns, and
-// sends nothing. A nil deadline is none. A Probe sends no envelope and does not check it.
+// payload, headers included (Client.checkSend). Its first send waits for a connection no later
+// than the deadline, and every send checks it again once pinned, the last act before the write; a
+// send that finds it passed at any of these answers ErrWindowDeadline, in the channel when the send
+// returns, and sends nothing. A nil deadline is none. A Probe sends no envelope and does not check
+// it.
 func (c *Client) WindowUntil(deadline func() time.Time) Sender {
 	return &window{client: c, deadline: deadline}
 }
@@ -140,10 +139,7 @@ type window struct {
 	requestSubscribed     atomic.Pointer[func()]
 	requestDeadlineSet    atomic.Pointer[func(deadline time.Time)]
 	requestWaitBegins     atomic.Pointer[func(replies <-chan *nats.Msg)]
-	// sizeCheckAnswered, when set, runs once a send's size check has read the max payload
-	// (checkSend), before the window reads its deadline again. It is nil outside tests: a row sets
-	// it to move the window's clock past its deadline during that check.
-	sizeCheckAnswered atomic.Pointer[func()]
+	sizeCheckAnswered     atomic.Pointer[func()]
 }
 
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
@@ -190,10 +186,6 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 	return w.sendJetStream(msg)
 }
 
-// checkSend is the window's size check of msg (Client.checkSend). Once that check's read of the
-// max payload answers it reads the deadline again, before the check's verdict: a send whose
-// deadline passed during the read answers ErrWindowDeadline whatever the read found, as
-// WindowUntil says.
 func (w *window) checkSend(msg *nats.Msg) error {
 	tooLarge := w.client.checkSend(msg)
 	if answered := w.sizeCheckAnswered.Load(); answered != nil {

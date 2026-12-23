@@ -61,11 +61,6 @@ func readStream(t *testing.T, js nats.JetStreamContext, stream string) *nats.Str
 	return read.info
 }
 
-// closeClient closes client through the shared wait in a passing test, as bustest.Close does, which
-// this package's tests cannot import (bustest imports the bus): a stream keeper that never ends
-// fails the test naming the close rather than hanging the binary to its timeout. A test that has
-// already failed waits at most testwait.CleanupShare, so a keeper its failure left stuck is reported
-// rather than waited for until the binary's deadline.
 func closeClient(t testing.TB, client *Client) {
 	t.Helper()
 	const what = "the NATS client to close and its stream keeper to end"

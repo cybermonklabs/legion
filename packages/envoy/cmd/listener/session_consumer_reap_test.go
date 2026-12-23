@@ -177,8 +177,6 @@ func TestARegistrationThatRacesTheReapOfItsRecordKeepsItsConsumer(t *testing.T) 
 	reaped := make(chan int, 1)
 	reaps := testwait.Context(t)
 	go func() {
-		// A pass the give-up cut short answers nothing, so the Receive below names its own give-up
-		// rather than the count the give-up caused.
 		if records := rig.reap(t); records == 1 || !testwait.PastGiveUp(reaps) {
 			reaped <- records
 		}

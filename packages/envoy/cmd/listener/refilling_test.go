@@ -196,7 +196,6 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)
 	}
-	// StopWatch reads the store's current watcher fields, including replaceWatcher's replacements.
 	t.Cleanup(registry.StopWatch)
 	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
 	if err != nil {

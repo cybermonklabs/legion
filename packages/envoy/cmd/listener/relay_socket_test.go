@@ -174,8 +174,6 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	if now := rig.client.Connection().NumSubscriptions(); now != held {
 		t.Errorf("the replica holds %d subscriptions after two refused subs, want the %d it held before", now, held)
 	}
-	// Unsubscribing sid 1 flushes the replica's NATS connection before its next pong, so the reads
-	// below cannot overtake a stray SUB queued while the refused frames were handled.
 	client.send(map[string]any{"op": "unsub", "sid": 1})
 	client.ping()
 	testwait.Receive(t, "the replica's pong after the refused subscriptions and the unsubscribe", client.pongs)
@@ -626,9 +624,6 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 	t.Parallel()
-	// closeGrace is how long past the close's start the close write may wait, on the real clock.
-	// That deadline is the row's subject and, once the setup's waits have returned, the one real
-	// bound that is neither past the run nor at the test's give-up.
 	const closeGrace = 200 * time.Millisecond
 	for _, row := range []struct {
 		name  string
@@ -637,8 +632,6 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 	}{
 		{name: "a revoke", code: relaySocketCloseRefused,
 			start: func(t *testing.T, rig *relaySocketRig, fake *clocktest.Fake, rec *controlWrites, token string) (time.Time, <-chan struct{}) {
-				// One live check first: its ping waits for the write lock behind the held writer,
-				// on a goroutine of its own, which leaves the watch free for its next check.
 				fake.AwaitArmed(t, "the socket's first check", 1)
 				fake.Advance(testwait.PastTheRun)
 				if ping := testwait.Receive(t, "the first check's ping", rec.calls); ping.kind != websocket.PingMessage {
@@ -663,8 +656,6 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(time.Unix(0, 0))
-			// Read once, here: each call registers a cleanup, which the watch's goroutine must not
-			// do once the row has ended.
 			giveUp := testwait.Context(t)
 			rec := newControlWrites(giveUp)
 			held := &heldWrites{}
@@ -674,14 +665,11 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 				withCheckEvery(testwait.PastTheRun), withWriteWait(testwait.PastTheRun), withFlushWait(testwait.PastTheRun),
 				withCheckContext(func() (context.Context, context.CancelFunc) { return context.WithCancel(giveUp) }),
 				withUpgradeWait(testwait.PastTheRun), withBrokerHTTP(&http.Client{Transport: brokerTransport}),
-				// Limits that hold every frame, so no slow consumer closes the socket first.
 				withPendingLimits(1<<16, 1<<30))
 			const session = "ses_edge_reads_nothing"
 			token := "access-token-of-a-client-that-reads-nothing"
 			rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), testwait.PastTheRun, relaySocketProject))
 
-			// The client subscribes and reads nothing from here on. The gate is shut only after the
-			// dial, whose answer it would hold, and then the socket's write of a frame waits there.
 			conn, counted, socket := rig.dialCounted(t, session, token)
 			subscribed := counted.read.Load()
 			held.hold(t)
@@ -1335,7 +1323,6 @@ func TestANonEdgeListenerServesNoRelaySocket(t *testing.T) {
 	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: testwait.UntilGiveUp(t)}
 	conn, response, err := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+relaySocketPath(session), nil)
 	if conn != nil {
-		// An admitted upgrade hijacks its connection, which server.Close then no longer closes.
 		t.Cleanup(func() { _ = conn.Close() })
 	}
 	if err == nil || response == nil || response.StatusCode != http.StatusNotFound {

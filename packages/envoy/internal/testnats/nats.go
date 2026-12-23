@@ -594,9 +594,6 @@ func (s *Server) StoredOn(t testing.TB, ctx context.Context, stream, subject str
 	return stored
 }
 
-// StoredOnInWait is StoredOn for a wait's read on ctx, which ends where that wait gives up: a read
-// that fails from that moment on answers its error, for the wait to give up on and name
-// (testwait.PastGiveUp). An earlier failure fails t, as StoredOn's does.
 func (s *Server) StoredOnInWait(t testing.TB, ctx context.Context, stream, subject string) (uint64, error) {
 	t.Helper()
 	stored, err := s.storedOn(t, ctx, stream, subject)
@@ -606,7 +603,6 @@ func (s *Server) StoredOnInWait(t testing.TB, ctx context.Context, stream, subje
 	return stored, err
 }
 
-// storedOn is StoredOn's read, which answers its error.
 func (s *Server) storedOn(t testing.TB, ctx context.Context, stream, subject string) (uint64, error) {
 	t.Helper()
 	srv := s.natsServer()

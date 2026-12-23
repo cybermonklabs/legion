@@ -875,8 +875,6 @@ func TestARestartWhoseSettleOutlivesItsCallBudgetStillPulls(t *testing.T) {
 	ctx := testwait.Context(t)
 	go func() {
 		_, pull, outcome := rig.relays.restart(ctx, run)
-		// A restart the give-up ended answers nothing, so the Receive below names its own give-up
-		// rather than the nil pull the give-up caused.
 		if pull != nil || !testwait.PastGiveUp(ctx) {
 			done <- restarted{pull: pull, outcome: outcome}
 		}

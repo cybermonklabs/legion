@@ -667,9 +667,6 @@ func listenerJSONRecord(t *testing.T, p *listenerProcess, name string) map[strin
 	return record
 }
 
-// jsonRecordLine returns the first line of output that parses as a JSON object whose msg is name,
-// and that line's index, or nil and -1 when no line does. A test that orders two records reads
-// both from one output snapshot.
 func jsonRecordLine(output, name string) (map[string]any, int) {
 	index := 0
 	for line := range strings.SplitSeq(output, "\n") {

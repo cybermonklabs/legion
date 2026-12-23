@@ -130,36 +130,22 @@ func withHeldWrites(held *heldWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.held = held }
 }
 
-// withSocketClock runs the sockets' check ticker on fake (relaySockets.clock, clock.Real() by
-// default), so a row makes each check by moving fake once it sees the check armed. Every network
-// deadline, the token's expiry timer and the rig's own clock stay where they are.
 func withSocketClock(fake *clocktest.Fake) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.socketClock = fake }
 }
 
-// withControlWrites records the closes relaySocket.end writes and the pings relaySocket.ping
-// writes through rec (relaySockets.writeControl, gorilla/websocket's WriteControl by default).
-// A row reads each call as it is made, and its error once gorilla returns it.
 func withControlWrites(rec *controlWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.controlWrites = rec }
 }
 
-// withCheckContext has each check's ask of the broker take the context f gives
-// (relaySockets.checkContext, relaySocketCheckWait from now by default), so a row bounds that ask
-// by its own give-up rather than by a span of the product's.
 func withCheckContext(f func() (context.Context, context.CancelFunc)) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.checkContext = f }
 }
 
-// withUpgradeWait raises the upgrader's HandshakeTimeout (relaySocketWriteWait by default), the
-// write deadline of the upgrade's answer, so a row decides nothing by it.
 func withUpgradeWait(wait time.Duration) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.upgradeWait = wait }
 }
 
-// withBrokerHTTP replaces the broker-token verifier's HTTP client, including its request and
-// transport timeouts. A client and transport with no timeout leave each ask bounded by its
-// context: the upgrade request's, or the check's (withCheckContext).
 func withBrokerHTTP(client *http.Client) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.brokerHTTP = client }
 }
@@ -370,9 +356,7 @@ type relaySocketClient struct {
 	pongs   chan time.Time
 	closed  chan error
 	writeMu sync.Mutex
-	// giveUp ends at the test's give-up, where the rig's asks of the broker end too: a close read
-	// past it can be the 1013 broker_unavailable that caused, and a failure on it names the give-up.
-	giveUp context.Context
+	giveUp  context.Context
 }
 
 func startRelaySocketClient(t *testing.T, conn *websocket.Conn) *relaySocketClient {
@@ -486,9 +470,6 @@ func (c *relaySocketClient) ping() {
 	}
 }
 
-// pingInWait is ping for a wait's ping, whose write is bounded by the test's give-up: a ping that
-// fails from that moment on answers its error, for the wait to report its give-up. An earlier
-// failure fails the test at once, as ping's does.
 func (c *relaySocketClient) pingInWait() error {
 	c.t.Helper()
 	c.writeMu.Lock()
@@ -695,8 +676,6 @@ func flood(t *testing.T, url, session string, n int) {
 	}
 }
 
-// publishFlood publishes flood's n frames on a connection of its own and returns it without waiting
-// for an explicit flush. The caller chooses the flush context.
 func publishFlood(t *testing.T, url, session string, n int) *natsgo.Conn {
 	t.Helper()
 	publisher := testnats.Connect(t, url)

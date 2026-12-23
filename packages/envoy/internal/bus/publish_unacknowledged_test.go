@@ -126,8 +126,6 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		ctx := testwait.Context(t)
 		go func() {
 			ack, err := client.PublishAckWithin(ctx, unacknowledgedEnvelope(topic))
-			// A publish that fails from ctx's end at the give-up on answers nothing, so each wait on
-			// answered names its own give-up rather than a failure the give-up caused.
 			if err == nil || !testwait.PastGiveUp(ctx) {
 				answered <- answer{ack, err}
 			}
@@ -173,8 +171,6 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		ctx := testwait.Context(t)
 		go func() {
 			ack, err := reconnecting.PublishAckWithin(ctx, unacknowledgedEnvelope(topic))
-			// A publish that fails from ctx's end at the give-up on answers nothing, so each wait on
-			// answered names its own give-up rather than a failure the give-up caused.
 			if err == nil || !testwait.PastGiveUp(ctx) {
 				answered <- answer{ack, err}
 			}
@@ -217,8 +213,6 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		answered := make(chan error, 1)
 		ctx := testwait.Context(t)
 		go func() {
-			// A write that fails from ctx's end at the give-up on answers nothing, so each wait on
-			// answered names its own give-up rather than a failure the give-up caused.
 			if _, err := reconnecting.PublishCursorAt(ctx, subject, body, 0); err == nil || !testwait.PastGiveUp(ctx) {
 				answered <- err
 			}
@@ -269,8 +263,6 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		answered := make(chan error, 1)
 		ctx := testwait.Context(t)
 		go func() {
-			// A write that fails from ctx's end at the give-up on answers nothing, so each wait on
-			// answered names its own give-up rather than a failure the give-up caused.
 			if err := reconnecting.WriteTakeoverRecord(ctx, subject, record); err == nil || !testwait.PastGiveUp(ctx) {
 				answered <- err
 			}
@@ -315,8 +307,6 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		answered := make(chan error, 1)
 		ctx := testwait.Context(t)
 		go func() {
-			// A write that fails from ctx's end at the give-up on answers nothing, so each wait on
-			// answered names its own give-up rather than a failure the give-up caused.
 			if err := reconnecting.WriteHandoverRecord(ctx, subject, record); err == nil || !testwait.PastGiveUp(ctx) {
 				answered <- err
 			}

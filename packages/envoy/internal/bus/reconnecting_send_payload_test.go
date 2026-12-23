@@ -14,27 +14,11 @@ import (
 
 const (
 	resendPastLimitMsgID = "resend-past-limit-id"
-	// The two servers' max payloads, and the size, headers included, of each message a cell sends,
-	// between them.
-	resendSmallLimit = 16 << 10
-	resendSize       = 32 << 10
-	resendLargeLimit = 64 << 10
+	resendSmallLimit     = 16 << 10
+	resendSize           = 32 << 10
+	resendLargeLimit     = 64 << 10
 )
 
-// A stored send whose first send's acknowledgement a drop lost, and whose send again on the server
-// the client reconnects to is refused for size there, answers ErrTooLarge wrapped in
-// ErrUnacknowledged (sendStored): the first send may be stored on the server it reached before the
-// drop, and a bare ErrTooLarge would tell the caller that nothing was stored. Each message, its
-// headers included, fits A's max payload and is past B's.
-//
-// The client reaches A through a reply hold (testnats.ReplyHold), while B runs behind a gate
-// (testnats.Gate) that stays closed until the cell needs the client there, so each dial of B is
-// refused at once until then. The hold withholds the acknowledgement of the send's first send,
-// which A stores; the gate then opens and the hold cuts A off, so the client reconnects to B, where
-// sendStored sends again under the same Nats-Msg-Id and nats.go refuses the message for size. The
-// publish's bound stands still (WithPublishAcknowledgementClock). The raw stored write is
-// PublishRetained's, under a Nats-Msg-Id and no precondition: a cursor write (PublishCursorAt) is
-// never sent again.
 func TestAStoredResendRefusedForSizeAfterAReconnectSaysTheFirstSendMayHaveStoredIt(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
@@ -76,7 +60,6 @@ func TestAStoredResendRefusedForSizeAfterAReconnectSaysTheFirstSendMayHaveStored
 			if limit := conn.MaxPayload(); limit != resendLargeLimit {
 				t.Fatalf("the client connected to %s, whose max payload is %d, want A, whose max payload is %d", conn.ConnectedUrl(), limit, resendLargeLimit)
 			}
-			// The message's Nats-Msg-Id header counts against the limit with its data.
 			const header = "NATS/1.0\r\nNats-Msg-Id: " + resendPastLimitMsgID + "\r\n\r\n"
 			item := contracts.Envelope{EventID: "resend-past-limit", SourceEventID: resendPastLimitMsgID, Topic: path.subject, IssuedAt: 1}
 			data := sizeEnvelopeJSON(t, &item, resendSize-len(header))
@@ -84,8 +67,6 @@ func TestAStoredResendRefusedForSizeAfterAReconnectSaysTheFirstSendMayHaveStored
 			held := hold.Hold(path.subject)
 			answers := make(chan error, 1)
 			go func() {
-				// A send that fails from ctx's end at the give-up answers nothing, so the wait on
-				// answers names its give-up rather than a failure the give-up caused.
 				if err := path.send(ctx, client, path.subject, item, data); err == nil || !testwait.PastGiveUp(ctx) {
 					answers <- err
 				}
@@ -107,10 +88,6 @@ func TestAStoredResendRefusedForSizeAfterAReconnectSaysTheFirstSendMayHaveStored
 	}
 }
 
-// streamServerBehindAClosedGate starts a server whose max payload is maxPayload, makes the
-// notification stream there, and returns the server with a gate to it (testnats.Gate) that is
-// closed, so a client that names the gate in its pool reaches the server only once the test opens
-// it.
 func streamServerBehindAClosedGate(t *testing.T, maxPayload int) (*testnats.Server, *testnats.Gate) {
 	t.Helper()
 	server, uri := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", maxPayload), []string{"-js"}, true)

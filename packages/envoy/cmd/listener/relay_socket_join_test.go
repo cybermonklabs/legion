@@ -1,7 +1,5 @@
 package main
 
-// relay_socket_join_test.go holds the cleanup join of the relay socket rows' workers.
-
 import (
 	"testing"
 	"time"
@@ -9,10 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// joinWorker waits for done, which a worker closes as it returns. A passing test waits on the
-// shared give-up, as its body's waits do. A test that has already failed waits at most
-// testwait.CleanupShare, so a worker its failure left stuck is reported rather than waited for
-// until the binary's deadline.
 func joinWorker(t *testing.T, what string, done <-chan struct{}) {
 	t.Helper()
 	if !t.Failed() {

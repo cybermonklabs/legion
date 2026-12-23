@@ -40,9 +40,6 @@ func postJSON(path, body string) *http.Request {
 	return request
 }
 
-// routeAnswer serves req on handler under testwait.Context on a goroutine of its own, and returns
-// the channel its answer comes on. An answer written once that context reached the give-up is the
-// give-up's and comes on no channel, so the wait on it names its own give-up.
 func routeAnswer(t *testing.T, handler http.HandlerFunc, req *http.Request) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := testwait.Context(t)

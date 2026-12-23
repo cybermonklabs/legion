@@ -357,9 +357,6 @@ func (r *hourRig) envelopesOn(subject string) []contracts.Envelope {
 	return found
 }
 
-// envelopesOnInWait is envelopesOn for a wait's read on r.ctx, which ends where the wait gives up:
-// a read that fails from that moment on answers its error, for the wait to give up on and name
-// (testwait.PastGiveUp). An earlier failure fails the test at once, as envelopesOn's does.
 func (r *hourRig) envelopesOnInWait(subject string) ([]contracts.Envelope, error) {
 	r.t.Helper()
 	messages, err := readStored(r.ctx, r.client(), subject)
@@ -409,8 +406,6 @@ func (r *hourRig) deadLetters(sender, eventID string) []contracts.Envelope {
 	return deadLettersOf(r.envelopesOn(deadLetterSubject(sender)), eventID)
 }
 
-// deadLetterSubject is the subject a dead letter to sender goes to: its agent subject, or, for a
-// Legion daemon's session, its project's report subject (bus.LegionReportSubject).
 func deadLetterSubject(sender string) string {
 	if project, daemon := strings.CutPrefix(sender, ciphertoken.LegionDaemonSessionPrefix); daemon && project != "" {
 		return bus.LegionReportSubject(project)
@@ -418,7 +413,6 @@ func deadLetterSubject(sender string) string {
 	return contracts.LegacyAgentSubject(sender)
 }
 
-// deadLettersOf is every dead letter of items that names eventID as its source event.
 func deadLettersOf(items []contracts.Envelope, eventID string) []contracts.Envelope {
 	var found []contracts.Envelope
 	for _, item := range items {
@@ -453,9 +447,6 @@ func (r *hourRig) cursor(role string) bus.KeptRoleCursor {
 	return cursor
 }
 
-// cursorInWait is cursor for a wait's read on r.ctx, which ends where the wait gives up: a read
-// that fails from that moment on answers its error, for the wait to give up on and name
-// (testwait.PastGiveUp). An earlier failure fails the test at once, as cursor's does.
 func (r *hourRig) cursorInWait(role string) (bus.KeptRoleCursor, error) {
 	r.t.Helper()
 	stored, err := r.client().ReadKeptRoleCursor(r.ctx, role)
@@ -2199,9 +2190,6 @@ func (r *hourRig) wakes() []hourWake {
 	return wakes
 }
 
-// wakesInWait is wakes for a wait's read on r.ctx, which ends where the wait gives up: a read that
-// fails from that moment on answers its error, for the wait to give up on and name
-// (testwait.PastGiveUp). An earlier failure fails the test at once, as wakes's does.
 func (r *hourRig) wakesInWait() ([]hourWake, error) {
 	r.t.Helper()
 	from := uint64(1)
