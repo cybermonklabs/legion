@@ -2129,7 +2129,8 @@ const (
 // there. Result is the id of the
 // result the read derived from the run (displaymodel.CheckResult.ID, `ci-run:` and the check run's id), set
 // where the run passed or failed and only there: a reader picks the derived result of a head by
-// this id, never by the words of Line. URL is the job's page, when GitHub supplied one.
+// this id, never by the words of Line. URL links to the GitHub job that produced Result.
+// It is empty when Result is empty or GitHub supplies no link.
 type CheckCI struct {
 	Run    string `json:"run"`
 	State  string `json:"state" enum:"pass,fail,no_result,unread"`
