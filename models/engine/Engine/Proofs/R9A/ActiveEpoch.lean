@@ -28,8 +28,8 @@ private theorem grantKeepsEpoch {x row : V3.IssueRow} {basis : V3.Basis} {grant 
     x.basis.epoch = row.basis.epoch := by
   unfold V3.grantAdmission at committed
   split at committed
-  · have same := congrArg Prod.fst (Option.some.inj committed)
-    subst row
+  · have same : x.edit .in_progress false = row := congrArg Prod.fst (Option.some.inj committed)
+    rw [← same]
     simp [V3.IssueRow.edit]
   · cases committed
 
@@ -48,7 +48,7 @@ private theorem stopFamilyEpoch (s : World) (key : EscalationKey) (row : Issue) 
         by_cases closed : old.row.status = .done
         · have same : old = x := Option.some.inj (by simpa [World.stopFamily, put, root, child, prior, closed] using found)
           subst x
-          exact ⟨old, prior, rfl⟩
+          exact ⟨old, rfl, rfl⟩
         · have stopped : old.withStop (old.key i) actor = x :=
             Option.some.inj (by simpa [World.stopFamily, put, root, child, prior, closed] using found)
           subst x
@@ -101,6 +101,7 @@ private theorem fleetEpoch {s t : Fleet.State} {p e} (step : Fleet.Step s p e t)
   case admission =>
     cases ‹Admission.Step _ _ _ _› <;> try exact unchangedEpoch _
     case answer => exact answerEpoch _ _
+    case stopWaiting => exact stopFamilyEpoch _ _ _ _
     case worldEvent => exact moveEpoch (by assumption)
     case external => contradiction
   case work =>

@@ -96,6 +96,74 @@ theorem recoveredReadySettlesSent (r : Runner Original) (input : InputTrace) (n 
   have seen : Seen r n (.connected id) := by change timedEvent (r.event n) = _; rw [taken]; rfl
   exact ⟨ticket, pending, Or.inl ⟨seen, sent, pending.2.1, running⟩⟩
 
+private theorem retireRoute {label : RuleRunner.Event} {id : SessionId}
+    (seen : timedEvent label = some (.retire id)) :
+    label = .fleet (.retire id) ∨ label = .gap (.fleet (.retire id)) := by
+  cases label <;> try contradiction
+  case fleet e => exact Or.inl (congrArg RuleRunner.Event.fleet (Option.some.inj seen))
+  case gap e =>
+    cases e <;> try contradiction
+    exact Or.inr (congrArg (fun action => RuleRunner.Event.gap (.fleet action)) (Option.some.inj seen))
+  case acceptReady => cases seen
+  case recoverReady => cases seen
+  case dutyInput duty attempt => cases duty <;> cases seen
+  case duties event =>
+    cases event <;> try cases seen
+    cases ‹NativeDuties.Duty› <;> cases seen
+  case eligibility =>
+    simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
+
+private theorem actualTimedRetires {s t : RuleRunner.State} {p e id}
+    (move : RuleRunner.Step Original s p e t) (seen : timedEvent e = some (.retire id)) :
+    TimedFleet.Step s.fleet p (.retire id) t.fleet := by
+  rcases retireRoute seen with rfl | rfl
+  · cases move with
+    | fleet => exact Audit.originalStep (by assumption)
+    | admission =>
+      cases ‹AdmissionControls.MoveWith _ _ _ _ _› with
+      | native actual => exact actual
+      | observed actual => cases actual
+      | _ => contradiction
+    | parent =>
+      rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, o⟩
+      · exact actual
+      · cases o
+  · cases move
+    cases ‹GapControls.Step _ _ _ _ _›
+    assumption
+
+private theorem retireWritesExactResult {s t : TimedFleet.State} {p id} {ticket : StartClock}
+    (move : TimedFleet.Step s p (.retire id) t) (known : s.starts id = some ticket) :
+    ¬ s.current ticket.key ∧ t.results id = some (.obsolete s.now) := by
+  cases move
+  expose_names
+  have same := Option.some.inj (pending.1.symm.trans known)
+  subst_vars
+  exact ⟨obsolete, by simp [put]⟩
+
+/-- The ordinary, current-view retirement is distinct from receipt,
+failure, and the older-attempt repair. It records exact obsolescence. -/
+theorem ordinaryRetirementSettlesExactTicket (r : Runner Original) (input : InputTrace)
+    (n id : Nat) (ticket : StartClock) (known : (timed (r.state n)).starts id = some ticket)
+    (seen : Seen r n (.retire id)) : StartSettled r (project r input) n id ticket := by
+  have step := r.nativeStepAt n (r.event n) rfl (by
+    intro action impossible
+    change timedEvent (r.event n) = some (.retire id) at seen
+    rw [impossible] at seen
+    cases seen)
+  have plain : r.policy n = Original := by simp [Runner.policy]
+  rw [plain] at step
+  obtain ⟨obsolete, outcome⟩ := retireWritesExactResult (actualTimedRetires step seen) known
+  have noSend : ¬ StartSent r n id ticket.key := by
+    intro sent
+    have almost : timedEvent (r.event n) = some (.send id) := sent.1
+    change timedEvent (r.event n) = some (.retire id) at seen
+    rw [seen] at almost
+    cases almost
+  exact Or.inr (Or.inl ⟨Or.inr (Or.inl ⟨Or.inl obsolete, outcome⟩), noSend⟩)
+
+#print axioms ordinaryRetirementSettlesExactTicket
+
 /-- An actual older-epoch retirement settles the exact pending ticket,
 whether it was sent or was still in the local queue. -/
 theorem olderRetirementSettlesExactTicket (r : Runner Original) (input : InputTrace) (n id : Nat)
