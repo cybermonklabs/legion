@@ -210,7 +210,11 @@ private theorem noTimedOffer {merge n rules p e event t}
     (move : RuleRunner.Step rules (settledAt merge n) p event t)
     (label : timedEvent event = some e) (selected : wanted p e) : False := by
   cases move
-  all_goals try (have missing : (settledAt merge n).gap = none := by assumption; cases missing)
+  all_goals
+    try
+      have missing : (settledAt merge n).gap = none := by assumption
+      change some _ = none at missing
+      cases missing
   all_goals try (simp at label)
   case gap =>
     cases ‹GapControls.Step _ _ _ _ _› <;> try simp at label
@@ -220,20 +224,22 @@ private theorem noTimedOffer {merge n rules p e event t}
         | exact noDaemonTimed (by assumption) selected
         | exact noDispatchTimed (by assumption) selected
         | exact selected.elim
-  case acceptReady => subst e; exact selected.elim
-  case recoverReady => subst e; exact selected.elim
-  case eligibility => subst e; exact selected.elim
+  case acceptReady => subst e; simp [wanted] at selected
+  case recoverReady => subst e; simp [wanted] at selected
+  case eligibility => subst e; simp [wanted] at selected
   case dutyInput =>
-    cases ‹NativeDuties.Duty› <;> simp at label
+    cases ‹NativeDuties.Duty› <;> try simp at label
     subst e
-    cases p <;> exact selected.elim
+    cases p <;> simp [wanted] at selected
   case duties =>
-    cases ‹NativeDuties.Event› <;> simp at label
-    cases ‹NativeDuties.Duty› <;> simp at label
+    cases ‹NativeDuties.Event› <;> try simp at label
+    cases ‹NativeDuties.Duty› <;> try simp at label
     subst e
-    cases p <;> exact selected.elim
-  case creditWrongDelivery => simp at label
-  case dropFinalization => simp at label
+    cases p <;> simp [wanted] at selected
+  all_goals
+    have missing : (settledAt merge n).gap = none := by assumption
+    change some _ = none at missing
+    cases missing
 
 private theorem activeLedger (merge : OpaqueMerge.State) (n : Nat) (i : IssueId) :
     (∃ mode, ((settledAt merge n).native.drain.ledger (settledAt merge n).fleet i).phase = .active mode) ∧
@@ -241,7 +247,8 @@ private theorem activeLedger (merge : OpaqueMerge.State) (n : Nat) (i : IssueId)
   have noControl : (settledAt merge n).native.drain.control i = none := rfl
   have issue : (NativeDrain.world (settledAt merge n).fleet).dispatch.issues i =
       if i = 0 then some finalIssue else none := settledIssueTable merge i
-  by_cases same : i = 0 <;> simp [NativeDrain.State.ledger, noControl, issue, same]
+  simp only [NativeDrain.State.ledger, noControl, issue, Option.getD_none]
+  by_cases same : i = 0 <;> simp [same]
 
 private theorem notDraining {merge n i} :
     ¬ NativeDrain.InDrain (settledAt merge n).native.drain (settledAt merge n).fleet i := by
@@ -410,7 +417,8 @@ private theorem scopedQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat
     rw [active] at draining
     cases draining
   case attachedDisposition issue epoch source =>
-    exact Option.noConfusion selected.1
+    have impossible : (none : Option IssueId) = some issue := selected.1
+    cases impossible
 
 private theorem senderTables (req : RequestRef) :
     mailboxSettled.offered req = none ∧ mailboxSettled.expired req = none := by
@@ -451,24 +459,33 @@ private theorem recordedReplyAlreadyRead {merge n req}
   | work id => exact (durable rfl).elim
   | parent key => exact (durable rfl).elim
 
+private def offeredAction : RuleRunner.SenderAction → Prop
+  | .offer _ | .arrive _ | .receive _ | .retry _ => True
+  | _ => False
+
 private theorem senderQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) {part action}
     (need : SenderNeed part action) :
     ¬ SenderOffer (gapRules (selectedGap faulty)) ⟨settledAt merge n, mailboxSettled⟩ part action := by
   rintro ⟨next, edge, _⟩
-  cases need
-  case offer req =>
-    cases edge
-    exact recordedReplyAlreadyRead (by assumption) (by assumption)
-  case arrive req | receive req =>
-    cases edge
-    have offered : mailboxSettled.offered req = some () := by assumption
-    rw [(senderTables req).1] at offered
-    cases offered
-  case retry req =>
-    cases edge
-    have expired : mailboxSettled.expired req = some () := by assumption
-    rw [(senderTables req).2] at expired
-    cases expired
+  have noService {part : Part} {action : RuleRunner.SenderAction} {next : RuleRunner.SenderState}
+      (edge : SenderStep (settledAt merge n) mailboxSettled part action next) :
+      ¬ offeredAction action := by
+    intro selected
+    cases edge <;> try cases selected
+    case offer => exact recordedReplyAlreadyRead (by assumption) (by assumption)
+    case arrive =>
+      expose_names
+      rw [(senderTables req).1] at offered
+      cases offered
+    case receive =>
+      expose_names
+      rw [(senderTables req).1] at offered
+      cases offered
+    case retry =>
+      expose_names
+      rw [(senderTables req).2] at expired
+      cases expired
+  exact noService edge (by cases need <;> trivial)
 
 private theorem dutyQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) (duty attempt) :
     ¬ DutyOffer (gapRules (selectedGap faulty)) ⟨settledAt merge n, mailboxSettled⟩ duty attempt := by
@@ -486,7 +503,7 @@ service coverage fields use actual transition impossibility at this cut. -/
 def settledPolicy (merge : OpaqueMerge.State) (faulty : Bool) :
     Policy (gapRules (selectedGap faulty)) Nat Unit where
   view := fun n => ⟨settledAt merge n, mailboxSettled⟩
-  choice := fun _ => ⟨.daemon, .gap (.fleet .tick), none⟩
+  choice := fun _ => { owner := .daemon, event := .gap (.fleet .tick), senderEvent := none }
   scheduler := tickSchedule
   sound n _ m legal := by
     change m = n + 1 at legal
@@ -500,17 +517,25 @@ def settledPolicy (merge : OpaqueMerge.State) (faulty : Bool) :
     fun _ _ _ impossible => by cases impossible.1⟩
   duty kind attempt := ⟨1, fun n offer => (dutyQuiet merge faulty n kind attempt offer).elim,
     fun _ _ _ impossible => by cases impossible.1⟩
-  clock := ⟨0, fun n => ⟨(), n + 1, rfl, rfl, rfl⟩,
-    fun n _ m served => by
+  clock := by
+    refine ⟨0, ?_, ?_⟩
+    · intro states actions legal n
+      exact ⟨n, Nat.le_refl _, actions n, states (n + 1), legal n, rfl, legal n⟩
+    · intro n _ m served
       change n < m
       rw [served.2]
-      exact Nat.lt_succ_self _⟩
+      exact Nat.lt_succ_self _
   clockFrame n _ m legal := by
     change m = n + 1 at legal
     change n ≤ m
     omega
-  release := fun episode => ⟨1, fun n active _ => by cases active,
-    fun _ _ _ impossible => by cases impossible.1⟩
+  release episode := by
+    refine ⟨1, ?_, ?_⟩
+    · intro n active _
+      change Fleet.Release.ready 0 = .active episode at active
+      cases active
+    · intro _ _ _ impossible
+      cases impossible.1
   carryRelease := fun _ _ _ _ _ active _ _ => by cases active
 
 #print axioms nativeQuiet
