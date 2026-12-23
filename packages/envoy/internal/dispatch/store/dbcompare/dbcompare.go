@@ -145,13 +145,17 @@ func dumpLines(dump string) []string {
 // catalog lists it as one and its digest then names the partition that differs. Its rows are read
 // through its parent as well, as a select from the parent reads them, so a difference in them is
 // named twice and never missed.
-var comparedTables = `select c.oid::regclass::text
+func comparedTables() string {
+	return `select c.oid::regclass::text
 	from pg_class c join pg_namespace n on n.oid = c.relnamespace
-	where ` + ComparedRelations
+	where ` + ComparedRelations()
+}
 
 // ComparedRelations is the filter of pg_class c and pg_namespace n that picks the tables a
 // comparison reads (TableNames).
-var ComparedRelations = `c.relkind in ('r', 'p') and ` + UserSchema("n.nspname")
+func ComparedRelations() string {
+	return `c.relkind in ('r', 'p') and ` + UserSchema("n.nspname")
+}
 
 // UserSchema is the condition that schema, an SQL expression of a schema's name, names a schema
 // that is no system schema: every schema but information_schema and those named pg_*, which
@@ -162,7 +166,7 @@ func UserSchema(schema string) string {
 
 // TableNames is every table a comparison reads, in name order.
 func TableNames(ctx context.Context, q pgmigrate.Querier) ([]string, error) {
-	listed, err := q.Query(ctx, comparedTables)
+	listed, err := q.Query(ctx, comparedTables())
 	if err != nil {
 		return nil, fmt.Errorf("list the tables: %w", err)
 	}

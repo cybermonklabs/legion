@@ -271,6 +271,24 @@ func TestTheCutRefusesADatabaseThatHoldsAnObject(t *testing.T) {
 	}
 }
 
+// The cut judges --cut against the source commit's set before it builds that commit's driver,
+// which takes about a minute. The source commit's store does not compile, so a cut that built the
+// driver first would answer with that build's failure and name no flag.
+func TestTheCutRefusesACutNoFileHoldsBeforeItBuildsTheSourceDriver(t *testing.T) {
+	t.Parallel()
+	repo := newScratchRepo(t)
+	broken := filepath.Join(repo.dir, "packages", "envoy", "internal", "dispatch", "store", "store.go")
+	if err := os.WriteFile(broken, []byte("package store\n\nthis does not compile\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	from := repo.commit(cutSet(t))
+	repo.setMain(from)
+	_, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{repo: repo.dir, from: from, release: from, cut: 7, version: cutVersion})
+	if err == nil || !strings.Contains(err.Error(), "--cut 7 is no ordinary file's version") {
+		t.Fatalf("the cut through version 7, which no file holds, answered %v; want the refusal of --cut before any build", err)
+	}
+}
+
 func equalCovers(a, b []pgmigrate.Covered) bool {
 	if len(a) != len(b) {
 		return false

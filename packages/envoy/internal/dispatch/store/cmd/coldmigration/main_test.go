@@ -38,8 +38,8 @@ func TestAColdMigrationAboveTheBoundFailsNamingTheBlocksAndTheBound(t *testing.T
 
 // A calibration measures the figures a bound is set from, so it takes no bound: --calibrate beside
 // --bound is refused, by a line of the command's own that names both flags, before anything
-// connects; a run with neither flag is refused as before. Neither refusal prints the URL, which
-// carries the server's password.
+// connects; a run with neither flag is refused by a line that names --bound. Neither refusal
+// prints the URL, which carries the server's password.
 func TestACalibrationTakesNoBound(t *testing.T) {
 	t.Parallel()
 	const canary = "not-a-secret-calibration"

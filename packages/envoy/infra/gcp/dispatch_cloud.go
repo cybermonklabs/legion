@@ -645,8 +645,9 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 	//
 	// DatabaseFlags sets cloudsql.enable_pg_textsearch to on, which makes Cloud SQL load
 	// pg_textsearch in shared_preload_libraries. Dispatch's migrations create that extension
-	// (20261208053027_pg_textsearch.up.sql), and a server that does not preload it refuses the
-	// create, so Dispatch's boot stops at that migration. Cloud SQL offers the flag on POSTGRES_17
+	// (20261208053027_pg_textsearch.up.sql, and on an empty database the newest baseline, which
+	// covers it), and a server that does not preload it refuses the create, so Dispatch's boot
+	// stops at that migration. Cloud SQL offers the flag on POSTGRES_17
 	// and POSTGRES_18 alone and marks it requiresRestart (`gcloud sql flags list
 	// --database-version=POSTGRES_N` lists no such flag for POSTGRES_15 or POSTGRES_16), so the
 	// apply that sets it restarts an instance where it was off, once. The provider

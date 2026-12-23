@@ -503,7 +503,9 @@ func (s *Store) MigrateThrough(ctx context.Context, version int) error {
 // migrations/), in place of the embedded set. Tests leave a store as a release whose migrations
 // differ from this tree's left it through it, and a later Migrate applies this tree's set over it,
 // as the next release's boot does over that deployment (storetest's OpenAtSendRequestKeyColumn,
-// OpenAtQuestionMapRevisionsPending and OpenAtQuestionMapRevisionsFirstText).
+// OpenAtQuestionMapRevisionsPending and OpenAtQuestionMapRevisionsFirstText). cmd/coldmigration's
+// calibration replays the embedded set without its baselines through it, after the first segment
+// MigrateSetThrough applied.
 func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
 	return s.migrate(ctx, set)
 }
@@ -534,7 +536,8 @@ func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, appli
 }
 
 // Migrations is the embedded directory Migrate applies, its files under migrations/, for a test
-// that builds such a set from it (MigrateSet).
+// that builds such a set from it (MigrateSet) and for cmd/coldmigration's calibration, which
+// replays it without its baselines (pgmigrate.WithoutBaselines).
 func Migrations() fs.FS {
 	return migrationFiles
 }

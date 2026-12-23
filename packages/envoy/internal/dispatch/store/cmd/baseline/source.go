@@ -65,8 +65,9 @@ func applySourceTexts(set []pgmigrate.Migration, applied map[int]string) error {
 
 // sourceSet is the set of commit, a commit of the checkout repo, archived into dir: its files,
 // their migrations as the commit's own runner records them (applySourceTexts), and the commit's
-// source build, which builds holds.
-func sourceSet(ctx context.Context, repo, commit, dir string, builds *sourceBuilds, toolchain string) (fs.FS, []pgmigrate.Migration, sourceBuild, error) {
+// source build, which builds holds. check, where it is not nil, judges the loaded set before the
+// build, which takes about a minute, so a refused input costs no build.
+func sourceSet(ctx context.Context, repo, commit, dir string, builds *sourceBuilds, toolchain string, check func([]pgmigrate.Migration) error) (fs.FS, []pgmigrate.Migration, sourceBuild, error) {
 	files, err := archivedSet(ctx, repo, commit, dir)
 	if err != nil {
 		return nil, nil, sourceBuild{}, err
@@ -74,6 +75,11 @@ func sourceSet(ctx context.Context, repo, commit, dir string, builds *sourceBuil
 	set, err := pgmigrate.Load(files, "migrations")
 	if err != nil {
 		return nil, nil, sourceBuild{}, fmt.Errorf("the set of %s: %w", commit, err)
+	}
+	if check != nil {
+		if err := check(set); err != nil {
+			return nil, nil, sourceBuild{}, err
+		}
 	}
 	built, err := builds.build(ctx, repo, commit, toolchain)
 	if err != nil {

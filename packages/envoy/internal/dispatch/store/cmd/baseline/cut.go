@@ -117,7 +117,10 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	defer func() { _ = os.RemoveAll(scratch) }()
 	sourceDir := filepath.Join(scratch, "source")
 	began := time.Now()
-	files, source, built, err := sourceSet(ctx, in.repo, from, sourceDir, &sourceBuilds{dir: scratch}, "auto")
+	files, source, built, err := sourceSet(ctx, in.repo, from, sourceDir, &sourceBuilds{dir: scratch}, "auto", func(set []pgmigrate.Migration) error {
+		_, err := replayedFiles(set, in.cut, in.version)
+		return err
+	})
 	if err != nil {
 		return "", err
 	}

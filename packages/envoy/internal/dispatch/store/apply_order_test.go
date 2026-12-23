@@ -1017,7 +1017,7 @@ func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, err
 		join pg_type t on t.oid = a.atttypid
 		left join information_schema.columns i
 			on i.table_schema = n.nspname and i.table_name = c.relname and i.column_name = a.attname
-		where `+dbcompare.ComparedRelations+`
+		where `+dbcompare.ComparedRelations()+`
 		order by c.oid::regclass::text, a.attnum`)
 	if err != nil {
 		return nil, fmt.Errorf("read the columns of the tables to seed: %w", err)
@@ -2153,16 +2153,20 @@ func TestTheApplyOrderTestLeavesOutTheBookkeeping(t *testing.T) {
 	if one, other := appliedAt(first), appliedAt(second); one.Equal(other) {
 		t.Fatalf("both clones recorded 0002 at %s, so the test shows no applied_at left out", one)
 	}
-	program, err := exec.LookPath("pg_dump")
-	if err != nil {
+	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH, and this test dumps each schema with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	unrestricted := func(store *Store) string {
-		dump, err := exec.Command(program, "--schema-only", "--dbname="+store.Pool.Config().ConnString()).Output()
+		dump, err := dbcompare.Client(ctx, dbcompare.Command{
+			Program:     "pg_dump",
+			Shown:       "--schema-only with no --restrict-key",
+			DatabaseURL: store.Pool.Config().ConnString(),
+			Args:        []string{"--schema-only"},
+		})
 		if err != nil {
-			t.Fatalf("pg_dump --schema-only with no --restrict-key: %v", err)
+			t.Fatal(err)
 		}
-		return string(dump)
+		return dump
 	}
 	if unrestricted(first) == unrestricted(second) {
 		t.Fatal("pg_dump with no --restrict-key wrote two equal dumps, so the test shows no restrict key left out")

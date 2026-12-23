@@ -151,7 +151,7 @@ func (p *proof) builds() *sourceBuilds {
 // readSourceSet is sourceSet of commit into dir, whose time it logs.
 func (p *proof) readSourceSet(ctx context.Context, commit, dir string) (fs.FS, []pgmigrate.Migration, sourceBuild, error) {
 	began := time.Now()
-	files, set, built, err := sourceSet(ctx, p.repo, commit, dir, p.builds(), p.toolchain)
+	files, set, built, err := sourceSet(ctx, p.repo, commit, dir, p.builds(), p.toolchain, nil)
 	if err != nil {
 		return nil, nil, sourceBuild{}, err
 	}
