@@ -232,9 +232,9 @@ $dispatch_measure$
 // raises measureSQLState with the measure's number and the verdict unless that is exactly the pass.
 // So a null verdict refuses the statement, a name that resolves to no relation among them, and no
 // name a body declares, under any plpgsql.variable_conflict, stands for an alias or a column of the
-// verdict; the reader also refuses at any size a body name with the measure's prefix and every
-// route to plpgsql.variable_conflict (pgmigrate.AnySizeRefusal). An execute leaves FOUND as it was.
-// Its only quote is ' and it holds no $, so it reads alike inside any dollar quote.
+// verdict, since the verdict's names stand only in the executed string and its variable is its own
+// block's. An execute leaves FOUND as it was. Its only quote is ' and it holds no $, so it reads
+// alike inside any dollar quote.
 func measureStatement(number int, m measure, bound int64) string {
 	query := "'" + strings.ReplaceAll(inBodyVerdict(m, bound), "'", "''") + "'"
 	return fmt.Sprintf(measureStatementTemplate, query, measureSQLState, number)

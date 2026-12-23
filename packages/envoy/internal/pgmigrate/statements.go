@@ -77,13 +77,11 @@ type NoTable struct {
 	role bool
 	// refusal is a rule of AnySizeRefusal its text meets: a change of a guarded setting
 	// (settingRefusal), a view, materialized view or sequence outside public or temporary, a
-	// schema it creates, an operator, an operator class or family, a cast, an aggregate or a type
-	// that names a function (functionObjectRefusal), or a PL/pgSQL body's #variable_conflict
-	// directive or variable of the measure's prefix (measureRefusals).
+	// schema it creates, or an operator, an operator class or family, a cast, an aggregate or a
+	// type that names a function (functionObjectRefusal).
 	refusal string
-	// unplaced says the reader gives it after its text's statements, at no statement's place: a
-	// set_config call's (settingCalls), and a PL/pgSQL body's #variable_conflict directive's and
-	// each of its variables' of the measure's prefix (measureRefusals).
+	// unplaced says it is a set_config call's statement, which the reader gives after its text's
+	// statements, at no statement's place (settingCalls).
 	unplaced bool
 }
 

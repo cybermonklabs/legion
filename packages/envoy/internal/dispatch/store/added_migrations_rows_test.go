@@ -718,23 +718,37 @@ func TestAddedMigrationsRefuseAStatementAfterWhichAPinnedSettingDiffers(t *testi
 	})
 }
 
-// A rewrite is judged by what PostgreSQL did: a type change to a binary-coercible type that
-// rewrites nothing and rebuilds no index passes with no waiver, while one that gives t a new file,
-// or gives an index of t new storage, as a new collation of its column does, needs it. A truncate
-// and refill in a called function or in a trigger function, as in a do body, is no rewrite. A
-// virtual generated column rewrites nothing, while a stored one does. A default that calls a
-// pg_catalog function that runs a query or reads a relation it is given counts as volatile, so the
-// column needs the waiver though PostgreSQL stores the default's one value and writes no new file.
+// A rewrite is judged by what PostgreSQL did, and a type change by the guard's condition too: a
+// change to a binary-coercible type that the guard admits passes with no waiver, while one the
+// guard's condition counts as a rewrite form at the statement needs it, whatever PostgreSQL then
+// does: a new collation, of an indexed column or not, a target written with a modifier, a change
+// that keeps the column's index, a cast that is not binary-coercible, such as timestamp to
+// timestamptz or int to bigint. A truncate and refill in a called function or in a trigger
+// function, as in a do body, is no rewrite. A virtual generated column rewrites nothing, while a
+// stored one does. A default that calls a pg_catalog function that runs a query or reads a
+// relation it is given counts as volatile, so the column needs the waiver though PostgreSQL stores
+// the default's one value and writes no new file.
 func TestAddedMigrationsJudgeARewriteByWhatPostgreSQLDid(t *testing.T) {
 	t.Parallel()
-	base := newFixtureBase(t, craftedSet(map[string]string{"0001_t.up.sql": "create table t (c int, k int not null, v varchar(10), x text);\ncreate index t_k_idx on t (k);\ncreate index t_x_idx on t (x);\n" +
-		"create table l (c int);\ncreate table u (c int);\n"}), nil)
+	base := newFixtureBase(t, craftedSet(map[string]string{"0001_t.up.sql": "create table t (c int, k int not null, v varchar(10), x text, y text, ts timestamp);\n" +
+		"create index t_k_idx on t (k);\ncreate index t_x_idx on t (x);\ncreate table l (c int);\ncreate table u (c int);\n"}), nil)
+	const guardForm = ", which the guard counts as a rewrite form at the statement"
 	requireAddedRows(t, base, []addedRow{
 		{name: "varchar(10) to text of a column no index names, with no waiver", added: one("alter table t alter column v type text;\n")},
 		{name: "int to bigint, with no waiver", added: one("alter table t alter column c type bigint;\n"),
-			refused: []string{added + " runs alter column c type int8 on t, after which PostgreSQL holds t in a new file", waiverRoute}},
+			refused: []string{added + " runs alter column c type int8 on t" + guardForm, waiverRoute}},
 		{name: "a new collation of a column an index names, with no waiver", added: one("alter table t alter column x type text collate \"C\";\n"),
-			refused: []string{added + " runs alter column x type text on t, after which PostgreSQL holds the index t_x_idx of t in new storage", waiverRoute}},
+			refused: []string{added + " runs alter column x type text on t" + guardForm, "its collation", waiverRoute}},
+		{name: "a new collation of a column no index names, with no waiver", added: one("alter table t alter column y type text collate \"C\";\n"),
+			refused: []string{added + " runs alter column y type text on t" + guardForm, "its collation", waiverRoute}},
+		{name: "varchar(10) to varchar(5), with no waiver", added: one("alter table t alter column v type varchar(5);\n"),
+			refused: []string{added + " runs alter column v type varchar(5) on t" + guardForm, "modifier", waiverRoute}},
+		{name: "varchar(10) to varchar(20), with no waiver", added: one("alter table t alter column v type varchar(20);\n"),
+			refused: []string{added + " runs alter column v type varchar(20) on t" + guardForm, "modifier", waiverRoute}},
+		{name: "text to varchar of a column an index names, which PostgreSQL keeps, with no waiver", added: one("alter table t alter column x type varchar;\n"),
+			refused: []string{added + " runs alter column x type varchar on t" + guardForm, "an index of the table", waiverRoute}},
+		{name: "timestamp to timestamptz, with no waiver", added: one("alter table t alter column ts type timestamptz;\n"),
+			refused: []string{added + " runs alter column ts type timestamptz on t" + guardForm, "not binary-coercibly", waiverRoute}},
 		{name: "the new collation under the waiver", added: one(addedWaiver + "alter table t alter column x type text collate \"C\";\n")},
 		{name: "a called function truncates u and writes a row into it", added: one("create function ib_refill() returns void language plpgsql as $f$ begin truncate u; insert into u values (1); end $f$;\nselect ib_refill();\n")},
 		{name: "a trigger function truncates u and writes a row into it", added: one("create function ib_refill_t() returns trigger language plpgsql as $f$ begin truncate u; insert into u values (1); return new; end $f$;\n" +

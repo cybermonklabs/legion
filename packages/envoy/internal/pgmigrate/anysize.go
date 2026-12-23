@@ -192,32 +192,8 @@ const (
 // eitherSetting stands for a setting a statement's text does not name, or every setting, any of
 // them one that no migration changes: search_path, which decides which relation, type or function
 // a name resolves to; standard_conforming_strings, which decides how a body or an execute string
-// reads; variableConflict; or one of scanSettings.
+// reads; or one of scanSettings.
 const eitherSetting = "a guarded setting"
-
-// variableConflict is the setting under which a variable of a PL/pgSQL body stands for a column of
-// the same name that a query of the body reads, where PostgreSQL's default refuses the name as
-// ambiguous.
-const variableConflict = "plpgsql.variable_conflict"
-
-// measurePrefix begins the name of each alias and column of the measure the runner writes into a
-// body right before a statement it judges by size, so that under PostgreSQL's default no variable
-// of the body stands for one of them; the reader refuses each way to change that (variableConflict,
-// measureRefusals).
-const measurePrefix = "dispatch_measure"
-
-// fixMeasure ends the refusal of what lets a variable of a body stand for a column of the runner's
-// measure, which would then read the variable and refuse nothing.
-const fixMeasure = ", so the runner's measure inside the body could read a variable of the body in place of its own column and refuse nothing on a large table: "
-
-// variableConflictRefusal is the refusal of a PL/pgSQL body's #variable_conflict directive.
-const variableConflictRefusal = "a #variable_conflict directive, under which a variable of the body stands for a column of the same name" + fixMeasure + "leave PL/pgSQL's default, which refuses such a name as ambiguous"
-
-// measureNameRefusal is the refusal of a PL/pgSQL body that declares or assigns name, which bears
-// the measure's prefix.
-func measureNameRefusal(name string) string {
-	return "a PL/pgSQL body that declares or assigns " + name + ", a name that bears the prefix of the measure's aliases and columns (" + measurePrefix + ")" + fixMeasure + "name the variable otherwise"
-}
 
 // scanSettings are the settings Dispatch's CI pins while it applies a change's statements, so that
 // the difference of pg_stat_xact_user_tables across a statement shows each relation it reads: no
@@ -235,8 +211,6 @@ func settingRefusal(how, setting string) string {
 		return how + " of standard_conforming_strings, which changes how a later body or execute string reads: leave it on, and " + fixBackslash
 	case scanSettings[setting]:
 		return how + " of " + setting + ", which CI pins to read the relations each statement scans: leave it as the server sets it"
-	case setting == variableConflict:
-		return how + " of " + variableConflict + ", under which a variable of a PL/pgSQL body stands for a column of the same name" + fixMeasure + "leave it as the server sets it"
 	case setting == eitherSetting:
 		return how + " of a setting its text does not name as one plain name, or of every setting, among them search_path, standard_conforming_strings and the settings CI pins to read a statement's scans: name the setting in the text as one plain unquoted name (a set_config's as one plain single-quoted constant), and change none of them"
 	}

@@ -253,15 +253,10 @@ func (s *stmt) setting() {
 
 // settingAt is the name of the setting at i, lower case as PostgreSQL reads a setting's name, or
 // eitherSetting where a template's placeholder stands for it or the name is not one plain unquoted
-// identifier, but for plpgsql.variable_conflict written as two: a quoted name or another qualified
-// one can spell a guarded setting the reader would not match.
+// identifier: a quoted name or a qualified one can spell a guarded setting the reader would not
+// match.
 func (s *stmt) settingAt(i int) string {
-	switch {
-	case s.r.placeholderAt(s.toks, i) != "" || i >= len(s.toks) || s.toks[i].kind != sqlWord:
-		return eitherSetting
-	case s.is(i, "plpgsql") && s.punct(i+1, ".") && s.is(i+2, "variable_conflict") && !s.punct(i+3, "."):
-		return variableConflict
-	case s.punct(i+1, "."):
+	if s.r.placeholderAt(s.toks, i) != "" || i >= len(s.toks) || s.toks[i].kind != sqlWord || s.punct(i+1, ".") {
 		return eitherSetting
 	}
 	return strings.ToLower(s.single(i))

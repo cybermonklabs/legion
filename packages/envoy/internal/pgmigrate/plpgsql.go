@@ -2,7 +2,6 @@ package pgmigrate
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 )
@@ -25,10 +24,6 @@ type plBody struct {
 	// scopes holds the names each enclosing block or for loop declares, innermost last, each true
 	// where its declaration names an integer type (integerTypes).
 	scopes []map[string]bool
-	// conflict says a #variable_conflict directive opens the body, and measured holds each name
-	// the body declares or assigns that bears the measure's prefix (measureRefusals).
-	conflict bool
-	measured map[string]bool
 }
 
 // plTerminators are the words that end a list of statements where a statement's head would go.
@@ -51,7 +46,7 @@ func (r *statementReader) readPlpgsql(body string) error {
 	if err != nil {
 		return err
 	}
-	p := &plBody{r: r, sql: body, toks: tokens, skip: map[int]bool{}, cursors: map[string]bool{}, executes: map[int]bool{}, measured: map[string]bool{}}
+	p := &plBody{r: r, sql: body, toks: tokens, skip: map[int]bool{}, cursors: map[string]bool{}, executes: map[int]bool{}}
 	p.directives()
 	if err := p.statements(); err != nil {
 		return err
@@ -66,37 +61,15 @@ func (r *statementReader) readPlpgsql(body string) error {
 	}
 	r.collectCalls(body, tokens, p.skip)
 	r.settingCalls(body, tokens, p.skip)
-	p.measureRefusals()
 	r.settle(-1)
 	return nil
 }
 
 // directives reads the compiler options a body opens with (#option dump, #print_strict_params on |
-// off, #variable_conflict error | use_variable | use_column), keeping whether a #variable_conflict
-// stands among them.
+// off, #variable_conflict error | use_variable | use_column), which run no statement.
 func (p *plBody) directives() {
 	for p.punct(p.at, "#") && p.at+2 < len(p.toks) {
-		p.conflict = p.conflict || p.is(p.at+1, "variable_conflict")
 		p.at += 3
-	}
-}
-
-// measure keeps name, a name the body declares or assigns, where it bears the measure's prefix.
-func (p *plBody) measure(name string) {
-	if strings.HasPrefix(name, measurePrefix) {
-		p.measured[name] = true
-	}
-}
-
-// measureRefusals gives the NoTable that refuses the body's #variable_conflict directive and one
-// for each name the body declares or assigns that bears the measure's prefix, in order, after the
-// body's other statements (variableConflictRefusal, measureNameRefusal).
-func (p *plBody) measureRefusals() {
-	if p.conflict {
-		p.r.statements = append(p.r.statements, NoTable{Head: "#variable_conflict", refusal: variableConflictRefusal, unplaced: true})
-	}
-	for _, name := range slices.Sorted(maps.Keys(p.measured)) {
-		p.r.statements = append(p.r.statements, NoTable{Head: name, refusal: measureNameRefusal(name), unplaced: true})
 	}
 }
 
@@ -242,10 +215,7 @@ func (p *plBody) statement() error {
 		p.skipStatement()
 	case head == "open":
 		return p.open()
-	case head == "return", plSimple[head]:
-		p.skipStatement()
-	case p.assignment():
-		p.measure(identifierAt(p.sql, p.toks, p.at))
+	case head == "return", plSimple[head], p.assignment():
 		p.skipStatement()
 	default:
 		return p.sqlStatement()
@@ -278,7 +248,6 @@ func (p *plBody) declarations() map[string]bool {
 			}
 		}
 		if name := identifierAt(p.sql, p.toks, p.at); name != "" {
-			p.measure(name)
 			i := p.at + 1
 			if p.is(i, "constant") {
 				i++
@@ -419,9 +388,6 @@ func (p *plBody) forStatement() error {
 	target := p.at
 	if err := p.until("in"); err != nil {
 		return err
-	}
-	for k := target; k < p.at; k++ {
-		p.measure(identifierAt(p.sql, p.toks, k))
 	}
 	p.at++
 	start := p.at

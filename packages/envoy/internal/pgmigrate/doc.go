@@ -195,13 +195,11 @@
 // the entry's text. A format template that holds a %I is never lifted: a name a placeholder gives
 // can be the relation a foreign key references or the index a constraint takes, which no rule
 // could then read, so a %L or a %s stands only for a value. Among the forms refused at any size are
-// a change of search_path, standard_conforming_strings, plpgsql.variable_conflict or a setting the
-// store's CI pins to read a statement's scans (enable_partition_pruning, constraint_exclusion,
+// a change of search_path, standard_conforming_strings or a setting the store's CI pins to read a
+// statement's scans (enable_partition_pruning, constraint_exclusion,
 // max_parallel_workers_per_gather, debug_parallel_query and track_counts), a change of a setting
-// whose name is not one plain name, a reset all, a PL/pgSQL body's #variable_conflict directive or
-// variable named with the prefix of the runner's measure, and create or refresh materialized view,
-// which the reader leaves unclassified since PostgreSQL runs the view's query before it builds its
-// indexes.
+// whose name is not one plain name, a reset all, and create or refresh materialized view, which the
+// reader leaves unclassified since PostgreSQL runs the view's query before it builds its indexes.
 //
 // //packages/envoy:edited_migrations then runs Dispatch's store's release-order command
 // (./internal/dispatch/store/cmd/release-order) with --previous-release <commit>, the newest

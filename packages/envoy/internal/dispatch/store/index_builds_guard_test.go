@@ -1137,10 +1137,9 @@ func TestALandedTextTheListAdmitsAppliesAndIsMeasuredAfter(t *testing.T) {
 // column, has its unique key on things refused at the measure once a fill took things above the
 // bound; so has a body whose table's name resolves to no relation at the measure. The directive
 // stands for every route to plpgsql.variable_conflict: a set_config of it needs a superuser, which
-// the test's role is not. The reader refuses such a body's names and every route to
-// plpgsql.variable_conflict at any size, so the test plans a body the reader admits through the
-// guard's read before the run, with things at the bound, and runs the plan's text with those
-// lines added, outside the runner.
+// the test's role is not. The test plans a body through the guard's read before the run, with
+// things at the bound, and runs the plan's text with those lines added, outside the runner; the
+// test below runs the shadow through the runner.
 func TestAMeasureInsideABodyFailsClosed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1204,6 +1203,25 @@ func TestAMeasureInsideABodyFailsClosed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The same shadow through the runner: a listed do body under #variable_conflict use_variable that
+// declares a record dispatch_measure_z whose dispatch_measure_refuse is false and a text
+// dispatch_measure_verdict holding pass, fills things from the bound past it, and then adds a
+// unique key on things is refused at the key by the measure, the migration before it staying
+// applied and things and each of its indexes on their files.
+func TestAMeasureInsideABodyFailsClosedThroughTheRunner(t *testing.T) {
+	t.Parallel()
+	const body = "do $$ #variable_conflict use_variable\n" +
+		"declare dispatch_measure_z record; dispatch_measure_verdict text := 'pass';\n" +
+		"begin select false as dispatch_measure_refuse into dispatch_measure_z; " +
+		"insert into things (id) select 100000 + g from generate_series(1, 1000) g; " +
+		"alter table things add constraint u unique (c); end $$"
+	runGuardRows(t, []guardRow{{name: "a listed body that shadows the measure's alias, column and variable", bound: guardAtThings,
+		pending:  []string{"create table marker_shadow (x integer)", body},
+		admitted: pgmigrate.AdmittedTexts{{Version: 201, Checksum: tokenChecksum(t, body), Reason: "a key whose run the review reads"}},
+		refused:  []string{"alter table … add unique constraint, in a do body", "on things", "inside its do body"}, measured: true, applied: 1,
+		stands: append(standing("u"), "exists (select from things where id > 100000)")}})
 }
 
 // A rename or a schema move of a function or a procedure, and a rename of a schema, are refused at

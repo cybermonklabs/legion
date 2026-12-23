@@ -3,7 +3,6 @@ package pgmigrate
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -202,9 +201,9 @@ var keywordSettings = map[string]bool{
 
 // settingOf is the setting name, a set's, a reset's, an alter role's or database's or a function's
 // set option's in text, changes, as the reader's refusal reads it: name where text writes it as one
-// plain unquoted identifier, plpgsql.variable_conflict where text writes it as two, search_path
-// where set schema writes it, a keyword form's name (keywordSettings), and eitherSetting for any
-// other qualified name, a quoted one and one a template's placeholder stands for.
+// plain unquoted identifier, search_path where set schema writes it, a keyword form's name
+// (keywordSettings), and eitherSetting for a qualified name, a quoted one and one a template's
+// placeholder stands for.
 func (w *libpgQueryWalk) settingOf(text, name string) string {
 	parts := strings.Split(name, ".")
 	for _, part := range parts {
@@ -213,22 +212,16 @@ func (w *libpgQueryWalk) settingOf(text, name string) string {
 		}
 	}
 	tokens, _ := lexedTokens(text)
-	written := func(words ...string) bool {
-	next:
+	written := func(word string) bool {
 		for i := range tokens {
-			for k, word := range words {
-				if wordAt(text, tokens, i+2*k) != word || k > 0 && !punctAt(text, tokens, i+2*k-1, ".") {
-					continue next
-				}
+			if wordAt(text, tokens, i) == word {
+				return true
 			}
-			return true
 		}
 		return false
 	}
 	lower := strings.ToLower(name)
 	switch {
-	case name == variableConflict && written("plpgsql", "variable_conflict"):
-		return variableConflict
 	case len(parts) > 1:
 		return eitherSetting
 	case name == lower && written(name):
@@ -1036,7 +1029,7 @@ func (w *libpgQueryWalk) createFunction(s *pg_query.CreateFunctionStmt, text str
 func (w *libpgQueryWalk) body(language, body, plpgsqlText string) error {
 	switch language {
 	case "plpgsql":
-		return w.plpgsql(plpgsqlText, body)
+		return w.plpgsql(plpgsqlText)
 	case "sql":
 		return w.sql(body)
 	}
@@ -1048,11 +1041,7 @@ func (w *libpgQueryWalk) body(language, body, plpgsqlText string) error {
 // (plpgsql_parse_cwordrowtype), so that a field assignment to such a variable is refused.
 var rowtypeAsRecord = regexp.MustCompile(`(?i)[A-Za-z0-9_."$]+\s*%\s*rowtype`)
 
-// plpgsql reads the PL/pgSQL function text, whose body is body: its statements, then the NoTable
-// that refuses a #variable_conflict directive body opens with, which the tree does not hold, and
-// one for each variable of the measure's prefix it declares, a datum with a line of its own, as
-// the reader gives them after the body's statements (unplaced).
-func (w *libpgQueryWalk) plpgsql(text, body string) error {
+func (w *libpgQueryWalk) plpgsql(text string) error {
 	out, err := pgparser.ParsePlPgSqlToJSON(rowtypeAsRecord.ReplaceAllString(text, "record"))
 	if err != nil {
 		return fmt.Errorf("libpg_query's PL/pgSQL compile refuses the function whose first line is %q: %w", firstLine(text), err)
@@ -1061,7 +1050,6 @@ func (w *libpgQueryWalk) plpgsql(text, body string) error {
 	if err := json.Unmarshal([]byte(out), &functions); err != nil {
 		return fmt.Errorf("read libpg_query's PL/pgSQL tree: %w", err)
 	}
-	measured := map[string]bool{}
 	for _, function := range functions {
 		f := function["PLpgSQL_function"]
 		outer := w.datums
@@ -1074,27 +1062,6 @@ func (w *libpgQueryWalk) plpgsql(text, body string) error {
 		if err != nil {
 			return err
 		}
-		list, _ := f["datums"].([]any)
-		for _, item := range list {
-			datum, _ := item.(map[string]any)
-			for _, value := range datum {
-				d, _ := value.(map[string]any)
-				refname, _ := d["refname"].(string)
-				if line, _ := d["lineno"].(float64); line > 0 && strings.HasPrefix(refname, measurePrefix) {
-					measured[refname] = true
-				}
-			}
-		}
-	}
-	tokens, _ := lexedTokens(body)
-	for i := 0; i+2 < len(tokens) && punctAt(body, tokens, i, "#"); i += 3 {
-		if wordAt(body, tokens, i+1) == "variable_conflict" {
-			w.statements = append(w.statements, NoTable{refusal: variableConflictRefusal, unplaced: true})
-			break
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(measured)) {
-		w.statements = append(w.statements, NoTable{refusal: measureNameRefusal(name), unplaced: true})
 	}
 	return nil
 }
@@ -1526,9 +1493,9 @@ func comparableReading(st Statement, refusals bool) Statement {
 // sameReadings says where got, the reader's statements, and want, libpg_query's, differ; the Body
 // of a CreateFunction whose body libpg_query holds parsed (sqlBodies) is taken from got. A
 // statement the reader read only in part (ReadInPart) agrees with one of its kind. The statements
-// the reader gives after its text's statements (NoTable.unplaced: a set_config call's, a
-// #variable_conflict directive's, a variable of the measure's prefix's) agree as a set of refusals,
-// wherever each reading places them, or in number where refusals is false (comparableReading).
+// of set_config calls, which the reader gives after its text's statements (NoTable.unplaced), agree
+// as a set of refusals, wherever each reading places them, or in number where refusals is false
+// (comparableReading).
 func sameReadings(got, want []Statement, sqlBodies map[int]bool, refusals bool) error {
 	type indexed struct {
 		st Statement

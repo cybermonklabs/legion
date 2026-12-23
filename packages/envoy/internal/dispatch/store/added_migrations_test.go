@@ -600,8 +600,9 @@ func (r *addedRule) where(snapshot ruleSnapshot, oid int64) string {
 // partitioned table, and a reindex, of a relation of the base are refused, waived or not; a unique
 // key, a primary-key or exclusion constraint and an index's alter on a relation of the base, and a
 // cluster, a table rewrite form, an attach, a partition of and a reindex on any table, pass only
-// with the waiver. A marked build passes. It answers the refusal, or "", and the tables of an added
-// column and of a type change, which judgeEffect judges by what PostgreSQL did to them.
+// with the waiver, and so does a type change the guard counts as a rewrite form (typeChangeWhy). A
+// marked build passes. It answers the refusal, or "", and the tables of an added column and of a
+// type change the guard admits, which judgeEffect judges by what PostgreSQL did to them.
 func (r *addedRule) judgeKind(ctx context.Context, q pgmigrate.Querier, m pgmigrate.Migration, j judged, snapshot ruleSnapshot) (string, []rewriteCheck, error) {
 	at := func(n pgmigrate.RelationName) (int64, bool, error) {
 		oid, err := resolve(ctx, q, n)
@@ -688,7 +689,15 @@ func (r *addedRule) judgeKind(ctx context.Context, q pgmigrate.Querier, m pgmigr
 		if err != nil || oid == 0 || j.waived {
 			return "", nil, err
 		}
-		return "", []rewriteCheck{{table: oid, form: fmt.Sprintf("alter column %s type %s on %s", s.Column, s.Type, s.Table.String()), indexes: true}}, nil
+		form := fmt.Sprintf("alter column %s type %s on %s", s.Column, s.Type, s.Table.String())
+		why, err := typeChangeWhy(ctx, q, s)
+		if err != nil {
+			return "", nil, err
+		}
+		if why != "" {
+			return fmt.Sprintf("%s runs %s, which the guard counts as a rewrite form at the statement (%s): %s", m.Name, form, why, reviewedRoute), nil, nil
+		}
+		return "", []rewriteCheck{{table: oid, form: form, indexes: true}}, nil
 	case pgmigrate.AttachPartition:
 		if !j.waived {
 			return fmt.Sprintf("%s attaches to %s the partition %s: %s", m.Name, s.Table.String(), s.Partition.String(), definitionsRoute), nil, nil
@@ -699,6 +708,27 @@ func (r *addedRule) judgeKind(ctx context.Context, q pgmigrate.Querier, m pgmigr
 		}
 	}
 	return "", nil, nil
+}
+
+// typeChangeWhy is why the guard counts s, a type change, as a rewrite form right now, whatever the
+// table's size: its entry's reason the statement's text gives (alterColumnTypeCheck), else its
+// condition, which the guard's own measure (stepVerdict) reads from the catalog, at any size; "" where
+// the guard admits it. A change the guard refuses there can leave the table and its indexes as they
+// were, as a new collation of an unindexed column does, so no effect after it shows one.
+func typeChangeWhy(ctx context.Context, q pgmigrate.Querier, s pgmigrate.AlterColumnType) (string, error) {
+	entry := alterColumnTypeCheck(s)
+	if entry.condition == "" {
+		return entry.why, nil
+	}
+	var why *string
+	verdict := stepVerdict(measure{relation: s.Table.Name, tree: true, condition: entry.condition, anySize: true}, 0)
+	if err := q.QueryRow(ctx, "select "+verdict+"->>'why'").Scan(&why); err != nil {
+		return "", fmt.Errorf("read the guard's condition of the type change of %s.%s: %w", s.Table.String(), s.Column, err)
+	}
+	if why == nil {
+		return "", nil
+	}
+	return *why, nil
 }
 
 // columnRewriteForm is the rewrite form the reader's text gives an added column, whatever the
