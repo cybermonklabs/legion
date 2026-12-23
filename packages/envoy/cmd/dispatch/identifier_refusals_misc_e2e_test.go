@@ -1053,6 +1053,7 @@ func TestFamMiscWriterLogWaitsAndNamesThroughTheCapturesMark(t *testing.T) {
 			values ('FWWS', 'issue', 'FWWS-1', 'user', 'bob', 'found', 'meaning_and_keywords', 1)`); err != nil {
 		t.Fatal(err)
 	}
+	identifierDrainKeptCounts(ctx, t, database)
 	registration := `time=` + time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano) + ` level=INFO msg="dispatch: registered this server process" instance=control` + "\n"
 	stack := &identifierRoleStack{Role: "B", Pool: pool, DatabaseURL: url, servingOutput: func(text string) (string, error) {
 		if strings.Contains(registration, text) {

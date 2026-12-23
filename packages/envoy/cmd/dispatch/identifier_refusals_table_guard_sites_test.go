@@ -7558,6 +7558,47 @@ func TestIdentifierR4WindowWaitsForTheKeptCounts(t *testing.T) {
 	}
 }
 
+// identifierDrainKeptCounts runs the kept backlink counts' worker (refs.KeptCounts) on database
+// until it has no unit to run, for a test of a database every migration made that no process
+// serves: such a database holds the pending rows its migrations leave (20261222135742 marks
+// everything at B'), which no worker drains, and a settle waits until none stands
+// (identifierKeptCountsOwed). Its bound, 500 units, is main's fill of a test database
+// (askCountFill, api/ask_kept_count_test.go). It first marks a pending row as the triggers mark
+// one and fails unless that row is owed, the control that an undrained row holds a settle, and
+// fails where the passes leave any work owed.
+func identifierDrainKeptCounts(ctx context.Context, t *testing.T, database *store.Store) {
+	t.Helper()
+	owed := func() []string {
+		t.Helper()
+		var marks, pending, uncounted int
+		if err := database.Pool.QueryRow(ctx, identifierKeptCountsOwedQuery).Scan(&marks, &pending, &uncounted); err != nil {
+			t.Fatalf("read the kept backlink counts' work owed: %v", err)
+		}
+		kinds, _ := identifierKeptCountsOwed(true, marks, pending, uncounted)
+		return kinds
+	}
+	if _, err := database.Pool.Exec(ctx, `select public.backlink_mark_pending('everything', array[''])`); err != nil {
+		t.Fatalf("mark a pending backlink count: %v", err)
+	}
+	if kinds := owed(); !slices.Contains(kinds, "kept_counts_pending") {
+		t.Fatalf("must-fail control: a pending row the kept backlink counts' worker has not expanded must be owed, got %v", kinds)
+	}
+	worker := &refs.KeptCounts{Pool: database.Pool}
+	for range 500 {
+		worked, err := worker.Pass(ctx)
+		if err != nil {
+			t.Fatalf("a kept backlink counts' unit: %v", err)
+		}
+		if !worked {
+			if kinds := owed(); len(kinds) > 0 {
+				t.Fatalf("the kept backlink counts' worker has no unit to run and leaves work owed: %v", kinds)
+			}
+			return
+		}
+	}
+	t.Fatal("the kept backlink counts' worker still had work after 500 units")
+}
+
 // TestIdentifierClosingSettleWaitsForAKeptCountsMark holds a capture's closing settle to the kept
 // backlink counts' worker on a database every migration made: a mark that stands when the settle
 // starts holds it until a stand-in for the worker deletes it as the worker does, under the guard's
@@ -7566,6 +7607,7 @@ func TestIdentifierR4WindowWaitsForTheKeptCounts(t *testing.T) {
 func TestIdentifierClosingSettleWaitsForAKeptCountsMark(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
+	identifierDrainKeptCounts(ctx, t, database)
 	pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
@@ -7628,6 +7670,7 @@ func TestIdentifierClosingSettleWaitsForAKeptCountsMark(t *testing.T) {
 func TestIdentifierClosingSettleWaitsForTheNodeBackfill(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
+	identifierDrainKeptCounts(ctx, t, database)
 	pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
@@ -7767,6 +7810,7 @@ func TestIdentifierSettleReadsEveryKindAgainAfterABackfill(t *testing.T) {
 func TestIdentifierClosingSettleWaitsForARequestsTermStatsRefresh(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
+	identifierDrainKeptCounts(ctx, t, database)
 	pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
