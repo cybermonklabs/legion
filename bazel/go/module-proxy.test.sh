@@ -97,9 +97,6 @@ run "released: a module go.work does not use is not downloaded, so its newer go 
 run "workspace: every module of the tree is downloaded, so go refuses the newer go line" workspace 1 \
   "requires go >= 1.99" "" mod/servetest
 
-# run_sums <name> <sums> <want> <unwanted>: a tree whose one file is sub/go.sum holding <sums>, which
-# the stand-in go requires as the go.sum of the directory it fetches named versions in, downloaded
-# in sums mode: the proxy tree holds each path of <want> and none of <unwanted>.
 run_sums() {
   local name=$1 sums=$2 want=$3 unwanted=$4 status=0 out case_dir path missing=""
   case_dir=$(mktemp -d "$work/case.XXXXXX")
@@ -124,7 +121,6 @@ run_sums() {
   fi
 }
 
-# example.com/t v1.0.0 is named by its go.mod line alone.
 run_sums "sums: each version the sums name is fetched, and only the go.mod of one they name by it alone" \
   'example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\nexample.com/t v1.0.0/go.mod h1:ghi=\n' \
   "example.com/m/@v/v1.0.0.zip example.com/m/@v/v1.0.0.mod example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"
