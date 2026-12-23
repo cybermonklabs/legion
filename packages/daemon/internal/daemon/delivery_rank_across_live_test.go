@@ -174,9 +174,7 @@ func (p *deliveryRankProof) acrossScope() {
 	// Production ownership routes require a signed-in team owner. Set the fixture project's
 	// visibility and owner in the isolated database, as the rank API fixture does: the person smoke
 	// (signedInAsThePerson) owns H, and no other caller of the step is on it.
-	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private', owner='smoke' where key=$1`, h.cfg.Project); err != nil {
-		p.t.Fatal(err)
-	}
+	board.privateProject(h)
 	// Make the private input's sequence distinguishable from each visible sequence on the wire.
 	const hiddenSeq = 800001123
 	if _, err := board.pool.Exec(p.t.Context(), `update issues set last_seq=$1 where key=$2`, hiddenSeq, hidden.Key); err != nil {
