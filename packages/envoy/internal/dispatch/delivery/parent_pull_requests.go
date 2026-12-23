@@ -65,8 +65,8 @@ import (
 // head lives in the old key's repository (parentRepositoryOf): any other answer, a pull request of
 // another fork of the parent, a transfer or a rename to a repository the App is not installed on, a
 // 404, a refused token, leaves the row, names it at WARN and settles its owe, so such a row costs one
-// read until a write owes it again. A row moves in a transaction of its own, under the head lock of
-// its old key and then of its new one (refs.PullRequestHeadLock), which settles its owe: its key and
+// read until a write owes it again. A row moves in a transaction of its own, under the head locks
+// of its old key and its new one, held before it begins (moveParentRow), which settles its owe: its key and
 // read_via change in one update, which its texts and former heads follow (on update cascade), or,
 // where the parent's key holds a row already, the fork's row drops onto it (rekeyAndDropHead) and the
 // surviving row takes the read_via, and both issues are marked. A read or a move that fails is logged
@@ -412,29 +412,26 @@ func (r *Reconcile) refuseParentRow(ctx context.Context, row parentRowCandidate,
 	r.settleMove(ctx, row)
 }
 
-// moveParentRow moves row to the parent's key in a transaction of its own, under the head lock of its
-// old key and then of its new one: where no row of the pull request is stored under the parent, in any
-// letter case, one update changes its key and sets read_via to the old key, and its texts and former
-// heads follow (on update cascade), and the check states owe trigger marks its issue; where one is,
-// the fork's row drops onto it (rekeyAndDropHead, which keeps its former heads and lifetime and
-// appends the attribution move where the two rows credit different issues), the surviving row takes
-// read_via where it names none, and the issues holding it are marked. The move's events are published
-// once it commits, and it settles the row's owe. A row changed since the owe was read is left as it
+// moveParentRow moves row to the parent's key in a transaction of its own, under the head locks of
+// its old key and its new one, which it holds before the transaction begins (moveHeadKeys,
+// store.Pool.BeginHolding), waiting for a head write that holds either in tries outside any
+// transaction: where no row of the pull request is stored under the parent, in any letter case, one
+// update changes its key and sets read_via to the old key, and its texts and former heads follow (on
+// update cascade), and the check states owe trigger marks its issue; where one is, the fork's row
+// drops onto it (rekeyAndDropHead, which keeps its former heads and lifetime and appends the
+// attribution move where the two rows credit different issues), the surviving row takes read_via
+// where it names none, and the issues holding it are marked. The move's events are published once
+// it commits, and it settles the row's owe. A row changed since the owe was read is left as it
 // stands, owed: the next pass settles the owe where the rule takes the row no more, and checks the
 // row again where the change owed it again.
 func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (bool, error) {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := r.pool.BeginHolding(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, store.HoldKeys(moveHeadKeys(row)...))
 	if err != nil {
 		return false, fmt.Errorf("open the move of %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	failed := func(err error) error {
 		return fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
-	}
-	for _, key := range []string{row.repo, row.urlRepo} {
-		if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, key, row.number); err != nil {
-			return false, failed(err)
-		}
 	}
 	// The row the guard read passed may have changed since, by a write of the fork's own pull request
 	// of that number: it moves only while the rule still takes it to the repository the guard read.
@@ -487,4 +484,19 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	}
 	r.logger().Info("dispatch delivery: a parent's pull request moved to its own repository", attributes...)
 	return true, nil
+}
+
+// moveHeadKeys is the head lock of the move's old key and of its new one, in the order of their
+// repositories in lower case, so two moves between the same repositories hold them in one order;
+// one key where the two differ only in case, since the lock hashes the repository in lower case.
+func moveHeadKeys(row parentRowCandidate) []store.AdvisoryKey {
+	first, second := row.repo, row.urlRepo
+	if strings.ToLower(second) < strings.ToLower(first) {
+		first, second = second, first
+	}
+	keys := []store.AdvisoryKey{refs.PullRequestHeadKey(first, int64(row.number))}
+	if !strings.EqualFold(first, second) {
+		keys = append(keys, refs.PullRequestHeadKey(second, int64(row.number)))
+	}
+	return keys
 }
