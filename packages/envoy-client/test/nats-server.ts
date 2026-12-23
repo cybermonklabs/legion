@@ -240,13 +240,11 @@ export function natsServerWithConfig(directory: string, configuration: string): 
       for (let logs = 1; ; logs += 1) {
         log = native
           ? readFileSync(journal, "utf-8")
-          : (
-              await docker(deadline, "the start's", "logs", name).catch((error: unknown) => {
-                throw new Error(
-                  `NATS container ${name} was not ready after ${logs} reads of its logs: ${reason(error)}`
-                );
-              })
-            ).stderr;
+          : (await docker(deadline, "the start's", "logs", name).catch((error: unknown) => {
+              throw new Error(
+                `NATS container ${name} was not ready after ${logs} reads of its logs: ${reason(error)}`
+              );
+            })).stderr;
         if (log.includes("Server is ready")) break;
         if (native && (processUnderTest?.exitCode !== null || performance.now() >= deadline)) {
           throw new Error(`NATS process ${name} did not become ready: ${log}`);
