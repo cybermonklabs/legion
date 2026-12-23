@@ -191,7 +191,7 @@ func r4NativeRunR4Family(t *testing.T, h *identifierRefusalsHarness) {
 // (identifierMayChange). B refuses no form for a lone CR, so a form B refuses was refused before
 // this release, and its 4xx is stored where the existing rule stores it: a compat form's
 // keyStoresAnswer, and for any other form a keyed route (inventory keyed; the keyed layer stores a
-// 4xx as it stores a 2xx, api/request_keys.go:77-79 at B, :78-80 at H).
+// 4xx as it stores a 2xx, api/request_keys.go:1144-1149 at B, :1158-1163 at H).
 func r4MainControlMayChange(req identifierBuiltRequest, entry identifierInventoryEntry, spec identifierFormSpec, ans httpAnswer) []string {
 	storesRefusal := entry.Keyed
 	if spec.Class == formClassCompat {
@@ -215,8 +215,8 @@ func r4CredentialIdentities(kind identifierCredentialKind) []string {
 }
 
 // r4CredentialSession is the session a credential proves itself, which B's act records where a
-// request names none (model.Credential.Session, read by actingPerson, api/server.go:3007 at B
-// ccd91893): a broker token's and the shared agent token's; a personal token or a cookie proves
+// request names none (model.Credential.Session, read by actingPerson, api/server.go:3151 at B
+// d00d0711): a broker token's and the shared agent token's; a personal token or a cookie proves
 // none.
 func r4CredentialSession(kind identifierCredentialKind) string {
 	switch kind {
@@ -451,7 +451,7 @@ func r4HealthzSent() *identifierSentRequest {
 // r4ListenerSubscribeSent is the request a native listener registration sends, body its JSON,
 // kept on the answer an R4 case observes of it so that the compatibility list sees the answer's
 // route: B's listener names subagent_direct in a stored registration's answer, which W's does not
-// (cmd/listener/api.go:4585 at B ccd91893). It carries the listener's API token, no credential of
+// (cmd/listener/api.go:2926 at B d00d0711). It carries the listener's API token, no credential of
 // Dispatch's.
 func r4ListenerSubscribeSent(body map[string]any) *identifierSentRequest {
 	raw, err := json.Marshal(body)
@@ -569,7 +569,7 @@ func r4NativeSendObserved(t *testing.T, s *identifierRoleStack, req identifierBu
 // TestIdentifierNativeCommentWindowPairsItsListenerCallsThroughTheRoute holds a native comment
 // window, ended through r4WindowRoute as r4NativeSendObserved and r4NativePostMentionAndMessage end
 // theirs, to the comment route's two goroutines (identifierCommentSendsApart). A resolve-error
-// comment's calls, the mention sender's registry read landing among the answer's interests reads at
+// comment's calls, the relay's registry read landing among the answer's interests reads at
 // another place on each side, compare equal; the same window ended without the route, as endFronts
 // leaves it, pairs its calls by index and differs at listener-calls[1]. With the route, interests
 // reads out of the answer's order, an extra registry read, a send B did not make and a call of
@@ -1415,7 +1415,7 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 			})
 			return r4WB1RuleJudge(t, r4WToBForCase("r4/native/rule", r4NativeAttemptWToB(t, w, b)), name, w.obs, b.obs)
 		}
-		// The mention sender settles the comment's mention failed, appending its receipt detached from
+		// B's relay settles the comment's mention failed after the commit, appending its receipt outside
 		// the request, before the answer reads the attempt (r4NativeHoldMentionAnswer): the receipt is
 		// in B's window and not among the answer's events.
 		commentReceipt := wtobTestEvent(10, "comment.delivery", map[string]any{"comment_id": "c-1", "target": target, "attempt": json.Number("1")})
@@ -1423,7 +1423,7 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 			judge("comment", `{"known":true,"items":[`+routed+`,`+attempted("c-1", "failed", false)+`],"event_ids":[7]}`, commentCreated, commentReceipt))
 		r4WB1RuleExpect(t, "the message's failed attempt", true,
 			judge("message", `{"known":true,"items":[`+attempted("m-1", "failed", false)+`],"event_ids":[8,9]}`, messageCreated, receipt))
-		r4WB1RuleExpect(t, "a mention left pending, as an answer read before the mention sender's settle names it", false,
+		r4WB1RuleExpect(t, "a mention left pending, as an answer read before the relay's settle names it", false,
 			judge("comment", `{"known":true,"items":[`+routed+`,`+attempted("c-1", "pending", false)+`],"event_ids":[7]}`, commentCreated))
 		r4WB1RuleExpect(t, "a mention queued where the case's target resolves to no session", false,
 			judge("comment", `{"known":true,"items":[`+routed+`,`+attempted("c-1", "queued", true)+`],"event_ids":[7]}`, commentCreated))
@@ -1658,7 +1658,7 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 				judge("comment", value(false, "7", routed, roleItem("attempted", "", attempt("c-1", "failed", ""))), commentCreated, commentReceipt))
 			r4WB1RuleExpect(t, "the message's failed attempt to no session", true,
 				judge("message", value(false, "8,9", roleItem("attempted", "", attempt("m-1", "failed", ""))), messageCreated, receipt))
-			r4WB1RuleExpect(t, "a mention left pending, as an answer read before the mention sender's settle names it", false,
+			r4WB1RuleExpect(t, "a mention left pending, as an answer read before the relay's settle names it", false,
 				judge("comment", value(false, "7", routed, roleItem("attempted", "", attempt("c-1", "pending", ""))), commentCreated))
 			r4WB1RuleExpect(t, "a wrong state", false,
 				judge("message", value(false, "8,9", roleItem("attempted", "", attempt("m-1", "sent", ""))), messageCreated, receipt))
@@ -2762,7 +2762,7 @@ const r4RestartHoldBound = 30 * time.Second
 // handover from the stopped process to the started one, read from their own logs: the stopped one
 // deregistered before the started one registered (identifierProcessHandover), and the started one
 // took every hold the stopped one took. The started process takes its holds in the background once
-// its NATS client connects (cmd/dispatch/startup_delivery.go:71 at W 6cece6d2, :73 at B ccd91893 and H),
+// its NATS client connects (cmd/dispatch/startup_delivery.go:71 at W 6cece6d2, :75 at B d00d0711 and H),
 // after it serves, and a take of a hold whose row still names the stopped process's holder fails
 // the window it falls in (identifierOwnRowChanges), so the handover waits for every take.
 func (e *r4NativeEphemeralStack) restartHandedOver(t *testing.T) (string, error) {

@@ -17,9 +17,9 @@ import (
 
 // Main 7e7470c1 (#10082) opened POST /api/v2/projects/{key}/legion-outages after W. Its handler
 // reaches bearerSessionActor and loneCRLabelsRefusal only with the actor and the create input the
-// server builds (legion_outage.go:50 and :115-118, through issue_create.go:108, the same lines at B
+// server builds (legion_outage.go:44 and :106-109, through issue_create.go:108, the same lines at B
 // e8e1d26b and at H), and its body declares neither an actor nor labels, so the decoder ignores
-// both members (decode_v2.go:1015-1017 and :1057). So the inventory lists the two fields among the
+// both members (decode_v2.go:768 and :808). So the inventory lists the two fields among the
 // reaches no caller input takes, with no row, and this family is the run evidence of that: on a
 // stack of its own, each of W, B and H takes a project daemon's first join of its outage, sent in
 // the ordinary form and with each lone-CR form in the body's actor.id and in a body label, every
@@ -85,7 +85,7 @@ func afterWOutageValue(form, field, left, right string) (string, []identifierSid
 	return left + right, nil
 }
 
-// afterWOutageTitle is the title outageJoin gives the issue of item 1 (legion_outage.go:115).
+// afterWOutageTitle is the title outageJoin gives the issue of item 1 (legion_outage.go:106).
 const afterWOutageTitle = "Legion outage 1"
 
 // afterWOutageCounted are the tables whose added rows a join's forms must agree on. The workers an

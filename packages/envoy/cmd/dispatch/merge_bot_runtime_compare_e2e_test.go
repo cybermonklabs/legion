@@ -71,7 +71,7 @@ var runtimeSetTables = []string{"runtime_groups", "runtime_window_posts", "runti
 
 // runtimeRecordedEventTypes are the events a run appends for what timing repeats: a group record
 // with each group row the merge bot records (mergebotstore.GroupRecordedEventType and RecordGroup,
-// mergebot/mergebotstore/store.go:48,244-262 at B ccd91893 and H), and a completed pass's change of
+// mergebot/mergebotstore/store.go:48,260-278 at B d00d0711 and H), and a completed pass's change of
 // a repository's stack lending, which a process's first pass of the repository appends whatever the
 // lending (mergewindow.StackLendingChangedEventType and storeStackLending,
 // mergewindow/evaluator_state.go:170,197-240). Each compares as a distinct content of
@@ -1071,12 +1071,12 @@ func runtimeComparisonConfig(left, right runtimeComparisonProjection, control bo
 // B and at H.
 var runtimeGenerated = []identifierTreeGenerated{
 	{Column: "design_gate_publications.published_at", Kind: identifierTreeGeneratedTime, Source: "now() of the runtime harness's gate insert (merge_bot_runtime_harness_test.go, startMergeBotRuntime)"},
-	{Column: "events.published_at", Kind: identifierTreeGeneratedTime, Source: "now() of the outbox's publish (outbox/publisher.go:1070)"},
+	{Column: "events.published_at", Kind: identifierTreeGeneratedTime, Source: "now() of the outbox's publish (outbox/publisher.go:1157)"},
 	{Column: "graph_nodes.made_at", Kind: identifierTreeGeneratedTime, Source: "the issue's created_at, the issue node's made_at (graphstore/write.go:600)"},
 	{Column: "graph_tuples.at", Kind: identifierTreeGeneratedTime, Source: "the issue node's made_at, its tuples' at (graphstore/write.go:785)"},
 	{Column: "search_items.written_at", Kind: identifierTreeGeneratedTime, Source: "issues.created_at (store/search_items.go:150)"},
 	{Column: "issues.last_event_at", Kind: identifierTreeGeneratedTime, Source: "the appended event's created_at (events/broker.go:281)"},
-	{Column: "server_build_announcements.published_at", Kind: identifierTreeGeneratedTime, Source: "now() of the build announcement's publish (startup/started.go:363)"},
+	{Column: "server_build_announcements.published_at", Kind: identifierTreeGeneratedTime, Source: "now() of the build announcement's publish (startup/started.go:494)"},
 	{Column: "search_text_versions_fill.event_at", Kind: identifierTreeGeneratedTime, Source: "created_at of the last event a keyword batch wrote (textversions/fill.go:375)"},
 	{Column: "search_text_versions_fill.reach", Kind: identifierTreeGeneratedTime, Source: "the reach a keyword batch computes (textversions/fill.go:375)"},
 	{Column: "search_text_versions_fill.holder", Kind: identifierTreeGeneratedID, Source: "the process's keyword-fill holder token (textversions/fill.go:348,375)"},
@@ -1085,13 +1085,13 @@ var runtimeGenerated = []identifierTreeGenerated{
 	{Column: "priority_members_fields_fill.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the fill's last batch (store/cursor_fill.go:227)"},
 	{Column: "priority_members_order_fill.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the fill's last batch (store/cursor_fill.go:227)"},
 	{Column: "issue_resolved_fill.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the fill's last batch (store/cursor_fill.go:227)"},
-	{Column: "merge_window_repositories.read_at", Kind: identifierTreeGeneratedTime, Source: "the reconcile's read of the repository (delivery/window_reconcile.go:870)"},
-	{Column: "merge_window_queues.read_at", Kind: identifierTreeGeneratedTime, Source: "the queue read's start (delivery/window_queue.go:342)"},
-	{Column: "merge_bot_queue_reads.read_at", Kind: identifierTreeGeneratedTime, Source: "the queue read's start (delivery/window_queue.go:391)"},
+	{Column: "merge_window_repositories.read_at", Kind: identifierTreeGeneratedTime, Source: "the reconcile's read of the repository (delivery/window_reconcile.go:700)"},
+	{Column: "merge_window_queues.read_at", Kind: identifierTreeGeneratedTime, Source: "the queue read's start (delivery/window_queue.go:275)"},
+	{Column: "merge_bot_queue_reads.read_at", Kind: identifierTreeGeneratedTime, Source: "the queue read's start (delivery/window_queue.go:306)"},
 	{Column: "issue_facts_cursor.at", Kind: identifierTreeGeneratedTime, Source: "the time of the last Legion fact the cursor reached (legionfacts/feeds.go:988)"},
-	{Column: "event_horizon.safe_at", Kind: identifierTreeGeneratedTime, Source: "created_at of the horizon's event (events/horizon.go:336)"},
+	{Column: "event_horizon.safe_at", Kind: identifierTreeGeneratedTime, Source: "created_at of the horizon's event (events/horizon.go:361)"},
 	{Column: "merge_window_stack_lending.pass_at", Kind: identifierTreeGeneratedTime, Source: "the evaluator pass's moment (mergewindow/evaluator_state.go:213)"},
-	{Column: "merge_bot_stagings.id", Kind: identifierTreeGeneratedID, Source: "uuid.NewV7 of a staging's start (mergebot/staging.go:245)"},
+	{Column: "merge_bot_stagings.id", Kind: identifierTreeGeneratedID, Source: "uuid.NewV7 of a staging's start (mergebot/staging.go:251)"},
 	{Column: "merge_bot_merges.posted_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of the success post's record (mergebot/mergebotstore/landing.go)"},
 	{Column: "merge_bot_merges.confirmed_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a merge's confirmation (mergebot/mergebotstore/landing.go)"},
 	{Column: "merge_window_verdicts.posted_at", Kind: identifierTreeGeneratedTime, Source: "the moment GitHub answered the verdict's post (mergewindow/evaluator.go)"},
@@ -1136,7 +1136,7 @@ func runtimePairPermissions(left, right runtimeComparisonProjection) func(table,
 // bindCopies writes each value a row copies from another value of its own run as that source,
 // once it equals the source, in a copy of the run's dump:
 //   - a project.updated event's payload created_at, the created_at of the project the payload is
-//     (the delivery rank cutover appends the project row, api/delivery_rank_cutover.go:183-187);
+//     (the delivery rank cutover appends the project row, api/delivery_rank_cutover.go:142-146);
 //   - a staging member's own and effective rank times, each the created_at of an issue of the run,
 //     as the window's delivery rank reads it;
 //   - a verdict's summary digest, the SHA-256 of the summary the run last posted on its head
@@ -1609,7 +1609,7 @@ func runtimeAppendEvent(t *testing.T, run *runtimeComparisonRun, row map[string]
 
 // runtimeLendingStore is run's last lending change (lending), its pass number, and stored, the
 // judgement of the pass that stored it: a pass draws its judgement from merge_window_judgements as
-// it starts (mergewindow/evaluator.go:765 at B ccd91893 and H) and a change's pass number from it
+// it starts (mergewindow/evaluator.go:765 at B d00d0711 and H) and a change's pass number from it
 // as it completes (storeStackLending, evaluator_state.go:236), so stored is the greatest group
 // judgement below the change's pass. A run with no lending change, or no group judged before it,
 // fails by name.

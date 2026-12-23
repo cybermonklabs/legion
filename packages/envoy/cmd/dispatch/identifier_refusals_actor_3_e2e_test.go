@@ -404,9 +404,9 @@ func (c *actorRowCase) buildIssueClaimRelease(prefix string) identifierBuiltRequ
 	}
 	// issue.released carries the claim it clears, its time included, as previous_claim.
 	c.recordSeedTime("issues.claimed_at", c.seedRowTime(`SELECT claimed_at FROM issues WHERE key = $1`, issue.Key))
-	// The claim's actor is claimed_by itself (outbox/write_recipients.go:21 at ccd91893 reads its
+	// The claim's actor is claimed_by itself (outbox/write_recipients.go:21 at d00d0711 reads its
 	// kind and id), so the rewrite's nested actor key leaves it naming the seed's session, which
-	// the release's previous_claim carries (api/issue_claim.go:861, claimEvent :470-484).
+	// the release's previous_claim carries (api/issue_claim.go:537, claimEvent :281-295).
 	seeds := c.recipientSeeds(true, "issue.released")
 	seeds.PreviousClaimant = c.seedActorID()
 	return c.built(actorRowReq{

@@ -693,7 +693,7 @@ func (c *actorRowCase) buildArtifactDelete(prefix string) identifierBuiltRequest
 	issue := c.seedIssue()
 	// The removal deletes the document's own search_term_queue row, the one its document_search
 	// insert queued (document_search_term_queue, 20261101182522_search_term_queue_triggers.up.sql:144-162
-	// at B ccd91893 and H), in its own transaction (artifact_removal.go:609 at B and H, :505 at W), so
+	// at B d00d0711 and H), in its own transaction (artifact_removal.go:366 at B and H, :505 at W), so
 	// that row must stand before the window on every build.
 	c.awaitProjectTermStats()
 	// B and H remove only an untouched document, one made with no content (artifact_removal.go
@@ -726,7 +726,7 @@ func (c *actorRowCase) buildArtifactRestore(prefix string) identifierBuiltReques
 func (c *actorRowCase) buildApprovalRequest(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
 	// The request opens an ask on the issue's primary document, which an issue owns
-	// (ownerForArtifact, api/owner.go:47-52 at ccd91893), naming no asked_of.
+	// (ownerForArtifact, api/owner.go:46-51 at d00d0711), naming no asked_of.
 	return c.built(actorRowReq{
 		path:    prefix + "/artifacts/" + issue.PrimaryArtifactID + "/approval-requests",
 		body:    map[string]any{"summary": "Ready for review", "actor": c.actorMap()},
@@ -868,8 +868,8 @@ func (c *actorRowCase) buildProjectCreate(path string) identifierBuiltRequest {
 func (c *actorRowCase) buildProjectControllerPut(prefix string, cred identifierCredentialKind) identifierBuiltRequest {
 	proj := c.ensureProject()
 	// An unbound bearer cannot publish a non-null controller (ROLE_HOLDER_FORBIDDEN), and clearing
-	// an already-null controller writes nothing (project_controller.go:170-173 at W, :259-262 at
-	// B, :268-271 at H). Seed a clean standing controller so session: null runs the real clear and
+	// an already-null controller writes nothing (project_controller.go:170-173 at W, :243-246 at
+	// B, :252-255 at H). Seed a clean standing controller so session: null runs the real clear and
 	// records the actor.
 	c.seedSQL(`
 		INSERT INTO project_controllers (project_key, session, written_at)

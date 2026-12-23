@@ -406,8 +406,8 @@ func runtimeLandRefusal(t *testing.T, name string) {
 }
 
 // TestMergeBotRuntimeIdleHoldsKeepTheCIIntakeIdle takes the CI intake's hold as the intake takes it
-// (duty.TryHold with intakeHoldTTL, intakeHoldRenew and intakeHoldMargin, delivery/held_durable.go:58-60
-// and ci_event_intake.go:183-185 at 298a7f84) on a database no Dispatch process serves: with no idle
+// (duty.TryHold with intakeHoldTTL, intakeHoldRenew and intakeHoldMargin, delivery/held_durable.go:29-31
+// and ci_event_intake.go:153-155 at d00d0711) on a database no Dispatch process serves: with no idle
 // hold placed the take gets the hold, and once a compared run's idle holds are placed
 // (placeIdleHolds) it gets nothing, so the intake binds no durable and writes no position.
 func TestMergeBotRuntimeIdleHoldsKeepTheCIIntakeIdle(t *testing.T) {

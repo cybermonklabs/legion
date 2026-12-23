@@ -608,9 +608,9 @@ func famReplayCompareBToH(c famReplayCase, bObs, hObs identifierObservedAnswer, 
 // famReplayUnfilledLink is the permission of the head's Link on its repeat of c, a stored refusal,
 // on the /api/v1 route sent names among routes. Where a value the route's successor fills from c's
 // path or query holds a lone CR, B fills the Link with it as with any value (writeParts,
-// api/v1_successor.go:286 at B ccd91893), while the head checks each raw value of a refusal before
-// escaping and answers the route's unfilled successor Link (writeParts and unfilledFor, :291 and
-// :230 at H), the Link identifierV1RefusalLink derives. Off the routes identifierRefusedBeforeHandler
+// api/v1_successor.go:205 at B d00d0711), while the head checks each raw value of a refusal before
+// escaping and answers the route's unfilled successor Link (writeParts and unfilledFor, :208 and
+// :154 at H), the Link identifierV1RefusalLink derives. Off the routes identifierRefusedBeforeHandler
 // names, whose refusal on B links the unfilled successor too, that derived Link is the unfilled one
 // only for such a value; every other repeat takes no permission, so its Link compares exactly.
 func famReplayUnfilledLink(c famReplayCase, sent *identifierSentRequest, routes identifierV1Routes) (identifierR4Permission, bool) {

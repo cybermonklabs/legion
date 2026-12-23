@@ -1386,9 +1386,9 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 
 		// The stack holds the delivery-reconcile lease as it holds every idle duty's, so each tick of
 		// the reconcile, which ticks every second here (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
-		// boot_config_testing.go:34 at W 6cece6d2, :38 at B ccd91893 and H, set by
-		// startup_delivery.go:45-46 at all three into RunJittered, whose ticks run leasedPass,
-		// reconcile.go:166 and :177-178 at W, :168 and :179-180 at B and H), is skipped until the
+		// boot_config_testing.go:34 at W 6cece6d2, :40 at B d00d0711 and H, set by
+		// startup_delivery.go:45-46 at W, :44-45 at B and H into RunJittered, whose ticks run leasedPass,
+		// reconcile.go:166 and :177-178 at W, :170 and :179-180 at B and H), is skipped until the
 		// prclose window gives the lease back for exactly one pass of the product's own loop
 		// (r4OnePass).
 		prCloseEph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
@@ -2031,8 +2031,8 @@ func r4NativeOutageWToB(cfg r4ComparisonConfig, plans map[string][]identifierWTo
 // B, built from the case's setup, never from B's answer or rows: the issue's creator's routed copy
 // (outbox/recipients.go:45-55, outbox/write_recipients.go:100-103 at B), then the role the comment
 // mentions, held by the session the case seeded as its holder, whose attempt 1 the comment's write
-// opens pending in the comment's own mode (api/comment_create.go:1159-1161,
-// api/write_recipients.go:236-413 at B). B's rows at the end of the window hold the attempt as its
+// opens pending in the comment's own mode (api/delivery_intents.go:65-66,
+// api/write_recipients.go:216-391 at B). B's rows at the end of the window hold the attempt as its
 // send left it, queued, and the send's comment.delivery event, which the write's answer predates.
 // comment and event are the side's own comment id and comment.created event id.
 func r4NativeHandoverRecipients(creator, role, holder, delivery, comment string, event int64) expectedWriteRecipients {
@@ -2917,9 +2917,9 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		if err := r4NativeComposedCopies(&bh, left.attempts, hAttempts, "D28", composed); err != nil {
 			t.Errorf("r4/delivery-title/resolve-error/lone-cr-session-id D28 copies: %v", err)
 		}
-		// The Retry answers its attempt row as the settle wrote or read it (message_delivery.go:836-842
-		// and :865-868 at H), so its error is that row's, which D28 renders once (envoy_resolve.go:204
-		// at H, :203 at B).
+		// The Retry answers its attempt row as the settle wrote or read it (message_delivery.go:82-90
+		// at H), so its error is that row's, which D28 renders once (envoy_resolve.go:71
+		// at H, :70 at B).
 		if bh.AnswerConfigs == nil {
 			bh.AnswerConfigs = map[string]identifierComparisonConfig{}
 		}

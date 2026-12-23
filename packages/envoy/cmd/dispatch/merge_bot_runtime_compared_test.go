@@ -55,7 +55,7 @@ func (h *mergeBotRuntime) holdDuties(names []string) func() {
 // runtimeIdleHolds are the duty_holds rows a compared run places before Dispatch starts, each the
 // hold of a loop that takes it before it does anything and retries while another holder holds it
 // live: the CI intake's, which it takes before it binds its durable (duty.TryHold,
-// delivery/ci_event_intake.go:179-192 and held_durable.go:63 at 298a7f84). Held so, the intake
+// delivery/ci_event_intake.go:150-162 and held_durable.go:34 at d00d0711). Held so, the intake
 // never binds, so it writes no ci_event_positions or ci_event_projections row, and each tree's
 // dump compares those tables empty.
 var runtimeIdleHolds = []string{"delivery-intake-" + bus.DispatchCIDurable}
@@ -157,9 +157,9 @@ func runtimeAwaitHorizon(ctx context.Context, db r4EventLogReaders, bound, poll 
 
 // runtimePublishBound bounds runtimeAwaitPublished. Each event's insert wakes the outbox (the
 // events_notify trigger of migration 0107 notifies dispatch_events, which the outbox listens on,
-// outbox/lease.go:25 at B ccd91893 and H), whose batch waits for an undecided mention at most
+// outbox/lease.go:26 at B d00d0711 and H), whose batch waits for an undecided mention at most
 // mentionPendingDelay, 2 s, and records what it published within recordTimeout, 5 s
-// (outbox/publisher.go:49,55 at B ccd91893, :50,56 at H); the bound allows a second batch after one
+// (outbox/publisher.go:49,55 at B d00d0711, :50,56 at H); the bound allows a second batch after one
 // that fails, and a poll.
 const runtimePublishBound = 2*(2*time.Second+5*time.Second) + r4EventLogResetPoll
 

@@ -18,7 +18,7 @@ type identifierWToBPrediction struct {
 	// rewrite).
 	Known bool
 	// Items are the value's items in B's order (per event: routed sessions, the event's attempts, then
-	// person inboxes; api/write_recipients.go:267-295). An attempt's ItemID is the id of the comment or
+	// person inboxes; api/write_recipients.go:247-273). An attempt's ItemID is the id of the comment or
 	// message the case's own answer or seed names.
 	Items []expectedRecipientItem
 	// Events are the events the write appends, in id order, each by its kind. Their ids are the one

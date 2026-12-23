@@ -84,8 +84,8 @@ var actRowReadMounts = []actRowReadMount{
 
 // actRowReadUnnamedAnswers is, by pattern, a read's answer to a token whose ?session names no other
 // session, where that answer is no 200: the members reads answer an administrator's own sign-in
-// alone (requireAdmin, api/members.go:30-45 at 298a7f84), and the seeded run proposed no plan
-// (getGoingPlan, api/going_plan_adapter.go:98-110).
+// alone (requireAdmin, api/members.go:18-33 at d00d0711), and the seeded run proposed no plan
+// (getGoingPlan, api/going_plan_adapter.go:96-108).
 var actRowReadUnnamedAnswers = map[string]struct {
 	status int
 	code   string
@@ -96,7 +96,7 @@ var actRowReadUnnamedAnswers = map[string]struct {
 }
 
 // actRowSeedStoppedGoingRun is a run of the person's that is stopped already, so a read of its
-// event stream ends with the run's last frame (streamGoingRunEvents, api/going_run_stream.go:316)
+// event stream ends with the run's last frame (streamGoingRunEvents, api/going_run_stream.go:315)
 // rather than at its five-minute idle bound.
 func actRowSeedStoppedGoingRun(t *testing.T, env *identifierCaseEnv) string {
 	t.Helper()

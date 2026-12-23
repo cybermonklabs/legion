@@ -398,7 +398,7 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 	})
 	t.Run("historical-replay-echoes-the-key-its-side-sent", func(t *testing.T) {
 		// Each side replays its stored broadcast under the key the case sent on that side, and
-		// each answer names that key back (api/request_keys.go:562 at B, :569 at H). The comparison pairs the B
+		// each answer names that key back (api/request_keys.go:303 at B, :310 at H). The comparison pairs the B
 		// key with the H key and no other value.
 		for _, form := range r4PreparedHistoryIDForms {
 			if r4PreparedHoldsLoneCR(form.id) {
@@ -1191,7 +1191,7 @@ func TestPreparedAnchorRefreshWritesBindToTheirOwnSources(t *testing.T) {
 			return r4TableRow{Key: key, Columns: map[string]any{"operation": "deleted", "before": image}}
 		}
 		// anchored is the edit's own update of each comment's anchor quote (refreshAnchors,
-		// docs/anchor_refresh.go:248-255 at B ccd91893 and H), in the edit's transaction.
+		// docs/anchor_refresh.go:207-214 at B d00d0711 and H), in the edit's transaction.
 		anchored := func(ids []string) []r4TableRow {
 			rows := make([]r4TableRow, 0, len(ids))
 			for _, id := range ids {

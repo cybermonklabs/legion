@@ -24,32 +24,32 @@ import (
 //
 // No session that owns a delivery holds a lone CR (the inventory's noControl names the checks), so
 // a lone-CR actor.id that W's and B's request and credential checks admit - bearerSessionActor's
-// unbound branch only warns, server.go:1864-1867 at W 6cece6d2 and :2420-2423 at B ccd91893 - is
+// unbound branch only warns, server.go:1864-1867 at W 6cece6d2 and :2556-2559 at B d00d0711 - is
 // refused by the stored-data ownership check after the key layer claimed the key:
 //
 //   - POST /api/v1/messages/{id}/deliveries/{attempt}/accept. W: request_keys.go:546-547 names the
 //     key back and claims it; acceptDelivery's requireActor (message_delivery.go:209) admits the
 //     actor; acceptDeliveryAs (:214) reads the attempt (:257-271) and answers 403 ACCEPT_FORBIDDEN
-//     at :281-282, which settleRequestKey (request_keys.go:583) stores. B: request_keys.go:562-563,
-//     message_delivery.go:213, :218, :261-275 and :285-286, request_keys.go:599.
+//     at :281-282, which settleRequestKey (request_keys.go:583) stores. B: request_keys.go:303-304,
+//     message_delivery.go:201, :206, :259-274 and :292-293, request_keys.go:331.
 //   - PUT /api/v2/messages/{id}/deliveries/{attempt}/state, state accepted. The same claim, then
-//     putDeliveryStateV2's requireActor (v2_threads.go:838 at W, :849 at B) and acceptDeliveryAs
-//     (:856 at W, :867 at B) reach the same 403 (message_delivery.go:281-282 at W, :285-286 at B),
+//     putDeliveryStateV2's requireActor (v2_threads.go:838 at W, :644 at B) and acceptDeliveryAs
+//     (:856 at W, :665 at B) reach the same 403 (message_delivery.go:281-282 at W, :292-293 at B),
 //     stored at the same settle.
 //
-// An unkeyed request skips the claim (request_keys.go:476-481 at W, :492-497 at B) and reaches the
+// An unkeyed request skips the claim (request_keys.go:476-481 at W, :243-248 at B) and reaches the
 // same 403 with no key row.
 //
-// The guard-removal mutant is H with loneCRActorIDRefusal (line_feeds.go:68-76) refusing nothing.
-// A keyed request then passes the pre-claim rule (request_keys.go:552-557; lone_cr_keyed.go:742 for
-// v1, :722 and :116 for v2), has its key named back and claimed (request_keys.go:569-570), passes
-// bearerSessionActor (server.go:2423-2425), and acceptDeliveryAs answers it 403 ACCEPT_FORBIDDEN at
-// message_delivery.go:286-287, which settleRequestKey (request_keys.go:606) stores; an unkeyed one
-// reaches the same 403 through request_keys.go:493-498. That is B's answer on this path, so
+// The guard-removal mutant is H with loneCRActorIDRefusal (line_feeds.go:66-74) refusing nothing.
+// A keyed request then passes the pre-claim rule (request_keys.go:296-301; lone_cr_keyed.go:790 for
+// v1, :770 and :116 for v2), has its key named back and claimed (request_keys.go:310-311), passes
+// bearerSessionActor (server.go:2559-2561), and acceptDeliveryAs answers it 403 ACCEPT_FORBIDDEN at
+// message_delivery.go:293-294, which settleRequestKey (request_keys.go:338) stores; an unkeyed one
+// reaches the same 403 through request_keys.go:244-249. That is B's answer on this path, so
 // actorAcceptMutant states it, W's and B's answers must equal it, and H's must differ from it in
 // status and code and, keyed, in the key named back and the row stored. Removing only the
 // pre-claim call leaves a keyed 400 stored under a named-back key, and removing only the
-// server.go:2423 call leaves an unkeyed 403: the keyed and the unkeyed fresh H cases fail them.
+// server.go:2559 call leaves an unkeyed 403: the keyed and the unkeyed fresh H cases fail them.
 
 const (
 	actorAcceptRoleW = "W-accept"
@@ -301,10 +301,10 @@ func actorAcceptDrive(
 // actorAcceptPrediction is the write_recipients B answers the owner's step of rt with, from the
 // route's class, never from B's answer or rows; nil for a step that answers no write of its own:
 // v1's repeat, refused 409, and the replay, which answers the audience the first accept stored
-// (actorStoredAudience). At B ccd91893 the first accept appends one message.accepted
-// (acceptDeliveryAs, api/message_delivery.go:238 and :343), which names no attempt and is none of
+// (actorStoredAudience). At B d00d0711 the first accept appends one message.accepted
+// (acceptDeliveryAs, api/message_delivery.go:241 and :346), which names no attempt and is none of
 // the events the person-inbox reads take, on a direct message no outbox route reaches; v2's repeat
-// finds the attempt accepted and changes nothing (putDeliveryStateV2, api/v2_threads.go:853-863).
+// finds the attempt accepted and changes nothing (putDeliveryStateV2, api/v2_threads.go:648-661).
 func actorAcceptPrediction(rt actorAcceptRoute, step string) *identifierWToBPrediction {
 	var p identifierWToBPrediction
 	switch {
@@ -393,7 +393,7 @@ func actorAcceptLoneCR(t *testing.T, kind string, stack *identifierRoleStack, id
 
 // actorAcceptCompat sends a compat form, inside a window of its own and in a request capture of its
 // own (actorSendObserved). The only form is blank after the trim, so it is no nonblank lone-CR form:
-// every build answers it at bearerSessionActor's blank check (server.go: 1864-1865 at W, :2420-2421
+// every build answers it at bearerSessionActor's blank check (server.go: 1864-1865 at W, :2556-2557
 // at B and H) with the inventory's compat answer, which a key stores.
 func actorAcceptCompat(
 	t *testing.T,
@@ -618,7 +618,7 @@ func actorAcceptWarnings(t *testing.T, stack *identifierRoleStack, id, step stri
 // TestActorAcceptStepsTakeTheRecipientsTheirRoutesPredict holds the owner's accept steps of each
 // delivery-acceptance row W-to-B to the write_recipients its route's class predicts
 // (actorAcceptPrediction), through the comparison the family makes of the step (actorCompareStep),
-// with the answers and window events B ccd91893 gives them: the first accept, which appends one
+// with the answers and window events B d00d0711 gives them: the first accept, which appends one
 // message.accepted and names nobody; v2's repeat, which changes nothing; and the replay, under the
 // audience the first accept's prediction gives. Each recorded step passes and each control fails by
 // name (actorTestHoldsPrediction), and so does a replay whose first accept predicts nothing. Only

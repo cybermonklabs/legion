@@ -1290,8 +1290,8 @@ func wtobV3TestWB18(t *testing.T) {
 			wtobFxEffects(compareWToB, build("added", 1, "server_processes registry: the launched process's row inserted"), wtobWB18Answer))
 	})
 	t.Run("server_process_version_forms", func(t *testing.T) {
-		// A process B ccd91893 launches registers its version forms in the statement that inserts its
-		// registry row (processes/processes.go:600 at B ccd91893), beside its keyword vectors.
+		// A process B d00d0711 launches registers its version forms in the statement that inserts its
+		// registry row (processes/processes.go:716 at B d00d0711), beside its keyword vectors.
 		const instance = "6b7c2f0e-2a51-4d7f-9a43-0c1b9d1e5f21"
 		const launched = "server_processes registry: the launched process's row inserted"
 		build := func(op string, forms int64, extra map[string]any, changes ...string) identifierWToBCase {
@@ -1650,8 +1650,8 @@ func wtobV3TestWB29(t *testing.T) {
 	wtobFxExpect(t, "a wake with no Nats-Msg-Id", false, wtobFxEffects(compareWToB, build(wake(key, identifierAgentWakeKind, "")), wtobWB29Answer))
 	t.Run("envoy-receipt", func(t *testing.T) {
 		// B acknowledges an envoy receipt at once and owes it no wake (envoyReceipt,
-		// cmd/listener/consumer_hold.go:170-172,244-246 at B ccd91893). The receipt carries the
-		// listener's keyed event id of its key (keptRoleReceipt, cmd/listener/role_keep.go:2638-2644).
+		// cmd/listener/consumer_hold.go:40-42,95-97 at B d00d0711). The receipt carries the
+		// listener's keyed event id of its key (keptRoleReceipt, cmd/listener/role_keep.go:1415-1421).
 		const receiptKey = "envoy.receipt.0195d1a0-3242-7000-8000-000000000001"
 		receipt := wtobFxNote(2, subject, map[string]any{"event_id": identifierKeyedEventID(receiptKey), "source": "envoy", "source_event_id": "dispatch-7",
 			"dedupe_key": receiptKey, "payload": "{}"}, wtobFxHeaders("Nats-Msg-Id", receiptKey))
@@ -2379,8 +2379,8 @@ func wtobV3TestWB40(t *testing.T) {
 		s[`envoy_dispatch_github_graphql_points_total{installation="app-Iv1.idrefe2e",caller="api"}`] = "0"
 	}), wtobWB40Observation))
 	t.Run("graphql-pool-waits", func(t *testing.T) {
-		// B ccd91893's start adds 0 to each lane, which creates no series (store/pool.go:973-975,
-		// internal/metrics/metrics.go:103-106 at B ccd91893): a scrape holds a lane only once a
+		// B d00d0711's start adds 0 to each lane, which creates no series (internal/dispatch/store/pool.go:1238-1239,
+		// internal/metrics/metrics.go:98-100 at B d00d0711): a scrape holds a lane only once a
 		// query of it waited.
 		const waits = "envoy_dispatch_github_graphql_pool_waits_total"
 		lanes := map[string]any{waits + `{lane="targeted"}`: "2", waits + `{lane="bulk"}`: "1"}

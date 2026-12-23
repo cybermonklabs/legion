@@ -5429,8 +5429,8 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 // person's comment on an issue with no route and no claim reaches each session the issue's primary
 // document credits, here its creator alone, as a routed session (outbox/recipients.go:45-55 and
 // :100-112, outbox/write_recipients.go:100-103 at B); and its one mention, which the comment's write
-// opens as attempt 1, pending (api/comment_create.go:1159-1161), and whose send waits behind the
-// case's staged event, is that session's attempt (api/write_recipients.go:350-365). The fixture
+// opens as attempt 1, pending (api/delivery_intents.go:65-66), and whose send waits behind the
+// case's staged event, is that session's attempt (api/write_recipients.go:328-343). The fixture
 // sessions follow no topic, so nobody is subscribed, and nobody else wrote in the comment's thread,
 // so no Inbox is named.
 func r4OutputsHeldRecipients(creator, mentioned, delivery, comment string, event int64) expectedWriteRecipients {
@@ -5798,7 +5798,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 // r4OutputsAskOpenedPrediction is the write_recipients B names for a person's ask, naming nobody
 // to ask, on an issue r4NativeCreateIssue made: its ask.opened event, and the Inbox of the person
 // B asks it of, the seed project's default assignee, the fixture person (askedOfPersonExpression,
-// api/ask_rows.go:102 at B).
+// inbox/inboxsql/asks.go:97 at B).
 func r4OutputsAskOpenedPrediction() identifierWToBPrediction {
 	return wtobPredictEvents(wtobPredictedEventOf("ask.opened")).Person(idRefPersonEmail)
 }
@@ -5820,8 +5820,8 @@ func r4OutputsDocumentPrediction(kind string) identifierWToBPrediction {
 // r4OutputsHolderRecipients is the write_recipients the outbox-holder case's comment answer carries
 // on B, built from the case's setup, never from B's answer: the issue's route is role, whose claim
 // the case seeds after the route with holder, a session with no record, so the role's forward stays
-// pending on a holder nothing dates and names that holder (roles/roles.go:274-305,
-// outbox/role.go:705-708, outbox/write_recipients.go:113-128 at B). An issue with a route takes no
+// pending on a holder nothing dates and names that holder (roles/roles.go:236-261,
+// outbox/role.go:739-742, outbox/write_recipients.go:113-128 at B). An issue with a route takes no
 // claimant's or document author's copy of a person's comment, and the comment mentions nobody.
 func r4OutputsHolderRecipients(role, holder string, event int64) expectedWriteRecipients {
 	return expectedWriteRecipients{Known: true, EventIDs: []int64{event}, Items: []expectedRecipientItem{
@@ -6855,11 +6855,11 @@ func r4AwaitTextTreeFill(t *testing.T, s *identifierRoleStack) (release func()) 
 }
 
 // r4CommentListWarmSource is the comment-list warm-up a starting Dispatch process runs
-// (warmCommentLists, started at startup_late_background.go:80), in a build that has one: B ccd91893
+// (warmCommentLists, started at startup_late_background.go:78), in a build that has one: B d00d0711
 // and H hold it, W 6cece6d2 does not.
 const r4CommentListWarmSource = "packages/envoy/internal/dispatch/api/comment_list_warm.go"
 
-// r4CommentListWarmEnd is the message warmCommentLists logs as it ends (comment_list_warm.go:92 at
+// r4CommentListWarmEnd is the message warmCommentLists logs as it ends (comment_list_warm.go:69 at
 // B and H).
 const r4CommentListWarmEnd = "dispatch: warmed comment lists"
 
@@ -6935,7 +6935,7 @@ func r4AwaitCommentListWarmEnd(s *identifierRoleStack, bound, poll time.Duration
 
 // r4AwaitCommentListWarm waits, on a stack whose build runs the comment-list warm-up, until its
 // serving process has ended it, and holds each window on its database to that end until release
-// (r4RequireAtWindows). The warm-up starts up to 30 s after its process (comment_list_warm.go:49)
+// (r4RequireAtWindows). The warm-up starts up to 30 s after its process (comment_list_warm.go:26)
 // and stores the display tree of each comment of the lists it builds, keeping a stored one
 // (texttrees.Table.StoreModeTrees). So the first build at a display tree version to read comments
 // whose trees are not stored at it writes them in whichever window is open then, and a later build

@@ -540,7 +540,7 @@ func wtobV3TestWB59(t *testing.T) {
 	recorded := step(nil)
 	wtobFxExpect(t, "a step write's record event", true, wtobFxEffects(compareWToB, recorded, wtobWB59Answer))
 	// The outbox records the publish in a statement of its own (recordBatch, outbox/publisher.go:
-	// 1058-1069 at B ccd91893), which writes the row again: a published row's xmin is that
+	// 1145-1156 at B d00d0711), which writes the row again: a published row's xmin is that
 	// statement's.
 	published := func(f *fixture) {
 		f.events = []r4TableRow{eventRow("step.recorded", func(e map[string]any) { e["published_at"] = "2026-12-23T06:55:01.20688+00:00" })}
@@ -1052,7 +1052,7 @@ func wtobV3TestWB65(t *testing.T) {
 		}
 
 		// Both sides' event reaches the asker's agent subject through the ask's follower route,
-		// which reads no notify (addFollowerRoutes, outbox/publisher.go:1496-1524 at B ccd91893), and
+		// which reads no notify (addFollowerRoutes, outbox/publisher.go:1675-1703 at B d00d0711), and
 		// B's reaches its issue's project-keyed subject too, the copy WB-10a takes out.
 		const keyOnly = "notifications.dispatch.issue.P7-1.ask.resolved"
 		bActor := closer(person, "ses-a")

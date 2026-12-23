@@ -30,7 +30,7 @@ const (
 )
 
 // wtobTestSubjectBound is the bus's bound on a subject, 4 KiB less 64 bytes (maxSubjectBytes,
-// internal/bus/nats.go:3749 at B), stated apart from the harness's own copy.
+// internal/bus/nats.go:2738 at B), stated apart from the harness's own copy.
 const wtobTestSubjectBound = 4<<10 - 64
 
 // wtobTestAnswer is one side's answer (0 W, 1 B): Date at the side's server time, and for a body
@@ -2299,7 +2299,7 @@ func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 			written: []string{"issue", "project", "task", "step", "kind", "role", "generation", "result", "ended_at", "repo", "pull_request"}}
 	}
 	// accepted is the case of a write B accepts: its window holds run's rows and the step.recorded
-	// event the write appends (commitRecordWrite, api/steps.go:437,449-466 at B ccd91893), which the
+	// event the write appends (commitRecordWrite, api/steps.go:271,276-293 at B d00d0711), which the
 	// case predicts.
 	accepted := func(r wtobTestRequest, w identifierObservedAnswer, body string, lines []string, run wtobTestRun) identifierWToBCase {
 		b := wtobTestAnswer(1, http.StatusOK, body, wtobTestHeaders("Vary", lines))

@@ -267,9 +267,9 @@ func fieldRowBuildFollowerPath(t *testing.T, env *identifierCaseEnv, entry ident
 
 // fieldRowFollowerSeeds is the recipient seeds of a v2 ask follow or unfollow of trimmed, the path
 // value as B trims it: a person's event, which notifies (events.Broker.Notify, events/broker.go:661-673
-// at ccd91893), on an issue the case made with no route and no claim, whose author route names the
+// at d00d0711), on an issue the case made with no route and no claim, whose author route names the
 // session the write added or removed, and no other rule reaches anyone (addAuthorRoutes,
-// outbox/publisher.go:1806-1901). Nil for a comment thread's follow and for v1.
+// outbox/publisher.go:1988-2083). Nil for a comment thread's follow and for v1.
 func fieldRowFollowerSeeds(entry identifierInventoryEntry, trimmed string) *identifierRecipientSeeds {
 	if entry.Version != 2 || strings.Contains(entry.Pattern, "/comments/") {
 		return nil

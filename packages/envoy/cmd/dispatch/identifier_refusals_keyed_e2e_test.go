@@ -726,7 +726,7 @@ func (s *famKeyedSettler) settle(t *testing.T, label string, target *identifierR
 
 // identifierServerLiveWindow is the live window of each server process a stack starts: three of
 // its heartbeats (processes.LiveWindow = 3 * boot.ProcessHeartbeat, startup_preflight.go:42-44 at
-// W 6cece6d2, B ccd91893 and H), its heartbeat being identifierProcessHeartbeat under the quiet
+// W 6cece6d2, :44-46 at B d00d0711 and H), its heartbeat being identifierProcessHeartbeat under the quiet
 // schedule (identifierQuietBackground). A test binary's processes.LiveWindow keeps its 15 s default,
 // inside which a server heartbeating every 5 minutes is seldom listed.
 const identifierServerLiveWindow = 3 * identifierProcessHeartbeat
@@ -734,7 +734,7 @@ const identifierServerLiveWindow = 3 * identifierProcessHeartbeat
 // identifierLiveBuildsSQL counts the builds whose server processes heartbeated within the window
 // $1 (in seconds), each commit one build and every empty commit together one, as each server's
 // decisions step reads another build live through processes.Live's selectLive
-// (processes.go:183-191) and anotherBuildLive (docs/decision_step.go:669-681 at H).
+// (processes.go:206-214) and anotherBuildLive (docs/decision_step.go:560-572 at H).
 const identifierLiveBuildsSQL = `select count(distinct coalesce(commit, '')) from server_processes where heartbeat_at > now() - make_interval(secs => $1)`
 
 // TestIdentifierLiveBuildsCountsTheServersOwnWindow holds identifierNodeBackfillOwed's count of the

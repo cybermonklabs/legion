@@ -16,7 +16,7 @@ import (
 
 // wtobWB51Source is the commit whose send keeps an item for a role no session holds (f1a4fdbcbe,
 // #6218): B publishes it on the role's topic and records the attempt queued (sendResolvedDelivery,
-// keptForIssueRole and publishForRole, api/comment_delivery.go:257,317-329,425-443 at B ccd91893),
+// keptForIssueRole and publishForRole, api/comment_delivery.go:106,140-152,197-215 at B d00d0711),
 // where W's listener answers 404 no holder and W records the attempt failed with that text
 // (api/envoy_resolve.go:226-237,443-445 at W 6cece6d2).
 const wtobWB51Source = "f1a4fdbcbe (#6218)"
@@ -70,13 +70,13 @@ func wtobWB51RoleReads(side string, d *identifierRequestEffectDelta, role string
 // session held it, the session that then claimed it and the step's place.
 //
 //   - Before the first reply pins the attempt (lf, crlf, first), both builds read the role through
-//     the role-holder rule (api/role_route_reply.go:45, lookUpRoleHolderReply :106-114 at B), and
+//     the role-holder rule (api/role_route_reply.go:46, lookUpRoleHolderReply :56-64 at B), and
 //     B reads it again for an attempt it kept (keptRoleAttempt and keptRoleHolder,
-//     api/comment_delivery.go:446-496, read at :485; keptMentionReplier :504-530 and
-//     keptMessageReplier, api/message_delivery.go:1576). W must read the role once and B twice,
+//     api/comment_delivery.go:218-247, read at :236; keptMentionReplier :249-273 and
+//     keptMessageReplier, api/message_delivery.go:870). W must read the role once and B twice,
 //     each 200; B's second read is taken out with one listener_requests.
 //   - On repeat, a new key after the accepted first reply, B's attempt names the replier, so B
-//     reads no role (api/role_route_reply.go:109-111, api/comment_delivery.go:453-455 at B), and
+//     reads no role (api/role_route_reply.go:59-61, api/comment_delivery.go:218-220 at B), and
 //     W's attempt still names none, so W reads it once (api/role_route_reply.go:107-112 at W). W's
 //     read is taken out with one listener_requests.
 //   - On first, the seed's attempt row (wtobWB51AttemptRow) and, on a message route, the replier's
@@ -154,8 +154,8 @@ func wtobWB51SeedRow(k identifierWToBKeptReply, image map[string]any, side int) 
 //     on a message's); W after: sent, no error, and its resolve_error, envelope and session as
 //     before.
 //   - B before: queued, no error, resolve_error or session, and an envelope its publish minted;
-//     B after: sent, its session the replier the case seeded (api/message_delivery.go:1421-1431,
-//     api/comment_delivery.go:2077-2083 at B), and the same envelope.
+//     B after: sent, its session the replier the case seeded (api/message_delivery.go:729-735,
+//     api/comment_delivery.go:905-907 at B), and the same envelope.
 //
 // Those cells are taken out of both images, and every other column stays compared. A row of
 // another item passes as it is.
@@ -233,7 +233,7 @@ func wtobWB51AttemptRow(k identifierWToBKeptReply) func(left, right any) (any, a
 
 // wtobWB51SessionRows takes out of B's side, on the first reply of a message route's kept branch,
 // the replier's session node and its two tuples B records once its accepted reply names the
-// replier (api/message_delivery.go:1541-1543, queueAnsweredDelivery, api/comment_delivery.go:
+// replier (api/message_delivery.go:843-845, queueAnsweredDelivery, api/comment_delivery.go:
 // 2346-2355, graphstore/people.go:289-299 at B); W's attempt names no session, so W's
 // queueAnsweredDelivery returns at once (api/comment_delivery.go:1912-1914 at W). The node is
 // {kind session, id <replier>, supertag session, state live, visibility project, no project, made
@@ -326,16 +326,16 @@ func wtobWB52Judge(mode identifierComparisonMode, w, b wtobMigrationSet) ([]stri
 }
 
 // wtobWB52Columns are the definitions columns of WB-52's migration, as createDefinition takes them:
-// started at its start, finished after its model calls (api/definitions.go:198,321-327 at B).
+// started at its start, finished after its model calls (api/definitions.go:119,221-227 at B).
 var wtobWB52Columns = []string{"started_at", "finished_at"}
 
 // wtobWB52RewriteColumns are the ask_rewrites columns of WB-52's migrations, as a rewrite run
-// writes them at 298a7f84: its start clears all but heartbeat_at, which it sets with started_at
-// (api/ask_rewrite.go:217-222); the run beats heartbeat_at every 5 s while it runs (:350-356;
-// runHeartbeat, api/text_rewrites.go:45); a streamed snapshot whose question holds words writes
-// draft, the first one also first_text_at (api/ask_rewrite_stream.go:102-114); the end clears
-// draft, a written rewrite setting first_text_at where no draft did (:719-720), a refine refined_at
-// (:733), and a failed run leaving first_text_at as the drafts left it (:989).
+// writes them at d00d0711: its start clears all but heartbeat_at, which it sets with started_at
+// (api/ask_rewrite.go:150-155); the run beats heartbeat_at every 5 s while it runs (:257-263;
+// runHeartbeat, api/text_rewrites.go:24); a streamed snapshot whose question holds words writes
+// draft, the first one also first_text_at (api/ask_rewrite_stream.go:75-87); the end clears
+// draft, a written rewrite setting first_text_at where no draft did (api/ask_rewrite.go:562-563), a refine refined_at
+// (:571), and a failed run leaving first_text_at as the drafts left it (:772).
 var wtobWB52RewriteColumns = []string{"first_text_at", "refined_at", "draft", "heartbeat_at"}
 
 // wtobWB52Answer permits, on a reply case's step that answers a definition its seed created
@@ -365,12 +365,12 @@ func wtobWB52Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 func wtobWB52Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
 // wtobWB52DefineRoutes are the definition writes, createDefinition's routes (api/definitions.go:197
-// at B ccd91893).
+// at B d00d0711).
 var wtobWB52DefineRoutes = []identifierWToBRouteKey{{http.MethodPost, "/api/v1/definitions"}, {http.MethodPost, "/api/v2/definitions"}}
 
 // wtobWB52OwnRow permits B's started_at and finished_at on a definitions row the request itself
 // added (createDefinition takes started at its start and finished after its model calls and inserts
-// both with the row, api/definitions.go:198,321,323 at B ccd91893), each inside window, B's request
+// both with the row, api/definitions.go:119,221,223 at B d00d0711), each inside window, B's request
 // window, as wtobWB52Row holds them. A row that existed before the window is no row the request
 // created, and is an error.
 func wtobWB52OwnRow(window identifierTimeWindow) func(left, right any) (any, any, bool, error) {
@@ -431,7 +431,7 @@ func wtobWB52RewriteRow(outcome string, window identifierTimeWindow) func(left, 
 }
 
 // wtobWB52Beat is how often a running rewrite beats its row's heartbeat_at (runHeartbeat,
-// api/text_rewrites.go:45 at 298a7f84), the first beat one period after its start.
+// api/text_rewrites.go:24 at d00d0711), the first beat one period after its start.
 const wtobWB52Beat = 5 * time.Second
 
 // wtobWB52RewriteTimes holds a run's ask_rewrites image to outcome, the state the case's stand-in
@@ -562,10 +562,10 @@ func wtobWB52Row(span identifierTimeWindow, what string) func(left, right any) (
 const wtobWB53DeadEndpoint = "http://127.0.0.1:1"
 
 // wtobWB53CallTries is how many times B tries a model call whose tries fail with no status
-// (callTries, reviewer/model.go:26 at B; a provider error of status 0 is retried at :113-114,129,
+// (callTries, reviewer/model.go:28 at B; a provider error of status 0 is retried at :113-114,129,
 // 139-140, 645aaadc25 #10108), where W tries again only after a malformed reply
 // (reviewer/model.go:112,122 at W). Both record a call's attempts only above 1
-// (api/ask_rewrite.go:340,361-363 at W; :502,523-525 at B).
+// (api/ask_rewrite.go:340,361-363 at W; :406,427-429 at B).
 const wtobWB53CallTries = 3
 
 // wtobWB53Answer permits, on a reply case's step that answers a definition its seed created on

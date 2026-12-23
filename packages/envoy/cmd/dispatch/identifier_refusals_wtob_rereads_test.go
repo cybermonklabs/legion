@@ -36,9 +36,9 @@ func wtobWB4bReplayVary(c *identifierWToBCase) ([]string, error) {
 }
 
 // identifierKeyedRereadRoutes is every keyed route whose replay re-reads its post, as the build
-// whose tree is dir declares them (keyedRereads, api/request_keys.go:278-287 at B ccd91893): each
+// whose tree is dir declares them (keyedRereads, api/request_keys.go:101-110 at B d00d0711): each
 // key of its keyedRereads table, an /api/v1 method and pattern that v1Route copies onto the route
-// (api/routes_versions.go:661), and each routeRow of a route file that names its own Reread, which
+// (api/routes_versions.go:314), and each routeRow of a route file that names its own Reread, which
 // that build mounts under /api/v2 alone (Versions: onlyV2). A row naming other versions, or a key
 // or row the reader cannot read as a method and a pattern, is an error naming it, never skipped.
 func identifierKeyedRereadRoutes(dir string) (map[identifierWToBRouteKey]bool, error) {
@@ -164,18 +164,18 @@ func identifierStringLit(e ast.Expr) (string, bool) {
 // list, never from a tree, so a rule's values hold no input from B's source;
 // identifierKeyedRereadDrift holds the list to B's tree.
 var identifierKeyedRereadRoutesAtB = map[identifierWToBRouteKey]bool{
-	{http.MethodPatch, "/api/v1/comments/{id}"}:        true, // api/request_keys.go:279
-	{http.MethodPost, "/api/v1/comments/{id}/resolve"}: true, // api/request_keys.go:280
-	{http.MethodPost, "/api/v1/comments/{id}/reopen"}:  true, // api/request_keys.go:281
-	{http.MethodPost, "/api/v1/comments/{id}/accept"}:  true, // api/request_keys.go:282
-	{http.MethodPost, "/api/v1/comments/{id}/reject"}:  true, // api/request_keys.go:283
-	{http.MethodPost, "/api/v1/comments/{id}/reply"}:   true, // api/request_keys.go:284
-	{http.MethodPatch, "/api/v1/messages/{id}"}:        true, // api/request_keys.go:285
-	{http.MethodPost, "/api/v1/messages/{id}/reply"}:   true, // api/request_keys.go:286
+	{http.MethodPatch, "/api/v1/comments/{id}"}:        true, // api/request_keys.go:102
+	{http.MethodPost, "/api/v1/comments/{id}/resolve"}: true, // api/request_keys.go:103
+	{http.MethodPost, "/api/v1/comments/{id}/reopen"}:  true, // api/request_keys.go:104
+	{http.MethodPost, "/api/v1/comments/{id}/accept"}:  true, // api/request_keys.go:105
+	{http.MethodPost, "/api/v1/comments/{id}/reject"}:  true, // api/request_keys.go:106
+	{http.MethodPost, "/api/v1/comments/{id}/reply"}:   true, // api/request_keys.go:107
+	{http.MethodPatch, "/api/v1/messages/{id}"}:        true, // api/request_keys.go:108
+	{http.MethodPost, "/api/v1/messages/{id}/reply"}:   true, // api/request_keys.go:109
 	{http.MethodDelete, "/api/v2/comments/{id}"}:       true, // api/route_api_v2_comments_{id}+delete.go:11, :38
 	{http.MethodPatch, "/api/v2/comments/{id}"}:        true, // api/route_api_v2_comments_{id}+patch.go:9, :29
 	{http.MethodPost, "/api/v2/comments/{id}/replies"}: true, // api/route_api_v2_comments_{id}_replies+post.go:12, :41
-	{http.MethodPut, "/api/v2/comments/{id}/state"}:    true, // api/route_api_v2_comments_{id}_state+put.go:11, :47
+	{http.MethodPut, "/api/v2/comments/{id}/state"}:    true, // api/route_api_v2_comments_{id}_state+put.go:11, :46
 	{http.MethodDelete, "/api/v2/messages/{id}"}:       true, // api/route_api_v2_messages_{id}+delete.go:12, :31
 	{http.MethodPatch, "/api/v2/messages/{id}"}:        true, // api/route_api_v2_messages_{id}+patch.go:12, :28
 	{http.MethodPost, "/api/v2/messages/{id}/replies"}: true, // api/route_api_v2_messages_{id}_replies+post.go:12, :44

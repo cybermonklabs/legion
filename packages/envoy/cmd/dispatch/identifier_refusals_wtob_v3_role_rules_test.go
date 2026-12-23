@@ -207,7 +207,7 @@ func wtobV3TestWB1PlannedRoleAttempts(t *testing.T) {
 	})
 
 	t.Run("comment-receipt-outside-the-request", func(t *testing.T) {
-		// A comment mention's receipt is appended by the mention's sender, detached from the
+		// A comment mention's receipt is appended by B's relay after the commit, outside the
 		// request, so a comment plan's failed attempt leaves the comment's created event alone
 		// among the write's events, where a message plan's failed attempt keeps its receipt.
 		const role, holder = "r4-d27-comment-role", "r4-d27-comment-holder"

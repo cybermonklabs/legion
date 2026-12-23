@@ -539,7 +539,7 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 // variant's broadcast to r4p-bc-ok-<n> and the variant's session. The variant's session advertises
 // btw alone, so the aside broadcast leaves it out and stores one copy, to the ok session: B names
 // that copy's message.created event and its attempt 1, pending as the write opens it
-// (api/broadcasts.go:564-566 at B). The copy's message id is the one obs's own answer gives it.
+// (api/broadcasts.go:361-362 at B). The copy's message id is the one obs's own answer gives it.
 func r4PreparedBroadcastPredictions(obs *r4Observation, variants int) (map[string]identifierWToBPrediction, error) {
 	type broadcastCopy struct {
 		SessionID string `json:"session_id"`

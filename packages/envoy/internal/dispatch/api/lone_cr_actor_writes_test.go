@@ -152,11 +152,11 @@ var loneCRRow1Cases = []loneCRFieldCase{
 			}
 		},
 	},
-	loneCRClaimReleaseCase(1, "issue_claim.go:831", "r01-delete-api-v1-issues-key-claim-actor-id", false),
-	loneCRClaimReleaseCase(2, "v2_issues.go:946", "r01-delete-api-v2-issues-key-claim-actor-id", true),
+	loneCRClaimReleaseCase(1, "issue_claim.go:516", "r01-delete-api-v1-issues-key-claim-actor-id", false),
+	loneCRClaimReleaseCase(2, "v2_issues.go:733", "r01-delete-api-v2-issues-key-claim-actor-id", true),
 	{
 		name: "POST /api/v1/issues/{key}/messages actor.id", entryID: "r01-post-api-v1-issues-key-messages-actor-id",
-		row12:      loneCRTriples("1", "default", "messages.go:104", "bearerSessionActor"),
+		row12:      loneCRTriples("1", "default", "messages.go:85", "bearerSessionActor"),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -171,7 +171,7 @@ var loneCRRow1Cases = []loneCRFieldCase{
 	},
 	{
 		name: "POST /api/v1/issues/{key}/handoffs/{phase} actor.id", entryID: "r01-post-api-v1-issues-key-handoffs-phase-actor-id",
-		row12:      loneCRTriples("1", "default", "handoffs.go:91", "bearerSessionActor"),
+		row12:      loneCRTriples("1", "default", "handoffs.go:65", "bearerSessionActor"),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -217,7 +217,7 @@ var loneCRRow1Cases = []loneCRFieldCase{
 		// path's existing trim makes any other spelling another session, which a credential with
 		// no person scope may not act on. The path's own refusal answers first (row 3).
 		name: "PUT /api/v1/asks/{id}/followers/{session_id} actor.id own-session", entryID: "r01-put-api-v1-asks-id-followers-session-id-actor-id-own-session",
-		row12:      loneCRTriples("1", "own-session", "askFollowerActor", "ask_followers.go:161", "bearerSessionActor"),
+		row12:      loneCRTriples("1", "own-session", "askFollowerActor", "ask_followers.go:124", "bearerSessionActor"),
 		fieldTerms: []string{"session_id"}, code: "FOLLOWER_INPUT", ordinaryStatus: http.StatusNoContent,
 		refuses: []string{loneCRFormInterior},
 		compat: map[string]loneCRCompatAnswer{
@@ -411,10 +411,10 @@ func loneCRClaimReleaseCase(version int, symbol, entry string, keyed bool) loneC
 
 // The delivery retries run on a server whose listener holds session s1 live.
 var loneCRRow1DeliveryCases = []loneCRFieldCase{
-	loneCRMessageRetryCase(1, "message_delivery.go:51", "r01-post-api-v1-messages-id-deliveries-actor-id"),
-	loneCRMessageRetryCase(2, "v2_threads.go:823", "r01-post-api-v2-messages-id-deliveries-actor-id"),
-	loneCRCommentRetryCase(1, "comment_delivery.go:1711", "r01-post-api-v1-comments-id-deliveries-actor-id"),
-	loneCRCommentRetryCase(2, "v2_threads.go:514", "r01-post-api-v2-comments-id-deliveries-actor-id"),
+	loneCRMessageRetryCase(1, "message_delivery.go:47", "r01-post-api-v1-messages-id-deliveries-actor-id"),
+	loneCRMessageRetryCase(2, "v2_threads.go:622", "r01-post-api-v2-messages-id-deliveries-actor-id"),
+	loneCRCommentRetryCase(1, "comment_delivery.go:569", "r01-post-api-v1-comments-id-deliveries-actor-id"),
+	loneCRCommentRetryCase(2, "v2_threads.go:365", "r01-post-api-v2-comments-id-deliveries-actor-id"),
 }
 
 func loneCRMessageRetryCase(version int, symbol, entry string) loneCRFieldCase {
@@ -472,7 +472,7 @@ func loneCRCommentRetryCase(version int, symbol, entry string) loneCRFieldCase {
 var loneCRRow1SubscriberCases = []loneCRFieldCase{
 	{
 		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id} actor.id own-session", entryID: "r01-delete-api-v1-issues-key-subscribers-session-id-actor-id-own-session",
-		row12:      loneCRTriples("1", "own-session", "subscriptionRemover", "subscribers.go:414", "bearerSessionActor"),
+		row12:      loneCRTriples("1", "own-session", "subscriptionRemover", "subscribers.go:301", "bearerSessionActor"),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", ordinaryStatus: http.StatusNoContent,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-SUBSCRIBER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, form, sent string) loneCRFieldAttempt {
@@ -492,7 +492,7 @@ var loneCRRow1SubscriberCases = []loneCRFieldCase{
 	},
 	{
 		// A personal token naming the path's own session in its body returns on the same-session
-		// branch (sessionOrPersonActor, ask_followers.go:190, from subscribers.go:415) before
+		// branch (sessionOrPersonActor, ask_followers.go:156, from subscribers.go:302) before
 		// actingPerson reads ?session=, so a lone CR there changes nothing.
 		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id} own-session with an unused ?session",
 		base: "SIDEAAA-UNUSED",
@@ -587,16 +587,16 @@ type loneCRActRoute struct {
 	name, branch        string
 	via                 []string
 	viaBody, personOnly bool
-	// actorFirst: the handler resolves the body actor before the act session (asks.go:522, :557).
+	// actorFirst: the handler resolves the body actor before the act session (api/asks.go:465, :496).
 	actorFirst bool
 	// skipsCompare: an equal PUT returns before actSessionFromBody's session compare
-	// (v2_asks.go:957, :1013), so the warning build takes any body actor.id there, a broker
+	// (v2_asks.go:774, :821), so the warning build takes any body actor.id there, a broker
 	// token's interior CR and another session's id included.
 	skipsCompare bool
 	// approve: the route needs approve, which a confirmed box sign-in's broker token holds.
 	approve bool
 	// approveOnly: the route's state takes approve but refuses a confirmed box sign-in
-	// (CreatesCredentialStates, approve_policy.go:254); the approve-only token reaches it.
+	// (CreatesCredentialStates, approve_policy.go:155); the approve-only token reaches it.
 	approveOnly    bool
 	keyed          bool
 	ordinaryStatus int
@@ -1105,7 +1105,7 @@ func loneCRCredentialStateRoute(state string, approveOnly bool) loneCRActRoute {
 
 // loneCRReaderRoutes read ?session first through the shared reader, ahead of the check of who may
 // write, which refuses every token on the members route 403 ADMIN_REQUIRED. A broker token holds no
-// run grant (going_grant.go:89-94), so the run's create takes a personal token alone, and its
+// run grant (going_grant.go:69-74), so the run's create takes a personal token alone, and its
 // broker branches are TestABrokerTokensLoneCRRunIsLeftToTheRunGrant's.
 var loneCRReaderRoutes = []loneCRActRoute{
 	{

@@ -302,7 +302,7 @@ func (g *r4PreparedCIGitHub) serve(w http.ResponseWriter, r *http.Request) {
 
 // r4PreparedCIWebhookID is the envelope id of the webhook a drive publishes for its index-th run:
 // sixteen bytes in lowercase hex, as the listener's GitHub webhook route draws them
-// (internal/webhook/github.go:203 at W 6cece6d2, :313 at B ccd91893 and H), so a window's stream
+// (internal/webhook/github.go:203 at W 6cece6d2, :245 at B d00d0711 and H), so a window's stream
 // order takes the stand-in's publish as the listener's (identifierPublishSource).
 func r4PreparedCIWebhookID(runID int64, drive, index int) string {
 	return fmt.Sprintf("%016x%016x", runID, drive*100+index)
@@ -546,12 +546,12 @@ func r4PreparedCIIntake(t *testing.T, s *r4PreparedStack, js natsgo.JetStreamCon
 }
 
 // r4PreparedCILease is the CI reconcile's lease (cireconcile.Lease, cireconcile/cireconcile.go:133 at
-// W 6cece6d2, :157 at B ccd91893 and H).
+// W 6cece6d2, :157 at B d00d0711 and H).
 const r4PreparedCILease = "ci-reconcile"
 
 // r4PreparedAwaitCIStart waits until s's process has registered and logged its CI reconcile loop's
 // first tick, which comes as the loop starts (DISPATCH_TEST_CI_RECONCILE_AT_START) and, the stack
-// holding the loop's lease, is a skip (duty/exclusive.go:336 at W 6cece6d2, :335 at B ccd91893 and
+// holding the loop's lease, is a skip (duty/exclusive.go:336 at W 6cece6d2, :335 at B d00d0711 and
 // H), and answers the instance the process registered under (identifierStackProcessOf), under which
 // each of its passes records its counts (ci_reconcile_passes.instance).
 func r4PreparedAwaitCIStart(t *testing.T, s *r4PreparedStack) string {

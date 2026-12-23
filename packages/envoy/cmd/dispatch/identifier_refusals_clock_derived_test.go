@@ -749,7 +749,7 @@ type identifierPassOutput struct {
 }
 
 // identifierPassFailureLine is a line (*Reconcile).runOnce logs only after a step it runs after its
-// clock sample (delivery/reconcile.go:236 at W, :238 at B and H) has returned: record's
+// clock sample (delivery/reconcile.go:236 at W, :187 at B and H) has returned: record's
 // "dispatch delivery: <step>" for a step that reads GitHub, logEarlyFailures' for the head refresh
 // and the close, and the permission check's, each with the step's error. Nothing else logs these
 // messages; the two recorded steps whose names other files use as well are left out.
@@ -1110,7 +1110,7 @@ func identifierStepSamples(f identifierWindowFragment, step identifierReconcileS
 // identifierBackfillPrints reports whether walkWindowed, reading a backfill window as [since,
 // until - 1s], asks for f's printed bounds: the window whole or, where halved is true, a window it
 // halves down to once the window's total passes githubResultCap (delivery/windowed.go
-// walkWindowed, :71 and :75 at W 6cece6d2, :81 and :85 at B ccd91893 and H): mid = lo +
+// walkWindowed, :71 and :75 at W 6cece6d2, :37 and :41 at B d00d0711 and H): mid = lo +
 // (hi - lo) / 2 in Go's integer duration arithmetic, the first half [lo, mid] and the second
 // [mid + 1s, hi], and a window under two seconds wide halved no further.
 func identifierBackfillPrints(window identifierSampleInterval, f identifierWindowFragment, halved bool) bool {
@@ -2434,7 +2434,7 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			"window_start": bound(since), "window_end": bound(until)}}
 	}
 	// unlisted is the backfill's warning for a window whose runs listed and whose next read failed
-	// (delivery/reconcile_backfill.go:110), no contribution's view.
+	// (delivery/reconcile_backfill.go:76), no contribution's view.
 	unlisted := func(rows *identifierBackfillRows, failure string) r4LogEntry {
 		line := backfillLine(rows, "")
 		line.Attrs["error"] = "list deploy runs whose jobs the backfill skips: " + failure

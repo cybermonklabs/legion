@@ -203,7 +203,7 @@ func (s *identifierRoleStack) servingSince() (time.Time, error) {
 
 // identifierUnfoldableMessage is the line a Dispatch process logs once for each fold point of a
 // room whose rows a compaction found do not fold (recordUnfoldable, compaction.go:375-376 at W
-// 6cece6d2, B ccd91893 and H, on misreadWarning, persistence.go:26 at W, :27 at B and H), naming the
+// 6cece6d2, :286-287 at B d00d0711 and H, on misreadWarning, persistence.go:26 at W, :24 at B and H), naming the
 // room.
 const identifierUnfoldableMessage = "dispatch: a document's stored updates do not fold into a state that reads back as them; compaction leaves them as stored"
 
@@ -408,16 +408,16 @@ func (s *identifierRoleStack) noteCompaction(ctx context.Context, artifact strin
 }
 
 // identifierCompactionSweepLease is the lease Dispatch's hourly document compaction sweep runs
-// under (compactionSweepLease, internal/dispatch/docs/compaction_sweep.go:25, at W 6cece6d2, B
-// ccd91893 and H), which every stack holds among its idle duties (identifierIdleDuties).
+// under (compactionSweepLease, internal/dispatch/docs/compaction_sweep.go:25 at W 6cece6d2, :16 at B
+// d00d0711 and H), which every stack holds among its idle duties (identifierIdleDuties).
 const identifierCompactionSweepLease = "document-compaction"
 
 // identifierMaintenanceSweepLease is the lease Dispatch's maintenance sweep runs under
-// (maintenanceLease, internal/dispatch/api/maintenance.go:26 at W 6cece6d2, :28 at B ccd91893 and
+// (maintenanceLease, internal/dispatch/api/maintenance.go:26 at W 6cece6d2, :24 at B d00d0711 and
 // H), one pass each DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, a day on a comparing stack
 // (identifierQuietBackground), the first one interval after the start (duty.TickAfterInterval,
-// maintenance.go:67 at W, :64 at B and H). The pass ends with the delivery sweep (resumeDeliveries,
-// :93 at W, :103 at B and H), which sends each pending attempt no claim holds past the claim lease:
+// maintenance.go:67 at W, :59 at B and H). The pass ends with the delivery sweep (resumeDeliveries,
+// :93 at W, :98 at B and H), which sends each pending attempt no claim holds past the claim lease:
 // the attempts no window's settle waits for (identifierDeliveryOwedSQL). The lease carries the
 // suggestion outcome sweep's old name, but the hold a window takes of that sweep
 // (identifierTakeSweepHold, a lock of its cursor table) does not hold this one.
@@ -432,12 +432,12 @@ var identifierWindowSweeps = map[string]string{
 
 // identifierSweepPass is one pass of a sweep of identifierWindowSweeps that a process's own log
 // records: duty.Exclusive writes "dispatch duty: leased pass ran" naming the lease once the pass ends
-// (duty/exclusive.go:431 at W 6cece6d2, :430 at B ccd91893 and H), with the moment its tick was due,
+// (duty/exclusive.go:431 at W 6cece6d2, :430 at B d00d0711 and H), with the moment its tick was due,
 // after which the pass starts (Due), and the aligned period it served; the maintenance sweep's
 // duty.RunLeasedOn runs each pass through it too (duty/ticker.go:155 at W, :164 at B and H). The
 // compaction sweep's only caller is the goroutine each process starts with its store loops
-// (startup_store_loops.go:149 at W, :200 at B and H), a tick at its start and one each hour
-// (compaction_sweep.go:47-50); the maintenance sweep's is startup_late_background.go:51 at W, :63 at
+// (startup_store_loops.go:149 at W, :206 at B and H), a tick at its start and one each hour
+// (compaction_sweep.go:38-41); the maintenance sweep's is startup_late_background.go:51 at W, :67 at
 // B and H.
 type identifierSweepPass struct {
 	Lease       string

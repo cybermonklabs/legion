@@ -363,8 +363,8 @@ func fieldRowBuildDeploy(t *testing.T, env *identifierCaseEnv, entry identifierI
 		}
 	}
 	// A new deploy owes the deploy.recorded events a worker appends after the answer, so B marks
-	// the answer's audience unknown (partialWriteRecipients, api/results_deploys.go:211-217 at
-	// ccd91893); each form's program is its own, so its deploy is new.
+	// the answer's audience unknown (partialWriteRecipients, api/results_deploys.go:177-179 at
+	// d00d0711); each form's program is its own, so its deploy is new.
 	req.RecipientSeeds = &identifierRecipientSeeds{Unknown: true, Actor: identifierSelectActor{Kind: "user", ID: idRefPersonEmail}}
 	return req
 }
@@ -493,9 +493,10 @@ func fieldRowBuildBroadcast(t *testing.T, env *identifierCaseEnv, entry identifi
 		}
 	}
 	// The live session is the one recipient a session store read finds; the form's value names
-	// no session, so the broadcast excludes it (resolveBroadcastTargets, api/broadcasts.go:208-231
-	// at ccd91893). B answers once the message is committed, its delivery still pending behind
-	// the answer (:248-254; the attempt is written pending, :573), so the answer names the one
+	// no session, so the broadcast excludes it (resolveBroadcastTargets, api/broadcasts.go:260-278
+	// at d00d0711). B answers once the message is committed, with no wait for its delivery, which the
+	// relay makes after the commit (:149-156 and :370-381 at B d00d0711; the attempt is written
+	// pending, :361-362 at B), so the answer names the one
 	// message.created, a targeted message with no owner, and that attempt, of the message the write
 	// minted, which B's answer names.
 	live := liveSession
@@ -727,7 +728,7 @@ func fieldRowBuildInterrupt(t *testing.T, env *identifierCaseEnv, entry identifi
 		}
 	}
 	// The stop reaches the session as an agent stream frame with no event, so B marks the answer's
-	// audience unknown (partialWriteRecipients, api/agent_interrupts.go:158-161 at ccd91893).
+	// audience unknown (partialWriteRecipients, api/agent_interrupts.go:137 at d00d0711).
 	req.RecipientSeeds = &identifierRecipientSeeds{Unknown: true, Actor: identifierSelectActor{Kind: "user", ID: idRefPersonEmail}}
 	return req
 }
@@ -788,7 +789,7 @@ func fieldRowBuildDesignGates(t *testing.T, env *identifierCaseEnv, entry identi
 
 // fieldRowBindDesignGatePublishAfterComparison is fieldRowBindIssueAfterComparison for a design gate
 // publish, whose answer carries the published_at of the publication row its own transaction writes,
-// that row's clock_timestamp() (writeDesignGates, api/issue_design_gates.go:317 at B ccd91893, :319
+// that row's clock_timestamp() (writeDesignGates, api/issue_design_gates.go:202 at B d00d0711, :204
 // at H). Each side's value binds to its own row of the issue its own answer names, read on its own
 // database, and to its own window; W writes no such row and answers no such member.
 func fieldRowBindDesignGatePublishAfterComparison(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {

@@ -184,7 +184,7 @@ func actRowBindExactTS(
 // actRowBindOwnRowTS declares path a time each side's answer must give exactly as its own row
 // holds it in source, for a time the write derived rather than took from its clock, which no window
 // holds: a token's expires_at, 90 days after its mint where the mint names none (migration
-// 20261222114300_agent_token_expiry at B ccd91893 and H). It declares nothing where either row or
+// 20261222114300_agent_token_expiry at B d00d0711 and H). It declares nothing where either row or
 // either answer holds none, as on W, whose token tables have no such column. The two row times
 // are the binding's expected values, so the copy of the answer a keyed write stores, holding the
 // same two times, binds to the same rows (timeBinding).
@@ -1135,8 +1135,8 @@ func actRowBindDefinitionRow(
 
 // actRowBindOwnRowCallTimes declares each call's queued_ms and elapsed_ms in a definition's answer a
 // value each side's answer must give exactly as its own definitions row stores it (lCalls, rCalls,
-// the rows' calls): each side measured its own calls (callsOf, api/ask_rewrite.go:537-552 at
-// 298a7f84), and the rows' values are held to their own capture windows (bindRunTimes). It declares
+// the rows' calls): each side measured its own calls (callsOf, api/ask_rewrite.go:417-432 at
+// d00d0711), and the rows' values are held to their own capture windows (bindRunTimes). It declares
 // nothing for a member either row lacks, as W's.
 func actRowBindOwnRowCallTimes(built *identifierBuiltRequest, lCalls, rCalls []byte) {
 	decode := func(raw []byte) []map[string]any {
@@ -1328,7 +1328,7 @@ type actRowTokenRows map[string]actRowTokenRow
 
 // actRowTokenRowsHook is the exchange hook of a read of the person's token list, which answers
 // each token's last_used_at: Dispatch stamps a token's use as it authenticates a request, at most
-// once a minute (api/agent_tokens.go agentTokenUse, :45-48 at W 6cece6d2, :59-63 at B ccd91893), so a
+// once a minute (api/agent_tokens.go agentTokenUse, :45-48 at W 6cece6d2, :74-78 at B d00d0711), so a
 // later request with the person's token can move it after the answer, and each listed token binds
 // as that side's own exchange left it (actRowCaseRecord.TokenRows). Any other entry's hook reads
 // nothing.

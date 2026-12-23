@@ -3136,7 +3136,7 @@ func recoveryDecisionBlocks(t *testing.T, markdown string) int {
 // decision_blocks counts the spec's blocks and whose suggestions are the related_checks row the
 // create recorded, beside the near_copy_checks row of a gate that passed, which names nothing. H
 // and R answer the issue's needs, the same list as blocked_by, and its delivery-rank revision
-// (rank_revision, from 666b4d3746, an ancestor of B ccd91893, H and R and not of W); W has neither
+// (rank_revision, from 666b4d3746, an ancestor of B d00d0711, H and R and not of W); W has neither
 // member.
 func recoveryIssueAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, project, title string) map[string]any {
 	t.Helper()
@@ -3229,7 +3229,7 @@ func recoveryIssueAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, project, 
 	if writer != "W" {
 		want["needs"] = blockedBy
 		// The create reads the revision after its blocked_by links, the one rank input it writes
-		// (issue_create.go:629, :675, store.IssueRankRevisionOf), and an issue with no revision row
+		// (issue_create.go:628, :674, store.IssueRankRevisionOf), and an issue with no revision row
 		// is at revision 0 (migration 20261212070412). W's schema has no such table.
 		var revision int64
 		if err := pool.QueryRow(ctx, `SELECT coalesce((SELECT revision FROM delivery_rank_issue_revisions WHERE issue_key = $1), 0)`, key).Scan(&revision); err != nil {
@@ -3596,13 +3596,13 @@ var recoveryStatusChangeTables = []string{"comments", "events", "issues", "reque
 // recoveryStatusChangeWrites are the tables an accepted status change writes beside
 // recoveryStatusChangeTables, up to the settle that ends its window: its route's own
 // (identifierRouteWrites), and those of the comments of Dispatch's system actor it leaves, one for
-// each step of an option (issue_patch.go:1342-1346, display trees :1434-1436) and one on the issue
-// the call names (status_change.go:833, display trees :847), each through queueIssueComment
-// (comment_create.go:1293-1323). Those are what any comment's write reaches
+// each step of an option (issue_patch.go:951-952, display trees :1019-1020) and one on the issue
+// the call names (status_change.go:595, display trees :608), each through queueIssueComment
+// (comment_create.go:868-898). Those are what any comment's write reaches
 // (identifierCommentWrite), and two sets that no comment set of the main harness names: the
-// comment's references to the issues its body names (comment_create.go:1317), which write refs
+// comment's references to the issues its body names (comment_create.go:892), which write refs
 // (refs/refs.go:255-267) and its blocks' links (comment_block_refs, refs/item_blocks.go:45,
-// :1360), and its node and tuples (comment_create.go:1313, :1321), which the main harness compares
+// :1360), and its node and tuples (comment_create.go:888, :896), which the main harness compares
 // in every window instead (defaultSnapshotTables). The lines are H's; the recovery target's own
 // writers of these rows write the same tables.
 var recoveryStatusChangeWrites = func() []string {
@@ -4514,7 +4514,7 @@ const recoveryStartupReachMargin = time.Second
 
 // recoveryStartupLiveWindow is how recent a heartbeat keeps a registry row live (processes.go:71,
 // LiveWindow, at H and R). The target's Legion facts pass counts a live row of another stamped build
-// as a roll and stamps the roll row of issue_facts_cursor (legionfacts/scope.go:182-232 at R), and
+// as a roll and stamps the roll row of issue_facts_cursor (legionfacts/scope.go:185-229 at R), and
 // a row the seeds' killed processes leave beats no more, so it is live for this long after its last
 // beat.
 const recoveryStartupLiveWindow = 15 * time.Second
@@ -5122,7 +5122,7 @@ func recoveryStartupChanges(c *recoveryStartupContext) []string {
 
 // recoveryStartupOwnTreePartition reports whether table, which only the after snapshot of c holds,
 // is the partition of text_trees that the target's boot makes for its own display tree version
-// before it serves (cmd/dispatch/startup_database.go:89 at R): text_trees_v<N> for [N, N+1), N
+// before it serves (cmd/dispatch/startup_database.go:122 at R): text_trees_v<N> for [N, N+1), N
 // the version of the target's own text_tree_builds row. Its rows are text_trees' rows, each judged
 // as every row the startup writes there is.
 func recoveryStartupOwnTreePartition(c *recoveryStartupContext, table string) bool {
@@ -5346,8 +5346,8 @@ func recoveryJudgeStartup(t *testing.T, in recoveryInputs, report *recoveryEvide
 const recoveryWindowSpan = time.Minute
 
 // recoveryPruneInterval is how often the registry's prune runs (processes.go:77, PruneInterval, at
-// H, :74 at R), deleting each row whose heartbeat is recoveryStartupPruneAge old
-// (processes.go:847-888).
+// H and R), deleting each row whose heartbeat is recoveryStartupPruneAge old
+// (processes.go:971-1012).
 const recoveryPruneInterval = time.Minute
 
 // recoveryFillLease is the display tree fill's lease and recoveryFillPeriod the period one pass of
@@ -5480,45 +5480,46 @@ const recoveryPruneOwedWork = "server_processes rows the prune comes due for"
 // window, or at the target's startup, for work no request of that window or startup did. Before H
 // stops and before each window opens, the exercise waits until none is owed. The loops, the same
 // code and the same lines at R and H where a bullet names no build apart:
-//   - the suggestion outcome sweep (startup_late_background.go:29 at R and H, no lease) judges each
+//   - the suggestion outcome sweep (startup_late_background.go:32 at R and H, no lease) judges each
 //     event past its cursor and each suggestion not swept, once each is a minute old, in passes at
-//     least a minute apart (api/suggestion_outcomes.go:52, :246-279): every such row is owed,
+//     least a minute apart (api/suggestion_outcomes.go:35, :156-187): every such row is owed,
 //     whatever its age, since the image's startup check refuses any change to
 //     suggestion_outcome_cursor or write_suggestions;
-//   - the edit notices sweep (startup_store_loops.go:224 at R and H) sends each notice once its
-//     document has been quiet 30 s (docs/edit_notices.go:21 and :139-157 at R;
-//     :22 and :141-159 at H), appending an event;
-//   - the registry's prune (registry.go:85 at R and H) deletes each row recoveryStartupPruneAge
+//   - the edit notices sweep (startup_store_loops.go:229 at R and H) sends each notice once its
+//     document has been quiet 30 s (docs/edit_notices.go:22 and :91-101 at R
+//     and H), appending an event;
+//   - the registry's prune (startup_http.go:369 at R and H) deletes each row recoveryStartupPruneAge
 //     stale, with its rows of server_process_keyword_spec_vectors and the other per-process
 //     tables, once every recoveryPruneInterval: owed for a row that comes that stale within
 //     recoveryWindowSpan;
-//   - the maintenance sweep (startup_late_background.go:63 at R and H) repairs the meaning-vector
-//     owners queued (api/maintenance.go:30-36 at R and H) and sends each delivery attempt still
-//     pending (api/delivery_sweep.go owedMessageAttempt, owedCommentAttempt);
-//   - the Legion facts consumer (startup_late_background.go:43 at R and H) reads the events,
+//   - the maintenance sweep (startup_late_background.go:67 at R and H) repairs the meaning-vector
+//     owners queued (api/maintenance.go:80 at R and H) and settles the owed delivery attempts
+//     nothing can send any more, the relay sending the others (:30-33 and :95-100;
+//     api/delivery_sweep.go settleOwedDeliveries, owedCommentAttempt);
+//   - the Legion facts consumer (startup_late_background.go:46 at R and H) reads the events,
 //     observations and delivery changes past its cursors (legionfacts/feeds.go:917-1001);
 //   - the reference excerpt reconciliation and the reference forms drain
-//     (startup_store_loops.go:195 and :241 at R and H) work their queues, and the
-//     compaction queue each process starts with its document service (docs/service.go:1273 at R
+//     (startup_store_loops.go:201 and :246 at R and H) work their queues, and the
+//     compaction queue each process starts with its document service (docs/service.go:658 at R
 //     and H, :1196 at W) compacts the documents that process wrote or read
-//     (compaction_queue.go:69), taking one off doc_compaction_owed once a compaction leaves no row
-//     above its fold point (compaction.go:303); the hourly compaction sweep
-//     (startup_store_loops.go:200 at R and H) runs under document-compaction, an idle duty the
+//     (compaction_queue.go:31), taking one off doc_compaction_owed once a compaction leaves no row
+//     above its fold point (compaction.go:221); the hourly compaction sweep
+//     (startup_store_loops.go:206 at R and H) runs under document-compaction, an idle duty the
 //     exercise holds (identifierIdleDuties), so a document only it would compact stays owed;
 //   - delivery.DrainPending moves the pending changes at the target's boot
-//     (startup_database.go:122-128 at R; :123-129 at H);
-//   - the check states settler (startup_late_background.go:31 at R and H), woken by each mark of
+//     (startup_database.go:162-168 at R and H);
+//   - the check states settler (startup_late_background.go:34 at R and H), woken by each mark of
 //     check_states_owed and by each mark's due time, deletes each mark due, in passes at least a
-//     second apart (api/check_states.go:125-128, :242-259, :417-470 and :1330 at R;
-//     :133-136, :250-267, :425-478 and :1386 at H; identifierCheckStatesOwedBusy);
+//     second apart (api/check_states.go:44-47, :122-139, :255-307 and :1037 at R
+//     :44-47, :122-139, :255-308 and :1037 at H; identifierCheckStatesOwedBusy);
 //   - the display tree fill (texttreefill.go:386-392, the same at R and H), once each aligned hour
 //     under its lease, which the exercise holds only in its negative control, reads every stored
 //     text with no tree at its build's display tree version until its pass of that version is done
 //     (recoveryFillOwedRows): owed until H's pass finishes, since R's version is H's;
-//   - the kept backlink counts' worker (refs.KeptCounts, startup_late_background.go:64-68 at B
-//     ccd91893 and H, every process, no lease), woken at each commit that marks an ask, counts each
+//   - the kept backlink counts' worker (refs.KeptCounts, startup_late_background.go:68-72 at B
+//     d00d0711 and H, every process, no lease), woken at each commit that marks an ask, counts each
 //     marked ask, expands each pending row and, at its start among other times, fills each ask with
-//     no count (refs/kept_counts_worker.go:140-164 and :273-298 at B and R, :141-165 and :274-299
+//     no count (refs/kept_counts_worker.go:180-204 and :311-351 at B and R, :181-205 and :312-352
 //     at H; identifierKeptCountsOwed): owed for every mark, every pending row and every ask with no
 //     count, which R's startup would otherwise write.
 var recoveryOwedWork = []struct{ work, count string }{
@@ -5569,8 +5570,8 @@ func recoveryOwedWorkFor(fillPass string) []struct{ work, count string } {
 // that comes within identifierSuggestionPassGrace of that; a prune comes due within
 // recoveryWindowSpan and runs within recoveryPruneInterval, which is less. A work that takes
 // longer must owe nothing at all, and a timeout names it: the compaction queue compacts a document
-// no sooner than compactTail (docs/compaction.go:23) after its write, and under the tail-age rule
-// compactMaxTailAge (compaction_queue.go:27) after it, and the hourly compaction sweep, whose lease
+// no sooner than compactTail (docs/compaction.go:15) after its write, and under the tail-age rule
+// compactMaxTailAge (compaction_queue.go:17) after it, and the hourly compaction sweep, whose lease
 // the exercise holds, runs no pass at all.
 const recoveryDrainBound = 30*time.Second + identifierSuggestionSettle + identifierSuggestionPassGrace
 
@@ -6378,7 +6379,7 @@ func recoveryUnheldTrees(before recoveryStartupSnapshot, sums []string) []recove
 }
 
 // recoveryFillTables is the tables the display tree fill reads texts from: the first table of each
-// of recoveryFillSources (treeSources, texttreefill.go:244-265 at B and H, :243-264 at R).
+// of recoveryFillSources (treeSources, texttreefill.go:244-265 at B, H and R).
 var recoveryFillTables = func() map[string]bool {
 	tables := map[string]bool{}
 	for _, source := range recoveryFillSources {

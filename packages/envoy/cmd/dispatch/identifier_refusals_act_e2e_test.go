@@ -242,7 +242,7 @@ func actRowBrokerSessionFor(needsApprove bool) string {
 // actRowOwnSessionLoneCRReason is why a broker-own-session row's leading and trailing forms carry
 // no side token (identifierBuiltRequest.UnprotectedLoneCR).
 const actRowOwnSessionLoneCRReason = "the value is the caller's own session id with a lone CR beside it, which every build logs as the request's caller, " +
-	"so no side token of it can be protected; identifier_refusals_act_e2e_test.go:256 (actRowOwnSessionLoneCR) checks that the value with its CR removed is the session the request's broker credential proves"
+	"so no side token of it can be protected; identifier_refusals_act_e2e_test.go:257 (actRowOwnSessionLoneCR) checks that the value with its CR removed is the session the request's broker credential proves"
 
 // actRowOwnSessionLoneCR is actRowOwnSessionLoneCRReason for value, a broker-own-session form's,
 // once it holds that value with its lone CR removed is the session the broker answers for the
@@ -1590,7 +1590,7 @@ func actRowSeedEmptyIssueDoc(t *testing.T, env *identifierCaseEnv, issueKey, nam
 		t.Fatalf("%s decode seeded empty issue doc: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
 	// The upload appends artifact.created and then writes the document's graph node with that event
-	// as its cause (api/artifacts.go:1199-1229 at B ccd91893, :1210-1240 at H: graphstore.QueueCaused
+	// as its cause (api/artifacts.go:843-870 at B d00d0711, :856-883 at H: graphstore.QueueCaused
 	// over LatestEvent, which graphstore/append.go:262 at B and H writes as the id the events
 	// sequence last drew), so the node's before image in the delete's window names this event on
 	// each side.

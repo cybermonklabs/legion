@@ -111,7 +111,7 @@ type r4NativeGitHubStandIn struct {
 const r4NativeTokenLifetime = time.Hour
 
 // r4NativeClientTokenSlack is how long before a token's expiry the client mints a new one in place
-// of its cached one (githubapp/client.go tokenExpirySlack at W 6cece6d2, B ccd91893 and H).
+// of its cached one (githubapp/client.go tokenExpirySlack at W 6cece6d2, B d00d0711 and H).
 const r4NativeClientTokenSlack = 5 * time.Minute
 
 func r4NativeStartGitHubStandIn(t *testing.T, repo string) *r4NativeGitHubStandIn {
@@ -1452,9 +1452,9 @@ func r4NativeHealthzConfig(cfg *r4ComparisonConfig, answer string, left, right r
 			}
 		}
 		// A cause names a listing bound only where the listing's own note is the sweep's first failure
-		// (listingFailed, redeliver/listing.go:316-322 at B ccd91893 and H). The GitHub client notes an
-		// outage or 401 answer itself, before the listing does (send, githubapp/client.go:1612-1619 at B
-		// and H, :1714-1715 at B' ccd91893), and only the first failure is the cause (Attempt.fail,
+		// (listingFailed, redeliver/listing.go:322-328 at B d00d0711 and H). The GitHub client notes an
+		// outage or 401 answer itself, before the listing does (send, githubapp/client.go:1792-1799 at B
+		// and H, :1818-1819 at B' ccd91893), and only the first failure is the cause (Attempt.fail,
 		// githubreads/githubreads.go:189-198 at B), so that cause names no bound and compares as it
 		// stands.
 		if cause, _ := identifierJSONPathValue(body, "$.github.webhook_redelivery.cause"); cause != nil {
@@ -1467,11 +1467,11 @@ func r4NativeHealthzConfig(cfg *r4ComparisonConfig, answer string, left, right r
 }
 
 // r4NativeRedeliveryRetention is how far back a stack's first webhook redelivery sweep lists, from
-// its own clock as it starts (redeliver/sweep.go:36 retention and :363, at B ccd91893 and H).
+// its own clock as it starts (redeliver/sweep.go:37 retention and :370, at B d00d0711 and H).
 const r4NativeRedeliveryRetention = 72 * time.Hour
 
 // r4NativeRedeliveryBoundPattern is the listing bound a failed listing of webhook deliveries names
-// (redeliver/listing.go:319 at B ccd91893 and H), RFC3339 seconds.
+// (redeliver/listing.go:325 at B d00d0711 and H), RFC3339 seconds.
 var r4NativeRedeliveryBoundPattern = regexp.MustCompile(`^list webhook deliveries since (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ): `)
 
 // r4NativeRedeliveryBound binds two webhook redelivery causes that name each side's own listing
@@ -3947,7 +3947,7 @@ func r4NativeHoldMergeWindowLeases(t *testing.T, role, databaseURL string) {
 }
 
 // r4NativePerRunReadFinding is, from the product source at each revision the permanent jobs cases
-// run (W 6cece6d2, B ccd91893 and H, the tree under test, with paths under
+// run (W 6cece6d2, B d00d0711 and H, the tree under test, with paths under
 // packages/envoy/internal/dispatch), why none of the values their tables hold derives from a
 // reconcile window, so that those need no pass witness; their windows' passes are witnessed
 // (identifierObservePassWindow). r4NativeRequireNoPassValue checks it against the values each case

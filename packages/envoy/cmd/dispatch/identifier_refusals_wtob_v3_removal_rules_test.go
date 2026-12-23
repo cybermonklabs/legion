@@ -529,13 +529,13 @@ func wtobV3ExpectNoEffects(t *testing.T, c identifierWToBCase, build wtobTestBui
 // Status 204 in api/route_api_*.go at B and W), each as method, pattern and the path a case below
 // sends: every /api/v2 DELETE row so declared that /api/v2's rules bind, and every such POST, which
 // is a test hook here, at its /api/v1 path and at the /api/v2/_test path a hook also answers
-// (testHookRoutes and testHookV2Pattern, api/routes_versions.go:709-715,141-145 at B and
-// :661-667,141-145 at W). keyedMethod keys both (api/request_keys.go:365-376 and
-// api/decode_v2.go:295-297 at B, api/request_keys.go:349-360 at W), so B replays a B-created 204 of
+// (testHookRoutes and testHookV2Pattern, api/routes_versions.go:351-357,58-62 at B and
+// :661-667,141-145 at W). keyedMethod keys both (api/request_keys.go:163-174 and
+// api/decode_v2.go:145-147 at B, api/request_keys.go:349-360 at W), so B replays a B-created 204 of
 // each through replayStoredAnswer and deliverWriteAnswer. The daemon setting's row
 // (route_api_v2_projects_{key}_legion_daemon+delete.go) is of the INFRA-979 tree, which takes no key;
 // a PUT or DELETE takes none at /api/v1 or at a hook's /api/v2/_test path, which is not decoded (only
-// a row's mount is, api/routes_versions.go:696 at B, :648 at W); and the GitHub age hook is B's alone.
+// a row's mount is, api/routes_versions.go:340 at B, :648 at W); and the GitHub age hook is B's alone.
 var wtobWB4cReplayRoutes = [][3]string{
 	{http.MethodDelete, "/api/v2/artifacts/{id}", "/api/v2/artifacts/d-1"},
 	{http.MethodDelete, "/api/v2/artifacts/{id}/subscribers/{session_id}", "/api/v2/artifacts/d-1/subscribers/ses-a"},

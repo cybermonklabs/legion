@@ -306,7 +306,7 @@ type actorRowReq struct {
 // recipientSeeds is the recipient seeds of a write by the case's actor whose answer names one event
 // of each of kinds, each owned by an issue the case seeded where onIssue, else by a document. The
 // case's actor is a session, and a session's event does not notify (events.Broker.Notify,
-// events/broker.go:661-673 at ccd91893), so selectEventDestinations reads no route, claimant or
+// events/broker.go:661-673 at d00d0711), so selectEventDestinations reads no route, claimant or
 // author for it: the seeds hold what the other rules read, which each builder adds.
 func (c *actorRowCase) recipientSeeds(onIssue bool, kinds ...string) *identifierRecipientSeeds {
 	seeds := &identifierRecipientSeeds{Actor: identifierSelectActor{Kind: "session", ID: c.actorID}}
@@ -318,9 +318,9 @@ func (c *actorRowCase) recipientSeeds(onIssue bool, kinds ...string) *identifier
 
 // askSeeds is the recipient seeds of a write of kind on an ask author opened on an issue the case
 // seeded: the asker follows the ask it opened (asks.PlanFollowNewAsk, asks/followers.go:236 at
-// ccd91893), and where the ask is still open after the write the Inbox lists it, asked of
-// coalesce(asked_of, the issue's assignee, the project's default assignee) (api/ask_rows.go:102,
-// api/inbox.go:101-110): the case's seeded issue names no assignee and its project's default
+// d00d0711), and where the ask is still open after the write the Inbox lists it, asked of
+// coalesce(asked_of, the issue's assignee, the project's default assignee) (inbox/inboxsql/asks.go:97,
+// :214-230): the case's seeded issue names no assignee and its project's default
 // assignee is idRefPersonEmail (identifierRoleStack.ensureSeedProject), and no seed names an
 // asked_of.
 func (c *actorRowCase) askSeeds(kind, author string, open bool) *identifierRecipientSeeds {
@@ -337,7 +337,7 @@ func (c *actorRowCase) askSeeds(kind, author string, open bool) *identifierRecip
 // (identifierDeliveryTargetStep): the seed's own send made attempt 1, so the request makes attempt
 // 2 in the mode it asks for (steer). Either way no relay subscriber holds the session, so the
 // listener answers its send stopped (envoy.SendStateStopped, envoy/client.go:206-218 at
-// ccd91893), which settles the attempt queued (deliveryOutcome, api/envoy_resolve.go:536-552).
+// d00d0711), which settles the attempt queued (deliveryOutcome, api/envoy_resolve.go:181-189).
 // Nil where the route does not step its target.
 func (c *actorRowCase) redeliverySeeds(kind, item, target string) *identifierRecipientSeeds {
 	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) == identifierTargetUntouched {
@@ -1094,8 +1094,8 @@ var (
 		actorRowTimes("issues", "created_at", "updated_at", "claimed_at"),
 	)
 	// A design gate publish answers the published_at of the publication row it writes, the
-	// clock_timestamp() of that row's insert (writeDesignGates, api/issue_design_gates.go:310-311 at
-	// B ccd91893, :312-313 at H); W writes no such row and answers no such member.
+	// clock_timestamp() of that row's insert (writeDesignGates, api/issue_design_gates.go:196-197 at
+	// B d00d0711, :197-198 at H); W writes no such row and answers no such member.
 	actorRowDesignGateSources = actorRowJoin(
 		actorRowIssueSources,
 		actorRowTimes("design_gate_publications", "published_at"),
@@ -1323,7 +1323,7 @@ func (c *actorRowCase) registryAnswer(t *testing.T, sessionID, include string) (
 // has the listener reap it (lapseListenerSession) and logs that lapse's waits on one line. It fails
 // the case, naming the stack, where the registry read with include=unresponsive, which reads as the
 // send route does (liveSessionEntry with notGone, cmd/listener/api.go:2318-2324 at W 6cece6d2,
-// :2581-2587 at B ccd91893), still finds the target. It then forgets the registration
+// :1493-1499 at B d00d0711), still finds the target. It then forgets the registration
 // registerListenerSession remembers, so a later case registers the target again.
 func (c *actorRowCase) lapseDeliveryTarget() identifierWakeMark {
 	c.t.Helper()
@@ -1416,9 +1416,9 @@ func (c *actorRowCase) seedIssue() actorRowIssue {
 // awaitProjectTermStats waits, failing the case by the project's name once identifierTermStatsBound
 // passes, until the related-terms refresh that the seeded issue's related check started for the
 // case's new project has committed or logged its failure (awaitTermStats). That refresh runs on its
-// own goroutine from the check's pick (ensureSearchTermStats, api/related_terms.go:730 and :434-450
-// at B ccd91893 and H, :727 and :434-450 at W) and drops every search_term_queue row of the project
-// its statement's snapshot sees (searchTermStatsRebuild, :276-279 at W, :277-280 at B and H), so a queue row a
+// own goroutine from the check's pick (ensureSearchTermStats, api/related_terms.go:487 and :299-315
+// at B d00d0711 and H, :727 and :434-450 at W) and drops every search_term_queue row of the project
+// its statement's snapshot sees (searchTermStatsRebuild, :276-279 at W, :169-172 at B and H), so a queue row a
 // later seed writes stands at the request on each build only where that seed follows the commit.
 func (c *actorRowCase) awaitProjectTermStats() {
 	c.t.Helper()
@@ -1634,9 +1634,9 @@ func (c *actorRowCase) recordMention(m actorRowMention) {
 }
 
 // mentionEnvelope is the envelope attempt 1 of the comment's mention of target was sent in. The
-// comment's answer carries the attempt pending, because the mention sender sends it after the
-// answer, so the envelope is read from the attempt's own row once that send has stored it, before
-// the case's request opens its window.
+// comment's answer carries the attempt pending, because W's mention sender and B's and H's relay
+// send it after the commit, so the envelope is read from the attempt's own row once that send has
+// stored it, before the case's request opens its window.
 func (c *actorRowCase) mentionEnvelope(commentID, target string) string {
 	c.t.Helper()
 	return c.attemptEnvelope(fmt.Sprintf("comment_deliveries row (comment_id %s, target %s, attempt 1)", commentID, target),

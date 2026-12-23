@@ -31,7 +31,7 @@ import (
 // failed/unpinned against B kept-pin, and, on the v1 message reply, the definition writer. Each
 // branch is seeded through real API and listener admission, never SQL owners. The guard-removal
 // mutant this family kills is H without the actor.id lone-CR refusal in bearerSessionActor's
-// unbound branch (where main only warns, server.go:2423 at B and H): every branch's fresh H case
+// unbound branch (where main only warns, server.go:2559 at B and H): every branch's fresh H case
 // on the same reply path then answers 403 REPLY_FORBIDDEN and stores a key instead of 400 ACTOR_KIND.
 
 const (
@@ -153,23 +153,23 @@ func actorReplyDirectRoot(session, body string) *identifierWToBDirectRoot {
 // branch's seed sent (seed) and the route's class, never from B's answer or rows; nil for a step
 // that answers no write of its own: the LF and CRLF spellings, which name no session that may
 // reply (403 REPLY_FORBIDDEN), and the replay, which answers the audience the first write stored
-// (actorStoredAudience). At B ccd91893:
+// (actorStoredAudience). At B d00d0711:
 //
-//   - A first reply appends one event: comment.answered (api/comment_delivery.go:2261-2263) or
-//     message.answered (insertSessionReply, api/message_delivery.go:1740). No session is routed or
+//   - A first reply appends one event: comment.answered (api/comment_delivery.go:1078-1080) or
+//     message.answered (insertSessionReply, api/message_delivery.go:984). No session is routed or
 //     subscribed: a session's post takes no claimant, document-credit or author route (the
 //     outbox's takesClaimantRoute and takesPrimaryAuthors ask for a person's event), the seeded
 //     issue has no route, and the listener holds only the case's sessions, on no issue or project
-//     topic. The person inbox (api/write_recipients.go:606-689) is read (1), the author of a root
+//     topic. The person inbox (api/write_recipients.go:569-650) is read (1), the author of a root
 //     in an issue's thread, whose user_threads row the reply moves, and read (2), the author of a
 //     direct root to a session, whichever session replies, unless the root is a '/' or '!' command
-//     the session took as its turn (:665-670, myAgentRootFilter at api/replies_agent.go:118-131,
+//     the session took as its turn (:626-631, MyAgentRootFilter at inbox/inboxsql/agents.go:92-103,
 //     wtobRootAuthor); a direct thread holds no user_threads row.
 //   - A definition's answer writes no message and no event (answerDefinitionFrame,
-//     api/definitions.go:1142-1232).
+//     api/definitions.go:863-931).
 //   - A repeat under a key of its own finds the attempt answered and posts nothing: the stored
-//     reply (api/comment_delivery.go:2107-2123, api/message_delivery.go:1460-1497 and
-//     :1614-1616) or the definition's kept answer (api/definitions.go:1180-1182).
+//     reply (api/comment_delivery.go:952-968, api/message_delivery.go:773-805 and
+//     :896-898) or the definition's kept answer (api/definitions.go:892-894).
 func actorReplyPrediction(rt actorReplyRoute, branch, step string, seed actorReplySeed) *identifierWToBPrediction {
 	var p identifierWToBPrediction
 	switch {
@@ -966,7 +966,7 @@ func actorReplyFormValue(replier, form string) (string, []identifierSideTokenPai
 // through the trigger its insert fires (user_threads_message and user_threads_comment calling
 // user_threads_record, whose update is
 // store/migrations/20261105093501_user_threads_record_dismissed.up.sql:66-71 at W 6cece6d2, :74-79
-// at B ccd91893 and H).
+// at B d00d0711 and H).
 func actorReplyExtraTables(c *actorRowCase, branch string) []string {
 	tables := append(append([]string(nil), c.extraTables()...),
 		"message_deliveries", "comment_deliveries", "delivery_intents", "request_keys", "request_key_steps", "message_send_request_keys", "user_threads")
@@ -1527,7 +1527,7 @@ func actorTestHoldsPrediction(t *testing.T, rule string, person bool, events int
 
 // TestActorReplyStepsTakeTheRecipientsTheirSeedsPredict holds each kind of reply step W-to-B to the
 // write_recipients its stack's seeds predict (actorReplyPrediction), through the comparison the
-// family makes of the step (actorCompareStep), with the answers and window events B ccd91893 gives
+// family makes of the step (actorCompareStep), with the answers and window events B d00d0711 gives
 // it: a first reply in an issue's thread, to a comment or a message, which names the root's author;
 // a first reply to a direct message, by the session it targets or by that session's successor,
 // which names its author, also where the message is a '/' command no session took as its turn,

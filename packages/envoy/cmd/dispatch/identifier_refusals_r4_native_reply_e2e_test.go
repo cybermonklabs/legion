@@ -311,8 +311,8 @@ func (rr *r4NativeRoleRig) intercept(w http.ResponseWriter, r *http.Request) boo
 
 // r4NativeCutHoldBound bounds the hold of the publish that arms a role rig's cut
 // (armCutOnceDecided). Dispatch gives the publish envoy.CallWindow, 5 s (internal/dispatch/envoy
-// client.go:380 at B, :382 at H), and the session read the cut fails takes the listener's
-// roleHolderReadTimeout, 2 s (cmd/listener/role_holder.go:543 at B, :544 at H), of it, so the
+// client.go:378 at B, :380 at H), and the session read the cut fails takes the listener's
+// roleHolderReadTimeout, 2 s (cmd/listener/role_holder.go:226 at B, :227 at H), of it, so the
 // publish still meets that refusal inside its window.
 const r4NativeCutHoldBound = 2 * time.Second
 
@@ -340,7 +340,7 @@ func (rr *r4NativeRoleRig) armCutOnceDecided(ctx context.Context) <-chan struct{
 // each message its listener's durable has yet to decide and each agent wake its sends owe
 // (r4OwedWakesPending). The events are read first because the outbox writes an event's published_at
 // only once its sends reached their destinations (recordBatch, internal/dispatch/outbox
-// publisher.go:1069 at B, :1070 at H), so a durable read after them finds each copy, decided or
+// publisher.go:1156 at B, :1157 at H), so a durable read after them finds each copy, decided or
 // not. It is empty once nothing is owed.
 func r4NativeCopiesUndecided(ctx context.Context, s *identifierRoleStack) (string, error) {
 	var events []string
@@ -547,24 +547,24 @@ const (
 //     SessionRegistry.applyRead): the lapsed holder's 404.
 //   - r4NativeCaptureReadLost: the claim read or the session read was lost with the connection.
 //     The claim read is lost where nats.go marked the connection down before the claim's answer
-//     reached the read ("read role %s's claim: %w", internal/store/roles.go:1155 at both). The
+//     reached the read ("read role %s's claim: %w", internal/store/roles.go:878 at both). The
 //     session read is lost where Refresh read the state first: a holder the alphabet takes is sent
 //     and lost, and a holder it refuses, which nats.go refuses with nothing sent, is answered lost
 //     all the same where the read's wait saw the drop before that refusal came back
-//     (internal/bus/kv.go:984-993, :1157-1163 and internal/bus/request_lost.go:69 at both). Either
+//     (internal/bus/kv.go:811-819, :966-972 and internal/bus/request_lost.go:67 at both). Either
 //     session read's text holds the holder as Refresh writes it, "read session %s from the bucket:
-//     %w" (internal/session/registry.go:1861 at B, the holder as it is; :1862 at H, through
+//     %w" (internal/session/registry.go:1554 at B, the holder as it is; :1555 at H, through
 //     lonecr.Diagnostic), under the resolution's and the listener's prefixes (below).
 //   - r4NativeCaptureRefusedReconnecting: Refresh read the state as connected, and nats.go marked
 //     the connection down before the session read's send, which it then refused at once, the
 //     listener keeping no reconnect buffer. Only a holder the alphabet takes reaches that send, since
 //     nats.go refuses any other key first. The answer names no holder: Refresh hands on the error of
-//     a read it answered as it is (internal/session/registry.go:1863 and :1939-1940 at B ccd91893,
-//     :1864 and :1940-1941 at H), kvAnswer names the refusal "bus: " + ErrReconnecting
-//     (internal/bus/kv.go:554-556 and internal/bus/reconnecting.go:26 and :41 at both), the
-//     resolution prefixes "read role holder session: " (internal/roles/roles.go:167 at both), and the
+//     a read it answered as it is (internal/session/registry.go:1556 and :1627-1628 at B d00d0711,
+//     :1557 and :1628-1629 at H), kvAnswer names the refusal "bus: " + ErrReconnecting
+//     (internal/bus/kv.go:442-444 and internal/bus/reconnecting.go:26 and :32 at both), the
+//     resolution prefixes "read role holder session: " (internal/roles/roles.go:129 at both), and the
 //     listener writes "%s: %s" of its bus-unanswered prefix and that error (writeBusUnavailable,
-//     cmd/listener/api.go:438 at B, :439 at H).
+//     cmd/listener/api.go:236 at B, :237 at H).
 //
 // It is "" for any other answer, which no order of these explains.
 func r4NativeRoleCaptureClass(role, holder, shown string, status int, errText string) string {

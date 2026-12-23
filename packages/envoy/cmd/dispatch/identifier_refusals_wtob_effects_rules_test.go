@@ -766,7 +766,7 @@ func wtobFxTestWB11b(t *testing.T) {
 
 	t.Run("restore", func(t *testing.T) {
 		// B refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing (restoreArtifact,
-		// api/artifact_removal.go:40-67 at ccd91893).
+		// api/artifact_removal.go:24-38 at d00d0711).
 		restore := func(status int, body string, bTables map[string][]r4TableRow) wtobFxRefused {
 			return wtobFxRefused{
 				method: http.MethodPost, pattern: "/api/v1/artifacts/{id}/restores", path: "/api/v1/artifacts/doc-1/restores", credential: credPersonalPerson,
@@ -841,7 +841,7 @@ func wtobFxTestWB11b(t *testing.T) {
 			}
 			f.bProbes = map[string]int64{"nats_stream_head": 1, "listener_requests": 3}
 			// The removal publishes subscription.removed alone; its request event goes unpublished
-			// (unsubscribeSession, api/subscribers.go:665-676 at B), so the case predicts the one.
+			// (unsubscribeSession, api/subscribers.go:530-541 at B), so the case predicts the one.
 			f.fixture = identifierWToBFixture{Predicted: map[string]identifierWToBPrediction{"": wtobPredictEvents(wtobPredictedEventOf("subscription.removed"))}}
 			return f
 		}
@@ -898,7 +898,7 @@ func wtobFxTestWB11b(t *testing.T) {
 
 	t.Run("document-delete", func(t *testing.T) {
 		// Both builds declare the person scope on the route and remove only an untouched document,
-		// whole (removeArtifact, api/artifact_removal.go:158-163 at ccd91893): from each case's
+		// whole (removeArtifact, api/artifact_removal.go:106-242 at d00d0711): from each case's
 		// inputs both builds give one answer and one set of rows, so no entry applies.
 		const path = "/api/v1/artifacts/doc-1"
 		deletion := func(credential identifierCredentialKind, body string, answer identifierObservedAnswer, rows map[string][]r4TableRow) identifierWToBCase {
