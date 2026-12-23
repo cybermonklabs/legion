@@ -68,9 +68,9 @@ private theorem stopMailbox (faulty : Bool) :
     let rules := releaseRule faulty
     ComposedStep rules s grantReceived .dispatch (.sender (.offer stopRef)) (some (.offer stopRef))
       s (CloseMail.offered grantReceived stopRef) ∧
-    ComposedStep rules s (CloseMail.offered grantReceived stopRef) .daemon (.sender (.arrive stopRef))
+    ComposedStep rules s (CloseMail.offered grantReceived stopRef) .agent (.sender (.arrive stopRef))
       (some (.arrive stopRef)) s (CloseMail.arrived grantReceived stopRef) ∧
-    ComposedStep rules s (CloseMail.arrived grantReceived stopRef) .daemon (.sender (.receive stopRef))
+    ComposedStep rules s (CloseMail.arrived grantReceived stopRef) .agent (.sender (.receive stopRef))
       (some (.receive stopRef)) s mailComplete :=
   CloseMail.exchange (rules := releaseRule faulty) (s := settled faulty)
     (before := grantReceived) (req := stopRef) (reply := stopReply)
@@ -97,7 +97,7 @@ private def mail : Nat → SenderState
   | _ => {}
 
 private def owner : Nat → Part
-  | 8 | 10 | 13 => .agent
+  | 8 | 10 | 13 | 22 | 23 => .agent
   | 0 | 1 | 3 | 9 | 14 | 18 | 21 => .dispatch
   | _ => .daemon
 

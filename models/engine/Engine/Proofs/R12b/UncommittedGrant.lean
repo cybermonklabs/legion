@@ -444,9 +444,9 @@ private theorem stopMailbox (merge : OpaqueMerge.State) (faulty : Bool) :
     let rules := selected faulty
     ComposedStep rules s grantReceived .dispatch (.sender (.offer stopRef)) (some (.offer stopRef))
       s (CloseMail.offered grantReceived stopRef) ∧
-    ComposedStep rules s (CloseMail.offered grantReceived stopRef) .daemon (.sender (.arrive stopRef))
+    ComposedStep rules s (CloseMail.offered grantReceived stopRef) .agent (.sender (.arrive stopRef))
       (some (.arrive stopRef)) s (CloseMail.arrived grantReceived stopRef) ∧
-    ComposedStep rules s (CloseMail.arrived grantReceived stopRef) .daemon (.sender (.receive stopRef))
+    ComposedStep rules s (CloseMail.arrived grantReceived stopRef) .agent (.sender (.receive stopRef))
       (some (.receive stopRef)) s mailComplete :=
   CloseMail.exchange (rules := selected faulty) (s := settled merge faulty)
     (before := grantReceived) (req := stopRef) (reply := stopReply)
@@ -477,7 +477,7 @@ private def afterOwner (faulty : Bool) : Nat → Part
   | 0 | 1 => .dispatch
   | 3 => if faulty then .daemon else .dispatch
   | 8 => if faulty then .dispatch else .daemon
-  | 9 => .agent
+  | 9 | 18 | 19 => .agent
   | 10 | 14 | 17 => .dispatch
   | _ => .daemon
 
