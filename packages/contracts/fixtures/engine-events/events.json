@@ -1671,7 +1671,20 @@
       "mode": "a2",
       "mode_epoch": 3,
       "committed_at": "2026-01-01T00:00:00Z",
-      "payload": {}
+      "payload": { "request_id": null, "state": "failed" }
+    },
+    {
+      "event_id": "dispatch-270",
+      "event_seq": 270,
+      "type": "session.fact_recorded",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 270,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "request_id": "00000000-0000-4000-8000-000000000019", "state": "running" }
     }
   ],
   "work.ci_failure.architect": [

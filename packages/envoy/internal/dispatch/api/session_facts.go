@@ -88,6 +88,7 @@ func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineI
 	recorded.Payload.State = fact.State
 	recorded.Payload.Cause = fact.Cause
 	projected := engineevent.SessionFactRecordedEngine{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+	projected.Payload.RequestID, projected.Payload.State = fact.RequestID, fact.State
 	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventSessionFactRecorded, recorded, projected); err != nil {
 		return engineevent.EngineHTTPAnswer{}, err
 	}

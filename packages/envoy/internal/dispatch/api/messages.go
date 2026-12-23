@@ -305,6 +305,50 @@ func (s *server) createStoredMessage(
 		return model.Message{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	var written storedMessageWrite
+	message, advice, err := s.writeStoredMessage(ctx, tx, chosenID, issueKey, input, delivery, connectedOnly, actor, &written)
+	if err != nil {
+		return model.Message{}, nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return model.Message{}, nil, err
+	}
+	s.finishStoredMessage(ctx, &message, written)
+	return message, advice, nil
+}
+
+func (s *server) finishStoredMessage(ctx context.Context, message *model.Message, written storedMessageWrite) {
+	s.publish(ctx, written.event)
+	if written.event.Payload != nil && written.event.Payload.(model.MessageEventPayload).BodyTruncated {
+		s.storeBodyDisplayTrees(ctx, message.ID, message.Body)
+	}
+	if message.Target != nil && len(written.intentIDs) != 0 {
+		message.Deliveries = []model.MessageDelivery{written.attempt}
+		s.awaitRelayOutcome(ctx,
+			deliveryWrite{PostKind: model.IntentPostMessage, PostID: message.ID, IntentIDs: written.intentIDs},
+			written.intentIDs,
+			func(ctx context.Context) (bool, error) {
+				settled, err := loadMessageDeliveryAttempt(ctx, s.deps.Store.Pool, message.ID, written.attempt.Attempt)
+				if err != nil {
+					return false, err
+				}
+				message.Deliveries = []model.MessageDelivery{settled}
+				return settled.State != model.DeliveryStatePending, nil
+			})
+	}
+}
+
+type storedMessageWrite struct {
+	event     model.Event
+	attempt   model.MessageDelivery
+	intentIDs []string
+}
+
+func (s *server) writeStoredMessage(
+	ctx context.Context, tx pgx.Tx, chosenID string, issueKey *string, input createMessageInput,
+	delivery string, connectedOnly bool, actor model.Actor, written *storedMessageWrite,
+) (model.Message, *writeAdvice, error) {
+	var err error
 	var status string
 	if issueKey != nil {
 		status, err = s.lockIssue(ctx, tx, *issueKey)
@@ -513,27 +557,7 @@ func (s *server) createStoredMessage(
 			return model.Message{}, nil, err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.Message{}, nil, err
-	}
-	s.publish(ctx, event)
-	if event.Payload.(model.MessageEventPayload).BodyTruncated {
-		s.storeBodyDisplayTrees(ctx, message.ID, input.Body)
-	}
-	if message.Target != nil {
-		message.Deliveries = []model.MessageDelivery{attempt}
-		s.awaitRelayOutcome(ctx,
-			deliveryWrite{PostKind: model.IntentPostMessage, PostID: messageID, IntentIDs: intentIDs},
-			intentIDs,
-			func(ctx context.Context) (bool, error) {
-				settled, err := loadMessageDeliveryAttempt(ctx, s.deps.Store.Pool, messageID, attempt.Attempt)
-				if err != nil {
-					return false, err
-				}
-				message.Deliveries = []model.MessageDelivery{settled}
-				return settled.State != model.DeliveryStatePending, nil
-			})
-	}
+	*written = storedMessageWrite{event: event, attempt: attempt, intentIDs: intentIDs}
 	return message, advice, nil
 }
 

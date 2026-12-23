@@ -291,7 +291,7 @@ type EngineRequestReportResult = {
 }) | { readonly "late": Exclude<boolean, true> });
 
 type EngineRequestAcceptanceResult = {
-  readonly "evidence_id": UUID;
+  readonly "evidence_id": (UUID | null);
   readonly "standing": ("holds" | "stale" | "unread");
 };
 

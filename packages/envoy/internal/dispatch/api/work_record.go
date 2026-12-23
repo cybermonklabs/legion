@@ -109,6 +109,27 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 		if err := readWorkRecordFacts(ctx, tx, &record); err != nil {
 			return record, err
 		}
+		acceptances, err := readWorkAcceptances(ctx, tx, key)
+		if err != nil {
+			return record, err
+		}
+		for _, row := range acceptances {
+			row.Standing.Standing = row.Stored
+			if row.Standing.Standing == "" {
+				row.Standing.Standing = "unread"
+			}
+			record.Acceptances = append(record.Acceptances, row.Standing)
+		}
+		reviews, err := readReviewRounds(ctx, tx, key)
+		if err != nil {
+			return record, err
+		}
+		for _, row := range reviews {
+			record.ReviewVerdicts = append(record.ReviewVerdicts, row.Standing)
+		}
+		if err := readWorkReportChecks(ctx, tx, &record); err != nil {
+			return record, err
+		}
 	}
 	if err := readWorkTasks(ctx, tx, &record); err != nil {
 		return record, err

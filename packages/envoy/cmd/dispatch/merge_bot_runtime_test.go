@@ -148,6 +148,7 @@ var runtimeControls = map[string]runtimeControl{
 	}},
 	"unnamed-check-nowhere":  {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if !doc.named.Matches(repo, branch) {", "if false {"}}},
 	"named-check-everywhere": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if c.branches.Matches(repo, branch) {", "if true {"}}},
+	"legacy-engine-acceptance": {"engine-acceptance", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/gate_results.go", "if engine {", "if false && engine {"}}},
 }
 
 var runtimeMergePath = regexp.MustCompile(`/pulls/[0-9]+/merge(-async)?$`)

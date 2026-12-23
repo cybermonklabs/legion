@@ -1,0 +1,272 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+)
+
+func TestEngineAcceptancesFollowTheBoundPullRequestHead(t *testing.T) {
+	t.Parallel()
+	rig, caller, key, revision := newWorkLedgerRig(t)
+	path := "/api/v2/issues/" + key
+	const repo = "example/project"
+	first := strings.Repeat("a", 40)
+	second := strings.Repeat("b", 40)
+	push := func(number int, commit string, read *time.Time) {
+		t.Helper()
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+			Repo: repo, Number: number, HeadSHA: commit, HeadRef: "work", BaseRef: "main", State: "open",
+			IssueKey: &key, AttributionSource: "title", AttributionComplete: true, CheckedAt: read,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	push(11, first, &now)
+	push(12, second, &now)
+	set := engineevent.EngineDeliverySetRequest{
+		RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: 1, VerificationVersion: 1,
+		Delivers: "Two tasks", PullRequests: []engineevent.EngineDeliveryPullRequest{
+			{Repo: repo, Number: 11, TaskID: "backend", CarrierIssue: key},
+			{Repo: repo, Number: 12, TaskID: "frontend", CarrierIssue: key},
+		},
+	}
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut, path+"/work-record/delivery-set", "architect", set)), http.StatusOK)
+	request := engineevent.EngineAcceptanceRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
+		AuthorityEpoch: new(int64(1)), TaskID: "backend", WorkRound: 1, AcceptedCommit: first}
+	post := func(actor string) *httptest.ResponseRecorder {
+		return rig.serve(caller.presenting(t, http.MethodPost, path+"/acceptances", actor, request))
+	}
+	unauthorized := post("worker")
+	requireWorkEngineStatus(t, unauthorized, http.StatusForbidden)
+	if answer := decodeBody[engineevent.EngineHTTPAnswer](t, unauthorized); answer.Reason == nil || *answer.Reason != "not_custodian" {
+		t.Fatalf("fresh architect-form request bypassed custody: %s", unauthorized.Body)
+	}
+	var stored int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from engine_requests where request_id=$1`, request.RequestID).
+		Scan(&stored); err != nil || stored != 0 {
+		t.Fatalf("wrong custodian wrote %d request answers: %v", stored, err)
+	}
+	accepted := post("architect")
+	requireWorkEngineStatus(t, accepted, http.StatusOK)
+	requireSameWorkAnswer(t, accepted, post("architect"))
+	requireWorkWriterRefused(t, post("worker"))
+	request.RequestID, request.TaskID, request.AcceptedCommit = uuid.NewString(), "frontend", second
+	requireWorkEngineStatus(t, post("architect"), http.StatusOK)
+	sessionRequest, currentAttempt := uuid.NewString(), uuid.NewString()
+	if _, err := rig.database.Pool.Exec(t.Context(), `insert into work_session_requests(request_id,issue_key,task_id,role,current_attempt,session_id)
+		values ($1,$2,'backend','acceptance',$3,'worker')`, sessionRequest, key, currentAttempt); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, task, commit, attempt string
+		status                      int
+	}{
+		{"replaced attempt", "backend", first, uuid.NewString(), http.StatusForbidden},
+		{"another task", "frontend", second, currentAttempt, http.StatusForbidden},
+		{"assigned acceptor", "backend", first, currentAttempt, http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			request.RequestID, request.TaskID, request.AcceptedCommit = uuid.NewString(), row.task, row.commit
+			request.SessionRequestID, request.SessionAttempt = &sessionRequest, &row.attempt
+			got := post("worker")
+			requireWorkEngineStatus(t, got, row.status)
+			if row.status == http.StatusForbidden {
+				if answer := decodeBody[engineevent.EngineHTTPAnswer](t, got); answer.Reason == nil || *answer.Reason != "writer_not_permitted" {
+					t.Fatalf("wrong acceptance-session refusal: %s", got.Body)
+				}
+			}
+		})
+	}
+	get := func(wantBackend, wantFrontend string) {
+		t.Helper()
+		resp := rig.serve(caller.presenting(t, http.MethodGet, path+"/acceptance-standing", "architect", nil))
+		requireWorkEngineStatus(t, resp, http.StatusOK)
+		list := decodeBody[[]engineevent.EngineAcceptanceStanding](t, resp)
+		if len(list) != 2 || list[0].TaskID != "backend" || list[0].Standing != wantBackend ||
+			list[1].TaskID != "frontend" || list[1].Standing != wantFrontend {
+			t.Fatalf("standing should be backend %s, frontend %s: %s", wantBackend, wantFrontend, resp.Body)
+		}
+	}
+	get("holds", "holds")
+	gate := NewGateReader(Deps{Store: rig.database}, nil)
+	if ok, err := gate.acceptanceAt(t.Context(), key, first, repo, "main", 11, "work"); err != nil || !ok {
+		t.Fatalf("the merge gate ignored the exact current acceptance: %t (%v)", ok, err)
+	}
+	third := strings.Repeat("c", 40)
+	pushHead(t, rig.database, repo, 11, first, third, key, now.Add(time.Second))
+	get("holds", "holds")
+	if ok, err := gate.acceptanceAt(t.Context(), key, third, repo, "main", 11, "work"); err == nil || ok {
+		t.Fatalf("the merge gate passed a moved head without a carry read: %t (%v)", ok, err)
+	}
+	if ok, err := gate.acceptanceAt(t.Context(), key, second, repo, "main", 12, "work"); err != nil || !ok {
+		t.Fatalf("the unchanged pull request lost its acceptance: %t (%v)", ok, err)
+	}
+	settler := newCheckStatesSettler(&server{deps: Deps{Store: rig.database, Events: events.NewBroker()}}, nil, checkStatesSchedule{}, checkStatesHooks{})
+	var computed checkStatesComputed
+	if err := settler.prepareEngineCheckStateHooks(t.Context(), key, &computed); err != nil {
+		t.Fatal(err)
+	}
+	published, err := settler.publish(t.Context(), key, nil, 0, computed)
+	if err != nil || len(published) != 1 || published[0].Type != "evidence.standing_changed" {
+		t.Fatalf("the moved head should publish one standing change: %+v (%v)", published, err)
+	}
+	get("unread", "holds")
+	request.RequestID, request.AcceptedCommit = uuid.NewString(), first
+	stale := post("worker")
+	requireWorkEngineStatus(t, stale, http.StatusOK)
+	reply := decodeBody[engineevent.EngineHTTPAnswer](t, stale)
+	var noCredit engineevent.EngineRequestAcceptanceResult
+	if err := json.Unmarshal(reply.Result, &noCredit); err != nil || noCredit.Standing != "unread" {
+		t.Fatalf("a mismatched head must not earn credit: %s (%v)", stale.Body, err)
+	}
+	var receipt bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `select exists(select 1 from work_acceptance_receipts
+		where issue_key=$1 and number=11 and accepted_commit=$2 and evidence_id::text=$3::jsonb->>'evidence_id')`,
+		key, first, reply.Result).Scan(&receipt); err != nil || !receipt {
+		t.Fatalf("the former head acceptance has no receipt: %s (%v)", reply.Result, err)
+	}
+	request.RequestID, request.AcceptedCommit = uuid.NewString(), strings.Repeat("f", 40)
+	unknown := post("worker")
+	requireWorkEngineStatus(t, unknown, http.StatusOK)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(decodeBody[engineevent.EngineHTTPAnswer](t, unknown).Result, &fields); err != nil || string(fields["evidence_id"]) != "null" {
+		t.Fatalf("unknown head must not name phantom evidence: %s (%v)", unknown.Body, err)
+	}
+	if err := rig.database.Pool.QueryRow(t.Context(), `select exists(select 1 from work_acceptance_receipts
+		where issue_key=$1 and accepted_commit=$2 and evidence_id is null and repo is null and number is null)`,
+		key, request.AcceptedCommit).Scan(&receipt); err != nil || !receipt {
+		t.Fatalf("unknown head acceptance was not retained: %t (%v)", receipt, err)
+	}
+	get("unread", "holds")
+}
+
+func TestFormerHeadAcceptanceDoesNotDisplaceAcceptedWork(t *testing.T) {
+	t.Parallel()
+	rig, caller, key, revision := newWorkLedgerRig(t)
+	path := "/api/v2/issues/" + key
+	const repo = "example/project"
+	const number = 11
+	first, second, third, base := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
+	now := time.Now()
+	pushHead(t, rig.database, repo, number, "", first, key, now)
+	pushHead(t, rig.database, repo, number, first, second, key, now.Add(time.Second))
+	set := engineevent.EngineDeliverySetRequest{
+		RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: 1, VerificationVersion: 1,
+		Delivers: "Accepted work", PullRequests: []engineevent.EngineDeliveryPullRequest{{Repo: repo, Number: number, TaskID: "build", CarrierIssue: key}},
+	}
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut, path+"/work-record/delivery-set", "architect", set)), http.StatusOK)
+	accept := func(commit string) {
+		t.Helper()
+		request := engineevent.EngineAcceptanceRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
+			AuthorityEpoch: new(int64(1)), TaskID: "build", WorkRound: 1, AcceptedCommit: commit}
+		requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/acceptances", "architect", request)), http.StatusOK)
+	}
+	accept(second)
+	accept(first)
+
+	standing := func(want string) {
+		t.Helper()
+		resp := rig.serve(caller.presenting(t, http.MethodGet, path+"/acceptance-standing", "architect", nil))
+		requireWorkEngineStatus(t, resp, http.StatusOK)
+		got := decodeBody[[]engineevent.EngineAcceptanceStanding](t, resp)
+		if len(got) != 1 || got[0].AcceptedCommit == nil || *got[0].AcceptedCommit != second || got[0].Standing != want {
+			t.Errorf("standing must be %s for the most recently current accepted head: %s", want, resp.Body)
+		}
+	}
+	checkGate := func(gate *GateReader, head string) {
+		t.Helper()
+		if ok, err := gate.acceptanceAt(t.Context(), key, head, repo, base, number, "work"); err != nil || !ok {
+			t.Errorf("merge gate rejected accepted work at %s: %t (%v)", head, ok, err)
+		}
+	}
+	standing("holds")
+	checkGate(NewGateReader(Deps{Store: rig.database}, nil), second)
+
+	pushHead(t, rig.database, repo, number, second, third, key, now.Add(2*time.Second))
+	if _, err := rig.database.Pool.Exec(t.Context(), `update pull_request_heads set base_ref=$1 where repo=$2 and number=$3`, base, repo, number); err != nil {
+		t.Fatal(err)
+	}
+	settle := func(settler *checkStatesSettler) {
+		t.Helper()
+		var computed checkStatesComputed
+		if err := settler.prepareEngineCheckStateHooks(t.Context(), key, &computed); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := settler.publish(t.Context(), key, nil, 0, computed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deps := Deps{Store: rig.database, Events: events.NewBroker()}
+	withoutWorker := newCheckStatesSettler(&server{deps: deps}, nil, checkStatesSchedule{}, checkStatesHooks{})
+	settle(withoutWorker)
+	standing("unread")
+
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in conflicts.ForwardMergeRequest
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Repo != repo || in.Base != base ||
+			len(in.Pairs) != 1 || in.Pairs[0].To != third || (in.Pairs[0].From != first && in.Pairs[0].From != second) {
+			t.Errorf("unexpected carry request: %+v (%v)", in, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{{
+			Pair: in.Pairs[0], BaseMergesOnly: in.Pairs[0].From == second, ConflictMerges: []string{},
+		}}})
+	}))
+	t.Cleanup(worker.Close)
+	deps.ConflictWorker = conflicts.NewClient(worker.URL, nil)
+	settler := newCheckStatesSettler(&server{deps: deps}, nil, checkStatesSchedule{}, checkStatesHooks{})
+	settler.standing.contents = map[string]gateContentsToken{repo: {value: "test-only-fixture", expires: now.Add(time.Hour)}}
+	settle(settler)
+	standing("holds")
+	checkGate(settler.standing, third)
+}
+
+func TestAcceptanceCarryDistinguishesBaseMergesOwnChangesAndUnread(t *testing.T) {
+	t.Parallel()
+	const repo = "example/project"
+	accepted, target, base := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	for _, row := range []struct {
+		name, standing           string
+		baseOnly, legacy, unread bool
+	}{{"base merges", "holds", true, false, false}, {"legacy worker", "holds", false, true, false},
+		{"own changes", "stale", false, false, false}, {"worker unavailable", "unread", false, false, true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			handler := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if row.unread {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				var in conflicts.ForwardMergeRequest
+				pair := conflicts.ForwardMergePair{From: accepted, To: target}
+				if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Repo != repo || in.Base != base ||
+					len(in.Pairs) != 1 || in.Pairs[0] != pair {
+					t.Errorf("unexpected carry request: %+v, %v", in, err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{{
+					Pair: pair, BaseMergesOnly: row.baseOnly, ForwardMergeOnly: row.legacy, ConflictMerges: []string{},
+				}}})
+			}))
+			t.Cleanup(handler.Close)
+			gate := NewGateReader(Deps{}, conflicts.NewClient(handler.URL, nil))
+			gate.contents = map[string]gateContentsToken{repo: {value: "test-only-fixture", expires: time.Now().Add(time.Hour)}}
+			if got := gate.acceptanceStandingOf(t.Context(), "WORK-1", repo, &target, &base, &accepted); got != row.standing {
+				t.Fatalf("standing=%s, want %s", got, row.standing)
+			}
+		})
+	}
+}

@@ -83,6 +83,13 @@ func TestARunningFactSetsTheAttemptAndTheArchitectSeesTheFact(t *testing.T) {
 	if published.Payload.SessionAttempt != r.attempt {
 		t.Fatalf("architect fact does not name this attempt: %+v", published)
 	}
+	var emitted bool
+	if err := r.database.Pool.QueryRow(t.Context(), `select coalesce(
+		engine_payload->'payload'=jsonb_build_object('request_id',$2::text,'state','running'),false)
+		from events where issue_key=$1 and type='session.fact_recorded'`,
+		r.issueKey, r.sessionRequest).Scan(&emitted); err != nil || !emitted {
+		t.Fatalf("engine event must carry only the running request and state: %t (%v)", emitted, err)
+	}
 }
 
 func TestAReportAndItsObligationCommitTogetherWithNoArchitect(t *testing.T) {
@@ -176,5 +183,41 @@ func TestSessionStateObligationUsesTheProjectDaemonAndItsSource(t *testing.T) {
 	if err != nil || len(obligations) != 1 || obligations[0].Kind != "session_state" ||
 		obligations[0].SourceID != "attempt-1" || obligations[0].Deadline != body["deadline"] {
 		t.Fatalf("unexpected session-state obligations: %+v, %v", obligations, err)
+	}
+}
+
+func TestAnOrdinaryCheckFailureOpensAnObligationOnlyAtTheCurrentHead(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	rig.exec(t, `update issues set mode='a2',status='in_progress' where key=$1`, rig.issue)
+	rig.exec(t, `insert into work_tasks(issue_key,task_id) values($1,'build')`, rig.issue)
+	rig.exec(t, `insert into work_pr_bindings(repo,number,issue_key,task_id,carrier_issue) values($1,70,$2,'build',$2)`, ciJobRepository, rig.issue)
+	pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, time.Now())
+	computed := checkStatesComputed{artifact: &rig.verification, heads: []headStates{{repo: ciJobRepository, head: eachHeadH1,
+		checks: []string{"k1", "k2"}, states: []checkStateAt{
+			{check: "k1", version: 1, state: "yes"},
+			{check: "k2", version: 1, state: "no", reason: "fail"},
+		}}}}
+	settle := func() {
+		t.Helper()
+		computed.engineHooks, computed.afterCommit = nil, nil
+		if err := rig.settler.prepareEngineCheckStateHooks(t.Context(), rig.issue, &computed); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rig.settler.publish(t.Context(), rig.issue, nil, 0, computed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		settle()
+	}
+	pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, time.Now())
+	computed.heads[0].states[0].state, computed.heads[0].states[0].reason = "no", "fail"
+	settle()
+	var count int
+	var source *string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*),min(source_id) from work_obligations where addressed_issue=$1 and kind='check_state'`,
+		rig.issue).Scan(&count, &source); err != nil || count != 1 || source == nil || *source != ciJobRepository+":"+eachHeadH1+":k2:1" {
+		t.Fatalf("an ordinary failed check should open one obligation, not the passing check or its retry: %d %v (%v)", count, source, err)
 	}
 }

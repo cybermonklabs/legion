@@ -438,6 +438,7 @@ _DISPATCH_TEST_PARTS = [
             "TestMergeBotOneJobLandRead",
             "TestMergeGroupCIAndDispatchResultsAreIndependent",
             "TestMergeBotResultsReadsRuntime",
+            "TestMergeBotStagesAndLandsOnlyTheCurrentEngineAcceptance",
             "TestMergeBotStagingRuntime",
         ],
         rule = dict(

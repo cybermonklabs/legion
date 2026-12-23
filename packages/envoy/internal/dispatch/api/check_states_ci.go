@@ -36,6 +36,7 @@ type checkStatePullRequest struct {
 type checkStateCI struct {
 	ci     *model.CheckCI
 	result *displaymodel.CheckResult
+	url    string
 }
 
 type ciExpiry struct {
@@ -162,7 +163,11 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
 			ci.Case = ciCaseFailure
 		}
-		answers[p.check.BlockID] = checkStateCI{ci: ci, result: result}
+		link := ""
+		if run != nil {
+			link = run.htmlURL
+		}
+		answers[p.check.BlockID] = checkStateCI{ci: ci, result: result, url: link}
 	}
 	return answers, expiry, nil
 }
