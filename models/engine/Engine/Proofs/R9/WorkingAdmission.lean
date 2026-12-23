@@ -8,33 +8,26 @@ open Engine.V6 TimedFleet
 
 private theorem reservationFirstAllocated (r : Runner Original) (boot : Boots r) (n : Nat)
     (res : Admission.Reservation) (stored : (fleet (r.state n)).grants res.id = some res) :
-    ∃ k < n, ∃ row, (world (r.state k)).dispatch.issues res.key.issue = some row ∧
+    ∃ k < n, ∃ row, (r.event k).capturedFleet = some (.base (.admission (.reserve res.id))) ∧
+      (world (r.state k)).dispatch.issues res.key.issue = some row ∧
       res.key = row.key res.key.issue ∧ res.basis = row.row.basis ∧ Admission.Issue.route row res.route := by
-  induction n with
-  | zero =>
-    obtain ⟨⟨_, _, _, empty⟩, _⟩ := boot
-    change (r.state 0).fleet.fleet.grants res.id = _ at stored
-    rw [empty] at stored
-    cases stored
-  | succ k earlier =>
-    have inherited (prior : (fleet (r.state k)).grants res.id = some res) :
-        ∃ m < k + 1, ∃ row, (world (r.state m)).dispatch.issues res.key.issue = some row ∧
-          res.key = row.key res.key.issue ∧ res.basis = row.row.basis ∧ Admission.Issue.route row res.route := by
-      obtain ⟨m, before, row, info⟩ := earlier prior
-      exact ⟨m, by omega, row, info⟩
-    cases Outbox.slotChangeAt r k with
-    | unchanged _ grants _ => exact inherited (by rwa [grants] at stored)
-    | release _ _ _ _ grants _ => exact inherited (by rwa [grants] at stored)
-    | answer _ _ _ _ _ _ grants _ _ => exact inherited (by rwa [grants] at stored)
-    | reserve new row found basis belongs route _ _ _ grants _ =>
-      rw [grants, put] at stored
-      by_cases same : res.id = new.id
-      · rw [ite_eq_left same] at stored
-        have eq := Option.some.inj stored
-        subst new
-        exact ⟨k, Nat.lt_succ_self _, row, found, belongs, basis, route⟩
-      · rw [ite_eq_right same] at stored
-        exact inherited stored
+  obtain ⟨k, earlier, _, label, missing, written, _⟩ := Ownership.reservationOrigin r boot n res.id res stored
+  have impossible (same : (fleet (r.state (k + 1))).grants = (fleet (r.state k)).grants) : False := by
+    rw [same, missing] at written
+    cases written
+  cases Outbox.slotChangeAt r k with
+  | unchanged _ grants _ => exact (impossible grants).elim
+  | release _ _ _ _ grants _ => exact (impossible grants).elim
+  | answer _ _ _ _ _ _ grants _ _ => exact (impossible grants).elim
+  | reserve new row found basis belongs route _ _ _ grants _ =>
+    rw [grants, put] at written
+    by_cases same : res.id = new.id
+    · rw [ite_eq_left same] at written
+      have agrees := Option.some.inj written
+      subst new
+      exact ⟨k, earlier, row, label, found, belongs, basis, route⟩
+    · rw [ite_eq_right same, missing] at written
+      cases written
 
 private theorem committedReplyFirstWritten (r : Runner Original) (boot : Boots r) (n : Nat)
     (id : Nat) (grant : V3.Grant)
@@ -100,6 +93,39 @@ private theorem actualGrantCommitsActive {s t : Fleet.State} {p id}
     exact Option.some.inj (by simpa [put] using committed)
   exact grantAnswerInstallsActive s.admission r grant basis success
 
+/-- An admitted reservation was attached to an already active row at
+allocation, or the exact successful grant handler made its run active.
+The cut belongs to this reservation, not a later same-issue grant. -/
+theorem admittedReservationActiveOrigin (r : Runner Original) (boot : Boots r) (n : Nat)
+    (res : Admission.Reservation) (occupied : res ∈ (fleet (r.state n)).occupied)
+    (payment : res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state n)).grantReplies res.id = some (.committed grant)) :
+    (res.route = .alreadyWorking ∧ ∃ k < n, ∃ row,
+      (r.event k).capturedFleet = some (.base (.admission (.reserve res.id))) ∧
+      (world (r.state k)).dispatch.issues res.key.issue = some row ∧
+      res.key = row.key res.key.issue ∧ res.basis = row.row.basis ∧ row.active) ∨
+    ∃ m < n, ∃ grant,
+      Seen r m (.base (.admission (.reply res.id))) ∧ (fleet (r.state m)).grants res.id = some res ∧
+      (fleet (r.state m)).grantReplies res.id = none ∧
+      (fleet (r.state (m + 1))).grantReplies res.id = some (.committed grant) ∧
+      (timed (r.state (m + 1))).current res.key := by
+  have saved := Outbox.heldReservationHasCanonicalGrant r boot n res occupied
+  obtain ⟨alloc, before, first, allocation, allocated, run, basis, route⟩ := reservationFirstAllocated r boot n res saved
+  rcases payment with working | ⟨grant, paid⟩
+  · have active : first.active := by simpa only [working, Admission.Issue.route] using route
+    exact Or.inl ⟨working, alloc, before, first, allocation, allocated, run, basis, active⟩
+  · obtain ⟨m, earlier, canonical, original, unanswered, reply⟩ := committedReplyFirstWritten r boot n res.id grant paid
+    have still := (canonicalRequestsPersist r m).1 res.id canonical original n (Nat.le_of_lt earlier)
+    have sameReservation := Option.some.inj (still.symm.trans saved)
+    subst canonical
+    have label := (grantReplyHasExactHandler r m res.id res original unanswered (by rw [reply]; intro bad; cases bad)).1
+    have move := TimedFleet.projectsFleet (selectedGrantReplyTimed r m res.id label)
+    have epoch : res.key.epoch = res.basis.epoch :=
+      (congrArg EscalationKey.epoch run).trans (congrArg V3.Basis.epoch basis.symm)
+    exact Or.inr ⟨m, earlier, grant, label, original, unanswered, reply,
+      actualGrantCommitsActive res grant move original epoch reply⟩
+
+#print axioms admittedReservationActiveOrigin
+
 /-- If a current-key row still holds an admitted reservation, that same run
 started active and never left it. In-flight grants are a separate case. -/
 theorem admittedWorkingIsCurrent (r : Runner Original) (boot : Boots r) (n : Nat) (key : EscalationKey) (row : Issue)
@@ -107,22 +133,11 @@ theorem admittedWorkingIsCurrent (r : Runner Original) (boot : Boots r) (n : Nat
     (known : (world (r.state n)).dispatch.issues key.issue = some row) (same : row.key key.issue = key) :
     (timed (r.state n)).current key := by
   obtain ⟨res, occupied, belongs, payment⟩ := held
-  have saved := Outbox.heldReservationHasCanonicalGrant r boot n res occupied
-  obtain ⟨alloc, before, first, allocated, run, basis, route⟩ := reservationFirstAllocated r boot n res saved
   have activeOrigin : ∃ k ≤ n, (timed (r.state k)).current res.key := by
-    rcases payment with working | ⟨grant, paid⟩
-    · have active : first.active := by simpa only [working, Admission.Issue.route] using route
-      exact ⟨alloc, Nat.le_of_lt before, first, allocated, run, active⟩
-    · obtain ⟨m, earlier, canonical, original, unanswered, reply⟩ := committedReplyFirstWritten r boot n res.id grant paid
-      have still := (canonicalRequestsPersist r m).1 res.id canonical original n (Nat.le_of_lt earlier)
-      have sameReservation := Option.some.inj (still.symm.trans saved)
-      subst canonical
-      have label := (grantReplyHasExactHandler r m res.id res original unanswered (by rw [reply]; intro bad; cases bad)).1
-      have move := TimedFleet.projectsFleet (selectedGrantReplyTimed r m res.id label)
-      have epoch : res.key.epoch = res.basis.epoch :=
-        (congrArg EscalationKey.epoch run).trans (congrArg V3.Basis.epoch basis.symm)
-      obtain ⟨activeRow, activeFound, activeKey, active⟩ := actualGrantCommitsActive res grant move original epoch reply
-      exact ⟨m + 1, earlier, activeRow, activeFound, activeKey, active⟩
+    rcases admittedReservationActiveOrigin r boot n res occupied payment with
+      ⟨_, m, earlier, row, _, found, same, _, active⟩ | ⟨m, earlier, _, _, _, _, _, active⟩
+    · exact ⟨m, Nat.le_of_lt earlier, row, found, same, active⟩
+    · exact ⟨m + 1, earlier, active⟩
   obtain ⟨k, before, active⟩ := activeOrigin
   rw [belongs] at active
   exact currentAcrossSameRun r k n key active row known same.symm n before (Nat.le_refl _)
