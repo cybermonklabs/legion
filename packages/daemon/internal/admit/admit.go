@@ -57,8 +57,6 @@ type Admission struct {
 	// names none (config.Config.StalledTreeNotice).
 	stalledTreeNotice time.Duration
 
-	flowReadingReasons func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)
-
 	// mu guards pending, stamps, target, catchingUp, retroHeldReads, retroHeldPass, waitsLogged,
 	// waitsPass, unclassifiedLogged, the catch-up releases and the owed pass's state.
 	// Pollers and commit hooks can access these while an admission operation runs.

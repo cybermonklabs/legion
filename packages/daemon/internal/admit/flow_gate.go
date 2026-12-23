@@ -18,17 +18,6 @@ func (a *Admission) openPromotedFlowRun(ctx context.Context, tx pgx.Tx, entry re
 	}
 }
 
-func (a *Admission) UseFlowReadingReasons(read func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)) {
-	a.flowReadingReasons = read
-}
-
-func (a *Admission) FlowReadingReasons(ctx context.Context, tx pgx.Tx, at time.Time) (map[string][]string, error) {
-	if a.flowReadingReasons == nil {
-		return nil, nil
-	}
-	return a.flowReadingReasons(ctx, tx, at)
-}
-
 func (a *Admission) FlowPendingVersion() uint64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
