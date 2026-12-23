@@ -453,6 +453,16 @@ interface WrittenPost {
   status?: number;
 }
 
+/** Whether a write-receipts post's body is a taken receipt (`taken`), which the plugin posts for a
+ *  take its host answered before the Send's written receipt replaces it. */
+function takenReceipt(body: string | undefined): boolean {
+  try {
+    return field(JSON.parse(body ?? "{}"), "taken") !== undefined;
+  } catch {
+    return false;
+  }
+}
+
 /** The written receipts posted for the Send `id` that Dispatch took. */
 function writtenPosts(session: Session, id: string): WrittenPost[] {
   return proxyOf(session)
@@ -461,7 +471,8 @@ function writtenPosts(session: Session, id: string): WrittenPost[] {
         exchange.method === "POST" &&
         new RegExp(`^/api/v2/messages/${id}/deliveries/\\d+/write-receipts$`).test(exchange.path) &&
         (exchange.status ?? 0) >= 200 &&
-        (exchange.status ?? 0) < 300
+        (exchange.status ?? 0) < 300 &&
+        !takenReceipt(exchange.body)
     )
     .map((exchange) => ({ at: exchange.at, caller: exchange.caller, status: exchange.status }));
 }
