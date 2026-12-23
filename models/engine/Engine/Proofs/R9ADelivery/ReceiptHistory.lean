@@ -92,6 +92,12 @@ private theorem readsAt (r : Runner Original) (m : Nat) : ReadFrame (r.state m) 
     have same := ((r.senderMoveAt m action).mp tag).2.1
     exact unchanged (congrArg (fun t : RuleRunner.State => t.native.duties.reads) same)
 
+private theorem actualIntakeGuard {rules : Rules} {s t : RuleRunner.State} {p duty id}
+    (step : RuleRunner.Step rules s p (.dutyInput duty id) t) :
+    s.permitsDutyIntake duty id t.native.duties := by
+  cases step
+  assumption
+
 /-- Every stored read has a real matching delivery edge from the exact
 reader and duty. This is raw uptake, not a claim that an old-mode read
 satisfies the accountable delivery obligation. -/
@@ -123,9 +129,7 @@ theorem nativeReceiptHasExactOrigin (r : Runner Original) (input : InputTrace) (
         | parent id => exact actual.parentDeliveryExactly
       · intro configured
         have write := r.nativeStepAt n _ event (by intro _ h; cases h)
-        have allowed : (r.state n).permitsDutyIntake duty.native attempt (r.state (n + 1)).native.duties := by
-          cases write
-          assumption
+        have allowed := actualIntakeGuard write
         rcases allowed with absent | authorized
         · simp [absent] at configured
         · exact authorized key found receipt.1
@@ -245,7 +249,9 @@ private theorem composedParentMarks {s t : RuleRunner.State} {p event limits}
     · cases observed <;> rfl
   case gap =>
     apply marksFrame before
-    · cases ‹GapControls.Event› <;> first | exact captureKeepsReads _ _ _ _ | rfl
+    · cases ‹GapControls.Event› <;>
+        (simp only [RuleRunner.NativeState.captureGap, configured]
+         first | exact captureKeepsReads _ _ _ _ | rfl)
     · exact gapParentMarks configured (by assumption) (by assumption)
   case ingress => cases ‹RuleRunner.Ingress› <;> exact before
   case acceptReady => exact marksFrame before (captureKeepsReads _ _ _ _) rfl
@@ -261,10 +267,11 @@ private theorem composedParentMarks {s t : RuleRunner.State} {p event limits}
     cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> rfl
   case dutyInput => exact intakeParentMarks before (by assumption)
   case duties =>
-    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> first
-    | exact before
-    | exact marksFrame before rfl (finalizationKeepsParentMarks (by assumption))
-    | contradiction
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact before <;> try contradiction
+    case finalized =>
+      expose_names
+      have persists := finalizationKeepsParentMarks recorded
+      exact marksFrame before rfl persists
   case finalization =>
     exact marksFrame before rfl (finalizationKeepsParentMarks (by assumption))
   case trainInput =>

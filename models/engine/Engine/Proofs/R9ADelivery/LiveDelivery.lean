@@ -3,6 +3,7 @@ import Engine.Proofs.R9A.EndedFrame
 import Engine.Proofs.R9ADelivery.ReceiptHistory
 import Engine.Proofs.Outbox.DrainAlignment
 import Engine.Proofs.R9.NativeStampFrame
+import Engine.Proofs.R9A.DutyClockFrame
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -97,6 +98,24 @@ theorem deliveryOrFirstReaderCut (r : Runner Original) (input : InputTrace)
   · exact (delivered (stableUnreadReaderSettles r input boot causal fair n key duty attempt
       (fun m after => Classical.byContradiction (fun h => bad ⟨m, after, h⟩)))).elim
 
+/-- A work duty's admitted reader can depart, but that does not change
+the clock of the exact Dispatch source row. -/
+theorem workDutyClockPersists (r : Runner Original) (n m : Nat) (key : EscalationKey) (id : Nat)
+    (opened : DutyOpen (r.state n) key (.work id)) (later : n ≤ m) :
+    DutyClock (r.state m) (.work id) = DutyClock (r.state n) (.work id) := by
+  obtain ⟨record, present, _, _⟩ := opened
+  have stable : ∀ k, (world (r.state (n + k))).dispatch.obligations id = some record := by
+    intro k
+    induction k with
+    | zero => exact present
+    | succ k prior => exact R9A.workDeadlineStable r (n + k) id record prior
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  change ((world (r.state (n + k))).dispatch.obligations id).map _ =
+    ((world (r.state n)).dispatch.obligations id).map _
+  rw [stable k, present]
+
+#print axioms workDutyClockPersists
+
 private theorem earlierAuthorizedReaderWasActive (r : Runner Original) (boot : Boots r) {limits : Limits}
     (configured : (r.state 0).native.limits = some limits) {h m : Nat} (later : h ≤ m)
     {key : EscalationKey} {duty : DutyId} {attempt : SessionId}
@@ -121,7 +140,6 @@ private theorem earlierAuthorizedReaderWasActive (r : Runner Original) (boot : B
     omega
   · cases durable.symm.trans missing
 
- 
 /-- An existing read counts only when its reader was accountable at
 the receipt. Otherwise the unread exact duty enables the handler. -/
 theorem stableAccountableReaderDelivers (r : Runner Original) (input : InputTrace)
