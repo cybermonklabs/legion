@@ -21,8 +21,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -221,6 +223,8 @@ func (m *rowKModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	m.end(r, "aborted")
 }
 
+var rowKResponses atomic.Uint64
+
 // rowKAnswer answers one request with text, streamed where it asked for a stream.
 func rowKAnswer(w http.ResponseWriter, stream bool, model, text string) {
 	if stream {
@@ -229,7 +233,7 @@ func rowKAnswer(w http.ResponseWriter, stream bool, model, text string) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"id": standinResponseID(), "type": "message", "role": "assistant", "model": model,
+		"id": "msg_rowk_" + strconv.FormatUint(rowKResponses.Add(1), 10), "type": "message", "role": "assistant", "model": model,
 		"content": []map[string]string{{"type": "text", "text": text}}, "stop_reason": "end_turn", "stop_sequence": nil,
 		"usage": map[string]int{"input_tokens": 1000, "output_tokens": 16},
 	})
