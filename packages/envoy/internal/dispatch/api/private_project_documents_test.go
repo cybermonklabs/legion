@@ -666,9 +666,13 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 		if asked := len(stand.Requests()) - before; asked != 0 {
 			t.Errorf("POST %s of the private project's document asked the model %d times, want none", path, asked)
 		}
-		if owned := define(path, rig.private.document, brokerTestPerson); owned.Code == missing.Code && owned.Body.String() == rig.private.missingAs(missingComment).Replace(missing.Body.String()) {
-			t.Errorf("POST %s: the owner's Define of the private project's document is answered as for a missing one: %d %s", path, owned.Code, owned.Body.String())
-		}
+		owned := wantStatus(t, "the owner's Define of the private document",
+			define(path, rig.private.document, brokerTestPerson), http.StatusCreated)
+		id := decodeBody[definitionRead](t, owned).ID
+		pollUntil(t, 20*time.Second, "the owner's Define completes before the next privacy check", func() bool {
+			read := dispatchRequest(t, rig.handler, http.MethodGet, path+"/"+id, nil, brokerTestPerson)
+			return read.Code == http.StatusOK && decodeBody[definitionRead](t, read).State != definitionDefining
+		})
 	}
 }
 

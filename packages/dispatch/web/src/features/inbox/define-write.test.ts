@@ -299,3 +299,25 @@ test("sign-out drops the running Define and the next press starts anew", async (
   held.resolve(definition);
   await settle();
 });
+
+test("sign-out closes a Define stream even after the POST has settled", async () => {
+  const completed = definitionOf();
+  const post = spyOn(api, "defineWords")
+    .mockResolvedValueOnce({ ...completed, definitions: [], state: "defining" })
+    .mockResolvedValueOnce(completed);
+  const opened = Promise.withResolvers<AbortSignal>();
+  const stream = spyOn(api, "readStream").mockImplementation(async (_path, signal) => {
+    opened.resolve(signal);
+    return new Response(new ReadableStream());
+  });
+  restores.push(post, stream);
+  const client = signedIn();
+  const place = { ask_id: "ask-1" };
+  const stopped = runningDefine(client, place, "lease").definition.catch((error: unknown) => error);
+  const signal = await opened.promise;
+  writesOf(client).signedOut("alice");
+  expect(signal.aborted).toBe(true);
+  expect(await stopped).toBeInstanceOf(DefineFailedError);
+  expect(await runningDefine(client, place, "lease").definition).toBe(completed);
+  expect(post).toHaveBeenCalledTimes(2);
+});

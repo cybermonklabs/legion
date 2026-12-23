@@ -80,12 +80,13 @@ export function useRunningDefineDraft(run: RunningDefine | undefined) {
 async function waitForDefinition(
   pending: Definition,
   drafts: WritableDefineDrafts,
-  pressedAt: number
+  pressedAt: number,
+  controller: AbortController
 ): Promise<Definition> {
+  controller.signal.throwIfAborted();
   // The previous build has no state and already returned the complete meaning.
   if (!("state" in pending) || pending.state !== "defining") return pending;
   const deadline = pressedAt + DEFINE_BOUND_MS;
-  const controller = new AbortController();
   const timeout = new WriteBoundError(DEFINE_BOUND_MS);
   const timer = setTimeout(() => controller.abort(timeout), Math.max(deadline - Date.now(), 0));
   try {
@@ -145,6 +146,7 @@ export function runningDefine(
   if (out !== undefined) return out;
   const pressedAt = Date.now();
   const drafts = definitionDrafts();
+  const controller = new AbortController();
   const pressed: RunningDefine = {
     definition: writes
       .run({
@@ -159,13 +161,20 @@ export function runningDefine(
       })
       .then((answer) => {
         if (answer === null) throw new DefineFailedError(DEFINITION_NOT_GIVEN);
-        return waitForDefinition(answer, drafts, pressedAt);
+        return waitForDefinition(answer, drafts, pressedAt, controller);
       }),
     drafts,
     pressedAt,
   };
   defines.set(subject, pressed);
+  const stopSignedOut = writes.onSignedOut((signedOut) => {
+    if (signedOut !== login) return;
+    if (defines.get(subject) === pressed) defines.delete(subject);
+    drafts.show(null);
+    controller.abort(new DefineFailedError("Signed out before the definition finished."));
+  });
   const ended = () => {
+    stopSignedOut();
     if (defines.get(subject) === pressed) defines.delete(subject);
   };
   pressed.definition.then(ended, ended);

@@ -187,8 +187,10 @@ test("Define draws the model's draft before its citations", async ({ browser }, 
     await expect(partial).toBeVisible();
     expect(await partial.textContent()).not.toBe(MEANING);
     await expect(panel.getByRole("link")).toHaveCount(0);
+    const picture = testInfo.outputPath("define-meaning-as-it-is-written.png");
+    await panel.screenshot({ path: picture });
     await testInfo.attach("define-meaning-as-it-is-written", {
-      body: await panel.screenshot(),
+      path: picture,
       contentType: "image/png",
     });
     await expect(panel.getByRole("link")).toHaveCount(1);

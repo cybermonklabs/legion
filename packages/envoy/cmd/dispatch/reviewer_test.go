@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // requestJSON is body as a request's JSON body, none for nil.
@@ -135,7 +136,10 @@ func TestTheTestModelHeaderPicksAVariantByItsWholeName(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("%s %q: POST /api/v1/definitions answered %d %s, want 201", api.TestModelHeader, c.header, response.Code, response.Body.String())
 		}
-		calls := stand.Requests()[before:]
+		calls := testwait.Until(t, "the stand-in receives the Define", func() ([]modeltest.Request, bool) {
+			calls := stand.Requests()[before:]
+			return calls, len(calls) != 0
+		})
 		if len(calls) != 1 {
 			t.Fatalf("%s %q: the stand-in got %d requests, want the definition's one", api.TestModelHeader, c.header, len(calls))
 		}
