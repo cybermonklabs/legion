@@ -11350,10 +11350,11 @@ func bindWriteRecipientRows(req *identifierBuiltRequest, left, right *identifier
 var identifierFixtureTokenNames = []string{"idref-person", "idref-read", "actrow-approve"}
 
 // bindFixtureTokenRows binds the id of each fixture token on left to its counterpart on right
-// (identifierBindFixtureTokens), each read from its own side's database. A request sent with one of
-// them writes its id into the rows and messages it makes (an actor's act.token_id, a
-// writing_check_events row's token_id), and no answer carries it. A read that fails binds nothing.
-// It also binds the own paths of the two stacks' GitHub stand-ins (identifierBindStandInPaths).
+// (identifierBindFixtureTokens), each side's own mint read from its own database
+// (identifierOwnFixtureTokens). A request sent with one of them writes its id into the rows and
+// messages it makes (an actor's act.token_id, a writing_check_events row's token_id), and no answer
+// carries it. A read that fails, or a minted name that does not read as one row, fails the case by
+// name. It also binds the own paths of the two stacks' GitHub stand-ins (identifierBindStandInPaths).
 func bindFixtureTokenRows(t *testing.T, left, right *identifierRoleStack, binder *identifierIDBinder) {
 	t.Helper()
 	if left.Probes != nil && right.Probes != nil {
@@ -11364,36 +11365,151 @@ func bindFixtureTokenRows(t *testing.T, left, right *identifierRoleStack, binder
 	rows := func(s *identifierRoleStack) (map[string][]identifierFixtureTokenRow, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		found, err := s.Pool.Query(ctx, `
-			SELECT 'agent_tokens', name, id::text FROM agent_tokens WHERE owner = $1 AND name = ANY($2)
-			UNION ALL
-			SELECT 'agent_read_tokens', name, id::text FROM agent_read_tokens WHERE owner = $1 AND name = ANY($2)`,
-			idRefPersonEmail, identifierFixtureTokenNames)
-		if err != nil {
-			return nil, err
-		}
-		defer found.Close()
-		out := map[string][]identifierFixtureTokenRow{}
-		for found.Next() {
-			var table, name, id string
-			if err := found.Scan(&table, &name, &id); err != nil {
-				return nil, err
-			}
-			out[name] = append(out[name], identifierFixtureTokenRow{Table: table, ID: id})
-		}
-		return out, found.Err()
+		return identifierOwnFixtureTokens(ctx, s.Pool, identifierStackMintsOf(s))
 	}
 	lRows, err := rows(left)
 	if err != nil {
-		t.Logf("%s-to-%s fixture tokens stay unbound: read %s's: %v", left.Role, right.Role, left.Role, err)
+		t.Errorf("%s-to-%s fixture tokens: read %s's own: %v", left.Role, right.Role, left.Role, err)
 		return
 	}
 	rRows, err := rows(right)
 	if err != nil {
-		t.Logf("%s-to-%s fixture tokens stay unbound: read %s's: %v", left.Role, right.Role, right.Role, err)
+		t.Errorf("%s-to-%s fixture tokens: read %s's own: %v", left.Role, right.Role, right.Role, err)
 		return
 	}
 	identifierBindFixtureTokens(lRows, rRows, binder)
+}
+
+// identifierStackMintsOf is a copy of the SHA-256 of each secret s minted, by fixture token name
+// (identifierStackMints).
+func identifierStackMintsOf(s *identifierRoleStack) map[string][][]byte {
+	identifierStackMints.mu.Lock()
+	defer identifierStackMints.mu.Unlock()
+	out := map[string][][]byte{}
+	for name, hashes := range identifierStackMints.hashes[s] {
+		out[name] = slices.Clone(hashes)
+	}
+	return out
+}
+
+// identifierOwnFixtureTokens reads, for each fixture token name in mints, a stack's secrets'
+// SHA-256 by name, the one row of the fixture person's tokens whose token_hash is among that name's,
+// with its table and id: on a database W seeded before H upgraded it, each name has W's row and
+// H's, and the hash tells the stack's own. A minted name that reads as any other count of rows
+// fails naming it and the count; a name the stack minted none of reads no row.
+func identifierOwnFixtureTokens(ctx context.Context, db r4FactReader, mints map[string][][]byte) (map[string][]identifierFixtureTokenRow, error) {
+	var names []string
+	var hashes [][]byte
+	for _, name := range slices.Sorted(maps.Keys(mints)) {
+		names = append(names, name)
+		hashes = append(hashes, mints[name]...)
+	}
+	out := map[string][]identifierFixtureTokenRow{}
+	if len(names) == 0 {
+		return out, nil
+	}
+	found, err := db.Query(ctx, `
+		SELECT 'agent_tokens', name, id::text FROM agent_tokens WHERE owner = $1 AND name = ANY($2) AND token_hash = ANY($3::bytea[])
+		UNION ALL
+		SELECT 'agent_read_tokens', name, id::text FROM agent_read_tokens WHERE owner = $1 AND name = ANY($2) AND token_hash = ANY($3::bytea[])`,
+		idRefPersonEmail, names, hashes)
+	if err != nil {
+		return nil, err
+	}
+	defer found.Close()
+	for found.Next() {
+		var table, name, id string
+		if err := found.Scan(&table, &name, &id); err != nil {
+			return nil, err
+		}
+		out[name] = append(out[name], identifierFixtureTokenRow{Table: table, ID: id})
+	}
+	if err := found.Err(); err != nil {
+		return nil, err
+	}
+	var wrong []string
+	for _, name := range names {
+		if len(out[name]) != 1 {
+			wrong = append(wrong, fmt.Sprintf("%s reads as %d rows among the %d tokens the stack minted under it", name, len(out[name]), len(mints[name])))
+		}
+	}
+	if len(wrong) > 0 {
+		return nil, fmt.Errorf("want one row of each fixture token the stack minted: %s", strings.Join(wrong, "; "))
+	}
+	return out, nil
+}
+
+// TestIdentifierFixtureTokenRowsReadEachStacksOwnMint holds the fixture token binding's read
+// (identifierOwnFixtureTokens) on a database W seeded before H upgraded it, where each fixture name
+// has W's row and H's: each stack's own hashes read its own row of each name it minted, and W's ids
+// bind to H's (identifierBindFixtureTokens). A name the stack minted twice and a hash no row holds
+// fail naming the name, and a name the stack minted none of reads no row.
+func TestIdentifierFixtureTokenRowsReadEachStacksOwnMint(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	hash := func(secret string) []byte {
+		sum := sha256.Sum256([]byte(secret))
+		return sum[:]
+	}
+	tables := map[string]string{"idref-person": "agent_tokens", "idref-read": "agent_read_tokens", "actrow-approve": "agent_tokens"}
+	scopes := map[string]string{"agent_tokens": "person", "agent_read_tokens": "read"}
+	ids := map[string]map[string]string{"W": {}, "H": {}}
+	mints := map[string]map[string][][]byte{"W": {}, "H": {}}
+	for _, role := range []string{"W", "H"} {
+		for _, name := range identifierFixtureTokenNames {
+			secret := role + "-" + name
+			var id string
+			if err := database.Pool.QueryRow(ctx, `insert into `+tables[name]+` (owner, name, token_hash, prefix, scopes)
+				values ($1, $2, $3, $4, array[$5::text]) returning id::text`, idRefPersonEmail, name, hash(secret), secret, scopes[tables[name]]).Scan(&id); err != nil {
+				t.Fatalf("seed %s's %s: %v", role, name, err)
+			}
+			ids[role][name] = id
+			mints[role][name] = [][]byte{hash(secret)}
+		}
+	}
+	for name, table := range tables {
+		var byName int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from `+table+` where owner = $1 and name = $2`, idRefPersonEmail, name).Scan(&byName); err != nil || byName != 2 {
+			t.Fatalf("the upgraded database must hold W's row and H's of %s: %d, %v", name, byName, err)
+		}
+	}
+	own := map[string]map[string][]identifierFixtureTokenRow{}
+	for _, role := range []string{"W", "H"} {
+		rows, err := identifierOwnFixtureTokens(ctx, database.Pool, mints[role])
+		if err != nil {
+			t.Fatalf("%s's own fixture tokens: %v", role, err)
+		}
+		for name, table := range tables {
+			if want := []identifierFixtureTokenRow{{Table: table, ID: ids[role][name]}}; !slices.Equal(rows[name], want) {
+				t.Fatalf("%s's %s reads %v, want its own row %v", role, name, rows[name], want)
+			}
+		}
+		own[role] = rows
+	}
+	binder := newIdentifierIDBinder()
+	identifierBindFixtureTokens(own["W"], own["H"], binder)
+	for name, table := range tables {
+		if source, ok := binder.match(ids["W"][name], ids["H"][name]); !ok || source != table+".id" {
+			t.Fatalf("W's %s must bind to H's: %q %t", name, source, ok)
+		}
+	}
+	if rows, err := identifierOwnFixtureTokens(ctx, database.Pool, map[string][][]byte{}); err != nil || len(rows) != 0 {
+		t.Fatalf("a stack that minted no fixture token must read no row: %v, %v", rows, err)
+	}
+	for _, c := range []struct {
+		name, want string
+		mints      map[string][][]byte
+	}{
+		{"a-name-the-stack-minted-twice", "idref-person reads as 2 rows among the 2 tokens", map[string][][]byte{"idref-person": {hash("W-idref-person"), hash("H-idref-person")}}},
+		{"a-hash-no-row-holds", "actrow-approve reads as 0 rows among the 1 tokens", map[string][][]byte{"actrow-approve": {hash("never-minted")}, "idref-read": mints["H"]["idref-read"]}},
+	} {
+		_, err := identifierOwnFixtureTokens(ctx, database.Pool, c.mints)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%s must fail naming %q: %v", c.name, c.want, err)
+		}
+		t.Logf("must-fail control %s: %v", c.name, err)
+	}
 }
 
 // identifierWarningSeedGroup is a run of consecutive registered W seeders that share their need of
