@@ -807,8 +807,9 @@ func snapshotBucket(t *testing.T, r *rig) bucketSnapshot {
 // newest record of c's head subject from before the restore (contextstate.HeadUnchanged, the
 // restore's sync completed), writes on the restored head the loss mark the comparison calls for,
 // records the restore and attaches the next epoch's source from the first write after the
-// snapshot.
-func restoreBucketFrom(t *testing.T, r *rig, c *contextClient, s bucketSnapshot) {
+// snapshot. It answers the restored key's revision and the expected_revision of the restored head,
+// which a loss mark copies.
+func restoreBucketFrom(t *testing.T, r *rig, c *contextClient, s bucketSnapshot) (restoredRevision, copiedExpected uint64) {
 	t.Helper()
 	previous := r.writer.ContextRecordsIdentity()
 	records := r.writer.Records(c.sid, c.ctx)
@@ -835,13 +836,15 @@ func restoreBucketFrom(t *testing.T, r *rig, c *contextClient, s bucketSnapshot)
 	if err != nil {
 		t.Fatal(err)
 	}
+	copied := *r.writer.Head(c.sid, c.ctx).Value
 	if !unchanged {
-		lost := *r.writer.Head(c.sid, c.ctx).Value
+		lost := copied
 		lost.Lost = listenerwire.CatchupLostKept
 		r.writer.WriteHead(c.sid, c.ctx, lost, restored.Sequence)
 	}
 	writeBucketRecovery(t, r, previous, s.boundary, epoch)
 	catchuptest.AttachHeadSource(t, r.cluster, epoch, s.boundary+1)
+	return restored.Sequence, copied.ExpectedRevision
 }
 
 // A restore of the bucket writes the loss mark its comparison calls for ((24e3) and (24i)): the test
@@ -854,9 +857,13 @@ func restoreBucketFrom(t *testing.T, r *rig, c *contextClient, s bucketSnapshot)
 // the witness decides. A restored head that holds its registration's first physical record, with
 // null revisions, whose newest record before the restore is its collection record with those
 // revisions written and collect added, is proved unchanged ((24i)): no loss mark is written and the
-// tail check answers the registration's own record. A loss mark lies above the bucket's
-// restored_through and lands only by the new epoch's record of it, so a test-written sync lands
-// before each tail check: the tail check then proves every restored write by reads alone.
+// tail check answers the registration's own record. The first physical record names the creation
+// record's revision as the one its write expected and the collection record names the restored
+// head's, which the comparison sets aside. The loss mark copies the restored head and names, as the
+// revision its write expected, the restored key's revision it is written over, never the copied
+// head's (R7). A loss mark lies above the bucket's restored_through and lands only by the new
+// epoch's record of it, so a test-written sync lands before each tail check: the tail check then
+// proves every restored write by reads alone.
 func TestARestoreOfTheBucketWritesTheLossMarkItsComparisonCallsFor(t *testing.T) {
 	witnessed := func(t *testing.T, r *rig, c *contextClient) native.ContextRetirementPair {
 		t.Helper()
@@ -890,7 +897,13 @@ func TestARestoreOfTheBucketWritesTheLossMarkItsComparisonCallsFor(t *testing.T)
 			c := r.contextOf(1, rigSession, 0)
 			_, revision, seq := unconfirmedRegistration(t, r, c)
 			s := snapshotBucket(t, r)
-			v := *r.writer.Head(c.sid, c.ctx).Value
+			first := *r.writer.Head(c.sid, c.ctx).Value
+			if first.ExpectedRevision == 0 || first.ExpectedRevision >= revision {
+				t.Fatalf("the first physical record at %d names expected_revision %d, want the creation record's revision below it", revision, first.ExpectedRevision)
+			}
+			// WriteHead names revision, the restored head's, as the collection record's
+			// expected_revision.
+			v := first
 			v.Registration.Identity.Revision, v.Change.Identity.Revision = new(revision), new(revision)
 			v.Collect = &listenerwire.CatchupHeadCollect{Keys: 2}
 			r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, v, revision))
@@ -900,7 +913,15 @@ func TestARestoreOfTheBucketWritesTheLossMarkItsComparisonCallsFor(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			c, s, pair := row.build(t, r)
-			restoreBucketFrom(t, r, c, s)
+			restoredRevision, copiedExpected := restoreBucketFrom(t, r, c, s)
+			if row.lost {
+				if copiedExpected == restoredRevision {
+					t.Fatalf("the restored head at %d names its own revision as expected_revision, so a mark that copies it names the same", restoredRevision)
+				}
+				if mark := r.writer.Head(c.sid, c.ctx); mark.Value == nil || mark.Value.Lost != listenerwire.CatchupLostKept || mark.Value.ExpectedRevision != restoredRevision {
+					t.Errorf("the loss mark written over the restored key at %d is %+v, want lost %q naming expected_revision %d, not the copied head's %d", restoredRevision, mark, listenerwire.CatchupLostKept, restoredRevision, copiedExpected)
+				}
+			}
 			landSync(t, r)
 			r.start("after-restore", 1, recoveryReplicaConfig())
 			what := "the tail check after the restore from " + row.name

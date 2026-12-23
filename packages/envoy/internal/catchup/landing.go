@@ -528,11 +528,13 @@ func (s *Service) writeWitness(ctx context.Context, conn *bus.Client, h head, pa
 	return h, nil
 }
 
-// writeHead writes value to h's key, conditional on h's revision, as class. A write that came first
-// is errHeadMoved; a write whose answer does not come within recordAttemptWait is
-// bus.ErrUnacknowledged, which the caller resolves by reading the key again, finding its change
-// where it landed. An ordinary write the full bucket refuses is refused unavailable (fullBucket).
+// writeHead writes value to h's key, conditional on h's revision, as class, the value naming that
+// revision as its expected_revision. A write that came first is errHeadMoved; a write whose answer
+// does not come within recordAttemptWait is bus.ErrUnacknowledged, which the caller resolves by
+// reading the key again, finding its change where it landed. An ordinary write the full bucket
+// refuses is refused unavailable (fullBucket).
 func (s *Service) writeHead(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class writeClass) (uint64, error) {
+	value.ExpectedRevision = h.revision
 	body, err := listenerwire.EncodeCatchup(value)
 	if err != nil {
 		return 0, fmt.Errorf("encode the head of %s.%s: %w", h.sid, h.cid, err)

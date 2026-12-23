@@ -345,7 +345,11 @@ func (s *Service) prepareRegistrationHead(ctx context.Context, sid, cid string) 
 		if err != nil {
 			return err
 		}
-		if _, err := s.admitTransfer(ctx, conn, sid, gate.transferID); err != nil {
+		slots, _, err := s.readSlots(ctx, conn, sid)
+		if err != nil {
+			return err
+		}
+		if _, err := s.admitTransfer(ctx, conn, sid, gate, slots); err != nil {
 			return err
 		}
 	}

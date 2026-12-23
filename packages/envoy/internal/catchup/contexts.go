@@ -360,16 +360,18 @@ func (s *Service) storeAuthority(ctx context.Context, conn *bus.Client, sid, cid
 // commit writes the slot record with the context's entry and the head in one atomic batch, each
 // conditional on its own revision (commitWithSlot), so two registrations racing for the last slot,
 // on one replica or two, cannot both take it, another session's writes refuse neither, and a
-// refused batch ends the attempt. An activation looks again, once it has read the slot record, for
-// an activation of its transfer in the session's heads (activationRecorded), and one it finds ends
-// the attempt; an activation committed after that read moved the slot record and refuses the
-// batch, so two contexts cannot both activate one transfer: the next attempt's gate finds the
-// activation and the registration is ordinary. Step 1 runs again when the topics it stores differ
-// from those it stored, as an ordinary registration's after an activation's. The next attempt
-// classifies again, so an acknowledged registration whose creation record stands when its commit is
-// refused answers that record's challenge. It answers once its record has landed and its
-// confirmation names that position; a commit whose connection has ended answers unavailable, and one
-// whose answer was lost is read back by the next attempt.
+// refused batch ends the attempt. A moved session's attempt passes the transfer gate on the slot
+// record it reads first (admitTransfer), and an activation's batch writes the session's activation
+// latch in the slot record. The slot record the batch is conditional on is read again just before
+// it, and a latch there that holds the activation's place back ends the attempt; an activation
+// committed after that read moved the slot record and refuses the batch, so two contexts cannot
+// both activate one transfer: the next attempt's gate finds the latch and the registration is
+// ordinary. Step 1 runs again when the topics it stores differ from those it stored, as an ordinary
+// registration's after an activation's. The next attempt classifies again, so an acknowledged
+// registration whose creation record stands when its commit is refused answers that record's
+// challenge. It answers once its record has landed and its confirmation names that position; a
+// commit whose connection has ended answers unavailable, and one whose answer was lost is read back
+// by the next attempt.
 func (s *Service) register(ctx context.Context, sid, cid string, request listenerwire.CatchupRegisterRequest, manifest *native.ContextManifest) (listenerwire.CatchupRegisterResult, error) {
 	gate, err := s.readProfile(ctx, sid)
 	if err != nil {
@@ -402,7 +404,11 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 		}
 		var activated *activation
 		if gate.moved {
-			if activated, err = s.admitTransfer(ctx, conn, sid, gate.transferID); err != nil {
+			slots, _, err := s.readSlots(ctx, conn, sid)
+			if err != nil {
+				return listenerwire.CatchupRegisterResult{}, err
+			}
+			if activated, err = s.admitTransfer(ctx, conn, sid, gate, slots); err != nil {
 				return listenerwire.CatchupRegisterResult{}, err
 			}
 		}
@@ -518,14 +524,8 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 		if err != nil {
 			return listenerwire.CatchupRegisterResult{}, err
 		}
-		if activated != nil {
-			recorded, err := s.activationRecorded(ctx, conn, sid, activated.transfer.ID)
-			if err != nil {
-				return listenerwire.CatchupRegisterResult{}, err
-			}
-			if recorded {
-				continue
-			}
+		if activated != nil && latchHolds(slots.Latch, activated.latch.Place) {
+			continue
 		}
 		slots, full, err := s.slotsAtCap(ctx, conn, sid, cid, slots, slotRevision)
 		if errors.Is(err, errHeadMoved) {
@@ -538,8 +538,13 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			return listenerwire.CatchupRegisterResult{}, s.tooManyContexts()
 		}
 		value := registrationHead(h, request.Change, origin, accepted, parts, pair, activated)
+		next := withSlot(slots, cid, request.Change)
+		if activated != nil {
+			latch := activated.latch
+			next.Latch = &latch
+		}
 		s.hooks.recordWrites(ctx, subject)
-		revision, err := s.commitWithSlot(ctx, conn, h, value, withSlot(slots, cid, request.Change), slotRevision)
+		revision, err := s.commitWithSlot(ctx, conn, h, value, next, slotRevision)
 		if errors.Is(err, errHeadMoved) {
 			continue
 		}

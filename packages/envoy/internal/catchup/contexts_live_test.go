@@ -2336,9 +2336,9 @@ func TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt(t *testing.T) {
 		last := committedHead("the unfollow of beta", listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest}, B: true}, func(change string) (*native.ContextCommitAnswer, *native.ContextRefusal) {
 			return c.unfollowAs(change, betaTopic)
 		})
-		// The change's id and its identity's revision, a sequence of the bucket's stream, name each
-		// commit, and are no part of the state.
-		last.Change.ID, last.Change.Identity.Revision = "", nil
+		// The change's id, its identity's revision and the head key revision the write expected,
+		// sequences of the bucket's stream, name each commit, and are no part of the state.
+		last.Change.ID, last.Change.Identity.Revision, last.ExpectedRevision = "", nil, 0
 		switch i {
 		case 0:
 			first = last

@@ -26,13 +26,18 @@ func PositionForTest(ctx context.Context, s *Service, sid, cid string) (native.N
 }
 
 // AdmitTransferForTest is the transfer gate of a registration of session sid moved by transferID
-// (admitTransfer): the subjects an activation follows, nil for an ordinary registration.
+// (admitTransfer), on the session's slot record as the leader holds it: the subjects an activation
+// follows, nil for an ordinary registration.
 func AdmitTransferForTest(ctx context.Context, s *Service, sid, transferID string) ([]string, error) {
 	conn, err := s.pinned()
 	if err != nil {
 		return nil, err
 	}
-	activation, err := s.admitTransfer(ctx, conn, sid, transferID)
+	slots, _, err := s.readSlots(ctx, conn, sid)
+	if err != nil {
+		return nil, err
+	}
+	activation, err := s.admitTransfer(ctx, conn, sid, profileGate{moved: true, transferID: transferID}, slots)
 	if err != nil || activation == nil {
 		return nil, err
 	}

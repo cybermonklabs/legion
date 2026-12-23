@@ -178,6 +178,7 @@ func TestTheTextFence(t *testing.T) {
 			h := r.writer.Head(c.sid, c.ctx)
 			value := *h.Value
 			value.Collect = &listenerwire.CatchupHeadCollect{Keys: 1}
+			value.ExpectedRevision = h.Revision
 			body, err := listenerwire.EncodeCatchup(value)
 			if err != nil {
 				return err

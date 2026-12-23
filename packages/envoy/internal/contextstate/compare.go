@@ -9,7 +9,8 @@ import (
 
 // HeadUnchanged is storage's restore comparison: it proves the restored head key unchanged only
 // when its sync completed and the newest pre-restore record holds the same head, byte for byte,
-// once collect is set aside and each null revision is written as the revision it names.
+// once collect and expected_revision are set aside and each null revision is written as the
+// revision it names.
 func HeadUnchanged(restored []byte, restoredRevision uint64, record []byte, recordRevision uint64, syncCompleted bool) (bool, error) {
 	if !syncCompleted {
 		return false, nil
@@ -31,6 +32,9 @@ func comparable(body []byte, physical uint64) ([]byte, error) {
 		return nil, err
 	}
 	h.Collect = nil
+	// A restore reuses the bucket's revisions, so the revision a write expected proves nothing
+	// across it; each rewrite of a head, a collection record among them, names its own.
+	h.ExpectedRevision = 0
 	NameRevisions(&h, physical)
 	return listenerwire.EncodeCatchup(h)
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -2173,13 +2174,15 @@ func headerBlockBytes(header map[string][]string) int {
 // Envoy-Context-Head, and its block stays within the same bound at the session-id bound. The head
 // a registration writes in its slot record's batch, read back at the session-id bound, carries the
 // batch's headers, and its block stays within the 512 bytes of a message in a batch, every number
-// in it at 20 digits. The head key's TTL deletion marker expects its own key at the collection
-// record's revision alone, and its block stays within the 256 bytes of an unsourced record, as does
-// the block of each other value catch-up stores, every number in it at 20 digits: a registration's
-// confirmation, a follow's and a retirement's head, a creation record, a staged part at this rig's
-// session id and a fallback sync. The marker's sourced record in ENVOY_NOTIFICATIONS carries no
-// condition, since a source strips every Nats-Expected- header, and its header block and stored
-// size, also at the native session-id bound and a 20-digit revision, stay within the sourced
+// in it at 20 digits; so does the head an activation writes in its slot record's batch at the
+// session-id bound, and that batch's slot record, which carries the latch of the activated
+// transfer at the move's place. The head key's TTL deletion marker expects its own key at the
+// collection record's revision alone, and its block stays within the 256 bytes of an unsourced
+// record, as does the block of each other value catch-up stores, every number in it at 20 digits: a
+// registration's confirmation, a follow's and a retirement's head, a creation record, a staged part
+// at this rig's session id and a fallback sync. The marker's sourced record in ENVOY_NOTIFICATIONS
+// carries no condition, since a source strips every Nats-Expected- header, and its header block and
+// stored size, also at the native session-id bound and a 20-digit revision, stay within the sourced
 // header's 4,608 bytes and the 91,250 bytes a head write is charged at most.
 func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	const (
@@ -2190,9 +2193,11 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 		largestSequence    = "18446744073709551615"
 	)
 	longest := strings.Repeat("s", native.NativeSessionIDMaxBytes)
-	r := newRig(t, rigConfig{sessions: []string{longest}})
+	moving := strings.Repeat("m", native.NativeSessionIDMaxBytes)
+	r := newRig(t, rigConfig{sessions: []string{longest, moving}})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now})
+	histories := catchuptest.NewHistories()
+	a := r.start("a", 0, replicaConfig{now: clock.now, histories: histories})
 	c := r.contextOf(1, rigSession, 0)
 	const topic = "notifications.test.collect.measured"
 	c.registered(topic)
@@ -2214,6 +2219,23 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	confirmation.Release()
 	if got := testwait.Receive(t, "the registration at the session-id bound", longAnswer); got.err != nil || got.answer.Result == nil {
 		t.Fatalf("the registration at the session-id bound was answered %+v, %v; want a result", got.answer, got.err)
+	}
+	activating := r.contextClient(1, moving, "person", catchuptest.CopyProject)
+	transferID := id.New()
+	histories.Set(moving, moved(t, transferID))
+	movingGate := &gate{t: t, r: r, sid: moving, keyState: native.TransferOpen}
+	movingGate.put(movingGate.key(native.TransferOpen, transferID, ""))
+	activationConfirmation := a.pinned.Withhold(catchuptest.HeadKey(t, activating.sid, activating.ctx), `"stream":"`+r.writer.RegistrationStream()+`"`)
+	activatingRequest := activating.registerRequest(topic)
+	activatingChallenge := challenged(t, "the activation at the session-id bound", activating.registerWith(activatingRequest))
+	activatingAnswer := askContextAsync[listenerwire.CatchupRegisterResult](activating, listenerwire.CatchupVerbRegister, encode(t, acknowledging(activatingRequest, activatingChallenge.Challenge)))
+	testwait.Receive(t, "the confirmation of the activation at the session-id bound", activationConfirmation.Held())
+	activatingHeadKey, _ := native.ContextHeadKey(activating.sid, activating.ctx)
+	activatingSlotKey, _ := native.ContextSlotKey(activating.sid)
+	activationHead, activationSlots := collectionPresent(t, r, activatingHeadKey), collectionPresent(t, r, activatingSlotKey)
+	activationConfirmation.Release()
+	if got := testwait.Receive(t, "the activation at the session-id bound", activatingAnswer); got.err != nil || got.answer.Result == nil || got.answer.Result.Transfer == nil || got.answer.Result.Transfer.ID != transferID {
+		t.Fatalf("the activation at the session-id bound was answered %+v, %v; want a result activating transfer %s", got.answer, got.err, transferID)
 	}
 	longHead, _ := native.ContextHeadKeySubject(long.sid, long.ctx)
 	digest, _ := native.TopicDigest(topic)
@@ -2368,6 +2390,36 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	t.Logf("the head in the slot record's batch at the session-id bound: header block %d bytes (%d with every number at 20 digits), headers %v", batchBlock, batchAtLargest, batchHead.Header)
 	if batchAtLargest > batchHeaderMax {
 		t.Errorf("the head in the slot record's batch at the session-id bound takes a header block of %d bytes with every number at 20 digits, past %d", batchAtLargest, batchHeaderMax)
+	}
+	if head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](activationHead.Data); err != nil || head.Registration.Transfer == nil || head.Registration.Transfer.ID != transferID {
+		t.Errorf("the head of the activation at the session-id bound at %d is %+v, %v; want the activation of transfer %s", activationHead.Sequence, head, err, transferID)
+	}
+	wantLatch := listenerwire.CatchupSlotLatch{Transfer: transferID, Place: moved(t, transferID).NewestMove.Place}
+	if slots, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](activationSlots.Data); err != nil || slots.Latch == nil || *slots.Latch != wantLatch {
+		t.Errorf("the slot record of the activation at the session-id bound at %d is %+v, %v; want the latch %+v", activationSlots.Sequence, slots, err, wantLatch)
+	}
+	for _, row := range []struct {
+		name string
+		msg  bus.SubjectMessage
+	}{
+		{"the head of the activation's batch at the session-id bound", activationHead},
+		{"the slot record of the activation's batch at the session-id bound", activationSlots},
+	} {
+		if headerValueOf(row.msg.Header, "Nats-Batch-Id") == "" {
+			t.Errorf("%s at %d carries %v, want the batch's headers", row.name, row.msg.Sequence, row.msg.Header)
+		}
+		largest := map[string][]string{}
+		for name, values := range row.msg.Header {
+			largest[name] = values
+			if _, err := strconv.ParseUint(headerValueOf(row.msg.Header, name), 10, 64); err == nil {
+				largest[name] = []string{largestSequence}
+			}
+		}
+		block, atLargest := headerBlockBytes(row.msg.Header), headerBlockBytes(largest)
+		t.Logf("%s: header block %d bytes (%d with every number at 20 digits), headers %v", row.name, block, atLargest, row.msg.Header)
+		if atLargest > batchHeaderMax {
+			t.Errorf("%s takes a header block of %d bytes with every number at 20 digits, past %d", row.name, atLargest, batchHeaderMax)
+		}
 	}
 
 	subject, err := native.ContextSubject(c.sid, c.ctx)
