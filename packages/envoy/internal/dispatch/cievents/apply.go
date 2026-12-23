@@ -306,11 +306,15 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	}
 	if err != nil {
 		result := Result{Kind: msg.Kind, Parked: ParkedUndecodable, Err: err}
-		return result, parkOn(ctx, tx, msg, raw.Data, ParkedUndecodable, err)
+		return parkOn(ctx, tx, msg, raw.Data, result)
 	}
 	result := Result{Kind: msg.Kind, Replay: msg.Replayed, Repair: msg.Repair}
 	if msg.Receipt != nil {
-		return result, applyReceipt(ctx, tx, msg)
+		applied, err := applyReceipt(ctx, tx, msg)
+		if applied.Changed {
+			result.Applied = append(result.Applied, applied)
+		}
+		return result, err
 	}
 	handlers := registry.Handlers(msg.Kind)
 	duplicate, err := alreadyApplied(ctx, tx, msg.ID, handlers)
@@ -323,7 +327,7 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	}
 	if len(handlers) == 0 {
 		result.Parked, result.Err = ParkedNoHandler, ErrNoHandler
-		return result, parkOn(ctx, tx, msg, raw.Data, ParkedNoHandler, nil)
+		return parkOn(ctx, tx, msg, raw.Data, result)
 	}
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
@@ -356,7 +360,7 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 			return result, err
 		}
 		result.Parked, result.Err = ParkedPoison, applyErr
-		return result, parkOn(ctx, tx, msg, raw.Data, ParkedPoison, applyErr)
+		return parkOn(ctx, tx, msg, raw.Data, result)
 	default:
 		_ = savepoint.Rollback(ctx)
 		return result, applyErr
@@ -411,6 +415,13 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 		default:
 			return nil, outcome, err
 		}
+		if err == nil && msg.Repair == nil && handler.Effect == "ci_"+msg.Kind && !changed.EvidenceChanged() && changed.SHA != "" {
+			// A final claim can cover an earlier receipt even if the delivery did not change the fact.
+			if err := tx.QueryRow(ctx, `select exists (select from ci_receipt_debts where delivery_guid = $1
+				and kind = $2 and raw_seq > answered_through)`, msg.ID, msg.Kind).Scan(&changed.Changed); err != nil {
+				return nil, outcome, err
+			}
+		}
 		applied = append(applied, changed)
 	}
 	return applied, outcome, nil
@@ -452,30 +463,31 @@ func poisonous(err error) bool {
 // parkOn parks msg, whose envelope is data, with reason and cause's text, under a savepoint of tx,
 // and records a parked repair answer's read (RecordParkedRead). A message parked once already keeps
 // its first row.
-func parkOn(ctx context.Context, tx pgx.Tx, msg Message, data []byte, reason string, cause error) error {
+func parkOn(ctx context.Context, tx pgx.Tx, msg Message, data []byte, result Result) (Result, error) {
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
-		return err
+		return result, err
 	}
 	defer func() { _ = savepoint.Rollback(ctx) }()
 	text := ""
-	if cause != nil {
-		text = cause.Error()
+	if result.Err != nil {
+		text = result.Err.Error()
 	}
 	if _, err := savepoint.Exec(ctx, `insert into ci_event_parked
 			(stream_epoch, stream_seq, kind, subject, delivery, reason, error, payload, published_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		on conflict (stream_epoch, stream_seq) do nothing`,
-		msg.StreamEpoch, int64(msg.StreamSeq), storable(msg.Kind), storable(msg.Subject), storable(msg.ID), reason,
+		msg.StreamEpoch, int64(msg.StreamSeq), storable(msg.Kind), storable(msg.Subject), storable(msg.ID), result.Parked,
 		storable(text), storable(string(data)), msg.PublishedAt); err != nil {
-		return fmt.Errorf("cievents: park the message at %d:%d as %s: %w", msg.StreamEpoch, msg.StreamSeq, reason, err)
+		return result, fmt.Errorf("cievents: park the message at %d:%d as %s: %w", msg.StreamEpoch, msg.StreamSeq, result.Parked, err)
 	}
 	if msg.Repair != nil && msg.Repair.IsRead() {
 		if err := RecordParkedRead(ctx, savepoint, msg); err != nil {
-			return fmt.Errorf("cievents: record the parked repair answer's read: %w", err)
+			return result, fmt.Errorf("cievents: record the parked repair answer's read: %w", err)
 		}
+		result.Applied = append(result.Applied, Applied{Repo: clean(msg.Repair.Repo), SHA: clean(msg.Repair.HeadSHA), evidenceChanged: true})
 	}
-	return savepoint.Commit(ctx)
+	return result, savepoint.Commit(ctx)
 }
 
 // storable is s as Postgres text takes it: no U+0000, which text refuses (SQLSTATE 22021), and

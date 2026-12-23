@@ -111,6 +111,7 @@ func applyCheckRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error)
 			return Applied{}, fmt.Errorf("cievents: store check run %d: %w", in.id, err)
 		}
 		if tag.RowsAffected() == 1 {
+			applied.evidenceChanged = !applied.Changed
 			return applied, nil
 		}
 	}

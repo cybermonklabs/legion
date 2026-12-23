@@ -99,6 +99,7 @@ func applyCheckSuite(ctx context.Context, tx pgx.Tx, msg Message) (Applied, erro
 			return Applied{}, fmt.Errorf("cievents: store check suite %d: %w", in.id, err)
 		}
 		if tag.RowsAffected() == 1 {
+			applied.evidenceChanged = !applied.Changed
 			return applied, nil
 		}
 	}

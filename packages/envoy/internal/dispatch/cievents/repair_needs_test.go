@@ -180,10 +180,8 @@ func TestAQuietHeadsOpenRunIsReadOnADoublingWaitAndGivesUpAt24Hours(t *testing.T
 	}
 }
 
-// oweHead owes the check states of the open pull request whose head the sha is and of the open
-// pull request whose former head it is: a gap at a former head changes that pull request's states
-// too. Mutant: the former heads left out (GVUP-4 gains nothing; fails).
-func TestOweHeadOwesThePullRequestsOfAHeadAndOfAFormerHead(t *testing.T) {
+// Receipt changes schedule both the current and former pull request heads.
+func TestMarkOwedOwesThePullRequestsOfAHeadAndOfAFormerHead(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	sha := headSHA(41)
@@ -193,11 +191,20 @@ func TestOweHeadOwesThePullRequestsOfAHeadAndOfAFormerHead(t *testing.T) {
 	w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 42, $2, 'open', 'GVUP-4')`, testRepo, headSHA(42))
 	w.formerHead(testRepo, 42, sha)
 	three, four := w.owed("GVUP-3"), w.owed("GVUP-4")
-	if err := oweHead(t.Context(), w.pool, testRepo, sha); err != nil {
+	ctx := t.Context()
+	tx, err := w.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := MarkOwed(ctx, tx, []Applied{{Repo: testRepo, SHA: sha, Changed: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if got3, got4 := w.owed("GVUP-3")-three, w.owed("GVUP-4")-four; got3 != 1 || got4 != 1 {
-		t.Fatalf("oweHead owed GVUP-3 %d and GVUP-4 %d times, want 1 and 1", got3, got4)
+		t.Fatalf("MarkOwed owed GVUP-3 %d and GVUP-4 %d times, want 1 and 1", got3, got4)
 	}
 }
 

@@ -40,7 +40,7 @@ func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result) 
 	for _, result := range results {
 		for _, applied := range result.Applied {
 			repo, window := windowRepoOf(c.window.Repos, applied.Repo)
-			if changed := (head{repo, applied.SHA}); applied.Changed && window && applied.SHA != "" && !slices.Contains(heads, changed) {
+			if changed := (head{repo, applied.SHA}); applied.EvidenceChanged() && window && applied.SHA != "" && !slices.Contains(heads, changed) {
 				heads = append(heads, changed)
 			}
 		}
@@ -72,11 +72,10 @@ func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cieve
 	if err != nil || len(numbers) == 0 {
 		return err
 	}
-	record, err := reader.Read(ctx, repo, sha)
+	record, view, err := readWindowRecord(ctx, pool, reader, repo, sha, w.VerdictAppID)
 	if err != nil || !record.Known {
 		return err
 	}
-	view := windowView(record, w.VerdictAppID)
 	var errs []error
 	for _, number := range numbers {
 		if err := w.recordPull(ctx, pool, repo, number, sha, view); err != nil {

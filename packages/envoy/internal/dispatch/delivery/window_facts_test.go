@@ -381,6 +381,7 @@ func recordWindowView(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 	t.Helper()
 	cieventstest.ServeForTest(t, pool)
 	view := windowViewOf(record)
+	view.Evidence = mustWindowEvidence(t, ctx, pool, head)
 	if len(statuses) > 0 {
 		view.MergeStatuses(statuses)
 	}

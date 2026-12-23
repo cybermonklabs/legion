@@ -223,6 +223,7 @@ type windowChecksSettlement struct {
 }
 
 func newWindowChecksSettlement(t *testing.T, pool *store.Pool, w windowChecksWriter, view cievents.WindowChecks, delayWrite bool) *windowChecksSettlement {
+	view.Evidence = mustWindowEvidence(t, t.Context(), pool, "head-7")
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	s := &windowChecksSettlement{t: t, pool: pool, writer: w, view: view, ctx: ctx, cancel: cancel,
 		reached: make(chan struct{}), release: make(chan bool, 1), done: make(chan struct{})}

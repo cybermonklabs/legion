@@ -109,6 +109,7 @@ func applyStatus(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 			if tag.RowsAffected() != 1 {
 				continue
 			}
+			applied.evidenceChanged = !applied.Changed
 		}
 		return applied, nil
 	}

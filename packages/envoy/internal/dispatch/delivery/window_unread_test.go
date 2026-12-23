@@ -131,6 +131,13 @@ func precedingChecksAnswerWrite(ctx context.Context, tx pgx.Tx, number int, head
 // Simulate an observation writer that does not name the version or unread-causes columns.
 // The database supplies the version and clears the event read's cause at commit.
 func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int, head string, in cievents.WindowChecks) error {
+	if in.Evidence == nil {
+		var err error
+		in.Evidence, err = readWindowEvidence(ctx, tx, "acme/widgets", head)
+		if err != nil {
+			return err
+		}
+	}
 	encoded, err := json.Marshal(in)
 	if err != nil {
 		return err
