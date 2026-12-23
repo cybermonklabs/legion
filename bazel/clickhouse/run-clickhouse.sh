@@ -5,6 +5,7 @@ runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?}}
 # svcinit gives each service a port that stays the same across restarts. Keep its data too.
 dir="${TEST_TMPDIR:?}/clickhouse-${CLICKHOUSE_HTTP_PORT:?}"
 export CLICKHOUSE_DATA="$dir/data/"
+export CLICKHOUSE_ACCESS="$dir/access/"
 export CLICKHOUSE_KEEPER_LOG="$dir/keeper/log"
 export CLICKHOUSE_KEEPER_SNAPSHOTS="$dir/keeper/snapshots"
 mkdir -p "$dir/config.d" "$dir/users.d"
@@ -29,6 +30,10 @@ else
   cat > "$dir/config.d/zz-service.xml" <<'XML'
 <clickhouse>
     <max_server_memory_usage replace="1" from_env="CLICKHOUSE_MEMORY"/>
+    <user_directories>
+        <users_xml><path>users.xml</path></users_xml>
+        <local_directory><path from_env="CLICKHOUSE_ACCESS"/></local_directory>
+    </user_directories>
     <keeper_server>
         <tcp_port replace="1" from_env="CLICKHOUSE_KEEPER_PORT"/>
         <log_storage_path replace="1" from_env="CLICKHOUSE_KEEPER_LOG"/>

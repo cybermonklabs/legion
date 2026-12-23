@@ -219,9 +219,11 @@ def service_data(services, data):
         for label in SERVICES[service].data:
             if held == None:
                 held = [str(native.package_relative_label(entry)) for entry in data]
+                # An inherited data attribute from native.existing_rule is a tuple.
+                data = list(data)
             if str(Label(label)) not in held:
                 held.append(str(Label(label)))
-                data = data + [label]
+                data.append(label)
     return data
 
 def service_test_tags(tags):

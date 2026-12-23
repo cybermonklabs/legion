@@ -212,9 +212,8 @@ CORPUS_MEASUREMENTS = [
 APPEND_COST = ["TestAnAppendWaitsAtMostOneFillBatchWithThePairStored"]
 
 # The board's read of the event store as a restricted member and its control
-# (legion_board_viewer_filter_test.go), which start the event store's ClickHouse, NATS server and
-# reader through telemetrytest: they run in api_board_telemetry_containers_test alone, which loads
-# those images, and api_test skips them.
+# (legion_board_viewer_filter_test.go). Only api_board_telemetry_containers_test
+# runs them and starts the event-store services.
 BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
     "TestTheBoardWithoutTheViewersFilterShowsTheHiddenProjectsNumbers",
