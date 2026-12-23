@@ -444,6 +444,7 @@ describe("dispatch issue-update closes with a reason", () => {
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(`ISSUE_CHECKS_CHANGED: ${message}`);
     expect(stdout).toContain("The reason was posted; the issue stayed open");
+    expect(stdout).toContain("Retrying this call posts its reason again");
     expect(stdout).toContain("Recipients: nobody.");
   }, 30_000);
 
@@ -455,7 +456,11 @@ describe("dispatch issue-update closes with a reason", () => {
     "a final PATCH refused with %i %s reports the posted reason and its recipients",
     async (status, refusal, message) => {
       patchAnswer = { status, body: { code: refusal, error: message } };
-      noteRecipients = dryRun.body.write_recipients;
+      noteRecipients = {
+        known: true,
+        items: [{ kind: "session", id: "ses-9", state: "routed" }],
+        event_ids: [7],
+      };
 
       const { code, stdout } = await run(close);
 
@@ -471,7 +476,12 @@ describe("dispatch issue-update closes with a reason", () => {
       expect(code, stdout).toBe(1);
       expect(stdout).toContain(`${refusal}: ${message}`);
       expect(stdout).toContain("The reason was posted; the issue stayed open");
-      expect(stdout).toContain("Recipients: nobody.");
+      expect(stdout).toContain(
+        status === 409
+          ? "Retrying this call posts its reason again, so fix what refused the close, then retry with a reason"
+          : "Retrying this call posts its reason again, so retry with a reason"
+      );
+      expect(stdout).toContain("Recipients: session:ses-9 (routed).");
     },
     30_000
   );
@@ -502,6 +512,7 @@ describe("dispatch issue-update closes with a reason", () => {
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(`ISSUE_CHECKS_NOT_PASSING: ${message}`);
     expect(stdout).toContain("The reason was posted; the issue stayed open");
+    expect(stdout).toContain("Retrying this call posts its reason again");
     expect(stdout).toContain("Recipients: nobody.");
   });
 });

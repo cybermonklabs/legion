@@ -1,4 +1,4 @@
-# INFRA-4843 t-done-clients: compare against the parent branch's d1c963bd.
+# Compare against the parent branch's d1c963bd.
 # Guards: the keyed-write ISSUE_CHECKS_CHANGED and ordinary 503 retry rows pass on the base.
 # The header's 409 rows and board's 409 row guard server-message rendering. Removing
 # refusedLine's server message or moveFailure's server message, respectively, makes them fail.
@@ -13,6 +13,10 @@ bun packages/envoy-client a\sclose\swhose\slink\schange\sthe\sdry\srun\srefuses\
 bun packages/envoy-client a\splain\sclose\swhose\sdry\srun\spasses packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
 bun packages/envoy-client a\splain\sclose\swhose\sdry\srun\sanswers\sPARENT_STATUS_CONFLICT packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
 bun packages/envoy-client a\sclose\swhose\sfinal\sPATCH\sDispatch\skeeps\sanswering\s503\sISSUE_CHECKS_CHANGED packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
+bun packages/envoy-client a\sfinal\sPATCH\srefused\swith\s409\sISSUE_CHECKS_NOT_PASSING packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
+bun packages/envoy-client a\sfinal\sPATCH\srefused\swith\s409\sISSUE_CLOSE_BASIS_CHANGED packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
+bun packages/envoy-client a\sfinal\sPATCH\srefused\swith\s503\sISSUE_CHECKS_UNREADABLE packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
+bun packages/envoy-client an\sinclude-children\sclose\srefused\safter\spreview packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
 cmd packages/dispatch keyed-unreadable-refusal packages/dispatch/web/src/features/writes/keyed-write.test.ts -- bun run test:web web/src/features/writes/keyed-write.test.ts -t ISSUE_CHECKS_UNREADABLE
 cmd packages/dispatch header-unreadable-refusal packages/dispatch/web/src/features/issue/IssueHeader.test.tsx -- bun run test:web web/src/features/issue/IssueHeader.test.tsx -t ISSUE_CHECKS_UNREADABLE
 cmd packages/dispatch board-unreadable-refusal packages/dispatch/web/src/features/project/IssueBoard.test.tsx -- bun run test:web web/src/features/project/IssueBoard.test.tsx -t ISSUE_CHECKS_UNREADABLE

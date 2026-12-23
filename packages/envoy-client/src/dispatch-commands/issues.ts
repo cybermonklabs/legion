@@ -368,6 +368,8 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const closeBasis = {
     ...defined("external_links", sentLinks),
     ...defined("repo", repo === "" ? null : repo),
+    // The server clears a parent on null and refuses a blank key. Unlike the going catalogue,
+    // the CLI also accepts an empty --parent as a request to clear it.
     ...defined("parent", parent === "" ? null : parent),
   };
   if (reason !== undefined) await checkStatusChange(context, options, closeBasis);

@@ -1958,7 +1958,6 @@ The release is available.
       `/api/v1/issues/${target.key}`,
       `/api/v1/issues/${member.key}`,
     ]);
-    // Capture the real refusal from the preview, or from the final PATCH on the old client.
     const refused = page.waitForResponse((response) => {
       const path = new URL(response.url()).pathname;
       const method = response.request().method();
@@ -1972,7 +1971,6 @@ The release is available.
     const answer: DispatchServiceErrorShape = await response.json();
     expect(answer.code).toBe(ISSUE_CHECKS_NOT_PASSING);
     expect(answer.error).toContain("release");
-    // Check persisted state before the notice, so the old client fails for moving the member.
     expect((await getIssue(member.key)).parent).toBe(source.key);
     expect((await getIssue(target.key)).status).toBe(target.status);
     expect((await getIssue(source.key)).status).toBe(source.status);
