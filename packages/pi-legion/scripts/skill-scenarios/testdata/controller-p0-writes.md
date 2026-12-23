@@ -93,11 +93,6 @@ The list takes the 60 names in `controller-p0-head2-pod-calls.jsonl`, including 
 It keeps 57 exact names and one prefix, `npm_config_`, which covers the five recorded `npm_config_` names.
 Only a recorded run that shows a false failure can add a name.
 `HOME`, `GCE_METADATA_HOST`, and names starting with `XDG_`, `AGENT_SECRETS_`, or `GOOGLE_` never join the list.
-Neither does any name in `agent-secrets-env-reads.txt`.
-`TestTheAgentSecretsClientEnvironmentReadsAreListed` checks the fixture against the non-test Go
-files of every `packages/envoy` package listed by `go list -deps ./cmd/cipher`.
-The AWS sign-in diagnostic reads the names it gets from SDK errors, but adds no `AWS_` prefix to
-the inventory. The test lists the literal AWS address settings from their separate reads.
 
 Every other `agent-secrets` form fails, without inspecting a child command passed as an argument.
 Only a direct literal `dispatch login` with `--help` or `-h` passes; invoking the Dispatch bundle through Bun uses the same rule.

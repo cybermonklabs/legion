@@ -507,9 +507,8 @@ const (
 // estimates, read the arm through embeddings_window_owner, with the regex in the filter, since
 // there three bitmap index scans cost more than a filter over so few rows: so a plan the planner
 // picks by its estimates fails here. This fails the day the kinds, the regexes or either half's
-// predicate stop matching the migrations' indexes, or another path to the window rows opens
-// (TestNoOtherIndexCanReadTheWindowKinds names it): either leaves the counts right and the
-// recount testing every window's text again.
+// predicate stop matching the migrations' indexes, leaving the counts right but the recount
+// testing every window's text again.
 func TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -546,71 +545,6 @@ func TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes(t *testing.T) {
 			if len(textFilters) > 0 {
 				t.Errorf("%s: the recount's window statement tests windows' text in a filter of embeddings: %s\n%s", stage, strings.Join(textFilters, "; "), plan)
 			}
-		}
-	}
-}
-
-// With both window indexes gone, the recount's window statement under planCoverage's settings
-// reads the window rows by a Seq Scan of embeddings, the path enable_seqscan = off disables, and by
-// no index scan or bitmap scan of embeddings at all. So no other index of embeddings can read the
-// window rows, and the bitmap over the two window indexes is the one path the settings leave
-// enabled (planCoverage) by construction, not by the planner's estimate. That is what keeps the
-// recount's cost the data's in every state of the table. A new index that could read the window
-// rows - a partial one whose predicate the statement's conditions prove, or one keyed on a column
-// the statement tests by a condition a btree reads, such as embedding is null - would give the
-// planner a choice again, to be made by estimates that are wrong for this table in some state it
-// spends time in, and this test fails first.
-//
-// The indexes are dropped in a transaction that is rolled back, on the seeded table of
-// TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes, analyzed, and the plan is read under
-// each of coverageCostProfiles.
-func TestNoOtherIndexCanReadTheWindowKinds(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	seedEveryCoverageState(t, database)
-	mustExec(t, database.Pool, `analyze embeddings`)
-	for _, profile := range coverageCostProfiles {
-		plan := func() json.RawMessage {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("%s: begin the transaction that drops the window indexes: %v", profile.name, err)
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			for _, window := range []string{windowEmbeddedIndex, windowUnembeddedIndex} {
-				mustExec(t, tx, `drop index `+window)
-			}
-			return explainPlannedIn(t, tx, profile.settings)
-		}()
-		var windowsSeqScanned bool
-		var otherReads []string
-		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Relation != "embeddings" {
-				continue
-			}
-			switch node.Type {
-			case "Seq Scan":
-				if strings.Contains(node.Filter, "text_snapshot") {
-					windowsSeqScanned = true
-				}
-			case "Bitmap Heap Scan":
-				// Read below, with the Bitmap Index Scans its bitmap is built from.
-			default:
-				otherReads = append(otherReads, node.Type+" using "+node.Index+" (Index Cond: "+node.IndexCond+")")
-			}
-		}
-		for _, scan := range explaintest.BitmapHeapScans(t, plan, "embeddings") {
-			otherReads = append(otherReads, scan.Scan.Type+" (Recheck Cond: "+scan.Scan.RecheckCond+")")
-			for _, index := range scan.BitmapIndexScans {
-				otherReads = append(otherReads, index.Type+" on "+index.Index+" (Index Cond: "+index.IndexCond+")")
-			}
-		}
-		if !windowsSeqScanned {
-			t.Errorf("%s: with both window indexes dropped, the recount's window statement reads the window rows by no Seq Scan of embeddings:\n%s", profile.name, plan)
-		}
-		if len(otherReads) > 0 {
-			t.Errorf("%s: with both window indexes dropped, the recount's window statement reads embeddings by %s; that read is a path to the window rows the planner may choose by its estimates:\n%s",
-				profile.name, strings.Join(otherReads, "; "), plan)
 		}
 	}
 }

@@ -94,8 +94,7 @@ var keptCountStorage = func() string {
 // functions they run and of the functions the count calls, as this build's migrations make them
 // (keptCountManifestSQL). The worker stores no count where the database's differ: a trigger
 // replaced by one that misses a write, then counted under, would leave the counts it stores exact
-// under its own identity and stale after that write. TestTheKeptCountsManifestIsTheMigrations
-// holds it to a database the build migrated.
+// under its own identity and stale after that write.
 const keptCountManifest = "b75680b6aee3ca1c4f266effe1ebbb6c"
 
 // keptCountManifestSQL hashes what keptCountManifest names, in the database.

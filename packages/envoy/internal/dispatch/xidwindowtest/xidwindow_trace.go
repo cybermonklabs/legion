@@ -99,17 +99,13 @@ func startXidTrace() (*xidTrace, error) {
 		xidMappedBeforeTrace.Store(nil)
 		return nil, err
 	}
-	if x.baseTime, x.baseMono, err = xidTieClocks(xidMonotonic, xidTraceNow); err != nil {
+	if x.baseTime, x.baseMono, err = xidTieClocks(xidMonotonic, time.Now); err != nil {
 		x.stop()
 		return nil, err
 	}
 	x.warm()
 	return x, nil
 }
-
-// xidTraceNow reads the process's clock for the trace's calibration (xidTieClocks). A variable, so
-// that the test of a stall in the calibration can plant one.
-var xidTraceNow = time.Now
 
 // xidMonotonic reads the system's monotonic clock, the one the trace's clock is tied to.
 func xidMonotonic() (int64, error) {

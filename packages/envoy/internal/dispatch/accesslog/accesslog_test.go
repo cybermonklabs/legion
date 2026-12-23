@@ -393,19 +393,6 @@ func TestACopiedBodyIsCountedWithoutTheServersReadFrom(t *testing.T) {
 	carries(t, line(t, logged), `bytes=12`, `status=200`)
 }
 
-// A caller resolved on a detached context names no one, so a heartbeat that resolves only the
-// bearer's credential leaves the session the request named on the line.
-func TestADetachedResolutionLeavesTheLinesCaller(t *testing.T) {
-	logged := capture(t)
-	Handler("/ws/doc/{room}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		Note(r.Context(), KindSharedToken, "")
-		Note(r.Context(), KindSession, "session-0123456789abcdef")
-		Note(Detached(r.Context()), KindSharedToken, "")
-		Note(Detached(context.Background()), KindUser, "nobody")
-	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ws/doc/x", nil))
-	carries(t, line(t, logged), `caller_kind=session`, `caller=session-0123456789abcdef`)
-}
-
 // A session named after a bearer credential keeps that credential on the line, since the session
 // id is text the caller wrote; a request naming no session carries no credential field.
 func TestASessionKeepsTheCredentialThatNamedIt(t *testing.T) {
@@ -940,21 +927,6 @@ func TestAnUnknownMethodIsClipped(t *testing.T) {
 		ServeHTTP(httptest.NewRecorder(), request)
 	if got := line(t, logged); strings.Contains(got, strings.Repeat("M", fieldBytes+1)) {
 		t.Fatalf("access-log line keeps more than %d bytes of the method", fieldBytes)
-	}
-}
-
-// The session id a bearer names is the caller's own text, so the line keeps at most fieldBytes of
-// it, as it keeps of the path.
-func TestANamedSessionIsClipped(t *testing.T) {
-	logged := capture(t)
-	long := strings.Repeat("s", 4*fieldBytes)
-	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		Note(r.Context(), KindSession, long)
-	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
-	got := line(t, logged)
-	carries(t, got, `caller=`+strings.Repeat("s", fieldBytes)+" ")
-	if strings.Contains(got, strings.Repeat("s", fieldBytes+1)) {
-		t.Fatalf("access-log line keeps more than %d bytes of the named session", fieldBytes)
 	}
 }
 

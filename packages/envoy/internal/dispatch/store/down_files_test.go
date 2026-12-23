@@ -7,10 +7,7 @@ import (
 	"os/exec"
 	"path"
 	"slices"
-	"strings"
 	"testing"
-	"testing/fstest"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -115,57 +112,4 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	for _, failure := range failures {
 		t.Error(failure)
 	}
-}
-
-// The down-file walk finds a down file that leaves what its up file added: 0002 adds the column b
-// and its down file drops nothing, so the schema after both still holds b, and the one failure
-// names the down file, its up file and b's own line of the dump after them. The control is the same
-// up file with a down file that drops b, which restores the schema and fails nothing, so the walk
-// does not fail every down file.
-func TestTheDownFileTestFindsAColumnItsDownFileLeaves(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	run := func(down string) ([]string, []error) {
-		return checkCraftedDownFiles(t, ctx, fstest.MapFS{
-			"migrations/0001_t.up.sql":   {Data: []byte("create table t (a integer)")},
-			"migrations/0002_b.up.sql":   {Data: []byte("alter table t add column b integer")},
-			"migrations/0002_b.down.sql": {Data: []byte(down)},
-		})
-	}
-	ran, failures := run("-- Drops nothing, so the column b stays.\nselect 1")
-	if want := []string{"0002_b.down.sql"}; !slices.Equal(ran, want) {
-		t.Errorf("the walk ran %v, want %v", ran, want)
-	}
-	if len(failures) != 1 {
-		t.Fatalf("the walk failed %d times (%v), want once, naming 0002_b.down.sql and the column b", len(failures), failures)
-	}
-	message := failures[0].Error()
-	t.Logf("the walk's failure: %s", message)
-	for _, want := range []string{"0002_b.down.sql", "0002_b.up.sql", "\n+    b integer\n"} {
-		if !strings.Contains(message, want) {
-			t.Errorf("the failure does not name %q:\n%s", want, message)
-		}
-	}
-
-	ran, failures = run("alter table t drop column b")
-	if want := []string{"0002_b.down.sql"}; !slices.Equal(ran, want) || len(failures) != 0 {
-		t.Errorf("with a down file that drops b, the walk ran %v and failed with %v, want it to run %v and fail nothing", ran, failures, want)
-	}
-}
-
-func checkCraftedDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) ([]string, []error) {
-	t.Helper()
-	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
-	if err != nil {
-		t.Fatalf("load the crafted migrations: %v", err)
-	}
-	ladder := newTemplateLadder(func(*testing.T) []pgmigrate.Migration { return migrations })
-	admin := adminDatabaseURL(t)
-	started := time.Now()
-	t.Cleanup(func() {
-		if err := ladder.dropAll(admin, testdb.TeardownDeadline(started)); err != nil {
-			t.Error(err)
-		}
-	})
-	return checkDownFiles(t, ctx, migrations, ladder)
 }

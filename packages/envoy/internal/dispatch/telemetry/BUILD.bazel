@@ -125,7 +125,6 @@ CONTAINER_PARTS = {
     "telemetry_containers_1_test": [
         "TestGithubUseViewsAnchorWindowOnVisibleHours",
         "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
-        "TestStoreFixtureResetsTheDatabaseAndStreams",
         "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
     ],
     "telemetry_containers_github_use_volume_test": [

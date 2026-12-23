@@ -6,10 +6,8 @@
 // author under (VisibilityFor), and the rules a test holds a refusal's words to: each name a word
 // of its own (NamesAsAWord), and each after the one before it (NamesInOrder). It is an ordinary
 // package rather than a _test.go file because Go cannot share test-only code across packages, and
-// it imports nothing of graphstore, so graphstore's own tests can import it: graphstore's
-// TestGraphstoretestBaseAttributesAreTheStoresOwn holds the copy of the base attributes kept here
-// to graphstore's set. What a test seeds through the store's own writers, which imports
-// graphstore, is graphseedtest's.
+// it imports nothing of graphstore, so graphstore's own tests can import it. What a test seeds
+// through the store's own writers, which imports graphstore, is graphseedtest's.
 package graphstoretest
 
 import (
@@ -18,9 +16,8 @@ import (
 )
 
 // BaseAttributes is the tuple kind of every base attribute, a fresh slice for each caller: a copy
-// of the set graphstore.IsBaseAttribute reads, which graphstore's
-// TestGraphstoretestBaseAttributesAreTheStoresOwn holds equal to it, element for element. No other
-// attribute's values may be stored under one of these kinds: a value tuple of one of them out of a
+// of the set graphstore.IsBaseAttribute reads. No other attribute's values may be stored under
+// one of these kinds: a value tuple of one of them out of a
 // node reads as that node's own visibility, state, project or parties, whoever wrote it, so an
 // attribute a type declares under one of these names is stored under another name
 // (pmdoc/schemanodes.StoreName).

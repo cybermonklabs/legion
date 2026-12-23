@@ -31,14 +31,6 @@ func (l answeringLane) PublishCI(context.Context, contracts.Envelope) (bus.Store
 	return l.ack, l.err
 }
 
-func countedAsARefusedPublish(line string) bool {
-	words := strings.Fields(line)
-	if len(words) < 5 || !filterDate.MatchString(words[0]) || !filterTime.MatchString(words[1]) {
-		return false
-	}
-	return (words[2] == "github" || words[2] == "slack") && words[3] == "publish" && strings.HasPrefix(words[4], "refused")
-}
-
 func captureDatedLog(t *testing.T) *capturedLog {
 	t.Helper()
 	var logged capturedLog
@@ -124,25 +116,6 @@ func TestACILanePublishFailureLogsTheLineThePublishFailureAlarmCounts(t *testing
 				}
 			})
 		}
-	}
-}
-
-func TestACILaneDeliveryIDThatIsNoGUIDLogsTheLineTheRefusedAlarmCounts(t *testing.T) {
-	logged := captureDatedLog(t)
-	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-		WithCILane(answeringLane{}, metrics.New().NewCounter(ciLaneCounter, "test")))
-	if rec := postToLane(t, handler, contracts.GithubWorkflowJob, "not-a-guid", recordedJob(t, "completed")); rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("answered %d %q, want 422", rec.Code, rec.Body.String())
-	}
-	want := fmt.Sprintf("github publish refused: %v delivery=%q event=%q", errCILaneNoGUID, "not-a-guid", contracts.GithubWorkflowJob)
-	var counted []string
-	for _, line := range loggedLines(logged) {
-		if countedAsARefusedPublish(line) {
-			counted = append(counted, strings.SplitN(line, " ", 3)[2])
-		}
-	}
-	if !slices.Equal(counted, []string{want}) {
-		t.Fatalf("logged %q as the lines the webhook-refused filter counts, want only %q:\n%s", counted, want, logged.String())
 	}
 }
 

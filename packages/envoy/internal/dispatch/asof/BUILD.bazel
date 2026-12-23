@@ -39,9 +39,7 @@ go_test(
         "shadows_test.go",
         "undated_writes_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-    ],
+    data = glob(["testdata/**"]),
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [

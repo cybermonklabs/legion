@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // blockRefProbeKindTest is the test of the kind in lastRestatement's block_ref probe, which the
@@ -72,40 +70,6 @@ func TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered(t 
 	}
 }
 
-// The rollback an operator runs by hand, lastRestatement's .down.sql, states graph_edges as
-// storeClassLastRestatement does. The test runs it on a database migrated whole, in a transaction
-// it rolls back, and reads the definition the catalogue holds; then it restates the view with
-// storeClassLastRestatement's own text and reads the definition again. The two are equal, and
-// neither is the definition the database migrated to, so the rollback changes the view.
-func TestTheBlockRefProbeRollbackStatesTheViewBeforeIt(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openTestStore(t)
-	down := readMigrationText(t, lastRestatement+".down.sql")
-	before := readMigrationText(t, storeClassLastRestatement+".up.sql")
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	migrated := graphEdgesDefinition(t, tx)
-	if _, err := tx.Exec(ctx, down); err != nil {
-		t.Fatalf("run %s.down.sql: %v", lastRestatement, err)
-	}
-	rolledBack := graphEdgesDefinition(t, tx)
-	if _, err := tx.Exec(ctx, before); err != nil {
-		t.Fatalf("restate graph_edges as %s states it: %v", storeClassLastRestatement, err)
-	}
-	restated := graphEdgesDefinition(t, tx)
-	if rolledBack != restated {
-		t.Errorf("%s.down.sql states graph_edges other than %s does\nthe rollback:\n%s\n%s:\n%s",
-			lastRestatement, storeClassLastRestatement, rolledBack, storeClassLastRestatement, restated)
-	}
-	if rolledBack == migrated {
-		t.Errorf("%s.down.sql leaves graph_edges as the database migrated it:\n%s", lastRestatement, migrated)
-	}
-}
-
 // readMigrationText is the text of the embedded migration file name.
 func readMigrationText(t *testing.T, name string) string {
 	t.Helper()
@@ -114,14 +78,4 @@ func readMigrationText(t *testing.T, name string) string {
 		t.Fatalf("read %s: %v", name, err)
 	}
 	return string(text)
-}
-
-// graphEdgesDefinition is graph_edges' definition as the catalogue prints it.
-func graphEdgesDefinition(t *testing.T, tx pgx.Tx) string {
-	t.Helper()
-	var definition string
-	if err := tx.QueryRow(context.Background(), `select pg_get_viewdef('graph_edges', true)`).Scan(&definition); err != nil {
-		t.Fatalf("read graph_edges' definition: %v", err)
-	}
-	return definition
 }

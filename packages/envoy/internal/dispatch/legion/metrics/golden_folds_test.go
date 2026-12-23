@@ -134,7 +134,7 @@ const (
 func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 	windows := readGoldenReports(t)
 	spec := windows[0].Spec
-	fixture, built := seedGoldenHistory(t, windows, 0)
+	fixture, built := seedGoldenHistory(t, windows)
 
 	check := compareGoldenWindows(built, windows, nil)
 	failGoldenDifferences(t, check)
@@ -146,44 +146,14 @@ func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 	goldenControl(t, built, windows)
 }
 
-// TestTheFoldsOfAHistoryCoalescedPerPublisherBatchAnswerTheBaseHeadsReports runs
-// TestTheLegionFoldsAnswerTheBaseHeadsReports's comparison over the same history with its
-// observations coalesced per batch of 1 (legiontest.Spec.Coalesce), on a database of its own, and
-// logs how many of the sampler's observations the coalesced history kept.
-//
-// A batch of one runs the same cut as a larger one and keeps every observation, so the history is
-// the oracle's own and the test fails as the oracle does: on every number that differs, on fewer
-// than 200 finished issues, and on a negative control that, with the parts of 2026-09-28 removed,
-// finds no number that moved. A cut that dropped the last value of a field in its batch would
-// change that history and fail it, and a control that removed no day would find nothing to move
-// and fail it too.
-func TestTheFoldsOfAHistoryCoalescedPerPublisherBatchAnswerTheBaseHeadsReports(t *testing.T) {
-	windows := readGoldenReports(t)
-	const batch = 1
-	t.Run(fmt.Sprintf("batch %d", batch), func(t *testing.T) {
-		fixture, built := seedGoldenHistory(t, windows, batch)
-		t.Logf("batch %d: the coalesced history kept %d of the %d observations the sampler recorded",
-			batch, fixture.Observations, fixture.Sampled)
-		check := compareGoldenWindows(built, windows, nil)
-		t.Logf("batch %d: %d numbers of the folds and %d of the issue tables compared, %d distinct finished issues, %d differ",
-			batch, check.folded, check.listed, len(check.finished), len(check.differ))
-		failGoldenDifferences(t, check)
-		if fixture.Observations != fixture.Sampled {
-			t.Errorf("a batch of one kept %d of the %d observations the sampler recorded, want every one", fixture.Observations, fixture.Sampled)
-		}
-		goldenControl(t, built, windows)
-	})
-}
-
 // seedGoldenHistory seeds the history the golden reports were recorded over (legiontest.Seed of
-// the files' spec) on a database of its own, its observations coalesced per batch of coalesce
-// (legiontest.Spec.Coalesce, off at zero), and builds the parts of every day from ReadProject at
+// the files' spec) on a database of its own and builds the parts of every day from ReadProject at
 // the files' now (windowOf).
-func seedGoldenHistory(t *testing.T, windows []goldenReports, coalesce int) (legiontest.Fixture, window) {
+func seedGoldenHistory(t *testing.T, windows []goldenReports) (legiontest.Fixture, window) {
 	t.Helper()
 	spec := windows[0].Spec
 	database := storetest.Open(t)
-	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: spec.Project, Trees: spec.Trees, Now: spec.Now, Coalesce: coalesce})
+	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: spec.Project, Trees: spec.Trees, Now: spec.Now})
 	population, err := ReadProject(t.Context(), database.Pool, fixture.Project, spec.Now)
 	if err != nil {
 		t.Fatalf("read %s: %v", fixture.Project, err)

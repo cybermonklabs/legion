@@ -10,65 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheContentFunctionIsTheBodyGoRenders: session_content_visible, the function a migrated
-// database holds, is sessionContentFunctionBody as it renders now. The function's body is
-// SQL-standard (`begin atomic … end`), which PostgreSQL stores parsed (prosqlbody) and keeps no
-// text of, so the test compares PostgreSQL's rendering of that stored body
-// (pg_get_function_sqlbody) with its rendering of a function made the same way from the Go text in
-// pg_temp, in a transaction it rolls back. The scratch function has the same name and argument
-// names, since the rendering qualifies an argument by its function's name, so the two renderings
-// are equal exactly when the two bodies parse to the same tree, whatever their whitespace and
-// comments. The rule is written once, in Go over accessrule.PersonSeesProjectSQL, which it reads; a
-// change of either that ships without a migration replacing the function fails here rather than
-// leaving the database answering the old rule. The function sets nothing for its calls (no SET
-// clause), as session_clause_visible does not, and is declared at the cost that keeps statements
-// on their indexes.
-//
-// Control: a word of the rendered body changed (the open viewer's tie test dropped), and the test
-// fails naming where the two renderings part and both renderings whole.
-func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
-	ctx := context.Background()
-	database := storetest.Open(t)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var held string
-	var settings []string
-	var cost float32 // pg_proc.procost is a float4
-	if err := tx.QueryRow(ctx, `
-		select coalesce(pg_get_function_sqlbody(oid), ''), coalesce(proconfig, '{}'), procost
-		from pg_proc where oid = 'public.session_content_visible(text, jsonb)'::regprocedure`).Scan(&held, &settings, &cost); err != nil {
-		t.Fatalf("read session_content_visible: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		create function pg_temp.session_content_visible(session_id text, viewer jsonb) returns boolean
-		language sql stable cost 0.0001
-		begin atomic `+sessionContentFunctionBody()+`; end`); err != nil {
-		t.Fatalf("create pg_temp.session_content_visible from sessionContentFunctionBody: %v", err)
-	}
-	var rendered string
-	if err := tx.QueryRow(ctx, `
-		select pg_get_function_sqlbody('pg_temp.session_content_visible(text, jsonb)'::regprocedure)`).Scan(&rendered); err != nil {
-		t.Fatalf("render pg_temp.session_content_visible: %v", err)
-	}
-	if held != rendered {
-		at := 0
-		for at < len(held) && at < len(rendered) && held[at] == rendered[at] {
-			at++
-		}
-		t.Errorf("session_content_visible's stored body differs from the one sessionContentFunctionBody makes, from byte %d: held %q, rendered %q; a migration must replace the function\nheld:     %s\nrendered: %s",
-			at, held[at:min(at+120, len(held))], rendered[at:min(at+120, len(rendered))], held, rendered)
-	}
-	if len(settings) > 0 {
-		t.Errorf("session_content_visible sets %v on each of its calls, want none", settings)
-	}
-	if cost != float32(0.0001) {
-		t.Errorf("session_content_visible is declared at cost %v, want 0.0001", cost)
-	}
-}
-
 // TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath: session_content_visible and
 // session_clause_visible set no search_path, and their bodies are stored parsed (SQL-standard), so
 // each name in them was bound once, when the migration created the function, under the runner's

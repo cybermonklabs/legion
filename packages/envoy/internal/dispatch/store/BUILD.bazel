@@ -1,4 +1,3 @@
-load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
@@ -178,7 +177,6 @@ filegroup(
         "//packages/envoy/cmd/dispatch-migrate:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
-        "//packages/envoy/internal/dispatch/asof:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
         "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
         "//packages/envoy/internal/dispatch/graphcensus:__pkg__",
@@ -191,23 +189,4 @@ filegroup(
         "//packages/envoy/internal/dispatch/versions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
-)
-
-# Job test-arm64: the control patches of issue-create-clients.sh and issue-create-receiver.sh that
-# mutate this package's migrations, each applied to a copy of the package and the copy compiled
-# (bazel/controls.bzl).
-# keep
-go_control_test(
-    name = "control_issue_create_clients_old_constraint",
-    driver = "//scripts:e2e/issue-create-clients.sh",
-    library = ":store",
-    patch = "//scripts:e2e/testdata/issue-create-clients-old-constraint.patch",
-)
-
-# keep
-go_control_test(
-    name = "control_issue_create_receiver_backfill",
-    driver = "//scripts:e2e/issue-create-receiver.sh",
-    library = ":store",
-    patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
 )

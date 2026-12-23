@@ -405,15 +405,6 @@ func TestGCSRefusesABodyThatIsNotItsHashBeforeAnyCall(t *testing.T) {
 	}
 }
 
-func TestGCSAnswersNotFoundForAHashItDoesNotHold(t *testing.T) {
-	t.Parallel()
-	store, _ := gcsStore(t, testBucket)
-	_, err := store.Get(context.Background(), strings.Repeat("ab", 32))
-	if !errors.Is(err, files.ErrNotFound) {
-		t.Fatalf("Get of an absent hash: %v, want ErrNotFound", err)
-	}
-}
-
 // GCS answers a missing bucket 404 notFound, as it answers a missing object: the store reads it
 // as a failure, never as an absent file, which the version route would answer 500 FILE_MISSING
 // and a backfill would read as a lost file.

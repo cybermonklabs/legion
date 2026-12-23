@@ -40,7 +40,6 @@ go_test(
         "hold_token_test.go",
         "marked_log_helpers_test.go",
         "on_nil_clock_test.go",
-        "repair_waits_test.go",
         "run_leased_fired_test.go",
         "run_leased_period_test.go",
         "run_leased_wall_step_test.go",
@@ -59,8 +58,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/dispatch/architecture",
-        "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/logtest",

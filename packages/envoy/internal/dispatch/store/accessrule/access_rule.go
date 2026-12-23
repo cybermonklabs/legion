@@ -15,16 +15,14 @@ import (
 // rule (access: the package comment), written in a leaf package of its own because
 // RecordReachedProjects reads it too, and a leaf holds the rule and that function without the
 // access package's dependencies. It starts with the access package's marker and its own
-// name (access.Marker), as every fragment of that package does
-// (access.TestEverySQLFragmentStartsWithTheMarker).
+// name (access.Marker), as every fragment of that package does.
 func PersonSeesProjectSQL(personExpr, memberExpr, projectAlias string) string {
 	return PersonSeesProjectSQLIn("", personExpr, memberExpr, projectAlias)
 }
 
 // PersonSeesProjectSQLIn is PersonSeesProjectSQL with every table it reads named under schema: ""
 // in a statement, which names its tables as the rest of the statement does, and "public." in a
-// function's body (access: sessionContentFunctionBody, projectMadePrivateFunctionBody), which sets
-// no search_path and so names each table by its schema.
+// function's body, which sets no search_path and so names each table by its schema.
 func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string) string {
 	return fmt.Sprintf(`/* project access: PersonSeesProjectSQL */ (%[3]s.owner = %[1]s
 		or exists (

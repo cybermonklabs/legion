@@ -445,12 +445,6 @@ exports_files(
 )
 
 # keep
-exports_files(
-    ["scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt"],
-    visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
-)
-
-# keep
 sh_binary(
     name = "gofmt_skill_scenarios_command",
     srcs = ["//bazel/go:gofmt-check.sh"],

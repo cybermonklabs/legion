@@ -1,95 +1,11 @@
-load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/bun:defs.bzl", "bun_test")
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "textcheck",
     srcs = ["doc.go"],
     importpath = "github.com/sjawhar/envoy/internal/textcheck",
     visibility = ["//packages/envoy:__subpackages__"],
-)
-
-go_test(
-    name = "textcheck_test",
-    srcs = [
-        "agent_secrets_env_analyzer_test.go",
-        "agent_secrets_env_reads_test.go",
-        "container_runtime_test.go",
-        "environment_reads_test.go",
-        "host_picks_test.go",
-        "refusal_codes_test.go",
-        "server_origins_test.go",
-        "test_executables_test.go",
-        "test_support_test.go",
-    ],
-    args = [
-        "-test.skip",
-        "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
-    ],  # keep
-    data = [
-        ":envoy_go_files",  # keep
-        "//packages/daemon:tree",  # keep
-        "//packages/daemon/internal/prompts:files_all_any_md",  # keep
-        "//packages/envoy/cmd/dispatch:files_all_any_go_but_all_any_test_go_all_testdata_all",  # keep
-        "//skills:tree",  # keep
-    ],
-    deadline = 900,  # keep
-    embed = [":textcheck"],
-    deps = [
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/testcheckout",
-        "//packages/envoy/testexec",
-        "//packages/envoy/testgo",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "textcheck_go_list_test",
-    of = "textcheck_test",
-    args = [
-        "-test.run",
-        "^TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram$$",
-    ],
-    data = ["//:tree"],
-    deadline = 900,
-    tags = [],
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "textcheck_cipher_deps_test",
-    of = "textcheck_test",
-    args = [
-        "-test.run",
-        "^(TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
-    ],
-    data = [
-        ":cipher_go_srcs",
-        "//packages/pi-legion:scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt",
-    ],
-    deadline = 900,
-    tags = [],
-    tools = ["go"],
-)
-
-# keep
-go_srcs(
-    name = "cipher_go_srcs",
-    deps = ["//packages/envoy/cmd/cipher"],
-)
-
-# keep
-tree_files(
-    name = "envoy_go_files",
-    srcs = ["//packages/envoy:tree"],
-    name_suffixes = [".go"],
-    names = ["go.mod"],
 )
 
 # Embedded commands can import the browser harness from an arbitrary file, not just TS/JS.

@@ -34,10 +34,9 @@ type xidPoll struct {
 // that judges no window, only the statements its operation ran, records them with Record, which
 // claims none of this.
 //
-// A run that sets XidRequireGapsEnv and cannot judge gaps fails here, naming why
-// (xidUnjudgedGapsProblem, as RequireXidGapJudgment fails), instead of judging the window's shape
-// alone; and a run that judges gaps fails here if an execution trace is already running, since the
-// rig takes one of its own.
+// A run that sets XidRequireGapsEnv and cannot judge gaps fails here, naming why, instead of
+// judging the window's shape alone. A run that judges gaps fails here if an execution trace is
+// already running, since the rig takes one of its own.
 func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *XidReport {
 	t.Helper()
 	requireMeasuredAlone(t)

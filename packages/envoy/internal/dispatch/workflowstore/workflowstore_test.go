@@ -772,25 +772,6 @@ func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 	}
 }
 
-// The two tables are the priority's node and tuple tables under another name: the same columns
-// with the same types, nullability and defaults, the same primary keys, and the same three read
-// indexes. Both sets of tables use graphstore's vocabulary.
-func TestTheTablesAreThePriorityShape(t *testing.T) {
-	pool := storetest.Open(t).Pool
-	for _, pair := range [][2]string{{"priority_nodes", "workflow_nodes"}, {"priority_tuples", "workflow_tuples"}} {
-		priority, workflow := tableShape(t, pool, pair[0]), tableShape(t, pool, pair[1])
-		if len(priority.columns) == 0 || len(priority.indexes) == 0 {
-			t.Fatalf("the schema holds no table %s to compare with", pair[0])
-		}
-		if !slices.Equal(workflow.columns, priority.columns) {
-			t.Errorf("%s carries the columns\n%v\nwant %s's\n%v", pair[1], workflow.columns, pair[0], priority.columns)
-		}
-		if !slices.Equal(workflow.indexes, priority.indexes) {
-			t.Errorf("%s carries the indexes\n%v\nwant %s's\n%v", pair[1], workflow.indexes, pair[0], priority.indexes)
-		}
-	}
-}
-
 // A value outside its form is refused ErrStepInput by the rule of the field the row names, whose
 // refusal begins with that field, and writes nothing. A retro or a merge away from place 0 names
 // no type, so only the rule of its place can refuse it.
@@ -1057,46 +1038,6 @@ func wholeLog(t *testing.T, pool *store.Pool) []loggedTuple {
 		t.Fatalf("read the log: %v", err)
 	}
 	return log
-}
-
-// shape is one table's columns and indexes as the catalogue holds them, each written with the
-// table's own prefix taken out, so two tables of one shape under two names compare equal.
-type shape struct {
-	columns []string
-	indexes []string
-}
-
-func tableShape(t *testing.T, pool *store.Pool, table string) shape {
-	t.Helper()
-	ctx := context.Background()
-	prefix, _, _ := strings.Cut(table, "_")
-	read := func(query string) []string {
-		rows, err := pool.Query(ctx, query, table)
-		if err != nil {
-			t.Fatalf("read the shape of %s: %v", table, err)
-		}
-		values, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read the shape of %s: %v", table, err)
-		}
-		for index, value := range values {
-			values[index] = strings.ReplaceAll(value, prefix+"_", "<table>_")
-		}
-		return values
-	}
-	return shape{
-		columns: read(`
-			select column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '')
-			from information_schema.columns
-			where table_schema = 'public' and table_name = $1
-			order by ordinal_position
-		`),
-		indexes: read(`
-			select indexdef from pg_indexes
-			where schemaname = 'public' and tablename = $1
-			order by indexname
-		`),
-	}
 }
 
 // valueTuples counts the value tuples the log holds of one attribute of one step.

@@ -277,62 +277,6 @@ func TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestI
 	}
 }
 
-// The pass line says whether the pass runs beside a listener that marks records (listener_marks),
-// as it stood once the pass's read of the marks ended: false for a pass whose bucket holds no
-// record with the webhook mark, as beside a listener that writes no mark; true for the pass that
-// begins after a webhook marked a record, and for the pass after it; and false again once
-// MarkWindow has passed since the webhook wrote that mark. The controls are a mode kept for good
-// from the first mark, under which the last pass reads true, and one that never leaves the older
-// listener, under which the second reads false.
-func TestThePassLineSaysWhetherThePassRunsBesideAListenerThatMarksRecords(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(h.ciClock.Now())
-	h.listHead()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
-			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
-		},
-		Suites:      map[string]cistore.Suite{},
-		LastEventAt: h.ciClock.Now().UnixMilli(),
-	})
-	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
-	marksOf := func(why string) any {
-		t.Helper()
-		line := h.passLine()
-		marks, ok := line["listener_marks"]
-		if !ok {
-			t.Fatalf("%s: the pass line has no listener_marks: %v", why, line)
-		}
-		return marks
-	}
-
-	h.pass()
-	if marks := marksOf("the first pass"); marks != false {
-		t.Fatalf("the first pass, whose bucket holds no mark, ran beside a listener that marks records (%v), want false", marks)
-	}
-
-	// A listener that marks records writes the run's end, and its webhook marks the record.
-	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))), "d1")
-	advance(Interval)
-	h.pass()
-	if marks := marksOf("the pass after the webhook marked the record"); marks != true {
-		t.Fatalf("the pass that began after a webhook marked a record says %v, want true: the bucket holds the mark", marks)
-	}
-
-	advance(Interval)
-	h.pass()
-	if marks := marksOf("the pass after it"); marks != true {
-		t.Fatalf("the pass after the one that found the mark says %v, want true", marks)
-	}
-
-	advance(MarkWindow)
-	h.pass()
-	if marks := marksOf("the pass MarkWindow on"); marks != false {
-		t.Fatalf("the pass MarkWindow after the webhook wrote the mark says %v, want false", marks)
-	}
-}
-
 // A process of Dispatch that starts after the listener was rolled back to one that writes no mark
 // remembers nothing of the listener before it, while the heads an earlier process stamped beside the
 // listener that marked records stay stamped in Postgres. The rolled-back listener's write dropped

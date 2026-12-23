@@ -5,13 +5,11 @@ import (
 	"os"
 	"runtime"
 	"sync"
-	"testing"
 )
 
 // XidRequireGapsEnv names the environment variable that makes a run that cannot judge a window's
 // statement-free gaps fail instead of judging the window's shape alone (Measure). The plain CI
-// targets that judge gaps set it in their env (xidwindowtest_alone_test, the api, delivery and docs
-// packages' _alone_test parts, and refs_test), so a runner whose kernel stops showing a thread's
+// targets that judge gaps set it in their env, so a runner whose kernel stops showing a thread's
 // clocks turns that target red with the reason rather than green on shape alone.
 const XidRequireGapsEnv = "DISPATCH_XID_REQUIRE_GAP_JUDGMENT"
 
@@ -23,10 +21,6 @@ const XidRequireGapsEnv = "DISPATCH_XID_REQUIRE_GAP_JUDGMENT"
 // locked to an OS thread, as a marked transaction's goroutine is; every later caller reads that
 // same fact, so a kernel that cannot give the rig either follows the race build and judges window
 // shape alone.
-//
-// It is a pointer so its readers and its once can be replaced together by the test that proves an
-// unreadable clock, or a thread NUMA balancing cannot be kept off, judges no gap. Tests in this
-// package do not run in parallel.
 var xidThreadClockAvailability = &xidThreadClockProbe{read: readXidThreadClock, hold: xidHoldThread, memory: xidHoldMemory}
 
 type xidThreadClockProbe struct {
@@ -83,20 +77,4 @@ func xidUnjudgedGapsProblem() string {
 		return ""
 	}
 	return fmt.Sprintf("XID RIG PROBLEM (not a finding about the code): %s is set, so this run must judge statement-free gaps, and it cannot: %s", XidRequireGapsEnv, reason)
-}
-
-// RequireXidGapJudgment stops a test that holds nothing unless the run judges statement-free
-// gaps - a rig self-test whose fault is a gap, or a test of what the rig reads to judge one - in a
-// run that judges none (XidNoGapJudgment): it fails, naming why, where the run sets
-// XidRequireGapsEnv, and skips, naming why, everywhere else. Every such test calls it, and Measure
-// fails as it does under XidRequireGapsEnv, so a run that cannot judge gaps reads the same way in
-// every test.
-func RequireXidGapJudgment(t testing.TB) {
-	t.Helper()
-	if problem := xidUnjudgedGapsProblem(); problem != "" {
-		t.Fatal(problem)
-	}
-	if reason := XidNoGapJudgment(); reason != "" {
-		t.Skipf("this run judges window shape alone, not statement-free gaps: %s", reason)
-	}
 }

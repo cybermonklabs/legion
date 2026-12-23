@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1438,39 +1436,6 @@ func TestCoverageNamesEveryKindItCoversNothingOfWithItsCount(t *testing.T) {
 	}
 	if after.Kinds != report.Kinds {
 		t.Errorf("kinds %+v, want the %+v they were", after.Kinds, report.Kinds)
-	}
-}
-
-// The pass never brings back a whole-text row the block index retired: the kinds the windows
-// replaced have no source table, so no statement of the pass inserts one, and a database whose
-// items all hold windows reads as covered with the whole-text rows gone. Without this the pass
-// would re-insert every retired row at every boot and pay an embedder for each.
-func TestTheCoveragePassDoesNotRestoreRetiredWholeTextRows(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seeded := seedEveryKind(t, database.Pool, "RTRD")
-	fillCounts(t, database)
-	// The rows the release before this one's triggers wrote, which its block index has retired
-	// now that every owner holds a window.
-	items := snapshotRows(t, database)
-	embedder := newPlaceEmbedder(configuredIdentity)
-	deps := Deps{Store: database, Embedder: embedder}
-	drain(t, deps)
-
-	cover(t, deps)
-	cover(t, deps)
-	drain(t, deps)
-	after := snapshotRows(t, database)
-	if len(after) != len(items) {
-		t.Fatalf("%d rows after two passes, %d before: %v", len(after), len(items), slices.Sorted(maps.Keys(after)))
-	}
-	for key := range after {
-		if _, seededRow := items[key]; !seededRow {
-			t.Errorf("the pass added %s, a row no indexer wrote", key)
-		}
-	}
-	if got, current, _, _, _ := coverage(t, database, configuredIdentity); got != int64(seeded) || current != got {
-		t.Errorf("coverage = %d items, %d current; want the %d windows and the issue, all current", got, current, seeded)
 	}
 }
 

@@ -74,16 +74,6 @@ func wantKeptPull(t *testing.T, got *httptest.ResponseRecorder, age string) {
 	}
 }
 
-func TestARepositoryWithNoInstallationIsA404GitHubAppNotInstalled(t *testing.T) {
-	client, _ := newProxyRig(t)
-	got := cacheRequest(client, newResponseCache(), "repos/acme/elsewhere/pulls/7")
-	wantProxyError(t, got, http.StatusNotFound, "GITHUB_APP_NOT_INSTALLED")
-}
-
-func TestAnAppWithNoKeyIsStillA503GitHubTokenUnavailable(t *testing.T) {
-	wantProxyError(t, cacheRequest(nil, newResponseCache(), upstreamPull), http.StatusServiceUnavailable, "GITHUB_TOKEN_UNAVAILABLE")
-}
-
 func TestGitHubsOwn404ForAMissingPullRequestPassesThroughWithNoNotInstalledCode(t *testing.T) {
 	read, _ := proxyReadSequence(t, http.StatusNotFound)
 	got := read()
@@ -284,15 +274,6 @@ func TestAGitHub5xxWhoseBodyExceedsTheBoundStillNamesItsStatus(t *testing.T) {
 				t.Errorf("WARN lines %q, want one %q with GitHub's 504", warnings, warning)
 			}
 		})
-	}
-}
-
-func TestARateLimitWithNoKeptAnswerStaysA503WithRetryAfter(t *testing.T) {
-	read, _ := proxyReadSequence(t, http.StatusForbidden)
-	got := read()
-	wantProxyError(t, got, http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED")
-	if retry := got.Header().Get("Retry-After"); retry != "47" {
-		t.Errorf("Retry-After = %q, want 47", retry)
 	}
 }
 

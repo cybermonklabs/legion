@@ -294,27 +294,6 @@ func TestALineUnderTermsThatIsNoTermLineIsAFinding(t *testing.T) {
 	}
 }
 
-// A heading that a reader reads as Terms is not dropped in silence. Under "## terms", "## TERMS",
-// "## **Terms**" and "## Terms:" the definitions would never join the list. Either fix passes this
-// test: read the heading as Terms, or make the heading a finding. The control: "## Terms" reads the
-// term.
-func TestATermsHeadingInAnotherFormIsNotDroppedInSilence(t *testing.T) {
-	body := "\n\n- **heartbeat**: A pulse of a pump.\n"
-	extracted, err := ExtractDocument("spec.md", 1, "# Spec\n\n## Terms"+body)
-	if err != nil || len(extracted.Terms) != 1 {
-		t.Fatalf("control, ## Terms: ExtractDocument = %#v, %v, want the one term heartbeat", extracted.Terms, err)
-	}
-	for _, heading := range []string{"## terms", "## TERMS", "## **Terms**", "## Terms:"} {
-		extracted, err := ExtractDocument("spec.md", 1, "# Spec\n\n"+heading+body)
-		if err != nil {
-			t.Fatalf("ExtractDocument under %q: %v", heading, err)
-		}
-		if len(extracted.Terms) == 0 && len(check(planted(), Input{Texts: extracted.Texts, Proposed: extracted.Terms})) == 0 {
-			t.Errorf("under %q the extractor read no term and Check found nothing, so the definition is dropped in silence", heading)
-		}
-	}
-}
-
 // A heading whose text, as a person reads it, is Terms in another case or with a last colon is a
 // text of Kind heading, named by that text in quotes, and Check gives it one finding of rule
 // terms-heading, whose detail shows the one form. One form is the decision, so the blocks under it

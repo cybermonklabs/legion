@@ -33,7 +33,7 @@
 # that read the head alone, the head's panics, the engine readings Go's schema refuses and the two
 # cross-reader gates, and names each base-against-head gate as having no base, judging nothing
 # there. Each refusal of the fact, and of a third form that cannot run, exits 2 before the script
-# reads the corpus or builds anything (differential.test.sh).
+# reads the corpus or builds anything.
 #
 # The first two forms need go, bun and jq, and `bun install` run in the repository; the third,
 # bun, jq and that install.
