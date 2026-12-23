@@ -25,7 +25,7 @@ theorem r9BOfExactServices (r : Runner Original) (input : InputTrace) (boot : Bo
   have config : (r.state 0).native.limits = some input.limits := by
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
     exact configured
-  have terminal := certifiedR9C r input boot causal service
+  have terminal := certifiedR9C r input boot causal ⟨service.2.1, service.2.2.1⟩
   have wake : WakeProgress r (project r input) := by
     apply wakeProgressOfPendingContinuation r input boot causal service.1 terminal
     intro n m key ask _ exactWake id ticket owed record queued belongs role source stored recordKey
