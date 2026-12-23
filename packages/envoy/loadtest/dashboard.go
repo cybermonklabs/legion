@@ -10,19 +10,11 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// The dashboard streams a Dispatch build serves. A build from #2449 on gives a tab one live socket
-// (/ws/live) and serves no SSE; one before it serves the SSE feed (GET /api/v1/events) and no live
-// socket. The replay measures builds of both kinds, so the harness opens whichever the build under
-// test serves and records it in summary.json as config.dashboard.
 const (
 	dashboardLive = "live"
 	dashboardSSE  = "sse"
 )
 
-// probeDashboard asks the Dispatch at dispatch which dashboard stream it serves, once, before the
-// window: it dials the live socket, and, when that is refused, asks for the SSE feed. It returns
-// the kind (dashboardLive or dashboardSSE) and the URL the step's streams open. A build that
-// serves neither is an error naming what each answered: the step would measure no frames.
 func probeDashboard(ctx context.Context, dispatch string) (string, string, error) {
 	liveURL, err := liveSocketURL(dispatch)
 	if err != nil {

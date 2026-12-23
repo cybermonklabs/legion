@@ -50,7 +50,6 @@ func TestAttributeEqualityCallerContracts(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := cloneNode(a)
-		// These malformed values can be compared before validation refuses them.
 		a.Children[0].Attrs.Block["urgency"] = []any{math.NaN()}
 		b.Children[0].Attrs.Block["urgency"] = []any{math.NaN()}
 		if !a.Equal(b) {
@@ -71,7 +70,6 @@ func TestYjsAttributeMatchingCallerContracts(t *testing.T) {
 	t.Run("raw-float64-widths", func(t *testing.T) {
 		doc, frag := nonfiniteNumberDoc(t, "colspan", 1)
 		cell := callerTableCell(frag)
-		// ygo's local SetAttributeValue holds this Go slice as-is. The wire cannot encode it.
 		doc.Transact(func(txn *crdt.Transaction) {
 			cell.SetAttributeValue(txn, "colwidth", []float64{7, math.NaN()})
 		})
@@ -126,7 +124,6 @@ func TestYjsAttributeRewriteCallerContracts(t *testing.T) {
 				cell.SetAttributeValue(txn, row.key, row.value)
 			})
 			want := readCallerDocument(t, frag)
-			// Change the cell's contents so Update must visit it even though its attributes match.
 			want.Children[0].Children[1].Children[0].Children[0].Children[0].Text = "changed"
 			var keys []string
 			stop := cell.Observe(func(event crdt.YXmlEvent) {

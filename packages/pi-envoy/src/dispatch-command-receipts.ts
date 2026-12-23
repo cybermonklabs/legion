@@ -14,7 +14,6 @@ const address = z.object({
   attempt: z.number().int().positive(),
 });
 const markedReceipt = address.extend({
-  // The session stored this outcome after Dispatch confirmed the accept.
   command_outcome: z.enum(["not_sent", "refused"]).optional(),
   state: z.enum([
     "refuse",
@@ -46,7 +45,6 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
     if (!("customType" in entry) || entry.customType !== COMMAND_RECEIPT_ENTRY) continue;
     if (!("data" in entry)) continue;
     const read = receipt.safeParse(entry.data);
-    // Forks copy custom entries, not authority to act for their parent.
     if (!read.success || read.data.session_id !== session) continue;
     const mark = read.data;
     const key = handledAttemptKey(mark.message_id, mark.attempt);
@@ -59,9 +57,6 @@ const lateReceipt = markedReceipt.extend({
   state: z.enum(["refuse", "spent", "answered", "shell-too-late"]),
 });
 
-// Moved or expired commands and their answers go to the addressed session's private state,
-// even if its transcript is open. Pi also writes spent and answered markers here when their
-// transcript is closed. These markers cannot authorize execution and never hold command text.
 function lateReceiptFile(env: NodeJS.ProcessEnv, address: CommandAddress): string {
   const key = handledAttemptKey(address.message_id, address.attempt);
   const name = createHash("sha256").update(key).digest("hex");

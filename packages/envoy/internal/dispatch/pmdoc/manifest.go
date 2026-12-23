@@ -782,16 +782,17 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 	}
 	for _, element := range made {
 		if !present[element] {
-			return uncreatableRefusal(element)
+			return uncreatableRefusal(element, manifest.versions[element].CreatableSince)
 		}
 	}
 	return nil
 }
 
 // uncreatableRefusal is the refusal of a write that makes element, one this build reads but may not
-// create yet.
-func uncreatableRefusal(element Element) error {
-	return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again after the next release", ErrSchema, element)
+// create yet: the manifest creates it from block schema version creatable, which may be more than
+// one release away.
+func uncreatableRefusal(element Element, creatable int) error {
+	return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again once Dispatch serves block schema version %d, the version that creates it", ErrSchema, element, creatable)
 }
 
 // minutesAttribute reports whether element is an attribute of a typed block whose kind is
