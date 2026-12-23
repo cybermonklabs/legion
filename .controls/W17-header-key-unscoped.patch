@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index d7b1830033..a583628670 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -625,7 +625,7 @@ export function useEarlyForm({
+   const retirementRead = useQuery({
+     enabled: decided && readinessFailed,
+     queryFn: ({ signal }) => api.artifactRetired(artifactId, signal),
+-    queryKey: ["artifact", artifactId, "retired"],
++    queryKey: ["artifact", "retired"],
+   });
+   const retiredOnFailure = !readinessFailed
+     ? undefined

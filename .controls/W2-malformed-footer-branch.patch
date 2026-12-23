@@ -1,0 +1,12 @@
+--- a/packages/dispatch/web/src/features/doc/ask-block-footer.ts
++++ b/packages/dispatch/web/src/features/doc/ask-block-footer.ts
+@@ -87,9 +87,6 @@
+   readOnly,
+   rowResolution,
+ }: AskBlockFooterInput): AskBlockFooterChoice {
+-  if (facts.malformedReason !== undefined) {
+-    return { kind: "malformed", reason: facts.malformedReason };
+-  }
+   if (!readOnly && ask !== undefined) {
+     return { ask, kind: "card" };
+   }

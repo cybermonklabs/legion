@@ -1,0 +1,24 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
+@@ -1677,7 +1677,6 @@
+       out.push(`${path}: old-list did not preserve the selected root and pre-mark unread state`);
+     if (JSON.stringify(stale.old.turns) === JSON.stringify(stale.current.turns))
+       out.push(`${path}: old and new states are indistinguishable`);
+-    differences(stale.before, stale.after, `${path}.interaction`, out);
+     differences(stale.expectedParent, stale.actualParent, `${path}.delivery-target`, out);
+     const observations = stale.observations.filter(
+       (observation) => observation.at >= stale.releasedAt && observation.at <= stale.finishedAt
+@@ -1694,13 +1693,6 @@
+         proof.root
+       );
+       if (failures.length > 0) out.push(`${path}: stale overwrite: ${failures.join("; ")}`);
+-      if (observation.interaction !== undefined)
+-        differences(
+-          stale.before,
+-          observation.interaction,
+-          `${path}.interaction-after-delivery`,
+-          out
+-        );
+     }
+   }
+   return out;

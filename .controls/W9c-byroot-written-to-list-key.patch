@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index e9acab9fa6..04d7e785b8 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -1380,6 +1380,7 @@ function AgentThreadBody({
+     if (!byRoot && listed !== undefined) {
+       client.setQueryData(focusedOptions.queryKey, [listed]);
+     }
++    if (byRoot && focused.data !== undefined) client.setQueryData(options.queryKey, focused.data);
+     setReadMark({ root: thread.thread_id, landed: true });
+   });
+   const drawsByRoot =

@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts b/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
+index 9c94ba402efc874e86ae05c0997a961b21a813c4..50f779387fa97a41d8dc9653137fca53cffff707 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
+@@ -158,7 +158,7 @@ export function readInboxOpen<T extends object>(
+   }
+   const query = client.getQueryCache().get(queryHash);
+   if (query === undefined || query.state.data !== undefined) return request();
+-  if (open.press.attempted ? open.timed !== queryHash : !cold || !open.canTimeRead(queryHash)) {
++  if (open.press.attempted || !cold || !open.canTimeRead(queryHash)) {
+     return request();
+   }
+   open.timed = queryHash;

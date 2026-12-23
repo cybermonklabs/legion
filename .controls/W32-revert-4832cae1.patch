@@ -1,0 +1,48 @@
+diff --git a/packages/dispatch/web/src/lib/browser-timings.test.ts b/packages/dispatch/web/src/lib/browser-timings.test.ts
+index 8450a37386c79410d4e5639a5f6dcfd1dd602f06..899f761e736f39b2f1fba64c8de7be9a66e90335 100644
+--- a/packages/dispatch/web/src/lib/browser-timings.test.ts
++++ b/packages/dispatch/web/src/lib/browser-timings.test.ts
+@@ -1371,26 +1371,6 @@ test("an Inbox open whose result is drawn again just before its estimate timer w
+   });
+ });
+ 
+-test("an Inbox open whose result is still incomplete at its bound ends over its bound, not at an estimate", async () => {
+-  await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
+-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, NO_READ, PREFIX);
+-    frame(216);
+-    frame(232);
+-    result.append(pendingReply());
+-    await mutationsDelivered();
+-    frame(250);
+-    to(15_099);
+-    expect(screen.mark).not.toHaveBeenCalled();
+-    to(15_232);
+-    expect(screen.mark).toHaveBeenCalledTimes(1);
+-    const [name, context] = screen.mark.mock.calls[0] ?? [];
+-    expect(name).toBe("dispatch.inbox.open");
+-    expect(context).toMatchObject({ over_bound_ms: 15_000 });
+-    expect(context).not.toHaveProperty("render_source");
+-    expect(context).not.toHaveProperty("missed_paint");
+-  });
+-});
+-
+ test("an Inbox open whose bound is armed a fraction of a millisecond after its press ends over its bound no earlier than the bound", async () => {
+   await withNativeInboxOpen(
+     async ({ screen, to }) => {
+diff --git a/packages/dispatch/web/src/lib/inbox-open-watch.ts b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+index 8c91cc2b59c3386b3dab9a306ff667f802c2e713..cb85cbc0c81fe54043f2e3305d091d13331487d9 100644
+--- a/packages/dispatch/web/src/lib/inbox-open-watch.ts
++++ b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+@@ -867,12 +867,6 @@ export function waitForInboxOpen(
+           if (more > 0 && left > 0) {
+             waitNative(Math.min(more, left));
+             watch.queue();
+-          } else if (open.drawing) {
+-            // A result still incomplete at the open's bound (a body pending, a picture loading,
+-            // a stand-in in view, names unsettled) is a late-content run, never an estimate: an
+-            // estimate stands for a completed result whose native paint went unobserved.
+-            finish();
+-            inboxOpen.overBound();
+           } else {
+             endAtEstimate();
+           }

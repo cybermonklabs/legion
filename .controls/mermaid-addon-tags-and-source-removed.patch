@@ -1,0 +1,14 @@
+diff --git a/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts b/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
+index 265a8d797ce11cf36d8cca0cfb6e85a21ab1f115..78bb2fd64c6adea8ab9eb5132c782349973181f4 100644
+--- a/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
++++ b/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
+@@ -135,7 +135,8 @@ function drawBlock(
+ ): HTMLElement | undefined {
+   if ("unavailable" in drawn) return;
+   const document = pre.ownerDocument;
+-  const marked = pre.getAttribute("elementtiming");
++  const marked = null as string | null;
++  pre.removeAttribute("elementtiming");
+   const timing = marked !== null && isInboxOpenIdentifier(marked) ? marked : null;
+   const figure = document.createElement("figure");
+   figure.className = "dispatch-mermaid";

@@ -1,0 +1,26 @@
+--- a/packages/dispatch/web/src/features/inbox/ThreadPane.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadPane.tsx
+@@ -251,23 +251,6 @@
+         : { blockId: ask.block_id, document: ask.block_artifact, issueKey: ask.issue_key },
+     [ask]
+   );
+-  // A decision's result is its early form, whose readiness only its document's owner knows, so
+-  // the owner watches for it; every other ask's card watches for its own (`AskThreadBody`).
+-  if (ask !== undefined && isDecisionAsk(ask) && ask.id === thread.thread_id) {
+-    return (
+-      <ThreadDocumentBody
+-        anchor={undefined}
+-        artifactId={ask.block_artifact.id}
+-        blockId={ask.block_id}
+-        body="ask"
+-        decision={{ ask, open }}
+-        issueKey={ask.issue_key}
+-        loadingName={thread.document?.name ?? "the document"}
+-        questionDocument={questionDocument}
+-        thread={thread}
+-      />
+-    );
+-  }
+   return <ThreadBodyPane body="ask" quote={false} thread={thread} />;
+ }
+ 

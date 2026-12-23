@@ -1,0 +1,20 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1311,7 +1311,7 @@
+     earlyForm?.kind === "ready" &&
+     keptFooter === undefined &&
+     earlyItem !== item &&
+-    (retired || (lateItem !== item && !document.editorDrawn))
++    (retired || (lateItem !== item && (!document.editorDrawn || blockFound === false)))
+   ) {
+     setEarlyItem(item);
+   }
+@@ -1657,7 +1657,7 @@
+     ) {
+       return null;
+     }
+-    if (footerInBlock || blockGone) return null;
++    if (footerInBlock) return null;
+     return (
+       <div data-inbox-pane-body={paneBody} data-inbox-pane-early="">
+         <InboxOpenPaintScope threadId={item}>
