@@ -190,42 +190,12 @@ Both legs build the vet behind the e2e tag (`go vet -tags e2e ./...`), the build
 host-go tests load the daemon module against. The darwin vet is left out: its darwin
 objects, about 1.65 GB of build cache on a devbox, would ride in an entry every reader downloads.
 
-The fill's x86_64 leg also builds the test binary of every package (`go test -c -o /dev/null ./...`)
-and the race build of five packages, whose objects are cache entries of their own: internal/daemon,
-internal/intake, internal/launcher, internal/sessionproxy and internal/shimwire. They were the
-builds of the daemon-go job, which the graph-only CI deleted: the daemon's tests are Bazel targets
-now, whose objects Bazel's own caches hold. The race build's host-go reader is
-`forced_order_daemon_test` in ci.yaml's test-x86_64 legs: forced-order.sh runs
-`go test -tags odatrace -race ./internal/testnats/` in the daemon module, in a copy of go.work
-with absolute `use` paths and nats-server replaced by a hooked copy in a new temporary directory.
-`forced_order_intake_test` uses the declared Go tool and caches of its own. Go keys a compile on the package's directory
-(cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
-one cannot share an entry with a build of the checkout: they compile in each run, whatever the
-fill built (and in the checkout internal/testnats/hooks.go does not compile under `-tags
-odatrace` at all, since it calls the hooks the patch adds). Of the 58 packages outside the
-standard library that `go list -race -tags odatrace -deps -test ./internal/testnats/` names, test
-variant and test main included, 37 neither belong to nats-server nor import it: they and the race
-standard library, with their vet facts, are what the reader takes from this fill, and all of them
-are in the five packages' race build (`go list -race -deps -test` of both). That
-race build compiles 1,474 packages outside the standard library, so most of it is read by no host
-go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
-writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
-service, and the build cache this entry holds is what a compile leaves.
-
-Why the race build stays this broad. A fill of only what the reader shares, `go build -race -tags
-odatrace -o /dev/null` of the 268 packages (231 of the standard library and 37 outside it) that
-list names, less nats-server's and its importers, was run in a 2-CPU pod from an empty cache as a
-trial, and is not what the fill runs: it took 40 s and left 147 MiB of build cache. `go build`
-writes no vet facts, which a `go test` leaves for the packages it compiles and their dependencies.
-The reader's run on that cache (`go test -list` of ./internal/testnats/, as forced-order.sh builds
-it) found 267 build actions cached and ran 20 (nats-server's 16 packages, and the four above
-them: the envoy module's internal/testnats, testnatsinprocess, the daemon's internal/testnats and
-its test main), then ran 277 vet actions, 258 of them on packages the trial had compiled, 9.1 s
-of command CPU. Not measured: the same run on a cache the fill left, whose vet facts this text
-reads from go's build and from one run (after a `go test -c` in the checkout that compiled these
-dependencies and failed at internal/testnats itself, 259 of the next run's 278 vet actions were
-cached), and the download the smaller entry would save on a runner. A change to what an entry
-holds waits for a measurement on a runner, so the fill stays the five packages' race build.
+The fill's x86_64 leg also builds the test binary of every package that has tests (`go test -c -o /dev/null ./...`).
+It was a build of the daemon-go job, which the graph-only CI deleted: the daemon's tests are Bazel
+targets now, whose objects Bazel's own caches hold. The test binaries are compiled and never run
+(`go test -c -o /dev/null` links each one and writes nothing): running them would want tmux, jj,
+Oh My Pi, uv, container images and a Postgres service, and the build cache this entry holds is
+what a compile leaves.
 
 ## What the go-envoy fill builds, and why it runs no vet
 
@@ -317,8 +287,7 @@ from the fill's race build, and their vet facts: forced-order.sh runs `go test -
 -race` on `./internal/testnats/hooktest/` and `./internal/testnats/hooktest/skiponly/` (in
 `forced_order_test`), and on `./internal/testnats/hooktest/` and `./consumernames/` (in
 `forced_order_v2_10_29_test`), against a hooked copy of nats-server in a new temporary directory.
-That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
-(#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's
+That `go test` is the one host-go race reader of this family. Go keys a compile on the package's
 directory (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages
 that import one cannot share an entry with a build of the checkout: they compile in each run,
 whatever the fill built.
@@ -379,8 +348,7 @@ in a 2-CPU pod from an empty cache as a trial: it took 166 s and left 736 MiB of
 `go build` writes no vet facts, which a `go test` leaves for the packages it compiles and their
 dependencies. The linked-server run of forced-order.sh on that cache (`go test -list` of hooktest
 and cmd/listener, as the script builds them) found 898 build actions cached and ran 22, then ran
-916 vet actions, 896 of them on packages the trial had compiled, 39.1 s of command CPU; the daemon
-module's run (see #what-the-go-daemon-fill-builds-on-each-leg) ran 258 such vet actions, 9.1 s.
+916 vet actions, 896 of them on packages the trial had compiled, 39.1 s of command CPU.
 
 Measured at 61f720e0f08 on a linux/amd64 devbox with `GOMAXPROCS=8`, not a runner, each fill from an empty build cache.
 The broader list took 332 s and left 2,986 MB of build cache in 3,697 output files; the readers' list took 279 s and left 2,188 MB in 3,437.
@@ -580,7 +548,7 @@ again when it is missing, and by `go mod download` and `go mod verify`: a build 
 tree and its .ziphash exist (cmd/go/internal/modfetch/fetch.go, DownloadDir), and the .info, .mod
 and .ziphash files beside the zip stay. No job that restores these entries runs `go mod verify`.
 One script ran `go mod download` on a module they hold: packages/envoy/scripts/forced-order.sh,
-which the forced-order targets run in ci.yaml's test legs, the daemon module's over go-daemon and
+which the forced-order targets ran in ci.yaml's test legs, the daemon module's over go-daemon and
 the envoy module's over go-envoy-race. The script took nats-server's tree from
 `go mod download -json`, which fetches the zip whenever the cache holds none
 (cmd/go/internal/modcmd/download.go calls DownloadZip), so on an entry without zips it would have

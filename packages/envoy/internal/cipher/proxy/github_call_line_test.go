@@ -139,8 +139,7 @@ func TestTheCallLineOfAnAnswerTheChooserMadeNamesItsRoute(t *testing.T) {
 	}
 }
 
-// TestAnOwnerLookupLineNamesItsCallerRouteAndRate: an owner lookup the chooser sends for a call
-// (TestAnOwnerLookupWritesItsOwnCallLine) is a call GitHub counts as it counts the call itself,
+// An owner lookup the chooser sends is a call GitHub counts against the installation,
 // so its line names what the call's line names of it: the caller the proxy user names, the route
 // /repositories/{id}, and the rate resource, remaining and used GitHub answered the lookup with.
 // Here acme's lookup of beta's pull request, answered 404, then beta's, answered 200, sent for an
