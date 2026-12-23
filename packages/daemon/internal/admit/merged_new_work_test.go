@@ -641,6 +641,7 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 			for _, outcome := range mnwOutcomes {
 				name := fmt.Sprintf("%s, member work %t, %s", place.name, members, outcome.name)
 				t.Run(name, func(t *testing.T) {
+					t.Parallel()
 					pool := migratedPool(t)
 					admission := quiet(t, 4)
 					place.seed(t, pool, members)
