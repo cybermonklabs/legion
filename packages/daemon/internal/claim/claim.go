@@ -3,8 +3,12 @@
 //
 // It is a leaf on purpose. The runtime, the worker stream, the supervisor, and the API all speak
 // about claims, and each of them is reachable from the others; a `Token` declared in any of them
-// would make one the root of the rest. Nothing here imports another Legion package.
+// would make one the root of the rest. Of the daemon's packages it imports only two that import
+// none of the daemon's: internal/core for the role spellings the workflow core shares, and
+// internal/fault for the wire's faults.
 package claim
+
+import "github.com/sjawhar/legion/daemon/internal/core"
 
 // Token names one claim — one agent of one issue, whose name the token ends in — and is the key
 // everything about that agent is filed under: its locator, its stream connection, its pending
@@ -20,13 +24,14 @@ type Agent string
 // the role of each step its agent runs.
 type Role string
 
+// Legion's six roles, spelled as internal/core spells them for the workflow core too.
 const (
-	RoleArchitect   Role = "architect"
-	RolePlanner     Role = "planner"
-	RoleImplementer Role = "implementer"
-	RoleTester      Role = "tester"
-	RoleReviewer    Role = "reviewer"
-	RoleMerger      Role = "merger"
+	RoleArchitect   Role = core.RoleArchitect
+	RolePlanner     Role = core.RolePlanner
+	RoleImplementer Role = core.RoleImplementer
+	RoleTester      Role = core.RoleTester
+	RoleReviewer    Role = core.RoleReviewer
+	RoleMerger      Role = core.RoleMerger
 )
 
 // RoleSubOwner is the role of a task's sub-owner: the agent that writes the parts of a task whose

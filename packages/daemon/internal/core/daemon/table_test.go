@@ -209,7 +209,7 @@ func tableCases() []tableCase {
 		},
 		{
 			name:    "the alert point alerts the issue once, and tells no agent",
-			control: "an alert point that alerts nobody, alerts twice, alerts early, names a recipient or tells the controller",
+			control: "an alert point that alerts nobody, alerts twice, alerts early or names a recipient",
 			start:   open,
 			steps: []tableStep{
 				{PointEvent(alertPoint-1, task, PointAlert), open, nil},
@@ -233,12 +233,6 @@ func tableCases() []tableCase {
 					Table{Entries: []Entry{with(told, func(e *Entry) { e.Alerted = true })}, Highest: hi, LastEffect: 6},
 					[]TableEffect{{ID: 6, Kind: IssueAlert, Ref: task}}},
 			},
-		},
-		{
-			name:    "a point event of the controller's old word does nothing",
-			control: "a point of 0d2156a2's controller point that still tells the controller",
-			start:   open,
-			steps:   []tableStep{{PointEvent(alertPoint, task, "controller"), open, nil}},
 		},
 		{
 			name:    "an event the table does not take changes nothing, also after the owner was told",

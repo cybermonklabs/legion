@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -3777,14 +3778,13 @@ func ChildNotAdoptable(key, tree, reason string) *Refusal {
 // run, workflow's StepWorker; "" where the role runs no step), and nil when the completion goes
 // on. The completion route asks it before it records the pull request GitHub shows (api's
 // answerCompletion), so its refusal writes nothing; the workflow core holds the completion to the
-// step's worker again under the fact's lock.
+// step's worker again under the fact's lock, in the same words (core.NotTheStepsWorkerWords).
 func StepWorkerFence(issue string, role claim.Role, token, worker claim.Token) *Refusal {
 	if worker == "" || token == "" || token == worker {
 		return nil
 	}
-	return &Refusal{Status: 409, Code: "HANDOFF_NOT_THE_STEPS_WORKER", Message: fmt.Sprintf(
-		"%s is a claim of the %s of %s, and %s works its step: only that claim's completion reports the step; this completion changed nothing",
-		token, role, issue, worker)}
+	return &Refusal{Status: 409, Code: "HANDOFF_NOT_THE_STEPS_WORKER",
+		Message: core.NotTheStepsWorkerWords(string(token), string(role), issue, string(worker))}
 }
 
 // NoStepOfPlan is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of a completion from role on issue,
@@ -3792,18 +3792,18 @@ func StepWorkerFence(issue string, role claim.Role, token, worker claim.Token) *
 // issue's generation (record.Store.RunOfClaim) is of no task of the plan, or the claim runs none
 // there and the task that merges does not stand in for one. The completion route answers it before
 // the fact (api's completingTask), for which the task that merges stands in wherever the plan holds
-// one. The completion completes no phase, whatever phase issue stands in, so the words name none.
+// one. The completion completes no phase, whatever phase issue stands in, so the words name none;
+// the workflow core answers a report that reaches it in the same words (core.NoStepOfPlanWords).
 func NoStepOfPlan(role claim.Role, issue string) *Refusal {
-	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
-		"the %s's agent runs no step of any task of the plan of %s, so the completion completes no phase; this completion changed nothing", role, issue)}
+	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: core.NoStepOfPlanWords(string(role), issue)}
 }
 
 // InvalidReturnTo is the 400 INVALID_RETURN_TO refusal of a completion whose returnTo, returnTo,
 // is below 1 and so names no step of a task. The completion route answers it before anything is
-// recorded, and the workflow core answers it the same way for a report that reaches it.
+// recorded, and the workflow core answers a report that reaches it in the same words
+// (core.InvalidReturnToWords).
 func InvalidReturnTo(returnTo int64) *Refusal {
-	return &Refusal{Status: 400, Code: "INVALID_RETURN_TO", Message: fmt.Sprintf(
-		"returnTo is %d, and it names a step of the task by its place, 1 for its first; nothing was recorded", returnTo)}
+	return &Refusal{Status: 400, Code: "INVALID_RETURN_TO", Message: core.InvalidReturnToWords(returnTo)}
 }
 
 // LookIDRule is the rule each refusal of a report's look names: the look id, as the check's opening

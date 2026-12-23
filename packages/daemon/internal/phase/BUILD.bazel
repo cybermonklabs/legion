@@ -5,7 +5,10 @@ go_library(
     srcs = ["phase.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/phase",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/daemon/internal/claim"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/core",
+    ],
 )
 
 go_test(

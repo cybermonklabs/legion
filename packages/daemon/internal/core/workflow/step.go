@@ -74,7 +74,7 @@ func (st *stepping) spend(r Report) {
 func report(s State, at core.Time, r Report) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	if r.ReturnTo < 0 {
-		return st.refuse(400, "INVALID_RETURN_TO", invalidReturnToWords(r.ReturnTo))
+		return st.refuse(400, "INVALID_RETURN_TO", core.InvalidReturnToWords(r.ReturnTo))
 	}
 	if r.Serving == 0 {
 		if ti, found := taskIndex(s.Tasks, r.Task); found {
@@ -92,7 +92,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	site, found := ReportSiteOf(s, r)
 	if !found {
-		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", noStepOfPlanWords(r.Role, s.Issue))
+		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", core.NoStepOfPlanWords(r.Role, s.Issue))
 	}
 	ti := site.Task
 	t := s.Tasks[ti]
@@ -106,7 +106,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		worker = claimOf(s, t, place)
 	}
 	if t.ID != "" && worker != "" && r.Claim != "" && r.Claim != worker {
-		return st.refuse(409, "HANDOFF_NOT_THE_STEPS_WORKER", notTheStepsWorkerWords(r.Claim, r.Role, s.Issue, worker))
+		return st.refuse(409, "HANDOFF_NOT_THE_STEPS_WORKER", core.NotTheStepsWorkerWords(r.Claim, r.Role, s.Issue, worker))
 	}
 	// A report read against a run whose entry is below a start the core owes the task at that place
 	// and role is of a superseded run: the record holds no run of the owed start, whose start was

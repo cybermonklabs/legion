@@ -13,16 +13,14 @@ import (
 
 const wfSharedAgent = "shared-tester"
 
-// wfStartPointRun reaches a start obligation through the core: task b runs its testing step with
-// the agent wfSharedAgent, and task a's implementer report moves a into a testing step of the same
-// agent, which waits for it and opens the start. With free, b's tester passes before the start's
-// work point. The last event is the start's work point.
-func wfStartPointRun(free bool) (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
-	l := daemon.DefaultLimits()
+// wfSharedTesterIssue is issue key with task a at its implementing step and task b at a testing
+// step whose tester runs as the agent wfSharedAgent, the agent a's own testing step runs as.
+func wfSharedTesterIssue(key string) workflow.State {
 	tester := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: wfClaim(workflow.Tester),
 		ClaimAgent: wfSharedAgent}
 	issue := wfAt(1, []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer,
 		Claim: wfClaim(workflow.Implementer), Implements: true}, tester})
+	issue.Issue = key
 	issue.Tasks = append(issue.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning,
 		Line: []workflow.LineStep{tester}})
 	issue.Runs = append(issue.Runs, workflow.Run{Task: "b", Place: 1, Role: workflow.Tester,
@@ -32,24 +30,40 @@ func wfStartPointRun(free bool) (daemon.Limits, daemon.WorkflowState, []daemon.W
 	issue.RunningAgentsKnown = true
 	issue.RunningAgents = []workflow.AgentOccupant{{Task: "a", ClaimAgent: wfClaim(workflow.Implementer)},
 		{Task: "b", ClaimAgent: wfSharedAgent}}
-	start := wfOpened(l, issue)
+	return issue
+}
 
-	events := []daemon.WorkflowEvent{daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000,
-		wfReport(workflow.Implementer, "", `{"head":"h2"}`)))}
-	if free {
-		pass := wfReport(workflow.Tester, workflow.VerdictPass, `{"verdict":"pass"}`)
-		pass.Task = "b"
-		events = append(events, daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(6_000, pass)))
-	}
-	ref := wfStartRef()
+// wfStartPointRun reaches a start obligation through the core: task a's implementer report moves a
+// into a testing step of wfSharedAgent, which task b holds, so the start waits for it and opens the
+// start. With free, b's tester passes before the start's work point. The last event is the start's
+// work point.
+func wfStartPointRun(free bool) (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
+	l := daemon.DefaultLimits()
+	start := wfOpened(l, wfSharedTesterIssue(wfIssue))
+
+	events := wfStartWaitEvents(wfIssue, free)
+	ref := wfStartRef(wfIssue)
 	events = append(events, daemon.WorkflowTableEvent(daemon.PointEvent(5_000+l.WorkStart, ref, daemon.PointWork)))
 	return l, start, events
 }
 
-// wfStartRef is the start obligation task a's wait opens: the await_agent effect is the issue's
-// fourth, after the close of the implementer's wait.
-func wfStartRef() daemon.ID {
-	return daemon.ID{Kind: "start", Subject: fmt.Sprintf("%s/a/2/%s/agent-wait", wfIssue, workflow.Tester), Episode: 4}
+// wfStartWaitEvents are the events of issue key that hold task a's testing start on wfSharedAgent:
+// a's implementer report, then, with free, b's tester pass that frees the agent.
+func wfStartWaitEvents(key string, free bool) []daemon.WorkflowEvent {
+	events := []daemon.WorkflowEvent{daemon.WorkflowCoreEvent(key, workflow.NewReport(5_000,
+		wfReport(workflow.Implementer, "", `{"head":"h2"}`)))}
+	if free {
+		pass := wfReport(workflow.Tester, workflow.VerdictPass, `{"verdict":"pass"}`)
+		pass.Task = "b"
+		events = append(events, daemon.WorkflowCoreEvent(key, workflow.NewReport(6_000, pass)))
+	}
+	return events
+}
+
+// wfStartRef is the start obligation task a's wait opens in issue key: the await_agent effect is the
+// issue's fourth, after the close of the implementer's wait.
+func wfStartRef(key string) daemon.ID {
+	return daemon.ID{Kind: "start", Subject: fmt.Sprintf("%s/a/2/%s/agent-wait", key, workflow.Tester), Episode: 4}
 }
 
 // wfCheckStartRun runs events through step and checks what the composed step does with the start:
@@ -58,7 +72,7 @@ func wfStartRef() daemon.ID {
 // closes it as started, owes the step from the wait and opens the step's obligation, and tells
 // nobody.
 func wfCheckStartRun(step wfStepFunc, l daemon.Limits, start daemon.WorkflowState, events []daemon.WorkflowEvent, free bool) error {
-	ref := wfStartRef()
+	ref := wfStartRef(wfIssue)
 	s, before := start, start
 	var effects [][]daemon.WorkflowEffect
 	for _, e := range events {

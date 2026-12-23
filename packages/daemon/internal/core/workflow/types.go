@@ -2,32 +2,32 @@ package workflow
 
 import "github.com/sjawhar/legion/daemon/internal/core"
 
-// Phase is a phase word, spelled as internal/phase spells it.
+// Phase is a phase word, spelled as internal/core spells it for internal/phase too.
 type Phase string
 
 const (
-	Admitted     Phase = "admitted"
-	Planning     Phase = "planning"
-	Implementing Phase = "implementing"
-	Testing      Phase = "testing"
-	Reviewing    Phase = "reviewing"
-	StepPhase    Phase = "step"
-	Accepting    Phase = "accepting"
-	Retro        Phase = "retro"
-	Merging      Phase = "merging"
-	Verifying    Phase = "verifying"
-	Done         Phase = "done"
-	Held         Phase = "held"
+	Admitted     Phase = core.PhaseAdmitted
+	Planning     Phase = core.PhasePlanning
+	Implementing Phase = core.PhaseImplementing
+	Testing      Phase = core.PhaseTesting
+	Reviewing    Phase = core.PhaseReviewing
+	StepPhase    Phase = core.PhaseStep
+	Accepting    Phase = core.PhaseAccepting
+	Retro        Phase = core.PhaseRetro
+	Merging      Phase = core.PhaseMerging
+	Verifying    Phase = core.PhaseVerifying
+	Done         Phase = core.PhaseDone
+	Held         Phase = core.PhaseHeld
 )
 
-// Role words Step reads.
+// Role words Step reads, spelled as internal/core spells them for internal/claim too.
 const (
-	Architect   = "architect"
-	Planner     = "planner"
-	Implementer = "implementer"
-	Tester      = "tester"
-	Reviewer    = "reviewer"
-	Merger      = "merger"
+	Architect   = core.RoleArchitect
+	Planner     = core.RolePlanner
+	Implementer = core.RoleImplementer
+	Tester      = core.RoleTester
+	Reviewer    = core.RoleReviewer
+	Merger      = core.RoleMerger
 )
 
 // TaskState is where a task is in its line.

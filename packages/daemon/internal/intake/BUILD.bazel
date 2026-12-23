@@ -46,6 +46,7 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/core",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghbranch",

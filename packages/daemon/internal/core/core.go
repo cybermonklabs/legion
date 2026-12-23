@@ -5,6 +5,11 @@
 // withdrawing event of its producer. The composed step owns everything after that: the creation
 // time, the deadline and the points, the owner notice and the issue's alert, the outage item and the
 // carriage of a notice. A core stores no deadline or point of an obligation.
+//
+// It also holds the words the workflow core shares with the rest of the daemon (words.go): the
+// phase and role spellings, and the refusals the completion route answers before the fact. It
+// imports no other Legion package, so internal/phase, internal/claim and internal/intake take those
+// words from it without an import cycle, also through the cores' in-package tests.
 package core
 
 import "slices"

@@ -23,16 +23,8 @@ func signOffWords(issue string) string {
 	return fmt.Sprintf("the architect accepts %s with sign_off, not handoff_complete; this completion changed nothing", issue)
 }
 
-func noStepOfPlanWords(role, issue string) string {
-	return fmt.Sprintf("the %s's agent runs no step of any task of the plan of %s, so the completion completes no phase; this completion changed nothing", role, issue)
-}
-
 func passedWords(task, issue string) string {
 	return fmt.Sprintf("Task %s of %s passed its own steps and waits for attestation. This completion changed nothing.", task, issue)
-}
-
-func notTheStepsWorkerWords(claim, role, issue, worker string) string {
-	return fmt.Sprintf("%s is a claim of the %s of %s, and %s works its step: only that claim's completion reports the step; this completion changed nothing", claim, role, issue, worker)
 }
 
 func notCurrentPhaseWords(role string, p Phase, issue string) string {
@@ -153,8 +145,4 @@ func reportRequiredWords(role string, reported Phase, issue, word string) string
 func reportUnexpectedWords(role string, reported Phase, issue string) string {
 	return fmt.Sprintf("the %s's completion of phase %s of %s carries a report, and only the completion of a phase that ends with a handoff record, by the role that writes it, carries one; send it again without report; nothing was recorded",
 		role, reported, issue)
-}
-
-func invalidReturnToWords(returnTo int64) string {
-	return fmt.Sprintf("returnTo is %d, and it names a step of the task by its place, 1 for its first; nothing was recorded", returnTo)
 }

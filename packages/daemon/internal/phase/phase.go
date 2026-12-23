@@ -6,15 +6,17 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
 // Phase is the issue's position in the daemon's transition table — the state it sits in, not the
 // role working it (`workers` is keyed by role). The daemon advances it from facts it observes; no
-// agent chooses it. The order is the transition table's own.
+// agent chooses it. The order is the transition table's own. A phase the workflow core also names
+// takes its spelling from internal/core, the one source both read.
 type Phase string
 
 const (
-	Admitted Phase = "admitted"
+	Admitted Phase = core.PhaseAdmitted
 	// AwaitingPerson is a root admitted tree that waits only on a person: its architect asked a
 	// question and handed it to the person. It keeps the admission slot it took when the daemon
 	// started it, and its architect stays live in its own session, reading and answering the
@@ -30,25 +32,25 @@ const (
 	// after the implementer's, the first step of its walk after the implementer's. It stands outside
 	// Order, so no move into or out of it is a move back. No role works it.
 	AwaitingChildren Phase = "awaiting_children"
-	Planning         Phase = "planning"
-	Implementing     Phase = "implementing"
-	Testing          Phase = "testing"
-	Reviewing        Phase = "reviewing"
+	Planning         Phase = core.PhasePlanning
+	Implementing     Phase = core.PhaseImplementing
+	Testing          Phase = core.PhaseTesting
+	Reviewing        Phase = core.PhaseReviewing
 	// Step is a step of a role the deployment or the issue's plan defines: none of Legion's own
 	// roles works it, and the role that does is the one the issue's plan names for the step.
-	Step      Phase = "step"
-	Accepting Phase = "accepting"
-	Retro     Phase = "retro"
-	Merging   Phase = "merging"
+	Step      Phase = core.PhaseStep
+	Accepting Phase = core.PhaseAccepting
+	Retro     Phase = core.PhaseRetro
+	Merging   Phase = core.PhaseMerging
 	// Verifying is an issue whose pull request merged and whose close waits: for a check of its
 	// Verification document that Dispatch does not compute as a pass, for its production check,
 	// for a defect, for an open next change, or for an issue beneath it. No role works it,
 	// it holds no admission slot, and it is in the workflow, so a parent's close and a root's close
 	// wait for it. It stands after Merging in All and outside Order: no move back
 	// reaches it or leaves it, since the merged work never returns.
-	Verifying Phase = "verifying"
-	Done      Phase = "done"
-	Held      Phase = "held"
+	Verifying Phase = core.PhaseVerifying
+	Done      Phase = core.PhaseDone
+	Held      Phase = core.PhaseHeld
 )
 
 // All is every phase, in the transition table's order.
