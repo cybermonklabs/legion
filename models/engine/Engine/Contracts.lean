@@ -252,11 +252,16 @@ def AttachedDispositionSelects (issue epoch : Nat) (source : OpaqueModeDrain.Eff
   s.mode.epoch = epoch ∧ s.mode.effects source.id = some source ∧ s.mode.dispositions source.id = none ∧
   ∃ disposition, event = .mode (.dispose source.id disposition)
 
+def DutyDispositionSelects (issue epoch : Nat) (duty : NativeDuties.Duty)
+    (s : RuleRunner.State) (event : RuleRunner.Event) : Prop :=
+  ∃ record, event = .dutyDrain issue epoch duty record ∧ s.dutyDrainMayRecord issue epoch duty record
+
 /-- Scope each service opportunity to the actual pending row in the active
 drain. Selection says which handler runs, not what it writes. -/
 def DrainDispositionService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ issue epoch address source, ServicesAt r .dispatch (NativeDispositionSelects issue epoch address source)) ∧
-  (∀ issue epoch source, ServicesAt r .dispatch (AttachedDispositionSelects issue epoch source))
+  (∀ issue epoch source, ServicesAt r .dispatch (AttachedDispositionSelects issue epoch source)) ∧
+  (∀ issue epoch duty, ServicesAt r .dispatch (DutyDispositionSelects issue epoch duty))
 
 def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ e, DispatchHandler e → Services r .dispatch fun input => timedEvent input = some e) ∧
@@ -2242,7 +2247,8 @@ def SingleFault (m : Rules) : Prop :=
   ExactlyOne [m.fleet ≠ Original.fleet, m.merge ≠ Original.merge, m.mode ≠ Original.mode,
     m.admission ≠ Original.admission, m.gap ≠ Original.gap, m.readsGitBeforeSend ≠ Original.readsGitBeforeSend,
     m.request ≠ Original.request, m.parent ≠ Original.parent, m.replacesUnread ≠ Original.replacesUnread,
-    m.dropsCrashedReady ≠ Original.dropsCrashedReady, m.authorsForeignStart ≠ Original.authorsForeignStart]
+    m.dropsCrashedReady ≠ Original.dropsCrashedReady, m.authorsForeignStart ≠ Original.authorsForeignStart,
+    m.dropsDutyHandover ≠ Original.dropsDutyHandover]
 
 def MatchedArrivals (i j : InputTrace) (n : Nat) (temporal : Bool) : Prop :=
   i.script = j.script ∧ i.limits = j.limits ∧ (∀ m ≤ n, i.arrival m = j.arrival m) ∧

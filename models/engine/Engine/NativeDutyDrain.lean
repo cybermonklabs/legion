@@ -1,0 +1,147 @@
+import Engine.NativeDuties
+import Engine.NativeDrain
+
+namespace Engine.V7.NativeDutyDrain
+
+open Engine.V6 OpaqueModeDrain
+open NativeDuties (Duty world)
+
+/-- The obligation itself is not reissued on handover. Its entire source
+clock is saved, together with the prior durable nudge if there was one. -/
+structure Debt where
+  key : EscalationKey
+  since : Nat
+  deadline : Nat
+  nudged : Option Nat
+  deriving DecidableEq, Repr
+
+abbrev Address := IssueId × Nat × Duty
+
+private def source (f : TimedFleet.State) : Duty → Option Debt
+  | .work id => ((world f).dispatch.obligations id).map fun d =>
+      ⟨d.key, d.since, d.deadline, (world f).daemon.nudged id⟩
+  | .refusal id => (f.refusalDuties id).map fun d => ⟨d.key, 0, d.nextBy, none⟩
+  | .parent id => (f.fleet.engine.owed id).map fun d => ⟨id.parent, d.owedSince, d.deadline, none⟩
+
+noncomputable def eligible (f : TimedFleet.State) (issue : IssueId) (duty : Duty) : Option Debt := by
+  classical
+  exact (source f duty).filter fun d => decide (d.key.issue = issue ∧ NativeDuties.Open f d.key duty)
+
+theorem eligibleSource {f : TimedFleet.State} {issue : IssueId} {duty : Duty} {debt : Debt}
+    (found : eligible f issue duty = some debt) :
+    source f duty = some debt ∧ debt.key.issue = issue ∧ NativeDuties.Open f debt.key duty := by
+  classical
+  unfold eligible at found
+  cases stored : source f duty with
+  | none => simp [stored] at found
+  | some d =>
+    by_cases matches : d.key.issue = issue ∧ NativeDuties.Open f d.key duty
+    · simp [stored, matches] at found
+      subst d
+      exact ⟨stored, matches⟩
+    · simp [stored, matches] at found
+
+inductive Conclusion where
+  | handled | cancelled | carry
+  deriving DecidableEq, Repr
+
+structure Disposition where
+  debt : Debt
+  conclusion : Conclusion
+  deriving DecidableEq, Repr
+
+structure Successor where
+  debt : Debt
+  owner : Mode
+  epoch : Nat
+  deriving DecidableEq, Repr
+
+structure State where
+  snapshots : Table Address Debt := fun _ => none
+  dispositions : Table Address Disposition := fun _ => none
+  inherited : Table Address Unit := fun _ => none
+  successors : Table Address Successor := fun _ => none
+
+noncomputable def State.fence (s : State) (f : TimedFleet.State) (issue : IssueId) (old : Mode) (epoch : Nat) : State :=
+  match old with
+  | .a1 => s
+  | .a2 => { s with snapshots := fun (id, stamp, duty) =>
+      if id = issue ∧ stamp = epoch then eligible f issue duty else s.snapshots (id, stamp, duty) }
+
+/-- Work arriving during a drain stays in the original durable source table;
+conclusion examines both the fence snapshot and those late arrivals. -/
+noncomputable def State.cut (s : State) (f : TimedFleet.State) (issue : IssueId) (old : Mode)
+    (epoch : Nat) (duty : Duty) : Option Debt :=
+  match old with
+  | .a1 => none
+  | .a2 => (s.snapshots (issue, epoch, duty)).orElse fun _ =>
+      if (s.inherited (issue, epoch, duty)).isSome then none else eligible f issue duty
+
+/-- A successor created by an already-recorded opaque transfer belongs to
+the target. It is not a late arrival for the old decider to transfer again. -/
+def State.inherit (s : State) (issue epoch id : Nat) : State :=
+  { s with inherited := put s.inherited (issue, epoch, .work id) (some ()) }
+
+private def sameClock (old now : Debt) : Prop :=
+  old.key = now.key ∧ old.since = now.since ∧ old.deadline = now.deadline ∧
+    (∀ stamp, old.nudged = some stamp → now.nudged = some stamp)
+
+private def invalidated (f : TimedFleet.State) (key : EscalationKey) : Prop :=
+  ∃ row, (world f).dispatch.issues key.issue = some row ∧
+    (key ≠ row.key key.issue ∨ row.closed = some key ∨ ∃ stopped, row.stopped = some stopped ∧ stopped.stopped = key)
+
+private def handled (f : TimedFleet.State) : Duty → Prop
+  | .work id => (world f).dispatch.decided id ≠ none
+  | .refusal id => f.refusalDecisions id ≠ none
+  | .parent id => f.fleet.engine.decisions id ≠ none
+
+private def cancelled (f : TimedFleet.State) (duty : Duty) (debt : Debt) : Prop :=
+  invalidated f debt.key ∨ match duty with
+    | .parent id => f.fleet.engine.cancelledChoices id ≠ none
+    | _ => False
+
+/-- Cancellation cannot be justified by a mode fence on its own. Carry
+requires the still-open same source and preserves its original clock. -/
+inductive CanRecord (s : State) (f : TimedFleet.State) (issue : IssueId) (old : Mode)
+    (epoch : Nat) (duty : Duty) : Disposition → Prop where
+  | handled (debt : Debt) (found : s.cut f issue old epoch duty = some debt)
+      (done : NativeDutyDrain.handled f duty) : CanRecord s f issue old epoch duty ⟨debt, .handled⟩
+  | cancelled (debt : Debt) (found : s.cut f issue old epoch duty = some debt)
+      (authorized : NativeDutyDrain.cancelled f duty debt) : CanRecord s f issue old epoch duty ⟨debt, .cancelled⟩
+  | carry (debt current : Debt) (found : s.cut f issue old epoch duty = some debt)
+      (openNow : eligible f issue duty = some current) (clock : sameClock debt current) :
+      CanRecord s f issue old epoch duty ⟨current, .carry⟩
+
+def State.record (s : State) (issue : IssueId) (epoch : Nat) (duty : Duty) (disposition : Disposition) : State :=
+  { s with dispositions := put s.dispositions (issue, epoch, duty) (some disposition) }
+
+/-- The actual issue switch checks coverage and rechecks the carried source;
+a detached record is not an executable successor. -/
+def State.covered (s : State) (f : TimedFleet.State) (issue : IssueId) (old : Mode) (epoch : Nat) : Prop :=
+  ∀ duty debt, s.cut f issue old epoch duty = some debt →
+    ∃ record, s.dispositions (issue, epoch, duty) = some record ∧ CanRecord s f issue old epoch duty record
+
+noncomputable def State.conclude (s : State) (issue : IssueId) (old : Mode) (epoch : Nat)
+    (target : Mode) (installed : Nat) : State :=
+  match old with
+  | .a1 => s
+  | .a2 => { s with successors := fun (id, stamp, duty) =>
+      if id = issue ∧ stamp = epoch then
+        (s.dispositions (id, stamp, duty)).bind fun d => match d.conclusion with
+          | .carry => some ⟨d.debt, target, installed⟩
+          | _ => none
+      else s.successors (id, stamp, duty) }
+
+theorem State.carriedClock {s : State} {f issue old epoch duty record}
+    (valid : CanRecord s f issue old epoch duty record) (carry : record.conclusion = .carry) :
+    ∃ oldDebt, s.cut f issue old epoch duty = some oldDebt ∧
+      eligible f issue duty = some record.debt ∧ sameClock oldDebt record.debt := by
+  cases valid
+  · cases carry
+  · cases carry
+  · exact ⟨_, by assumption, by assumption, by assumption⟩
+
+#print axioms eligibleSource
+#print axioms State.carriedClock
+
+end Engine.V7.NativeDutyDrain
