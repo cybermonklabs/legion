@@ -10,7 +10,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const lintFile = ".golangci-boundaries.yml"
+const (
+	lintTemplateFile = "cmd/dispatch-modules/dependency-order.yml"
+	lintFile         = ".dispatch-dependency-order.yml"
+)
 
 const filledBy = "filled in a copy by `go run ./cmd/dispatch-modules lint`; committed empty."
 

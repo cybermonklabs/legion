@@ -198,7 +198,7 @@ func (c *checker) decide(rules []rule, files []string) []*decided {
 }
 
 func (c *checker) lintSections(m *model) []byte {
-	data, err := os.ReadFile(filepath.Join(c.repo.envoy, lintFile))
+	data, err := os.ReadFile(filepath.Join(c.repo.envoy, lintTemplateFile))
 	if err != nil {
 		c.fail("%v", err)
 		return nil

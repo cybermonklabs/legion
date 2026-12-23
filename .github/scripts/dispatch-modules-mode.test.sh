@@ -3,8 +3,7 @@
 # packages" (//.github/scripts:dispatch_boundary) runs first, `check --exact` or `check`, for each
 # kind of change from the run's base, DISPATCH_MODULES_BASE, to HEAD, whatever the event.
 #
-# The fixture origin's main: a root that holds the lint file (packages/envoy/.golangci-boundaries.yml,
-# a rule written by hand and nothing between its markers, as it is committed), write's outputs (two
+# The fixture origin's main holds the module-order lint template, write's outputs (two
 # lint package markers in packages/envoy/internal/dispatch/tables/lint-packages, and the baseline),
 # two module notes, one with its claims in a block list and one with them on one line,
 # packages/envoy/go.mod and the nested module packages/envoy/infra, a Go file in each directory of
@@ -61,7 +60,7 @@ export GIT_CEILING_DIRECTORIES=$work
 # git_fixture <args>: git with an identity for the fixture's commits.
 git_fixture() { git -c user.name='CI test' -c user.email=ci-test@example.com "$@"; }
 
-config=packages/envoy/.golangci-boundaries.yml
+config=packages/envoy/cmd/dispatch-modules/dependency-order.yml
 markers=packages/envoy/internal/dispatch/tables/lint-packages
 registry_test=tools/moves/registry/registry_test.go
 asks=packages/envoy/internal/dispatch/asks/asks.go

@@ -32,7 +32,6 @@ exports_files(
 # keep
 exports_files(
     [
-        ".golangci-boundaries.yml",
         ".golangci-test-sleep.yml",
     ],
     visibility = [

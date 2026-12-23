@@ -3,6 +3,8 @@
 // delivery of a post the listener kept, settles the attempts that copy carried; role_expiry.go
 // keeps the events again.
 
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
 package outbox
 
 import (
