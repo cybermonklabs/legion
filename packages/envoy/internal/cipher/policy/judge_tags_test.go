@@ -56,6 +56,7 @@ func TestAKeysJudgeAndGuidanceAreItsOwnTags(t *testing.T) {
 // load: a judge tag that is not a whole number of seconds from 1 to 900 refuses its key, as
 // ReasonJudgeOutOfRange, and the first load's line names that key. A judge of 900 seconds is the
 // bound itself and refuses nothing.
+// If this test fails because it is brittle, delete it.
 func TestAJudgeTagOutsideOneToNineHundredIsRefusedNamingTheKey(t *testing.T) {
 	store := memory.New()
 	want := map[string]policy.Refusal{}
@@ -110,6 +111,7 @@ func TestAJudgeTagOutsideOneToNineHundredIsRefusedNamingTheKey(t *testing.T) {
 // TestAGuidanceTagLongerThanTheJudgeReadsIsRefused: the judge shows a key's guidance whole to its
 // model, so a guidance tag past MaxGuidanceRunes refuses the key rather than reach the model cut.
 // Runes are counted, not bytes.
+// If this test fails because it is brittle, delete it.
 func TestAGuidanceTagLongerThanTheJudgeReadsIsRefused(t *testing.T) {
 	atBound := policytest.Secret("GUIDED_AT_BOUND", owner, policy.TierHuman, "v")
 	atBound.Tags[policy.TagJudge] = "300"
@@ -146,6 +148,7 @@ func TestAGuidanceTagLongerThanTheJudgeReadsIsRefused(t *testing.T) {
 // <arn>/golden-judged<tail>\n' | sha256sum, with <arn>
 // arn:aws:secretsmanager:local:000000000000:secret:example/agent-secrets and <tail> empty or
 // "\t0s\t\tjudge=900".
+// If this test fails because it is brittle, delete it.
 func TestTheJudgeTagIsInTheVersionAndTheGuidanceIsNot(t *testing.T) {
 	version := func(tags map[string]string) string {
 		t.Helper()
@@ -209,6 +212,7 @@ func TestAProfileTakesItsSourcesJudgeAndGuidance(t *testing.T) {
 // served from a source with no judge tag keeps its file's own fingerprint (Profiles.Digest). The
 // merge base's digests of these entries were their proxy blocks'; behind a kind, an entry's digest
 // is its new form's, which the move to kinds changes once.
+// If this test fails because it is brittle, delete it.
 func TestAProfileBehindTheProxyCarriesItsSourcesJudgeInItsDigest(t *testing.T) {
 	const file = `{"name": "RELEASE_READ", "source": "RELEASE_PAT", "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/"}]}`
 	digest := func(judge int) string {

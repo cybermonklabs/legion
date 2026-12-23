@@ -67,6 +67,7 @@ exports_files(
     ["go.sum"],
     visibility = [
         "//:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__",
     ],
 )
 

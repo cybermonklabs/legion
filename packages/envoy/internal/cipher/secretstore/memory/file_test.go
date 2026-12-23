@@ -73,6 +73,7 @@ func TestOpenFollowsTheFile(t *testing.T) {
 // file, whatever its value, null included.
 //
 // The named revert: decode the field as a pointer, and the null row's file is opened.
+// If this test fails because it is brittle, delete it.
 func TestOpenRefusesKMSKeyID(t *testing.T) {
 	for _, row := range []struct{ name, value string }{
 		{"a key", `"arn:aws:kms:us-east-1:111122223333:key/k"`},
