@@ -80,7 +80,7 @@ create table sp_domdefed (id int, sp sp_domdef);
 // Stored code that a migration runs can change the session that the runner applies the next
 // migration on. The runner resets the session after each migration and pins session_authorization,
 // role and search_path at the start of the next one, so 0003's mood is public.mood and Postgres
-// does not rewrite things. The control applies 0002 alone and captures the changed setting.
+// does not rewrite things. The control runs 0002's write alone and reads the changed setting.
 func TestRunnerResolvesNamesAfterStoredCodeChangesTheSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -172,27 +172,27 @@ func TestRunnerResolvesNamesAfterStoredCodeChangesTheSession(t *testing.T) {
 				t.Errorf("the relfilenode of things went from %d to %d: Postgres rewrote the table", before, after)
 			}
 
-			// The control applies 0002 alone to a second database of the same fixture, on a pool of
-			// one connection too. It cannot read the setting through the pool after migrate: the reset
-			// the runner adds clears the connection's session before it goes back to the pool. So the
-			// control's own 0002 captures the setting after the write, inside the transaction where
-			// the stored code has already run, into a table of an explicit schema, and the control
-			// reads that table after migrate. It still fails when the stored code changes nothing: the
-			// capture would then read the pinned reset value, not changed.
-			_, controlURL := database()
-			control := storeWithPool(t, controlURL, poolOf(1))
-			controlWrite := &fstest.MapFile{Data: []byte(
-				"create table public.sp_capture (value text); " + row.write +
-					"; insert into public.sp_capture (value) select " + row.read)}
-			if err := control.migrate(ctx, fstest.MapFS{"migrations/0001_things.up.sql": base, "migrations/0002_stored_code.up.sql": controlWrite}); err != nil {
-				t.Fatalf("control: migrate 0002 alone: %v", err)
+			// The control runs the write on a second database of the same fixture, in a transaction
+			// of its own that first gives search_path, role and session_authorization the values the
+			// runner pins, and reads the setting after the write. It runs outside the runner, which
+			// refuses a migration after whose statement search_path moved (settingsMoved), so a
+			// migration could not capture the change. It still fails when the stored code changes
+			// nothing: the read would then give the pinned value, not changed.
+			controlStore, _ := database()
+			tx, err := controlStore.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("control: begin: %v", err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+			if _, err := tx.Exec(ctx, "set local session_authorization to default; set local role to default; set local search_path to default; "+row.write); err != nil {
+				t.Fatalf("control: run 0002's write: %v", err)
 			}
 			var value string
-			if err := control.Pool.QueryRow(ctx, "select value from public.sp_capture").Scan(&value); err != nil {
-				t.Fatalf("control: read the captured setting: %v", err)
+			if err := tx.QueryRow(ctx, "select "+row.read).Scan(&value); err != nil {
+				t.Fatalf("control: read the changed setting: %v", err)
 			}
 			if value != row.changed {
-				t.Errorf("control: 0002 captured %q, want %q: the stored code did not change the session, so the row proves nothing", value, row.changed)
+				t.Errorf("control: 0002's write left %q, want %q: the stored code did not change the session, so the row proves nothing", value, row.changed)
 			}
 		})
 	}
