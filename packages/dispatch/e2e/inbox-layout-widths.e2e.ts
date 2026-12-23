@@ -79,6 +79,38 @@ test("Inbox rows are 56 px tall at 390 px @phone @phone-only", async ({ page }) 
   await expectCompactRows(page, 390, 844);
 });
 
+test("a Blocking Inbox badge leaves room for the compact timestamp", async ({ page }) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Mirror retries" });
+  const ask = await createAsk(
+    issue.key,
+    { question: "Should the freeze block the mirror?", urgency: "blocking" },
+    asSession()
+  );
+  await page.goto("/?group=none");
+  await page.evaluate(() => document.fonts.ready.then(() => {}));
+  for (const width of [390, 768, 1023, 1024, 1279, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const row = inboxRow(page, ask.id);
+    const badge = row.getByText("Blocking", { exact: true }).and(row.locator("[data-inbox-urgency]"));
+    const age = row.locator("time");
+    await expect(badge).toBeVisible();
+    await expect(age).toBeVisible();
+    await nextFrames(page);
+    const [badgeBox, ageBox] = await Promise.all([badge.boundingBox(), age.boundingBox()]);
+    if (!badgeBox || !ageBox) throw new Error(`${width} px: badge or age box is missing`);
+    const gap = ageBox.x - badgeBox.x - badgeBox.width;
+    console.log(`${width} px: Blocking badge ${badgeBox.width}px; badge-to-age gap ${gap}px`);
+    expect.soft(gap, `${width} px: horizontal badge-to-age gap`).toBeGreaterThanOrEqual(0);
+    expect.soft(
+      Math.min(badgeBox.y + badgeBox.height, ageBox.y + ageBox.height) -
+        Math.max(badgeBox.y, ageBox.y),
+      `${width} px: badge and age are on the same line`
+    ).toBeGreaterThan(0);
+  }
+});
+
 async function expectItemAddress(page: Page, id: string | null): Promise<void> {
   await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(id);
 }
