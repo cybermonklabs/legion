@@ -1344,11 +1344,11 @@ func (p rpClockPublisher) Publish(ctx context.Context, topic, message string, pa
 	p.clock.fixed.Store(&at)
 	return holder, err
 }
-func (p rpClockPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
+func (p rpClockPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
 	p.clock.fixed.Store(nil)
-	kept, err := p.outboxNotices.PublishKept(ctx, topic, message, payload, key)
+	kept, holder, err := p.outboxNotices.PublishKept(ctx, topic, message, payload, key)
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	p.clock.response = at
 	p.clock.fixed.Store(&at)
-	return kept, err
+	return kept, holder, err
 }

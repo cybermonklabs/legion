@@ -149,7 +149,7 @@ func TestACatchUpRetriedAfterAMaybeStoredPublishSendsItsFirstBytesAgain(t *testi
 		t.Fatalf("listener did not take the notice, but the worker lane holds %+v", got)
 	}
 	d.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error(), nil)
+		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, record.OutboxRetry{NextAt: d.now, LastError: failed.Error()})
 	})
 	d.putSpecGate(t, "artifact-spec", 8)
 	leased, queued = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
@@ -301,7 +301,7 @@ func TestACatchUpRetriedAndNotConfirmedIsCopiedWithItsFirstBytes(t *testing.T) {
 		t.Fatal("the catch-up answered 503 maybe_stored finished, want it to fail so that the row retries")
 	}
 	d.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error(), nil)
+		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, record.OutboxRetry{NextAt: d.now, LastError: failed.Error()})
 	})
 	d.putSpecGate(t, "artifact-spec", 8)
 	leased, queued = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
@@ -360,7 +360,7 @@ func TestACopyTakesNoFieldTheKeptBytesDoNotNameFromItsQueuedPayload(t *testing.T
 		t.Fatal("the catch-up answered 503 maybe_stored finished, want it to fail so that the row retries")
 	}
 	d.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error(), nil)
+		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, record.OutboxRetry{NextAt: d.now, LastError: failed.Error()})
 	})
 	d.write(t, "make the queued payload name what the kept bytes do not", func(ctx context.Context, tx pgx.Tx) error {
 		var encoded []byte

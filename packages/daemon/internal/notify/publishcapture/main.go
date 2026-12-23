@@ -91,7 +91,7 @@ func main() {
 	publisher := notify.New(*listener, token)
 	var publishErr error
 	if *keep {
-		_, publishErr = publisher.PublishKept(context.Background(), topic, message, payload, key)
+		_, _, publishErr = publisher.PublishKept(context.Background(), topic, message, payload, key)
 	} else {
 		_, publishErr = publisher.Publish(context.Background(), topic, message, payload, key)
 	}

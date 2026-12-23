@@ -33,7 +33,7 @@ func TestWorkerEventWaitsForAnEarlierFailedEvent(t *testing.T) {
 		if !ok {
 			t.Fatal("first event was not offered")
 		}
-		must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, now.Add(time.Minute), "retry", nil))
+		must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: now.Add(time.Minute), LastError: "retry"}))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		due, err := records.DueRows(ctx, tx, "LEGION", "", []OutboxKind{OutboxKindWorkerEvent}, now)
@@ -163,7 +163,7 @@ func TestWorkerEventOrderingIsIsolatedByProject(t *testing.T) {
 		if !ok {
 			t.Fatal("LEGION event was not claimed")
 		}
-		must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, now.Add(time.Minute), "retry", nil))
+		must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, OutboxRetry{NextAt: now.Add(time.Minute), LastError: "retry"}))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		due, err := records.DueRows(ctx, tx, "LEGION", "", []OutboxKind{OutboxKindWorkerEvent}, now)

@@ -221,6 +221,7 @@ var notRolePublishers = map[record.OutboxKind]string{
 	record.OutboxKindGatewayClass:             "writes or removes the gateway-class mark and its fencing counter on one Sandbox's pod template through the runtime (gatewayClass); the follow-up it queues is a gateway_class row, and it publishes nothing to the listener",
 	record.OutboxKindAttestationRecord:        "writes a task's attestation on Dispatch (publishAttestationRecord)",
 	record.OutboxKindStackedCarryRead:         "reads GitHub for a stacked task's carry and applies the read as a fact (stackedCarryRead); it publishes no role message",
+	record.OutboxKindWorkerEvent:              "publishes the project's worker events to notifications.legion.<token>.worker (notify.WorkerTopic) through the publisher directly (run's WorkerEvent case), a topic no role holds",
 }
 
 // answerEnd is what an answer of the listener's publish route does to a role row (runRoleAnswer
@@ -974,7 +975,7 @@ func terminalVariants(flow string) []terminalVariant {
 	case "notice":
 		return []terminalVariant{
 			{"kept_catch_up", keptCatchUpCase},
-			{"owner_step", ownerStepCase},
+			{"owner_step", ownerStepTerminalCase},
 			{"no_reader_architect", func(t *testing.T) *terminalCase {
 				return noReaderTerminalCase(t, queueNoReaderNotice, store.NoReaderArchitect)
 			}},
@@ -1435,9 +1436,9 @@ func keptCatchUpCase(t *testing.T) *terminalCase {
 	return c
 }
 
-// ownerStepCase is the owner-step of the open run of LEGION-208's acceptance (newEndCase). Its
-// finish ends the run's notice at the finish's moment, and marks no session told.
-func ownerStepCase(t *testing.T) *terminalCase {
+// ownerStepTerminalCase is the owner-step of the open run of LEGION-208's acceptance (newEndCase).
+// Its finish ends the run's notice at the finish's moment, and marks no session told.
+func ownerStepTerminalCase(t *testing.T) *terminalCase {
 	t.Helper()
 	listener := streamRefusingStandIn(t)
 	owner := newEndCase(t, endAtOwn, supervise.StateIdle, 1)
