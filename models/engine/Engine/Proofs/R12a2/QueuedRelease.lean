@@ -1,5 +1,6 @@
 import Engine.NativeDrainControls
 import Engine.Proofs.R12a2.Effects
+import Engine.Proofs.R12a2.GrantMailbox
 
 namespace Engine.V7.Contracts.Proofs.R12a2
 
@@ -303,9 +304,9 @@ private def roundEvent (round phase : Nat) : RuleRunner.Event :=
   | 3 => .fleet (.finishRelease (2 + round))
   | _ => .fleet (.beginRelease (2 + round + 1))
 
-private theorem phaseStep (merge : OpaqueMerge.State) (q j : Nat) (bounded : j < 5) :
-    ComposedStep skipsDrain (roundState merge q j) {} .daemon (roundEvent q j) none
-      (roundState merge (if j + 1 = 5 then q + 1 else q) ((j + 1) % 5)) {} := by
+private theorem phaseStep (merge : OpaqueMerge.State) (q j : Nat) (bounded : j < 5) (mail : SenderState) :
+    ComposedStep skipsDrain (roundState merge q j) mail .daemon (roundEvent q j) none
+      (roundState merge (if j + 1 = 5 then q + 1 else q) ((j + 1) % 5)) mail := by
   have pending := repeatsFrame merge q
   have after := elapsedFrame pending
   have ingressQuiet : (ended (elapsed (repeats merge q)) (2 + q)).native.pendingInput = none := by
@@ -324,18 +325,21 @@ private theorem phaseStep (merge : OpaqueMerge.State) (q j : Nat) (bounded : j <
   · exact ⟨finishStep after, rfl, normal ingressQuiet⟩
   · exact ⟨pauseStep after, rfl, normal gapQuiet⟩
 
+private def settledGrantMail : SenderState := GrantMailbox.received 3 (.committed ⟨0, 2⟩)
+
 private def repeatedRun (merge : OpaqueMerge.State) : Runner skipsDrain where
   state n := roundState merge (n / 5) (n % 5)
   event n := roundEvent (n / 5) (n % 5)
   owner _ := .daemon
-  sender _ := {}
+  sender _ := settledGrantMail
   senderEvent _ := none
   valid n := by
     have bound : n % 5 < 5 := Nat.mod_lt _ (by decide)
     have div : (n + 1) / 5 = if n % 5 + 1 = 5 then n / 5 + 1 else n / 5 := by
       split <;> omega
     have modEq : (n + 1) % 5 = (n % 5 + 1) % 5 := by omega
-    simpa only [Nat.not_lt_zero, ite_false, div, modEq] using phaseStep merge (n / 5) (n % 5) bound
+    simpa only [Nat.not_lt_zero, ite_false, div, modEq] using
+      phaseStep merge (n / 5) (n % 5) bound settledGrantMail
 
 private theorem repeatedTime (merge : OpaqueMerge.State) (round : Nat) :
     (timed (repeats merge round)).now = (timed (repaused merge)).now + round := by
@@ -344,6 +348,68 @@ private theorem repeatedTime (merge : OpaqueMerge.State) (round : Nat) :
   | succ n previous =>
     change (timed (repeats merge n)).now + 1 = (timed (repaused merge)).now + (n + 1)
     rw [previous, Nat.add_assoc]
+
+private def transportView (s : RuleRunner.State) := (s.request, s.gap, DurableReply s)
+
+private theorem roundTransport (merge : OpaqueMerge.State) (n : Nat) :
+    transportView ((repeatedRun merge).state n) = transportView (repaused merge) := by
+  have frozen (round : Nat) : transportView (repeats merge round) = transportView (repaused merge) := by
+    induction round with
+    | zero => rfl
+    | succ q ih =>
+      refine Eq.trans ?_ ih
+      refine Prod.ext rfl (Prod.ext rfl ?_)
+      funext req
+      cases req <;> rfl
+  let q := n / 5
+  let j := n % 5
+  have which : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 := by dsimp [j]; omega
+  change transportView (roundState merge q j) = _
+  refine Eq.trans ?_ (frozen q)
+  rcases which with h | h | h | h | h <;> rw [h] <;>
+    refine Prod.ext rfl (Prod.ext rfl ?_) <;> funext req <;> cases req <;> rfl
+
+private theorem repeatedEnvoy (merge : OpaqueMerge.State) : EnvoyService (repeatedRun merge) := by
+  refine GrantMailbox.settledEnvoy _ ?_ ?_ ?_ ?_
+  · intro n
+    exact congrArg Prod.fst (roundTransport merge n)
+  · intro n
+    exact congrArg (fun x => x.2.1) (roundTransport merge n)
+  · intro n req durable
+    have same := congrArg (fun x => x.2.2 req) (roundTransport merge n)
+    change DurableReply ((repeatedRun merge).state n) req = DurableReply (repaused merge) req at same
+    rw [same] at durable
+    cases req with
+    | work id => exact (durable rfl).elim
+    | terminal id => exact (durable rfl).elim
+    | parent parent => exact (durable rfl).elim
+    | grant id =>
+      by_cases same : id = 3
+      · subst id
+        intro absent
+        cases absent
+      · have absent : DurableReply (repaused merge) (.grant id) = none := by
+          change (put (fun _ : Nat => none) 3 (some (.committed ⟨0, 2⟩ : Admission.Reply)) id).map
+            ReplyPayload.grant = none
+          simp [put, same]
+        exact (durable absent).elim
+  · intro n req
+    change put (put (fun _ : RequestRef => none) (.grant 3) (some ())) (.grant 3) none req = none
+    by_cases same : req = .grant 3 <;> simp [put, same]
+
+/-- The steady suffix begins with the real grant receipt already consumed;
+the three composed mailbox edges specify precisely how to enter that suffix. -/
+theorem repeatedReleaseMail (merge : OpaqueMerge.State) :
+    EnvoyService (repeatedRun merge) ∧ (repeatedRun merge).sender 0 = settledGrantMail ∧
+      ComposedStep skipsDrain (repaused merge) {} .dispatch (.sender (.offer (.grant 3)))
+        (some (.offer (.grant 3))) (repaused merge) (GrantMailbox.offered 3) ∧
+      ComposedStep skipsDrain (repaused merge) (GrantMailbox.offered 3) .daemon (.sender (.arrive (.grant 3)))
+        (some (.arrive (.grant 3))) (repaused merge) (GrantMailbox.arrived 3) ∧
+      ComposedStep skipsDrain (repaused merge) (GrantMailbox.arrived 3) .daemon (.sender (.receive (.grant 3)))
+        (some (.receive (.grant 3))) (repaused merge) settledGrantMail :=
+  ⟨repeatedEnvoy merge, rfl, GrantMailbox.settle (by intro absent; cases absent) rfl rfl⟩
+
+#print axioms repeatedReleaseMail
 
 /-- The exact mutant suffix has infinitely many matching completions and
 real clock progress. The full control still requires sender and handler
