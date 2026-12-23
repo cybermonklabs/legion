@@ -790,10 +790,11 @@ the planner writes a bridge, a commit of `--base`'s tree whose parents are `--ba
 lands the rounds on it and names it in the plan's `bridge` (`commit`, `from`, `match`, the commit
 of `--base`'s history with `--main`'s tree); round 1's chain stands on it, so a push of the chain
 head pushes the bridge too. A candidate's squash onto the default branch merges over its fork
-from `--main`, which can be older than its fork from the bridge: such a candidate rides only where
-both merges give the same tree, and is otherwise `base-conflict` with `merge-base`, naming the
-files where they differ. If the default branch has moved beyond that, build a new chain from its
-tip.
+from `--main`, which can be older than its fork from the bridge; so does a stacked layer's, once
+the layers below it have landed and it targets the default branch. Over a bridge such a candidate
+or layer rides only where both merges give the same tree, and is otherwise `base-conflict` with
+`merge-base`, naming the files where they differ. If the default branch has moved beyond that,
+build a new chain from its tip.
 Each candidate's head must be in the clone. The plan goes to standard output as JSON,
 and a summary to standard error.
 If a candidate's head differs between the candidate and open lists, refresh both lists and

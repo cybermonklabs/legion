@@ -183,9 +183,10 @@ type Grouping struct {
 // the group's chain tested, and a chain that went on from that tested commit holds the default
 // branch's content but not its commits. Main merged into From over Match changes nothing, so the
 // bridge brings Main into the chain's history without changing what the chain holds. Round 1's
-// chain stands on the bridge, so a push of its head pushes the bridge too. The bridge can give a
-// candidate on the default branch a newer merge base than its fork from Main, over which its squash
-// onto the default branch merges; such a candidate rides only where both merges give one tree.
+// chain stands on the bridge, so a push of its head pushes the bridge too. Over the bridge a
+// candidate merges over a newer merge base than its fork from Main, over which its squash onto the
+// default branch merges: a stacked layer's squash too, once the layers below it have landed and it
+// targets the default branch. Such a candidate rides only where both merges give one tree.
 type Bridge struct {
 	Commit string `json:"commit"`
 	From   string `json:"from"`
@@ -309,9 +310,9 @@ type Status struct {
 //     does over all of them. Where two forks conflict with each other git conflicts whatever
 //     either side holds; the merge over the main fork stands in only where the candidate holds
 //     one fork's version of each such file, that merge keeps the base's version of them, and it
-//     equals git's merge in every other file. Over a bridge, a candidate whose merge base is not
-//     its main fork rides only where the merge over its main fork, as its squash onto the default
-//     branch makes it, gives the same tree.
+//     equals git's merge in every other file. Over a bridge, a candidate or stacked layer whose
+//     merge base is not its main fork rides only where the merge over its main fork, as its
+//     squash onto the default branch makes it, gives the same tree.
 //     Fold in missing active lower layers from the bottom up, each over its own
 //     measured merge base. If a landed lower layer has no squash in the shared history,
 //     its upper layer must merge Base before it can ride.

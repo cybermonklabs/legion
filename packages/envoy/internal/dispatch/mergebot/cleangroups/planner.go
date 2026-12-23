@@ -37,8 +37,8 @@ type planner struct {
 	unlanded  [][]int    // unlanded[i]: the open pull requests, no candidates, whose heads i's head holds
 	stackBase []string   // merge base including the lower layers
 
-	// mainFork[i]: for a candidate on the default branch with no lower layer, its fork from Main,
-	// over which its squash onto the default branch merges.
+	// mainFork[i]: i's fork from Main, over which its squash onto the default branch merges, for a
+	// stacked layer once the layers below it have landed and it targets the default branch.
 	mainFork []string
 	// tangled[i]: for a candidate that merges over git's virtual base of the two forks it shares
 	// with a synthetic base, the files the two forks conflict in where it holds one fork's version.
@@ -671,6 +671,7 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 		return Merge{}, nil
 	}
 	mainFork := mainForks[0]
+	p.mainFork[i] = mainFork
 	bf, _, err := p.syntheticFork(ctx, i, mainFork)
 	if err != nil || p.stackRefusal[i] != nil {
 		return Merge{}, err

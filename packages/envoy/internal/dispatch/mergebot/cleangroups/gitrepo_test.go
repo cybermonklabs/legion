@@ -1799,6 +1799,49 @@ func TestABridgedCandidateWhoseSquashDiffersDoesNotRide(t *testing.T) {
 	}
 }
 
+// Over a bridge a stacked layer lands after the layer below it, retargeted to the default branch,
+// so its squash merges over its fork from the default branch, not over the lower layer's head. #2
+// reverts x, which its lower layer #1 changed: over #1's head the revert is #2's change, while over
+// the default branch's tip it is no change and the squash keeps #1's x. #2 must not ride with the
+// revert the squash would drop. #3, on the same lower layer, adds a file of its own, which both
+// merges keep: it rides.
+func TestABridgedStackLayerWhoseSquashDiffersDoesNotRide(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	root := r.commit(map[string]*string{"f": new("root\n"), "x": new("x0\n")})
+	tested := r.commit(map[string]*string{"f": new("tested\n")}, root)
+	main := r.squash(tested, root)
+	base := r.commit(map[string]*string{"chain": new("keep\n")}, tested)
+	lower := r.commit(map[string]*string{"x": new("x1\n")}, main)
+	upper := r.commit(map[string]*string{"x": new("x0\n"), "own": new("approved\n")}, lower)
+	cmd := exec.Command("git", "merge-tree", "--write-tree", "--merge-base="+main, "--", r.commit(map[string]*string{"x": new("x1\n")}, base), upper)
+	cmd.Dir, cmd.Env = r.dir, r.env
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git merge-tree over the default branch's tip returned %v, %q; want the clean squash", err, out)
+	}
+	if x := r.git(nil, "", "cat-file", "-p", strings.TrimSpace(string(out))+":x"); x != "x1" {
+		t.Fatalf("the squash's x is %q, want #1's x1, which drops #2's revert", x)
+	}
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: base, DefaultBranch: "main", Candidates: []Candidate{
+		{Number: 1, Head: lower, BaseBranch: "main", HeadBranch: "lower"},
+		{Number: 2, Head: upper, BaseBranch: "lower"},
+		{Number: 3, Head: r.commit(map[string]*string{"third": new("approved\n")}, lower), BaseBranch: "lower"},
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Bridge == nil {
+		t.Fatal("no bridge, want one over the tested commit")
+	}
+	if s := statusOf(t, got, 2); s.Class != ClassBaseConflict || !slices.Equal(s.Files, []string{"x"}) || !strings.Contains(s.Reason, "squash") {
+		t.Fatalf("#2 stands %+v, want it held for a squash that differs in x", s)
+	}
+	if want := [][]int{{1, 3}}; !slices.EqualFunc(roundMembers(got), want, slices.Equal) {
+		t.Errorf("rounds %v, want %v", roundMembers(got), want)
+	}
+}
+
 func assertImplicitMergeConflicts(t *testing.T, r *repo, base, head string) {
 	t.Helper()
 	cmd := exec.Command("git", "merge-tree", "--write-tree", "-z", "--name-only", "--", base, head)
