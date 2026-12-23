@@ -11,3 +11,5 @@ import Engine.Proofs.R12b.ReportFork
 import Engine.Proofs.R12b.RetryCut
 import Engine.Proofs.R12b.Violations
 import Engine.Proofs.R12b.HeldStartQuiet
+import Engine.Proofs.R12b.ReplayHistory
+import Engine.Proofs.R12b.EarlyAnswerHistory
