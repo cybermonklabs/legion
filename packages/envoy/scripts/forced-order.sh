@@ -49,7 +49,8 @@
 # Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting to 10m if unset or empty.
 # The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
-# never written. scripts/forced-order.test.sh holds it to these refusals.
+# never written. scripts/forced-order.test.sh holds it to the refusal of a package whose tests all
+# skipped.
 # The log shows Go's verbose output. The script keeps stdout from go test -json in
 # $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its temporary
 # directory, removed on exit.
