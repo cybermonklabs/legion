@@ -1471,14 +1471,18 @@ written that way is split across releases that can. At one replica, the default 
 (`strategy: Recreate`). The stop-the-world migrations `0113`, `0117` and `20261111210103` break
 the rule, and each is crossed only with every server of the earlier version stopped.
 
-Once a new version has migrated, don't start the older one again: if the new version fails, fix
-it forward. Dispatch does not refuse to start against a schema newer than its own, so an older
-server keeps writing to the migrated database as if nothing changed. Some releases depend on that
-never happening: the one that adds each issue's repository (migration `0113`) holds every issue to
-32 links below its root in its API alone, and an issue an older server puts deeper fails to load
-where its repository walk reaches that cap with no repository named and links still above it,
-until you clear the parent of an ancestor that still loads. That release was deployed with the
-running server stopped first, and no server older than it has run against the database since.
+Once a new version has migrated, an image rollback to the release before it still runs against the
+migrated database, if that release is at or above the rollback floor (below); do not start a build
+older than that floor, or older than a stop-the-world migration such as `0113`, again: fix such a
+version forward. An older server's boot does not refuse a schema newer than its own, so a build at
+or above the floor keeps writing to the migrated database as if nothing changed; the database
+refuses the registration and the dashboard publish of a build below the floor (owner-lock
+protocol 0). Some releases depend on no older server running at all: the one that adds each
+issue's repository (migration `0113`) holds every issue to 32 links below its root in its API
+alone, and an issue an older server puts deeper fails to load where its repository walk reaches
+that cap with no repository named and links still above it, until you clear the parent of an
+ancestor that still loads. That release was deployed with the running server stopped first, and
+no server older than it has run against the database since.
 
 The release that moves live updates onto one WebSocket per tab and adds keyed writes (INFRA-258)
 is one of those changes: deploy it with no server of the earlier version running. An earlier

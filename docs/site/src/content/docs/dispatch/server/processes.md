@@ -776,7 +776,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A heartbeat outside that window stops counting without waiting for the prune to delete its row.
 
 - **Operator commands.**
-  A subcommand that an operator runs beside the serving builds neither publishes nor registers: run it from an image at or above the rollback floor.
+  A subcommand that an operator runs beside the serving builds does not register, and `migrate` is the one that publishes the dashboard assets, in its last release pass (`runReleaseDashboard`).
+  Run each from an image at or above the rollback floor.
   No deployment step runs the removed migration census; no-flag `census` exits 2, while `census --store` remains the [graph-store census](/legion/dispatch/server/store-census/).
   The deployment stack, outside this repository, runs `backfill-files` (`backfillFiles` in `cmd/dispatch/subcommands.go`) as a Job of its own.
   The stack starts that Job once the server has rolled out, and only when a file move or restore is set.
