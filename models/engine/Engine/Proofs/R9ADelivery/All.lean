@@ -10,3 +10,4 @@ import Engine.Proofs.R9ADelivery.DrainOrigin
 import Engine.Proofs.R9ADelivery.ExecutionHistory
 import Engine.Proofs.R9ADelivery.ProposalOrigin
 import Engine.Proofs.R9ADelivery.InitialDrain
+import Engine.Proofs.R9ADelivery.AuthorityExit
