@@ -5,6 +5,8 @@ import Engine.Proofs.R9A.ReleaseGapGates
 import Engine.Proofs.R9A.AuthoredStart
 import Engine.Proofs.R12a.WorkerLaunch
 import Engine.Proofs.R9A.WorkerEnable
+import Engine.Proofs.R9A.StartStampOrigin
+import Engine.Proofs.R9A.CurrentRunFrame
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
@@ -2311,7 +2313,7 @@ private theorem gapStoppedEdge (merge : OpaqueMerge.State) :
   exact .fleet _ (.native (.base _ _ _ _ accepted trivial trivial)) (by intro _ bad; cases bad)
     rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ nativeDrain
 
-private def gapStoppedTracked (merge : OpaqueMerge.State) : RuleRunner.State :=
+private noncomputable def gapStoppedTracked (merge : OpaqueMerge.State) : RuleRunner.State :=
   tracked (gapStopped merge) (published (grantCursor merge) .dispatch)
 
 private noncomputable def nextPauseWithObsoleteStart (merge : OpaqueMerge.State) : RuleRunner.State :=
@@ -2328,13 +2330,11 @@ private theorem gapStoppedNoCurrent (merge : OpaqueMerge.State) (key : Escalatio
   · rw [same] at known
     have changed : (gapStopRow.withStop root (.person 0)) = row := Option.some.inj known
     subst row
-    rcases active with stopped | stopped <;> cases stopped
+    rcases active with stopped | stopped | stopped | stopped <;> cases stopped
   · have absent : (world (gapStopRequested merge)).dispatch.issues key.issue = none := by simp [before, put, same]
     change ((world (gapStopRequested merge)).stopFamily root gapStopRow (.person 0)).dispatch.issues key.issue =
       some row at known
-    have impossible : none = some row := by
-      simpa [World.stopFamily, root, put, same, absent] using known
-    cases impossible
+    simp [World.stopFamily, root, put, same, absent] at known
 
 private theorem gapStoppedCanPause (merge : OpaqueMerge.State) :
     (gapStoppedTracked merge).fleet.canPauseForRelease := by
@@ -2390,5 +2390,263 @@ theorem stopCanPauseBeforeObsoleteRetirement (merge : OpaqueMerge.State) :
     (NativeTiming.retireOlderExactly paused.fleet 3 attempt).2.1⟩
 
 #print axioms stopCanPauseBeforeObsoleteRetirement
+
+private noncomputable def gapRetired (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let paused := nextPauseWithObsoleteStart merge
+  { paused with fleet := NativeTiming.retireOlder paused.fleet 3 ⟨root, .architect, .pending⟩ }
+
+private noncomputable def retirementPrefixState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n < 7 then prefixState merge n else match n with
+  | 7 => atGrant merge
+  | 8 => tracked (grantLaunchState merge 4) (grantCursor merge)
+  | 9 => pendingBeforePause merge
+  | 10 => pendingPaused merge
+  | 11 => pendingGotEnd merge
+  | 12 => pendingReleased merge
+  | 13 => tracked (gapStopRequested merge) (grantCursor merge)
+  | 14 => gapStoppedTracked merge
+  | 15 => nextPauseWithObsoleteStart merge
+  | _ => gapRetired merge
+
+private def retirementPrefixEvent (n : Nat) : RuleRunner.Event :=
+  if n < 7 then prefixEvent n else match n with
+  | 7 => .gap (.reconnect 3)
+  | 8 => .gap (.fleet (.start root 3))
+  | 9 => .gap (.fleet (.beginRelease 1))
+  | 10 => .releaseEndInput 1
+  | 11 => .gap (.fleet (.finishRelease 1))
+  | 12 => .gap (.fleet (.base (.terminal (.submit 2))))
+  | 13 => .gap (.fleet (.base (.terminal (.answer 2))))
+  | 14 => .gap (.fleet (.beginRelease 2))
+  | _ => .retireOlder 3
+
+noncomputable def retirementPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 16 where
+  state := retirementPrefixState merge
+  sender := prefixSender
+  owner n := if n < 7 then (alternatingPrefix merge).owner n else
+    match n with | 12 => .agent | 13 => .dispatch | _ => .daemon
+  event := retirementPrefixEvent
+  senderEvent := prefixSenderEvent
+  valid n within := by
+    by_cases early : n < 7
+    · have same : retirementPrefixState merge (n+1) = prefixState merge (n+1) := by
+        by_cases last : n = 6
+        · subst n; rfl
+        · simp [retirementPrefixState, show n+1 < 7 by omega]
+      simpa only [retirementPrefixState, retirementPrefixEvent, early, ite_true, same, alternatingPrefix] using
+        (alternatingPrefix merge).valid n (by omega)
+    · have caughtUp : RuleRunner.Step Original (atGrant merge) .daemon (.gap (.reconnect 3))
+          (tracked (grantLaunchState merge 4) (grantCursor merge)) :=
+        .gap (atGrant merge) rfl (.reconnect _ (Or.inr (show 1 < 3 by decide)))
+          (RuleRunner.State.keepsModeAtOfKeepsMode (by intro _ bad; cases bad)) trivial trivial trivial
+      have readCurrent : ((grantCursor merge).withFleet (atGrant merge).fleet).actGuard (.start root 3) := by
+        refine ⟨⟨.in_progress, rfl⟩, ?_⟩
+        rintro ⟨_, _, status, epoch, _, _, _, known, past⟩
+        have exactEpoch : 0 = epoch :=
+          congrArg Prod.snd (Option.some.inj (show some (.in_progress, 0) = some (status, epoch) from known))
+        subst epoch
+        exact (Nat.not_lt_zero _) past
+      have write := addTracking (grantLaunchStep merge 4 (by decide)) (grantCursor merge) rfl
+        readCurrent rfl (by intro _ observed; cases observed)
+      have begin : TimedFleet.Step (pendingBeforePause merge).fleet .daemon (.beginRelease 1) (pendingPaused merge).fleet :=
+        .beginRelease _ _ _ _ (Or.inr (Or.inl rfl)) (.releaseBegan _ 0 1 rfl (by decide))
+      have on : RuleRunner.Step Original (pendingBeforePause merge) .daemon (.gap (.fleet (.beginRelease 1))) (pendingPaused merge) :=
+        trackedDaemon rfl rfl rfl rfl begin trivial ⟨trivial, Or.inl ⟨rfl, Or.inl (by decide)⟩⟩
+          (quietFleetDoesNotTouchDrain (Or.inr (Or.inl ⟨1, rfl⟩)) rfl)
+      have finish : TimedFleet.Step (pendingGotEnd merge).fleet .daemon (.finishRelease 1) (pendingReleased merge).fleet :=
+        .finishRelease _ _ _ _ rfl (.releaseFinished _ _ rfl)
+      have off : RuleRunner.Step Original (pendingGotEnd merge) .daemon (.gap (.fleet (.finishRelease 1))) (pendingReleased merge) :=
+        trackedDaemon rfl rfl rfl rfl finish trivial ⟨trivial, rfl⟩
+          (quietFleetDoesNotTouchDrain (Or.inr (Or.inr ⟨1, rfl⟩)) rfl)
+      have cuts : n = 7 ∨ n = 8 ∨ n = 9 ∨ n = 10 ∨ n = 11 ∨ n = 12 ∨ n = 13 ∨ n = 14 ∨ n = 15 := by omega
+      rcases cuts with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+      · exact ⟨caughtUp, rfl, quietAllows rfl⟩
+      · exact ⟨write, rfl, quietAllows rfl⟩
+      · exact ⟨on, rfl, quietAllows rfl⟩
+      · exact ⟨.releaseEndInput _ _, rfl, quietAllows rfl⟩
+      · exact ⟨off, rfl, quietAllows rfl⟩
+      · exact ⟨addTracking (gapStopRequestedEdge merge) (grantCursor merge) rfl trivial rfl
+          (by intro _ observed; cases observed), rfl, quietAllows rfl⟩
+      · exact ⟨addTracking (gapStoppedEdge merge) (grantCursor merge) rfl trivial rfl
+          (by intro _ observed; cases observed), rfl, quietAllows rfl⟩
+      · exact ⟨nextPauseBeforeRetirement merge, rfl, quietAllows rfl⟩
+      · exact ⟨.retireOlder _ _ _ (gapStopRow.withStop root (.person 0)) rfl rfl (Or.inl (by decide))
+          (by intro bad; cases bad), rfl, quietAllows rfl⟩
+
+theorem retirementPrefixCarriesRelease (merge : OpaqueMerge.State) : (retirementPrefix merge).ReleaseCarry := by
+  intro n within episode active waiting
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
+  all_goals first
+    | solve | omega
+    | solve | cases active
+    | solve | cases active; cases waiting
+    | solve | cases active; exact Or.inl ⟨10, by decide, by decide, rfl, rfl⟩
+    | cases active; exact Or.inr ⟨rfl, rfl⟩
+
+#print axioms retirementPrefix
+#print axioms retirementPrefixCarriesRelease
+
+private theorem retirementPrefixOldKeyNeverCurrent (r : Runner Original) (recorded :
+    (world (r.state 14)).dispatch.issues 0 = some (gapStopRow.withStop root (.person 0))) :
+    ∀ m ≥ 14, ¬ (timed (r.state m)).current root := by
+  intro m later current
+  obtain ⟨after, read, grows⟩ := issueRunEpochNeverDecreases r 14 0 _ recorded m later
+  obtain ⟨actual, lookup, key, _⟩ := current
+  have exactRow : actual = after := Option.some.inj (lookup.symm.trans read)
+  subst actual
+  have epoch : 0 = after.row.basis.epoch := congrArg EscalationKey.epoch key
+  change 1 ≤ after.row.basis.epoch at grows
+  omega
+
+/-- No tail can repair the already-pending release-gap clause after this
+prefix: the witnessed obsolete result comes after another pause. -/
+theorem retirementPrefixRefutesReleaseGap (merge : OpaqueMerge.State) (input : InputTrace)
+    (tail : Runner Original) (uniform : tail.originalUntil = 0)
+    (state : tail.state 0 = (retirementPrefix merge).state 16)
+    (sender : tail.sender 0 = (retirementPrefix merge).sender 16) :
+    let r := (retirementPrefix merge).join tail uniform state sender
+    ¬ ReleaseGap r (project r input) := by
+  let r := (retirementPrefix merge).join tail uniform state sender
+  have firstEnded : Seen r 11 (.finishRelease 1) := rfl
+  have opened : (fleet (r.state 12)).release = .ready 1 := rfl
+  have pending : PendingStart (r.state 12) 3 pendingTicket := ⟨rfl, rfl, rfl, rfl⟩
+  have written : StartWritten r 8 3 pendingTicket := ⟨rfl, rfl, rfl⟩
+  obtain ⟨row, seen, _, mode, _⟩ := nativeStartStampWasWritten r input
+    (show (r.state 0).native.limits = some ({} : Limits) by rfl) 8 3 pendingTicket written
+  have rowIs : gapStopRow = row := Option.some.inj seen
+  subst row
+  have owes : ¬ StartNoLongerOwed r (project r input) 12 3 root := by
+    rintro (notCurrent | ⟨row, known, stale⟩ | ⟨issue, cancelled⟩)
+    · exact notCurrent ⟨gapStopRow, rfl, rfl, Or.inl rfl⟩
+    · have same : gapStopRow = row := Option.some.inj known
+      subst row
+      exact stale mode.symm
+    · cases cancelled
+  have stopped : (world (r.state 14)).dispatch.issues 0 = some (gapStopRow.withStop root (.person 0)) := rfl
+  have joint : JointLaunchAvailability r (project r input) (.send 3 pendingTicket) := by
+    intro n recurrence
+    obtain ⟨m, after, runnable⟩ := recurrence (max n 14) (Nat.le_max_left _ _)
+    exact (runnable.2.2 (Or.inl (retirementPrefixOldKeyNeverCurrent r stopped m (by omega)))).elim
+  intro claimed
+  obtain ⟨m, ⟨since, stays⟩, exits⟩ := (claimed.2 11 1 firstEnded opened).2.2 3 pendingTicket pending owes joint
+  have laterPause : (fleet (r.state 15)).release = .active 2 := rfl
+  have cutoff : m < 15 := by
+    apply Nat.lt_of_not_ge
+    intro past
+    cases laterPause.symm.trans (stays 15 (by decide) past)
+  have exactCut : m = 12 ∨ m = 13 ∨ m = 14 := by omega
+  rcases exactCut with rfl | rfl | rfl <;>
+    rcases exits with sent | ⟨_, obsolete⟩ <;> first | cases sent.1 | cases obsolete
+
+#print axioms retirementPrefixRefutesReleaseGap
+
+private noncomputable def retirementEndRecorded (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := gapRetired merge
+  { s with native := s.native.recordReleaseEnd s.fleet.fleet.release 2 }
+
+private noncomputable def retirementReady (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := retirementEndRecorded merge
+  let f := { s.fleet with fleet := { s.fleet.fleet with release := .ready 2 }, releaseActor := none }
+  trackedFleet s (published (grantCursor merge) .dispatch) (.finishRelease 2) f
+
+private abbrev retirementGrant : Admission.Reservation := ⟨3, root, ⟨1, 0⟩, .needsGrant⟩
+
+private noncomputable def retirementClean (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := retirementReady merge
+  let next := s.fleet.fleet.applyAdmission
+    { s.fleet.fleet.admission with
+      world := { world s with daemon := { (world s).daemon with slots := [] } }
+      occupied := [] }
+  let e : TimedFleet.Event := .base (.admission (.release 3))
+  trackedFleet s (published (grantCursor merge) .dispatch) e (s.fleet.afterBase (.admission (.release 3)) next)
+
+private theorem retirementCleanEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (retirementReady merge) .daemon (.gap (.fleet (.base (.admission (.release 3)))))
+      (retirementClean merge) := by
+  let s := retirementReady merge
+  let t := retirementClean merge
+  let row := gapStopRow.withStop root (.person 0)
+  have release : Admission.Step s.fleet.fleet.admission .daemon (.release 3) t.fleet.fleet.admission :=
+    .release _ retirementGrant (List.mem_cons_self ..) (Or.inr ⟨row, rfl, Or.inl (by decide)⟩)
+  have fleetMove : Fleet.Step s.fleet.fleet .daemon (.admission (.release 3)) t.fleet.fleet :=
+    .admission _ _ _ _ release trivial trivial
+  have step : TimedFleet.Step s.fleet .daemon (.base (.admission (.release 3))) t.fleet :=
+    .base _ _ _ _ fleetMove trivial trivial
+  have drain : Original.permitsDrainFleet s (.base (.admission (.release 3))) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.base (.admission (.release 3))) t.fleet .original
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ saved
+      cases kind <;> cases saved
+    · rintro _ ⟨kind, _⟩ saved
+      cases kind <;> cases saved
+  exact trackedDaemon rfl rfl rfl rfl step trivial ⟨trivial, trivial⟩ drain
+
+private abbrev retirementReply : RuleRunner.RequestRef := .terminal 2
+private def retirementOffered : RuleRunner.SenderState :=
+  { grantRead with offered := put grantRead.offered retirementReply (some ()) }
+private def retirementArrived : RuleRunner.SenderState :=
+  { retirementOffered with arrived := put retirementOffered.arrived retirementReply (some ()) }
+private def retirementRead : RuleRunner.SenderState :=
+  { retirementArrived with
+    reply := put retirementArrived.reply retirementReply (some (.terminal .committed))
+    offered := put retirementArrived.offered retirementReply none
+    arrived := put retirementArrived.arrived retirementReply none
+    expired := put retirementArrived.expired retirementReply none }
+
+private theorem retirementReplyNotWork (id : Nat) : retirementReply ≠ .work id := by
+  intro impossible; cases impossible
+
+private noncomputable def retirementCleanupState (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => gapRetired merge
+  | 1 => retirementEndRecorded merge
+  | 2 => retirementReady merge
+  | _ => retirementClean merge
+
+noncomputable def retirementCleanup (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 6 where
+  state := retirementCleanupState merge
+  sender n := match n with | 4 => retirementOffered | 5 => retirementArrived | 6 => retirementRead | _ => grantRead
+  owner n := match n with | 3 => .dispatch | 4 | 5 => .agent | _ => .daemon
+  event n := match n with
+    | 0 => .releaseEndInput 2
+    | 1 => .gap (.fleet (.finishRelease 2))
+    | 2 => .gap (.fleet (.base (.admission (.release 3))))
+    | 3 => .sender (.offer retirementReply)
+    | 4 => .sender (.arrive retirementReply)
+    | _ => .sender (.receive retirementReply)
+  senderEvent n := match n with
+    | 3 => some (.offer retirementReply)
+    | 4 => some (.arrive retirementReply)
+    | 5 => some (.receive retirementReply)
+    | _ => none
+  valid n within := by
+    have finish : TimedFleet.Step (retirementEndRecorded merge).fleet .daemon (.finishRelease 2)
+        (retirementReady merge).fleet :=
+      .finishRelease _ _ _ _ rfl (.releaseFinished _ _ rfl)
+    have finishActual : RuleRunner.Step Original (retirementEndRecorded merge) .daemon (.gap (.fleet (.finishRelease 2)))
+        (retirementReady merge) :=
+      trackedDaemon rfl rfl rfl rfl finish trivial ⟨trivial, rfl⟩
+        (quietFleetDoesNotTouchDrain (Or.inr (Or.inr ⟨2, rfl⟩)) rfl)
+    rcases n with _ | _ | _ | _ | _ | _ | rest
+    · exact ⟨.releaseEndInput _ _, rfl, quietAllows rfl⟩
+    · exact ⟨finishActual, rfl, quietAllows rfl⟩
+    · exact ⟨retirementCleanEdge merge, rfl, quietAllows rfl⟩
+    · exact ⟨rfl, ⟨rfl, .offer _ _ retirementReplyNotWork (by intro bad; cases bad)
+        (by intro bad; cases bad) rfl rfl⟩, quietAllows rfl⟩
+    · exact ⟨rfl, ⟨rfl, .arrive _ _ retirementReplyNotWork rfl rfl rfl⟩, quietAllows rfl⟩
+    · exact ⟨rfl, ⟨rfl, .receive _ _ _ retirementReplyNotWork (by intro bad; cases bad) rfl rfl rfl rfl⟩,
+        quietAllows rfl⟩
+    · omega
+
+theorem retirementCleanupCarriesRelease (merge : OpaqueMerge.State) : (retirementCleanup merge).ReleaseCarry := by
+  intro n within episode active waiting
+  rcases n with _ | _ | _ | _ | _ | _ | rest
+  all_goals first
+    | solve | omega
+    | solve | cases active
+    | solve | cases active; cases waiting
+    | cases active; exact Or.inl ⟨0, Nat.le_refl _, by decide, rfl, rfl⟩
+
+#print axioms retirementCleanup
+#print axioms retirementCleanupCarriesRelease
 
 end Engine.V7.Contracts.Proofs.R9A
