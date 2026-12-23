@@ -61,7 +61,6 @@ _OMP_NATS = [
 ]
 
 _OMP_PARTS = {
-    "extensions/live-stop-omp.test.ts": ("long_session", "in the terminal UI on a long session "),
     "extensions/session-surface-context-omp.test.ts": ("turn", "a (turn publishes its frame as it starts|replay after the turn carries)"),
     "extensions/session-surface-omp.test.ts": ("fresh_sessions", "a (switch to a model with no context window |Send reading .GIT_DIR. )"),
 }
