@@ -35,7 +35,7 @@ Each entry is advice that the architect weighs against the evidence. None is a l
 | Work waits for another issue's admission. | Do the needed work in this pod or team within the person's approval and security boundaries. Coordinate overlapping files through Envoy. |
 | CI or repeated reviews limit how fast work merges. | Make the slow part fast, and keep each useful check. |
 | One round runs for hours. | Look for work that iterates on a full run where a smaller case would give the same signal in minutes. `skill://legion-fast-feedback` describes that loop. Elapsed time alone is no proof that a worker is idle: read its own progress first. |
-| A step keeps failing in the same way. | Start its agent again in a new session: the controller's `fresh_session` (issue, role), as `legion claims retry --fresh-session` does for an operator. The architect asks the controller for it with `escalate`. |
+| A step keeps failing in the same way. | Start its agent again in a new session: pass its claim token to the controller's `fresh_session` or to the operator's `legion claims retry --fresh-session`. The architect asks the controller for it with `escalate`. |
 
 ## A pull request at its third round
 

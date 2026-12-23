@@ -9,15 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// The one place each prompt of a delivery is composed (Delivery.message) ends each task of the
-// reviewer with the daemon's sentence of its review round, and puts the round's contract before
-// it, naming the claim's launch head. A task that says it holds the sentence (RoundNamed), as each
-// the workflow queues for the reviewer does, keeps its own; a task of the reviewer that does not
-// say so is given it naming no commit, though its own text ends with words of the same shape: a
-// task the release before queued, or an operator's. The relaunch's record, which is no task, gets
-// the contract for the head the process was started again at, and no sentence. A task of another
-// role is sent as it is, and a merger's task of merging, or of no phase, ends with its rules
-// before a merge.
 func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 	t.Parallel()
 	const (
@@ -77,10 +68,6 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 	}
 }
 
-// Each prompt follows the project's `review_on_github` it is composed under (Deps.CommentReviews):
-// the reviewer's carries the round rules for that setting (reviewround.Contract) and not the
-// other's, and the merger's ends with the rules before a merge for it (MergingTask), which differ
-// between the two settings.
 func TestTheDaemonsRulesFollowTheProjectsReviewOnGitHub(t *testing.T) {
 	t.Parallel()
 	const launched = "16973163c4b8a90d2e5f1736a8b0c4d9e2f51637"

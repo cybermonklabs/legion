@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestDeliveryRankRouteOrdersTheLineInOneBandWithoutWriting: the P3 issue sits above the P1 issue
-// on the board. The decision is board rank alone, in the one band all: the returned keys in the
-// order sent, then the starting keys in board order.
 func TestDeliveryRankRouteOrdersTheLineInOneBandWithoutWriting(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -67,8 +64,6 @@ func TestDeliveryRankRouteOrdersTheLineInOneBandWithoutWriting(t *testing.T) {
 	}
 }
 
-// TestDeliveryRankRouteNamesTheFirstWaitingKey reads first along the one band: its returned keys
-// in the order sent, then its starting keys in board order.
 func TestDeliveryRankRouteNamesTheFirstWaitingKey(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -99,8 +94,6 @@ func TestDeliveryRankRouteNamesTheFirstWaitingKey(t *testing.T) {
 	}
 }
 
-// TestDeliveryRankRouteComparesHoldersWithoutUnreadableInputs checks that an unreadable issue lends no rank to its holder.
-// The waiting issue ranks above both holders by their own ranks.
 func TestDeliveryRankRouteComparesHoldersWithoutUnreadableInputs(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -114,7 +107,6 @@ func TestDeliveryRankRouteComparesHoldersWithoutUnreadableInputs(t *testing.T) {
 	}
 	rig.makePrivate(t)
 	seedExec(t, rig.database, "lender sequence", `update issues set last_seq = 800003123 where key = $1`, hidden)
-	// The lower issue is both returned and holding; it must not be above itself.
 	request := deliveryRankRequest{
 		Returned: []string{low}, Starting: []string{waiter}, Holding: []string{borrower, low}, Waiting: []string{waiter},
 	}
@@ -137,9 +129,6 @@ func TestDeliveryRankRouteComparesHoldersWithoutUnreadableInputs(t *testing.T) {
 	}
 }
 
-// TestDeliveryRankRouteDecidesA33LinkChain: the last of 33 dependents in a chain sits at the top of
-// the board, and the prerequisite at the chain's foot, at the bottom, inherits that place through
-// every link: it starts before an issue at the middle of the board.
 func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -166,8 +155,6 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 	}
 }
 
-// TestDeliveryRankRouteReadsOnlyReadableInputs checks that a public dependent lends its rank.
-// After its project becomes private, a credential that cannot read it gets no rank from it.
 func TestDeliveryRankRouteReadsOnlyReadableInputs(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -179,7 +166,6 @@ func TestDeliveryRankRouteReadsOnlyReadableInputs(t *testing.T) {
 	for issue, rank := range map[string]string{lender: "a", middle: "m", candidate: "z"} {
 		setBoardRank(t, rig.database, issue, rank)
 	}
-	// Use distinct sequences so the raw-byte check can distinguish a leak from visible inputs.
 	seedExec(t, rig.database, "lender sequence", `update issues set last_seq = 800001123 where key = $1`, lender)
 	publicProjectSeq := rankProjectSeq(t, rig.database, privateTestProject)
 
@@ -273,7 +259,6 @@ func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
 	}
 }
 
-// setBoardRank puts issue at board place rank, written straight to its row.
 func setBoardRank(t *testing.T, db *store.Store, issue, rank string) {
 	t.Helper()
 	seedExec(t, db, "the board rank of "+issue, `update issues set rank = $2 where key = $1`, issue, rank)
@@ -288,8 +273,6 @@ func rankProjectSeq(t *testing.T, db *store.Store, project string) int64 {
 	return seq
 }
 
-// requireDeliveryRank fails t unless response is a decision of project by board rank alone with
-// bands and a snapshot time.
 func requireDeliveryRank(t *testing.T, response *httptest.ResponseRecorder, project string, bands []deliveryrank.BandEntries) deliveryRankDecision {
 	t.Helper()
 	if response.Code != http.StatusOK {

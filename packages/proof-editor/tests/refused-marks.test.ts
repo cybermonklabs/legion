@@ -6,41 +6,8 @@ import type { DocumentJSON } from "../src/document-json";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { type MarksEditor, withMarksEditor } from "./marks-editor";
 
-/**
- * Each import seam that reads no DOM drops the marks Go's reader refuses
- * (`CheckMark`, packages/envoy/internal/dispatch/pmdoc/membership.go), and keeps the text they
- * covered: a mark one of whose attributes nests more arrays and objects inside one another than
- * `maxMarkAttrNesting` (99), and a mark its textblock does not allow. A mark at the bound keeps its
- * attribute. The server refuses a page's update that inserts a refused mark, and y-prosemirror
- * writes a mark to the Yjs document as the editor holds it, so each editor seam is read twice: in
- * the editor's document, and in the Yjs document a page sends.
- *
- * The marks stand in a code block, which allows Proof's five marks alone. The markdown seams read
- * them from the block's proof metadata, which names its marks' types and attributes as JSON,
- * encoded as `proof-sdk-upstream`'s code-block schema encodes it (`encodeMarksForMeta`): `proof:`
- * and the base64 of the JSON array of `{ type, from, to, attrs }`. `setDocumentJSON` reads the
- * same marks from a tree. The nested values stand in a flag's `id`, an attribute the flag
- * declares: `MarkType.create` keeps a mark's declared attributes alone, so a value in any other
- * key would never reach the editor, bound or no bound. The 99-deep value, which every seam must
- * keep in the editor's document and in Yjs, shows that the 100-deep one, one level deeper in the
- * same attribute of the same input, reaches both by the same path wherever no bound drops it.
- *
- * Each seam reads the two flags first and `strong` after: with its bound removed, a seam's flags
- * read the 100-deep `id` back and fail there, where `strong` in a code block also makes the
- * accept's and `setMarkdown`'s own steps throw (prosemirror-transform's `Invalid content for node
- * code_block`).
- *
- * The seams: the headless parse; the editor's shared `parserCtx`, which a suggestion's accept
- * parses with and inserts what it parsed as it is; `setMarkdown`; and `setDocumentJSON`. A
- * text/plain paste parses through `parserCtx` too, but its DOM round trip
- * (`src/clipboard-paste.ts`'s `parsePlainText`) keeps only the marks the parent allows and writes
- * each attribute into a DOM attribute as a string, so it reaches neither rule by itself.
- */
-
 const BY = "a reader";
 
-/** A value nesting `depth` arrays and objects inside one another, arrays and objects in turn,
- *  around one string. */
 function nested(depth: number): unknown {
   let value: unknown = "innermost";
   for (let level = 0; level < depth; level += 1) {
@@ -49,11 +16,8 @@ function nested(depth: number): unknown {
   return value;
 }
 
-/** One run of the code block's text, with each of its marks as its type and attributes. */
 type Run = readonly [text: string, marks: readonly (readonly [type: string, attrs: unknown])[]];
 
-/** A code block's text, the marks over it, each over the first occurrence of its words, and the
- *  runs each seam must leave of it. */
 interface Input {
   readonly name: string;
   readonly code: string;
@@ -105,7 +69,6 @@ function markdown(input: Input): string {
   return `Before the code.\n\n${fence(input)}\n`;
 }
 
-/** The same code block as a tree another reader built. */
 function tree(input: Input): DocumentJSON {
   const content: DocumentJSON[] = [];
   let at = 0;
@@ -122,8 +85,6 @@ function tree(input: Input): DocumentJSON {
   };
 }
 
-/** `runs` with the authorship a suggestion's accept writes over what it inserts left out, and
- *  each two neighbours that then carry the same marks joined. */
 function joined(runs: readonly Run[]): Run[] {
   const out: Run[] = [];
   for (const [text, marks] of runs) {
@@ -151,8 +112,6 @@ function readDocument(doc: ProseMirrorNode): Run[] {
 
 type Delta = { insert: unknown; attributes?: Record<string, unknown> };
 
-/** The same reading of the Yjs document: y-prosemirror writes each mark of a text as a format
- *  attribute named for its type, whose value is the mark's attributes. */
 function readShared(ydoc: Y.Doc): Run[] {
   const runs: Run[] = [];
   const walk = (parent: Y.XmlFragment | Y.XmlElement) => {
@@ -169,8 +128,6 @@ function readShared(ydoc: Y.Doc): Run[] {
   return joined(runs);
 }
 
-/** The editor's document and the Yjs document it writes, once `act` has run in a fresh editor
- *  over `seed`. */
 async function readEditor(
   seed: string,
   act: (editor: MarksEditor) => void
@@ -191,7 +148,6 @@ const SEAMS: readonly {
   readonly read: (input: Input) => Promise<[where: string, runs: Run[]][]>;
 }[] = [
   {
-    // Every headless consumer: comments, previews, the fixture generator.
     name: "seam 1 (headless parseMarkdown)",
     read: async (input) => {
       const { parseMarkdown } = await createHeadlessProof();
@@ -199,8 +155,6 @@ const SEAMS: readonly {
     },
   },
   {
-    // `proof-sdk-upstream`'s marks plugin parses an accepted suggestion's text with the editor's
-    // `parserCtx` (`setDefaultMarkdownParser` in src/lib.ts).
     name: "seam 2 (shared parserCtx, a suggestion's accept)",
     read: (input) =>
       readEditor("old\n", ({ view }) => {
@@ -213,12 +167,10 @@ const SEAMS: readonly {
       }),
   },
   {
-    // The `ParserState` `setMarkdown` builds for an import.
     name: "seam 3 (ProofEditorHandle.setMarkdown)",
     read: (input) => readEditor("Seed.", ({ handle }) => handle.setMarkdown(markdown(input))),
   },
   {
-    // A tree another reader built, which no parser reads.
     name: "seam 4 (ProofEditorHandle.setDocumentJSON)",
     read: (input) => readEditor("Seed.", ({ handle }) => handle.setDocumentJSON(tree(input))),
   },
@@ -228,7 +180,6 @@ test("each import seam that reads no DOM drops a mark whose attribute nests 100 
   for (const seam of SEAMS) {
     for (const input of INPUTS) {
       const where = `${seam.name}, ${input.name}`;
-      // A seam that throws is named too.
       const readings = await seam.read(input).catch((error: unknown) => {
         throw new Error(`${where}: threw`, { cause: error });
       });

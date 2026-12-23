@@ -22,7 +22,6 @@ func TestThePodNoticesSendTheArchitectToNoControllerForReplaceConfirmOrResume(t 
 	const issue, pod = "LEGION-208", "pod-a"
 	work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
 	waiting := []supervise.Claim{{Token: mustClaimToken(t, issue, claim.RoleImplementer), Issue: issue, Role: claim.RoleImplementer}}
-	// toController is the words that sent the architect to the controller for a resume.
 	toController := []string{"ask the project's controller", "`escalate`"}
 	resumes := []string{"resume one yourself with the `legion` tool's `resume_agent`", "Give it issue " + issue + " and that role"}
 	for _, tc := range []struct {

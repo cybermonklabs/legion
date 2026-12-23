@@ -5,12 +5,6 @@
 # Two halves, so the test reaches no network and Bazel keys its result on the install's inputs:
 #
 #   proof-sdk-offline.sh fetch <out>
-#     The repository fetch of @proof_sdk_offline_fetch (.github/scripts/proof_sdk_offline.bzl)
-#     checks for both committed community skill archives before the cold frozen install into
-#     an empty Bun cache. The proxy refuses the old GitHub route for the proof SDK and the
-#     skills, and passes the package registry. The fetch writes the cache to <out>/cache,
-#     and the install's exit and proxy log to <out>/proxy.log.
-#     bun.lock pins every registry package and skill archive by sha512, which Bun checks.
 #     An install that fails while the proxy refused nothing (a registry that did not answer, a
 #     stale lockfile, a failed patch) fails the fetch, so no partial cache is kept. Any refusal is
 #     the verdict, which the test reads, and the fetch then keeps no cache.
@@ -20,7 +14,6 @@
 #     the fetch's refusals, exit and pass count as the one-step test failed on its own install,
 #     then installs cold (no node_modules) and warm again from a copy of that cache behind the
 #     same proxy: each must finish with no request refused. With no network, a package the cache
-#     does not hold fails the install. Every package comes from the cache or a committed archive.
 set -euo pipefail
 
 proxy_script=${CI_FAULT_PROXY:-.github/scripts/ci-fault-proxy.py}

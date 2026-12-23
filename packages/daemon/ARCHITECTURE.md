@@ -166,7 +166,15 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   State, issue records and the CLI show each standing wait.
 
 - Every role of an issue, the reviewer included, shares the working copy of the branch its task names; the reviewer reads the head and base recorded at its launch, not the working copy's moving head.
-  It reviews its task's pull request while that is open; else, while the issue's own pull request is not open, the pull request and head an architect of its tree assigned it (`assign_review`), while the issue stands at the generation, its tree at the run and its own pull request at the one the assignment was written at; else its task's merged or closed pull request.
+  The built-in reviewer uses an active assignment from its tree's architect (`assign_review`) in preference to its task's pull request, even if the latter is open.
+  The assignment is active only while the issue's generation, its tree's run, and its own pull request still match the assignment's basis.
+  When the reviewer names a pull request, a matching active assignment supplies the head.
+  An unnamed submission still targets the task's own pull request.
+  A confirmed submission clears the exact matching assignment in the transaction that records or reads back the review.
+  Returning an identical confirmed review also fulfills an assignment of the same pull request at the same head, without another post.
+  To replace an unfinished side review, assign the pull request of the task the reviewer serves.
+  When `submit_review` completes that replacement, subsequent launches read the task's pull request at its current head.
+  An issue can record or link an assigned pull request without changing the assignment.
   The launch reads that choice in one snapshot, so the head that fences delivery is the head it reviews.
   An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder; then the launch fails, charged, under the cause `assigned_head_moved`.
   Recording an assignment retries a reviewer failed under that cause and no other failed reviewer, so repeated assignments cannot restart a crash-looping one.
@@ -223,7 +231,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 
 - A role's text is whole files: its own file under `internal/prompts/roles`, joined whole with the parts it shares, `pod.md` and `common.md`, or for the controller `common.md` and the part of how it was launched; the daemon reads no heading in them.
-  A repository's `.legion/roles/<role>.md` overlays the role prompt, or under `mode: replace` takes the place of the role's own parts (for an architect, `architect.md` and its root or child part) and keeps the shared parts; `role_prompt_files` is retired and changes nothing.
+  A repository's `.legion/roles/<role>.md` overlays the role prompt, or under `mode: replace` takes the place of the role's own parts (for an architect, `architect.md` and its root or child part) and keeps the shared parts.
   A role's text can be replaced, so what the daemon reads from a role's work travels in its task or a refusal, never only in its role text: the reviewer's round rules, and a merger's completion before a merge.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.
   A launch reads its role file at the commit the daemon holds for the default branch, learned from a head read that names the commit the newest push heard to the branch left it at, or comes an hour after that push, and then from each push that follows that commit.

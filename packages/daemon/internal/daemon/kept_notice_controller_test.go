@@ -14,16 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A pod no role runs in, kept for its disk, is told to someone. The daemon counts the pod told when
-// it queues the issue's architect's workspace-kept notice (store's recordDecline), so the notice
-// must not finish with nobody told: where the owning architect will not hold its role again (its
-// claim failed, as the root of a production issue's round did on a provider's 429), the daemon
-// writes the notice's words on the issue's Dispatch issue, once, however often its row runs, and
-// nothing goes to the project's controller, whose session holds its role live. The same holds where
-// the notice's row runs after the architect stopped with its tree, which lingers now
-// (stoppedWithTree): a row that waited on its backoff while the tree finished ends there before any
-// publish, and its words are written on the issue as well. Control: an architect that holds its
-// role gets the notice, and nothing is written on the issue.
 func TestAKeptPodsNoticeIsWrittenOnTheIssueWhenNoArchitectWillHearIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -70,7 +60,6 @@ func TestAKeptPodsNoticeIsWrittenOnTheIssueWhenNoArchitectWillHearIt(t *testing.
 			kept := record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect,
 				Reason: "The daemon did not delete the pod of LEGION-1 (pod pod-a)."}
 			if tc.failedForward {
-				// The failed forward is reported after the old publish's row finished.
 				report := laneReport{"evt-released", "delivery_failed", architectTopic(t, "LEGION-1"),
 					"workspace-kept on LEGION-1", kept, record.OutboxKey(78), oldSession}
 				for range 2 {
@@ -83,7 +72,6 @@ func TestAKeptPodsNoticeIsWrittenOnTheIssueWhenNoArchitectWillHearIt(t *testing.
 				}
 			} else {
 				row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", kept, time.Now()))
-				// The row runs twice, as a run whose finish was lost runs again.
 				for range 2 {
 					if err := runner.notice(ctx, row, kept); err != nil {
 						t.Fatalf("run the workspace-kept notice: %v", err)
@@ -115,21 +103,20 @@ func TestAKeptPodsNoticeIsWrittenOnTheIssueWhenNoArchitectWillHearIt(t *testing.
 				t.Fatalf("controller notices queued = %d, want none: the controller is no relay of a pod's disk", n)
 			}
 			toArchitect := 0
-			publisher.mu.Lock()
-			for _, published := range publisher.delivered {
+			_, delivered := publisher.snapshot()
+			for _, published := range delivered {
+				if published.topic == controllerRoleTopic {
+					t.Fatalf("the notice reached the controller's role topic, want the architect or the issue")
+				}
 				notice, ok := published.payload.(record.Notice)
 				if !ok || notice.Kind != record.WorkspaceKeptNotice || notice.Reason != kept.Reason {
 					continue
 				}
-				if published.topic == controllerRoleTopic {
-					publisher.mu.Unlock()
-					t.Fatalf("the notice reached the controller's role topic, want the architect or the issue")
+				if published.topic != architectTopic(t, "LEGION-1") {
+					t.Fatalf("the notice reached %s, want the issue's architect", published.topic)
 				}
-				if published.topic == architectTopic(t, "LEGION-1") {
-					toArchitect++
-				}
+				toArchitect++
 			}
-			publisher.mu.Unlock()
 			wantArchitect := 0
 			if tc.written == 0 {
 				wantArchitect = 2

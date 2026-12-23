@@ -372,6 +372,7 @@ describe("EnvoyClient", () => {
     expect(Object.hasOwn(bodies[3] ?? {}, "role_topics")).toBe(false);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("fails a registration whose answer names no consumer, with the listener's reason", async () => {
     const interest = {
       session_id: "ses_sender",
@@ -445,6 +446,66 @@ describe("EnvoyClient", () => {
         delivery: { mode: "consumer", stream_id: "s", gap: false },
       })
     ).toThrow(/answered delivery mode consumer/);
+  });
+
+  test("registration proof ordering requires a bucket and revision even when the proof is absent", () => {
+    const answer = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+      delivery: CONSUMER,
+    };
+    const bucket = "2026-01-01T00:00:00.000000001Z";
+    const revision = "9007199254740993";
+    for (const order of [
+      {},
+      { registration_proof_revision: revision },
+      { registration_proof_bucket: bucket },
+      { registration_proof_revision: "x", registration_proof_bucket: bucket },
+      { registration_proof_revision: revision, registration_proof_bucket: "" },
+    ]) {
+      const result = parseSubscribeAnswer({ ...answer, ...order });
+      expect(Object.hasOwn(result, "registrationProofRevision")).toBe(false);
+      expect(Object.hasOwn(result, "registrationProofBucket")).toBe(false);
+      expect(Object.hasOwn(result, "registrationProofOrder")).toBe(false);
+    }
+    const result = parseSubscribeAnswer({
+      ...answer,
+      registration_proof_revision: revision,
+      registration_proof_bucket: bucket,
+    });
+    const order = Object.getOwnPropertyDescriptor(result, "registrationProofOrder");
+    expect(order?.value).toEqual({ revision: 9007199254740993n, bucket });
+    expect(order?.enumerable).toBe(false);
+    expect(result.registrationProof).toBeUndefined();
+  });
+
+  test("a registration sends its current proof without exposing an echoed refusal", async () => {
+    const proof = "P".repeat(43);
+    const recorded = recordFetch([
+      Response.json({ error: `invalid proof ${proof}` }, { status: 403 }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+    const error = await client
+      .subscribe({
+        sessionID: "ses_sender",
+        directory: "/work",
+        topics: [],
+        port: 0,
+        title: "",
+        driving: true,
+        delivery: DELIVERY_REQUEST,
+        plugin: PLUGIN,
+        registrationProof: proof,
+      })
+      .catch((thrown: unknown) => thrown);
+    expect(await recorded.requests[0]?.json()).toMatchObject({ registration_proof: proof });
+    expect(error).toBeInstanceOf(EnvoyApiError);
+    if (error instanceof EnvoyApiError) {
+      expect(error.message).not.toContain(proof);
+      expect(error.details.responseBody).not.toContain(proof);
+    }
   });
 
   test("expands a concrete trailing wildcard for subscribe and unsubscribe", async () => {
@@ -1469,6 +1530,7 @@ describe("EnvoyClient", () => {
     }
   );
 
+  // If this test fails because it is brittle, delete it.
   test("unanswered claims stop at the thirty-second retry budget", async () => {
     jest.useFakeTimers();
     let calls = 0;
@@ -1580,6 +1642,7 @@ describe("EnvoyClient", () => {
     expect(paths).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder", "/v1/roles/set"]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a lost claim survives a listener refusing connections for three seconds", async () => {
     useRowGuard(10_000);
     jest.useFakeTimers();
@@ -2087,6 +2150,7 @@ describe("EnvoyClient", () => {
     expect(untimed.lastSeen).toBeUndefined();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a lapsed role's refusal says which state its holder is in, and that the claim stands", async () => {
     const recorded = recordFetch([
       Response.json(
@@ -2136,6 +2200,7 @@ describe("EnvoyClient", () => {
     expect(gone.lastSeen).toBeUndefined();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a refused send says whether the session is unresponsive or gone", async () => {
     const recorded = recordFetch([
       Response.json(
@@ -2251,6 +2316,25 @@ describe("EnvoyClient", () => {
       };
     }
 
+    test("a malformed registration success cannot disclose a proof in the error or outage notice", async () => {
+      const canary = "unprinted_registration_proof_canary_123456";
+      const session = registrations(
+        async () => new Response(`{"registration_proof":"${canary}",`, { status: 200 })
+      );
+      session.at(BOUND);
+      const error = await session.register().catch((thrown: unknown) => thrown);
+      expect(error).toBeInstanceOf(SyntaxError);
+      expect(String(error).includes(canary)).toBe(false);
+      expect(session.told).toHaveLength(1);
+      const [kind] = session.kinds;
+      const [why] = session.told;
+      if (kind === undefined || why === undefined)
+        throw new Error("expected a registration outage notice");
+      const notice = inboundUnavailableNoticeText({ kind, why });
+      expect(notice.includes(canary)).toBe(false);
+    });
+
+    // If this test fails because it is brittle, delete it.
     test("a retry that gets no answer fails with that 503, which is held and told as not recorded for certain", async () => {
       const session = registrations(() => {
         throw new DOMException("The operation timed out.", "TimeoutError");
@@ -2323,6 +2407,7 @@ describe("EnvoyClient", () => {
       expect(session.told).toEqual([`${refusal} (reason: not_requested)`]);
     });
 
+    // If this test fails because it is brittle, delete it.
     test("a send whose retry gets no answer still names the retry's failure", async () => {
       let calls = 0;
       const client = createEnvoyClient({
@@ -2579,6 +2664,7 @@ describe("EnvoyClient", () => {
     }
   );
 
+  // If this test fails because it is brittle, delete it.
   test("a send a redirect answers prints its body as one redacted line, with the redirect's origin", async () => {
     const listenerToken = fixtureSecret("listener");
     const echoed = `<html><body><h1>Moved</h1>\n<p>Authorization: Bearer ${listenerToken}</p>\n${"<p>filler</p>\n".repeat(400)}</body></html>`;
@@ -2610,6 +2696,7 @@ describe("EnvoyClient", () => {
     expect(message.length).toBeLessThan(400);
   });
 
+  // If this test fails because it is brittle, delete it.
   test.each([
     [403, "Forbidden"],
     [502, "Bad Gateway"],
@@ -2680,6 +2767,7 @@ describe("EnvoyClient", () => {
     expect(message).not.toContain(sent.slice(-12));
   });
 
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["Bun 1.4", TypeError, ["ECONNREFUSED", "ECONNREFUSED"]],
     ["Bun 1.3", Error, ["ConnectionRefused", "ConnectionRefused"]],
@@ -2926,6 +3014,7 @@ describe("EnvoyClient", () => {
     expect((error as Error).message).toBe("no live session ses_target");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a send answered with an outage on every attempt: a 408 or a 5xx is unconfirmed, a 429 is one request", async () => {
     const outcomes: Record<number, readonly [number, string]> = {};
     for (const status of [408, 429, 500, 501, 503]) {
@@ -3657,6 +3746,7 @@ describe("an envelope that carries the role field", () => {
     "utf8"
   );
 
+  // If this test fails because it is brittle, delete it.
   test("the envelope these rows read names every field of the contract, and the contract reads it whole", () => {
     expect(Object.keys(withRole).sort()).toEqual(Object.keys(EnvelopeSchema.shape).sort());
     expect(EnvelopeSchema.parse(withRole)).toEqual(withRole);

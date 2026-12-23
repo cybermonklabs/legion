@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// podNoticeMessages is the bodies of the Dispatch messages the outbox queued on issue, oldest first:
-// what writeUnheardPodNotice writes for a person to read.
 func podNoticeMessages(t *testing.T, pool *store.Pool, issue string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select coalesce(payload->>'body', '') from outbox
@@ -52,11 +50,9 @@ func podNoticeMessages(t *testing.T, pool *store.Pool, issue string) []string {
 func TestAPodNoticeIsWrittenOnTheIssueWhenItsArchitectsSuspensionHoldsThePod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		by    supervise.SuspendSource
-		issue string
-		// written is how many messages the run writes on the notice's issue, and waits whether the
-		// row waits for its architect instead.
+		name    string
+		by      supervise.SuspendSource
+		issue   string
 		written int
 		waits   bool
 	}{
@@ -83,7 +79,6 @@ func TestAPodNoticeIsWrittenOnTheIssueWhenItsArchitectsSuspensionHoldsThePod(t *
 			waiting := record.Notice{Kind: record.PodWaitHeldNotice, Role: claim.RoleImplementer,
 				Reason: "implementer of " + tc.issue + " cannot start. The pod of " + tc.issue + " was made before the issue's plan named implementer, and no role runs in it."}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.issue, waiting, time.Now()))
-			// The row runs twice, as a run whose finish was lost runs again.
 			for range 2 {
 				err := runner.notice(ctx, row, waiting)
 				if tc.waits {
@@ -129,9 +124,7 @@ func TestAPodNoticeTheListenerWillNeverForwardIsWrittenOnTheIssue(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	for _, tc := range []struct {
-		name string
-		// publisher is the listener the row is published to, run is how the notice ends, and
-		// says is what the message on the issue says of why.
+		name      string
 		publisher outboxNotices
 		run       func(*testing.T, *noReaderReholdRig)
 		says      string

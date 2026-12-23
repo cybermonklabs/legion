@@ -75,9 +75,6 @@ func TestAHeldConflictNoticeRetriedAfterUpgradeDoesNotStoreAnotherCopy(t *testin
 		return latest()
 	}
 
-	// Use the prior daemon's wire key and text independently of the current held renderer.
-	// The two sends differ only in key: the first is a control that the listener will store
-	// the same text again under a different key.
 	legacyKey := fmt.Sprintf("legion-outbox:%d:%d", id, leased.CreatedAt.UnixMicro())
 	control, _ := send(legacyKey + ":different-key")
 	first, prior := send(legacyKey)
@@ -85,8 +82,6 @@ func TestAHeldConflictNoticeRetriedAfterUpgradeDoesNotStoreAnotherCopy(t *testin
 		t.Fatalf("different keys stored at sequences %d and %d, want two forwards of the same text", control, first)
 	}
 
-	// The first daemon confirmed its send but did not finish the row. Let its lease expire
-	// on the runner's clock without advancing the listener's clock.
 	runner.now = func() time.Time { return leased.LeaseUntil.Add(time.Second) }
 	var retries []listenerwire.PublishRequest
 	runner.notices = notify.NewWithTransport(listener.url, roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -215,7 +210,6 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 		t.Fatalf("issue after the tester's pass: %+v, %v; want reviewing", recorded.issue, err)
 	}
 
-	// The reviewer now owns the phase, but the old notice has never had a delivery attempt.
 	token := launchedClaim(t, sup, key, key, claim.RoleReviewer)
 	machine, ok := sup.Machine(token)
 	if !ok {

@@ -51,8 +51,6 @@ var plantedFaults = []struct {
 	{"structure-statement-without-about", "spec.yaml", 1, "legion-reads-issues-only-through-dispatch", "schema: node: missing property 'about'", "1 statement, 1 check, 0 components, 0 interfaces, 0 terms"},
 }
 
-// TestTheBuiltBinary builds the command once and runs it as a process over specgraph's fixture
-// trees, each row asserting the exit status and both streams byte for byte.
 // If this test fails because it is brittle, delete it.
 func TestTheBuiltBinary(t *testing.T) {
 	t.Parallel()
@@ -377,9 +375,6 @@ func TestTheBuiltBinary(t *testing.T) {
 	})
 }
 
-// TestUsage runs the command with no subcommand and with one it does not know, each of which exits
-// 2 with the usage, and with -h after a subcommand, which exits 0 with the usage. The usage names
-// compare's --allow-empty, the flag a caller needs after a revert of the last spec file.
 // If this test fails because it is brittle, delete it.
 func TestUsage(t *testing.T) {
 	t.Parallel()
