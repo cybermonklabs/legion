@@ -18,57 +18,35 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
-// The backlog publisher (`loadgen backlog`): it publishes envelopes to the simulated sessions'
-// agent subjects (contracts.LegacyAgentSubject), as Dispatch's outbox publishes a message meant
-// for one session, so that a listener which is down builds up a backlog the sessions must get once
-// it is back (restart-step.sh). Every publish goes to the notification stream over JetStream under a
-// Nats-Msg-Id of its own, and every acknowledgement is waited for, so the summary counts the
-// publishes that failed as well as those the stream stored.
-
-// backlogIDBase is the first event id of a backlog run, far above any marker the event generator
-// mints, so a backlog envelope is never taken for a step's write.
 const backlogIDBase = 900_000_000
 
-// backlogType is the event type of a backlog envelope's payload.
 const backlogType = "loadtest.backlog"
 
-// backlogSummary is what a backlog run writes: its arguments, the id range it published, and how
-// the publishes went.
 type backlogSummary struct {
-	NATS     string  `json:"nats"`
-	Sessions int     `json:"sessions"`
-	Per      int     `json:"per"`
-	OverS    float64 `json:"over_s"`
-	IDBase   int64   `json:"id_base"`
-	// IDFrom and IDTo bound the event ids this run published, both included.
-	IDFrom int64 `json:"id_from"`
-	IDTo   int64 `json:"id_to"`
-	// Envelopes is how many were offered: Sessions × Per.
-	Envelopes int    `json:"envelopes"`
-	StartedAt string `json:"started_at"`
-	StartedNs int64  `json:"started_ns"`
-	EndedNs   int64  `json:"ended_ns"`
-	// Published counts the publishes the stream acknowledged, Duplicates those it acknowledged as
-	// a repeat of a Nats-Msg-Id it held, PublishErrors those it refused or failed, and Pending
-	// those whose acknowledgement had not arrived when the wait ran out. A backlog run is clean
-	// when PublishErrors and Pending are 0 and Published is Envelopes.
-	Published     int    `json:"published"`
-	Duplicates    int    `json:"publish_duplicates"`
-	PublishErrors int    `json:"publish_errors"`
-	Pending       int    `json:"publish_pending"`
-	FirstError    string `json:"first_error,omitempty"`
+	NATS          string  `json:"nats"`
+	Sessions      int     `json:"sessions"`
+	Per           int     `json:"per"`
+	OverS         float64 `json:"over_s"`
+	IDBase        int64   `json:"id_base"`
+	IDFrom        int64   `json:"id_from"`
+	IDTo          int64   `json:"id_to"`
+	Envelopes     int     `json:"envelopes"`
+	StartedAt     string  `json:"started_at"`
+	StartedNs     int64   `json:"started_ns"`
+	EndedNs       int64   `json:"ended_ns"`
+	Published     int     `json:"published"`
+	Duplicates    int     `json:"publish_duplicates"`
+	PublishErrors int     `json:"publish_errors"`
+	Pending       int     `json:"publish_pending"`
+	FirstError    string  `json:"first_error,omitempty"`
 }
 
-// backlogPlan is one envelope to publish: its session, event id and the time it goes out.
 type backlogPlan struct {
 	Session string
 	ID      int64
-	At      time.Duration // after the run's start
+	At      time.Duration
 }
 
-// planBacklog spreads sessions × per publishes evenly over the given time, in rounds: every
-// session gets its first envelope before any gets its second, so a listener that comes back part
-// way through has given every session the same share. Event ids run from idBase, in publish order.
 func planBacklog(sessions, per int, over time.Duration, idBase int64) []backlogPlan {
 	total := sessions * per
 	out := make([]backlogPlan, 0, total)
@@ -82,8 +60,6 @@ func planBacklog(sessions, per int, over time.Duration, idBase int64) []backlogP
 	return out
 }
 
-// backlogEnvelope is the envelope of one planned publish: an agent-sourced message on the
-// session's own subject, with the event id in its payload, where relay.go and the plugins read it.
 func backlogEnvelope(p backlogPlan) contracts.Envelope {
 	id := fmt.Sprintf("lgb-%d", p.ID)
 	return contracts.Envelope{
@@ -100,8 +76,6 @@ func backlogEnvelope(p backlogPlan) contracts.Envelope {
 	}
 }
 
-// backlogMsgID is the Nats-Msg-Id of a planned publish: the stream drops a repeat of it, so a
-// backlog run that is started twice by mistake stores one copy of each envelope.
 func backlogMsgID(p backlogPlan) string {
 	return "loadgen-backlog-" + p.Session + "-" + fmt.Sprint(p.ID)
 }
@@ -150,9 +124,6 @@ func runBacklog(args []string) error {
 	}
 	fmt.Printf("%s\n", b)
 	if sum.PublishErrors > 0 || sum.Pending > 0 {
-		// A publish the stream did not acknowledge is counted, not fatal: the run goes on, and the
-		// restart report shows the count beside the envelopes the sessions received. A run that
-		// published nothing reached no stream at all, and that is an error.
 		fmt.Fprintf(os.Stderr, "loadgen backlog: %d of %d publishes failed and %d were not acknowledged: %s\n",
 			sum.PublishErrors, sum.Envelopes, sum.Pending, sum.FirstError)
 	}
@@ -162,10 +133,6 @@ func runBacklog(args []string) error {
 	return nil
 }
 
-// backlogTarget is the NATS URL to publish to, the monitoring URL that names the server, and the
-// name the stack expects there. A -nats that differs from the stack's is refused, as the endpoint
-// flags of `loadgen run` are: a backlog run writes to sessions' own subjects, and the pod's live
-// NATS must never be one of them.
 func backlogTarget(stackPath, given string) (url, monURL, name string, err error) {
 	if stackPath == "" {
 		stackPath = filepath.Join(loadtestRoot(), "stack.json")
@@ -185,9 +152,6 @@ func backlogTarget(stackPath, given string) (url, monURL, name string, err error
 	return url, fmt.Sprintf("http://127.0.0.1:%d", st.Ports.NATSMonitor), st.Name, nil
 }
 
-// publishBacklog publishes every planned envelope on its own schedule and waits up to wait for the
-// stream's acknowledgements once the last one is sent. A publish whose acknowledgement never
-// arrives is counted (Pending), never taken for a stored message.
 func publishBacklog(url string, plans []backlogPlan, wait time.Duration) (backlogSummary, error) {
 	nc, err := nats.Connect(url, nats.Name("loadgen-backlog"), nats.MaxReconnects(-1))
 	if err != nil {
