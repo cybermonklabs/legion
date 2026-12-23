@@ -90,7 +90,7 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 					triggersBefore[name] = definition
 				}
 			}
-			// 20261218171507's triggers, which keep user_agent_unread, are pending in the
+			// 20261223132007's triggers, which keep user_agent_unread, are pending in the
 			// first-text history too: each fires the function its migration names.
 			for name, function := range map[string]string{
 				"user_agent_unread_message_inserted_owed":    "user_agent_unread_messages_owed()",

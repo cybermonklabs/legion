@@ -512,8 +512,8 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 // derived holds its events and no (issue, session) pair, and the Migrate that brought it to this
 // head found those events and wrote the fill's progress row (20261204124952), so issue_sessions
 // answers main's group by over the events only once store.FillIssueSessions has run; such a copy
-// likewise owes agent_activity, user_agent_unread and comment_anchor_artifacts (20261218171501
-// through 20261218171514). On a copy this head derived each fill finds no progress
+// likewise owes agent_activity, user_agent_unread and comment_anchor_artifacts (20261223132001
+// through 20261223132014). On a copy this head derived each fill finds no progress
 // row and writes nothing.
 func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -675,7 +675,7 @@ var asOfCorpusListsWrites = regexp.MustCompile(`(?s)\n-- The agents projection's
 
 // mainsAsOfCorpusDerivation is the derivation as a build before 20261204124950 ran it on its own
 // schema, which holds no issue_sessions, no agent_activity, no user_agent_unread and no
-// comment_anchor_artifacts (20261218171501 through 20261218171514 come after it): the file without
+// comment_anchor_artifacts (20261223132001 through 20261223132014 come after it): the file without
 // its insert into issue_sessions, the kept values' block and those four tables in its analyze.
 func mainsAsOfCorpusDerivation(t *testing.T) string {
 	t.Helper()

@@ -1,4 +1,4 @@
--- 20261218171505_agent_roster.up.sql
+-- 20261223132005_agent_roster.up.sql
 --
 -- The stored roster's sessions as rows (dispatch://INFRA-7293): agent_roster holds one row for
 -- each session of the newest answered roster route_roster (0159) stored, its id, last_seen, state

@@ -22,7 +22,7 @@ import (
 
 // unread_ancestry_test.go holds user_agent_unread to the walk while one transaction changes the
 // ancestry of a thread and another writes under it at the same time (kept_values_settle's guards,
-// 20261218171501). A write that resolved its pair from the committed chain before the other's
+// 20261223132001). A write that resolved its pair from the committed chain before the other's
 // change committed would otherwise recount the wrong pair. Each race runs in up to four schedules:
 // both commit orders with neither settling before its commit, and each transaction settling first
 // and holding its guards while the other's settlement is seen in pg_locks queued on the guard of

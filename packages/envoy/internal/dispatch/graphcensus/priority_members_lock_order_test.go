@@ -20,7 +20,7 @@ import (
 
 // Two transactions that write what priority_members follows, held open and committed at once
 // (store/migrations/20261206010101_priority_members_fields_trigger.up.sql, the lock commentary, and
-// 20261218171501_agent_activity.up.sql, kept_values_settle, for the kept rows).
+// 20261223132001_agent_activity.up.sql, kept_values_settle, for the kept rows).
 // Each test fires deferred triggers of each transaction with `set constraints … immediate`, so
 // that one of them holds priority_members_lock when a trigger of the other asks for it, and then
 // commits both at once behind one barrier. Both commits must succeed, and the census of

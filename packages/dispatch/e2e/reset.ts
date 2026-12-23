@@ -98,7 +98,7 @@ const tables = [
   // so issue_sessions is emptied with events whatever this list says; the entry is a second guard
   // beside that trigger.
   "issue_sessions",
-  // The agents lists' kept tables (migrations 20261218171501 and 20261218171505): each session's
+  // The agents lists' kept tables (migrations 20261223132001 and 20261223132005): each session's
   // open-ask count and newest activity, which triggers on events and asks write, and the stored
   // roster's sessions with the sent_at of the roster they are, which a trigger on route_roster
   // writes. No foreign key reaches them, so the closure below does not find them: a row a scenario
@@ -107,7 +107,7 @@ const tables = [
   "agent_activity",
   "agent_roster",
   "agent_roster_state",
-  // Each person's kept count of each session's unread direct replies (migration 20261218171506),
+  // Each person's kept count of each session's unread direct replies (migration 20261223132006),
   // which triggers on messages, user_agent_read, user_agent_state and user_agent_reply_read keep.
   // No foreign key reaches it, so the closure below does not find it: a row left behind would
   // count an earlier scenario's unread replies for a person and session of the same names.

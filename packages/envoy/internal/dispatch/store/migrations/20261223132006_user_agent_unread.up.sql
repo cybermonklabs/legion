@@ -1,4 +1,4 @@
--- 20261218171506_user_agent_unread.up.sql
+-- 20261223132006_user_agent_unread.up.sql
 --
 -- Each person's kept count of each session's unread direct replies (dispatch://INFRA-7293):
 -- user_agent_unread holds one row for each (canonical login, session_id) whose unread reply count
@@ -7,10 +7,10 @@
 -- walk every direct thread and every reply under it on each request.
 --
 -- The table is kept by triggers on messages, user_agent_read, user_agent_state and
--- user_agent_reply_read (20261218171507 through 20261218171510), each in a migration of its own,
+-- user_agent_reply_read (20261223132007 through 20261223132010), each in a migration of its own,
 -- and by the user-agent-unread-fill release pass (store.FillUserAgentUnread), which
 -- envoy-dispatch migrate or a step-off boot runs, for what was stored before them. Each write
--- those triggers watch fires two, as 20261218171501's do: an immediate one owes the pairs its row
+-- those triggers watch fires two, as 20261223132001's do: an immediate one owes the pairs its row
 -- can move a count (user_agent_unread_owe) and, for a write of messages or user_agent_reply_read,
 -- the messages whose roots decide those pairs (user_agent_unread_owe_seed), and a constraint
 -- trigger deferred to the commit settles them (kept_values_settle), resolving those roots afresh
@@ -34,7 +34,7 @@ create table user_agent_unread (
 -- messages_direct_roots (0051) order, ('', '') before its first batch. The fill is owed while the
 -- row is there, and its last batch, the one that finds no pair above the cursor, deletes it, so a
 -- run of the pass after the fill has finished reads one empty table and stops. Inserted here
--- whatever messages holds, as 20261218171501's cursor is.
+-- whatever messages holds, as 20261223132001's cursor is.
 create table user_agent_unread_fill (
   singleton boolean primary key default true check (singleton),
   login text not null default '',
@@ -95,7 +95,7 @@ $$;
 -- user_agent_unread_link is one step of a climb up in_reply_to: the parent of the message of_node,
 -- and whether the climb ends there with no root (link_ends). The fresh view reads messages in the
 -- statement's snapshot, where a missing message ends the climb. The old view reads a message the
--- transaction saved (user_agent_unread_parents, 20261218171507) from that row instead: by its first
+-- transaction saved (user_agent_unread_parents, 20261223132007) from that row instead: by its first
 -- old parent, for one the transaction moved, retargeted or deleted, or as an end, for a reply it
 -- inserted, which has no chain before the transaction.
 create function user_agent_unread_link(of_node uuid, old_view boolean, out link_parent uuid, out link_ends boolean)
@@ -200,7 +200,7 @@ $$;
 
 -- user_agent_unread_refresh counts each named (login, session_id) pair again under the pair's row
 -- lock and keeps a row only where the count is above zero. The lock loop is agent_activity_refresh's
--- (20261218171501): take an existing row `for update`, or insert a row of 1 and take it, then
+-- (20261223132001): take an existing row `for update`, or insert a row of 1 and take it, then
 -- count in a statement of its own whose snapshot sees every committed writer that held the row
 -- before this one. Pairs are taken distinct, without nulls, and in sorted (login, session_id)
 -- order, the order kept_values_settle takes its pairs in, so two writers touching the same pairs
@@ -236,7 +236,7 @@ end;
 $$;
 
 -- user_agent_unread_owe records in the transaction's owed set (kept_values_owed_ready,
--- 20261218171501) that the pair (of_login, of_session) is owed a count, which kept_values_settle
+-- 20261223132001) that the pair (of_login, of_session) is owed a count, which kept_values_settle
 -- makes at the commit through user_agent_unread_refresh, once however many rows owed it. A pair
 -- with a null part owes nothing.
 create function user_agent_unread_owe(of_login text, of_session text) returns void language plpgsql as $$
@@ -251,7 +251,7 @@ end;
 $$;
 
 -- user_agent_unread_owe_seed records in the transaction's owed set (kept_values_owed_ready,
--- 20261218171501) a message whose root kept_values_settle resolves afresh at the commit, guards and
+-- 20261223132001) a message whose root kept_values_settle resolves afresh at the commit, guards and
 -- counts: of_seed is the message; of_reader the login of a reply read by id, whose root's pair
 -- counts only where it is that login's, or '' for any; of_exclusive whether the guard is taken
 -- exclusive; of_old_view whether the root is the one the message's chain reached before the
@@ -343,7 +343,7 @@ end;
 $$;
 
 -- user_agent_unread_guard takes kept_values_settle's ancestry guards for the seeds the transaction
--- owes (20261218171501 says why, and where they fall in the settle's lock order), deletes those
+-- owes (20261223132001 says why, and where they fall in the settle's lock order), deletes those
 -- seeds, and answers the pairs their roots name, which the settle counts beside the pairs owed at
 -- the statements. It needs a snapshot per statement, READ COMMITTED's: under a fixed one its
 -- discovery would miss a change committed while it waited, so it refuses another isolation with
@@ -422,10 +422,10 @@ end;
 $$;
 
 -- user_agent_unread_refresh_every_pair counts every direct pair again: the statement trigger of a
--- truncate of user_agent_read, user_agent_state or user_agent_reply_read (20261218171508 through
--- 20261218171510), which fires no row trigger and may have moved any pair's read mark, Clear or
+-- truncate of user_agent_read, user_agent_state or user_agent_reply_read (20261223132008 through
+-- 20261223132010), which fires no row trigger and may have moved any pair's read mark, Clear or
 -- read-by-id rows. It takes priority_members_lock before the first pair, as kept_values_settle does
--- before its first kept row (20261218171501).
+-- before its first kept row (20261223132001).
 create function user_agent_unread_refresh_every_pair() returns trigger language plpgsql as $$
 declare
   v_logins text[];

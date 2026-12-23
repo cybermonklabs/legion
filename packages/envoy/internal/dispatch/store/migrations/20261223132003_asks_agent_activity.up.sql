@@ -1,20 +1,20 @@
--- 20261218171503_asks_agent_activity.up.sql
+-- 20261223132003_asks_agent_activity.up.sql
 --
--- Keeps 20261218171501's agent_activity in step with asks (dispatch://INFRA-7293): each ask a
+-- Keeps 20261223132001's agent_activity in step with asks (dispatch://INFRA-7293): each ask a
 -- session opens, each change of an ask's state, author or issue that can move a session's count
 -- of open asks, each delete and a truncate. Every writer of an ask is one of them: the ask route
 -- (api/asks.go), approvals (api/reviews.go), document-block asks (docs/ask_blocks.go), the
 -- settle, withdraw, restore and catch-up writes (asks/settle.go), of this build and of the
 -- release before it while a release rolls, and the bare statements of the end-to-end seed and of
--- tests. Triggers rather than writes in those paths for 20261218171502's reason.
+-- tests. Triggers rather than writes in those paths for 20261223132002's reason.
 --
 -- A count moves only where an ask is or was an open ask of a session, so each row's two triggers
--- fire only then, as 20261218171502's do: the immediate one owes the old and the new author a
+-- fire only then, as 20261223132002's do: the immediate one owes the old and the new author a
 -- count (agent_activity_owe), and the deferred one settles it at the commit. A write that leaves
 -- the state, the author and the issue as they were (the asked-of write, a rewording, the graph
 -- backfill's marking) fires neither.
 --
--- An open ask on an issue counts only while the issue is open, and 20261218171504's trigger owes
+-- An open ask on an issue counts only while the issue is open, and 20261223132004's trigger owes
 -- its issue's askers a count when it closes or reopens, from the asks its statement sees. An ask
 -- that becomes open on that issue in a transaction beside the close would be seen by neither
 -- count: the issue's trigger reads the asks before that ask commits, and the ask's count reads the
@@ -27,10 +27,10 @@
 -- what holds a bare statement to the same.
 --
 -- A truncate fires no row trigger: its statement trigger counts again every session whose row
--- holds an open ask, from what is left, after it takes priority_members_lock, as 20261218171502's
+-- holds an open ask, from what is left, after it takes priority_members_lock, as 20261223132002's
 -- does.
 --
--- Functions and triggers alone, in a migration of their own, as 20261218171502's are: create
+-- Functions and triggers alone, in a migration of their own, as 20261223132002's are: create
 -- trigger takes SHARE ROW EXCLUSIVE on asks and reads none of its rows.
 create function agent_activity_asks_owed() returns trigger language plpgsql as $$
 begin

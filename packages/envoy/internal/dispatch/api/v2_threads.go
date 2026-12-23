@@ -713,8 +713,8 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 // one snapshot.
 //
 // The page's ids come from an index in the list's order (comments_issue_created, the migration
-// 20261218171512_comments_artifact_created, or comment_anchor_artifacts' index of migration
-// 20261218171513), with the page's limit and offset, and only those ids' rows are read, bound as
+// 20261223132012_comments_artifact_created, or comment_anchor_artifacts' index of migration
+// 20261223132013), with the page's limit and offset, and only those ids' rows are read, bound as
 // an array to comments_pkey (`= any(array(...))`), which keeps the planner off a join that reads
 // the table whole, on the plan made for the binds and on the generic one. The total counts the
 // same select over the same index, its order named so the planner reads the index rather than the
@@ -739,7 +739,7 @@ func commentPageQuery(ids string) string {
 // and a project document's comments. The artifact= list keeps the comments whose
 // anchor->>'artifact_id' is the document's id, as /api/v1's does, through comment_anchor_artifacts,
 // the table triggers keep with one row for each anchored comment of an issue (migration
-// 20261218171513): an index over the expression would read each anchored comment's row (that
+// 20261223132013): an index over the expression would read each anchored comment's row (that
 // migration's comment).
 var (
 	issueCommentPageQuery    = commentPageQuery(`select id from comments where issue_key = $3 order by created_at, id`)

@@ -91,7 +91,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		// The Inbox's own states read the person's dismissal marks as one set rather than asking
 		// the table about one root at a time, so what answers them is a login index, not the
 		// primary key: user_agent_thread_dismissed_login_dismissed_at, or
-		// user_agent_thread_dismissed_login_message (20261218171511, which GET /api/v2/me/marks'
+		// user_agent_thread_dismissed_login_message (20261223132011, which GET /api/v2/me/marks'
 		// message kind reads in message_id order), the narrower of the two and so the one the
 		// planner takes where both stand; either answers the set from the index alone. The key is
 		// what a dismiss and a restore write by, and what the trigger of 20261105093507 deletes

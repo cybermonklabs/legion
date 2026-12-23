@@ -1,6 +1,6 @@
--- 20261218171502_events_agent_activity.up.sql
+-- 20261223132002_events_agent_activity.up.sql
 --
--- Keeps 20261218171501's agent_activity in step with events (dispatch://INFRA-7293): each event
+-- Keeps 20261223132001's agent_activity in step with events (dispatch://INFRA-7293): each event
 -- a session writes, each update of an event's created_at or actor, each delete and a truncate.
 -- Triggers rather than writes in events.Broker.Append for 20261117100015's reason: a process of
 -- the release before this one appends events through its own Append over this schema while a
@@ -8,7 +8,7 @@
 -- (packages/dispatch/e2e/seed.ts), and tests seed events with a bare insert; a trigger covers
 -- every one of them, whichever build sends it.
 --
--- Each row write fires two triggers with one `when` condition (20261218171501 says why two): an
+-- Each row write fires two triggers with one `when` condition (20261223132001 says why two): an
 -- immediate one records what the row owes (agent_activity_owe), and a constraint trigger deferred
 -- to the commit, as 20261117100015's is, settles it (kept_values_settle). The session's
 -- agent_activity row is so locked from the moment it is written until the transaction ends, and
@@ -23,7 +23,7 @@
 -- or away, so those owe the old and the new actor a count. A truncate fires no row trigger: its
 -- statement trigger counts again every session whose row names an activity, from what is left,
 -- after it takes priority_members_lock, as kept_values_settle does before its first kept row
--- (20261218171501).
+-- (20261223132001).
 --
 -- Functions and triggers alone: no statement reads a row of events, the largest table a
 -- deployment holds. Its own migration, so its transaction holds that table's lock alone: create

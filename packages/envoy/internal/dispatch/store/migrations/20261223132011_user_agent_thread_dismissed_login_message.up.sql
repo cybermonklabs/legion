@@ -1,5 +1,5 @@
 -- pgmigrate:non-transactional
--- 20261218171511_user_agent_thread_dismissed_login_message.up.sql
+-- 20261223132011_user_agent_thread_dismissed_login_message.up.sql
 --
 -- The index of one person's dismissed direct conversations ordered by message id
 -- (dispatch://INFRA-7293): user_agent_thread_dismissed's primary key is (message_id, login) so

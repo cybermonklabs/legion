@@ -9,13 +9,13 @@ body: |-
   migrate step runs them before it listens) and each of which records a receipt for its build that
   readiness waits for (a batch that a deadlock with a serving writer ends runs again, logged at
   INFO):
-  `agent_activity`, `agent_roster` and `agent_roster_state` (`20261218171501` through
-  `20261218171505`, `store.FillAgentProjection`); `user_agent_unread` (`20261218171506` through
-  `20261218171510`, `store.FillUserAgentUnread`); `comment_anchor_artifacts`, each anchored comment
+  `agent_activity`, `agent_roster` and `agent_roster_state` (`20261223132001` through
+  `20261223132005`, `store.FillAgentProjection`); `user_agent_unread` (`20261223132006` through
+  `20261223132010`, `store.FillUserAgentUnread`); `comment_anchor_artifacts`, each anchored comment
   of an issue with its issue, its anchor's document and its time, indexed in the list's order
-  (`20261218171513`, `20261218171514`, `store.FillCommentAnchorArtifacts`), which adds no column to
+  (`20261223132013`, `20261223132014`, `store.FillCommentAnchorArtifacts`), which adds no column to
   `comments`; and the concurrent indexes `user_agent_thread_dismissed_login_message`
-  (`20261218171511`) and `comments_artifact_created` (`20261218171512`). `GET
+  (`20261223132011`) and `comments_artifact_created` (`20261223132012`). `GET
   /api/v2/agents` answers `503 DATABASE_UNAVAILABLE` with `Retry-After` if the listener answer
   accepted by the request could not be stored rather than paging an older roster. It pages by
   position, `after=<last_seen>,<session_id>` and `before`, a row's `last_seen` as an RFC3339 time

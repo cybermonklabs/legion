@@ -7,21 +7,21 @@ import (
 )
 
 // AgentActivityFillBatch is how many sessions one batch of the agents projection's fill counts
-// (agent_activity_fill_batch, migration 20261218171501).
+// (agent_activity_fill_batch, migration 20261223132001).
 const AgentActivityFillBatch = 1000
 
 // FillAgentProjection fills the agents lists' kept tables for what was stored before their
 // triggers went live, and answers how many sessions it counted into agent_activity: agent_roster
-// from the roster row stored before 20261218171505 (agent_roster_fill), and agent_activity for
-// every session that wrote an event or an ask before 20261218171502, 20261218171503 and
-// 20261218171504 (agent_activity_fill_batch). The release pass agent-projection-fill runs it after
+// from the roster row stored before 20261223132005 (agent_roster_fill), and agent_activity for
+// every session that wrote an event or an ask before 20261223132002, 20261223132003 and
+// 20261223132004 (agent_activity_fill_batch). The release pass agent-projection-fill runs it after
 // the migrations and before the release serves (cmd/dispatch/release_passes.go): both versions of
 // the agents list read agent_activity alone, and /api/v2's page reads agent_roster alone, so a
 // process serving with them unfilled would answer every earlier session with no open ask and no
 // activity, and refuse every page until the roster is stored again.
 //
 // A fill already finished costs a read of the roster row and of an empty cursor table: the last
-// batch deleted the row 20261218171501 creates. Otherwise it loops, each batch one statement and
+// batch deleted the row 20261223132001 creates. Otherwise it loops, each batch one statement and
 // so one short transaction that counts the next AgentActivityFillBatch sessions by keyset and
 // commits, so a session's row is held for one batch and an event or ask write that meets it at its
 // commit waits for that batch alone. Each batch counts as the triggers count, under the session's

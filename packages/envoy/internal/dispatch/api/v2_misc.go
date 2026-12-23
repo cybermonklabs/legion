@@ -136,7 +136,7 @@ const agentRosterNotStoredRetryAfter = int(routeRosterTTL / time.Second)
 // whatever the page holds: the sent_at of the roster agent_roster holds and the number of its
 // sessions (agent_roster_state, both null before any answer is kept), and each session of the
 // page, at most $1, in the agents list's order, the newest heartbeat first, then the session id
-// byte for byte, with its state and its kept counts (agent_activity, migration 20261218171501);
+// byte for byte, with its state and its kept counts (agent_activity, migration 20261223132001);
 // an empty page answers that one row with no session. One statement reads all of it in one
 // snapshot, so the total, the page and the sent_at they are checked against are of one stored
 // roster.

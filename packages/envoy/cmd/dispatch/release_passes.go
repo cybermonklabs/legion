@@ -140,7 +140,7 @@ var releasePasses = [...]releasePass{
 			return err
 		},
 	},
-	// agent_activity and agent_roster (migrations 20261218171501 and 20261218171505) hold each
+	// agent_activity and agent_roster (migrations 20261223132001 and 20261223132005) hold each
 	// session's open asks and newest activity and the stored roster's sessions, the agents lists'
 	// reads; their triggers keep them in step from the deploy on, and this fills them for the
 	// events, asks and roster row stored before, in committed batches, for document_search's reason
@@ -161,7 +161,7 @@ var releasePasses = [...]releasePass{
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassAgentProjectionFill, env.Build)
 		},
 	},
-	// user_agent_unread (migration 20261218171506) holds each person's kept count of each session's
+	// user_agent_unread (migration 20261223132006) holds each person's kept count of each session's
 	// unread direct replies, read by GET /api/v1/me/agents/state and GET /api/v2/me/marks; its
 	// triggers keep it in step from the deploy on, and this fills it for the direct conversations
 	// stored before, in committed batches, for document_search's reason above. A failure fails the
@@ -181,7 +181,7 @@ var releasePasses = [...]releasePass{
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassUserAgentUnreadFill, env.Build)
 		},
 	},
-	// comment_anchor_artifacts (migration 20261218171513) holds the document each anchored comment of
+	// comment_anchor_artifacts (migration 20261223132013) holds the document each anchored comment of
 	// an issue is anchored in, read by GET /api/v2/issues/{key}/comments?artifact= through its index;
 	// its triggers keep it on every write of a comment from the deploy on, and this fills it for the
 	// comments stored before, in committed batches, for document_search's reason above. A failure

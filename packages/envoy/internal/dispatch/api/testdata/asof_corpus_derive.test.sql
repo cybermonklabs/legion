@@ -22,7 +22,7 @@
 -- (artifact_version_counts is what the triggers of artifact_versions write, 20261203071001;
 -- issue_sessions is what the insert trigger of events writes, 20261204124951;
 -- comment_anchor_artifacts is each anchored comment of an issue's issue_key, its anchor's
--- artifact_id and its created_at, 20261218171513), and clears the three boot-fill cursor tables
+-- artifact_id and its created_at, 20261223132013), and clears the three boot-fill cursor tables
 -- whose values it filled.
 begin;
 set local statement_timeout = 0;
@@ -474,7 +474,7 @@ update public.messages m
    and exists (select from public.messages p where p.id = (c.payload->>'in_reply_to')::uuid);
 
 -- The agents projection's activity counts: every session that wrote an event or an ask, through
--- the count functions the triggers call (20261218171501), keeping a row only where the session
+-- the count functions the triggers call (20261223132001), keeping a row only where the session
 -- holds an open ask or an event.
 with counted as materialized (
   select s.session_id,
@@ -494,7 +494,7 @@ select c.session_id, c.open_asks, c.last_activity
  where c.open_asks > 0 or c.last_activity is not null;
 
 -- The unread reply counter: every (canonical login, session_id) pair of a direct root written
--- above, through the walk function the triggers call (20261218171506), keeping a row only where
+-- above, through the walk function the triggers call (20261223132006), keeping a row only where
 -- the count is above zero.
 with counted as materialized (
   select p.login, p.session_id, public.user_agent_unread_count(p.login, p.session_id) as unread
@@ -512,7 +512,7 @@ select c.login, c.session_id, c.unread
   from counted c
  where c.unread > 0;
 
--- The anchored comments of the issues, as the trigger on comments keeps them (20261218171513):
+-- The anchored comments of the issues, as the trigger on comments keeps them (20261223132013):
 -- each comment of an issue whose anchor names a document.
 insert into public.comment_anchor_artifacts (comment_id, issue_key, artifact_id, created_at)
 select c.id, c.issue_key, c.anchor->>'artifact_id', c.created_at

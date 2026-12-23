@@ -1,9 +1,9 @@
--- 20261218171510_user_agent_reply_read_unread.up.sql
+-- 20261223132010_user_agent_reply_read_unread.up.sql
 --
--- Keeps 20261218171506's user_agent_unread in step with user_agent_reply_read
+-- Keeps 20261223132006's user_agent_unread in step with user_agent_reply_read
 -- (dispatch://INFRA-7293): each reply read by id inserted or deleted (pruned or reset), and a
 -- truncate, which counts every pair again (user_agent_unread_refresh_every_pair). Each row write
--- fires two triggers, as 20261218171507's do: the immediate one owes the row's reply as a seed
+-- fires two triggers, as 20261223132007's do: the immediate one owes the row's reply as a seed
 -- with the row's login (user_agent_unread_owe_seed), and the one deferred to the commit settles it
 -- (kept_values_settle), which resolves the reply's root then, takes its guard shared and counts
 -- its pair, so a statement that writes many rows of one pair owes it one count.

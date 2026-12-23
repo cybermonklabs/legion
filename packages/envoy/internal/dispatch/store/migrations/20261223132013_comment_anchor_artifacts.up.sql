@@ -1,4 +1,4 @@
--- 20261218171513_comment_anchor_artifacts.up.sql
+-- 20261223132013_comment_anchor_artifacts.up.sql
 --
 -- The document each comment of an issue is anchored in, kept in a table of its own:
 -- comment_anchor_artifacts holds one row for each comment whose issue_key is not null and whose
@@ -20,7 +20,7 @@
 -- its row with it (the foreign key's cascade). A delete of a comment through the routes only stamps
 -- deleted_at, and the lists show a deleted comment, so deleted_at moves no row. The rows of the
 -- comments stored before this migration are written by the comment-anchor-artifacts-fill release
--- pass (store.FillCommentAnchorArtifacts, 20261218171514's cursor), in committed batches, which
+-- pass (store.FillCommentAnchorArtifacts, 20261223132014's cursor), in committed batches, which
 -- envoy-dispatch migrate or a step-off boot runs before the release serves.
 --
 -- comments' locks: the foreign key and the two create trigger statements take SHARE ROW EXCLUSIVE

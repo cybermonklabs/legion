@@ -1,8 +1,8 @@
--- 20261218171508_user_agent_read_unread.up.sql
+-- 20261223132008_user_agent_read_unread.up.sql
 --
--- Keeps 20261218171506's user_agent_unread in step with user_agent_read (dispatch://INFRA-7293):
+-- Keeps 20261223132006's user_agent_unread in step with user_agent_read (dispatch://INFRA-7293):
 -- each read mark written, moved or deleted, and a truncate, which counts every pair again
--- (user_agent_unread_refresh_every_pair). Each row write fires two triggers, as 20261218171507's
+-- (user_agent_unread_refresh_every_pair). Each row write fires two triggers, as 20261223132007's
 -- do: the immediate one owes the mark's pair a count, before and after the write, and the one
 -- deferred to the commit settles it, so the pair's lock in user_agent_unread is taken at commit
 -- after every lock the transaction's statements hold. Functions and triggers alone, in a migration

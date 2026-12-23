@@ -1,15 +1,15 @@
--- 20261218171507_messages_user_agent_unread.up.sql
+-- 20261223132007_messages_user_agent_unread.up.sql
 --
--- Keeps 20261218171506's user_agent_unread in step with messages (dispatch://INFRA-7293): each
+-- Keeps 20261223132006's user_agent_unread in step with messages (dispatch://INFRA-7293): each
 -- reply inserted, whoever wrote it, each update of created_at, author, in_reply_to, target or
 -- issue_key, each delete, and a truncate, whose statement trigger takes priority_members_lock
 -- before it clears the table, as kept_values_settle does before its first kept row
--- (20261218171501).
--- Triggers rather than writes in Go handlers for 20261218171502's reason: pods of the release
+-- (20261223132001).
+-- Triggers rather than writes in Go handlers for 20261223132002's reason: pods of the release
 -- before this one write messages during a rolling deploy, the end-to-end seed updates created_at
 -- and deletes messages directly, and tests insert rows in bare SQL.
 --
--- Each row write fires two triggers on one condition, as 20261218171502's do: the immediate one
+-- Each row write fires two triggers on one condition, as 20261223132002's do: the immediate one
 -- records what the row owes in the transaction's owed sets (kept_values_owed_ready), and the one
 -- deferred to the commit settles them (kept_values_settle), so its guards and kept rows are taken
 -- after every lock the transaction's statements took, and a statement that writes many rows of

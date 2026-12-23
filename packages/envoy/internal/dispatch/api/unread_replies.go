@@ -19,7 +19,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 // Every reader of this definition must stay in step: `GET /api/v2/agents/{session_id}/messages`
 // (and its `/api/v1` counterpart, plus the Inbox) runs this fragment directly to union unread
 // roots into the conversation window, while `GET /api/v1/me/agents/state` and `GET /api/v2/me/marks`
-// read the kept counter `user_agent_unread` (migration 20261218171506), whose SQL function
+// read the kept counter `user_agent_unread` (migration 20261223132006), whose SQL function
 // `user_agent_unread_count` mirrors this walk narrowed to one session and is kept equal to it by
 // triggers on `messages`, `user_agent_read`, `user_agent_state` and `user_agent_reply_read`.
 // The count and the window disagreeing is exactly LEGION-301's overflow defect - a reply counted,

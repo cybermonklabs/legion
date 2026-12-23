@@ -31,7 +31,7 @@ type agentResponse struct {
 }
 
 // agentActivityQuery reads the kept counts of the sessions $1 names from agent_activity
-// (migration 20261218171501), one probe of its primary key each: a session's open asks on open
+// (migration 20261223132001), one probe of its primary key each: a session's open asks on open
 // issues and on project documents, and the created_at of its newest event. A session that holds
 // no row has neither, which the caller reads as zero asks and no activity. The triggers on events,
 // asks and issues.closed_at keep each row equal to the two reads the agents list made before it

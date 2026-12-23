@@ -1,4 +1,4 @@
--- 20261218171501_agent_activity.up.sql
+-- 20261223132001_agent_activity.up.sql
 --
 -- The agents lists' kept counts (dispatch://INFRA-7293): agent_activity holds, for each session
 -- that wrote an open ask or an event, how many open asks it has and when its newest event was,
@@ -7,8 +7,8 @@
 -- newest event on each request: at 22,890 sessions the newest-event read alone took 91,560 shared
 -- buffers and 124 ms a call, and a page of 200 sessions read them for the whole roster first.
 --
--- The table is kept by triggers on events, asks and issues.closed_at (20261218171502,
--- 20261218171503 and 20261218171504), and by the agent-projection-fill release pass
+-- The table is kept by triggers on events, asks and issues.closed_at (20261223132002,
+-- 20261223132003 and 20261223132004), and by the agent-projection-fill release pass
 -- (store.FillAgentProjection), which envoy-dispatch migrate or a step-off boot runs, for the
 -- sessions that wrote before them. Each write those triggers watch fires two: an immediate one,
 -- which records what its row owes in the transaction's owed set (agent_activity_owe), and a
@@ -167,7 +167,7 @@ end;
 $$;
 
 -- kept_values_owed_ready readies the owed sets of the two kept values, agent_activity's and
--- 20261218171506's user_agent_unread's: what the transaction's writes owe each, written by the
+-- 20261223132006's user_agent_unread's: what the transaction's writes owe each, written by the
 -- immediate triggers and settled at the commit by kept_values_settle. Each set is a temporary
 -- table, the connection's own, made on its first write and emptied at each commit
 -- (`on commit delete rows`), whose primary key merges a debt owed twice, so a statement that
@@ -176,9 +176,9 @@ $$;
 -- pruned, so a row updated for each row a statement writes grows a chain that every later
 -- conflict walks, once for each row. user_agent_unread's debt is three sets: the pairs owed a
 -- count (user_agent_unread_owed); the messages whose roots the settle resolves afresh, guards and
--- counts (user_agent_unread_seeds, 20261218171506's user_agent_unread_owe_seed); and the first old
+-- counts (user_agent_unread_seeds, 20261223132006's user_agent_unread_owe_seed); and the first old
 -- parent of each message the transaction moved, retargeted or deleted, or the mark of a reply it
--- inserted (user_agent_unread_parents, 20261218171507), which the settle reads and never deletes,
+-- inserted (user_agent_unread_parents, 20261223132007), which the settle reads and never deletes,
 -- so it lasts to the commit and a later settle of the same transaction climbs by it too. Being rows
 -- of temporary tables, all of it rolls back with the savepoint that wrote it. It marks the
 -- transaction as owing in the setting dispatch.kept_values_owed, local to the transaction
@@ -241,7 +241,7 @@ end;
 $$;
 
 -- kept_values_settle is the function of every deferred trigger of the two kept values
--- (20261218171502 to 20261218171504 and 20261218171507 to 20261218171510). The first to fire in a
+-- (20261223132002 to 20261223132004 and 20261223132007 to 20261223132010). The first to fire in a
 -- transaction takes every key the owed sets hold and settles them, in this order:
 -- priority_members_lock, then user_agent_unread's ancestry guards, then agent_activity's sessions
 -- in sorted order, then user_agent_unread's (login, session_id) pairs in sorted order, the orders
@@ -285,7 +285,7 @@ $$;
 -- from before the other's change: a reply inserted under a root while another transaction moves
 -- that root to another session resolves the old session from the committed chain, and the move
 -- counts the new session without the reply. So such writes owe seeds beside their pairs
--- (20261218171507, 20261218171510): messages whose roots the settle resolves afresh, guards and
+-- (20261223132007, 20261223132010): messages whose roots the settle resolves afresh, guards and
 -- counts. A guard names a root, never every ancestor, since every chain ends at its root: the root
 -- a seed's chain reaches, or, where it runs into a cycle of in_reply_to, the least id among the
 -- cycle's own members (user_agent_unread_root_of). A change of ancestry takes its guards
@@ -312,7 +312,7 @@ $$;
 -- served bulk write, such as marking thousands of threads read (markInboxReadThreads), would
 -- otherwise take one lock per root.
 --
--- user_agent_unread_guard (20261218171506) takes the guards, in the settle's one call of it right
+-- user_agent_unread_guard (20261223132006) takes the guards, in the settle's one call of it right
 -- after priority_members_lock and before the first kept row, and says how: it takes the whole set
 -- of stripes in ascending order and discovers the roots again under them, in a snapshot taken once
 -- they are held, until the set is stable, and refuses any isolation but READ COMMITTED. Then the
@@ -341,8 +341,8 @@ $$;
 -- the read counts the row again at its own commit, under the same lock. A session with no row is
 -- counted whole, since the row it lacks may be one the fill owes.
 --
--- user_agent_unread_guard and user_agent_unread_refresh are 20261218171506's: until
--- 20261218171507 creates the first trigger that owes a pair or a seed, those sets stay empty and
+-- user_agent_unread_guard and user_agent_unread_refresh are 20261223132006's: until
+-- 20261223132007 creates the first trigger that owes a pair or a seed, those sets stay empty and
 -- the settle calls neither.
 create function kept_values_settle() returns trigger language plpgsql as $$
 declare

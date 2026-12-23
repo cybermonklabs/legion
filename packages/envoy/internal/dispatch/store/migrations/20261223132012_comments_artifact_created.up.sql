@@ -1,5 +1,5 @@
 -- pgmigrate:non-transactional
--- 20261218171512_comments_artifact_created.up.sql
+-- 20261223132012_comments_artifact_created.up.sql
 --
 -- The index of one project document's comments in their list's order (dispatch://INFRA-7293):
 -- GET /api/v2/artifacts/{id}/comments reads one page in SQL (internal/dispatch/api,
