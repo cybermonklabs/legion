@@ -26,7 +26,7 @@ while [ "$#" -gt 0 ]; do
     --out) out=${2:?}; shift 2 ;;
     --every) every=${2:?}; shift 2 ;;
     --reads) reads=${2:?}; shift 2 ;;
-    --limit) limit=${2:?}; shift 2 ;;
+    --limit) shift 2 ;;
     --) shift; break ;;
     *) echo "consumer-lag-sample: unknown option $1" >&2; exit 2 ;;
   esac
