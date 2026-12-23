@@ -1383,13 +1383,17 @@ func TestAPromptsNoTurnAnswerTakesBackTheTaskATurnConfirmedWhileItsResendWasInFl
 	t.Parallel()
 	const refusal = "the model provider refused the request"
 	for _, answer := range []struct {
-		name string
-		of   func(prompt string) Event
+		name     string
+		of       func(prompt string) Event
+		complete bool
 	}{
 		{name: "a result that says it ran no turn", of: func(prompt string) Event {
 			return StreamPromptResult{Claim: testToken, DeliveryID: prompt, Outcome: runtime.OutcomeNoTurnRun}
 		}},
 		{name: "a refusal after its acknowledgement", of: func(prompt string) Event {
+			return StreamLateRefusal{Claim: testToken, DeliveryID: prompt, Error: refusal}
+		}},
+		{name: "a refusal after a credited report", complete: true, of: func(prompt string) Event {
 			return StreamLateRefusal{Claim: testToken, DeliveryID: prompt, Error: refusal}
 		}},
 	} {
@@ -1418,6 +1422,18 @@ func TestAPromptsNoTurnAnswerTakesBackTheTaskATurnConfirmedWhileItsResendWasInFl
 			handle(StreamTurnEnd{Claim: testToken})
 			if p := h.pending(); p.ID != task || p.ConfirmedAt.IsZero() {
 				t.Fatalf("pending after the turn's end = %+v, want the task %s confirmed, kept for the answer to come", p, task)
+			}
+			if answer.complete {
+				c := h.claim()
+				handle(EngineWorkDone{Claim: testToken, Generation: c.Generation, Session: c.Session})
+				h.wantState(StateIdle)
+				h.conns.Register(testToken, h.conn)
+				defer func() { gated.release <- struct{}{} }()
+				if err := h.m.Handle(h.ctx, answer.of(task)); err != nil {
+					t.Fatalf("late refusal could not retire the completed session: %v", err)
+				}
+				h.wantState(StateRetired)
+				return
 			}
 
 			handle(answer.of(task))

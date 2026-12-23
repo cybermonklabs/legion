@@ -154,7 +154,6 @@ func TestA2AgentKeyResumesConversation(t *testing.T) {
 	sup := w.outbox.supervisor
 	sup.deps.Clock = wakeClock
 	sup.deps.WakePace = parkedFor(wakeClock, time.Minute)
-	wireEngineRequestHooks(w)
 	facts, _ := attachEngineFactSink(t, w, next.IssueKey)
 	const session = "original-builder-session"
 	const transcript = "/sessions/original-builder-session.jsonl"
@@ -248,20 +247,33 @@ func TestA2CancelEndsOnReceiptOrAtGrace(t *testing.T) {
 				t.Fatalf("worker fixture started %d processes, want one", len(spawns))
 			}
 			token := spawns[0].Spec.Claim
-			const session = "cancelled-worker"
-			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-				a, found, err := record.LiveSessionAttemptForClaim(ctx, tx, string(token))
-				if err != nil || !found {
-					t.Fatalf("worker attempt: found %v, error %v", found, err)
+			m, release, found, err := w.outbox.supervisor.MachineOf(ctx, token)
+			if err != nil || !found {
+				t.Fatalf("worker claim: found %t, error %v", found, err)
+			}
+			defer release()
+			m.Wait()
+			generation := m.Claim().Generation
+			session := spawns[0].Spec.Session.SessionID
+			w.outbox.supervisor.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+			for _, event := range []supervise.Event{
+				supervise.StreamHello{Claim: token, Generation: generation},
+				supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: "/sessions/cancelled-worker.jsonl"},
+				supervise.RequestReady{Claim: token, Generation: generation, Session: session},
+			} {
+				if err := m.Handle(ctx, event); err != nil {
+					t.Fatalf("handle %T: %v", event, err)
 				}
-				if _, _, err := record.StartSessionAttempt(ctx, tx, a.ID, 1, session); err != nil {
-					return err
+			}
+			if len(facts) != 2 {
+				t.Fatalf("posted %d launch facts, want a reservation and receipt", len(facts))
+			}
+			for _, state := range []string{"starting", "running"} {
+				if fact := <-facts; fact.State != state || fact.RequestIDOfSession == nil || *fact.RequestIDOfSession != requested.Payload.RequestID {
+					t.Fatalf("expected %s for the exact request, got %+v", state, fact)
 				}
-				if _, _, err := record.RunSessionAttempt(ctx, tx, a.ID, 1, session, at); err != nil {
-					return err
-				}
-				return record.MarkEngineFirstTurn(ctx, tx, record.EngineFirstTurn{AttemptID: a.ID, SessionID: session}, at)
-			}); err != nil {
+			}
+			if err := w.deliverEngineFirstTurns(ctx, make(engineDeliveryRetries)); err != nil {
 				t.Fatal(err)
 			}
 			if test.status == "needs_review" {
@@ -309,5 +321,66 @@ func TestA2CancelEndsOnReceiptOrAtGrace(t *testing.T) {
 				t.Fatalf("wrong terminal fact for the cancelled request: %+v", fact)
 			}
 		})
+	}
+}
+
+func TestA2CancelDisarmsParkedStart(t *testing.T) {
+	w, rt, req := newEngineRequestFixture(t)
+	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	clock := newWaveClock()
+	w.now = clock.Now
+	sup := w.outbox.supervisor
+	sup.deps.Clock = clock
+	sup.deps.WakePace = parkedFor(clock, time.Minute)
+	facts, _ := attachEngineFactSink(t, w, req.IssueKey)
+	if err := w.applyA2SessionRequest(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	var attempt record.SessionAttempt
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		attempts, err := record.ReadyEngineStarts(ctx, tx, w.dispatchProject)
+		if err == nil {
+			if len(attempts) != 1 || attempts[0].LaunchGeneration != 0 {
+				t.Fatalf("need an unlaunched request, got %+v", attempts)
+			}
+			attempt = attempts[0]
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.settleEngineStarts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m, release, found, err := sup.MachineOf(ctx, claim.Token(attempt.Claim))
+	if err != nil || !found {
+		t.Fatalf("parked worker: found %t, error %v", found, err)
+	}
+	defer release()
+	if len(facts) != 0 || len(rt.CallsOf("Spawn")) != 0 {
+		t.Fatal("the start did not park before launch preparation")
+	}
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.ScheduleEngineCancellation(ctx, tx, attempt.Issue, attempt.RequestID, attempt.RunEpoch, attempt.ModeEpoch, clock.Now())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.settleEngineCancellations(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the cancelled start to stand down", func() bool {
+		clock.fireNext()
+		c := m.Claim()
+		return c.State == supervise.StateRetired || c.Budgets.LaunchFailures > 0 || len(rt.CallsOf("Spawn")) != 0
+	})
+	c := m.Claim()
+	if c.State != supervise.StateRetired || c.Budgets.LaunchFailures != 0 || len(rt.CallsOf("Spawn")) != 0 {
+		t.Fatalf("the cancelled start remained armed: state %s, failures %d, spawns %d", c.State, c.Budgets.LaunchFailures, len(rt.CallsOf("Spawn")))
+	}
+	if len(facts) != 1 {
+		t.Fatalf("the parked cancellation posted %d facts, want one", len(facts))
+	}
+	if fact := <-facts; fact.State != "ended" || fact.Cause != "cancelled" || fact.SessionAttempt != attempt.ID {
+		t.Fatalf("wrong terminal fact for the parked request: %+v", fact)
 	}
 }

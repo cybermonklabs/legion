@@ -31,8 +31,8 @@ The evidence directory retains the command's JSON Lines and the NATS control: th
 
 Run `scripts/e2e/engine-cases.sh v-engine-wait-order` with `LEGION_TEST_PG_DSN` to check that matching engine events wake registered waits before their deadlines and unrelated events do not.
 Use `--person-answer` to have a scratch Dispatch commit a person's answer between declaring and checking the architect's wait.
-Use `--test-first` to commit the answer after checking readiness but before declaring the wait.
-The control must print `FAIL`.
+Use `--test-first` to apply a real child's status change before declaring the wait, then check readiness after declaration.
+The control must print `FAIL` because no child status changed after the wait was declared.
 
 Run `scripts/e2e/engine-cases.sh engine-first-turn-receipt` with the same test database to check that a launch without a receipt sends no work.
 Run `scripts/e2e/engine-cases.sh engine-launch-receipt-recovery` to check that boot adopts a process of an unreceipted attempt, a lost reply retries with the same receipt ID, and each receipted attempt gets one first turn.

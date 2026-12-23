@@ -585,6 +585,7 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	const issue = "LEGION-208"
 	const attemptID = "00000000-0000-4000-8000-000000000001"
+	const askID = "00000000-0000-4000-8000-000000000012"
 	seedIssueAt(t, h, issue, phase.Planning)
 	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
 	at := time.Now().UTC().Truncate(time.Second)
@@ -607,9 +608,10 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	typedDeadline := at.Add(24 * time.Hour)
 	req := WaitRequest{ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
-		WaitingOn: "worker report", WaitID: "architect-report", WakeAt: at.Add(24 * time.Hour).Format(time.RFC3339),
-		EndsOn: []record.WaitPredicate{{Type: "work.obligation_opened"}}}
+		WaitingOn: "the person's answer", WaitID: "architect-answer", WakeAt: typedDeadline.Format(time.RFC3339),
+		EndsOn: []record.WaitPredicate{{Type: "ask.answered", ID: askID}}}
 	foreign := req
 	foreign.SessionID = "unrelated-session"
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/wait", foreign, nil),
@@ -692,7 +694,57 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	if answer.Wait == nil || answer.Wait.ID != req.WaitID || answer.Wait.TakenEntry != 0 {
 		t.Fatalf("architect declaration should have no phase entry: %+v", answer.Wait)
 	}
-	if want := at.Add(24 * time.Hour); !answer.Wait.WakeAt.Equal(want) {
-		t.Fatalf("24-hour wake time = %v, want %v", answer.Wait.WakeAt, want)
+	if !answer.Wait.WakeAt.Equal(typedDeadline) {
+		t.Fatalf("24-hour wake time = %v, want %v", answer.Wait.WakeAt, typedDeadline)
+	}
+	key := record.EngineWaitKey{AttemptID: attemptID, WaitID: req.WaitID}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.MarkEngineWaitFact(ctx, tx, key, at)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	older := req
+	older.WaitID, older.EndsOn = "", nil
+	older.WakeAt = at.Add(2 * time.Hour).Format(time.RFC3339)
+	answer = WaitResponse{}
+	response = h.request(http.MethodPost, "/legion/v1/claims/wait", older, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("older client declaration: %d: %s", response.Code, response.Body)
+	}
+	decodeInto(t, response, &answer)
+	if answer.Wait == nil || answer.Wait.ID != req.WaitID || !answer.Wait.WakeAt.Equal(typedDeadline) {
+		t.Fatalf("older client replaced the typed wait or changed its deadline: %+v", answer.Wait)
+	}
+	response = h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+		ClaimToken: req.ClaimToken, SessionID: req.SessionID, Secret: req.Secret, WaitID: req.WaitID,
+		DeliveryKey: "unrelated-message",
+	}, nil)
+	var news WaitNewsResponse
+	decodeInto(t, response, &news)
+	if response.Code != http.StatusOK || news.Ended {
+		t.Fatalf("raw news ended a typed wait: %d: %s", response.Code, response.Body)
+	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		before := typedDeadline.Add(-time.Minute)
+		if ready, err := record.ReadyEngineWaits(ctx, tx, before); err != nil || len(ready) != 0 {
+			t.Fatalf("the typed wait woke before a matching answer: %+v, %v", ready, err)
+		}
+		if ready, err := record.ReadyEngineWaits(ctx, tx, typedDeadline); err != nil || len(ready) != 1 || ready[0] != key {
+			t.Fatalf("the original deadline no longer wakes the typed wait: %+v, %v", ready, err)
+		}
+		if err := record.PutEngineWaitSignal(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "LEGION",
+			RunEpoch: 1, ModeEpoch: 1, AppliedEventSeq: 11}, "ask.answered", askID); err != nil {
+			return err
+		}
+		if ready, err := record.ReadyEngineWaits(ctx, tx, before); err != nil || len(ready) != 1 || ready[0] != key {
+			t.Fatalf("the matching answer did not wake the original typed wait before its deadline: %+v, %v", ready, err)
+		}
+		if woke, err := record.ResolveEngineWait(ctx, tx, attemptID, key.WaitID, before); err != nil || !woke {
+			t.Fatalf("could not resolve the answered typed wait: %t, %v", woke, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

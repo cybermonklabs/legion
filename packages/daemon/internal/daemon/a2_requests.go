@@ -173,17 +173,16 @@ func (w *workflowRuntime) completeEngineRequest(ctx context.Context, a record.Se
 	if err != nil {
 		return err
 	}
-	if !found {
-		return fmt.Errorf("cannot complete attempt %s without its supervised claim", a.ID)
-	}
-	defer release()
-	if err := machine.Handle(ctx, supervise.EngineWorkDone{
-		Claim: token, Generation: a.LaunchGeneration, Session: a.SessionID,
-	}); err != nil {
-		return err
-	}
-	if machine.View().State != supervise.StateRetired {
-		return nil
+	if found {
+		defer release()
+		if err := machine.Handle(ctx, supervise.EngineWorkDone{
+			Claim: token, Generation: a.LaunchGeneration, Session: a.SessionID,
+		}); err != nil {
+			return err
+		}
+		if machine.View().State != supervise.StateRetired {
+			return nil
+		}
 	}
 	return w.recordEngineEnd(ctx, supervise.Claim{Token: token, Issue: a.Issue, Role: claim.Role(a.Role),
 		Generation: a.LaunchGeneration, Session: a.SessionID}, record.SessionEnded, "voluntary")
@@ -224,13 +223,11 @@ func (w *workflowRuntime) cancelEngineSession(ctx context.Context, a record.Sess
 	if err != nil {
 		return err
 	}
-	if found && a.LaunchGeneration != 0 {
+	if found {
 		defer release()
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
 			return err
 		}
-	} else if found {
-		release()
 	}
 	return w.recordEngineEnd(ctx, supervise.Claim{Token: token, Issue: a.Issue, Role: claim.Role(a.Role),
 		Generation: a.LaunchGeneration, Session: a.SessionID}, record.SessionEnded, "cancelled")

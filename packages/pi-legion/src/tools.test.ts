@@ -3357,6 +3357,7 @@ test.each([
   const clockOnly = { op: "declare_wait", waiting_on: "a deadline", wake_at: golden.wait.wakeAt };
   const clockAnswer = await tool.execute("", clockOnly, undefined, undefined, context());
   expect(clockAnswer.isError).not.toBe(true);
+  expect(posted[1]).toMatchObject({ waitingOn: "a deadline" });
   expect(posted[1]).not.toHaveProperty("endsOn");
   expect(declared).toEqual([]);
 });

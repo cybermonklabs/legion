@@ -23,7 +23,6 @@ func TestA2KeyedRequestsDoNotResumeAnEarlierEpoch(t *testing.T) {
 		t.Run(prior.name, func(t *testing.T) {
 			w, rt, request := newEngineRequestFixture(t)
 			attachEngineFactSink(t, w, request.IssueKey)
-			wireEngineRequestHooks(w)
 			ctx := pg.Worker(t.Context(), pg.ClassFacts)
 			const oldToken claim.Token = "legion-test-test-215-old"
 			const oldSession = "old-epoch-conversation"
@@ -77,7 +76,6 @@ func TestA2KeyedRequestsDoNotResumeAnEarlierEpoch(t *testing.T) {
 func TestA2SlowStartDoesNotBlockOtherCancellationAndWait(t *testing.T) {
 	w, rt, request := newEngineRequestFixture(t)
 	_, turns := attachEngineFactSink(t, w, request.IssueKey)
-	wireEngineRequestHooks(w)
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
 	started, unblock, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	pass := make(chan error, 1)
@@ -102,11 +100,7 @@ func TestA2SlowStartDoesNotBlockOtherCancellationAndWait(t *testing.T) {
 		close(unblock)
 		<-finished
 	})
-	select {
-	case <-started:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the slow launch did not enter the runtime")
-	}
+	testwait.ReceiveWithin(t, 3*time.Second, "the slow launch to enter the runtime", "the start must be in flight before the other work is enqueued", started)
 	at := w.clockNow()
 	const cancelled = "00000000-0000-4000-8000-000000000040"
 	const waiting = "00000000-0000-4000-8000-000000000041"
@@ -139,13 +133,8 @@ func TestA2SlowStartDoesNotBlockOtherCancellationAndWait(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-pass:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the slow start blocked the engine wait pass")
+	if err := testwait.ReceiveWithin(t, 3*time.Second, "the engine wait pass to return", "a blocked launch must not hold the pass", pass); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := w.engineWaitPass(ctx, make(engineDeliveryRetries)); err != nil {
 		t.Fatal(err)

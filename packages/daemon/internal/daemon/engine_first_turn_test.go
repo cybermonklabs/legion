@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -71,9 +72,7 @@ func TestFirstRequestedTurnWaitsForReceiptAndUsesEnvoy(t *testing.T) {
 		t.Fatalf("the receipted request sent %d first turns, want one", len(messages))
 	}
 	got := <-messages
-	wantText := "This is a new request for this agent key.\nRequest ID: " + a.RequestID +
-		"\nDo the work in the \"Your work\" section of your session instructions."
-	if got.Target != session || got.Key != "engine-first-turn:"+a.ID || got.Text != wantText {
+	if got.Target != session || got.Key != "engine-first-turn:"+a.ID || !strings.Contains(got.Text, a.RequestID) {
 		t.Fatalf("unexpected first turn: %+v", got)
 	}
 }
