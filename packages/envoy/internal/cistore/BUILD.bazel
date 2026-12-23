@@ -137,8 +137,12 @@ go_test(
 go_tagged_test(
     name = "cistore_memory_test",
     of = "cistore_test",
-    deadline = 2400,
+    deadline = 300,
+    size = "medium",
     tag = "memory",
+    # On Linux amd64 at e6d1744, process-tree readings with a 100 ms pause
+    # peaked at 6,472,948 KiB summed RSS. Reserve the peak plus 10%.
+    tags = ["resources:memory:7292"],  # keep
 )
 
 # keep
