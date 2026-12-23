@@ -57,6 +57,9 @@ private theorem nativeOriginFrame {s next : NativeDrain.State} {f t : TimedFleet
     (move : NativeDrain.Step s f p e next t) (owner : e.cutoverIssue = some i) (id : Nat) :
     OriginFrame f.fleet t.fleet id False := by
   cases move <;> first | exact Or.inl rfl | contradiction
+  case cancelWorkerReservation =>
+    unfold NativeDrain.writeWorkerRedecision
+    split <;> exact Or.inl rfl
 
 private theorem finalizationOriginFrame {allow} {s next : NativeFinalization.State} {f t p e}
     (move : NativeFinalization.StepWith allow s f p e next t) (id : Nat) : OriginFrame f.fleet t.fleet id False := by

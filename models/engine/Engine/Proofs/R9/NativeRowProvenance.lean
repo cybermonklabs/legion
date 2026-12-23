@@ -64,9 +64,9 @@ private theorem exactDispositionProvenance {s : NativeDrain.State} {i : IssueId}
   setRowsProvenance _ _ _ prior (dispositionHasEffect s i address effect value known.1 prior)
 
 private theorem transferProvenance {s : NativeDrain.State} {i : IssueId} {address : NativeDrain.Addr}
-    {effect : OpaqueModeDrain.Effect} {id : Nat}
+    {effect : OpaqueModeDrain.Effect} {id : Nat} {clock : Option Nat}
     (known : NativeDrain.Uncommitted s i address effect) (prior : LedgerProvenance s) :
-    LedgerProvenance (s.setRows i { (s.rows i).dispose address (.transferred effect.kind.deadline) with
+    LedgerProvenance (s.setRows i { (s.rows i).dispose address (.transferred clock) with
       transfers := put (s.rows i).transfers address (some id) }) :=
   setRowsProvenance _ _ _ prior (dispositionHasEffect s i address effect _ known.1.1 prior)
 

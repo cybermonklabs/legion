@@ -77,7 +77,11 @@ private theorem quietDrainFrame {s next : NativeDrain.State} {f t : TimedFleet.S
     (move : NativeDrain.Step s f p e next t) (cutover : e.cutoverIssue = some i)
     (id : Nat) (req : TerminalRequest) : TerminalFrame f.fleet t.fleet id req False := by
   intro known
-  cases move <;> first | exact ⟨known, Or.inl rfl⟩ | contradiction
+  cases move <;> try exact ⟨known, Or.inl rfl⟩
+  case fleet => contradiction
+  case cancelWorkerReservation =>
+    unfold NativeDrain.writeWorkerRedecision
+    split <;> exact ⟨known, Or.inl rfl⟩
 
 private theorem quietFinalizationFrame {allow} {s next : NativeFinalization.State} {f t : TimedFleet.State} {p e}
     (move : NativeFinalization.StepWith allow s f p e next t) (id : Nat) (req : TerminalRequest) :
