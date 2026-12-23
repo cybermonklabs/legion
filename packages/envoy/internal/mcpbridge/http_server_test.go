@@ -100,7 +100,6 @@ func newMockHTTPMCPServer(opts ...func(*mockHTTPMCPServer)) *mockHTTPMCPServer {
 		case "resources/subscribe":
 			m.sendSSE("message", fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{}}`, req.ID))
 			if m.notifyAfterSubscribe {
-				time.Sleep(50 * time.Millisecond)
 				m.sendSSE("message", `{"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":"whatsapp://messages/15551234567/5551234567@s.whatsapp.net"}}`)
 			}
 		case "resources/read":
@@ -154,14 +153,15 @@ func TestHTTPServer_StartAndStop(t *testing.T) {
 	mock := newMockHTTPMCPServer()
 	defer mock.close()
 	cfg := httpServerConfig(mock.url())
-	cfg.validate()
-
-	var notifiedURI string
-	var notifyMu sync.Mutex
-	s := NewHTTPServer(cfg, func(uri string) {
-		notifyMu.Lock()
-		notifiedURI = uri
-		notifyMu.Unlock()
+	if err := cfg.validate(); err != nil {
+		t.Fatal(err)
+	}
+	notified := make(chan string, 1)
+	s := NewServer(cfg, func(uri string) {
+		select {
+		case notified <- uri:
+		default:
+		}
 	})
 	if err := s.Start(); err != nil {
 		t.Fatalf("start: %v", err)
@@ -170,15 +170,13 @@ func TestHTTPServer_StartAndStop(t *testing.T) {
 	if s.State() != StateReady {
 		t.Fatalf("expected ready state, got %d", s.State())
 	}
-	time.Sleep(500 * time.Millisecond)
-	notifyMu.Lock()
-	uri := notifiedURI
-	notifyMu.Unlock()
-	if uri == "" {
-		t.Fatal("expected notification URI to be set")
-	}
-	if uri != "whatsapp://messages/15551234567/5551234567@s.whatsapp.net" {
-		t.Fatalf("unexpected notified URI: %s", uri)
+	select {
+	case uri := <-notified:
+		if uri != "whatsapp://messages/15551234567/5551234567@s.whatsapp.net" {
+			t.Fatalf("unexpected notified URI: %q", uri)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no notification after HTTP subscribe")
 	}
 }
 
@@ -240,22 +238,24 @@ func TestHTTPServer_StopDoesNotTriggerReconnect(t *testing.T) {
 
 func TestHTTPServer_SSEDisconnectReturnsError(t *testing.T) {
 	mock := newMockHTTPMCPServer()
+	t.Cleanup(mock.close)
 	cfg := httpServerConfig(mock.url())
 	cfg.validate()
 	s := NewHTTPServer(cfg, nil)
 	if err := s.Start(); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	mock.close()
-	done := make(chan struct{})
-	go func() {
-		s.WaitForExit()
-		close(done)
-	}()
+	t.Cleanup(s.Stop)
+	mock.disconnectSSE()
+	done := make(chan error, 1)
+	go func() { done <- s.WaitForExit() }()
 	select {
-	case <-done:
+	case err := <-done:
+		if err == nil {
+			t.Fatal("WaitForExit returned nil after an unexpected SSE disconnect")
+		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("WaitForExit did not return within timeout after SSE disconnect")
+		t.Fatal("WaitForExit did not return after SSE disconnect")
 	}
 	if s.State() != StateDead {
 		t.Fatalf("expected dead state after SSE disconnect, got %d", s.State())
@@ -289,22 +289,6 @@ func TestHTTPServer_StartFailsOnHandshakeReject(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "initialize") {
 		t.Fatalf("error should mention initialize: %v", err)
-	}
-}
-
-func TestNewServer_DispatchesHTTP(t *testing.T) {
-	cfg := ServerConfig{Name: "test", Transport: "http", URL: "http://localhost:1234", Source: "test", TopicTemplate: "test.{id}", URIPattern: "test://(?P<id>.+)"}
-	s := NewServer(cfg, nil)
-	if _, ok := s.(*HTTPServer); !ok {
-		t.Fatal("expected NewServer to return *HTTPServer for http transport")
-	}
-}
-
-func TestNewServer_DispatchesStdio(t *testing.T) {
-	cfg := ServerConfig{Name: "test", Transport: "stdio", Command: []string{"echo"}, Source: "test", TopicTemplate: "test.{id}", URIPattern: "test://(?P<id>.+)"}
-	s := NewServer(cfg, nil)
-	if _, ok := s.(*ManagedServer); !ok {
-		t.Fatal("expected NewServer to return *ManagedServer for stdio transport")
 	}
 }
 

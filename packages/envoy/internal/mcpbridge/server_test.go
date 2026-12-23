@@ -22,7 +22,9 @@ func TestManagedServer_StartAndStop(t *testing.T) {
 
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
-	os.WriteFile(cfgPath, []byte(mockServerConfig(bin)), 0644)
+	if err := os.WriteFile(cfgPath, []byte(mockServerConfig(bin)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	cfg, err := LoadConfig(cfgPath)
 	if err != nil {
@@ -31,7 +33,7 @@ func TestManagedServer_StartAndStop(t *testing.T) {
 
 	// The server calls onNotify on a goroutine of its own, so the URI comes back over a channel.
 	notified := make(chan string, 1)
-	s := NewManagedServer(cfg.Servers[0], func(uri string) {
+	s := NewServer(cfg.Servers[0], func(uri string) {
 		select {
 		case notified <- uri:
 		default:
