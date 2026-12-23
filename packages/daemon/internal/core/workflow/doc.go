@@ -563,8 +563,7 @@
 //     input: failed holds, whether r.FailedTasks named it or a fail verdict implied it) and
 //     FAILED_INPUTS_ON_MAIN (r is no late review, failed names at least one task and every task it
 //     names is on main, a task that implements and is failed by its own tester or reviewer
-//     included, so no return can take that work back and the failure is main's; a late review is
-//     not refused);
+//     included, so no return can take that work back; a late review is not refused);
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head, unless the report
@@ -955,8 +954,8 @@
 // nothing returns; else a request for changes returns the work only once it names what failed:
 // evidence of this entry and attempt, read at the decision's head and of the input's passed head;
 // or, where the step attests one input alone and the decision's head is that input's work, that
-// input is recorded failed. Where every input it so fails is on main by its own pull request, the
-// failure is main's and nothing returns, no fail written. Else nothing returns: a completion that
+// input is recorded failed. Where every failed input's own pull request merged, nothing returns
+// and no failure is written. Else nothing returns: a completion that
 // fails several inputs and names none is refused
 // before the round (rule 14c), so the engine's ask that the reviewer name them, which only its
 // review event sends, is no rule of this step.

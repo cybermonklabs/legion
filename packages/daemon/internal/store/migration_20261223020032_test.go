@@ -7,7 +7,7 @@ import (
 
 // retiredMergeRowsVersion is the version of the migration this file tests, which deletes the
 // queued outbox rows of the merged-into-base notice and the stacked carry read.
-const retiredMergeRowsVersion = 20261223013434
+const retiredMergeRowsVersion = 20261223020032
 
 // retiredMergeRowsRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
@@ -85,6 +85,8 @@ func TestTheCutoverOpensPendingProductionChecksForDoneIssues(t *testing.T) {
 		select issue, issue, 'LEGION', 'test issue', phase, 4, status, 'A', 1, status
 		from (values ('LEGION-2','done','done'), ('LEGION-3','done','done'), ('LEGION-4','verifying','verifying'),
 			('LEGION-5','done','done'), ('LEGION-6','done','backlog')) as test(issue, phase, status)`,
+		`update issues set merge_number = case key when 'LEGION-2' then 42 else 48 end,
+			merge_repo = 'acme/widgets' where key in ('LEGION-2', 'LEGION-3')`,
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 			values ('LEGION-2', 4, 1, 'owner', 'artifact', 'legion-legion-legion-2-architect', now())`,
 		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, needs)
@@ -96,7 +98,8 @@ func TestTheCutoverOpensPendingProductionChecksForDoneIssues(t *testing.T) {
 		select issue, 'acme/widgets', number, 'legion/' || issue, 'legion/LEGION-9', 'merged', 'head', now(),
 			'[]', 0, 0, '[]', generation, '', '', 'merge-' || number,
 			case when pending then 'legion/LEGION-9' else '' end, case when pending then now() end
-		from (values ('LEGION-2',42,true,4), ('LEGION-3',43,true,4), ('LEGION-4',44,true,4),
+		from (values ('LEGION-2',41,true,4), ('LEGION-2',42,true,4), ('LEGION-3',43,true,4),
+			('LEGION-3',48,true,4), ('LEGION-4',44,true,4),
 			('LEGION-5',45,false,4), ('LEGION-6',46,true,3)) as test(issue, number, pending, generation)`,
 		`insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at,
 			role, looks, look_open, opened_generation, generation)
@@ -123,8 +126,8 @@ func TestTheCutoverOpensPendingProductionChecksForDoneIssues(t *testing.T) {
 		[]string{"LEGION-2 check_bound - t 1209600 t", "LEGION-2 check_look 1 t 7200"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("after migration: scheduled deadlines = %q, want %q", got, want)
 	}
-	const pending = `select issue from pull_requests where stacked_check_after is not null order by issue`
-	if got, want := rowsAsText(t, store, pending), []string{"LEGION-3", "LEGION-4", "LEGION-6"}; !reflect.DeepEqual(got, want) {
+	const pending = `select concat_ws(' ', issue, number) from pull_requests where stacked_check_after is not null order by issue, number`
+	if got, want := rowsAsText(t, store, pending), []string{"LEGION-3 43", "LEGION-3 48", "LEGION-4 44", "LEGION-6 46"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("after migration: remaining waits = %q, want %q", got, want)
 	}
 }

@@ -1,4 +1,4 @@
--- 20261223013434_merged_into_base_rows_removed.up.sql — the daemon judges no merge by the branch
+-- 20261223020032_merged_into_base_rows_removed.up.sql — the daemon judges no merge by the branch
 -- it went into: the merge of a task's own pull request is its merge, whatever its base.
 --
 -- What this takes out: every queued outbox row of kind notice whose payload kind is
@@ -19,6 +19,9 @@
 -- The saved wait has no role or bound. Use tester and the 336-hour legacy default, and queue the
 -- normal two-hour deadline for look 1. The existing boot repair assigns the open look an ID and
 -- starts its task. The migration does not close any task's pull request.
+-- The old writer copied each wait onto all merged rows of its branch. Treat those copies as one
+-- wait. Prefer the pull request the issue's merge record names, then its recorded own merge, then
+-- the newest merged row. A current check on any copy covers the wait.
 --
 -- What stays: pull_requests.merged_into_issue_base, pull_requests.stacked_check_base and
 -- pull_requests.stacked_check_after, the check pull_requests_stacked_check_shape and the indexes
@@ -40,7 +43,7 @@
 -- forward, together. It runs twice with no error.
 --
 -- begin;
--- delete from schema_version where version = 20261223013434;
+-- delete from schema_version where version = 20261223020032;
 -- commit;
 delete from outbox where kind = 'notice' and payload->>'kind' = 'pr-merged-into-base';
 delete from outbox where kind = 'stacked_carry_read';
@@ -57,17 +60,25 @@ set payload = jsonb_set(payload, '{progress}',
 where kind = 'merge_read'
     and jsonb_path_exists(payload, '$.progress.candidates[*].answer ? (@.merged == true && @.names == false)');
 
-with pending as (
-    select distinct on (p.issue, lower(p.repo), p.number)
-        p.issue, i.project, i.tree, i.generation, p.repo, p.number, p.merge_sha
+with copies as (
+    select p.issue, i.project, i.tree, i.generation, p.repo, p.number, p.merge_sha,
+        p.branch, p.stacked_check_base, p.stacked_check_after, p.merged_as_own, p.merged_at,
+        coalesce(i.merge_number = p.number and lower(i.merge_repo) = lower(p.repo), false) as recorded,
+        exists (
+            select 1 from production_checks c
+            where c.issue = p.issue and lower(c.repo) = lower(p.repo) and c.pr_number = p.number
+              and coalesce(nullif(c.generation, 0), c.opened_generation, 0) in (0, i.generation)
+        ) as already_checked
     from pull_requests p join issues i on i.key = p.issue
     where p.stacked_check_after is not null and i.phase = 'done' and i.status = 'done'
-      and not exists (
-          select 1 from production_checks c
-          where c.issue = p.issue and lower(c.repo) = lower(p.repo) and c.pr_number = p.number
-            and coalesce(nullif(c.generation, 0), c.opened_generation, 0) in (0, i.generation)
-      )
-    order by p.issue, lower(p.repo), p.number, p.stacked_check_after desc
+), ranked as (
+    select copies.*,
+        bool_or(already_checked) over wait as covered,
+        row_number() over (wait order by recorded desc, merged_as_own desc, merged_at desc nulls last, number desc) as preference
+    from copies
+    window wait as (partition by issue, lower(repo), branch, stacked_check_base, stacked_check_after)
+), pending as (
+    select * from ranked where preference = 1 and not covered
 ), scheduled as (
     select p.*,
         greatest(now(), (select max(c.opened_at) from production_checks c where c.issue = p.issue))
@@ -92,9 +103,9 @@ with pending as (
     returning issue, repo, pr_number, opened_at, bound_at
 ), consumed as (
     update pull_requests p set stacked_check_base = '', stacked_check_after = null
-    from opened c
-    where p.issue = c.issue and lower(p.repo) = lower(c.repo) and p.number = c.pr_number
-      and p.stacked_check_after is not null
+    from opened c join pending w on c.issue = w.issue and lower(c.repo) = lower(w.repo) and c.pr_number = w.number
+    where p.issue = w.issue and lower(p.repo) = lower(w.repo) and p.branch = w.branch
+      and p.stacked_check_base = w.stacked_check_base and p.stacked_check_after = w.stacked_check_after
 )
 insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 select 'check_bound', issue, jsonb_build_object('openedAt', opened_at), 0, bound_at, '' from opened

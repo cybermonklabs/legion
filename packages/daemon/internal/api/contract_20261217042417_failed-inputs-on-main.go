@@ -1,11 +1,10 @@
 package api
 
 // 20261217042417 failed-inputs-on-main: in a run with task attestations, a testing or review
-// completion every one of whose failed tasks is merged as that task's own work (its own pull request
-// merged into the issue's base), an implementing task failed by its own tester or reviewer included,
-// is refused `409 FAILED_INPUTS_ON_MAIN`, unspent, and changes nothing: no return can take merged
-// work back, so the failure is main's. The refusal's words name the task and the failed tasks, and
-// tell the worker to pass its step instead, a reviewer after it approves the pull request. A pull
+// completion that fails only tasks whose work counts as merged (including an implementing task
+// failed by its own tester or reviewer) is refused `409 FAILED_INPUTS_ON_MAIN`. The refusal is
+// unspent and changes nothing. It names the failed work without claiming a merge destination.
+// The worker passes the step instead, a reviewer after it approves the pull request. A pull
 // request review that requests changes of only such tasks is not applied, and its reviewer is told
 // so once. A task that implements is failed by a review of its own pull request alone: a request
 // for changes on a pull request the issue links is of other work, and sends it back to work that
