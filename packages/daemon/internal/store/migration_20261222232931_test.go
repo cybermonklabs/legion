@@ -45,6 +45,9 @@ func TestTheUpgradeMarksAClaimAProjectReleaseStoppedAndTheWayBackSuspendsItAgain
 		t.Fatalf("after the upgrade the table that carried the tokens is %q, want none", got)
 	}
 
+	// The store's read of a claim names the delivery's plugin_contract_floor, which the migration
+	// after this one adds; the ways back below run from it.
+	applyVersion(t, st, deliveryPluginContractFloorVersion)
 	c := tmuxClaim("legion-LEGION-209-implementer")
 	for _, stopped := range []bool{true, false} {
 		c.ProjectReleaseStopped = stopped
@@ -57,7 +60,7 @@ func TestTheUpgradeMarksAClaimAProjectReleaseStoppedAndTheWayBackSuspendsItAgain
 		}
 	}
 
-	runTheWaysBack(t, openWayBackConn(t, st), idleReleaseRemovedVersion-1, claimsReleaseStoppedVersion, "LEGION")
+	runTheWaysBack(t, openWayBackConn(t, st), idleReleaseRemovedVersion-1, deliveryPluginContractFloorVersion, "LEGION")
 
 	const back = `select token || ':' || state || ':' || session || ':' || suspended_by from claims
 		where token in ('daemon', 'ready', 'stopped') order by token`

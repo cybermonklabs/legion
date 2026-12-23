@@ -44,8 +44,10 @@ func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the upgrade the claims are %q, want %q", got, want)
 	}
-	// The store's read of a claim names release_stopped, which the migration after this one adds.
+	// The store's read of a claim names release_stopped and the delivery's plugin_contract_floor,
+	// which the migrations after this one add.
 	applyVersion(t, st, claimsReleaseStoppedVersion)
+	applyVersion(t, st, deliveryPluginContractFloorVersion)
 	for token, want := range map[string]bool{
 		"legion-legion-legion-2-implementer": true,
 		"legion-legion-legion-2-planner":     false,
