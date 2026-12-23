@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// TestStatusSaysWhoseRequestItIs checks the requester details printed by status. Older brokers
-// omit the fields and print none of these lines (as covered by the status rows in main_test.go).
 func TestStatusSaysWhoseRequestItIs(t *testing.T) {
 	const legacy, displayed = "legacy\u200b", `"legacy\u200b"`
 	for _, c := range []struct {

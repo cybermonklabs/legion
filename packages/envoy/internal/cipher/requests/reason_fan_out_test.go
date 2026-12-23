@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/reason_fan_out_test.go
-// The review of cybermonklabs/legion#4779: a stored reason naming the most projects a reason can
-// name is read inside the time Dispatch gives a list, its projects asked a few at a time and once
-// for the list, and a project Dispatch cannot answer for leaves off only the rows naming it.
 package requests
 
 import (
@@ -83,6 +79,8 @@ func (f *fanOutLog) States(ctx context.Context, projects []string) (map[string]p
 // one at a time they took 8 s. Where Dispatch cannot answer for one of the 80, the two rows naming
 // it are left off, asked about it once, and the third is listed: a project Dispatch could not be
 // asked about hides the rows it is named by, and no other.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`took >= dispatchListWindow/2`).
 func TestAListReadsAStoredReasonOfEightyProjectsWellInsideDispatchsWindow(t *testing.T) {

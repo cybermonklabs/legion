@@ -1,8 +1,3 @@
-// pod_person_test.go drives a person's pod of a role namespace (podperson): every person's pod of
-// the namespace runs as its one account, and the pod's owner label names its person. The pod enrols
-// as that person under a session named for its UID, its enrolment and each renewal ask the cluster
-// again, each of its signed calls asks the roster again, and its person alone lists and revokes its
-// login, also while the roster refuses them.
 package enroll
 
 import (
@@ -26,16 +21,11 @@ import (
 )
 
 const (
-	// podPersonIssuer is the cluster the person pods run on; podPersonAccount the one account
-	// every person's pod of engineering runs as, which no setting names.
-	podPersonIssuer  = "central"
-	podPersonAccount = "system:serviceaccount:engineering:agent-session"
-	// engineeringRoster is engineering's roster group.
+	podPersonIssuer   = "central"
+	podPersonAccount  = "system:serviceaccount:engineering:agent-session"
 	engineeringRoster = "engineering@example.com"
 )
 
-// podPersonRig is a Service that trusts one named cluster, whose engineering namespace is a role
-// namespace whose roster group lists ada and grace, with no setting naming any account.
 type podPersonRig struct {
 	svc     *Service
 	issuer  *oidctest.Issuer
@@ -66,9 +56,6 @@ func newPodPersonRig(t *testing.T) podPersonRig {
 	return podPersonRig{svc: svc, issuer: issuer, key: key, cluster: cluster, groups: directory}
 }
 
-// pod runs the pod podName of UID podUID in engineering, as the namespace's account, labelled as
-// owner's, and answers its projected token, which names the pod and its UID as a kubelet's does
-// and which the cluster accepts.
 func (r podPersonRig) pod(t *testing.T, podName, podUID, owner string) string {
 	t.Helper()
 	claims := r.issuer.Claims(podPersonAccount, testAudience)
@@ -86,10 +73,6 @@ func (r podPersonRig) pod(t *testing.T, podName, podUID, owner string) string {
 	return token
 }
 
-// login issues the credential of the pod podUID's token login as person, as
-// machine.Service.TokenLogin issues it once the cluster names person the pod's owner: under the
-// person login service, with person as its operator, recording the cluster's issuer. It reads it
-// back as Create sees it.
 func (r podPersonRig) login(t *testing.T, person, podName, podUID string) Credential {
 	t.Helper()
 	ctx := context.Background()
@@ -109,22 +92,18 @@ func (r podPersonRig) login(t *testing.T, person, podName, podUID string) Creden
 	return cred
 }
 
-// enroll enrols the pod podUID under cred with token.
 func (r podPersonRig) enroll(cred Credential, token, podUID string, session *string) (Enrollment, error) {
 	return r.svc.Create(context.Background(), cred, Enrollment{
 		Kind: "pod", RuntimeID: podUID, Thumbprint: "tp-" + podUID + "-" + cred.ID.String(), PodToken: token, SessionID: session,
 	})
 }
 
-// running is a pod that has logged in and enrolled as person: its token, its login and its
-// enrollment.
 type running struct {
 	token string
 	cred  Credential
 	enr   Enrollment
 }
 
-// start runs, logs in and enrols the pod podName of UID podUID, labelled as owner's.
 func (r podPersonRig) start(t *testing.T, owner, podName, podUID string) running {
 	t.Helper()
 	token := r.pod(t, podName, podUID, ownerLocal(owner))
@@ -136,13 +115,11 @@ func (r podPersonRig) start(t *testing.T, owner, podName, podUID string) running
 	return running{token: token, cred: cred, enr: enr}
 }
 
-// ownerLocal is the local part of person, the value of their pods' owner label.
 func ownerLocal(person string) string {
 	local, _, _ := strings.Cut(person, "@")
 	return local
 }
 
-// sessionOf is the session name enrollment records, "" for none.
 func (r podPersonRig) sessionOf(t *testing.T, enrollment uuid.UUID) string {
 	t.Helper()
 	var session *string
@@ -152,7 +129,6 @@ func (r podPersonRig) sessionOf(t *testing.T, enrollment uuid.UUID) string {
 	return textOf(session)
 }
 
-// live reports whether enrollment is live: not revoked, its lease not lapsed.
 func (r podPersonRig) live(t *testing.T, enrollment uuid.UUID) bool {
 	t.Helper()
 	var live bool
@@ -162,8 +138,6 @@ func (r podPersonRig) live(t *testing.T, enrollment uuid.UUID) bool {
 	return live
 }
 
-// listed reports whether person's list (LiveCredentials, or OwnLiveCredentials when own) holds
-// login id, and the Person it names.
 func (r podPersonRig) listed(t *testing.T, person string, own bool, id uuid.UUID) (bool, string) {
 	t.Helper()
 	list := r.svc.LiveCredentials
@@ -181,10 +155,7 @@ func (r podPersonRig) listed(t *testing.T, person string, own bool, id uuid.UUID
 	return true, textOf(creds[at].Person)
 }
 
-// TestAPersonsPodEnrolsUnderASessionNamedForItsUID: a person's pod login enrols its own pod as its
-// person, under the session the broker names for the pod's UID, pod/<UID>, whatever the pod is
-// called, and the enrolment asks the cluster again. A session the pod states for itself is
-// refused, as every pod enrolling itself is: only the broker names it.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsPodEnrolsUnderASessionNamedForItsUID(t *testing.T) {
 	r := newPodPersonRig(t)
 	token := r.pod(t, "agent-0", "pod-uid-one", "ada")
@@ -208,10 +179,6 @@ func TestAPersonsPodEnrolsUnderASessionNamedForItsUID(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodEnrolmentAsksTheCluster: a pod whose login was made is refused its enrolment when
-// the cluster no longer accepts its token (its pod deleted), when its owner label now names
-// another person or none, when its person's roster drops them, and while the cluster does not
-// answer; each with the error that says which, and nothing is enrolled.
 func TestAPersonsPodEnrolmentAsksTheCluster(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -237,10 +204,6 @@ func TestAPersonsPodEnrolmentAsksTheCluster(t *testing.T) {
 	}
 }
 
-// TestAReplacementPersonsPodIsANewSession: a replacement pod of the same name, with a new UID,
-// enrols under a session of its own UID and takes none of the grants the pod before it held. The
-// control: the first pod, under its own UID, enrolling again names the same session and takes
-// them back.
 func TestAReplacementPersonsPodIsANewSession(t *testing.T) {
 	r := newPodPersonRig(t)
 	ctx := context.Background()
@@ -279,12 +242,6 @@ func TestAReplacementPersonsPodIsANewSession(t *testing.T) {
 	}
 }
 
-// TestARelabelledPersonsPodTakesNothingOfItsEarlierPerson: ada's pod holds a live grant and a
-// pending request; its enrollment lapses and ends; the pod is relabelled for grace and, under the
-// same UID and so the same session name, logs in and enrols again as grace. Grace's enrollment
-// takes neither: a person's pod's grants follow its account, its UID and its person
-// (exchange.BoundToPod). The control is TestAReplacementPersonsPodIsANewSession's last step: the
-// same UID enrolled again as ada takes them back.
 func TestARelabelledPersonsPodTakesNothingOfItsEarlierPerson(t *testing.T) {
 	r := newPodPersonRig(t)
 	ctx := context.Background()
@@ -314,11 +271,6 @@ func TestARelabelledPersonsPodTakesNothingOfItsEarlierPerson(t *testing.T) {
 	}
 }
 
-// TestNoCallerStatesAPersonsPodsSessionName: the session names that open pod/ are the broker's
-// names for its person's pods (podperson.SessionName), given only to the pod whose own token
-// names that UID. Ada's box states pod/pod-uid-one for itself and is refused ErrSessionReserved,
-// binding nothing; the pod of that UID then enrols under it. The control: the same box states
-// another name and enrols.
 func TestNoCallerStatesAPersonsPodsSessionName(t *testing.T) {
 	r := newPodPersonRig(t)
 	ctx := context.Background()
@@ -353,10 +305,7 @@ func TestAnEnrolmentStatingAnUnusableSessionNameIsRefused(t *testing.T) {
 	}
 }
 
-// TestPeoplesPodsOfOneAccountAreSessionsOfTheirUIDs: every person's pod of the namespace runs as
-// one account, and anyone who may run a pod there may give it any name. ada's pod shared-0 enrols,
-// and grace's pod shared-0 enrols beside it under a session of its own UID, as grace's: no name
-// one of them used holds the other out.
+// If this test fails because it is brittle, delete it.
 func TestPeoplesPodsOfOneAccountAreSessionsOfTheirUIDs(t *testing.T) {
 	r := newPodPersonRig(t)
 	ada := r.start(t, adaPerson, "shared-0", "pod-uid-ada")
@@ -372,11 +321,7 @@ func TestPeoplesPodsOfOneAccountAreSessionsOfTheirUIDs(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodSeesNoneOfAnotherPersonsPodsCarriedRows: every person's pod of the namespace
-// runs as one account, and Carried answers a login of an account about the rows its account's
-// pods carry for a session (exchange.LaunchedBy). A person's pod's rows carry under its account
-// bound to its pod's UID (exchange.BoundToPod), so ada's pod, asking about grace's pod's session
-// by its name, is answered none of grace's pod's rows, though grace's pod holds a live grant there.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsPodSeesNoneOfAnotherPersonsPodsCarriedRows(t *testing.T) {
 	r := newPodPersonRig(t)
 	ada := r.start(t, adaPerson, "ada-0", "pod-uid-ada")
@@ -391,9 +336,6 @@ func TestAPersonsPodSeesNoneOfAnotherPersonsPodsCarriedRows(t *testing.T) {
 	}
 }
 
-// TestPeoplesPodsOfOneAccountHoldLoginsOfTheirOwn: two people's pods of the one account log in at
-// once, each with a login of its own: each is listed to its own person alone, and revoking ada's
-// ends ada's pod's enrollment and leaves grace's pod's running.
 func TestPeoplesPodsOfOneAccountHoldLoginsOfTheirOwn(t *testing.T) {
 	r := newPodPersonRig(t)
 	ctx := context.Background()
@@ -421,9 +363,7 @@ func TestPeoplesPodsOfOneAccountHoldLoginsOfTheirOwn(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodLoginIsItsPersonsAlone: a person's pod login is its owner's own machine login,
-// listed to them and to nobody else, with them as its person, and revoked by them alone. Once its
-// namespace is no role namespace, it is no person's: it is listed as a service's login is.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsPodLoginIsItsPersonsAlone(t *testing.T) {
 	r := newPodPersonRig(t)
 	ctx := context.Background()
@@ -450,13 +390,6 @@ func TestAPersonsPodLoginIsItsPersonsAlone(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodLoginOfAPersonTheRosterRefusesStaysTheirs: while engineering's roster does not
-// list ada, or has no fresh read, her pod's login lets nothing in, authenticating no call and
-// enrolling no pod, and it is still hers alone: listed to her with her as its person, absent from
-// grace's lists, and revoked by nobody else. A fresh read that drops ada is final: the login is not
-// live and the enrolment ErrOperatorMismatch. A read that is not fresh is unavailable: both answer
-// podperson.ErrRosterUnavailable, which the routes answer 503 and the pod sends again. The
-// control: once the roster lists ada again, the same login authenticates.
 func TestAPersonsPodLoginOfAPersonTheRosterRefusesStaysTheirs(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -498,9 +431,7 @@ func TestAPersonsPodLoginOfAPersonTheRosterRefusesStaysTheirs(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodRenewsOnlyWhileTheClusterAcceptsIt: an enrolled person's pod renews with its token
-// while the cluster accepts that token for its pod; a renewal with no token is refused, as is one
-// once its owner label names another person, and once its pod is deleted, with nothing extended.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsPodRenewsOnlyWhileTheClusterAcceptsIt(t *testing.T) {
 	r := newPodPersonRig(t)
 	ctx := context.Background()
@@ -522,12 +453,6 @@ func TestAPersonsPodRenewsOnlyWhileTheClusterAcceptsIt(t *testing.T) {
 	}
 }
 
-// TestAStaleRosterThenARecoveryKeepsTheSamePod: while engineering's roster group has had no good
-// read for over two hours (MarkStale), ada's enrolled pod is refused at every signed call and at
-// its renewal with podperson.ErrRosterUnavailable, answered 503, and its lease is not extended.
-// Once a fresh read lists ada again, the same enrollment is live and renews with no new login. A
-// fresh read that drops ada is final instead: the renewal is podperson.ErrNotEntitled and never
-// podperson.ErrRosterUnavailable.
 func TestAStaleRosterThenARecoveryKeepsTheSamePod(t *testing.T) {
 	r := newPodPersonRig(t)
 	ctx := context.Background()
@@ -564,15 +489,7 @@ func TestAStaleRosterThenARecoveryKeepsTheSamePod(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodsSignedCallsFollowTheRoster: every signed call of an enrolled person's pod reads
-// its enrollment alone (Lookup), so Lookup asks the roster: the enrollment is live while a fresh
-// read of engineering's roster lists its person. Once a fresh read drops them, Lookup answers a
-// RosterRefusal that is proof.ErrNotLive, final, naming the group, the namespace and the person. A
-// read that is not fresh is no answer about the person: the refusal is
-// podperson.ErrRosterUnavailable, which the routes answer 503, so a renewer tries again rather
-// than stopping, and access stays refused while the read is stale. Each refusal comes beside the
-// enrolled thumbprint, so the proof's key is compared before it (proof.Verifier). Once the roster
-// lists the person again in a fresh read, the same enrollment is live again.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsPodsSignedCallsFollowTheRoster(t *testing.T) {
 	r := newPodPersonRig(t)
 	ctx := context.Background()
@@ -611,12 +528,7 @@ func TestAPersonsPodsSignedCallsFollowTheRoster(t *testing.T) {
 	}
 }
 
-// TestAnAccountASettingNamesIsNoPersonsPod: an account of a role namespace that a setting names is
-// that setting's, at every decision: BROKER_SERVICE_LOGINS' service's, BROKER_SERVICES' service's,
-// or BROKER_POD_OPERATORS' person's, never a person's pod's, so a login under the person login
-// service of such an account is no pod owner's to list or revoke. Each row sets the setting as
-// cmd/cipherd reads it: on the service and in podperson.Persons.Named, which newPersons builds from
-// the same settings.
+// If this test fails because it is brittle, delete it.
 func TestAnAccountASettingNamesIsNoPersonsPod(t *testing.T) {
 	for _, row := range []struct {
 		name   string

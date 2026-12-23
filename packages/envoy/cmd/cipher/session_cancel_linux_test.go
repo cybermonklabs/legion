@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// A second session opens its own card and can read the first session's requester diagnostics
-// without being able to cancel its request.
 func TestASignInListsOtherSessionsWithoutJoiningOrCancellingThem(t *testing.T) {
 	t.Parallel()
 	rig := newRenewalRig(t, time.Hour)

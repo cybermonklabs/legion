@@ -15,26 +15,17 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// emptyDirections are the two grants that open a direction: one with no publish allow list and
-// one with no subscribe allow list. Either would admit a user who may publish, or subscribe, to
-// every subject (natsgrant.OpenDirection).
 var emptyDirections = map[string]natsgrant.Permissions{
 	"publish":   {Subscribe: []string{"_INBOX.>"}},
 	"subscribe": {Publish: []string{"_INBOX.>"}},
 }
 
-// answering is a DecideFunc that admits every request with grant, so a test hands the answer a
-// grant of its own and only the guard in admit stands between that grant and the server.
 func answering(grant natsgrant.Permissions) DecideFunc {
 	return func(context.Context, Deps, []config.NATSService, Request) (Decision, error) {
 		return Decision{Name: "session/test", Grant: grant, Expires: time.Now().Add(time.Hour)}, nil
 	}
 }
 
-// A grant whose list holds only a blank entry is the same fault by another road. jwt drops an
-// empty entry when it adds it to a user (StringList.Add skips ""), so a list of "" encodes as an
-// empty one; a whitespace entry names no subject any client could be granted. OpenDirection counts
-// both as an open direction, so each is refused naming the direction, and no user is encoded.
 func TestAGrantOfBlankEntriesIsRefused(t *testing.T) {
 	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
@@ -59,9 +50,6 @@ func TestAGrantOfBlankEntriesIsRefused(t *testing.T) {
 	}
 }
 
-// A grant with an empty allow list in either direction is refused by the guard every answer passes
-// (admit), naming the direction, and no user is encoded for it. No grant natsgrant builds, each row
-// of natsgrant.Grants, opens either direction.
 func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
