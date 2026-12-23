@@ -137,6 +137,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Refuse tracked Dispatch OpenAPI outputs
+        run: .github/scripts/check-dispatch-openapi-tracking.sh
       - name: Refuse a run no route admits
         id: route
         env:

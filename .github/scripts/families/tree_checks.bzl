@@ -194,6 +194,16 @@ _CHECKOUT_CHECKS = {
 
 def tree_checks_targets():
     """Declares the targets."""
+    # Job test-arm64: stage the retired and generated paths in a scratch Git index.
+    harness_test(
+        name = "check_dispatch_openapi_tracking_test",
+        src = "check-dispatch-openapi-tracking.test.sh",
+        data = [
+            "check-dispatch-openapi-tracking.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the private-name check. Its merge-group case runs the pr-title step's script,
     # pr-title-check.sh, with the find-pr-payload.sh that one runs for the payloads, the
     # merge-group-entries.sh that one runs for the group's pull requests, and the
