@@ -3,6 +3,7 @@ import Engine.Proofs.R9.WakePendingResult
 import Engine.Proofs.R9A.ReleasePhase
 import Engine.Proofs.R9A.SentPendingProgress
 import Engine.Proofs.R9.WakeTicketSettlement
+import Engine.Proofs.R9.RunningArchitect
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -61,6 +62,36 @@ theorem exactPendingAttemptClassifies (r : Runner Original) (input : InputTrace)
   intro ticket still due
   obtain ⟨k, after, _, outcome⟩ := settlementDueHasExactCut r input boot causal temporal config n id ticket still due
   exact ⟨k, after, outcome⟩
+
+/-- At a current, admitted native cut, the daemon either owes an architect,
+has a precisely identified running or pending architect, or is waiting on
+the actual accepted unanswered ask. -/
+theorem nativeAdmittedArchitectCases (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input) (temporal : Temporal r) (n : Nat) (key : EscalationKey)
+    (current : (timed (r.state n)).current key) (admitted : (fleet (r.state n)).hasAdmittedSlot key)
+    (owns : RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key) :
+    (∃ ask, RegisteredWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) ∨
+    ArchitectOwed (r.state n) key ∨ ExecutableDuty r (project r input) n key ∨
+      ∃ reader, (world (r.state n)).currentArchitect key reader := by
+  by_cases waiting : (world (r.state n)).openPersonWait key
+  · exact Or.inl (unansweredOpenWaitClassifies r boot n key current waiting)
+  by_cases live : LiveOrReplacing (world (r.state n)) key
+  · obtain ⟨id, attempt, found, belongs, role, phase | phase⟩ := live
+    · have same : attempt = ⟨key, .architect, .running⟩ := by cases attempt; simp_all
+      subst attempt
+      have config : (r.state 0).native.limits = some input.limits := by
+        obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, exactConfig⟩ := causal.1
+        exact exactConfig
+      exact Or.inr (Or.inr (Or.inr ⟨id,
+        runningArchitectBearsAuthority r input boot input.limits config n id key found⟩))
+    · have same : attempt = ⟨key, .architect, .pending⟩ := by cases attempt; simp_all
+      subst attempt
+      exact Or.inr (Or.inr (Or.inl (exactPendingAttemptClassifies r input boot causal temporal n id key .architect found)))
+  · obtain ⟨row, known, same, active⟩ := current
+    obtain ⟨res, occupied, belongs, grant⟩ := admitted
+    exact Or.inr (Or.inl ⟨⟨row, res, occupied, belongs, known, same.symm, active, waiting, grant⟩, live, owns⟩)
+
+#print axioms nativeAdmittedArchitectCases
 
 #print axioms exactPendingAttemptClassifies
 #print axioms sentPendingAttemptClassifies

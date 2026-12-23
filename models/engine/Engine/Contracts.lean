@@ -1044,9 +1044,8 @@ def WakeCancellationCutover {rules : Rules} (r : Runner rules) (n k : Nat)
   r.owner k = .daemon ∧ r.event k = .drain (.cancelStart key.issue id) ∧
   ∃ epoch res, res ∈ (fleet (r.state n)).occupied ∧ WakeAnswerDrainExit r k epoch key res ask owed record
 
-/-- An actual queue expiry or first-turn timeout settles only the exact
-pending ticket. The same answer debt continues through the active or
-installed cutover; neither result is an answer delivery. -/
+/-- The actual ended result of this pending ticket does not deliver its
+answer. The same answer debt continues through the exact cutover. -/
 def WakePendingClockSettlement {rules : Rules} (r : Runner rules) (n k : Nat)
     (key : EscalationKey) (id ask owed : Nat) (ticket : StartClock) (record : OwedRecord) : Prop :=
   let before := r.state k
@@ -1056,7 +1055,14 @@ def WakePendingClockSettlement {rules : Rules} (r : Runner rules) (n k : Nat)
   ((r.event k = .queueExpired id ∧ (timed before).sent id = none ∧
     (timed after).results id = some (.queueExpired (timed before).now)) ∨
    (Seen r k (.timeout id) ∧ (timed before).sent id = some () ∧
-    (timed after).results id = some (.timedOut (timed before).now))) ∧
+    (timed after).results id = some (.timedOut (timed before).now)) ∨
+   (Seen r k (.runtimeRefused id) ∧ (timed before).sent id = some () ∧
+    (timed after).results id = some (.runtimeRefused (timed before).now)) ∨
+   ((Seen r k (.retire id) ∨ r.event k = .retireOlder id ∨
+     r.event k = .drain (.cancelStart key.issue id) ∨
+       ∃ stop, r.event k = .applyStop stop ∧
+         NativeTiming.retires ((r.policy k).stopFromView before stop) ⟨ticket.key, ticket.role, .pending⟩) ∧
+    (timed after).results id = some (.obsolete (timed before).now))) ∧
   after.native.duties.sources owed = some (.answer ask, key) ∧
   (world after).dispatch.obligations owed = some record ∧ DutyOpen after key (.work owed) ∧
   ∃ res, (res.route = .alreadyWorking ∨ ∃ reply, (fleet (r.state n)).grantReplies res.id = some (.committed reply)) ∧

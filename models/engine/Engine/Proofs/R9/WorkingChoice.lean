@@ -20,9 +20,13 @@ theorem recurringIdleChoiceOpens (r : Runner Original) (boot : Boots r) (service
     obtain ⟨candidate, idle⟩ := stable m (Nat.le_trans lower after)
     obtain ⟨owed, fresh, undecided⟩ := Ownership.freshUndecidedOwedAt r boot m
     have pinned : r.policy m = Original := by simp [Runner.policy]
-    refine ⟨m, after, .openChoice key owed, _, ⟨owed, rfl⟩, ?_, ?_⟩
+    let s := r.state m
+    let t := { s with
+      fleet := NativeChoice.openOwed s.fleet key owed since (limits.choice key.issue)
+      native := { s.native with choice := s.native.choice.openChoice key owed } }
+    refine ⟨m, after, .openChoice key owed, t, ⟨owed, rfl⟩, ?_, ?_⟩
     · rw [pinned]
-      exact .openChoice (r.state m) key owed since limits (configured m) candidate idle fresh undecided
+      exact .openChoice s key owed since limits (configured m) candidate idle fresh undecided
     · rw [pinned]
       exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet])))
   obtain ⟨earlier, atChoice, fresh, emitted, obligation⟩ := selectedChoiceOpensExactDebt r m key owed selected
