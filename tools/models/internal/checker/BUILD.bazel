@@ -12,10 +12,11 @@ go_library(
 
 go_test(
     name = "checker_test",
+    size = "medium",
     srcs = [
         "capture_test.go",
         "server_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":checker"],
 )

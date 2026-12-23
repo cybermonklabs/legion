@@ -8,12 +8,6 @@ import { type CensusHit, type CensusResult, runCensus } from "../../web/scripts/
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { committed } from "./committed-tree";
 
-// The runner of `web/scripts/census/census.ts`, run in this process over a directory of group
-// files each row writes, each of which answers a fixed result: the rows hold what the runner does
-// with the groups it finds and the results they give. CS7 runs the command over its own groups,
-// for what it does with its arguments before any group runs, and the `names` group's own rows
-// (`census-names.test.ts`) hold the command as CI runs it.
-
 const script = fileURLToPath(new URL("../../web/scripts/census/census.ts", import.meta.url));
 const scratch = temporaryDirectories("census-structure");
 
@@ -259,14 +253,14 @@ test(
       code: 1,
       lines: [`UNKNOWN: no census group named nope; the groups are: ${groups}`],
     });
-    expect(groups?.split(", ")).toContain("names");
+    expect(groups?.split(", ")).toContain("scripts");
     const malformed = (fault: string) => ({
       code: 2,
       lines: [
         `UNKNOWN: ${fault}; each argument is --group <name> or --paths <prefix>, and the groups are: ${groups}`,
       ],
     });
-    expect(await command(repo, ["--group", "names", "--group"])).toEqual(
+    expect(await command(repo, ["--group", "scripts", "--group"])).toEqual(
       malformed("Option '--group <value>' argument missing")
     );
     expect(await command(repo, ["--group="])).toEqual(
@@ -275,4 +269,30 @@ test(
     expect(await command(repo, ["--bogus"])).toEqual(malformed("Unknown option '--bogus'"));
   },
   rowLimit("short", "short", "short", "short")
+);
+
+test(
+  "the manifests group allows the three Dispatch manifests and refuses a nested fourth",
+  async () => {
+    const allowed = {
+      "package.json": "{}",
+      "packages/dispatch/package.json": "{}",
+      "packages/dispatch/e2e/package.json": "{}",
+      "packages/dispatch/web/src/fonts/inter/package.json": "{}",
+      "packages/dispatchish/package.json": "{}",
+    };
+    const clean = await command(committed(scratch, allowed), ["--group", "manifests"]);
+    expect(clean.code).toBe(0);
+
+    const stray = "packages/dispatch/foo/package.json";
+    const dirty = await command(committed(scratch, { ...allowed, [stray]: "{}" }), [
+      "--group",
+      "manifests",
+    ]);
+    expect(dirty.code).toBe(1);
+    expect(dirty.lines.filter((line) => line.startsWith("hit "))).toEqual([
+      `hit ${stray}: a package.json under packages/dispatch beyond the three it holds`,
+    ]);
+  },
+  rowLimit("short", "short")
 );

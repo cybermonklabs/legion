@@ -93,6 +93,7 @@ var v2AskList = listBounds{}
 // /api/v1 shape's tags change (R3).
 type askWriteV2 struct {
 	shapedAsk
+	People []string `json:"people,omitempty"`
 	// OpenedEventID is the id of the ask's ask.opened event: a value, where
 	// model.Ask's is a pointer the /api/v1 document leaves optional (R6). A read that finds none
 	// is the server's fault, and answers 500 naming the ask in the log (completeAsksV2).
@@ -542,6 +543,7 @@ type writtenAskV2 struct {
 	server *server
 	reader model.Actor
 	rows   []askV2
+	people []string
 }
 
 // newWrittenAskV2 is the writtenAskV2 of a /api/v2 request that answers an ask, read as the
@@ -563,7 +565,9 @@ func (written *writtenAskV2) readBack(ctx context.Context, q queryer, id string)
 // answer is the ask the write answers, after the write commits, or at once for writeUnchanged's
 // no-op.
 func (written *writtenAskV2) answer(r *http.Request) (askWriteV2, error) {
-	return written.server.completeWrittenAskV2(r.Context(), r, written.rows)
+	row, err := written.server.completeWrittenAskV2(r.Context(), r, written.rows)
+	row.People = written.people
+	return row, err
 }
 
 // write answers the write with its ask row (answer), at status.
@@ -954,7 +958,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if _, ok := s.recordAnswer(w, r, actor, body.answerAskInput, written.readBack); !ok {
+		if _, ok := s.recordAnswer(w, r, actor, body.answerAskInput, written.readBack, &written.people); !ok {
 			return
 		}
 	case resolveAskStateInput:
@@ -1147,7 +1151,7 @@ func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	written := s.newWrittenAskV2(r)
-	_, advice, suggestions, ok := s.openAsk(w, r, issueOwner(key), v2Body[createAskInput](r), written.readBack)
+	_, advice, suggestions, ok := s.openAsk(w, r, issueOwner(key), v2Body[createAskInput](r), written.readBack, &written.people)
 	if !ok {
 		return
 	}

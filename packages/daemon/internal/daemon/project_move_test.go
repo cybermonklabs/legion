@@ -249,7 +249,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 	}
 	m.checkNoCharge(t, rd.before, "the restart after the "+rd.name+" release")
 	if wakesHeld < 2 {
-		t.Errorf("the pacing held at most %d of the boot's starts at once, want them waiting their turn at one a second", wakesHeld)
+		t.Errorf("the pacing held at most %d of the boot's starts at once, want them waiting their turn", wakesHeld)
 	}
 	if woke := r.logged("wake: a released pod is coming back", nil); woke != 0 {
 		t.Errorf("the daemon logged %d wakes of a released pod, want none: the boot starts each claim the release stopped", woke)
@@ -422,7 +422,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 	}{
 		{"the dry run names what a release would do and does nothing", m.dryRun},
 		{"the first release in the first cluster and the restart on the second cluster's configuration move the project", func(t *testing.T) {
-			rd := m.release(t, "first", func(rd *moveRelease) {
+			rd := m.release(t, "first", []idleRigIssue{m.silent, m.turn}, func(rd *moveRelease) {
 				// The deliveries arrive during the release, once the clean pod is gone: a notice for
 				// its tree's architect, as the workflow writes one of a child's status, and a role
 				// message for its implementer, as the workflow writes one when a head's checks
@@ -440,10 +440,8 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			m.checkLeft(t, first)
 			m.awaitHeldStart(t, rd)
 			m.awaitHeldMessage(t)
-			// An operator's restart comes minutes after the release, by when each row the release
-			// held is due again (releaseHoldSpacing). This one comes within seconds, so the role
-			// message is made due while the daemon is down, and runs as the boot's outbox starts,
-			// before its claim has come back.
+			// Make the held role message due before boot, so it reaches the
+			// production gate before the worker holds its role again.
 			r.stopDaemon()
 			if due := r.dueNow(m.clean.key, record.OutboxKindRoleMessage); due != 1 {
 				t.Fatalf("the outbox holds %d role-message rows for %s as the daemon stopped, want the one the release held", due, m.clean.key)
@@ -451,10 +449,12 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			// The pod no role process started in is gone, so the rig holds its role back no
 			// longer: the boot's start of its claim runs its first role process.
 			r.letStart(m.unstarted)
+			r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{WithholdRole: true})
 			wakes := m.restartOn(t, second, rd)
 			m.checkStarts(t, second, rd, wakes)
 			m.checkStartedAgain(t, second, rd, m.unstarted)
 			m.checkStartedAgain(t, second, rd, m.restarting)
+			m.releaseRoleMessage(t)
 			m.checkDelivery(t, rd)
 			m.checkRoleMessage(t, rd)
 			m.checkLeft(t, first)
@@ -464,7 +464,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 		}},
 		{"the move back recovers the left pod: a release in the second cluster and a restart on the first's give the move's outcomes there", func(t *testing.T) {
 			m.leaveWork(t, "back")
-			rd := m.release(t, "back", nil)
+			rd := m.release(t, "back", []idleRigIssue{m.silent, m.turn}, nil)
 			m.checkMove(t, rd, nil, false)
 			wakes := m.restartOn(t, first, rd)
 			m.checkStarts(t, first, rd, wakes)
@@ -494,7 +494,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 		}},
 		{"a release in the first cluster and a restart on the same configuration give the move's outcomes with each claim again there", func(t *testing.T) {
 			m.leaveWork(t, "again")
-			rd := m.release(t, "again", nil)
+			rd := m.release(t, "again", []idleRigIssue{m.silent, m.turn}, nil)
 			m.checkMove(t, rd, nil, false)
 			wakes := m.restartOn(t, first, rd)
 			m.checkStarts(t, first, rd, wakes)
@@ -638,7 +638,7 @@ func (m *projectMove) recover(t *testing.T) {
 	idleRigEventually(t, "the left pod's claim running again in its pod", func() bool {
 		return idleRigWorking(r.api.claim(token).State)
 	})
-	rd := m.release(t, "recovery", nil)
+	rd := m.release(t, "recovery", []idleRigIssue{m.turn}, nil)
 	if rd.command.code != 0 || rd.release.FinishedAt == nil {
 		t.Fatalf("the recovery's release exited %d with %+v, want 0 and finished", rd.command.code, rd.release)
 	}
@@ -798,7 +798,10 @@ func (m *projectMove) handDeletion(t *testing.T) {
 // release emptied; and a copy of the boot that starts a stopped claim on a new session.
 func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	t.Parallel()
-	rig := newIdleRigWith(t, idleRigOptions{holdAPIPort: true, Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true, configure: moveConfiguration},
+	rig := newIdleRigWith(t, idleRigOptions{
+		holdAPIPort: true, Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true,
+		configure: moveConfiguration, podLoadSettle: idleRigFastPodLoadSettle,
+	},
 		idleRigSeed{name: "tree", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect}},
 		idleRigSeed{name: "worker", roles: []claim.Role{claim.RoleImplementer}},
 	)

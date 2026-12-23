@@ -40,6 +40,7 @@ go_library(
 
 go_test(
     name = "runner_test",
+    size = "medium",
     srcs = [
         "apalache_fake_test.go",
         "apalache_test.go",
@@ -48,6 +49,7 @@ go_test(
         "family_test.go",
         "fault_module_test.go",
         "fault_test.go",
+        "faults_ready_test.go",
         "go_limit_test.go",
         "interrupt_report_test.go",
         "lean_test.go",
@@ -70,7 +72,7 @@ go_test(
         anchored(["TestActualNestedModelCommand"]),
     ],  # keep
     data = glob(["testdata/**"]),
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":runner"],
     deps = [
         "//packages/envoy/testwait",
@@ -122,9 +124,11 @@ go_test_part(
         "//packages/envoy/internal/dispatch/githubapp:client.go",
         "//packages/envoy/internal/fold:all_files",
         "//packages/envoy/internal/mergestate:all_files",
+        "//packages/envoy/internal/store:all_files",
         "//packages/envoy/internal/webhook:github.go",
         "//packages/envoy/listenerwire/native:all_files",
         "//packages/envoy/modelreplay/deliverypromise:all_files",
+        "//packages/envoy/modelreplay/roleepoch:tree",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:nested_manifest_paths",
     ],

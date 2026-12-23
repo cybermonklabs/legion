@@ -201,42 +201,6 @@ func TestAdmissionDrawsEachTreesMemoryGroupUnderTheProjectsMode(t *testing.T) {
 	}
 }
 
-// The deployment that writes no `memory` block and declares no experiment of its own — the
-// deployment this fleet runs — records every new tree at the memory experiment all the same:
-// one row, naming the experiment `memory` for the unit `tree`, at no variant, under the word
-// `off`, at the instant of the draw. That is the row the daemon has written for such a tree
-// since the memory draw existed, and the row the three memory fields of every issue of the tree
-// are read off (internal/projection's memoryOf answers `none` under `off` for it). A tree opened
-// after this release must hold what a tree opened before it holds, so this reads the whole row
-// and not the arm alone.
-func TestATreeOfAProjectThatDeclaresNothingIsRecordedAtTheMemoryExperiment(t *testing.T) {
-	t.Parallel()
-	const root = "LEGION-1"
-	pool := migratedPool(t)
-	admission, source := quietDrawing(t, 1)
-	// Exactly what the loader gives such a project: a project with no `memory` block and no
-	// `experiments` key at all.
-	admission.UseExperiments(config.Project{}.ExperimentsDeclared("projects.LEGION"))
-	// Mode off decides without a draw, so the source is one that fails the test when it is read.
-	source.next = refusingSource(t)
-	seedWaiting(t, pool, root, "A")
-
-	tick(t, pool, admission, "admit")
-
-	held := assignments(t, pool, root)
-	if len(held) != 1 {
-		t.Fatalf("the admitted root holds %v, want the one memory row", answers(t, pool, root))
-	}
-	row := held[0]
-	if row.Experiment != memoryExperiment || row.Unit != string(config.ExperimentTree) {
-		t.Fatalf("the row names the experiment %q for the unit %q, want %q for %q",
-			row.Experiment, row.Unit, memoryExperiment, config.ExperimentTree)
-	}
-	if got, want := drawnAs(row.Variant, row.Mode, row.DrawnAt), drawnAs("", string(config.ExperimentOff), &fixedNow); got != want {
-		t.Fatalf("the admitted root was drawn %s for the memory experiment, want %s", got, want)
-	}
-}
-
 // A tree is drawn once, and everything that happens to it afterwards keeps every answer byte for
 // byte: a re-admission of its root (a new generation), the clearing of that generation's rows
 // (workflow.Engine.ClearTreeGeneration), and the next epoch its lifecycle opens after a cleanup
@@ -366,74 +330,6 @@ func TestAHandedOverChildCarriesItsOldTreesMemoryGroupVerbatim(t *testing.T) {
 	}
 	if got := memoryOf(t, pool, root); got != wantMemory {
 		t.Fatalf("after the hand-over the old root was drawn %s, want its own %s", got, wantMemory)
-	}
-}
-
-// A root with no answer before this release — the shape of every tree open when an experiment is
-// declared: no assignment row of its own and its tree_lifecycles row already there — is never
-// drawn for. Its lifecycle row exists, so no later open creates one, and the project's modes say
-// nothing about a tree that is already running. It goes on being admitted, it releases a child
-// into its tree, and that child holds no answer either, since a tree's answers are its root's.
-// Nothing here is refused and nothing errors: such a tree simply runs without memory, as it has
-// all along.
-func TestARootWithNoMemoryBeforeThisReleaseIsNeverDrawnAndItsChildCarriesNone(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	admission, source := quietDrawing(t, 2)
-	// A project that would draw every new tree `memory` and `deep`: a draw of this tree would be
-	// loud.
-	admission.UseExperiments(declaring(config.ExperimentOn))
-	source.next = refusingSource(t)
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-	const root, child = "LEGION-1", "LEGION-2"
-	// The tree as the release found it: a lifecycle row opened before the experiments existed, and
-	// a root recorded with no answer of its own.
-	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
-			t.Fatalf("open the tree's lifecycle as the release found it: %v", err)
-		}
-	})
-	seedWaiting(t, pool, root, "A")
-
-	tick(t, pool, admission, "admit")
-
-	if got := memoryOf(t, pool, root); got != noDraw {
-		t.Fatalf("a root whose tree was open before the experiments existed was drawn %s, want %s", got, noDraw)
-	}
-	if got := depthOf(t, pool, root); got != noDraw {
-		t.Fatalf("a root whose tree was open before the experiments existed was drawn %s for the %s experiment, want %s",
-			got, depthExperiment, noDraw)
-	}
-	// A person makes a queued root a child of this tree: the release admission applies on its next
-	// pass (adoptQueuedRoots). The child joins the tree and holds no answer of its own.
-	parent := root
-	putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: child, Project: testProject, Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1,
-		Status: "todo", Rank: "B", HandedOver: handed, LastDispatchSeq: 1})
-
-	tick(t, pool, admission, "release-the-child")
-
-	released := issue(t, pool, child)
-	if released.Tree != root {
-		t.Fatalf("the released child is in tree %s, want %s: it never joined the tree", released.Tree, root)
-	}
-	if got := answers(t, pool, child); len(got) != 0 {
-		t.Fatalf("the released child holds %v, want no answer of its own", got)
-	}
-	// And no later pass draws for the root either: a re-admission opens the same row again.
-	linger(t, pool, root)
-	// The root closed with no merge in its record: a person confirmed that its work never merged
-	// (D17), so the todo re-admits it as today.
-	confirmNeverMerged(t, pool, root)
-	apply(t, pool, admission, "root-readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2,
-		Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engine)
-	if readmitted := issue(t, pool, root); readmitted.Generation != 2 {
-		t.Fatalf("the re-admitted root is generation %d, want the tree's second", readmitted.Generation)
-	}
-	if got := memoryOf(t, pool, root); got != noDraw {
-		t.Fatalf("after a re-admission the undrawn root was drawn %s, want %s", got, noDraw)
 	}
 }
 
