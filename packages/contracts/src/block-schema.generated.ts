@@ -18,7 +18,7 @@ export interface BlockSchema {
   /**
    * Nodes is every node of the Proof schema. A manifest that predates element versions names none.
    */
-  readonly nodes?: readonly BlockSchemaElement[];
+  readonly nodes?: readonly BlockSchemaNode[];
   /**
    * Marks is every mark of the Proof schema. A manifest that predates element versions names none.
    */
@@ -71,6 +71,13 @@ export interface BlockTypeSchema {
    * manifest names none.
    */
   readonly creatable_since?: number;
+  /**
+   * ContentVersions is the wider content rules a block of this type may hold, by rule, each with from
+   * which schema version a build reads a block whose children follow that rule and break the type's
+   * own (`content`), and from which a build may create one. A type that names none holds only what
+   * its own rule admits.
+   */
+  readonly content_versions?: Readonly<Record<string, BlockContentVersions>>;
 }
 
 /**
@@ -130,23 +137,49 @@ export interface BlockAttributeSchema {
 }
 
 /**
- * BlockSchemaElement is one node or one mark of the Proof schema, as the manifest names it.
+ * BlockSchemaElement is one mark of the Proof schema, as the manifest names it.
  */
 export interface BlockSchemaElement {
   /**
-   * Name is the node's or the mark's type name.
+   * Name is the mark's type name.
    */
   readonly name: string;
   /**
-   * Since is the schema version from which a build reads the node or the mark; 1 when the manifest
-   * names none.
+   * Since is the schema version from which a build reads the mark; 1 when the manifest names none.
    */
   readonly since?: number;
   /**
-   * CreatableSince is the schema version from which a build creates the node or the mark; 1 when the
-   * manifest names none.
+   * CreatableSince is the schema version from which a build creates the mark; 1 when the manifest
+   * names none.
    */
   readonly creatable_since?: number;
+}
+
+/**
+ * BlockSchemaNode is one node of the Proof schema, as the manifest names it: a BlockSchemaElement
+ * that may also name wider content rules, which no mark may.
+ */
+export interface BlockSchemaNode {
+  /**
+   * Name is the node's type name.
+   */
+  readonly name: string;
+  /**
+   * Since is the schema version from which a build reads the node; 1 when the manifest names none.
+   */
+  readonly since?: number;
+  /**
+   * CreatableSince is the schema version from which a build creates the node; 1 when the manifest
+   * names none.
+   */
+  readonly creatable_since?: number;
+  /**
+   * ContentVersions is the wider content rules a node of this type may hold, by rule, each with from
+   * which schema version a build reads a node whose children follow that rule and break the node's
+   * own, and from which a build may create one. A node that names none holds only what its own rule
+   * admits.
+   */
+  readonly content_versions?: Readonly<Record<string, BlockContentVersions>>;
 }
 
 /**
@@ -165,6 +198,27 @@ export interface BlockElementVersions {
    * names none.
    */
   readonly creatable_since?: number;
+}
+
+/**
+ * BlockContentVersions is from which schema version a build reads a node whose children follow a
+ * wider content rule than its type's own (`since`), and from which a build may create one
+ * (`creatable_since`). Both are required: `creatable_since` is null while no build may create the
+ * shape, at every schema version, so raising the manifest's version for another element never makes
+ * it creatable. A member an entry holds beyond these two is one a later release added, which a
+ * build ignores.
+ */
+export interface BlockContentVersions {
+  /**
+   * Since is the schema version from which a build reads a node whose children follow the rule and
+   * break its type's own.
+   */
+  readonly since: number;
+  /**
+   * CreatableSince is the schema version from which a build may create such a node, at least `since`;
+   * null means no build may.
+   */
+  readonly creatable_since: number | null;
 }
 
 /**
