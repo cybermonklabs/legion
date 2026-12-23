@@ -996,13 +996,7 @@ func subjectsOverlap(a, b string) bool {
 	return tokensOverlap(strings.Split(a, "."), strings.Split(b, "."))
 }
 
-// SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
-// a caller outside this package. No production code calls it: the listener weighs a session's
-// filters through SessionConsumerReduction, which records which topics fed each merge. Its callers
-// are the listener's reduction test, which checks that each of its rows overlaps as the case says
-// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and the CI
-// load rig's keeper check (loadtest/cmd/ci-webhook-replay's keeper), which weighs each filter of
-// the stream's retention keeper against the CI copies' pattern.
+// SubjectsOverlap reports whether any subject matches both patterns.
 func SubjectsOverlap(a, b string) bool {
 	return subjectsOverlap(a, b)
 }

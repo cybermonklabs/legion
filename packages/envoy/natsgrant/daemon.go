@@ -115,7 +115,9 @@ func CheckScopedDaemonDeletes(grant Permissions, projects []string, retireProjec
 		}
 		if retireProject != "" && (allow == pair[0] || allow == pair[1]) ||
 			slices.ContainsFunc(projects, func(project string) bool {
-				return allow == daemonConsumerCall("DELETE", daemonConsumerPrefix+project+"-dispatch-server")
+				return slices.ContainsFunc(DaemonEarlierConsumers(project), func(name string) bool {
+					return allow == daemonConsumerCall("DELETE", name)
+				})
 			}) {
 			continue
 		}

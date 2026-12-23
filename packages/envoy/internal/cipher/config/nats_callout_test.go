@@ -51,15 +51,6 @@ func entryTexts(services []NATSService) string {
 	return strings.Join(texts, " ")
 }
 
-// The NATS auth service's settings: none set is no service, and neither is BROKER_NATS_SERVICES
-// alone holding only edge listeners' entries; any other set needs the hub's URLs and the three
-// seed files, each holding a seed of its own kind; an audience for a kind of platform token needs
-// that kind's issuer, and an edge listener's account the issuer its identity token comes from; the
-// hub account is $G unset, and refused naming its setting and never its value unless it is $G or
-// one subject token of at most 64 characters that holds no nkey seed in any spelling, nor JETSTREAM;
-// and the shared Envoy bearer is gone, its variables refused naming the account token file that
-// replaces it.
-// If this test fails because it is brittle, delete it.
 func TestWakeRetirementSettingRefusesUntrustedShapes(t *testing.T) {
 	user, issuer, curve, _ := natsSeeds(t)
 	const account = "system:serviceaccount:example-ns:example-daemon"
@@ -102,6 +93,15 @@ func TestWakeRetirementSettingRefusesUntrustedShapes(t *testing.T) {
 	})
 }
 
+// The NATS auth service's settings: none set is no service, and neither is BROKER_NATS_SERVICES
+// alone holding only edge listeners' entries; any other set needs the hub's URLs and the three
+// seed files, each holding a seed of its own kind; an audience for a kind of platform token needs
+// that kind's issuer, and an edge listener's account the issuer its identity token comes from; the
+// hub account is $G unset, and refused naming its setting and never its value unless it is $G or
+// one subject token of at most 64 characters that holds no nkey seed in any spelling, nor JETSTREAM;
+// and the shared Envoy bearer is gone, its variables refused naming the account token file that
+// replaces it.
+// If this test fails because it is brittle, delete it.
 func TestNATSCalloutSettings(t *testing.T) {
 	user, account, curve, seeds := natsSeeds(t)
 	full := func() map[string]string {
