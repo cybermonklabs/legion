@@ -1,4 +1,4 @@
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -93,3 +93,24 @@ proc.test(
     expect(environment).toEqual(lines(env));
   }
 );
+
+// A caller's own standard error can be part of what it answers, as a pane's is: a quiet run keeps
+// go's standard error off it and still answers it, and a run without quiet streams it there.
+test("a quiet run keeps go's standard error off the caller's own and still answers it", () => {
+  const dir = makeDirectory();
+  const line = "go: downloading example.com/m v1.0.0\n";
+  writeFileSync(join(dir, "go"), `#!/bin/sh\nprintf '%s' '${line}' >&2\n`, { mode: 0o755 });
+  const caller = join(dir, "caller.ts");
+  writeFileSync(
+    caller,
+    `import { goSpawnSync } from ${JSON.stringify(join(import.meta.dir, "go-command.ts"))};\n` +
+      `const env = { PATH: ${JSON.stringify(`${dir}:${process.env["PATH"]}`)} };\n` +
+      `const run = goSpawnSync(["version"], { cwd: ${JSON.stringify(dir)}, env, quiet: process.argv[2] === "quiet" });\n` +
+      "process.stdout.write(run.stderr);\n"
+  );
+  for (const mode of ["quiet", "streaming"]) {
+    const run = Bun.spawnSync([process.execPath, caller, mode], { stdout: "pipe", stderr: "pipe" });
+    expect(run.stdout.toString()).toBe(line);
+    expect(run.stderr.toString()).toBe(mode === "quiet" ? "" : line);
+  }
+});
