@@ -19,12 +19,6 @@ import {
   twice,
 } from "./relay-too-large-mutation";
 
-// The faults of the live check's discovery that the fixture check must catch, one section of the
-// fixtures to a function: the serve banner, the port files, natsd's log, the independent record of
-// each discovered value, natsd's /varz, GET /v1/sessions, the banners of other selections of
-// sessions against the sessions their run requested, and the /healthz bodies.
-
-/** Each field of the serve banner missing, twice or empty, and its transcript lines. */
 function bannerFieldMutations(): Mutation[] {
   const banner = "serve-banner-head.txt";
   const list: Mutation[] = [];
@@ -42,8 +36,6 @@ function bannerFieldMutations(): Mutation[] {
     const alone = relines((lines) => lines.filter((line) => !line.startsWith(label)));
     const twin = (line: string) => (line.startsWith(label) ? [line, line] : [line]);
     const doubled = relines((lines) => lines.flatMap(twin));
-    // An Oh My Pi session has no banner line but its own, so a banner without it names the Claude
-    // Code session alone, and its Oh My Pi transcript line is one too many.
     const missing =
       label === BANNER.pi
         ? "the serve banner holds 2 transcript lines, not one"
@@ -77,7 +69,6 @@ function bannerFieldMutations(): Mutation[] {
   return list;
 }
 
-/** The serve banner's order, its harness pid, and the lines it starts and ends with. */
 function bannerShapeMutations(): Mutation[] {
   const banner = "serve-banner-head.txt";
   return [
@@ -106,8 +97,6 @@ function bannerShapeMutations(): Mutation[] {
   ];
 }
 
-/** The listener's port file malformed or missing, and the Dispatch port file naming another
- *  port. */
 function portFileMutations(): Mutation[] {
   const port = "ports/keep-listener-shared-head.port";
   const ports: [string, Mutation["expect"], Change][] = [
@@ -153,7 +142,6 @@ function portFileMutations(): Mutation[] {
   return list;
 }
 
-/** natsd's log, the head's and the baseline's, with a port line missing or out of range. */
 function natsdLogMutations(): Mutation[] {
   const noClient = relines((lines) => lines.filter((line) => !NATSD_CLIENT.test(line)));
   const noMonitor = relines((lines) => lines.filter((line) => !NATSD_MONITOR.test(line)));
@@ -195,7 +183,6 @@ function natsdLogMutations(): Mutation[] {
   ];
 }
 
-/** An independent record of a discovered value that disagrees with what discovery read. */
 function independentRecordMutations(): Mutation[] {
   const list: Mutation[] = [];
   const independent: [string, string, (old: unknown) => unknown][] = [
@@ -210,8 +197,6 @@ function independentRecordMutations(): Mutation[] {
     const path = ["sides", "head", "independent", key];
     list.push(edit(`the independent ${key} disagrees`, expect, MANIFEST, setJson(path, change)));
   }
-  // A number the record holds one more of, which the diagnostic names as the fixtures hold it,
-  // beside the record's.
   const numbers = [
     ["harnessPid", "the banner's harness pid is"],
     ["listenerPort", "the listener shared port file names"],
@@ -244,8 +229,6 @@ function independentRecordMutations(): Mutation[] {
   return list;
 }
 
-/** A discovered value that disagrees with the independent record of it: the banner's, natsd's
- *  /varz and GET /v1/sessions. */
 function discoveredValueMutations(): Mutation[] {
   const banner = "serve-banner-head.txt";
   return [
@@ -304,9 +287,6 @@ function discoveredValueMutations(): Mutation[] {
   ];
 }
 
-/** The banner of all three sessions (lines 14 to 16 are the Codex session's, 21 the restart line
- *  and 22 the stop line) and of a Codex session alone (lines 9 to 11 the Codex session's, 16 the
- *  stop line): each session's lines, the harness's pid, and the sessions the run requested. */
 function selectionMutations(): Mutation[] {
   const [all, alone] = CODEX_BANNERS;
   const record = (name: string, ...rest: string[]) => ["sides", "codex", "banners", name, ...rest];
@@ -481,7 +461,6 @@ function selectionMutations(): Mutation[] {
   ];
 }
 
-/** The /healthz bodies of listener shared, Dispatch and natsd. */
 function healthzMutations(): Mutation[] {
   return [
     edit(
@@ -505,8 +484,6 @@ function healthzMutations(): Mutation[] {
   ];
 }
 
-/** Each fault of the live check's discovery the fixture check must catch, in the order it tries
- *  them. */
 export function discoveryMutations(): Mutation[] {
   return [
     ...bannerFieldMutations(),

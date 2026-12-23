@@ -113,8 +113,6 @@ func (r *issuerReads) note(ctx context.Context, issuer oidc.NamedIssuer, err err
 	switch {
 	case unreadable == nil || ctx.Err() != nil:
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
-		// Of the tokens a burst answers at once, one alone swaps false for true, so the burst
-		// writes one line.
 		if unreadable.CompareAndSwap(false, true) {
 			slog.Warn(issuerUnreadableMessage, append(issuerAttrs(issuer), "error", err)...)
 		}

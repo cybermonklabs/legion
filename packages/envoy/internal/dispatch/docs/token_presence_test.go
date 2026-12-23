@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// requireTokenKeystrokeDropped types over the first paragraph in peer's token connection and fails
-// if service's room took it or the store moved past head. The room answers peer's messages in
-// order, so once it has answered the request for its document that follows the keystroke, it has
-// dealt with the keystroke; the answers already received are drained first.
 func requireTokenKeystrokeDropped(t *testing.T, service *Service, peer *docstest.Peer, artifactID string, head int64, text string) {
 	t.Helper()
 	for drained := false; !drained; {
