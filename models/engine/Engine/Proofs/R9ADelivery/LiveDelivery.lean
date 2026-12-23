@@ -218,6 +218,8 @@ theorem stableAccountableReaderDelivers (r : Runner Original) (input : InputTrac
   | refusal id => exact ⟨unread, trivial⟩
   | parent parent =>
     refine ⟨unread, ?_⟩
+    change (r.state m).native.duties.reads (.parent parent, attempt) = none at unread
+    change (timed (r.state m)).deliveries (parent, attempt) = none
     have markersAgree := configuredParentMarksMatch r boot configured m parent attempt
     rw [unread] at markersAgree
     cases marker : (timed (r.state m)).deliveries (parent, attempt) with
