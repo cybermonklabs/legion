@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -15,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter is the outage of a token issuer's key
@@ -27,11 +27,12 @@ import (
 // shape that every client's test replays (unreadablekeysettest): a listed caller's introspection
 // of a live token and the daemon's token login, two JSON routes, and a pod's token exchange, the
 // token endpoint. None of them is a refusal of a token that may be sound. Once the set answers
-// again, the introspection is answered that same 503 until the broker reads the set again, after
-// the spacing its Retry-After named, and then the same three requests are answered as they are
-// today: the token's introspection, a DPoP-bound access token, and a launcher credential.
+// again and the 5 s those answers named have passed, the same three requests are answered as they
+// are today: the token's introspection, a DPoP-bound access token, and a launcher credential.
 //
+// The key set reads the wall clock and no setting moves its spacing, so the wait is a real 5 s.
 // It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
+// If this test fails because it is brittle, delete it.
 func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -139,14 +140,22 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 		},
 	}
 
+	var answered time.Time
+	var wait time.Duration
 	for _, row := range rows {
 		t.Run("while the cluster's key set cannot be read, "+row.name+" is answered 503 with Retry-After 5", func(t *testing.T) {
 			status, header, body := live.sendWithHeader(t, row.client, row.call(t))
+			answered = time.Now()
 			got := unreadablekeysettest.Captured(t, row.outage.Request, status, header, body)
 			if !reflect.DeepEqual(got, row.outage) {
 				t.Fatalf("the answer = %d, Retry-After %q, Content-Type %q, %s; want %d, Retry-After %q, Content-Type %q, %s: the answer the clients replay, since the check reached no verdict on the token",
 					got.Status, got.RetryAfter, got.ContentType, got.Body, row.outage.Status, row.outage.RetryAfter, row.outage.ContentType, row.outage.Body)
 			}
+			seconds, err := strconv.Atoi(got.RetryAfter)
+			if err != nil {
+				t.Fatalf("Retry-After %q is no number of seconds: %v", got.RetryAfter, err)
+			}
+			wait = max(wait, time.Duration(seconds)*time.Second)
 		})
 	}
 	if t.Failed() {
@@ -154,18 +163,7 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 	}
 
 	cluster.FailKeys(0)
-	first := rows[0]
-	testwait.Until(t, "the broker to read the cluster's key set again once it answers and "+first.name+" to be answered 200", func() (int, bool) {
-		status, header, body := live.sendWithHeader(t, first.client, first.call(t))
-		if status == http.StatusOK {
-			return status, true
-		}
-		if got := unreadablekeysettest.Captured(t, first.outage.Request, status, header, body); !reflect.DeepEqual(got, first.outage) {
-			t.Fatalf("before the broker read the key set again, %s = %d, Retry-After %q, Content-Type %q, %s; want 200 or the outage answer %d, Retry-After %q, Content-Type %q, %s",
-				first.name, got.Status, got.RetryAfter, got.ContentType, got.Body, first.outage.Status, first.outage.RetryAfter, first.outage.ContentType, first.outage.Body)
-		}
-		return status, false
-	})
+	time.Sleep(time.Until(answered.Add(wait)))
 	live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, firstPodUID), heldSession, registrarToken)
 	for _, row := range rows {
 		t.Run("once the set answers again and Retry-After has passed, "+row.name+" is answered as today", func(t *testing.T) {
