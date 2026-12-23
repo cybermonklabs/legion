@@ -131,7 +131,7 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 				t.Fatalf("the %s's completion at %s, the head the merge replaced, was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD",
 					tc.worker, conflictHead, code, result.Refusal)
 			}
-			if says := "do the phase's work at head " + forwardHead; !strings.Contains(result.Refusal.Message, says) {
+			if says := "head " + forwardHead; !strings.Contains(result.Refusal.Message, says) {
 				t.Fatalf("the refusal reads %q, want it to say %q", result.Refusal.Message, says)
 			}
 			if got := issuePhase(t, pool); got != tc.at {

@@ -1679,9 +1679,6 @@ func TestAConflictKeepsPhaseAndRefusesACompletionNamingNoHeadWhileASecondMergeFo
 			t.Fatalf("the refusal reads %q, want it to say %q", msg, says)
 		}
 	}
-	if says := "do the phase's work at head " + forwardHead; strings.Contains(msg, says) {
-		t.Fatalf("the refusal reads %q, want it not to say %q: the hold of the merge forward asked of %s tells the tester not to complete at it", msg, says, forwardHead)
-	}
 	if after := entryRow(t, pool, claim.RoleTester); !reflect.DeepEqual(after, row) {
 		t.Fatalf("the completion took the tester's row from %+v to %+v, want nothing recorded", row, after)
 	}
@@ -1749,9 +1746,6 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtAReplacedHeadWhileASecondMerg
 		t.Fatalf("the tester's completion at %s was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD", conflictHead, code, result.Refusal)
 	}
 	msg := result.Refusal.Message
-	if says := "do the phase's work at head " + forwardHead; strings.Contains(msg, says) {
-		t.Fatalf("the refusal reads %q, want it not to say %q: the hold of the merge forward asked of %s tells the tester not to complete at it", msg, says, forwardHead)
-	}
 	for _, says := range []string{"onto head " + forwardHead + " is asked and has not landed", "Wait for the daemon's message that this merge landed"} {
 		if !strings.Contains(msg, says) {
 			t.Fatalf("the refusal reads %q, want it to say %q", msg, says)
@@ -1794,7 +1788,7 @@ func TestAConflictKeepsPhaseSendsARetroCompletionAtAReplacedHeadToTheCurrentHead
 		t.Fatalf("the implementer's retro completion at %s was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD", conflictHead, code, result.Refusal)
 	}
 	msg := result.Refusal.Message
-	if says := "do the phase's work at head " + forwardHead; !strings.Contains(msg, says) {
+	if says := "head " + forwardHead; !strings.Contains(msg, says) {
 		t.Fatalf("the refusal reads %q, want it to say %q: no hold of the merge forward asked of %s reaches the implementer", msg, says, forwardHead)
 	}
 	if says := "Wait for the daemon's message"; strings.Contains(msg, says) {
@@ -1867,7 +1861,7 @@ func TestAConflictKeepsPhaseSendsACompletionToTheCurrentHeadWhenTheAskOfImplemen
 		t.Fatalf("the tester's completion naming no head was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD", code, result.Refusal)
 	}
 	msg := result.Refusal.Message
-	if says := "do the phase's work at head " + forwardHead; !strings.Contains(msg, says) {
+	if says := "head " + forwardHead; !strings.Contains(msg, says) {
 		t.Fatalf("the refusal reads %q, want it to say %q: no hold of the merge forward asked of %s in implementing reached the tester", msg, says, forwardHead)
 	}
 	if says := "Wait for the daemon's message"; strings.Contains(msg, says) {

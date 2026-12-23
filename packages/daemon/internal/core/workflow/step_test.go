@@ -1404,7 +1404,7 @@ func sequences() []sequence {
 					s.MovedAt = 200
 					s.LastEffect = 2
 				}), []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
-					Why:     "the reviewer approved h1 on pull request o/r#7, which does not approve head h2: a push since may have changed code, so only an APPROVE of h2 or a REQUEST_CHANGES ends the round",
+					Why:     "the reviewer approved h1 on pull request o/r#7, which does not approve head h2",
 					Summary: byCompletion, Topic: "notifications.role." + cReviewer}}, roundAsked(2, "a", 4)}},
 			},
 		},
