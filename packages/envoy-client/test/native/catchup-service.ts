@@ -216,6 +216,7 @@ export interface CatchupService {
    *  waits for its exit, then ends the fake Dispatch. It throws for a program that ended otherwise
    *  than with exit 0, and for a registration whose marker the rig could not store. */
   stop(deadline: number): Promise<void>;
+  control(route: string, body: unknown): Promise<void>;
   /** Histories' methods: the reading or the error each read of session `sid` gets from now on. */
   readonly histories: {
     set(sid: string, reading: ProfileReading): Promise<void>;
@@ -605,6 +606,7 @@ export function catchupService(
       }
     },
 
+    control,
     histories: {
       set: (sid, reading) => control("/histories/set", { sid, reading }),
       fail: (sid, error) => control("/histories/fail", { sid, error }),

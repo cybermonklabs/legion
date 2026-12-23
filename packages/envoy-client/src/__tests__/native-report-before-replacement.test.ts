@@ -193,6 +193,7 @@ const SCOPE_NEW: NativeSessionUser = {
   sid: SCOPE_OLD.sid,
   ctx: tokenAnswerContextId(SIBLING_TOKEN, SCOPE_OLD.sid),
 };
+const CLOCK_STEP = sessionUser("sess-rbr-clock-step");
 const NOTIF_RESTORED = sessionUser("sess-rbr-notif-restored");
 const UNAVAIL_LOST = sessionUser("sess-rbr-unavail-lost");
 const UNAVAIL_MISSING_ID = sessionUser("sess-rbr-unavail-missing-id");
@@ -201,6 +202,9 @@ const UNAVAIL_WITNESS_DIFF = sessionUser("sess-rbr-unavail-witness-diff");
 const UNAVAIL_BEFORE_RELAND = sessionUser("sess-rbr-unavail-before-reland");
 const UNAVAIL_CORRUPT = sessionUser("sess-rbr-unavail-corrupt");
 const STALE_BUCKET = sessionUser("sess-rbr-stale-bucket");
+const RESTORED_C = sessionUser("sess-rbr-restored-c");
+const PARTIAL_SCAN = sessionUser("sess-rbr-partial-scan");
+const RESTORE_SCAN = sessionUser("sess-rbr-restore-scan");
 const UNAVAIL_UNCONFIRMED = sessionUser("sess-rbr-unavail-unconfirmed");
 const E1_E2 = sessionUser("sess-rbr-e1-e2");
 const FOUND_LOST = sessionUser("sess-rbr-found-lost");
@@ -280,6 +284,7 @@ interface BeginOptions {
         COLLECTED_BEGUN,
         SCOPE_OLD,
         SCOPE_NEW,
+        CLOCK_STEP,
         NOTIF_RESTORED,
         UNAVAIL_LOST,
         UNAVAIL_MISSING_ID,
@@ -288,6 +293,9 @@ interface BeginOptions {
         UNAVAIL_BEFORE_RELAND,
         UNAVAIL_CORRUPT,
         STALE_BUCKET,
+        RESTORED_C,
+        PARTIAL_SCAN,
+        RESTORE_SCAN,
         UNAVAIL_UNCONFIRMED,
         E1_E2,
         FOUND_LOST,
@@ -1180,6 +1188,58 @@ interface BeginOptions {
       });
     }
 
+    function archiveControl(action: "snapshot" | "restore", name: string, stream: string) {
+      const credentials = cluster.storeOptions("harness");
+      return service.control(`/streams/${action}`, {
+        name,
+        stream,
+        server: cluster.urls[0],
+        user: credentials.user,
+        password: credentials.pass,
+      });
+    }
+
+    async function archiveBoth(name: string): Promise<void> {
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      const { config } = await jsm.streams.info(NOTIFICATIONS_STREAM);
+      await jsm.streams.update(NOTIFICATIONS_STREAM, { ...config, sources: [] });
+      try {
+        await archiveControl("snapshot", `${name}-records`, kvStream(ENVOY_CONTEXT_RECORDS_BUCKET));
+        await archiveControl("snapshot", `${name}-notifications`, NOTIFICATIONS_STREAM);
+      } finally {
+        await jsm.streams.update(NOTIFICATIONS_STREAM, config);
+      }
+    }
+
+    async function restoreBoth(name: string): Promise<number> {
+      await service.control("/pinned/cut", {});
+      try {
+        await archiveControl("restore", `${name}-notifications`, NOTIFICATIONS_STREAM);
+        await archiveControl("restore", `${name}-records`, kvStream(ENVOY_CONTEXT_RECORDS_BUCKET));
+        const jsm = await jetstreamManager(harness, { checkAPI: false });
+        const notifications = await streamState(harness, NOTIFICATIONS_STREAM);
+        await restoreBucketGeneration(randomId128());
+        await restoreStream(harness, NOTIFICATIONS_STREAM, {
+          restoredThrough: notifications.last,
+        });
+        const { plan } = await service.layout();
+        for (const consumer of plan.stores.find(
+          (store) => store.stream.name === NOTIFICATIONS_STREAM
+        )?.consumers ?? []) {
+          await jsm.consumers.add(NOTIFICATIONS_STREAM, consumer);
+        }
+        await jsm.consumers.add(plan.head_source.stream, plan.head_source.consumer);
+        const { config } = await jsm.streams.info(NOTIFICATIONS_STREAM);
+        await jsm.streams.update(NOTIFICATIONS_STREAM, {
+          ...config,
+          sources: [plan.head_source.source],
+        });
+        return await writeGenerationKey(harness);
+      } finally {
+        await service.control("/pinned/restore", {});
+      }
+    }
+
     function ageFirstChallenge(ageMs: number) {
       let aged = false;
       return async (options: ConnectionOptions): Promise<NatsConnection> => {
@@ -1884,6 +1944,107 @@ interface BeginOptions {
       }
     });
 
+    for (const [label, user] of [
+      ["partial head-subject read", PARTIAL_SCAN],
+      ["restore across the reads", RESTORE_SCAN],
+    ] as const) {
+      test(`(10, ${label}) a tail check whose evidence scan meets ${label} answers unavailable and advances no position`, async () => {
+        const run = await begin(user);
+        await activated(user, run.clock);
+        await requestsAnswered(run.clock, periods);
+        const position = await readPosition(harness, user);
+        const { revision, head } = await readHead(harness, user);
+        if (head === undefined) throw new Error("registered head missing");
+        const generation = await recordsGeneration(harness);
+        const unconfirmed: CatchupContextHead = {
+          ...head,
+          registration: {
+            ...head.registration,
+            identity: { origin: generation, revision: null },
+            seq: null,
+            stream: null,
+            witness: null,
+          },
+          change: {
+            ...head.change,
+            id: head.registration.id,
+            kind: "registration",
+            identity: { origin: generation, revision: null },
+          },
+          expected_revision: revision,
+        };
+        const own = await writeHead(
+          harness,
+          user,
+          encodeCatchup("CatchupContextHead", unconfirmed),
+          revision
+        );
+        await dropHeadRecordsAbove(harness, user, 0);
+        const { head: stored } = await readHead(harness, user);
+        if (stored === undefined) throw new Error("unconfirmed head missing");
+        await writeHead(
+          harness,
+          user,
+          encodeCatchup("CatchupContextHead", {
+            ...stored,
+            registration: {
+              ...stored.registration,
+              identity: { origin: generation, revision: own },
+            },
+            change: {
+              ...stored.change,
+              identity: { origin: generation, revision: own },
+            },
+            expected_revision: own,
+          }),
+          own
+        );
+        await landSync();
+        const scan = `${user.sid}-scan`;
+        const info = `${user.sid}-info`;
+        await service.control("/pinned/hold", {
+          name: scan,
+          subject: `$JS.API.STREAM.MSG.GET.${NOTIFICATIONS_STREAM}`,
+          contains: `"next_by_subj":"notifications.envoy.context.${user.sid}.${user.ctx}"`,
+        });
+        const before = service.requestsOf("tail", user).length;
+        rowDrivesRetries(run.clock);
+        run.clock.advance(periods.heartbeatMs);
+        try {
+          await service.control("/pinned/await", { name: scan });
+          if (label === "partial head-subject read") {
+            await service.control("/pinned/cut", {});
+          } else {
+            await service.control("/pinned/hold", {
+              name: info,
+              subject: `$JS.API.STREAM.INFO.${NOTIFICATIONS_STREAM}`,
+            });
+            await service.control("/pinned/release", { name: scan });
+            await service.control("/pinned/await", { name: info });
+            const { last } = await streamState(harness, NOTIFICATIONS_STREAM);
+            await restoreStream(harness, NOTIFICATIONS_STREAM, { restoredThrough: last });
+            await service.control("/pinned/release", { name: info });
+          }
+          const answer = await until("the interrupted tail check answered", () =>
+            service
+              .requestsOf("tail", user)
+              .slice(before)
+              .map((request) => answerAs(request, (raw) => decodeCatchup("CatchupTailAnswer", raw)))
+              .find((value) => value !== undefined)
+          );
+          expect(answer).toMatchObject({ refusal: { code: "unavailable" } });
+          expect(await readPosition(harness, user)).toEqual(position);
+          expect(run.host.reports()).toEqual([]);
+          expect((await readHead(harness, user)).head?.registration.identity.revision).toBe(own);
+        } finally {
+          if (label === "partial head-subject read") {
+            await service.control("/pinned/release", { name: scan });
+            await service.control("/pinned/restore", {});
+          }
+        }
+      });
+    }
+
     test("(6, bucket restore reusing revisions) an acknowledgement made stale by a restore of the bucket that reuses revision 0 meets a new challenge under the new generation, reported under its own key before committing", async () => {
       const before = registrations(STALE_BUCKET).length;
       const { clock, host } = await begin(STALE_BUCKET, {
@@ -1909,6 +2070,78 @@ interface BeginOptions {
       expect(later.generation).toBe(g2);
       expect(later.generation).not.toBe(earlier.generation);
       expect(steps(host, "gap", "recorded")).toHaveLength(2);
+    });
+
+    test("(9, second process and both streams restored) a context registered by a second process before both streams are restored from earlier backups reports context_unknown when the minting process registers it within 48 hours, also after the minting clocks step back three minutes", async () => {
+      for (const [user, stepBack] of [
+        [RESTORED_C, false],
+        [CLOCK_STEP, true],
+      ] as const) {
+        const name = stepBack ? "clock-step" : "second-process";
+        const mintDir = hostDirectory();
+        const wallMinted = Date.now();
+        let offset = stepBack ? 2 * 60 * 1000 : 0;
+        const baseClock = drivenClock(wallMinted);
+        const mintClock: DrivenClock = {
+          ...baseClock,
+          now: () => baseClock.now() + offset,
+        };
+        const mintedAt = mintClock.now();
+        hostStandIn({ directory: mintDir, now: () => mintClock.now() }).mint(user.sid, mintedAt);
+        // NATS stays on its server clock. Both the host and library share the clock offset,
+        // then its three-minute backward step; generation_seen stays the actual key's stored time.
+        if (stepBack) {
+          offset -= 3 * 60 * 1000;
+          expect(mintClock.now()).toBe(mintedAt - 3 * 60 * 1000);
+        }
+        await archiveBoth(name);
+        const second = await begin(user, { minted: false });
+        await until("second process registered C", () => commits(user).length === 1);
+        forget(second.session);
+        await second.session.close();
+
+        const generationSeen = await restoreBoth(name);
+        expect((await readHead(harness, user)).revision).toBe(0);
+        expect(generationSeen - wallMinted).toBeGreaterThanOrEqual(0);
+        expect(generationSeen - wallMinted).toBeLessThan(60_000);
+        if (stepBack) {
+          expect(mintedAt - generationSeen).toBeGreaterThan(1_000);
+          expect(mintedAt - generationSeen).toBeLessThan(60 * 60 * 1000 + 1_000);
+        } else {
+          expect(generationSeen).toBeGreaterThanOrEqual(mintedAt);
+        }
+        const mintRun = await begin(user, {
+          directory: mintDir,
+          clock: mintClock,
+          clockMarginMs: 1_000,
+          minted: false,
+        });
+        // Reconnect uses real time while each refused registration waits on the injected clock.
+        let retried = 0;
+        await until("minting process registered C", () => {
+          const sent = service.requestsOf("register", user);
+          const latest = sent.at(-1);
+          const refusal =
+            latest === undefined ? undefined : answerAs(latest, decodeEnvoyContextRefusal);
+          if (
+            refusal?.refused === "unavailable" &&
+            sent.length > retried &&
+            mintClock.pending().some((timer) => timer.ms === refusal.retry_after_ms)
+          ) {
+            retried = sent.length;
+            mintClock.advance(refusal.retry_after_ms ?? 0);
+          }
+          return commits(user).length === 2;
+        });
+        expect(steps(mintRun.host, "context", "answered")).toEqual([
+          expect.objectContaining({ outcome: "known" }),
+        ]);
+        expect(mintRun.host.reports()).toEqual([
+          expect.objectContaining({ kind: "context_unknown", ctx: user.ctx }),
+        ]);
+        forget(mintRun.session);
+        await mintRun.session.close();
+      }
     });
   }
 );

@@ -40,13 +40,16 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/serviceboot"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 const name = "catchuprig"
@@ -92,8 +95,16 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		logger.Error("catch-up settings refused", "error", err)
 		return 2
 	}
+	pinned, endProxy := pinnedProxy(values.NATSURLs[0])
+	if pinned == nil {
+		logger.Error("catchuprig pinned proxy failed")
+		return 1
+	}
+	defer endProxy()
+	controls := &fixtureControls{pinned: pinned, holds: make(map[string]*testnats.Withheld), snapshots: make(map[string]testnats.StreamSnapshot)}
 	histories, chains := catchuptest.NewHistories(), catchuptest.NewChains()
 	config := catchup.Config{Settings: values, Logger: logger, ProfileHistory: histories, Chain: chains, HubGate: hubGate()}
+	catchup.SetPinnedURLsForTest(&config, []string{pinned.URL()})
 	slots := catchuptest.NewRunClock()
 	clock := slots.Clock(1)
 	catchup.SetSlotClock(&config, clock)
@@ -108,6 +119,7 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		return 1
 	}
 	routes := controlHandler(histories, chains)
+	controls.routes(routes)
 	routes.Handle("/", service.Handler())
 	server := &http.Server{Handler: routes, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second}
 	served := make(chan error, 1)
@@ -268,6 +280,153 @@ func decoded[T any](apply func(T)) http.HandlerFunc {
 			return
 		}
 		apply(body)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+type fixtureControls struct {
+	pinned    *testnats.Proxy
+	mu        sync.Mutex
+	holds     map[string]*testnats.Withheld
+	snapshots map[string]testnats.StreamSnapshot
+}
+
+// Proxy construction uses testing.TB, but its socket lifetime belongs to the program's drain.
+type proxyOwner struct {
+	testing.TB
+	cleanups []func()
+}
+
+func (o *proxyOwner) Cleanup(cleanup func()) { o.cleanups = append(o.cleanups, cleanup) }
+
+func pinnedProxy(target string) (*testnats.Proxy, func()) {
+	var proxy *testnats.Proxy
+	var cleanups []func()
+	testing.Benchmark(func(b *testing.B) {
+		if proxy != nil {
+			return
+		}
+		owner := &proxyOwner{TB: b}
+		proxy = testnats.StartProxy(owner, target)
+		cleanups = owner.cleanups
+	})
+	return proxy, func() {
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
+	}
+}
+
+type pinnedControl struct {
+	Name     string `json:"name"`
+	Subject  string `json:"subject"`
+	Contains string `json:"contains"`
+}
+
+type snapshotControl struct {
+	Name     string `json:"name"`
+	Stream   string `json:"stream"`
+	Server   string `json:"server"`
+	User     string `json:"user"`
+	Password string `json:"password"`
+}
+
+func (c *fixtureControls) routes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /pinned/hold", fixtureAction(func(_ context.Context, body pinnedControl) error {
+		if body.Name == "" || body.Subject == "" {
+			return errors.New("name and subject are required")
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.holds[body.Name] != nil {
+			return fmt.Errorf("hold %s already exists", body.Name)
+		}
+		c.holds[body.Name] = c.pinned.Withhold(body.Subject, body.Contains)
+		return nil
+	}))
+	mux.HandleFunc("POST /pinned/await", fixtureAction(func(ctx context.Context, body pinnedControl) error {
+		hold, err := c.hold(body.Name)
+		if err != nil {
+			return err
+		}
+		select {
+		case <-hold.Held():
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}))
+	mux.HandleFunc("POST /pinned/release", fixtureAction(func(_ context.Context, body pinnedControl) error {
+		hold, err := c.hold(body.Name)
+		if err != nil {
+			return err
+		}
+		hold.Release()
+		c.mu.Lock()
+		delete(c.holds, body.Name)
+		c.mu.Unlock()
+		return nil
+	}))
+	mux.HandleFunc("POST /pinned/cut", decoded(func(struct{}) { c.pinned.Cut() }))
+	mux.HandleFunc("POST /pinned/restore", decoded(func(struct{}) { c.pinned.Restore() }))
+	for _, action := range []string{"snapshot", "restore"} {
+		mux.HandleFunc("POST /streams/"+action, fixtureAction(func(ctx context.Context, body snapshotControl) error {
+			conn, err := natsgo.Connect(body.Server, natsgo.UserInfo(body.User, body.Password), natsgo.NoReconnect())
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			if action == "snapshot" {
+				snapshot, err := testnats.SnapshotStream(ctx, conn, body.Stream)
+				if err != nil {
+					return err
+				}
+				c.mu.Lock()
+				c.snapshots[body.Name] = snapshot
+				c.mu.Unlock()
+				return nil
+			}
+			c.mu.Lock()
+			snapshot, exists := c.snapshots[body.Name]
+			c.mu.Unlock()
+			if !exists {
+				return fmt.Errorf("snapshot %s does not exist", body.Name)
+			}
+			js, err := conn.JetStream()
+			if err != nil {
+				return err
+			}
+			if err := js.DeleteStream(body.Stream, natsgo.Context(ctx)); err != nil {
+				return err
+			}
+			return testnats.RestoreStream(ctx, conn, body.Stream, snapshot)
+		}))
+	}
+}
+
+func (c *fixtureControls) hold(name string) (*testnats.Withheld, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	hold := c.holds[name]
+	if hold == nil {
+		return nil, fmt.Errorf("hold %s does not exist", name)
+	}
+	return hold, nil
+}
+
+func fixtureAction[T any](apply func(context.Context, T) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body T
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := apply(r.Context(), body); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
