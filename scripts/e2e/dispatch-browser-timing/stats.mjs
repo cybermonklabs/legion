@@ -1,14 +1,9 @@
-// The statistics analyze.mjs and placement-profile.mjs share.
-
-/** The median of `values`, which must not be empty. */
 export function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-/** The median, the quartiles by the exclusive method (as Python's statistics.quantiles(n=4) gives
- *  them), the least and the greatest of `values`, which must hold at least four. */
 export function spread(values) {
   const sorted = [...values].sort((a, b) => a - b);
   const m = sorted.length + 1;

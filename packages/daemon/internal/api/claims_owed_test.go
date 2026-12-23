@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -860,18 +859,16 @@ func TestClaimOwedAtAStepIsNothingWhileAMergeForwardHoldsTheStepsRole(t *testing
 }
 
 // POST /legion/v1/claims/owed at a step, through the server and the store: the route takes a
-// role the deployment defines as a phase worker (isPhaseWorker), and reads the role of the running
-// step from the issue's plan rows (record.Issue.Running). In `implementer checker` at step 2, the
-// checker's claim owes its step's work, and the claim of the critic, another role of the
-// deployment, owes nothing; each is named the architect that owns it, as every phase worker on a
-// recorded issue is. A gate that took Legion's six alone would answer both with nothing at all,
-// no architect named, and a rule that read the phase alone would owe the checker nothing.
+// role the plan defines as a phase worker (isPhaseWorker), and reads the role of the running step
+// from the issue's plan rows (record.Issue.Running). In `implementer checker` at step 2, the
+// checker's claim owes its step's work, and the claim of the critic, another role of the plan,
+// owes nothing; each is named the architect that owns it, as every phase worker on a recorded
+// issue is. A gate that took Legion's six alone would answer both with nothing at all, no
+// architect named, and a rule that read the phase alone would owe the checker nothing.
 func TestTheOwedRouteAtAStepOwesTheRunningStepsRoleItsWork(t *testing.T) {
 	const key = "LEGION-208"
-	deployment := checkerDeployment()
-	deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Deployment: deployment})
+		Steps: config.DesignGateRootIssues.Steps()})
 	seedCheckerStep(t, h, key)
 	seedIssueAt(t, h, key, phase.Step)
 	seedEntry(t, h, key, "checker", 1)
