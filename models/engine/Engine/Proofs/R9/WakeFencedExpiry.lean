@@ -69,7 +69,9 @@ theorem wakeTicketCanExpireInsideDrain (merge : OpaqueMerge.State) :
     rfl, rfl, rfl, ?_, rfl, rfl, rfl, ⟨_, rfl, rfl, rfl⟩⟩
   · exact .expireQueue _ 4 ticket trivial ⟨_, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl
       ⟨rfl, by rintro (previous | ⟨_, _, _, queued⟩)
-               · exact previous
+               · rcases previous with absent | ⟨wrong, _⟩
+                 · exact absent
+                 · cases wrong
                · exact queued⟩ ⟨_, rfl, rfl, Or.inl rfl⟩ (by change 1 ≤ 1; decide)
   · intro owed
     obtain ⟨_, _, _, _, impossible, _⟩ := owed.2.2
