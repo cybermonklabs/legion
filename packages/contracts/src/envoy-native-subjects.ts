@@ -8,6 +8,7 @@ import {
 } from "./envoy-native-text";
 import { isLegionProjectToken, legionProjectToken } from "./legion-roles";
 import {
+  githubSubject,
   LEGION_NOTICE_TOPIC_PREFIX,
   legionWakeSubject,
   NATS_MAX_CONTROL_LINE_BYTES,
@@ -80,6 +81,13 @@ export const ENVOY_DAEMON_INBOX_PREFIX = "_INBOX_envoy.daemon." as const;
 /** The barrier the operator's `agent-input-cut` verb publishes, a named control family of
  *  ENVOY_NOTIFICATIONS that answers no project. */
 export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as const;
+/** The secrets broker's wake of one session, `<prefix><sid>`, which only the `broker-wake` kind
+ *  publishes: direct mail of that session. */
+export const ENVOY_BROKER_WAKE_PREFIX = "notifications.envoy.brokerwake." as const;
+/** The listener's notice to a session, the dead letter of a role copy the legacy listener keeps,
+ *  sent to the copy's stated sender: `<prefix><project>.<sid>`, the project a key of its own token
+ *  or `NO_PROJECT`. It answers that project, so it is no native family. */
+export const ENVOY_NOTICE_PREFIX = "notifications.envoy.notice." as const;
 /** The KV buckets of presence, session positions, transfers and context records. */
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
@@ -148,10 +156,12 @@ const PRESENCE_INSTANCE_TOKEN_MAX_BYTES = Math.ceil((ENVOY_CLIENT_INSTANCE_ID_MA
  * its session id, 106 bytes: the larger of the session mailbox subject (101), the live subject
  * (84), the head subject (93, as long as the head key's subject), the dead-letter subject (96),
  * the session service subject of the longest verb (106), the transfer key subject (20) and the
- * presence key subject of the longest instance token (19 + 1 + 86 = 106). The agent-input subject
- * and the project-less direct message hold fewer, and the native position key, the
- * predecessor-progress key and the context records' other keys are digests, as long whatever the
- * session id. envoy-native-subjects.test.ts measures each builder and holds this to them.
+ * presence key subject of the longest instance token (19 + 1 + 86 = 106). The agent-input subject,
+ * the project-less direct message, the broker-wake lane (31) and the notice (38 under the longest
+ * project key) hold fewer, and the native position key, the predecessor-progress key and the
+ * context records' other keys are digests, as long whatever the session id. A merge-state copy
+ * grows with its repository's name, which no session publishes and its builder bounds.
+ * envoy-native-subjects.test.ts measures each builder and holds this to them.
  */
 const SESSION_SUBJECT_MAX_OVERHEAD = Math.max(
   ENVOY_SESSION_MAILBOX_PREFIX.length + CONTEXT_TOKEN_BYTES,
@@ -439,6 +449,46 @@ export function transferKeySubject(sid: string): string {
   return `$KV.${ENVOY_TRANSFERS_BUCKET}.${nativeSessionId(sid)}`;
 }
 
+/** The secrets broker's wake of session `sid`: `notifications.envoy.brokerwake.<sid>`. */
+export function brokerWakeSubject(sid: string): string {
+  return `${ENVOY_BROKER_WAKE_PREFIX}${nativeSessionId(sid)}`;
+}
+
+/** The listener's notice to session `sid` under `project`, a project key or `NO_PROJECT`:
+ *  `notifications.envoy.notice.<project>.<sid>`. */
+export function noticeSubject(project: string, sid: string): string {
+  if (project !== NO_PROJECT && !PROJECT_KEY_PATTERN.test(project)) {
+    refuse("not a project key", project);
+  }
+  return `${ENVOY_NOTICE_PREFIX}${project}.${nativeSessionId(sid)}`;
+}
+
+/** A pull request's number as a subject writes it: a whole number from 1, with no leading zero. */
+const PULL_REQUEST_NUMBER = /^[1-9][0-9]*$/;
+
+/**
+ * The merge-state copy of pull request `pullRequest` of `owner`/`repo` that names session `sid`:
+ * `notifications.github.<owner>.<repo>.pr.<n>.merge_state.<sid>`, the owner and name written as
+ * `githubSubject` writes them, so the GitHub family reads its repository. The Go twin,
+ * `native.ParseMergeStateSubject`, reads it back.
+ */
+export function mergeStateSubject(
+  owner: string,
+  repo: string,
+  pullRequest: string,
+  sid: string
+): string {
+  for (const part of [owner, repo]) {
+    if (!isSubjectToken(sanitizeSubjectSegment(part))) {
+      refuse("not a repository part of one subject token", part);
+    }
+  }
+  if (!PULL_REQUEST_NUMBER.test(pullRequest)) refuse("not a pull request number", pullRequest);
+  return bounded(
+    githubSubject(owner, repo, `pr.${pullRequest}.merge_state.${nativeSessionId(sid)}`)
+  );
+}
+
 /** A Legion daemon's trusted read, under its project token. */
 export function daemonReadSubject(token: string): string {
   return `${ENVOY_CATCHUP_PREFIX}read.daemon.${legionToken(token)}`;
@@ -466,6 +516,7 @@ export function envoyNativeFamilies(): string[] {
     `${ENVOY_RETIRE_PREFIX}>`,
     ENVOY_CATCHUP_VISIBILITY_SUBJECT,
     ENVOY_CATCHUP_WITNESS_SUBJECT,
+    `${ENVOY_BROKER_WAKE_PREFIX}>`,
   ];
 }
 

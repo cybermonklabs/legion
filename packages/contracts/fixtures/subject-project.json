@@ -14,6 +14,7 @@
     "notifications.team.>",
     "notifications.envoy.exceptions.>",
     "notifications.envoy.kept.>",
+    "notifications.envoy.notice.>",
     "notifications.envoy.resume.>",
     "notifications.envoy.takeover.>",
     "notifications.envoy.mailbox.session.>",
@@ -29,6 +30,7 @@
     "notifications.envoy.retire.>",
     "notifications.envoy.catchup.visibility",
     "notifications.envoy.catchup.witness",
+    "notifications.envoy.brokerwake.>",
     "$KV.envoy_transfers.>"
   ],
   "builders": [
@@ -406,6 +408,17 @@
       "ok": true
     },
     { "subject": "notifications.envoy.catchup.witness", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.brokerwake.ses_a", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.brokerwake.PRIV", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.envoy.notice.PRIV.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "notifications.envoy.notice._.ses_a", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.notice.priv.ses_a", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.notice.PRIV", "project": "_", "repo": "", "ok": true },
     { "subject": "$KV.envoy_transfers.ses_a", "project": "_", "repo": "", "ok": true },
     { "subject": "$KV.envoy_presence.ses_a._", "project": "", "repo": "", "ok": false },
     {

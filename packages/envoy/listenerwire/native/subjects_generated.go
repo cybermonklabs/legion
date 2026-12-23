@@ -5,8 +5,9 @@ package native
 
 import "regexp"
 
-// The prefixes and literal subjects of the native families, the catch-up and reply prefixes, the
-// sync token and subject of the context records, and the KV buckets. Generated from
+// The prefixes and literal subjects of the native families, the broker's wake lane and the
+// listener's notice to a session, the catch-up and reply prefixes, the sync token and subject of the
+// context records, and the KV buckets. Generated from
 // ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT,
 // ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CATCHUP_WITNESS_SUBJECT, AGENT_INPUT_CUT_SUBJECT,
 // ENVOY_CONTEXT_SYNC_TOKEN, ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
@@ -30,6 +31,8 @@ const (
 	SessionInboxPrefix       = "_INBOX_envoy.session."
 	DaemonInboxPrefix        = "_INBOX_envoy.daemon."
 	AgentInputCutSubject     = "notifications.envoy.agentinput.cut"
+	BrokerWakePrefix         = "notifications.envoy.brokerwake."
+	NoticePrefix             = "notifications.envoy.notice."
 	PresenceBucket           = "envoy_presence"
 	PositionsBucket          = "envoy_session_positions"
 	TransfersBucket          = "envoy_transfers"

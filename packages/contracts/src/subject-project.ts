@@ -4,12 +4,14 @@ import {
   ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_AUTHORITY_RECORD_PREFIX,
+  ENVOY_BROKER_WAKE_PREFIX,
   ENVOY_CATCHUP_VISIBILITY_SUBJECT,
   ENVOY_CATCHUP_WITNESS_SUBJECT,
   ENVOY_CONTEXT_PREFIX,
   ENVOY_COPY_FENCE_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_MAILBOX_FENCE_PREFIX,
+  ENVOY_NOTICE_PREFIX,
   ENVOY_RETIRE_PREFIX,
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
@@ -162,6 +164,12 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
         : { project: NO_PROJECT };
     },
   },
+  // The listener's notice to a session (`ENVOY_NOTICE_PREFIX`), named under its project as the
+  // token after the prefix, `NO_PROJECT` for none; a name without the session after it names none.
+  {
+    family: `${ENVOY_NOTICE_PREFIX}>`,
+    read: (rest) => ({ project: rest.length >= 2 ? projectOfToken(rest[0]) : NO_PROJECT }),
+  },
   // Where a deleted session consumer stopped, which names a session and no project.
   { family: "notifications.envoy.resume.>", read: none },
   // A role a session took from another, named by its claim's key before the previous holder and
@@ -191,6 +199,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: `${ENVOY_RETIRE_PREFIX}>`, read: none },
   { family: ENVOY_CATCHUP_VISIBILITY_SUBJECT, read: none },
   { family: ENVOY_CATCHUP_WITNESS_SUBJECT, read: none },
+  { family: `${ENVOY_BROKER_WAKE_PREFIX}>`, read: none },
   { family: `$KV.${ENVOY_TRANSFERS_BUCKET}.>`, read: none },
 ];
 

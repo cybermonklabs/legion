@@ -12,6 +12,7 @@ import {
 import {
   AGENT_INPUT_CUT_SUBJECT,
   agentInputSubject,
+  brokerWakeSubject,
   contextSubject,
   copyFenceSubject,
   daemonReadSubject,
@@ -32,6 +33,8 @@ import {
   isLegacySessionId,
   isNativeSessionId,
   mailboxFenceSubject,
+  mergeStateSubject,
+  noticeSubject,
   parseAgentInputSubject,
   projectWakeSubject,
   readNativeOrigin,
@@ -138,6 +141,9 @@ const builders: Record<string, (args: Args) => string> = {
   agentInputCutSubject: () => AGENT_INPUT_CUT_SUBJECT,
   catchupVisibilitySubject: () => ENVOY_CATCHUP_VISIBILITY_SUBJECT,
   catchupWitnessSubject: () => ENVOY_CATCHUP_WITNESS_SUBJECT,
+  brokerWakeSubject: (a) => brokerWakeSubject(text(a, 0)),
+  noticeSubject: (a) => noticeSubject(text(a, 0), text(a, 1)),
+  mergeStateSubject: (a) => mergeStateSubject(text(a, 0), text(a, 1), text(a, 2), text(a, 3)),
   presenceKeySubject: (a) => presenceKeySubject(text(a, 0), text(a, 1)),
   legacyPositionKeySubject: (a) => legacyPositionKeySubject(text(a, 0)),
   nativePositionKeySubject: (a) => nativePositionKeySubject(text(a, 0), text(a, 1)),
@@ -173,8 +179,9 @@ test("each native builder writes its vector's subject and refuses each refused a
   }
 });
 
-// Every native family and the transfer key subject answer no project; a presence or position key
-// subject names no row, so a row added for those buckets fails here.
+// Every native family and the transfer key subject answer no project, and a notice answers the
+// project it was built under; a presence or position key subject names no row, so a row added for
+// those buckets fails here.
 test("each native family has a row of subjectProject, and each native subject names no project", () => {
   expect(envoyNativeFamilies()).toEqual(subjects.families);
   const rows = subjectProjectFamilies();
@@ -188,7 +195,13 @@ test("each native family has a row of subjectProject, and each native subject na
   }
   for (const { fn, args, want } of subjects.builders) {
     const read = subjectProject(want);
-    if (
+    if (fn === "noticeSubject") {
+      expect({ want, project: read.project, ok: read.ok }).toEqual({
+        want,
+        project: text(args, 0),
+        ok: true,
+      });
+    } else if (
       want.startsWith("notifications.envoy.") ||
       want.startsWith(`$KV.${ENVOY_TRANSFERS_BUCKET}.`)
     ) {
@@ -251,6 +264,9 @@ const SESSION_ID_BUILDERS = [
   "agentInputSubject",
   "agentSubject",
   "legacyPositionKeySubject",
+  "brokerWakeSubject",
+  "noticeSubject",
+  "mergeStateSubject",
 ];
 
 const bound = subjects.session_id_bound;
