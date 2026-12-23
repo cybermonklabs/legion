@@ -908,11 +908,12 @@ case $verb in
         printf '%s\n' "$ctr" >>"$FAKE_DIR/identity-probes"
         printf '%s\n%s' '{"error":"role \"-identity-probe\" is no role a claim can name","expected":["role"]}' 400
         ;;
-      # A build with the migrate step answers /readyz: ready, or, with FAKE_READYZ_MISSING, not ready
-      # with the migrations it waits for.
+      # A build with the migrate step answers /readyz as cmd/dispatch's readyz.go does: ready, or,
+      # with FAKE_READYZ_MISSING, not ready, naming each release prerequisite it waits for as
+      # readiness.Check names it.
       *"/readyz")
         if [ -n "${FAKE_READYZ_MISSING:-}" ]; then
-          printf '{"ready":false,"missing":["migrations"]}\n'
+          printf '{"ready":false,"missing":["migration 20261222175000_release_pass_receipts","pass parent-status-repair"]}\n'
         else
           printf '{"ready":true,"missing":[]}\n'
         fi
@@ -2814,7 +2815,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     "DSN_HOST=postgres.loadtest.svc" DSN_PORT=5432 DSN_LOGIN_SECRET=postgres-credentials DSN_SSLMODE=disable
     DSN_INSTANCE=postgres DSN_DBNAME=dispatch DATABASE_URL_KEY=DATABASE_URL PG_COMPUTE_CLASS=dispatch-scratch-db
     DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP=
-    READY_PATH=/healthz GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800)
+    READY_PATH=/healthz READY_DELAY=5 READY_PERIOD=10 READY_TIMEOUT=3 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800)
   for setting in "${POOL_SETTINGS[@]}"; do
     values+=("$setting=")
   done
@@ -5550,6 +5551,9 @@ env_job=$(env_block "$job") env_dep=$(env_block "$dep")
   fail "the migrate Job's env is not the copy's Dispatch env:"$'\n'"$(diff <(printf '%s\n' "$env_dep") <(printf '%s\n' "$env_job") || true)"
 grep -qxF '            - {name: DISPATCH_MIGRATE_STEP, value: "on"}' <<<"$env_dep" || fail "the build's servers do not run with DISPATCH_MIGRATE_STEP=on"
 grep -qF 'command: [curl, -fsS, http://127.0.0.1:8766/readyz]' <<<"$dep" || fail "the build's servers are not ready on /readyz: $dep"
+# Production's /readyz probe (infra/gcp's dispatch_kube.go): 2 s delay, every 5 s, 2 s timeout.
+{ grep -qxF '            initialDelaySeconds: 2' <<<"$dep" && grep -qxF '            periodSeconds: 5' <<<"$dep" &&
+  grep -qxF '            timeoutSeconds: 2' <<<"$dep"; } || fail "the /readyz probe's timings are not production's: $dep"
 # The order: the Job created, polled while it runs, seen complete, and only then a server scaled.
 create=$(job_event create migrate-dispatch)
 complete=$(job_event poll migrate-dispatch 0 Complete)
@@ -5674,7 +5678,8 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-migrate-skipped
 FAKE_READYZ_MISSING=1 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --no-migrate-job
 ((RC != 0)) || fail "up --no-migrate-job went on with servers never ready on /readyz: $(cat "$tmp/out")"
 [ -z "$(job_event create migrate-dispatch)" ] || fail "up --no-migrate-job ran the migrate Job"
-grep -qF '/readyz answers {"ready":false,"missing":["migrations"]}' "$tmp/out" || fail "up's stop does not name /readyz's answer: $(cat "$tmp/out")"
+grep -qF '/readyz answers {"ready":false,"missing":["migration 20261222175000_release_pass_receipts","pass parent-status-repair"]}' "$tmp/out" ||
+  fail "up's stop does not name /readyz's answer: $(cat "$tmp/out")"
 grep -qxF '            - {name: DISPATCH_MIGRATE_STEP, value: "on"}' <<<"$(doc_of Deployment dispatch)" ||
   fail "up --no-migrate-job did not start the build's servers with the migrate step's setting"
 jq -e '.migrate_job == false' "$LOADTEST_CLUSTER_ROOT"/lt-*/state.json >/dev/null || fail "state.json does not record --no-migrate-job"
@@ -5700,6 +5705,8 @@ jq -e '.migrate_step == false' "$run_dir/state.json" >/dev/null || fail "state.j
 dep=$(doc_of Deployment dispatch)
 ! grep -q 'DISPATCH_MIGRATE_STEP' <<<"$dep" || fail "a build without migrate runs with DISPATCH_MIGRATE_STEP"
 grep -qF 'command: [curl, -fsS, http://127.0.0.1:8766/healthz]' <<<"$dep" || fail "a build without migrate is not ready on /healthz: $dep"
+{ grep -qxF '            initialDelaySeconds: 5' <<<"$dep" && grep -qxF '            periodSeconds: 10' <<<"$dep" &&
+  grep -qxF '            timeoutSeconds: 3' <<<"$dep"; } || fail "the /healthz probe's timings are not production's step-off ones: $dep"
 scale=$(line_of 'scale deployment dispatch --replicas 1')
 healthz=$(awk -v s="$scale" 'NR > s && /8766\/healthz/ { print NR; exit }' "$fake/kubectl.log")
 [ -n "$healthz" ] || fail "up did not wait for a build without migrate on /healthz"

@@ -285,8 +285,9 @@ func startStopRig(t *testing.T, database *store.Store, registry *metrics.Registr
 	rig.cancel = cancel
 	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	final := finalMetricsStep(true, delivery, registry, slog.New(slog.NewJSONHandler(rig.logged, nil)))
+	server := &http.Server{Handler: handler}
 	go func() {
-		_, err := serveUntilStopped(ctx, cancel, &http.Server{Handler: handler}, listener, documentService, database.Pool,
+		_, err := serveUntilStopped(ctx, cancel, server, startServing(cancel, server, listener), documentService, database.Pool,
 			func(time.Time) {}, waitBackground, func() {}, func() {}, nil, outboxStopped, httpDrainBeforeDocuments, shutdownProbes(0), final)
 		rig.served <- err
 	}()

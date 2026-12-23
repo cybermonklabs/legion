@@ -157,6 +157,9 @@ func (s *routeSpy) PublishEachWithin(_ context.Context, item contracts.Envelope,
 	return nil
 }
 
+// MaxPayload answers no limit known, so the route weighs no envelope before its publish.
+func (s *routeSpy) MaxPayload(context.Context) (int64, bool) { return 0, false }
+
 func (s *routeSpy) Record(context.Context, contracts.CIObservation) error {
 	s.mu.Lock()
 	s.recorded++

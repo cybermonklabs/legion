@@ -50,6 +50,7 @@ func Starts(fset *token.FileSet, files []*ast.File, options StartOptions) ([]Sta
 				case *ast.GoStmt:
 					if options.Goroutines {
 						taken[node.Call] = true
+						takeLiteralCall(taken, node.Call.Fun)
 						key, err := startKey(node.Call)
 						add(key, node.Pos(), "", err)
 					}
@@ -62,6 +63,7 @@ func Starts(fset *token.FileSet, files []*ast.File, options StartOptions) ([]Sta
 							add("", node.Pos(), "", fmt.Errorf("method Go takes %d arguments, want one function", len(node.Args)))
 							break
 						}
+						takeLiteralCall(taken, node.Args[0])
 						key, err := callee(node.Args[0])
 						add(key, node.Pos(), "", err)
 						break
@@ -94,6 +96,9 @@ func Starts(fset *token.FileSet, files []*ast.File, options StartOptions) ([]Sta
 						if call == nil {
 							add("", stmt.Pos(), "", fmt.Errorf("%q statement calls nothing", comment))
 							break
+						}
+						if taken[call] {
+							continue
 						}
 						taken[call] = true
 						key, err := startKey(call)
@@ -190,34 +195,78 @@ func callee(expr ast.Expr) (string, error) {
 	case *ast.CallExpr:
 		name, err := callee(e.Fun)
 		return name + "()", err
+	case *ast.IndexExpr:
+		name, err := callee(e.X)
+		if err != nil {
+			return "", err
+		}
+		index, err := callee(e.Index)
+		return name + "[" + index + "]", err
 	case *ast.FuncLit:
-		var last *ast.CallExpr
-		for _, stmt := range e.Body.List {
-			var call *ast.CallExpr
-			switch stmt := stmt.(type) {
-			case *ast.ExprStmt:
-				call, _ = stmt.X.(*ast.CallExpr)
-			case *ast.AssignStmt:
-				if len(stmt.Rhs) == 1 {
-					call, _ = stmt.Rhs[0].(*ast.CallExpr)
-				}
-			case *ast.IfStmt:
-				if init, ok := stmt.Init.(*ast.AssignStmt); ok && len(init.Rhs) == 1 {
-					call, _ = init.Rhs[0].(*ast.CallExpr)
-				}
-			}
-			if call == nil {
-				continue
-			}
-			if id, ok := call.Fun.(*ast.Ident); ok && (id.Name == "close" || id.Name == "panic") {
-				continue
-			}
-			last = call
+		if call := literalCall(e); call != nil {
+			return startKey(call)
 		}
-		if last == nil {
-			return "", fmt.Errorf("function literal has no identifiable call")
-		}
-		return startKey(last)
+		return "", fmt.Errorf("function literal has no identifiable call")
 	}
 	return "", fmt.Errorf("cannot name %T", expr)
+}
+
+// takeLiteralCall marks the call a started function literal is named by (literalCall) as taken, so
+// the walk into the literal does not count that call as a second start at the same place.
+func takeLiteralCall(taken map[*ast.CallExpr]bool, fn ast.Expr) {
+	if lit, ok := fn.(*ast.FuncLit); ok {
+		if call := literalCall(lit); call != nil {
+			taken[call] = true
+		}
+	}
+}
+
+// literalCall is the call a function literal's start is named by: its last call at the top level,
+// or, for a literal whose whole work is a loop, such as a retry loop, its loop's first call, the
+// work each round tries. It is nil where the literal holds neither.
+func literalCall(lit *ast.FuncLit) *ast.CallExpr {
+	var last *ast.CallExpr
+	for _, stmt := range lit.Body.List {
+		if call := statementCall(stmt); call != nil {
+			last = call
+		}
+	}
+	if last != nil {
+		return last
+	}
+	for _, stmt := range lit.Body.List {
+		if loop, ok := stmt.(*ast.ForStmt); ok {
+			for _, inner := range loop.Body.List {
+				if call := statementCall(inner); call != nil {
+					return call
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// statementCall is the call stmt makes at its top level - an expression, the right side of an
+// assignment or an if's initialiser - or nil for none, or for a call of close or panic.
+func statementCall(stmt ast.Stmt) *ast.CallExpr {
+	var call *ast.CallExpr
+	switch stmt := stmt.(type) {
+	case *ast.ExprStmt:
+		call, _ = stmt.X.(*ast.CallExpr)
+	case *ast.AssignStmt:
+		if len(stmt.Rhs) == 1 {
+			call, _ = stmt.Rhs[0].(*ast.CallExpr)
+		}
+	case *ast.IfStmt:
+		if init, ok := stmt.Init.(*ast.AssignStmt); ok && len(init.Rhs) == 1 {
+			call, _ = init.Rhs[0].(*ast.CallExpr)
+		}
+	}
+	if call == nil {
+		return nil
+	}
+	if id, ok := call.Fun.(*ast.Ident); ok && (id.Name == "close" || id.Name == "panic") {
+		return nil
+	}
+	return call
 }

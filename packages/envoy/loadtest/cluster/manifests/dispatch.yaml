@@ -20,7 +20,8 @@
 # A build whose image carries envoy-dispatch migrate gets DISPATCH_MIGRATE_STEP=on and its
 # readiness on /readyz, as production's pod with the migrate step (cluster.sh runs the migrate
 # Job, manifests/dispatch-migrate.yaml, before any of its servers starts); any other build keeps
-# /healthz and migrates at boot.
+# /healthz and migrates at boot. Each path's probe timings are production's for that path
+# (infra/gcp's dispatch_kube.go): READY_DELAY, READY_PERIOD and READY_TIMEOUT.
 #
 # No cloud-sql-proxy sidecar (Postgres is a pod of the copy, or a database outside it that the run
 # names by address and login), no tailnet front door and no NATS nkey or SOCKS5 proxy (NATS is the
@@ -394,9 +395,9 @@ spec:
           readinessProbe:
             exec:
               command: [curl, -fsS, http://127.0.0.1:8766__READY_PATH__]
-            initialDelaySeconds: 5
-            periodSeconds: 10
-            timeoutSeconds: 3
+            initialDelaySeconds: __READY_DELAY__
+            periodSeconds: __READY_PERIOD__
+            timeoutSeconds: __READY_TIMEOUT__
             failureThreshold: 3
           lifecycle:
             preStop:

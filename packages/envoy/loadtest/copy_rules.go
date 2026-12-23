@@ -477,6 +477,62 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "per-process queue of GitHub reads the copy's server must not make",
 	},
+	"pull_request_moves_owed": {
+		Table: copyRuleOmit,
+		Why:   "per-process queue of pull request moves to read again from GitHub, which the copy's server must not make",
+	},
+	"release_pass_receipts": {
+		Table: copyRuleOmit,
+		Why:   "the release passes each build's migrate step completed on production's database; the copy's migrate Job writes its own build's receipts, and its servers' readiness reads those",
+	},
+	"check_run_post_attempts": {
+		Table: copyRuleOmit,
+		Why:   "per-process record of this deployment's check-run posts to production's GitHub, which the copy's GitHub does not hold",
+	},
+	"check_run_verdicts": {
+		Table: copyRuleOmit,
+		Why:   "the check runs this deployment posted to production's GitHub, by GitHub's ids, which the copy's GitHub does not hold",
+	},
+	"ci_check_runs": {
+		Table: copyRuleOmit,
+		Why:   "the CI record of production's check runs, by GitHub's ids, kept from production's NATS stream of GitHub's CI copies at the positions ci_event_positions records; the copy's hub holds no such stream, so the copy keeps none",
+	},
+	"ci_event_gaps": {
+		Table: copyRuleOmit,
+		Why:   "per-stream state of the CI intake: gaps in production's NATS stream of GitHub's CI copies, which the copy's hub does not hold",
+	},
+	"ci_event_held": {
+		Table: copyRuleOmit,
+		Why:   "per-stream state of the CI intake: production's deliveries held for a later effect",
+	},
+	"ci_event_parked": {
+		Table: copyRuleOmit,
+		Why:   "per-stream state of the CI intake: messages of production's NATS stream parked for repair, which the copy's hub does not hold",
+	},
+	"ci_event_positions": {
+		Table: copyRuleOmit,
+		Why:   "per-stream state of the CI intake: its durables' positions in production's NATS stream, which the copy's hub does not hold",
+	},
+	"ci_event_projections": {
+		Table: copyRuleOmit,
+		Why:   "per-stream state of the CI intake: the projection versions it applied to the omitted ci_check_runs",
+	},
+	"going_runs": {
+		Table: copyRuleOmit,
+		Why:   "command-bar runs, each leased to a production process and granted by a production credential (going_run_grants), which the copy carries none of",
+	},
+	"going_run_events": {
+		Table: copyRuleOmit,
+		Why:   "the event streams of the omitted going_runs",
+	},
+	"going_run_grants": {
+		Table: copyRuleOmit,
+		Why:   "credentials: the sign-in or token each omitted going run acts with (agent_tokens is omitted too)",
+	},
+	"going_run_steps": {
+		Table: copyRuleOmit,
+		Why:   "the steps of the omitted going_runs",
+	},
 	"reference_excerpt_backoff": {
 		Table: copyRuleOmit,
 		Why:   "rate-limit state: the reference-excerpt retry backoff",
@@ -2330,6 +2386,7 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why: "the changes whose asks the kept counts' worker finds after their commit, named by the ids of their rows: the " +
 			"scrub's own writes queue the old ids of the private rows they rewrite, and the worker counts every ask on the " +
-			"copy anyway, under the copy's storage identity",
+			"copy anyway, under the copy's storage identity; only the migrations' 'everything' markers stay " +
+			"(truncateNonKeptTables), since no writer makes them again",
 	},
 }

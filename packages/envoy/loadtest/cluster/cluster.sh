@@ -1282,6 +1282,11 @@ MIGRATE_DEADLINE_SECONDS=1800
 MIGRATE_WAIT_SLACK_SECONDS=300
 MIGRATE_PROBE_SECONDS=1200
 READY_SECONDS=900
+# The readiness probe of a Dispatch pod (manifests/dispatch.yaml), production's for each path
+# (infra/gcp's dispatch_kube.go): initialDelaySeconds, periodSeconds and timeoutSeconds on /readyz
+# for a build with the migrate step, and on /healthz for one without.
+READY_PROBE_READYZ=(2 5 2)
+READY_PROBE_HEALTHZ=(5 10 3)
 # replay-mix's background work (loadgen background): the bound on each count, the start's and the
 # end's, and each of the pre-window phase's.
 # shellcheck disable=SC2034 # standins.sh and prewindow.sh read it
@@ -1844,6 +1849,7 @@ declare -A PLACEHOLDER_KIND=(
   [GITHUB_APP_CLIENT_ID]=app_client_id [GITHUB_APP_PEM_B64]=pem_b64
   [DISPATCH_SERVICE]=pod [DISPATCH_API]=api_flag [DISPATCH_ROLES]=roles [DISPATCH_CPU]=dispatch_cpu
   [DISPATCH_REPLICAS]=replicas [DISPATCH_MIGRATE_STEP]=step_on [READY_PATH]=ready_path
+  [READY_DELAY]=seconds [READY_PERIOD]=seconds [READY_TIMEOUT]=seconds
   [GRACE_SECONDS]=seconds [PRESTOP_SECONDS]=seconds [MIGRATE_NAME]=pod [MIGRATE_DEADLINE]=migrate_deadline
   [STUB_EMBED_KEY]=hex [STUB_MERGE_WINDOW_ANSWER_TIME]=answer_time [STUB_MERGE_WINDOW_NO_RECORD]=words [STUB_CHAT_KEY]=hex [STUB_BROKER_KEY]=hex [GITHUB_WEBHOOK_SECRET]=hex
   [MERGE_WINDOW_REPOS]=repos [MERGE_WINDOW_WORKER_URL]=worker_url [MERGE_BOT_MODES]=bot_modes [MERGE_BOT_GROUP_SIZES]=bot_sizes
@@ -1953,10 +1959,13 @@ deployments_jq() {
 # the database outside the pod that up's flags named. The Dispatch values are those of the run's
 # first Deployment, the one that serves api, at 0 replicas (apply_dispatch_one sets another
 # Deployment's over them); a build whose image carries envoy-dispatch migrate (state.json
-# migrate_step) gets DISPATCH_MIGRATE_STEP=on and readiness on /readyz. The drive's, the
+# migrate_step) gets DISPATCH_MIGRATE_STEP=on and readiness on /readyz, at READY_PROBE_READYZ's
+# timings, and any other build readiness on /healthz at READY_PROBE_HEALTHZ's. The drive's, the
 # restore's and the migrate Job's own values are their callers' (drive_create, restore_run,
 # migrate_job_run).
 manifest_values() {
+  local readyz healthz
+  readyz=$(IFS=,; echo "[${READY_PROBE_READYZ[*]}]") healthz=$(IFS=,; echo "[${READY_PROBE_HEALTHZ[*]}]")
   # shellcheck disable=SC2016 # $grace and $prestop are jq's variables
   deployments_jq '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)", "OIDC_ISSUER=\(.oidc_issuer)",
     (deployments[0] | dispatch_values), "DISPATCH_SERVICE=dispatch", "DISPATCH_ROLE=dispatch", "DISPATCH_BUILD=", "DISPATCH_REPLICAS=0",
@@ -1964,6 +1973,8 @@ manifest_values() {
     "MIGRATE_COMMAND=\(if .database == "cloudsql" then "[/bin/sh, -ec]" else "[/usr/local/bin/envoy-dispatch, migrate]" end)",
     "DISPATCH_MIGRATE_STEP=\(if .migrate_step == true then "on" else "" end)",
     "READY_PATH=\(if .migrate_step == true then "/readyz" else "/healthz" end)",
+    ((if .migrate_step == true then $readyz else $healthz end) as $probe
+      | "READY_DELAY=\($probe[0])", "READY_PERIOD=\($probe[1])", "READY_TIMEOUT=\($probe[2])"),
     "GRACE_SECONDS=\(.grace_seconds // $grace)", "PRESTOP_SECONDS=\(.prestop_seconds // $prestop)",
     "ENVOY_IMAGE=\(.images.dispatch)", "LISTENER_IMAGE=\(.images.listener)",
     "PG_IMAGE=\(.images.postgres)", "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
@@ -2009,7 +2020,8 @@ manifest_values() {
     (if .sign_in_issuer_ip != null then "SIGN_IN_ISSUER_IP=\(.sign_in_issuer_ip)" else empty end),
     (if .stub_embed != null then "STUB_EMBED_KEY=\(.secrets.stub_embed_key)" else empty end)' \
     --arg grace "$GRACE_SECONDS_DEFAULT" --arg prestop "$PRESTOP_SECONDS_DEFAULT" --arg stub_port "$STUB_MERGE_WINDOW_PORT" \
-    --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH" --arg legion_port "$STUB_LEGION_PORT" --arg hub_claim_default "$HUB_CLAIM_DEFAULT_GI"
+    --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH" --arg legion_port "$STUB_LEGION_PORT" --arg hub_claim_default "$HUB_CLAIM_DEFAULT_GI" \
+    --argjson readyz "$readyz" --argjson healthz "$healthz"
 }
 
 # require_own_issuer: refuse, before anything changes, a run whose state.json a cluster.sh from
@@ -8295,16 +8307,18 @@ replay_db_cpu() {
 # with the build's object name NAME (dispatch-<short sha>), the build label DISPATCH_BUILD=NAME that
 # keeps the two builds' Deployment selectors apart, the shared role label dispatch so the one
 # dispatch Service and the sampler's dispatch-pods Service reach both builds, the build's image, and
-# the build's own migrate step setting STEP (on, or empty for none) and readiness path READY, not the
-# run's build's, at 0 replicas (the caller scales it up). The copy's DSN Secret and keys come from
-# state.json (manifest_values). It renders before kubectl runs, so a render refusal stops the run as
-# one.
+# the build's own migrate step setting STEP (on, or empty for none) and readiness path READY, at that
+# path's probe timings (READY_PROBE_READYZ, READY_PROBE_HEALTHZ), not the run's build's, at 0
+# replicas (the caller scales it up). The copy's DSN Secret and keys come from state.json
+# (manifest_values). It renders before kubectl runs, so a render refusal stops the run as one.
 apply_dispatch_fleet() {
-  local name=$1 image=$2 step=$3 ready=$4 values=() text manifest
+  local name=$1 image=$2 step=$3 ready=$4 values=() text manifest probe=("${READY_PROBE_HEALTHZ[@]}")
+  [ "$ready" != /readyz ] || probe=("${READY_PROBE_READYZ[@]}")
   text=$(manifest_values) || die "replay-mix: reading state.json's values for the fleet build $name failed"
   mapfile -t values <<<"$text"
   manifest=$(render_manifest "$MANIFESTS/dispatch.yaml" "DISPATCH_NAME=$name" "DISPATCH_ROLE=dispatch" "DISPATCH_BUILD=$name" \
-    "ENVOY_IMAGE=$image" "DISPATCH_MIGRATE_STEP=$step" "READY_PATH=$ready" "${values[@]}") ||
+    "ENVOY_IMAGE=$image" "DISPATCH_MIGRATE_STEP=$step" "READY_PATH=$ready" \
+    "READY_DELAY=${probe[0]}" "READY_PERIOD=${probe[1]}" "READY_TIMEOUT=${probe[2]}" "${values[@]}") ||
     die "replay-mix: rendering the fleet build $name from manifests/dispatch.yaml failed (above), so it was not applied"
   kube "${SSA[@]}" <<<"$manifest" >/dev/null || die "replay-mix: applying the fleet build $name failed"
 }

@@ -820,13 +820,11 @@ func reseedOneDocumentRoomTx(ctx context.Context, tx pgx.Tx, persist *docs.PgVer
 func truncateNonKeptTables(ctx context.Context, pool *store.Pool) error {
 	var tables []string
 	for table, rule := range copyRules {
-		switch rule.Table {
-		case copyRuleOmit, copyRuleCache:
+		switch {
+		case table == "backlink_pending":
+		case rule.Table == copyRuleOmit, rule.Table == copyRuleCache:
 			tables = append(tables, quoteIdent(table))
 		}
-	}
-	if len(tables) == 0 {
-		return nil
 	}
 	slices.Sort(tables)
 	tx, err := pool.Begin(ctx)
@@ -834,12 +832,19 @@ func truncateNonKeptTables(ctx context.Context, pool *store.Pool) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	// The kept backlink counts' guards refuse a TRUNCATE of their tables but the worker's
-	// (migration 20261221015400).
+	// The kept backlink counts' guards refuse a TRUNCATE or a DELETE of their tables but the
+	// worker's (migration 20261221015400).
 	if _, err := tx.Exec(ctx, `set local dispatch.backlink_counts_worker = 'on'`); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, "truncate table "+strings.Join(tables, ", ")); err != nil {
+	if len(tables) > 0 {
+		if _, err := tx.Exec(ctx, "truncate table "+strings.Join(tables, ", ")); err != nil {
+			return err
+		}
+	}
+	// A migration that adds a link kind marks every kept count stale ('everything'), and no
+	// writer marks it again, so those markers stay; the worker counts every ask under them.
+	if _, err := tx.Exec(ctx, `delete from backlink_pending where kind <> 'everything'`); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

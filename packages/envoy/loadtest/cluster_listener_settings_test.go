@@ -455,8 +455,10 @@ type listenerHandRead struct {
 // listenerReadsByHand is each read of the listener's whose name no constant gives, by its function
 // and file, with the settings it reads.
 var listenerReadsByHand = map[string]listenerHandRead{
-	"credential internal/bus/credential.go": {[]string{"NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE", "NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED"},
-		"its set reads each name its two calls hand it: the service token's two variables and the two seed variables"},
+	"ConnectsAsStaticUser internal/bus/credential.go": {[]string{"NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED", "NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE"},
+		"its lookup reads the two seed variables and the service token's two variables, natscred's constants"},
+	"FromEnvironment natscred/environment.go": {[]string{"NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE", "NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED"},
+		"its lookup reads the service token's two variables and the two seed variables, its own constants"},
 	"Renamed internal/envconf/envconf.go": {[]string{"ENVOY_VERDICT_APP_ID", "ENVOY_REVIEWER_APP_ID"},
 		"it reads the current name and the former one it is given, and the listener's one call gives these (webhook.loadGitHub)"},
 	"LoadWebhookConfig internal/webhook/config.go": {[]string{"ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_SLACK_SIGNING_SECRET"},
@@ -558,6 +560,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 		"The copy's listener is the copy's one session listener, so it makes the stream, on the three pods of the copy's hub"},
 	"ENVOY_STREAM_MAX_BYTES":                {"", "production renders it only where its hub has no tailnet entrance, and production's hub has one"},
 	"ENVOY_NOTIFICATIONS_RETENTION":         {"", "production's listener is rendered with none, so production's stream keeps limits retention, the default; the copy's listener sets none, so its stream keeps the same retention, beside the retention durable the session listener makes whatever this setting"},
+	"ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL":     {"", whyDefault},
 	"ENVOY_CONSUMER_NAMES":                  {"", whyRenderedNot + " (consumerNames)"},
 	"ENVOY_STREAMS_OPERATOR_MADE":           {"", whyRenderedNot + " (streamsOperatorMade)"},
 	"ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE":   {"", "the listener's other identity at the broker, beside which production renders the account token file; " + whyNoBrokerToken},
@@ -573,6 +576,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_CI_DEBOUNCE":                     {"", whyDefault},
 	"ENVOY_EDGE_PROJECTS":                   {"", whyDefault},
 	"ENVOY_GITHUB_CI_COPIES":                {"", whyDefault},
+	"ENVOY_GITHUB_BODIES":                   {"", whyDefault},
 	"ENVOY_GITHUB_MENTION_TRIGGER":          {"", whyDefault},
 	"ENVOY_GITHUB_REPOSITORY_RENAMES":       {"", whyDefault},
 	"ENVOY_HOST_BRIDGE":                     {"", whyDefault},

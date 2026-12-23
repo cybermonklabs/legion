@@ -52,6 +52,7 @@ packages/envoy/loadtest/stack.sh stop
 
 The step script builds the binaries, starts the stack, and seeds it if needed.
 Each step restores the database template, starts NATS with a fresh store, and restarts the listener and Dispatch before sending load.
+When the step's build carries `envoy-dispatch migrate` (its build record's `migrate_step`), the stack runs it on the restored database first, stops on its failure, then starts Dispatch with `DISPATCH_MIGRATE_STEP=on` and waits for `/readyz` before `/healthz`; an older build migrates at boot and is waited for on `/healthz` alone (`stack.sh --help`).
 For the standard grid, run the series instead. It builds once, resets between steps, and writes a report across the steps.
 
 ```bash
@@ -534,6 +535,7 @@ cd packages/envoy
 go test ./loadtest/...
 bash loadtest/cluster/cluster.test.sh --parts
 bash loadtest/cluster/cluster.test.sh <part>
+bash loadtest/stack.test.sh
 bash loadtest/vm/vm.test.sh --parts
 bash loadtest/vm/vm.test.sh <part>
 ```

@@ -45,8 +45,9 @@ const OtherMethod = "other"
 // makes its series under mu and stores a new snapshot that holds it.
 type Observer struct {
 	histogram *metrics.Histogram
-	// methods is built by NewObserver and only read after.
-	methods map[string]bool
+	// methods is the snapshot of the methods the router mounts (Mount): a map no one writes once
+	// it is stored.
+	methods atomic.Pointer[map[string]bool]
 	// series is the snapshot: a map no one writes once it is stored.
 	series atomic.Pointer[map[seriesKey]*metrics.HistogramSeries]
 	// mu orders the stores of series, so no new series is lost to another's store.
@@ -57,20 +58,29 @@ type Observer struct {
 type seriesKey struct{ method, route, code string }
 
 // NewObserver registers RequestDurationMetric on registry, with metrics.LimitBuckets, and
-// answers its observer. methods are the methods the router mounts: every other is OtherMethod.
+// answers its observer. methods are the methods the router mounts (Mount).
 func NewObserver(registry *metrics.Registry, methods []string) *Observer {
-	mounted := make(map[string]bool, len(methods))
-	for _, method := range methods {
-		mounted[method] = true
-	}
 	observer := &Observer{
 		histogram: registry.NewHistogram(RequestDurationMetric,
 			"The server's time for each answered request, from the route taking it to the end of its last write, or to its first byte for a response that streams (an upgrade's 101, an event stream, an attachment), by method, route pattern and status class.",
 			metrics.LimitBuckets),
-		methods: mounted,
 	}
+	observer.Mount(methods)
 	observer.series.Store(&map[seriesKey]*metrics.HistogramSeries{})
 	return observer
+}
+
+// Mount sets the methods the router mounts: a request of every other method is timed under
+// OtherMethod. A server that listens before its router is built, as cmd/dispatch's step-on server
+// does while its readiness gate is shut, makes its observer with no methods and mounts them before
+// the gate hands a request to a route. Mount may run concurrently with observations; each
+// observation uses one complete method-set snapshot.
+func (o *Observer) Mount(methods []string) {
+	mounted := make(map[string]bool, len(methods))
+	for _, method := range methods {
+		mounted[method] = true
+	}
+	o.methods.Store(&mounted)
 }
 
 // observerKey carries the request's Observer.
@@ -93,7 +103,7 @@ func observerOf(ctx context.Context) *Observer {
 
 // observe records one request of method, under route, answered status, that took took.
 func (o *Observer) observe(method, route string, status int, took time.Duration) {
-	if !o.methods[method] {
+	if !(*o.methods.Load())[method] {
 		method = OtherMethod
 	}
 	key := seriesKey{method: method, route: route, code: statusClass(status)}

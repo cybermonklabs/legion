@@ -11,8 +11,10 @@ listener release names that workflow's notes instead. In the text here, "this wo
 
 The loadtest image is a stage of `packages/envoy/docker/Dockerfile`, the listener image's
 Dockerfile, so it is built from the commits the listener's images are built from: the caller's job
-`loadtest` calls this workflow in every run of the caller, each push to main and every
-`workflow_dispatch`. One dispatch of the caller on a branch therefore builds
+`loadtest` calls this workflow in every run of the caller once the caller's ref job has passed,
+release.yaml's call on main and every `workflow_dispatch` on a branch. On main that ref job admits
+only a run whose pinned `release_sha` is the run's own commit, so `github.sha` here is the commit
+the caller releases. One dispatch of the caller on a branch therefore builds
 the listener's images and this one from one commit, and image-candidate.yaml pushes all of them
 from that run once it has ended green (.github/ci-notes/image-candidate.md). The jobs are in a file
 of their own, not in the caller, to keep the caller under the 64,000 bytes
@@ -20,8 +22,8 @@ of their own, not in the caller, to keep the caller under the 64,000 bytes
 
 This workflow has no trigger but `workflow_call`, so the caller's triggers are its triggers, and
 `.github/scripts/check-image-trigger-paths.sh` reads this workflow's builds against the caller's
-triggers. Its jobs run in the caller's run, so the caller's workflow-level concurrency group holds
-them, and this workflow declares no group of its own. Its artifacts are the caller run's artifacts,
+triggers. Its jobs run in the caller's run, so the production group of release.yaml, which holds
+the caller on main, holds them too, and this workflow declares no group of its own. Its artifacts are the caller run's artifacts,
 which is where image-candidate.yaml finds them. The caller's release_publish downloads
 `pattern: legion-envoy-*` into the release's assets, so no artifact here starts with that name
 (`loadtest-image-digest-<arch>` and `loadtest-image-oci-<arch>`). release_publish does not need the

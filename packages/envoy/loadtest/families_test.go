@@ -127,6 +127,7 @@ var notWorkload = map[string]bool{
 	"GET /auth/_dev/signin": true,
 	"GET /healthz":          true,
 	"GET /livez":            true,
+	"GET /readyz":           true,
 	"GET /metrics":          true,
 }
 

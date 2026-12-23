@@ -23,20 +23,24 @@ import {
 } from "./script-functions";
 
 // Credential isolation and PostgreSQL image selection in claude-backend-tmux.sh, using the script's
-// own functions under its shell settings and lib/rig.sh. Stand-ins record calls without reaching an
-// outside service.
+// functions and those of lib/tmux-deployment.sh and lib/rig-services.sh. Stand-ins record calls
+// without reaching an outside service.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
+const rigServices = join(import.meta.dir, "rig-services.sh");
 const rig = join(import.meta.dir, "rig.sh");
 const workflow = join(import.meta.dir, "workflow.sh");
 const root = join(import.meta.dir, "..", "..", "..");
-const fn = scriptFunctions(script);
+const fn = scriptFunctions(script, join(import.meta.dir, "tmux-deployment.sh"), rigServices);
 const assignment = scriptAssignments(script);
 const functions = [
   "drop_role_environment",
   "single_quoted",
   "route_proof_human_gh",
+  "scratch_legion_config",
+  "scratch_pane_env",
   "write_legion_config",
   "start_listener",
+  "start_scratch_dispatch",
   "start_dispatch",
   "start_daemon",
   "read_role_apps",
@@ -45,14 +49,22 @@ const functions = [
   .map(fn)
   .join("\n");
 // The globals those functions read and set, as the script assigns them before any of them runs:
-// repo among them, which a comment of legion.yaml names, and role_issue, read from LEGION_ISSUE
-// before drop_role_environment runs; and lib/workflow.sh's proof_human_login, which the proof
-// human's broker reason names.
+// role_issue is read from LEGION_ISSUE before drop_role_environment runs. The readiness wait
+// comes from lib/rig-services.sh and the broker reason's proof_human_login comes from lib/workflow.sh.
 const globals = [
-  ...["repo", "role_issue", "rig_path", "proof_human_bin", "github_route", "airlock_bundle"].map(
-    assignment
-  ),
+  ...[
+    "repo",
+    "role_issue",
+    "deployment_tag",
+    "deployment_label",
+    "rig_path",
+    "listener_host",
+    "proof_human_bin",
+    "github_route",
+    "airlock_bundle",
+  ].map(assignment),
   scriptAssignments(workflow)("proof_human_login"),
+  scriptAssignments(rigServices)("rig_service_wait"),
 ].join("\n");
 
 // A fixture address for the service URLs; no service listens there.
@@ -105,6 +117,8 @@ const wrapperBin = join(dir, "wrapper-bin");
 const agentSecretsBin = join(dir, "agent-secrets-bin");
 const nativeGhBin = join(dir, "native-gh-bin");
 const airlockBin = join(dir, "airlock-bin");
+// The daemon's clock as the token command reads it, `date +%s`: the epoch second in CLOCK.
+const clockBin = join(dir, "clock-bin");
 // The proxy address the airlock's agent-secrets gives the command it runs. Nothing listens there.
 const airlockProxy = "http://airlock.internal.example:3128";
 /** The placeholder the airlock's agent-secrets puts in the variable of PROFILE. */
@@ -122,7 +136,15 @@ function standIn(path: string, body: string) {
 // this file builds none of it either.
 beforeAll(() => {
   if (host.missing) return;
-  for (const made of [hostBin, dockerBin, wrapperBin, agentSecretsBin, nativeGhBin, airlockBin]) {
+  for (const made of [
+    hostBin,
+    dockerBin,
+    wrapperBin,
+    agentSecretsBin,
+    nativeGhBin,
+    airlockBin,
+    clockBin,
+  ]) {
     mkdirSync(made);
   }
   for (const [name, path] of found) {
@@ -131,7 +153,7 @@ beforeAll(() => {
   standIn(
     join(dockerBin, "docker"),
     `printf '%s\\n' "$*" >>"$RECORDS/docker"
-case $1 in port) printf '127.0.0.1:15432\\n' ;; esac`
+case $1 in port) printf '127.0.0.1:15432\\n' ;; run) printf 'stand-in-container-id\\n' ;; esac`
   );
   // The pod's wrapper hands each call to `legion gh`; this one records it.
   standIn(join(wrapperBin, "gh"), `printf '%s\\n' "$*" >>"$RECORDS/gh-wrapper"`);
@@ -158,20 +180,29 @@ echo "the real gh's viewer"`
   // The airlock's agent-secrets records, one JSON line a run, its arguments and what it gives the
   // command after `--`: the placeholder `agent-secrets-placeholder-<profile>` in the variable of the
   // profile its first argument names, the proxy's address in HTTPS_PROXY, and in GIT_SSL_CAINFO a
-  // certificate bundle of the run's own, a file it writes; then it runs that command, by exec, as
-  // the real client does. Its arguments reach jq NUL-delimited on stdin, since jq reads an
-  // argument after `--args` that begins with `-` as an option of its own.
+  // certificate bundle of the run's own, a file it writes in a directory named, as the real
+  // client names it, for the run's grant and a hash (`<grant id>.<hash>`), the grant an id of the
+  // run's pid that holds a dot, so only a cut at the name's last dot gives it whole; then it runs
+  // that command, by exec, as the real client does. Its arguments reach jq NUL-delimited on stdin,
+  // since jq reads an argument after `--args` that begins with `-` as an option of its own.
   standIn(
     join(airlockBin, "agent-secrets"),
     `name=$1
-bundle=$(mktemp "$RECORDS/airlock-bundle.XXXXXX")
+grant=$(printf 'stand-in.grant-%d' "$$")
+bundle=$RECORDS/airlock-grants/$grant.0123456789abcdef/ca-bundle.pem
+mkdir -p "\${bundle%/*}"
 printf 'the stand-in airlock bundle of run %s of %s\\n' "$$" "$name" >"$bundle"
-printf '%s\\0' "$@" | jq -cRs --arg name "$name" --arg placeholder "agent-secrets-placeholder-$name" --arg proxy ${airlockProxy} --arg bundle "$bundle" \\
-  '{argv: split("\\u0000")[:-1], env: {($name): $placeholder, HTTPS_PROXY: $proxy, GIT_SSL_CAINFO: $bundle}}' >>"$RECORDS/airlock"
+printf '%s\\0' "$@" | jq -cRs --arg name "$name" --arg placeholder "agent-secrets-placeholder-$name" --arg proxy ${airlockProxy} --arg bundle "$bundle" --arg grant "$grant" \\
+  '{argv: split("\\u0000")[:-1], grant: $grant, env: {($name): $placeholder, HTTPS_PROXY: $proxy, GIT_SSL_CAINFO: $bundle}}' >>"$RECORDS/airlock"
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
 shift
 export "$name=agent-secrets-placeholder-$name" HTTPS_PROXY=${airlockProxy} GIT_SSL_CAINFO="$bundle"
 exec "$@"`
+  );
+  standIn(
+    join(clockBin, "date"),
+    `[ "$*" = +%s ] || { echo "the clock stand-in reads only +%s, not $*" >&2; exit 2; }
+printf '%s\\n' "$CLOCK"`
   );
 });
 
@@ -233,9 +264,11 @@ function records(r: Run, name: string): string[] {
   return existsSync(file) ? readFileSync(file, "utf8").trimEnd().split("\n") : [];
 }
 
-// One run of the airlock's agent-secrets: its arguments, and what it gave the command it ran.
+// One run of the airlock's agent-secrets: its arguments, the grant its bundle's directory names,
+// and what it gave the command it ran.
 interface AirlockRun {
   argv: string[];
+  grant: string;
   env: Record<string, string>;
 }
 // airlockRuns(file) is each run the airlock's agent-secrets recorded in FILE, in order; none when it
@@ -246,6 +279,14 @@ function airlockRuns(file: string): AirlockRun[] {
     .trimEnd()
     .split("\n")
     .map((line) => JSON.parse(line) as AirlockRun);
+}
+// ttlSeconds(ttl) is a --ttl of agent-secrets in seconds: whole hours, minutes and seconds, as Go
+// writes a duration.
+function ttlSeconds(ttl: string): number {
+  const parts = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(ttl);
+  expect(parts !== null && ttl !== "").toBe(true);
+  const [, h = "0", m = "0", s = "0"] = parts ?? [];
+  return Number(h) * 3600 + Number(m) * 60 + Number(s);
 }
 
 // The parts of the legion.yaml a row's write_legion_config wrote that the route's rows read.
@@ -277,7 +318,10 @@ await_start() { :; }
 given_path() {
   local service=$1 arg path=$PATH
   for arg; do
-    case $arg in PATH=*) path=\${arg#PATH=} ;; esac
+    case $arg in
+      PATH=*) path=\${arg#PATH=} ;;
+      DISPATCH_PARENT_STATUS_RULE_PROJECTS=*) fact "\${service}_parent_status_projects" "\${arg#*=}" ;;
+    esac
   done
   fact "\${service}_path" "$path"
 }
@@ -285,13 +329,13 @@ start_held() { given_path "$@"; }
 start_kept() { given_path "$@"; }
 start_daemon
 start_listener
-start_dispatch`;
+start_dispatch DISPATCH_PARENT_STATUS_RULE_PROJECTS=fixture-project`;
 
 host.describe("the rig's PostgreSQL image", () => {
   test("starts the pg_textsearch image and keeps its password out of Docker's arguments", () => {
     const digest = "sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6";
     const oldDigest = "sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037";
-    const start = fn("start_postgres");
+    const start = [fn("start_postgres"), fn("start_docker_postgres")].join("\n");
     const oldStart = start.replace(digest, oldDigest);
     expect(oldStart).not.toBe(start);
     const launch = (definition: string) =>
@@ -311,6 +355,7 @@ start_postgres`,
     expect(actual.err).not.toMatch(/^(FAIL|fail:)/m);
     expect(actual.code).toBe(0);
     expect(records(actual, "docker")[0]).toContain(digest);
+    expect(records(actual, "docker")[0]).toContain("--shm-size 1g");
     expect(records(actual, "docker")[0]).not.toContain("fixture-secret");
     const envFile = join(actual.run, "work", "postgres.env");
     expect(readFileSync(envFile, "utf8")).toContain(
@@ -320,10 +365,10 @@ start_postgres`,
   });
 });
 
-host.describe("a Legion role's own environment (drop_role_environment)", () => {
+host.describe("the caller's own environment (drop_role_environment)", () => {
   // A role's own variables, as a Legion issue pod hands them to every process it starts: its Oh My
-  // Pi session and profile, its Envoy and Dispatch, its GitHub routing and its Legion role. Every
-  // value is a stand-in.
+  // Pi session and profile, its Envoy, Dispatch and NATS, its GitHub routing and its Legion role.
+  // Every value is a stand-in.
   const role: Record<string, string> = {
     LEGION_ROLE: "implementer",
     LEGION_ISSUE: "ACME-1",
@@ -342,6 +387,7 @@ host.describe("a Legion role's own environment (drop_role_environment)", () => {
     ENVOY_TOKEN_FILE: "/legion/role/envoy-token",
     DISPATCH_URL: "https://dispatch.internal.example",
     DISPATCH_TOKEN_FILE: "/legion/role/dispatch-token",
+    NATS_AUTH: "broker",
     GH_CONFIG_DIR: "/legion/role/gh",
     GH_TOKEN: "",
     GH_HOST: "",
@@ -388,6 +434,29 @@ fact path "$PATH"`;
       expect(r.facts.get("home")).toBe(kept.HOME);
       expect(r.facts.get("tmpdir")).toBe(dir);
       expect(r.facts.get("path")).toBe(hostBin);
+    },
+    slow
+  );
+
+  test(
+    "with LEGION_ROLE unset, as in an operator's own session: the session's Oh My Pi and NATS variables are gone, named, and its Envoy, Dispatch, Legion and GitHub variables stay",
+    () => {
+      const session = Object.fromEntries(
+        Object.entries(role).filter(([name]) => /^(PI_|OMP_|OMPCODE$|NATS_)/.test(name))
+      );
+      const own = Object.fromEntries(
+        Object.entries(role).filter(
+          ([name]) => !/^(PI_|OMP_|OMPCODE$|NATS_|LEGION_ROLE$)/.test(name)
+        )
+      );
+      const r = run(scrub, [hostBin], { ...own, ...session, ...kept });
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      expect((r.facts.get("dropped") ?? "").split(" ").sort()).toEqual(Object.keys(session).sort());
+      const left = (r.facts.get("left") ?? "").split(" ");
+      for (const name of Object.keys(session)) expect(left).not.toContain(name);
+      for (const name of [...Object.keys(own), ...Object.keys(kept), "PATH"])
+        expect(left).toContain(name);
     },
     slow
   );
@@ -482,6 +551,9 @@ fact rig_path "$rig_path"`;
       expect(r.facts.get("daemon_path")).toBe(`${work}/state/bin:${work}/realbin:${before}`);
       expect(r.facts.get("listener_path")).toBe(before);
       expect(r.facts.get("dispatch_path")).toBe(before);
+      expect(r.facts.get("dispatch_parent_status_projects")).toBe("fixture-project");
+      expect(r.facts.has("daemon_parent_status_projects")).toBe(false);
+      expect(r.facts.has("listener_parent_status_projects")).toBe(false);
       for (const service of ["daemon", "listener", "dispatch"]) {
         expect((r.facts.get(`${service}_path`) ?? "").split(":")).not.toContain(bin);
       }
@@ -537,7 +609,7 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
   const smoke = "sjawhar/legion-smoke";
 
   test(
-    "on the proxy route, the block names the implement App alone with one_app_for_both_roles, and its token_command, run as the daemon runs it, prints a release for the smoke repository's owner whose token is the placeholder of an agent-secrets run narrowed to that repository, of GITHUB_WRITE or, read-only, GITHUB_READ, and no installation for another account",
+    "on the proxy route, the block names the implement App alone with one_app_for_both_roles, and its token_command, run as the daemon runs it, prints a release for the smoke repository's owner whose token is the placeholder of an agent-secrets run narrowed to that repository, of GITHUB_WRITE or, read-only, GITHUB_READ, that ends before any grant the broker can hand that run back, and no installation for another account",
     () => {
       const r = run(`${withApps}\n${writeConfig}`, proxyPath);
       expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
@@ -555,14 +627,16 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
       const field = `github_apps.${role}.token_command`;
       // The daemon's run of a token command (internal/appauth, runTokenCommand): `sh -c`, stdin
       // closed, with LEGION_GITHUB_OWNER the owner it mints for (empty for every installation) and
-      // LEGION_GITHUB_READ_ONLY 1 for a read-only token and empty otherwise.
-      const mint = (owner: string, readOnly: string) => {
+      // LEGION_GITHUB_READ_ONLY 1 for a read-only token and empty otherwise, at the epoch second
+      // CLOCK.
+      const mint = (owner: string, readOnly: string, clock: number) => {
         const kept = join(r.run, `mint-${++mints}`);
         mkdirSync(kept);
         const result = Bun.spawnSync([tool("sh"), "-c", command], {
           env: {
-            PATH: [airlockBin, hostBin].join(":"),
+            PATH: [clockBin, airlockBin, hostBin].join(":"),
             RECORDS: kept,
+            CLOCK: String(clock),
             LEGION_GITHUB_OWNER: owner,
             LEGION_GITHUB_READ_ONLY: readOnly,
           },
@@ -577,43 +651,114 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
           runs: airlockRuns(join(kept, "airlock")),
         };
       };
+      // The broker hands a run back the session's live grant of the same profile, target and
+      // lifetime, with that grant's own end. Five half hours in a row, at the first and last second
+      // of each, the first of them a multiple of four.
+      const first = Math.floor(Date.now() / 1_800_000 / 4) * 4;
       const cases: [string, string, string][] = [
         ["sjawhar", "", "GITHUB_WRITE"],
         ["sjawhar", "1", "GITHUB_READ"],
         ["", "", "GITHUB_WRITE"],
       ];
       for (const [owner, readOnly, profile] of cases) {
-        const before = Date.now();
-        const minted = mint(owner, readOnly);
-        expect(minted.err).toBe("");
-        expect(minted.code).toBe(0);
-        // One nested run of the profile, narrowed to the smoke repository, for an hour.
-        expect(minted.runs).toHaveLength(1);
-        expect(minted.runs[0]?.argv.slice(0, 5)).toEqual([
-          profile,
-          "--target",
-          smoke,
-          "--ttl",
-          "1h",
-        ]);
-        // The release parses as the daemon reads one: its token is the run's placeholder.
-        expect(firstInstallationToken(minted.out, field, new Date())).toBe(placeholder(profile));
-        const release = JSON.parse(minted.out) as {
-          installations: Record<string, { installation_id: unknown; expires_at: string }>;
-        };
-        expect(Object.keys(release.installations)).toEqual(["sjawhar"]);
-        const installation = release.installations.sjawhar;
-        const id = installation?.installation_id;
-        expect(typeof id === "number" && Number.isInteger(id) && id > 0).toBe(true);
-        // It expires in the future, inside the nested run's hour.
-        const expires = Date.parse(installation?.expires_at ?? "");
-        expect(expires).toBeGreaterThan(Date.now());
-        expect(expires).toBeLessThanOrEqual(before + 3_600_000);
+        const lifetimes: number[] = [];
+        for (let half = first; half <= first + 4; half++) {
+          for (const clock of [half * 1800, half * 1800 + 1799]) {
+            const minted = mint(owner, readOnly, clock);
+            expect(minted.err).toBe("");
+            expect(minted.code).toBe(0);
+            // One nested run of the profile, narrowed to the smoke repository.
+            expect(minted.runs).toHaveLength(1);
+            const argv = minted.runs[0]?.argv ?? [];
+            expect(argv.slice(0, 4)).toEqual([profile, "--target", smoke, "--ttl"]);
+            const lifetime = ttlSeconds(argv[4] ?? "");
+            if (clock === half * 1800) lifetimes.push(lifetime);
+            // The whole half hour asks one lifetime, so it is handed one grant.
+            expect(lifetime).toBe(lifetimes[lifetimes.length - 1] ?? Number.NaN);
+            // The release parses as the daemon reads one: its token is the run's placeholder.
+            expect(firstInstallationToken(minted.out, field, new Date(clock * 1000))).toBe(
+              placeholder(profile)
+            );
+            const release = JSON.parse(minted.out) as {
+              installations: Record<string, { installation_id: unknown; expires_at: string }>;
+            };
+            expect(Object.keys(release.installations)).toEqual(["sjawhar"]);
+            const installation = release.installations.sjawhar;
+            const id = installation?.installation_id;
+            expect(typeof id === "number" && Number.isInteger(id) && id > 0).toBe(true);
+            const expires = Date.parse(installation?.expires_at ?? "") / 1000;
+            // A grant this run can be handed was made in this half hour with this lifetime, so the
+            // lease ends a minute or more before the earliest such grant does...
+            expect(expires).toBeLessThanOrEqual(half * 1800 + lifetime - 60);
+            // ...and over 20 minutes after the clock, so the daemon keeps it (internal/appauth,
+            // refreshWindow) rather than run the command at each use.
+            expect(expires - clock).toBeGreaterThan(20 * 60);
+          }
+        }
+        // Four half hours ask four lifetimes, none of them the hour the lib's other proxy runs ask,
+        // and the fifth asks the first's again only once every grant of the first has ended.
+        expect(new Set(lifetimes.slice(0, 4)).size).toBe(4);
+        expect(lifetimes).not.toContain(3600);
+        expect(lifetimes[4]).toBe(lifetimes[0] ?? Number.NaN);
+        expect(first * 1800 + 1799 + (lifetimes[0] ?? Number.NaN)).toBeLessThan((first + 4) * 1800);
       }
-      const other = mint("another-owner", "");
+      const other = mint("another-owner", "", first * 1800);
       expect(other.code).toBe(0);
       expect(JSON.parse(other.out)).toEqual({ installations: {} });
       expect(other.runs).toEqual([]);
+    },
+    slow
+  );
+
+  test(
+    "on the proxy route, start_daemon runs the daemon inside an agent-secrets GITHUB_WRITE run narrowed to the smoke repository whose lifetime, one of eight just under six hours by the hour, is asked by no run of the seven hours before or after, and writes the grant its bundle's directory names",
+    () => {
+      // start_kept runs the daemon's command as given, after its name, its keeper, its descriptor's
+      // variable and `--`; the daemon is a stand-in that exits at once.
+      const daemonRun = `${withApps}
+${configInputs}
+state=$work/state realbin=$work/realbin omp_home=$work/omp-home profile=stand-in daemon_pid= app_key_unsets=()
+keep_port() { :; }
+write_legion_config() { :; }
+await_start() { :; }
+start_kept() { shift 4; "$@"; }
+printf '#!/bin/sh\\nexit 0\\n' >"$work/legion"
+chmod +x "$work/legion"
+start_daemon
+fact grant "$(cat "$work/airlock-grant")"`;
+      const first = Math.floor(Date.now() / 3_600_000 / 8) * 8;
+      const lifetimes: number[] = [];
+      for (let hour = first; hour <= first + 8; hour++) {
+        // The first and the last second of the hour ask one lifetime.
+        const asked: number[] = [];
+        for (const clock of [hour * 3600, hour * 3600 + 3599]) {
+          const r = run(daemonRun, [clockBin, airlockBin, hostBin], { CLOCK: String(clock) });
+          expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+          expect(r.code).toBe(0);
+          const runs = airlockRuns(join(r.run, "records", "airlock")).filter((each) =>
+            each.argv.includes("start")
+          );
+          expect(runs).toHaveLength(1);
+          const argv = runs[0]?.argv ?? [];
+          expect(argv.slice(0, 4)).toEqual(["GITHUB_WRITE", "--target", smoke, "--ttl"]);
+          asked.push(ttlSeconds(argv[4] ?? ""));
+          // The grant id is the bundle directory's name up to its last dot.
+          expect(r.facts.get("grant")).toBe(runs[0]?.grant ?? "");
+        }
+        expect(asked[1]).toBe(asked[0] ?? Number.NaN);
+        lifetimes.push(asked[0] ?? Number.NaN);
+      }
+      // Eight hours ask eight lifetimes under six hours, the ninth the first's again once every
+      // grant of the first hour has ended, and none is one the lib's other proxy runs ask: the
+      // token command's 3540 to 3543 s, the proof of the Apps' hour and the proof human's two.
+      expect(new Set(lifetimes.slice(0, 8)).size).toBe(8);
+      expect(lifetimes[8]).toBe(lifetimes[0] ?? Number.NaN);
+      for (const lifetime of lifetimes) {
+        expect(lifetime).toBeLessThan(21_600);
+        expect(lifetime).toBeGreaterThan(5 * 3600 + 3540);
+        expect([3540, 3541, 3542, 3543, 3600, 7200]).not.toContain(lifetime);
+      }
+      expect(first * 3600 + 3599 + (lifetimes[0] ?? Number.NaN)).toBeLessThan((first + 8) * 3600);
     },
     slow
   );

@@ -22,13 +22,10 @@ var copySettingExceptions = map[string]string{
 	// sets, cluster_signin_test.go), and these are the identity settings production's render can
 	// set that its stack does not.
 	"DISPATCH_IDENTITY":                   "production's render sets it only for an IAP door (iap), which production's stack (" + agentInfra + "dispatch/Pulumi.prod.yaml: entrance tailnet, signIn) has not: unset is cookie identity, production's, which the copy runs too",
-	"DISPATCH_SIGNIN_OUTSIDE":             "production's stack sets no signInOutside, so production renders none",
 	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS":   "production's stack sets no signInWorkspaceDomains, so production renders none",
-	"DISPATCH_SIGNIN_PASSKEY":             "production's stack sets no signInPasskey, so production renders none",
 	"DISPATCH_IAP_AUDIENCE":               "a stated difference: production's stack has no IAP door, so no request of its day carries an IAP assertion, and one Dispatch takes one identity mode, cookie in production and the copy; IAP's key set is at a fixed address no setting moves (oidc.IAPKeySetURL), and TestTheServersIAPCheckVerifiesAnAssertionOfTheStandInsKey shows the server's IAP check verifying a stand-in key's assertion",
 	"DISPATCH_SERVED_ORIGINS":             "the copy's callers reach it at its Service alone, from no browser origin",
 	"DISPATCH_FORMER_ORIGINS":             "the copy's callers reach it at its Service alone, from no browser origin",
-	"DISPATCH_OUTSIDE_ORIGIN":             "the copy's callers reach it at its Service alone, from no outside origin",
 	"DISPATCH_TRUSTED_PROXY_RANGES":       "the copy's callers reach it at its Service alone, through no proxy",
 	"DISPATCH_CONVERSATION_FRAME_ORIGINS": "the copy's callers reach it at its Service alone, framed by no page",
 	"DISPATCH_GITHUB_LINK_CLIENT_SECRET":  "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
@@ -226,6 +223,7 @@ var copyRunShapes = []struct{ name, change string }{
 		| .stub_merge_window = {answer_time: "fallback", latency: "1s", why: "a test"}`},
 	{"replay-mix", `.stub_embed = {answer_time: "fallback", latency: "300ms", why: "a test"} | .secrets.stub_embed_key = $hex`},
 	{"--legion-sample", `.stub_legion_projects = [{project: "LGA"}]`},
+	{"migrate step", `.migrate_step = true`},
 }
 
 // copyTestNamespace is the namespace the run shapes render in; a classified value's
@@ -333,8 +331,10 @@ const (
 // copy sets (copyOtherRenderedSettings, copyUnrenderedSettings, the listener's tables), which some
 // run shapes of the copy render and others do not: each with the shapes it renders in and why.
 var copyConditionalSettings = map[string]copyConditional{
-	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample"},
+	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step"},
 		"the copy's Postgres pod's URL, from the run's Secret; under --database cloudsql the container's command composes it from DSN_HOST, DSN_PORT, DSN_USER and DSN_PASSWORD before envoy-dispatch starts, so no env line names it"},
+	"DISPATCH_MIGRATE_STEP": {[]string{"migrate step"},
+		"only a build whose image carries envoy-dispatch migrate (cluster.sh migrate_probe_result, state.json migrate_step) runs the migrate Job first and its servers with the step on, as production's pod with the migrate step; an older build migrates at boot and gets no line"},
 	"DISPATCH_APP_CLIENT_ID":           {[]string{"--github-fake"}, whenFake},
 	"DISPATCH_APP_ID":                  {[]string{"--github-fake"}, whenFake},
 	"DISPATCH_APP_PEM_B64":             {[]string{"--github-fake"}, whenFake},
@@ -630,6 +630,8 @@ var copyProductionSettings = map[string]otherRendered{
 	"ENVOY_ALLOW_REMOTE_NATS": {"1", infraGCP + "975", "1", whyProductions},
 	"DISPATCH_NATIVE_REMOVAL_STEP": {"off", agentInfra + "dispatch/Pulumi.prod.yaml, older than the nativeRemovalStep input; " + infraGCP + "1013-1019",
 		"off", whyProductions},
+	"DISPATCH_MIGRATE_STEP": {"on where the stack's migrateStep input is set", infraGCP + "994-996", "on",
+		"production's, for a build whose image carries envoy-dispatch migrate (copyConditionalSettings says when)"},
 	"ENVOY_NATS_REPLICAS": {"3", agentInfra + "dispatch/Pulumi.prod.yaml:138-151, dispatch/main.go:1271; " + infraGCP + "981-983", "3",
 		"production's, on the copy's three-pod hub"},
 	"ENVOY_URL":                {"production's listener (URL at source)", infraGCP + "1001", "http://listener.__NAMESPACE__.svc:9020", "the copy's own listener"},
@@ -757,6 +759,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"XDG_CONFIG_HOME":                              {"", whyDefault},
 
 	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START":       {"", whyTest},
+	"DISPATCH_TEST_BOOT_REPAIR_RETRY":                  {"", whyTest},
 	"DISPATCH_TEST_BROKER_IAM_URL":                     {"", whyTest},
 	"DISPATCH_TEST_CI_RECONCILE_AT_START":              {"", whyTest},
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":              {"", whyTest},
@@ -765,6 +768,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_COVERAGE_FILL_FAILURES":             {"", whyTest},
 	"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT":              {"", whyTest},
 	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT":         {"", whyTest},
+	"DISPATCH_TEST_CREDENTIAL_CHECK":                   {"", whyTest},
 	"DISPATCH_TEST_CREATE_STAGED":                      {"", whyTest},
 	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL":            {"", whyTest},
 	"DISPATCH_TEST_DEFINE_BOUND":                       {"", whyTest},
@@ -795,6 +799,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE":     {"", whyTest},
 	"DISPATCH_TEST_MODEL_URL":                          {"", whyTest},
 	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY":               {"", whyTest},
+	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY":     {"", whyTest},
 	"DISPATCH_TEST_PLANT_ITEM":                         {"", whyTest},
 	"DISPATCH_TEST_POOL_BUDGET":                        {"", whyTest},
 	"DISPATCH_TEST_POOL_IDLE":                          {"", whyTest},

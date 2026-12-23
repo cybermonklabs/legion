@@ -33,17 +33,17 @@ func TestFleetPeersReadsEveryProcessAndCarriesIntoTheReport(t *testing.T) {
 
 	// Two builds registering with the same key set, so the second is admitted beside the first.
 	named, err := processes.Register(ctx, database.Pool, processes.Instance{
-		Commit: "buildnamed", DashboardBuild: "build-named", SigningKeys: fp,
+		Commit: "buildnamed", SigningKeys: fp,
 		SchemaVersion: 7, SchemaCreatable: 9, EmbedderIdentity: "embedder-a", FileStore: true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("register the named build: %v", err)
 	}
 	t.Cleanup(func() { _ = named.Deregister(ctx) })
 	missing, err := processes.Register(ctx, database.Pool, processes.Instance{
-		Commit: "buildmissing", DashboardBuild: "build-missing", SigningKeys: fp,
+		Commit: "buildmissing", SigningKeys: fp,
 		SchemaVersion: 7, SchemaCreatable: 9, EmbedderIdentity: "embedder-b", FileStore: false,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("register the missing build: %v", err)
 	}
