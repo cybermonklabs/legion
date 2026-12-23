@@ -1,18 +1,5 @@
 package daemon
 
-// Two reads of Dispatch at one sequence cannot be ordered, and a correction moves no sequence
-// (record.Store.CorrectIssueRepository writes none), so a correction prepared before another
-// correction moved the record could be applied after it and put the record back on an older
-// resolution, after which nothing read the issue again before its next event or the next boot.
-// Each fact carries the repository its record held at its preparation
-// (intake.DispatchIssue.PreparedAgainst, intake.Handover.PreparedAgainst), and the one writer
-// (workflow.Engine.ApplyRepositoryChange) writes nothing from a fact whose record has moved since:
-// the issue is owed a follow at that fact's commit (workflow.Config.FollowIssue,
-// requestFollowOf), which reads Dispatch and GitHub fresh. These tests run the daemon's own
-// preparations, handlers and follow over a real PostgreSQL and NATS (changingRig): each issue is
-// recorded on acme/widgets, strangerRepo is the resolution the late fact carries, and answeredRepo
-// the one a follow reads and applies first.
-
 import (
 	"context"
 	"testing"
@@ -31,20 +18,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// followsSettled waits until every follow asked for of w is applied.
 func followsSettled(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	follows := w.followRequested.Load()
 	testwait.Eventually(t, "every follow asked for applied", func() bool { return w.followApplied.Load() >= follows })
 }
 
-// raceBranches is the default branch changingGitHub answers for each repository a test here moves
-// a record onto, by GitHub's spelling of it.
 var raceBranches = map[string]string{answeredNamed: "main", "zeta/tools": "main", strangerNamed: "trunk"}
 
-// onRepository fails unless key's record is on repo, GitHub's spelling, at the default branch
-// GitHub answers for it, having left before at its last correction, with nothing waiting, and
-// answers it.
 func onRepository(t *testing.T, w *workflowRuntime, key, repo, before string) record.Issue {
 	t.Helper()
 	got := recordedIssue(t, w, key)
@@ -60,18 +41,11 @@ func onRepository(t *testing.T, w *workflowRuntime, key, repo, before string) re
 	return *got
 }
 
-// handOverRaceRoot is the done root whose linger after its sign-off has ended, and
-// handOverRaceChild the member it hands to Legion as a root of its own.
 const handOverRaceRoot, handOverRaceChild = "LEGION-1151", "LEGION-1152"
 
-// seedHandOverRace records handOverRaceRoot done, its linger ended, and handOverRaceChild in its
-// tree, both on acme/widgets, the child at Dispatch sequence 4, with the durable fence the linger's
-// hand-over wrote for it.
 func seedHandOverRace(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	ctx := context.Background()
-	// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired), so
-	// the deadline is now, not after it.
 	until := time.Now()
 	parent := handOverRaceRoot
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -108,15 +82,9 @@ func seedHandOverRace(t *testing.T, w *workflowRuntime) {
 func TestAHandOverPreparedBeforeAFollowMovedTheRecordWritesNothingAndIsFollowed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// now is what Dispatch resolves the child to once the follow has moved it onto
-		// answeredRepo and before the hand-over applies; want is the repository its record ends
-		// on, as GitHub spells it, and before the one its last correction left.
+		name              string
 		now, want, before string
-		// lost has the process stop between the hand-over's commit and its ask for a follow: the
-		// hand-over applies through an engine that asks for none, and the next boot's listing
-		// follows the issue.
-		lost bool
+		lost              bool
 	}{
 		{name: "Dispatch still resolves the follow's repository", now: answeredRepo, want: answeredNamed, before: "acme/widgets"},
 		{name: "Dispatch resolves a newer repository at the follow's fresh read", now: "zeta/tools", want: "zeta/tools", before: answeredNamed},
@@ -203,11 +171,8 @@ func TestALateEventPreparedBeforeAFollowMovedTheRecordWritesNothingAndIsFollowed
 	t.Parallel()
 	const key = "LEGION-1161"
 	for _, tc := range []struct {
-		name string
-		// unstamped clears the repository the event's preparation found on the record.
-		unstamped bool
-		// want is the repository the record ends on, as GitHub spells it, and before the one its
-		// last correction left; asks is how many follows the event asks for.
+		name         string
+		unstamped    bool
 		want, before string
 		asks         uint64
 	}{

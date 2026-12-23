@@ -8,21 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldSetBackWorld boots a rig whose outbox holds what held holds and builds one pending run in it:
-// R's spec step registered on P's open approval request, P a live root of its own tree, and none of
-// either issue's Dispatch rows left in the outbox. It then holds P's status lane and has a session
-// that holds no claim in P's tree write retro on P, which the daemon sets back
-// (workflow's sessionStatusWrite): the set-back over retro, observed at that write's sequence,
-// stays queued behind the hold. R's pending-basis seed the session's retro cued reads P in retro
-// while that set-back stands, changes nothing and is left unspent, and R still waits. It answers
-// the session's retro as Dispatch's event log holds it.
 func heldSetBackWorld(t *testing.T, held *outboxHold, names []string) (*personHandoverRig, pendingRun, scratchEvent) {
 	t.Helper()
 	r := newPersonHandoverRig(t, 16)
 	r.tune = func(o *overrides) { o.holdOutbox = held.holds }
 	r.boot()
-	// The record of what the daemon writes to the outbox (writtenNotices, which pendingEnded reads)
-	// starts before any issue of the proof exists, and stays on the database across a boot.
 	recordOutboxWrites(t, r.pool)
 	run := r.pendingWorld(names, pendingOptions{place: ancestorLive})
 	r.registerOn(run.basisRun)
@@ -43,8 +33,6 @@ func heldSetBackWorld(t *testing.T, held *outboxHold, names []string) (*personHa
 	return r, run, retro
 }
 
-// setBacksAt is every set-back (record.ReassertStatusRow) of key still in the outbox that undoes
-// the write at seq.
 func (r *personHandoverRig) setBacksAt(key string, seq int64) []record.StatusWrite {
 	r.t.Helper()
 	var setBacks []record.StatusWrite
@@ -56,8 +44,6 @@ func (r *personHandoverRig) setBacksAt(key string, seq int64) []record.StatusWri
 	return setBacks
 }
 
-// stillPending fails the proof unless run's root still waits on its request after what, as the
-// daemon's state serves the step.
 func (r *personHandoverRig) stillPending(run pendingRun, what string) {
 	r.t.Helper()
 	state, body := settled(r.t, r.d, "answer its state", func(api.State) bool { return true })

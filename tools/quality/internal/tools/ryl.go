@@ -19,7 +19,6 @@ const rylVersion = "0.30.0"
 
 const rylConfig = ".ryl.toml"
 
-// NewRyl reports the changed YAML files with the base's ryl configuration.
 func NewRyl() run.Tool { return rylTool{} }
 
 func (rylTool) Name() string       { return census.Ryl }

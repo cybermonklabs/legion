@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The pod start gate puts the worker of an issue's first step that takes work first among the
-// starts no request raised (supervise.Deps.PhaseRole, workflowRuntime.phaseRole), read with the
-// issue from its running steps: the implementer of an issue at implementing and the tester of one
-// at testing; at step the role of the running step, which the phase alone does not name, the
-// checker with the task of `implementer checker` at step 2 (seedCheckerStep) and the linter with
-// the task of `implementer checker linter` at step 3 (seedStepStartPlan, e-step 5a's plan); and
-// no role for an issue the architect works (admitted, accepting), which has no step that takes
-// work, so the gate's order falls back to claim.Roles there.
 func TestPhaseRoleAnswersTheRoleOfTheRunningStep(t *testing.T) {
 	t.Parallel()
 	const key = stepStartKey

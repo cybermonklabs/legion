@@ -39,14 +39,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// resultTotalsFailCommit is a commit of main after doneByChecksLaterCommit, which holds the
-// issue's merge: the commit of the fail the walk on a next change records.
 const resultTotalsFailCommit = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
 
-// resultTotalsFactEvents is each type of event these walks put in their issue's Dispatch log that
-// the daemon applies as a fact of the issue: the issue's own events, a version of one of its
-// documents, its results, and a pull request's move to or from it. The daemon applies more types
-// (intake's decodeDispatchEvent), which these walks do not make.
 var resultTotalsFactEvents = []string{"issue.created", "issue.updated", "issue.closed", "artifact.version",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed"}
 
@@ -56,9 +50,6 @@ var resultTotalsFactEvents = []string{"issue.created", "issue.updated", "issue.c
 // of the checks that the result asks for still reads the issue's agents, and waits for its bound.
 func TestAResultNotificationReadsNoAgentTotals(t *testing.T) {
 	t.Parallel()
-	// The tester's look 1 is marked the check's last look, and its pending closes the check not
-	// run, the issue staying in verifying. The pass at the merge then opens look 2 of the check,
-	// woken by the result (workflow's lookAfterNotRun).
 	t.Run("an issue in verifying whose production check closed not run", func(t *testing.T) {
 		t.Parallel()
 		held := &issueRowsHold{}
@@ -83,9 +74,6 @@ func TestAResultNotificationReadsNoAgentTotals(t *testing.T) {
 		}
 		r.checksReadAtTheBound(clock, held, resultAt, result, r.worker(claim.RoleArchitect))
 	})
-	// The tester's look 1 stays open with no report, and a fail of the check after the merge starts
-	// the next change, which closes the check of the first run not run. The planner takes the
-	// change's first task. A second fail then reads no agent, and the closed check stays closed.
 	t.Run("an issue on its next change", func(t *testing.T) {
 		t.Parallel()
 		held := &issueRowsHold{}
@@ -132,19 +120,12 @@ func TestAResultNotificationReadsNoAgentTotals(t *testing.T) {
 	})
 }
 
-// newResultTotalsRig is the rig of one issue, ACME-1, with doneByChecksVerification as its
-// Verification document, in a project whose production check is the tester's. The daemon's outbox
-// holds the rows held holds (overrides.holdOutbox).
 func newResultTotalsRig(t *testing.T, held *issueRowsHold) *doneByChecksRig {
 	t.Helper()
 	return newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, tune: func(o *overrides) { o.holdOutbox = held.holds },
 		issues: []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead}}})
 }
 
-// toItsFirstLook walks the walk's issue to its merge, which the merger completes, and to the read
-// after it, which names the merge: the issue stands in verifying. Look 1 of its production check is
-// told to the tester, whose turn works it (lookOf). It answers the tester, the check's opening and
-// the look id of look 1.
 func (r *doneByChecksRig) toItsFirstLook() (*stepClaimant, time.Time, string) {
 	t := r.t
 	t.Helper()
@@ -160,11 +141,6 @@ func (r *doneByChecksRig) toItsFirstLook() (*stepClaimant, time.Time, string) {
 	return tester, opened, lookID
 }
 
-// lastLook marks the open look of the walk's issue's production check opened at opened as the
-// check's last look (production_checks.last), as the check's bound marks the look it starts
-// (workflow's checkBound). A pending report of the last look closes the check not run, and the
-// issue stays in verifying (workflow's endLookPending). The project's bound is fourteen days, so the
-// walk marks the look rather than wait for the bound.
 func (r *doneByChecksRig) lastLook(opened time.Time) {
 	t := r.t
 	t.Helper()
@@ -175,7 +151,6 @@ func (r *doneByChecksRig) lastLook(opened time.Time) {
 	t.Logf("look 1 of %s's production check is marked the check's last look", r.key)
 }
 
-// newestSeq is the sequence of the newest event of the walk's issue's Dispatch log, 0 for none.
 func (r *doneByChecksRig) newestSeq() int64 {
 	r.t.Helper()
 	var newest int64
@@ -188,13 +163,6 @@ func (r *doneByChecksRig) newestSeq() int64 {
 	return newest
 }
 
-// holdTheIssue brings the walk's issue to rest after Dispatch's event since (atRest). It then holds
-// every outbox row of the issue (held), puts each read of an agent's calls on a held clock
-// (holdReadClock) and has every agent of the walk answer no read of its calls
-// (stepClaimant.holdReads). A read of any of them then waits on a bound that only the walk fires.
-// It answers that clock. At the test's end, before the daemon stops, the reads go back to the wall
-// clock and are answered again, the rows run, and each bound still armed on the held clock fires,
-// so no read stays waiting.
 func (r *doneByChecksRig) holdTheIssue(held *issueRowsHold, since int64) *heldClock {
 	t := r.t
 	t.Helper()
@@ -216,10 +184,6 @@ func (r *doneByChecksRig) holdTheIssue(held *issueRowsHold, since int64) *heldCl
 	return clock
 }
 
-// atRest waits for the walk's issue to be at rest on two reads in a row (restless), then for every
-// agent of the walk to be out of each turn of its own (stepClaimant.awaitAlone). Each of these could
-// read the issue's agents' calls once the walk holds them. A fact of a Dispatch event would also
-// hold the Dispatch consumer, and the result's fact behind it, until that read's bound.
 func (r *doneByChecksRig) atRest(since int64) {
 	t := r.t
 	t.Helper()
@@ -240,11 +204,6 @@ func (r *doneByChecksRig) atRest(since int64) {
 	}
 }
 
-// restless says why the walk's issue is not at rest, nil where it is. At rest, the issue's outbox
-// holds no row due by now, and the daemon has applied every event of a type resultTotalsFactEvents
-// names in the issue's Dispatch log after sequence since. The echo of each write the daemon made to
-// the issue is among those events. The outbox is read first, so each Dispatch write of a row that
-// has run stands in the log read after it.
 func (r *doneByChecksRig) restless(since int64) error {
 	ctx := r.t.Context()
 	rows, err := r.st.Pool().Query(ctx, "select kind, attempts, last_error from outbox where issue = $1 and next_at <= now() order by id", r.key)
@@ -290,12 +249,6 @@ func (r *doneByChecksRig) restless(since int64) error {
 	return nil
 }
 
-// resultWithoutARead waits for the daemon to apply the DispatchResultChanged fact of result while
-// every agent of the walk answers no read of its calls (holdTheIssue), and answers the time of the
-// fact's processed_events row. The walk holds every other outbox row of the issue, so a bound armed
-// on clock before the fact applied is the fact's own read: it fails at once, naming the bound. Once
-// the fact has applied, no bound may have been armed on clock since the hold, whether armed still
-// or not, and none has fired, since only the walk fires one.
 func (r *doneByChecksRig) resultWithoutARead(clock *heldClock, result string) time.Time {
 	t := r.t
 	t.Helper()
@@ -334,13 +287,6 @@ func (r *doneByChecksRig) resultWithoutARead(clock *heldClock, result string) ti
 	return at
 }
 
-// checksReadAtTheBound lets the read of the walk's issue's checks run that the DispatchResultChanged
-// fact of result asked for (record.OutboxKindCloseRead): held lets that kind through, and every other
-// row of the issue stays held. The read's CloseChecksRead fact must arm a bound of a read of the
-// agents' calls on clock, and must not apply while that bound stands. The walk then fires the
-// bound. The read must apply after after, naming result among the results that decide
-// doneByChecksCheck (awaitCloseRead). The daemon must log the read of each of agents as giving no
-// totals for "no answer within the bound", having waited exactly that bound.
 func (r *doneByChecksRig) checksReadAtTheBound(clock *heldClock, held *issueRowsHold, after time.Time, result string, agents ...*stepClaimant) {
 	t := r.t
 	t.Helper()
@@ -370,7 +316,6 @@ func (r *doneByChecksRig) checksReadAtTheBound(clock *heldClock, held *issueRows
 	}
 }
 
-// namesResult is a read in which result is among the results that decide check.
 func namesResult(check, result string) func(doneByChecksRead) error {
 	return func(read doneByChecksRead) error {
 		block, held := read.check(check)
@@ -381,22 +326,18 @@ func namesResult(check, result string) func(doneByChecksRead) error {
 	}
 }
 
-// issueRowsHold holds every outbox row of one issue (overrides.holdOutbox), except the kinds it
-// lets through, until it is released. It holds nothing until hold names the issue.
 type issueRowsHold struct {
 	mu      sync.Mutex
 	issue   string
 	through map[record.OutboxKind]bool
 }
 
-// hold holds every row of issue from now on.
 func (h *issueRowsHold) hold(issue string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.issue, h.through = issue, map[record.OutboxKind]bool{}
 }
 
-// letThrough lets each row of kind of the held issue run from now on.
 func (h *issueRowsHold) letThrough(kind record.OutboxKind) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -405,14 +346,12 @@ func (h *issueRowsHold) letThrough(kind record.OutboxKind) {
 	}
 }
 
-// release lets every row run from now on.
 func (h *issueRowsHold) release() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.issue, h.through = "", nil
 }
 
-// holds says whether row stays unrun for now.
 func (h *issueRowsHold) holds(row record.OutboxRow) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()

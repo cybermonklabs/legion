@@ -20,13 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A client that half-closes its connection ends its own request's context, and can still read the
-// answer. A token signed by a key the issuer has withdrawn, sent that way to a listener whose key set
-// is Lifetime + MinRefresh old, is refused 401 as on an open connection: the cached set answers no
-// caller that has gone. The route behind apiAuth reads no context, as /v1/sessions does, so only
-// apiAuth stands between the token and the data. The key set's age and the identity budget run on
-// one fake clock the test moves (oidc.Keys.Now, listenerAPIAuth.clock), and the issuer holds the
-// read that would replace the set until the test ends, so only the caller's own end can answer it.
 func TestAHalfClosedRequestGetsNoAnswerFromAnOldKeySet(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
@@ -55,9 +48,6 @@ func TestAHalfClosedRequestGetsNoAnswerFromAnOldKeySet(t *testing.T) {
 	}
 }
 
-// rawSessionsStatus sends GET /v1/sessions with bearer over a raw connection to addr, half-closing
-// it after the request when halfClose is set, and answers the status of the answer it reads. The
-// read gives up where the test's waits do (testwait.GiveUpAt).
 func rawSessionsStatus(t *testing.T, addr, bearer string, halfClose bool) int {
 	t.Helper()
 	conn, err := net.Dial("tcp", addr)
@@ -89,15 +79,6 @@ func rawSessionsStatus(t *testing.T, addr, bearer string, halfClose bool) int {
 	return status
 }
 
-// An issuer that accepts the connection and never answers holds a discovery attempt for its own
-// 10 s bound, as long as the 10 s the listener's server gives a route to write its answer. A token
-// of that issuer sent through that real server (newHTTPServer) must still be answered 503 with
-// Retry-After: 1, never with a closed connection: by the request that starts the attempt, and by
-// one that joins an attempt already under way, on both identity branches. The request waits for
-// discovery only until identityBudget after its check began (identityCheck): the budget it arms on
-// the auth's fake clock as it arrives is what ends the wait, where the test moves the fake, and no
-// answer comes before it. A listener that takes only Google identity tokens sends every JWT-shaped
-// bearer to that branch.
 func TestAnIdentityTokenOfASilentIssuerIsAnswered503(t *testing.T) {
 	t.Parallel()
 	for _, branch := range []string{"a projected token", "a Google identity token"} {
@@ -119,8 +100,6 @@ func TestAnIdentityTokenOfASilentIssuerIsAnswered503(t *testing.T) {
 				}
 				server := serveThroughTheServer(t, auth)
 				if joins {
-					// The background read dials the issuer, which accepts and then says nothing:
-					// once it has accepted, an attempt is under way for the request to join.
 					go verifier.Run(t.Context())
 					testwait.Receive(t, "the background discovery to dial the silent issuer", accepted)
 				}
@@ -135,12 +114,6 @@ func TestAnIdentityTokenOfASilentIssuerIsAnswered503(t *testing.T) {
 	}
 }
 
-// An issuer whose discovery document answers at once and names a key set that accepts the
-// connection and never answers: discovery succeeds, so the request waits for no discovery, and the
-// key-set read is what would hold it, for oidc.DefaultKeysFetchTimeout, as long as the write
-// deadline. The listener waits for the key set only within identityBudget (oidc.WithKeysDeadline),
-// so the token is answered 503 with Retry-After: 1 at that budget on the auth's fake clock, never
-// with a closed connection.
 func TestAProjectedTokenOfASilentKeySetIsAnswered503(t *testing.T) {
 	t.Parallel()
 	keySet, keyRead := silentIssuer(t)
@@ -162,13 +135,6 @@ func TestAProjectedTokenOfASilentKeySetIsAnswered503(t *testing.T) {
 	requireABudget503(t, fake, arrival, answered, "a projected token whose key set never answers")
 }
 
-// Discovery and the key read each finish inside their own bounds, 3 s and 7 s, but one after the
-// other they reach the 10 s the server gives a route to write its answer: the request must not wait
-// for both. Its check ends at identityBudget, which is under that write deadline, with the 503, and
-// the key read it started carries on in the background: every later request joins that one read
-// rather than starting its own, and the set it reads is kept, so once a request is admitted the
-// next one is answered with no read of its own and no time passing. The issuer holds each answer
-// until the test lets it go at its latency on the auth's fake clock, where every budget runs too.
 func TestAProjectedTokenOfASlowIssuerIsAnsweredWithinTheWriteDeadline(t *testing.T) {
 	t.Parallel()
 	const discoveryLatency, keysLatency = 3 * time.Second, 7 * time.Second
@@ -197,9 +163,6 @@ func TestAProjectedTokenOfASlowIssuerIsAnsweredWithinTheWriteDeadline(t *testing
 	awaitReads(t, "the first request's key-set read, once discovery answered", issuer.JWKSFetches, 1)
 	requireABudget503(t, fake, start, first, "a projected token of an issuer 3 s slow to discover and 7 s slow to give its keys")
 
-	// The key read the first request started is still under way. A request until it lands joins it,
-	// cut at its own budget, or admitted when the read lands inside that budget, and none starts a
-	// read of its own.
 	requireABudget503(t, fake, fake.Now(), server.send(t, token), "a projected token while the first request's key read is under way")
 	admitted := server.send(t, token)
 	fake.AwaitArmed(t, "the identity budget of the request the key read lands for", 1)
@@ -219,12 +182,6 @@ func TestAProjectedTokenOfASlowIssuerIsAnsweredWithinTheWriteDeadline(t *testing
 	}
 }
 
-// During a key rotation: key A is cached, the issuer publishes key B, and its key set has become
-// slow: the issuer holds every read until the test lets it go, past two budgets on the auth's fake
-// clock. The first token signed by B opens the miss window and starts the read that would find B,
-// and is answered 503 at identityBudget. A second B token while that read is still under way joins
-// it, and is answered 503 at its own budget too, never the 401 of a signature no published key
-// makes: no read has said whether B is published. Once the read lands, a B token is admitted.
 func TestANewKeyIDDuringASlowReadIsAnswered503(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
@@ -249,20 +206,12 @@ func TestANewKeyIDDuringASlowReadIsAnswered503(t *testing.T) {
 	if fetches := issuer.JWKSFetches(); fetches != 2 {
 		t.Fatalf("the key set was read %d times, want 2: the cached set's read and the one the first B token started, which the second joined", fetches)
 	}
-	// The token below may arrive before the released read lands, and joins it then (oidc's
-	// settleMiss), or after, when the landed set answers it: either way, 204.
 	releaseKeys()
 	if got := testwait.Receive(t, "the answer to a token signed by B once the read is let go", server.send(t, tokenB)); got.err != nil || got.status != http.StatusNoContent {
 		t.Fatalf("a token signed by B once the read that finds B is let go: %+v; want 204", got)
 	}
 }
 
-// requireABudget503 holds one request, sent with fake standing at arrival, to identityBudget armed
-// on fake, the auth's clock: the request arms its budget as it arrives; at arrival +
-// identityBudget less a nanosecond it is not answered and its budget is all that is pending; and
-// once the fake reaches arrival + identityBudget the budget has ended and the answer is a 503 with
-// Retry-After: 1. A budget armed later than that, or never ended, fails it naming the missing 503;
-// one armed sooner fails it naming the early end. what names the request in a failure.
 func requireABudget503(t *testing.T, fake *clocktest.Fake, arrival time.Time, answered <-chan serverAnswer, what string) {
 	t.Helper()
 	end := arrival.Add(identityBudget)
@@ -286,8 +235,6 @@ func requireABudget503(t *testing.T, fake *clocktest.Fake, arrival time.Time, an
 	}
 }
 
-// awaitReads waits until count, a stand-in issuer's count of the reads it was asked for, reaches
-// n: the read what names is under way.
 func awaitReads(t *testing.T, what string, count func() int, n int) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
@@ -296,23 +243,17 @@ func awaitReads(t *testing.T, what string, count func() int, n int) {
 	})
 }
 
-// serverAnswer is what a request sent through the listener's server got: its status and
-// Retry-After, or the error of a request that got no answer.
 type serverAnswer struct {
 	status     int
 	retryAfter string
 	err        error
 }
 
-// throughTheServer is the listener's real server (newHTTPServer) over apiAuth, with a route behind
-// it that answers 204, on a loopback port of its own.
 type throughTheServer struct {
 	server *http.Server
 	url    string
 }
 
-// serveThroughTheServer serves apiAuth with auth on the listener's real server until the test
-// ends.
 func serveThroughTheServer(t *testing.T, auth listenerAPIAuth) *throughTheServer {
 	t.Helper()
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
@@ -326,8 +267,6 @@ func serveThroughTheServer(t *testing.T, auth listenerAPIAuth) *throughTheServer
 	return &throughTheServer{server: server, url: "http://" + ln.Addr().String() + "/v1/sessions"}
 }
 
-// send sends GET /v1/sessions with bearer on a goroutine of its own, on the test's context
-// (testwait.Context), and answers the channel its answer comes on.
 func (s *throughTheServer) send(t *testing.T, bearer string) <-chan serverAnswer {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, s.url, nil)
@@ -348,8 +287,6 @@ func (s *throughTheServer) send(t *testing.T, bearer string) <-chan serverAnswer
 	return answered
 }
 
-// silentIssuer is the URL of a server that accepts every connection and never answers, held open
-// until the test ends, and a channel that is closed once it has accepted its first connection.
 func silentIssuer(t *testing.T) (string, <-chan struct{}) {
 	t.Helper()
 	silent, err := net.Listen("tcp", "127.0.0.1:0")
@@ -383,11 +320,6 @@ func silentIssuer(t *testing.T) (string, <-chan struct{}) {
 	return "http://" + silent.Addr().String(), accepted
 }
 
-// unsignedToken is a JWT-shaped token naming issuer, the listener's test audience, a subject and
-// an hour's expiry, with kid in its header when kid is not empty, signed by nothing: enough to
-// reach an identity branch, and to be classified there as a token the issuer could not be read
-// for (oidc.ErrIssuerUnavailable) rather than refused for its claims. Its expiry is read on the
-// machine's clock, the one the verifier checks exp on.
 func unsignedToken(issuer, kid string) string {
 	encode := base64.RawURLEncoding.EncodeToString
 	header := `{"alg":"RS256","typ":"JWT"}`

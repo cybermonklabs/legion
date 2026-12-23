@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// rowProfile stands in for the claim_launches row of every generation of the controller under a
-// runtime that keeps no record of its own (tmux): it names held, "" for a row that names none, and
-// counts its reads.
 func rowProfile(held string, reads *int) func(context.Context, claim.Token, uint64) (string, error) {
 	return func(context.Context, claim.Token, uint64) (string, error) {
 		*reads++

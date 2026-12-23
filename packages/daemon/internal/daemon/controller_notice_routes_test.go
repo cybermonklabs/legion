@@ -25,19 +25,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 )
 
-// daemonNoticeFixture is the path of a published controller notice golden from this package's
-// directory: packages/contracts/fixtures/daemon-notice, which pi-envoy's tests read, so the
-// controller's plugin and the daemon check one text.
 func daemonNoticeFixture(name string) string {
 	return filepath.Join("..", "..", "..", "contracts", "fixtures", "daemon-notice", name)
 }
 
-// daemonNoticeRewrite is the command that writes the published controller notice goldens again.
 const daemonNoticeRewrite = "LEGION_TEST_PG_DSN=... go test ./internal/daemon/ -run 'AControllerNoticeIsPublishedWith' -update"
 
-// routedOutbox is an outbox over a store with a registered controller whose session holds the
-// controller's role live, so a notice that goes to the controller is published, and whose log is
-// written to logged as JSON.
 func routedOutbox(t *testing.T, logged *bytes.Buffer, now func() time.Time) (*outbox, *controllerRoleListener) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -51,7 +44,6 @@ func routedOutbox(t *testing.T, logged *bytes.Buffer, now func() time.Time) (*ou
 	return runner, listener
 }
 
-// alertLines are the alert lines among the JSON log entries of logged.
 func alertLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
 	t.Helper()
 	return slices.DeleteFunc(loggedMessages(t, logged.String(), alertline.Message), func(entry map[string]any) bool {
@@ -114,7 +106,6 @@ func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.
 	}
 }
 
-// alertKinds are a controller notice of each alert kind (record.ClassAlert), as its row carries it.
 var alertKinds = []record.ControllerNotice{
 	{Kind: record.ClaimWriteRefusedNotice, Role: claim.RoleImplementer, Reason: "the store refused the write of the implementer's claim"},
 	{Kind: "session-store-fault", Role: claim.RoleImplementer, Phase: phase.Implementing, Reason: "the session store could not be asked"},

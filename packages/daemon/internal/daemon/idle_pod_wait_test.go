@@ -12,18 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// startWaitsForPod queues a start of role on the rig's issue as a try of the outbox leaves it when
-// the issue's pod was built before role (the outbox's roleWaitsForItsPod): its awaits_pod_since is
-// the moment that try ended (record.Store.RetryOutbox), its last error begins with
-// pods.StartWaitsForPodPrefix, and it is due again in an hour.
 func (r *idleRig) startWaitsForPod(t *testing.T, role claim.Role) {
 	t.Helper()
 	r.startWaitsForPodClaim(t, role, "")
 }
 
-// startWaitsForPodClaim is startWaitsForPod for a start whose row names the claim named, "" for
-// none. A named claim runs in its own slot (claim.Token.Slot), which can be no role's
-// (`implementer-2`).
 func (r *idleRig) startWaitsForPodClaim(t *testing.T, role claim.Role, named claim.Token) {
 	t.Helper()
 	if _, err := r.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, awaits_pod_since)
@@ -36,7 +29,6 @@ func (r *idleRig) startWaitsForPodClaim(t *testing.T, role claim.Role, named cla
 	}
 }
 
-// podWaitHeldNotices are the reasons of the pod-wait-held controller notices queued for issue.
 func podWaitHeldNotices(t *testing.T, r *idleRig) []string {
 	t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select coalesce(payload->>'reason', '') from outbox
@@ -176,12 +168,9 @@ func TestAnUnownedPodWaitNoticeNamesNoUnreadCause(t *testing.T) {
 	const pod = "pod-1"
 	const unread = "without a slot or a role this start needs"
 	for _, tc := range []struct {
-		name string
-		// pod is the pod the rig's runtime says the issue's Sandbox holds, "" for none it names, and
-		// lacks what it reads that pod as lacking.
-		pod   string
-		lacks map[claim.Role]string
-		// second queues a start of the second implementer, `implementer-2`, before the checker's.
+		name      string
+		pod       string
+		lacks     map[claim.Role]string
 		second    bool
 		want, not []string
 	}{
@@ -246,10 +235,8 @@ func TestAnUnownedPodWaitNoticeWordsEachWaitAsTheRuntimeReadsThePod(t *testing.T
 		role  claim.Role
 	}
 	for _, tc := range []struct {
-		name string
-		// lacks is what the rig's runtime reads the pod as lacking.
-		lacks map[claim.Role]string
-		// starts wait in this order; an empty agent is the role's own.
+		name      string
+		lacks     map[claim.Role]string
 		starts    []start
 		want, not []string
 	}{
@@ -301,9 +288,6 @@ func TestAnUnownedPodWaitNoticeWordsEachWaitAsTheRuntimeReadsThePod(t *testing.T
 	}
 }
 
-// refusePodHolds has pool's database refuse every new hold streak (pod_holds), as a store that
-// fails the write does, until the func it answers lifts the refusal. pool must be a database of the
-// test's own (isolatedOutboxPool), since the trigger stays on it.
 func refusePodHolds(t *testing.T, pool *store.Pool) (lift func()) {
 	t.Helper()
 	ctx := context.Background()

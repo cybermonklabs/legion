@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// aliveObservation is the runtime's sweep finding the claim's process running, as the daemon
-// posts it.
 func aliveObservation(m *supervise.Machine) supervise.RuntimeObservation {
 	return supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Alive, At: time.Now()}}
 }
@@ -35,10 +33,7 @@ func TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// end is what ends the implementer's turn once its agent stops streaming, posted through
-		// the supervisor's own feed, which is where the worker stream and the runtime's sweep post
-		// their events.
-		end func(implementer claim.Token, writing *supervise.Machine) supervise.Event
+		end  func(implementer claim.Token, writing *supervise.Machine) supervise.Event
 	}{
 		{name: "by the agent's own end of it", end: func(implementer claim.Token, _ *supervise.Machine) supervise.Event {
 			return supervise.StreamTurnEnd{Claim: implementer}
@@ -49,7 +44,6 @@ func TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newIssueRig(t)
-			// The issue is in the implementing phase until the implementer's own turn finishes it.
 			var implementing atomic.Bool
 			implementing.Store(true)
 			rig.sup.deps.StepStands = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (bool, error) {
@@ -60,8 +54,6 @@ func TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay(t *testing.T) {
 			testerConn := fake.NewConn()
 			tester, waiting := rig.ready(claim.RoleTester, testerConn)
 
-			// A turn of the agent's own starts before the prompt reaches it, and Oh My Pi answers
-			// the prompt busy.
 			implementerConn.FailPrompt(keptBusy)
 			implementerConn.SetStreaming(true)
 			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement the plan", ID: "outbox:1",
@@ -72,7 +64,6 @@ func TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay(t *testing.T) {
 			if view := writing.View(); view.State != supervise.StateWorking {
 				t.Fatalf("the implementer is %s after its agent answered busy, want it working", view.State)
 			}
-			// In that turn the implementer finishes its phase, and the issue moves on to testing.
 			implementing.Store(false)
 
 			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
@@ -84,7 +75,6 @@ func TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay(t *testing.T) {
 				t.Fatalf("the tester was prompted %+v while the implementer's busy turn ran, want its own task at once, once", prompts)
 			}
 
-			// A sweep that finds the implementer's agent still streaming ends nothing.
 			if err := writing.Handle(rig.ctx, aliveObservation(writing)); err != nil {
 				t.Fatalf("the sweep over the streaming implementer: %v", err)
 			}
@@ -97,7 +87,6 @@ func TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsEitherWay(t *testing.T) {
 			testwait.Eventually(t, "the implementer to be idle once its turn ended", func() bool {
 				return writing.View().State == supervise.StateIdle
 			})
-			// A send the turn's end made would run on the machine's send goroutine: wait for it.
 			testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
 			if sent := implementerConn.Prompts(); len(sent) != 1 {
 				t.Fatalf("the implementer was sent %+v, want the one send its agent answered busy and no resend for the finished phase", sent)
@@ -151,8 +140,6 @@ func TestABusyRecordedClaimIsNotBackstopped(t *testing.T) {
 		t.Fatalf("the stored step reads %v after the busy answer, want the start of the turn it recorded", last)
 	}
 
-	// The sweep reads the claims as the store holds them, and as a sweep that read them before the
-	// record's step was written holds them.
 	rig.sweep([]supervise.Claim{stored})
 	rig.sweep([]supervise.Claim{held})
 	rig.settled(idle)
@@ -189,10 +176,6 @@ func TestABusyRecordedClaimIsNotReleasedAsIdle(t *testing.T) {
 		t.Fatalf("the rule holds the rig's quiet pod for %s, want it released: the hold below means nothing otherwise", decision.Hold)
 	}
 
-	// The daemon's sweep finds the idle implementer's process alive and sends it its phase's task,
-	// and Oh My Pi answers the send busy. Neither that record nor the pass after it queues a row:
-	// the implementer holds its role idle and working alike, so the record changes no role holder,
-	// and the pass holds the pod.
 	conn := fake.NewConn()
 	conn.FailPrompt(keptBusy)
 	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, conn)

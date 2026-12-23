@@ -38,8 +38,8 @@ var helperChildVariables = []string{
 // in helperChildVariables.
 var mainHelpers = map[string]func(){mainHelperProbeEnv: mainHelperProbe}
 
-// mainHelperProbeEnv marks the copy TestACopyStartedAsAMainHelperRunsAsTheHelper starts, which
-// TestMain runs as mainHelperProbe; mainHelperProbeLine is all that helper prints.
+// mainHelperProbeEnv marks a copy TestMain runs as mainHelperProbe; mainHelperProbeLine is all
+// that helper prints.
 const (
 	mainHelperProbeEnv  = "LEGION_LAUNCHER_TEST_MAIN_HELPER_PROBE"
 	mainHelperProbeLine = "the main helper probe ran\n"
@@ -85,8 +85,7 @@ var runWithSandboxScratch func() error
 //
 // Only TestMain makes a helper of a copy a test starts, a mainHelpers helper or the shim stand-in:
 // in a build of these tests without it, such a copy runs the tests, each of which starts copies
-// that run them again. Each test that starts such a copy asks helperCopyRefusal first, and
-// TestACopyStartedAsAMainHelperRunsAsTheHelper fails in such a build by name.
+// that run them again. Each test that starts such a copy asks helperCopyRefusal first.
 func TestMain(m *testing.M) {
 	if err := os.Setenv("GORACE", childRaceOptions(os.Getenv("GORACE"))); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)

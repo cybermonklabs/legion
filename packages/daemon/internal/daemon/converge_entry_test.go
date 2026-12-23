@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// sweptStart is one supervise start row the entry sweep left: its id, which a second run writing
-// the row again would change (record.Store.EnqueueStart writes a replacement as a row of its
-// own), with the role it starts, the task it carries and the entry that task is of.
 type sweptStart struct {
 	id    int64
 	role  claim.Role
@@ -31,7 +28,6 @@ type sweptStart struct {
 	entry int64
 }
 
-// sweptStarts is every supervise start row of issue, oldest first.
 func sweptStarts(t *testing.T, pool *store.Pool, issue string) []sweptStart {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, coalesce(payload->>'role', ''), coalesce(payload->>'task', ''),
@@ -130,14 +126,6 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 		return n
 	}
 
-	// The sweep loop runs on one hold mark, as workflowRuntime.run starts it
-	// (pg.Worker(running, pg.ClassSupervise)), and every sweep the loop applies reuses that mark, one
-	// after another on the loop's goroutine, so the pool's guard sees each sweep as it does in
-	// production: on an unmarked context the guard refuses nothing, so a sweep that asked the pool
-	// for a second connection while it held one would pass this test and be refused in production
-	// (INFRA-3169). The sweeps driven by hand below take a fresh mark each, which the guard reads
-	// the same way: a sweep gives back every connection it took before it returns, so the loop's one
-	// mark is clear whenever its next sweep begins.
 	sweeping, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
@@ -145,9 +133,6 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 	first := sweptStarts(t, pool, member.Key)[0]
 	stop()
 	testwait.Receive(t, "the entry sweep loop to return after its cancel", done)
-	// The ticker is stopped and the sweeps that follow are driven by hand, since the gate answers
-	// that nothing is owed once the tick above sent the work: what a later sweep does is read
-	// from these three calls rather than from a period that now applies nothing.
 	applied := swept()
 	for i := range 3 {
 		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i+1)*time.Second))
@@ -236,7 +221,6 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: member.Key, Role: claim.RoleTester, Claim: token}); err != nil {
 			return err
 		}
-		// The tester's claim holds the entry its run names: nothing of this project is behind.
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
 			values ($1, $2, $3, $4, 'tester', 1, 'ses', '/sessions/ses.jsonl', 'idle', 1, 0, 0, 0, 0, $5)`,
@@ -263,7 +247,6 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 		return n
 	}
 
-	// On a hold mark of its own, as the sweep runs in production (the first test of this file).
 	for i := range 3 {
 		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i)*time.Second))
 	}
@@ -360,8 +343,6 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 	}); err != nil {
 		t.Fatalf("seed the member with a past role behind its entry: %v", err)
 	}
-	// The implementer is the past role: the member is in testing, so no pass reads this run of
-	// the implementer's step, which raised an entry above the one the implementer's claim was given.
 	seedEntryRun(t, pool, member.Key, claim.RoleImplementer, record.RunEntry{Entry: 3,
 		Task: "Implement the member. Issue: " + member.Key + ". Phase: implementing."}, time.Time{})
 	held(implementer, claim.RoleImplementer, supervise.StateRetired, 1)
@@ -384,7 +365,6 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 		return n
 	}
 
-	// On a hold mark of its own, as the sweep runs in production (the first test of this file).
 	for i := range 3 {
 		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i)*time.Second))
 	}

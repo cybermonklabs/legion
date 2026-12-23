@@ -22,8 +22,6 @@ import (
 func TestABootOverALiveTreePublishesItsBootEventWithNoErrorLine(t *testing.T) {
 	var logged syncBuffer
 	_, d, _ := bootOverALiveTree(t, "acme/widgets", &workflowTokenRecorder{}, repositoriesGitHub(t), slog.New(slog.NewJSONHandler(&logged, nil)))
-	// A pool, as the daemon opens its store: the DSN a test is given may carry pgxpool's keys
-	// (pool_max_conns), which a bare pgx.Connect sends to the server as settings it refuses.
 	pool, err := pgxpool.New(context.Background(), d.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)

@@ -1,9 +1,3 @@
-// requester_rule_e2e_test.go is INFRA-1417's production-like proof: the REAL compiled broker
-// binary and the REAL compiled agent-secrets client, driven over sockets against a real Postgres,
-// with the requesters tag deciding every answer. Nothing here is a unit test — the binaries are
-// the ones cmd/cipherd and cmd/cipher build, the schema is a fresh one on the test server,
-// the policy comes from a memory store file the broker reads off disk, and every refusal is read
-// off the client's own output rather than out of the broker's internals.
 package main
 
 import (

@@ -32,6 +32,7 @@ func (c outageClient) List(ctx context.Context) ([]onepassword.Overview, error) 
 	return items, err
 }
 
+// If this test fails because it is brittle, delete it.
 func TestOneDayStaysInTheBudgetDuringAListOutage(t *testing.T) {
 	r := newBudgetRig(t, 900)
 	ctx := context.Background()

@@ -4412,18 +4412,6 @@
       "uncached_seconds": 94.1,
       "uncached_runs": ["50592398535", "50601219288"]
     },
-    "//packages/pi-legion:bun_test_score": {
-      "uncached_seconds": 43.8,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//packages/pi-legion:bun_test_skills_guard": {
-      "uncached_seconds": 3.2,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//packages/pi-legion:dispatch_stack_rows_check_test": {
-      "uncached_seconds": 5.7,
-      "uncached_runs": ["50592398535"]
-    },
     "//packages/pi-legion:gofmt_skill_scenarios": {
       "uncached_seconds": 0.4,
       "uncached_runs": ["50592398535"]

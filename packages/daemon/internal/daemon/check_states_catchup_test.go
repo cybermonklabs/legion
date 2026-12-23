@@ -32,10 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The heads the state events of these tests name, each a full commit id, as a check.state_changed
-// event names its head (statesHeadSHA256 a SHA-256 repository's, 64 lowercase hex digits, as GitHub
-// names a pull request's head there); and the migrations whose complete rollback SQL the rollback
-// test reads through wayBackOf.
 const (
 	statesHeadOne    = "1111111111111111111111111111111111111111"
 	statesHeadTwo    = "2222222222222222222222222222222222222222"
@@ -46,11 +42,6 @@ const (
 	checkStatesCursorMigrationFile = "internal/store/migrations/20261207134403_check_states_seq.up.sql"
 )
 
-// stateLogs is the stand-in Dispatch of the boot's catch-up (awaitingDispatch) holding one event
-// log for each issue: EventsPage serves the whole of key's own log past after, as Dispatch's events
-// route serves a log shorter than a page, saying the log holds no more; records each read as
-// key>after, under mu, since the catch-up reads several issues side by side; and answers a key of
-// refused with that status, as Dispatch answers a refusal.
 type stateLogs struct {
 	awaitingDispatch
 	logs    map[string][]json.RawMessage
@@ -82,7 +73,6 @@ func (d *stateLogs) EventsPage(_ context.Context, key string, after int64) (disp
 	return page, nil
 }
 
-// readsOf is every read of key's event log the stand-in answered, by the sequence it was read after.
 func (d *stateLogs) readsOf(key string) []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -95,11 +85,6 @@ func (d *stateLogs) readsOf(key string) []string {
 	return reads
 }
 
-// passedAt is the event of issue's Dispatch event log at seq that says check reads yes from the
-// tester at head of acme/widgets, the head's set of checks being checks: the check form of
-// packages/contracts/fixtures/dispatch-events/check-state-changed.json, which Envoy's golden writes
-// from the payload Dispatch publishes, with those fields written over it, wrapped as Dispatch's
-// event log serves an event, under the Dispatch event id 5000+seq.
 func passedAt(t *testing.T, issue string, seq int64, head, check string, checks ...string) json.RawMessage {
 	t.Helper()
 	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-events", "check-state-changed.json"))
@@ -127,10 +112,6 @@ func passedAt(t *testing.T, issue string, seq int64, head, check string, checks 
 	return event
 }
 
-// checkStatesRig is the daemon's workflow runtime over a fresh store of project ACME, against
-// client, as the boot's catch-up of check states runs on it: the records scoped to the project
-// (projectRecords), as the boot reads them, and the workflow's engine as the handler that holds a
-// state.
 func checkStatesRig(t *testing.T, client dispatch.Client) (*store.Pool, *workflowRuntime) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -141,19 +122,16 @@ func checkStatesRig(t *testing.T, client dispatch.Client) (*store.Pool, *workflo
 		catchUpRetryDelay: time.Millisecond}
 }
 
-// acmeIssue is key, a root of project ACME standing in at with status, of generation 1.
 func acmeIssue(key string, at phase.Phase, status string) record.Issue {
 	return record.Issue{Key: key, Tree: key, Project: "ACME", Title: key, Phase: at, Generation: 1, Status: status, Rank: "A",
 		HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", LastDispatchSeq: 1}
 }
 
-// seedCheckStateIssue writes the issue and the task/run rows that put it at its requested phase.
 func seedCheckStateIssue(ctx context.Context, tx pgx.Tx, records *record.Postgres, issue record.Issue) error {
 	_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
 	return err
 }
 
-// textRows is every row query answers over pool, each as the text of its one column.
 func textRows(t *testing.T, pool *store.Pool, query string, args ...any) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), query, args...)
@@ -167,21 +145,16 @@ func textRows(t *testing.T, pool *store.Pool, query string, args ...any) []strin
 	return texts
 }
 
-// heldStatesQuery reads each check and its state the store holds of the issue $1 at the head $2,
-// by check; statesCursorQuery reads the issue $1's cursor of the boot's catch-up of check states,
-// issues.check_states_seq.
 const (
 	heldStatesQuery   = `select check_id || '=' || state from check_states where issue = $1 and head = $2 order by check_id`
 	statesCursorQuery = `select check_states_seq from issues where key = $1`
 )
 
-// heldStates is each check and its state the store holds of key at head, by check.
 func heldStates(t *testing.T, pool *store.Pool, key, head string) []string {
 	t.Helper()
 	return textRows(t, pool, heldStatesQuery, key, head)
 }
 
-// statesCursor is key's cursor of the boot's catch-up of check states, issues.check_states_seq.
 func statesCursor(t *testing.T, pool *store.Pool, key string) int64 {
 	t.Helper()
 	var cursor int64
@@ -191,8 +164,6 @@ func statesCursor(t *testing.T, pool *store.Pool, key string) int64 {
 	return cursor
 }
 
-// statesOf is heldStates and statesCursor of key read on ctx, with the error either read met, for a
-// reader off the test's goroutine, which may not end the test itself.
 func statesOf(ctx context.Context, pool *store.Pool, key, head string) ([]string, int64, error) {
 	rows, err := pool.Query(ctx, heldStatesQuery, key, head)
 	if err != nil {
@@ -223,16 +194,11 @@ func statesOf(ctx context.Context, pool *store.Pool, key, head string) ([]string
 func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	t.Parallel()
 	board := newLiveDispatch(t, "ACME")
-	// The board lists the issues it holds: the boot lingers closed every recorded issue Dispatch's
-	// listing does not name.
 	board.lists = true
 	cfg := workflowConfigOn(t, workflowNATS(t), func(*testing.T, string) string { return board.url })
 	cfg.Project, cfg.Projects = "ACME", map[string]config.Project{"ACME": {}}
 	pool, _ := checkStatesRig(t, nil)
 	cfg.PostgresDSN = pool.Config().ConnString()
-	// Each issue stands in its phase with the status that phase shows, on the record and on the
-	// board alike, so the boot's listing moves none of them; each in work holds its admission slot
-	// and its tree's open lifecycle, as an admitted root does, so the boot releases neither.
 	stands := func(key string, at phase.Phase) record.Issue {
 		issue := acmeIssue(key, at, workflow.PhaseStatus(at))
 		issue.DispatchStatus = issue.Status
@@ -301,7 +267,6 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	}
 }
 
-// failingState fails the state event of check, as a handler that refuses one event would.
 type failingState struct{ check string }
 
 func (f failingState) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -379,14 +344,6 @@ func TestTheCheckStatesCatchUpHoldsAStateAtAHeadOfASHA256Repository(t *testing.T
 	}
 }
 
-// heldApplication is a handler of the boot's catch-up of check states that lets the first per
-// applications of each attempt through and holds the next one until that attempt's deadline
-// passes, as a page whose applications take longer than its deadline: readWithRetries gives each
-// attempt a deadline of its own, which tells the attempts apart. It holds in its read before the
-// fact's transaction (intake.Reader), which ApplyFact makes for an event it applied before too,
-// as it opens a transaction for it, so a retry that applied the page's events again from its start
-// would be held at the same event. At each hold it reads the states issue holds at head and its
-// durable cursor (seen).
 type heldApplication struct {
 	pool        *store.Pool
 	issue, head string
@@ -439,8 +396,6 @@ func TestTheCheckStatesCatchUpReadsOnFromTheLastEventAnAttemptApplied(t *testing
 	})
 	held := &heldApplication{pool: pool, issue: "ACME-1", head: statesHeadOne, per: 2}
 	w.handlers = append([]intake.Handler{held}, w.handlers...)
-	// The deadline of each attempt is the hold's only wait: the two applications let through and
-	// the page's read end well inside it, also under a loaded suite.
 	w.catchUpRootTimeout = 3 * time.Second
 
 	for attempt := 1; ; attempt++ {
@@ -501,8 +456,6 @@ func TestTheCheckStatesCatchUpWritesThePageCursorAnAttemptLost(t *testing.T) {
 			t.Fatalf("have the store hold the write of cursor 12 once: %s: %v", statement, err)
 		}
 	}
-	// The deadline of each attempt is shorter than the held write and longer than the rest of the
-	// page, also under a loaded suite.
 	w.catchUpRootTimeout = 3 * time.Second
 
 	var failed []string
@@ -531,12 +484,6 @@ func TestTheCheckStatesCatchUpWritesThePageCursorAnAttemptLost(t *testing.T) {
 	}
 }
 
-// The layout of the page rows' log of ACME-1 (pagedStatesLog): statesPage is how many events of an
-// issue's log the daemon's Dispatch client asks for a page (dispatch's eventPageLimit), and it reads
-// a page that many long as one the log may go on past (dispatch.EventPage's More); the log's first
-// event is at statesLogFirst, so its first page ends at pageOneEnd. stallBound is how many times
-// the rows' stand-in holds the read of the page after it (stallingLog): the rows' bound on the
-// attempts of the boot's catch-up.
 const (
 	statesPage     = 200
 	statesLogFirst = 10
@@ -544,12 +491,6 @@ const (
 	stallBound     = 3
 )
 
-// pagedStatesLog is ACME-1's event log of the page rows, two full pages of statesPage events from
-// statesLogFirst and a third of one: a state event at statesHeadOne for each of k1 to k5, each
-// naming the five as the head's set, k1 and k2 opening the first page, at 10 and 11, k3 and k4 the
-// second, at 210 and 211, and k5 alone on the third, at 410. The rest of each full page is
-// comments, which the catch-up passes over before it decodes an event. k1 is the log's first
-// event, so a read from the cursor just below it, 9, serves the same first page as a read from 0.
 func pagedStatesLog(t *testing.T) []json.RawMessage {
 	t.Helper()
 	checks := []string{"k1", "k2", "k3", "k4", "k5"}
@@ -565,11 +506,6 @@ func pagedStatesLog(t *testing.T) []json.RawMessage {
 	return log
 }
 
-// stallSeen is what the daemon held at one hold of ACME-1's page two (stallingLog): the reads of
-// ACME-1's log up to that one, the states ACME-1 held at statesHeadOne and its durable cursor, and
-// how many pulls of each durable consumer of the notification stream waited at JetStream, which a
-// consumer the daemon's intake runs keeps above none and one it opened and does not run yet keeps
-// at none (intake.Consumers.Run). err is the read of them that failed.
 type stallSeen struct {
 	reads  []string
 	states []string
@@ -578,22 +514,13 @@ type stallSeen struct {
 	err    error
 }
 
-// stallingLog is the page rows' stand-in for Dispatch. board, the stand-in the boot tests read,
-// answers every call, ACME-1's log among them (pagedStatesLog, a page of the asked limit at a time);
-// in front of it, the read of ACME-1's log after pageOneEnd is held until the read's own deadline
-// passes, as a page Dispatch does not serve in time, whenever the read just before it served the
-// first page. So a retry that reads on after the page it kept is served at once, and one that
-// reads the first page again is held again. It holds no more than stallBound reads, and none once
-// disarmed, so a boot that would retry for ever still ends. At each hold it reads what the daemon
-// holds (seen) before it waits, and it records every read of ACME-1's log as ACME-1>after.
 type stallingLog struct {
 	t     *testing.T
 	board *liveDispatch
 	seen  func(ctx context.Context, reads []string) stallSeen
 
-	mu    sync.Mutex
-	armed bool
-	// pageOne is whether the read before served the first page.
+	mu      sync.Mutex
+	armed   bool
 	pageOne bool
 	reads   []string
 	stalls  []stallSeen
@@ -629,23 +556,18 @@ func (s *stallingLog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// held is what the daemon held at each hold the stand-in made, and every read of ACME-1's log it
-// was asked, in order.
 func (s *stallingLog) held() ([]stallSeen, []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.stalls), slices.Clone(s.reads)
 }
 
-// disarm has the stand-in serve every later read at once, as a Dispatch that answers in time.
 func (s *stallingLog) disarm() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.armed = false
 }
 
-// pullsWaiting is how many pulls of each durable consumer of the notification stream wait at
-// JetStream, by the consumer's name.
 func pullsWaiting(ctx context.Context, js jetstream.JetStream) (map[string]int, error) {
 	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
 	if err != nil {
@@ -659,12 +581,6 @@ func pullsWaiting(ctx context.Context, js jetstream.JetStream) (map[string]int, 
 	return pulls, listed.Err()
 }
 
-// stalledPagesRig is a page row's daemon of project ACME, which the row boots (boot), over a store
-// of its own, the NATS server js reads, and the stand-in log in front of the board the boot tests
-// read (liveDispatch), whose log of ACME-1 is pagedStatesLog. ACME-1 stands in testing, on the
-// record and on the board alike, with its admission slot and its tree's open lifecycle, as
-// TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed stands its issues, so the boot's listing
-// moves it nowhere and releases nothing.
 type stalledPagesRig struct {
 	t    *testing.T
 	pool *store.Pool
@@ -676,8 +592,6 @@ type stalledPagesRig struct {
 func newStalledPagesRig(t *testing.T) *stalledPagesRig {
 	t.Helper()
 	board := newLiveDispatch(t, "ACME")
-	// The board lists the issues it holds: the boot lingers closed every recorded issue Dispatch's
-	// listing does not name.
 	board.lists = true
 	board.logEvents("ACME-1", pagedStatesLog(t)...)
 	r := &stalledPagesRig{t: t, pool: isolatedOutboxPool(t)}
@@ -689,9 +603,6 @@ func newStalledPagesRig(t *testing.T) *stalledPagesRig {
 	r.cfg = workflowConfigOn(t, natsURL, func(*testing.T, string) string { return server.URL })
 	r.cfg.Project, r.cfg.Projects = "ACME", map[string]config.Project{"ACME": {}}
 	r.cfg.PostgresDSN = r.pool.Config().ConnString()
-	// Dispatch lists an issue at its log's last sequence, and the record stands there too, so the
-	// boot's listing finds ACME-1 caught up on its own facts and shows its log past every cursor
-	// the rows leave.
 	last := int64(statesLogFirst + 2*statesPage)
 	issue := acmeIssue("ACME-1", phase.Testing, workflow.PhaseStatus(phase.Testing))
 	issue.DispatchStatus, issue.LastDispatchSeq = issue.Status, last
@@ -709,10 +620,6 @@ func newStalledPagesRig(t *testing.T) *stalledPagesRig {
 	return r
 }
 
-// boot boots the rig's daemon, as the boot test above boots its own, and returns once it serves,
-// its boot ended. Each page the catch-up reads has a deadline of 3 s (catchUpRootTimeout): the held
-// page's only wait, which each other page, two facts applied and comments passed over, ends well
-// inside, also under a loaded suite.
 func (r *stalledPagesRig) boot() *daemon {
 	r.t.Helper()
 	o := fakeRuntime(fake.NewRuntime(), &built{})
@@ -721,7 +628,6 @@ func (r *stalledPagesRig) boot() *daemon {
 	return startDaemon(r.t, r.cfg, o)
 }
 
-// seenAt is what the daemon holds now, read off the test's goroutine (stallSeen).
 func (r *stalledPagesRig) seenAt(ctx context.Context, reads []string) stallSeen {
 	seen := stallSeen{reads: reads}
 	if seen.states, seen.cursor, seen.err = statesOf(ctx, r.pool, "ACME-1", statesHeadOne); seen.err == nil {
@@ -730,8 +636,6 @@ func (r *stalledPagesRig) seenAt(ctx context.Context, reads []string) stallSeen 
 	return seen
 }
 
-// failState has the store refuse every write of check's state, as a database that refuses a
-// fact's transaction does, so each application of check's state event fails, until lift.
 func (r *stalledPagesRig) failState(check string) (lift func()) {
 	r.t.Helper()
 	for _, statement := range []string{
@@ -752,11 +656,6 @@ func (r *stalledPagesRig) failState(check string) (lift func()) {
 	}
 }
 
-// stalledOnce is what the daemon held at the one hold of ACME-1's page two its boot met. It fails
-// the test where the boot met no hold; where it met stallBound of them, the bound on attempts, each
-// retry having read the log from the first page again, so that the boot would have run its catch-up
-// again for ever; where it met more than one and fewer than that; and where a durable consumer had
-// a pull waiting at the hold, since the daemon's consumers start only after its catch-up ends.
 func (r *stalledPagesRig) stalledOnce() stallSeen {
 	r.t.Helper()
 	stalls, reads := r.log.held()
@@ -783,8 +682,6 @@ func (r *stalledPagesRig) stalledOnce() stallSeen {
 	return stalls[0]
 }
 
-// consumersStarted waits until a pull of each of ACME's three durable consumers waits at JetStream,
-// as one does once the daemon's intake runs them, after its boot (intake.Consumers.Run).
 func (r *stalledPagesRig) consumersStarted() {
 	r.t.Helper()
 	testwait.Eventually(r.t, "a pull of each of ACME's durable consumers waiting once the boot ended", func() bool {
@@ -807,13 +704,6 @@ func (r *stalledPagesRig) consumersStarted() {
 func TestTheCheckStatesCatchUpResumesPageByPage(t *testing.T) {
 	t.Parallel()
 
-	// A page that does not answer within its deadline fails the boot's attempt, but keeps what the
-	// pages before it applied: at the hold ACME-1 holds the first page's states with its cursor at
-	// 209, that page's last sequence. The retry reads on after 209, not from the start, applies
-	// every later event, and the boot ends. Control: with the whole log read under one deadline and
-	// the cursor raised only once all of it is read, each retry starts again
-	// from the same cursor, is held at page two again and applies no later event, and the row fails
-	// at its bound on attempts.
 	t.Run("page-two-deadline", func(t *testing.T) {
 		t.Parallel()
 		r := newStalledPagesRig(t)
@@ -832,16 +722,6 @@ func TestTheCheckStatesCatchUpResumesPageByPage(t *testing.T) {
 		r.consumersStarted()
 	})
 
-	// A failed event and a missed deadline in one log. The store refuses the state of k1, the log's
-	// first event, at 10 (failState), and the read of the second page is held once until its deadline
-	// passes. At the hold the durable cursor is 9, just below the failed event, though the first page
-	// applied through 209. The retry reads on after 209, from how far the boot read the log, not from
-	// the cursor, applies every later event, and leaves the cursor at 9, so the next boot, with the
-	// store taking k1's state again, reads the failed event again and holds its state. Controls: with
-	// the durable cursor let past a failed application, the hold finds it above the failed event, and
-	// the row fails there; with how far the boot read reset on each retry, each retry reads the first
-	// page again from the cursor and is held again, the events after page one are never applied, and
-	// the row fails at its bound on attempts.
 	t.Run("floor", func(t *testing.T) {
 		t.Parallel()
 		r := newStalledPagesRig(t)
@@ -934,8 +814,6 @@ func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForwar
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		return seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Implementing, "in_progress"))
 	})
-	// k1's event reached the daemon live, under the id the live consumer applies a Dispatch event
-	// under, and the first boot's catch-up took both.
 	live, unread, err := intake.DecodeDispatchEvent("ACME", "ACME-1", client.logs["ACME-1"][0])
 	if err != nil || len(unread) != 0 {
 		t.Fatalf("decode k1's event: %v, unread %q", err, unread)
@@ -949,8 +827,6 @@ func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForwar
 	}
 	recorded := textRows(t, pool, `select source || ':' || event_id from processed_events order by 1`)
 
-	// The ways back, as an operator runs them with the daemon stopped, then the roll-forward's
-	// Migrate.
 	for _, file := range []string{checkStatesCursorMigrationFile, checkStatesMigrationFile} {
 		block := wayBackOf(t, filepath.Base(file))
 		if _, err := pool.Exec(ctx, block, pgx.QueryExecModeSimpleProtocol); err != nil {

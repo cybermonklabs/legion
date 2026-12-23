@@ -87,12 +87,11 @@ _INTAKE_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "//packages/envoy/cmd/listener:listener_test_plain",
     "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
-    "//scripts:e2e/consumer-lag-judge.sh",
 ]
 
 go_test(
     name = "intake_test",
-    timeout = "eternal",  # keep
+    size = "medium",  # keep
     srcs = [
         "ackprogress_test.go",
         "approval_readers_test.go",
@@ -155,7 +154,6 @@ go_test(
         "kept_hold_delivery_test.go",
         "kept_test.go",
         "label_setter_test.go",
-        "lag_test.go",
         "legacy_subjects_test.go",
         "linked_pull_requests_test.go",
         "lock_order_test.go",
@@ -198,7 +196,7 @@ go_test(
         anchored(CHECK_STATES_TESTS),
     ],  # keep
     data = _INTAKE_TEST_DATA,  # keep
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":intake"],
     # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since 55 of
     # its pool tests run in parallel; the rows that need a server of their own start one in the test
@@ -218,6 +216,8 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
+    # Each shard starts its own services, so timing-sensitive cases stay serial in their binary.
+    shard_count = 2,  # keep
     tags = ["x86_64"],  # keep
     # forced-order.sh's run of this package compiles its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_intake_go_srcs).

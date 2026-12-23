@@ -20,13 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// roundNewsHead is the commit the reviewer's own deciding review read in these cases
-// (record.PhaseRow.ReviewedHead): a full head, as the daemon records one.
 const roundNewsHead = "89abcdef0123456789abcdef0123456789abcdef"
 
-// wantRoundLast fails the test unless task is own (where own is not empty), a blank line, the news
-// of the spec from version 4 to 5, and then round: the sentence of the reviewer's round once, and
-// last, where the reviewer's prompt reads it.
 func wantRoundLast(t *testing.T, what, task, own, round string) {
 	t.Helper()
 	body, sentence, named := reviewround.Split(task)
@@ -183,13 +178,8 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 	}
 }
 
-// reviewStepRole is the role of the review step these cases run: a role outside Legion's six, of
-// the type review (plan.TypeReview).
 const reviewStepRole claim.Role = "critic"
 
-// reviewStep gives the critic, a role the plan defines, a named claim q with an open review-type
-// run of task a at entry 1. Its reviewed head is q's own review in that step's row's review
-// history (record.PhaseRow.Reviews); the task, entry and type belong to the stored run.
 func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 	r.t.Helper()
 	issue := r.member(reconcileRoot, "", phase.Admitted)
@@ -250,9 +240,6 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 	return token
 }
 
-// wantCommitSentenceLast fails the test unless task is own (where own is not empty) and a blank
-// line, then the news of the spec from version 4 to 5, and then sentence, the review step's one
-// sentence of its commit, once and last, where the step's prompt reads it.
 func wantCommitSentenceLast(t *testing.T, what, task, own, sentence string) {
 	t.Helper()
 	if !strings.HasSuffix(task, sentence) || strings.Count(task, reviewround.CommitLabel) != 1 {

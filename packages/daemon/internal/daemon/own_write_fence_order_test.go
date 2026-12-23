@@ -29,8 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// fenceOrderGate holds a transport at a fact of the run, never for a wall-clock interval.
-// Every caller opens its gates on return, before the calls' cleanup joins their goroutines.
 type fenceOrderGate struct {
 	reached chan struct{}
 	release chan struct{}
@@ -58,9 +56,6 @@ type fenceOrderAnswer struct {
 	err     error
 }
 
-// fenceOrderCaller holds the original route before its real keyed send and after its real
-// answer. Losing that answer leaves recovery to the actual Dispatch event, as a broken connection
-// does. The route's reservation and in-flight registration are the route's own.
 type fenceOrderCaller struct {
 	dispatch.Client
 	before, after *fenceOrderGate
@@ -84,10 +79,6 @@ func (d *fenceOrderCaller) SetStatusAtKeyed(ctx context.Context, reading dispatc
 	return written, err
 }
 
-// fenceOrderWriter holds the conflicting writer's real first reading. That reading can become
-// stale while the original status commits, without inventing a Dispatch response. After the real
-// fence commits, its next read fails at the transport: the proof stops at the fence, before the
-// conflicting writer can make an unrelated status write of its own.
 type fenceOrderWriter struct {
 	dispatch.Client
 	reading      *fenceOrderGate
@@ -129,8 +120,6 @@ func (d *fenceOrderWriter) SetAcceptanceStatus(ctx context.Context, write dispat
 	return d.Client.SetAcceptanceStatus(ctx, write)
 }
 
-// fenceOrderActive holds a daemon writer after it reserved its reading but before its actual
-// status request is sent. The outbox and acceptance paths, not the test, register that operation.
 type fenceOrderActive struct {
 	dispatch.Client
 	before  *fenceOrderGate
@@ -190,9 +179,6 @@ func (c *fenceOrderHTTP) finish(t *testing.T) *httptest.ResponseRecorder {
 	return c.answer
 }
 
-// receiveBeforeAnswer is gate's value, or the test's failure naming call's answer where the route
-// answered before it reached gate. An answer taken here is cached for the route's cleanup and put
-// back on call.done, whose one slot it emptied, for a cleanup that runs after this wait gave up.
 func receiveBeforeAnswer[G any](t *testing.T, what string, gate <-chan G, call *fenceOrderHTTP) G {
 	t.Helper()
 	type first struct {
@@ -246,7 +232,6 @@ func startFenceOrderAcceptance(t *testing.T, r *causalRig, client dispatch.Clien
 	})
 }
 
-// enqueueFenceOrderStatus uses a person's handover, whose executor can write a closed issue.
 func enqueueFenceOrderStatus(t *testing.T, r *causalRig, observed string) int64 {
 	t.Helper()
 	var id int64
@@ -271,13 +256,6 @@ func fenceOrderRequests(t *testing.T, r *causalRig) []string {
 	return requests
 }
 
-// newFenceOrderRig starts closed and merged for the outbox proof. The acceptance proof first
-// accepts a real controller request through the route and its event, and answers the delivery-rank
-// read admission asked for (ranked), so the change the request started leaves admitted for its
-// first phase as the daemon's reader would have it. It then stands that change at its owner's
-// acceptance (standAtAcceptance), at a real needs_review reading, with the request still carried. A
-// todo there reasserts status; it must not invent a second request (the causal matrix's same
-// oracle).
 func newFenceOrderRig(t *testing.T, accepting bool) *causalRig {
 	t.Helper()
 	d, client, rootSeq := causalDispatch(t)
@@ -295,7 +273,6 @@ func newFenceOrderRig(t *testing.T, accepting bool) *causalRig {
 	}
 	r.consumerApply(t, *initial.echo)
 	initial.echoApplied = true
-	// This synchronous rig has no timer to pay admission's pass before the rank read.
 	settleOwedPasses(t, r.pool, r.handlers...)
 	r.ranked()
 	r.started(mnwChild, 2, claim.RoleController)
@@ -304,12 +281,6 @@ func newFenceOrderRig(t *testing.T, accepting bool) *causalRig {
 	return r
 }
 
-// standAtAcceptance stands the child's started change at its owner's acceptance as the workflow's
-// move from reviewing leaves it: every earlier run ended and the acceptance's own run open under
-// the owning architect (startNamedStep), the plan's one task running at the acceptance step
-// (moveTask), and the issue at accepting with needs_review at sequence (putScope). A sign-off is
-// judged on the task's scope, which stands where the task's plan row puts it (record.StandingOfTask),
-// so the issue's phase column alone leaves the task at the first step its start wrote.
 func standAtAcceptance(t *testing.T, r *causalRig, sequence int64) {
 	t.Helper()
 	var accepted record.StepPlace
@@ -390,15 +361,11 @@ func standAtAcceptance(t *testing.T, r *causalRig, sequence int64) {
 	}
 }
 
-// fenceOrderChange is the accepting child's change as standAtAcceptance left it: its one task's
-// plan row and its gates, which every later point of the acceptance proof holds it to beside the
-// fixed generation, change markers and request (holds).
 type fenceOrderChange struct {
 	task  record.PlanTask
 	gates map[record.DesignStep]string
 }
 
-// acceptedChangeOf reads the task and the gates of the child's change 2.
 func acceptedChangeOf(t *testing.T, r *causalRig) fenceOrderChange {
 	t.Helper()
 	change := fenceOrderChange{gates: r.gates(mnwChild)}
@@ -413,9 +380,6 @@ func acceptedChangeOf(t *testing.T, r *causalRig) fenceOrderChange {
 	return change
 }
 
-// holds fails the test unless the child still stands on the change the controller's request
-// opened: generation 2, accepting, its first next change 2 open, the controller's one request
-// carried by 2, and its task and gates as the acceptance left them.
 func (c fenceOrderChange) holds(t *testing.T, r *causalRig, when string) {
 	t.Helper()
 	got := r.issue(mnwChild)
@@ -584,8 +548,6 @@ func runFenceOrder(t *testing.T, accepting, statusFirst bool) {
 	} else if len(statusEvents) != 0 {
 		t.Fatalf("the original request refused after the fence left status events %+v, want none", statusEvents)
 	}
-	// Deliver only what Dispatch really committed. In the first ordering the message is delivered
-	// after the accepted request exists, so this also proves it cannot finish that request.
 	for _, event := range fenceEvents {
 		if event.fact != nil {
 			r.apply("dispatch-fence", event.fact)

@@ -1,22 +1,3 @@
-/** The two sockets a layout row's page draws from beside its HTTP answers, recorded and replayed
- *  for the stubbed layout rows (`e2e/layout-rule.stub.e2e.ts`): `/ws/doc/<artifact>`, the live
- *  document a spec, a plan, a Verification document or an artifact is drawn from, and `/ws/live`,
- *  over which an agent's turns reach its live view. A HAR records no socket and
- *  `page.routeWebSocket` has no replay mode (`e2e/stub/live-frames.ts`), so this writes what the
- *  server sent beside the row's HAR, as `<row>.sockets.json`, and answers from it.
- *
- *  - `/ws/doc`: the Hocuspocus and Yjs frames of the first connection to each document, in the
- *    order they crossed. On replay each frame the page sends is answered with the server's frames
- *    that followed the page's frame of the same position in the recording. The frames name the
- *    document by the artifact id the scene replays, and the page's own frames (its state vector,
- *    its awareness) change no frame the server answered with that the page reads.
- *  - `/ws/live`: each subscription's frames, keyed by its view. A subscription carries an id the
- *    page picks (`sub`), so a replayed frame takes the id of the page's own subscription to that
- *    view, and a heartbeat is answered as the server answers it.
- *
- *  Registered on the page before its first load and after the stub fixture's own `/ws/live`
- *  answer, which it replaces for these rows: Playwright reads the last route registered first
- *  (`routeWebSocket` unshifts its handler, playwright-core 1.64.1). */
 import { readFileSync, writeFileSync } from "node:fs";
 import type { Page, TestInfo, WebSocketRoute } from "@playwright/test";
 
@@ -141,25 +122,12 @@ async function replay(page: Page, testInfo: TestInfo): Promise<void> {
   });
 }
 
-/** Routes the page's document and live sockets for one stubbed layout row: recorded against the
- *  harness in a recording run, answered from the recording otherwise. Returns what the row calls
- *  after its last read, which writes the recording in a recording run and does nothing else. */
 export async function routeLayoutSockets(page: Page, testInfo: TestInfo): Promise<() => void> {
   if (stubRecording()) return await record(page, testInfo);
   await replay(page, testInfo);
   return () => undefined;
 }
 
-/** Answers, on replay, one write the recording does not hold: the reader's read mark on an issue
- *  (`PUT /api/v1/me/issues/{key}/state`), with the server's `UserIssueState` - the fields the
- *  mark wrote over what a new reader holds. A replayed issue page sends it and the HAR holds no
- *  answer, so the stub aborted it. A read mark is a kept write
- *  (`features/writes/write-storage.ts`): the page sent it again on each load and each retry - six
- *  times in one replayed `issue-conversation` row - and each is a request under `/api/v1/me/`,
- *  which the settle wait counts as moving the Inbox number (`e2e/review-routes.ts`). One of the
- *  six, sent as the row moved to its next load, was never answered, and the wait timed out on it.
- *  Answered here, the mark lands once and nothing is sent again. A recording run reaches the
- *  server, which answers it, so this does nothing there. */
 export async function answerIssueReadMarks(page: Page): Promise<void> {
   if (stubRecording()) return;
   await page.route(/\/api\/v1\/me\/issues\/[^/]+\/state$/, async (route) => {

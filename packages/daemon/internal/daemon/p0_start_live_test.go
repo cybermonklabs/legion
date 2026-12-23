@@ -45,51 +45,28 @@ import (
 )
 
 const (
-	// p0StartCap is the regular cap this proof runs under: one ordinary root fills it, so every
-	// later start is one the cap does not count.
-	p0StartCap = 1
-	// p0StartBound is legion.yaml's admission_p0_bound this proof boots with: one P0 holder fills it.
-	p0StartBound = 1
-	// p0StartAncestor is the issue above the inherited roots in Dispatch, in another project, whose
-	// own P0 is the one Dispatch resolves them to.
-	p0StartAncestor = "OTHER-5"
-	// p0StartLine and p0HoldLine are the log lines of a P0 issue's promotion (admit's promote): its
-	// start outside the cap, and its refusal at the P0 bound.
-	p0StartLine = "admission starts a P0 issue outside the cap"
-	p0HoldLine  = "admission holds a P0 issue at the P0 bound"
-	// p0BoundOperatorRoute and p0BoundControllerRoute are the two routes that set the bound; each
-	// clears it at its own path with /clear after it.
+	p0StartCap             = 1
+	p0StartBound           = 1
+	p0StartAncestor        = "OTHER-5"
+	p0StartLine            = "admission starts a P0 issue outside the cap"
+	p0HoldLine             = "admission holds a P0 issue at the P0 bound"
 	p0BoundOperatorRoute   = "/legion/v1/operator/project/p0-bound"
 	p0BoundControllerRoute = "/legion/v1/project/p0-bound"
 )
 
-// The priorities the roots of this proof are handed to Legion at, as Dispatch serves them: an
-// ordinary root's own P2; an explicit P0, the root's own; and an inherited P0, a root with no
-// priority of its own that Dispatch resolves to P0 from p0StartAncestor, the issue above it.
 var (
 	p0StartOwnP2       = liveDispatchPriority{own: new(2), resolved: new(2)}
 	p0StartOwnP0       = liveDispatchPriority{own: new(0), resolved: new(0)}
 	p0StartInheritedP0 = liveDispatchPriority{resolved: new(0), from: p0StartAncestor}
 )
 
-// p0StartLive is one run of the proof: the booted daemon, the daemon's own log, the roots handed to
-// Legion in the order each step hands one over, and the controller session the controller's
-// changes are made as.
 type p0StartLive struct {
 	liveProof
-	// logs is the daemon's own log as JSON lines, from which each step reads the starts and refusals.
-	logs *syncBuffer
-	// roots is every root handed to Legion so far, in that order; startedAt is the daemon's own
-	// start time at the first step, which no restart may move.
-	roots     []string
-	startedAt time.Time
-	// The roots by the role each plays: ordinary fills the cap, explicit is the first P0 start,
-	// inherited the P0 root the configured bound holds back, and third to sixth are the P0 roots
-	// the bound's changes start or hold.
+	logs                                                       *syncBuffer
+	roots                                                      []string
+	startedAt                                                  time.Time
 	ordinary, explicit, inherited, third, fourth, fifth, sixth string
-	// controllerSession and controllerSecret are the project's registered controller, whose
-	// grants the controller's changes carry.
-	controllerSession, controllerSecret string
+	controllerSession, controllerSecret                        string
 }
 
 // TestAP0IssueStartsAtAFullCapAndTheBoundChangesLive drives the steps of the proof against one
@@ -112,22 +89,15 @@ func TestAP0IssueStartsAtAFullCapAndTheBoundChangesLive(t *testing.T) {
 	r.step("e-the-controllers-set-none-and-clear-each-decide-the-next-pass", r.controllerChangesTheBound)
 }
 
-// newP0StartLive boots the daemon over the package's broker with the cap and the P0 bound of this
-// proof and no issue recorded, and puts the inherited roots' ancestor on the stand-in's board.
 func newP0StartLive(t *testing.T) *p0StartLive {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.AdmissionCap = p0StartCap
 	proof.cfg.AdmissionP0Bound = new(p0StartBound)
 	r := &p0StartLive{liveProof: proof, logs: &syncBuffer{}}
-	// The issue above the inherited roots: Dispatch's, in another project, with its own P0, and
-	// handed to nobody. The daemon reads it when it walks an inherited root's Dispatch chain
-	// (chainOf), and finds no live root of its own there.
 	r.board.place(p0StartAncestor, "in_progress", "", false)
 	r.board.prioritize(p0StartAncestor, p0StartOwnP0)
 	rt := fake.NewRuntime()
-	// The runtime provisions each claim's workspace itself (fake.Runtime's InPod), so an architect's
-	// launch reaches the fake without the daemon cloning acme/widgets, which does not exist.
 	rt.InPod = true
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
@@ -139,12 +109,6 @@ func newP0StartLive(t *testing.T) *p0StartLive {
 	return r
 }
 
-// handOver is a person handing root number n, a new root of the project, to Legion in Dispatch:
-// the board shows it todo with Legion's label under parent ("" for none) at priority, and
-// Dispatch's issue.updated event of that move is stored on the board and published for the
-// daemon's consumer (publishDispatch), which reads it as it reads any issue event. The event's
-// issue has the keys of the hand-written events of internal/intake/testdata/dispatch-resolved,
-// with the title and the repository a real event carries too. It answers the root's key.
 func (r *p0StartLive) handOver(n int, parent string, priority liveDispatchPriority) string {
 	t := r.t
 	t.Helper()
@@ -177,14 +141,11 @@ func (r *p0StartLive) handOver(n int, parent string, priority liveDispatchPriori
 	return key
 }
 
-// stateAnswer is one answer of GET /legion/v1/state: the state it decodes to, and its `admission`
-// member as the route served it.
 type stateAnswer struct {
 	state     api.State
 	admission json.RawMessage
 }
 
-// fetchState is GET /legion/v1/state now.
 func (r *p0StartLive) fetchState() *stateAnswer {
 	t := r.t
 	t.Helper()
@@ -205,8 +166,6 @@ func (r *p0StartLive) fetchState() *stateAnswer {
 	return answer
 }
 
-// quote prints answer under the step's heading what: its `admission` member as the route served it
-// and one line per root of the run naming the fields the step turns on.
 func (r *p0StartLive) quote(what string, answer *stateAnswer) {
 	r.note("%s: admission %s", what, answer.admission)
 	for _, key := range r.roots {
@@ -224,9 +183,6 @@ func (r *p0StartLive) quote(what string, answer *stateAnswer) {
 	}
 }
 
-// quoted is GET /legion/v1/state now, printed under the step as quote prints it. Every assertion of
-// this proof reads the value it returns, so what the run prints is the answer the step was judged
-// on.
 func (r *p0StartLive) quoted(what string) api.State {
 	r.t.Helper()
 	answer := r.fetchState()
@@ -234,10 +190,6 @@ func (r *p0StartLive) quoted(what string) api.State {
 	return answer.state
 }
 
-// waitForState polls GET /legion/v1/state until want holds of an answer, then prints that answer
-// under the step's heading and returns its state: the one answer judged, never a second read. A
-// wait that gives up prints the last answer it judged, since that is what the step was judged on
-// either way.
 func (r *p0StartLive) waitForState(what string, want func(api.State) bool) api.State {
 	r.t.Helper()
 	var judged *stateAnswer
@@ -256,13 +208,10 @@ func (r *p0StartLive) waitForState(what string, want func(api.State) bool) api.S
 	return judged.state
 }
 
-// holdsSlot says whether the state shows key holding an admission slot: in `admission.active`, with
-// its slot on its own view.
 func holdsSlot(state api.State, key string) bool {
 	return slices.Contains(state.Admission.Active, key) && state.Issues[key].Slot != nil
 }
 
-// waitsFirst says whether key is first in the currently ranked admission line, holding no slot.
 func waitsFirst(state api.State, key string) bool {
 	waiting := state.Admission.Waiting
 	issue := state.Issues[key]
@@ -270,8 +219,6 @@ func waitsFirst(state api.State, key string) bool {
 		len(waiting) > 0 && waiting[0] == key && issue.WaitingLine != nil && issue.Slot == nil
 }
 
-// priorityText is a priority of the state as Dispatch names it, P0 to P3, or "none" for a field
-// that is null or absent.
 func priorityText(priority *api.PriorityView) string {
 	if priority == nil || record.Priority(*priority) == record.NoPriority {
 		return "none"
@@ -279,7 +226,6 @@ func priorityText(priority *api.PriorityView) string {
 	return record.Priority(*priority).String()
 }
 
-// boundText is a P0 bound as the daemon's log writes it: the number, or "none".
 func boundText(bound *int) string {
 	if bound == nil {
 		return "none"
@@ -287,8 +233,6 @@ func boundText(bound *int) string {
 	return strconv.Itoa(*bound)
 }
 
-// requireHolders fails the step unless the state's `admission.active` is want, sorted, and its
-// `admission.p0Holders` is p0: the holders the cap and the bound count.
 func (r *p0StartLive) requireHolders(state api.State, p0 int, want ...string) {
 	r.t.Helper()
 	if got := holders(state); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
@@ -299,8 +243,6 @@ func (r *p0StartLive) requireHolders(state api.State, p0 int, want ...string) {
 	}
 }
 
-// requirePriorities fails the step unless the state gives key the own priority, the resolved one
-// and the issue it comes from that Dispatch sent.
 func (r *p0StartLive) requirePriorities(state api.State, key, own, resolved, from string) {
 	r.t.Helper()
 	got := state.Issues[key]
@@ -310,10 +252,6 @@ func (r *p0StartLive) requirePriorities(state api.State, key, own, resolved, fro
 	}
 }
 
-// logged waits for the daemon's log to hold a line msg about issue whose fields are want, each
-// compared as the JSON line writes it, and returns it. A refusal is logged at every pass that
-// refuses the issue, so the line waited for is the one with the counts and the bound the step drove,
-// not the last.
 func (r *p0StartLive) logged(msg, issue string, want map[string]any) map[string]any {
 	t := r.t
 	t.Helper()
@@ -337,8 +275,6 @@ func (r *p0StartLive) logged(msg, issue string, want map[string]any) map[string]
 	return found
 }
 
-// requireStarts fails the step unless the daemon's log holds one P0 start for each of keys and
-// for no other issue: a P0 start is logged once, at the pass that grants its slot.
 func (r *p0StartLive) requireStarts(keys ...string) {
 	r.t.Helper()
 	var started []string
@@ -351,11 +287,6 @@ func (r *p0StartLive) requireStarts(keys ...string) {
 	}
 }
 
-// p0BoundReads reads every reading of the bound: view, the state's `admission.p0Bound` or a
-// change's answer, gives inForce as the bound in force, legion.yaml's bound as the configured one,
-// and the live value that stands where live names one (its bound, who set it and why), set no
-// earlier than since and no later than now. A nil live is no live value: the boot's, and a
-// clear's.
 func (r *p0StartLive) p0BoundReads(what string, view *api.P0BoundView, inForce *int, live *api.P0BoundLiveView, since time.Time) {
 	t := r.t
 	t.Helper()
@@ -375,14 +306,12 @@ func (r *p0StartLive) p0BoundReads(what string, view *api.P0BoundView, inForce *
 	case boundText(view.Live.Bound) != boundText(live.Bound) || view.Live.SetBy != live.SetBy || view.Live.Reason != live.Reason:
 		t.Fatalf("%s gives the live value %s set by %+v for %q, want %s set by %+v for %q",
 			what, boundText(view.Live.Bound), view.Live.SetBy, view.Live.Reason, boundText(live.Bound), live.SetBy, live.Reason)
-	// The store keeps the time to the microsecond, so the lower end is since to the millisecond.
 	case view.Live.SetAt.Before(since.Truncate(time.Millisecond)) || view.Live.SetAt.After(time.Now()):
 		t.Fatalf("%s gives the live value set at %s, want a moment from %s to now", what, view.Live.SetAt, since)
 	}
 	r.note("read back from %s: the bound %s in force, %s in legion.yaml, live %s", what, boundText(view.Bound), boundText(view.Configured), liveText(view.Live))
 }
 
-// liveText is a live P0 bound as a step's output names it.
 func liveText(live *api.P0BoundLiveView) string {
 	if live == nil {
 		return "none"
@@ -395,8 +324,6 @@ func liveText(live *api.P0BoundLiveView) string {
 		live.SetAt.Format(time.RFC3339Nano), live.Reason)
 }
 
-// change posts one change of the P0 bound to path, under the operator's bearer where operator is
-// set, and requires 200, answering the bound the daemon then admits under.
 func (r *p0StartLive) change(path string, body any, operator bool) api.P0BoundView {
 	t := r.t
 	t.Helper()
@@ -412,9 +339,6 @@ func (r *p0StartLive) change(path string, body any, operator bool) api.P0BoundVi
 	return view
 }
 
-// Step a. An ordinary root, at its own P2, takes the cap's one slot in the next admission pass,
-// within one rest and one pass of its event, and the state gives its two priorities and no P0
-// holder, under legion.yaml's bound with no live value.
 func (r *p0StartLive) ordinaryRootFillsTheCap() {
 	t := r.t
 	r.ordinary = r.handOver(1, "", p0StartOwnP2)
@@ -431,10 +355,6 @@ func (r *p0StartLive) ordinaryRootFillsTheCap() {
 	r.startedAt = state.Daemon.StartedAt
 }
 
-// Step b. An explicit P0 root, its own priority 0 and Dispatch's resolved 0, starts in the next
-// admission pass, within one rest and one pass of its event, though the ordinary root fills the
-// cap: the cap counts the holders that are not P0, so `admission.p0Holders` is 1 beside the full
-// cap, and the start is logged with the issue, both holder counts and the cap.
 func (r *p0StartLive) explicitP0StartsAtTheFullCap() {
 	r.explicit = r.handOver(2, "", p0StartOwnP0)
 	state := r.waitForState(r.explicit+" holding a slot beside the full cap", func(state api.State) bool {
@@ -446,11 +366,6 @@ func (r *p0StartLive) explicitP0StartsAtTheFullCap() {
 	r.requireStarts(r.explicit)
 }
 
-// Step c. A root with no priority of its own, which Dispatch resolves to P0 from p0StartAncestor,
-// the issue above it in another project, is P0 for admission as an explicit one is, and the
-// configured bound of 1 holds it from its own first pass: one P0 issue already holds a slot. It
-// waits first in the line, in the P0 band, the reason names p0StartAncestor as where its priority
-// comes from, and the refusal is logged with the bound.
 func (r *p0StartLive) inheritedP0WaitsAtTheConfiguredBound() {
 	t := r.t
 	r.inherited = r.handOver(3, p0StartAncestor, p0StartInheritedP0)
@@ -470,12 +385,6 @@ func (r *p0StartLive) inheritedP0WaitsAtTheConfiguredBound() {
 	r.requireStarts(r.explicit)
 }
 
-// Step d. The operator changes the bound through the route `legion project set-p0-bound` and
-// `clear-p0-bound` call, and each change decides the pass its own fact makes, with no restart. A
-// set of 2 starts the inherited root the configured 1 held. A set of none starts a third P0 root
-// the bound of 2 held. A clear returns to legion.yaml's 1: it stops none of the three P0 holders,
-// though they are more than that bound, and starts no further one, so a fourth waits at its first
-// pass.
 func (r *p0StartLive) operatorChangesTheBound() {
 	operator := api.PauseActorView{Kind: "operator"}
 	r.boundStartsTheWaitingRoot(r.inherited, "the operator's set of 2", p0BoundOperatorRoute,
@@ -496,12 +405,6 @@ func (r *p0StartLive) operatorChangesTheBound() {
 	r.requireStarts(r.explicit, r.inherited, r.third)
 }
 
-// Step e. The controller makes the same three changes through the route the `legion` tool calls,
-// each under a grant minted for the registered controller session, and each decides its own pass
-// as the operator's did: a set of 4 starts the fourth P0 root the configured 1 held, a set of none
-// starts a fifth the bound of 4 held, and a clear returns to legion.yaml's 1, stops none of the five
-// P0 holders and holds a sixth from its first pass. The state names the controller's session as who
-// set each live value, and the daemon is the one boot it was at the first step.
 func (r *p0StartLive) controllerChangesTheBound() {
 	t := r.t
 	r.registerController()
@@ -530,10 +433,6 @@ func (r *p0StartLive) controllerChangesTheBound() {
 	}
 }
 
-// boundStartsTheWaitingRoot makes the change body of the bound at route, which must leave the
-// bound live names in force, and requires the state to show waiting, the P0 root the bound before
-// it held first in the line, holding a slot after the change's own pass, with p0 P0 holders among
-// holders, and the start logged under that bound.
 func (r *p0StartLive) boundStartsTheWaitingRoot(waiting, what, route string, body any, operator bool,
 	live *api.P0BoundLiveView, p0 int, holders ...string,
 ) {
@@ -549,9 +448,6 @@ func (r *p0StartLive) boundStartsTheWaitingRoot(waiting, what, route string, bod
 	r.logged(p0StartLine, waiting, map[string]any{"p0_holders": p0, "other_holders": 1, "cap": p0StartCap, "p0_bound": boundText(live.Bound)})
 }
 
-// heldAtTheBound requires the state to show root, a P0 root just handed over, first in the line
-// from its own first pass, holding no slot while p0 P0 issues among holders fill the bound in force,
-// and the refusal logged naming that bound.
 func (r *p0StartLive) heldAtTheBound(root string, bound, p0 int, holders ...string) {
 	r.t.Helper()
 	state := r.waitForState(fmt.Sprintf("%s waiting first in the line at the bound of %d", root, bound), func(state api.State) bool {
@@ -561,10 +457,6 @@ func (r *p0StartLive) heldAtTheBound(root string, bound, p0 int, holders ...stri
 	r.logged(p0HoldLine, root, map[string]any{"p0_bound": bound, "p0_holders": p0, "other_holders": 1, "cap": p0StartCap})
 }
 
-// clearHoldsTheNext makes the clear body at route and requires it to return the bound in force to
-// legion.yaml's with no live value, stopping none of holders, p0 of them P0, though they are more
-// than that bound; then hands over the P0 root next answers, which that bound holds from its first
-// pass. It answers the state of that last read.
 func (r *p0StartLive) clearHoldsTheNext(what, route string, body any, operator bool, next func() string, p0 int, holders ...string) api.State {
 	r.t.Helper()
 	since := time.Now()
@@ -580,10 +472,6 @@ func (r *p0StartLive) clearHoldsTheNext(what, route string, body any, operator b
 	return state
 }
 
-// registerController registers a controller session for the project, as `legion controller start`
-// registers the operator's own: the operator's bearer buys a capability and a session registers
-// with it, and its registration secret mints the grants the controller's routes take
-// (controllerGrant). No controller process runs: its routes are driven as its plugin drives them.
 func (r *p0StartLive) registerController() {
 	t := r.t
 	t.Helper()
@@ -612,8 +500,6 @@ func (r *p0StartLive) registerController() {
 	r.note("the project's controller is registered as %s, whose grants the controller's changes carry", r.controllerSession)
 }
 
-// controllerGrant mints one controller grant over the daemon's own route, the controller-session
-// form, as the `legion` tool mints one per operation.
 func (r *p0StartLive) controllerGrant() string {
 	t := r.t
 	t.Helper()

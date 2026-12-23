@@ -1,17 +1,5 @@
 package daemon
 
-// Every message that states an update round's reasons states the terms the round is decided by
-// (roundTerms): the terms a boot reading wrote again for the round (podUpdateRestated) where one
-// did, before the claims' own record. A machine takes the restatement only when it takes its post,
-// and a machine held inside a launch takes it only once that launch is over, so a snapshot of the
-// claims can still record the older text while the daemon already decides by the new.
-//
-// Each case seeds the two apart: the claims record termsOnRecord, and the daemon holds
-// termsRestated for the round, as it does between a restatement and its posts' landing. Both open
-// on the marker, so the round keeps its terms at the boot (keepsItsTermsAtBoot), no reading writes
-// either again, and the gap stands for the whole case. A reader that states the snapshot's reasons
-// (roundReasons) names termsOnRecord and fails its case, every run.
-
 import (
 	"strings"
 	"testing"
@@ -25,20 +13,15 @@ import (
 )
 
 const (
-	// termsOnRecord is what the claims' snapshot records of the round.
 	termsOnRecord = runtime.BreakingDrift + "account default, now legion-worker"
-	// termsRestated is what the daemon holds for the round, as a boot reading wrote it again.
 	termsRestated = runtime.BreakingDrift + "account default, now legion-worker-restated"
 )
 
-// onRecord is role seeded in the rig's round with termsOnRecord as its recorded reasons.
 func onRecord(role podUpdateRole) podUpdateRole {
 	role.round, role.reasons = podUpdateRound, termsOnRecord
 	return role
 }
 
-// restated has the daemon hold termsRestated for the rig's round, as restateRoundReasons does
-// before its posts land.
 func (r *podUpdateRig) restated() {
 	r.t.Helper()
 	r.s.podUpdateBootMu.Lock()

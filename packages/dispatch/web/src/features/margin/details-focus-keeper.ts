@@ -1,5 +1,8 @@
 import { type RefObject, useEffect } from "react";
 
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressStillReaders } from "../writes/write-store";
+
 const CONTROLS = "a[href], button, input, select, textarea, [tabindex]";
 
 const CLIPPING: Readonly<Record<string, true>> = {
@@ -83,6 +86,8 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
   let acted = false;
   let key: Event | null = null;
   let tookBusy = false;
+  let written: WritePress = null;
+  let idleWhileReaders = false;
   let frame: number | null = null;
   const observer = new MutationObserver(() => {
     if (stands() && (tookBusy || busy(watched))) answerIfIdle();
@@ -90,6 +95,7 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
   observer.observe(control, BUSY);
 
   function stands(): boolean {
+    if (idleWhileReaders && !pressStillReaders(written)) answer();
     return acted || key?.defaultPrevented === true;
   }
 
@@ -102,13 +108,20 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
     acted = false;
     key = null;
     tookBusy = false;
+    written = null;
+    idleWhileReaders = false;
     if (frame !== null) window.cancelAnimationFrame(frame);
     frame = null;
   }
 
   function answerIfIdle(): void {
-    if (busy(watched)) tookBusy = true;
-    else if (watched.isConnected && watched.closest("[hidden]") === null) answer();
+    if (busy(watched)) {
+      if (!tookBusy) written = pressOfWrite();
+      tookBusy = true;
+    } else if (watched.isConnected && watched.closest("[hidden]") === null) {
+      idleWhileReaders = pressStillReaders(written);
+      if (!idleWhileReaders) answer();
+    }
   }
 
   function framesDrawn(): void {

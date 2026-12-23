@@ -1,6 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/proxy_trust_read_unix.go
 package main
 
 import (

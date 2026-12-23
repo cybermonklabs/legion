@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// threeOfOneRole is the plan of the check: tasks a, b and c need nothing and each has one step of
-// the role implementer with no key, and task d, `tester`, needs the three, so the plan has the one
-// last task this release takes (plan.Supported's single sink).
 var threeOfOneRole = tasksPlan{order: []string{"a", "b", "c", "d"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": nil, "d": {"a", "b", "c"}},
 	steps: map[string]string{"a": "implementer", "b": "implementer", "c": "implementer", "d": "tester"}}
@@ -92,9 +89,6 @@ func TestThreeTasksOfOneRoleRunAtOneTime(t *testing.T) {
 	r.inOnePod()
 }
 
-// noStepWaitsForItsAgent waits for each task's open step, or for one open step and all the other
-// steps waiting for its agent. It reports every waiter together so the first waiter does not hide
-// a second task's wait for the same key.
 func (r *tasksRig) noStepWaitsForItsAgent(tasks ...string) {
 	r.t.Helper()
 	var rows map[string]taskRow

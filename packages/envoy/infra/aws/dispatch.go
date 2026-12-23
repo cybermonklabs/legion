@@ -18,11 +18,6 @@ import (
 
 const dispatchType = "envoy-infra:aws:Dispatch"
 
-// DispatchArgs are the inputs of an envoy-infra:aws:Dispatch: native Dispatch on ECS Fargate with
-// its database, its buckets, its nightly backup and its alarms. Only what has no safe value is
-// required: the image, the Envoy it talks to, and one way in (listener or tailnet). Every other
-// input names an existing piece or sets a value; left out, the component makes the piece or
-// derives the value from its name and namePrefix (resolveDispatch).
 type DispatchArgs struct {
 	Image   string `pulumi:"image"`
 	WebDist string `pulumi:"webDist,optional"`
@@ -90,9 +85,6 @@ type DispatchArgs struct {
 	StartService                      *bool               `pulumi:"startService,optional"`
 }
 
-// DispatchPeerArgs is one security group Dispatch's task reaches on port: the component adds
-// <name>-<key>-ingress-task on the peer's group (or ingressLogicalName) and <name>-task-egress-<key>
-// on its own, except on 443, which the task's own egress to any address already allows.
 type DispatchPeerArgs struct {
 	Key                string             `pulumi:"key"`
 	SecurityGroupId    pulumi.StringInput `pulumi:"securityGroupId"`
@@ -102,9 +94,6 @@ type DispatchPeerArgs struct {
 
 func (a *DispatchPeerArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchPeer") }
 
-// DispatchDatabaseServerArgs is a PostgreSQL server the operator runs: its endpoint, the secret
-// whose whole value is the master password, the master's name, its security group, and the roles
-// the bootstrap grants CONNECT on Dispatch's database.
 type DispatchDatabaseServerArgs struct {
 	Endpoint        pulumi.StringInput      `pulumi:"endpoint"`
 	MasterSecretArn pulumi.StringInput      `pulumi:"masterSecretArn"`
@@ -117,7 +106,6 @@ func (a *DispatchDatabaseServerArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "DispatchDatabaseServer")
 }
 
-// DispatchListenerArgs is an internal load balancer listener Dispatch answers behind on hostname.
 type DispatchListenerArgs struct {
 	ListenerArn                 pulumi.StringInput `pulumi:"listenerArn"`
 	LoadBalancerArnSuffix       pulumi.StringInput `pulumi:"loadBalancerArnSuffix"`
@@ -129,9 +117,6 @@ type DispatchListenerArgs struct {
 
 func (a *DispatchListenerArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchListener") }
 
-// DispatchTailnetArgs serves Dispatch on a tailnet: a Tailscale sidecar in the task joins as
-// hostname with tags, by the OAuth client whose secret clientSecretArn holds, and serves HTTPS at
-// dnsName, the node's MagicDNS name.
 type DispatchTailnetArgs struct {
 	Image           string             `pulumi:"image"`
 	ClientSecretArn pulumi.StringInput `pulumi:"clientSecretArn"`
@@ -142,8 +127,6 @@ type DispatchTailnetArgs struct {
 
 func (a *DispatchTailnetArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchTailnet") }
 
-// DispatchPrivateDnsArgs registers the listener's hostname, whose first label is the service's
-// name, in the Cloud Map namespace namespaceId, aliased to the load balancer.
 type DispatchPrivateDnsArgs struct {
 	NamespaceId        pulumi.StringInput `pulumi:"namespaceId"`
 	ServiceLogicalName string             `pulumi:"serviceLogicalName,optional"`
@@ -153,8 +136,6 @@ func (a *DispatchPrivateDnsArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "DispatchPrivateDns")
 }
 
-// DispatchSignInArgs is people's sign-in through a Cognito pool: the component makes an app client
-// clientName on userPoolId for identityProviderName, and Dispatch admits members of group.
 type DispatchSignInArgs struct {
 	UserPoolId           pulumi.StringInput `pulumi:"userPoolId"`
 	IdentityProviderName pulumi.StringInput `pulumi:"identityProviderName"`
@@ -166,8 +147,6 @@ type DispatchSignInArgs struct {
 
 func (a *DispatchSignInArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchSignIn") }
 
-// DispatchBrokerArgs adds the broker-caller container: it mints namespace/serviceAccount's token
-// for audience on the EKS cluster, which Dispatch presents to the secrets broker at url.
 type DispatchBrokerArgs struct {
 	Url                string             `pulumi:"url"`
 	Namespace          string             `pulumi:"namespace"`
@@ -180,9 +159,6 @@ type DispatchBrokerArgs struct {
 
 func (a *DispatchBrokerArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchBroker") }
 
-// DispatchEventStoreArgs is the event store's ClickHouse, whose event schema Dispatch applies: the
-// URL of its HTTP interface, http://<host>:8123, the user the schema's migrations run as, and the
-// Secrets Manager secret whose whole value is that user's password, which ECS injects.
 type DispatchEventStoreArgs struct {
 	Url                     pulumi.StringInput `pulumi:"url"`
 	SchemaUser              pulumi.StringInput `pulumi:"schemaUser"`
@@ -193,7 +169,6 @@ func (a *DispatchEventStoreArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "DispatchEventStore")
 }
 
-// Dispatch is native Dispatch on ECS Fargate.
 type Dispatch struct {
 	pulumi.ResourceState
 	Url                          pulumi.StringOutput      `pulumi:"url"`
@@ -481,11 +456,6 @@ func refuseEventStoreValues(storeURL, user string) error {
 	return nil
 }
 
-// NewDispatch registers native Dispatch. It resolves its inputs (resolveDispatch), then requires
-// an aws, a command and a random provider, and only then registers anything. Each child is named
-// from name as the deployment it was cut from names its own from dispatch: <name>-<part>, the
-// backup bucket's by backupLogicalNamePrefix. What the consumer names it runs on; what it leaves out
-// the component makes.
 func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...pulumi.ResourceOption) (*Dispatch, error) {
 	if err := refuseSeededName(dispatchType, name); err != nil {
 		return nil, err
