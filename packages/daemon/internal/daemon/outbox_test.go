@@ -1509,6 +1509,7 @@ func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 	defer server.Close()
 	client := &outboxDispatch{}
 	runner := &outbox{pool: pool, records: records, notices: notify.New(server.URL, ""), dispatch: client, now: func() time.Time { return time.Date(2026, 9, 25, 3, 4, 5, 0, time.UTC) }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Date(2026, 9, 25, 3, 4, 5, 0, time.UTC) }}
+
 	if err := runner.execute(context.Background(), row); !errors.Is(err, notify.ErrHolderUnresponsive) {
 		t.Fatalf("execute = %v, want the message kept for an unresponsive holder", err)
 	}
@@ -1577,13 +1578,13 @@ func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now()))
+	queued := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())
 	// fate is what settle does with a run's answer: finish the row, finish it refused, or retry it.
 	fate := func(err error) string {
 		switch {
 		case err == nil:
 			return "finished"
-		case permanentRefusal(row, err):
+		case permanentRefusal(queued, err):
 			return "finished refused"
 		default:
 			return "retried"
@@ -1602,7 +1603,7 @@ func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
 	} {
 		listener := newListenerStandIn(t, tc.status, tc.body)
 		runner := &outbox{log: quietLogger(), pool: pool, records: records, notices: listener.publisher, dispatch: &outboxDispatch{}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-		err := runner.execute(context.Background(), row)
+		err := runner.execute(context.Background(), leasedOutboxRow(t, pool, records, queued))
 		if got := fate(err); got != tc.want {
 			t.Errorf("a role message answered %s: %s (%v), want %s", tc.name, got, err, tc.want)
 		}
@@ -2441,6 +2442,7 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindStateChange:    false,
 		record.OutboxKindStateAdmission: false,
 		record.OutboxKindStateBoot:      false,
+		record.OutboxKindWorkerEvent:    false,
 	}
 	run := map[record.OutboxKind]bool{}
 	for _, lane := range record.OutboxLanes() {
@@ -4623,8 +4625,8 @@ func (p *outboxPublisher) Publish(_ context.Context, topic, message string, payl
 	return "", p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
 }
 
-func (p *outboxPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return false, p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
+func (p *outboxPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
+	return false, "", p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
 }
 
 func (p *outboxPublisher) record(published outboxPublish) error {

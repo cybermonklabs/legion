@@ -26,6 +26,7 @@ import {
   INBOX_DISMISS_ROW_PREFIXES,
   inboxThreadRow,
 } from "@legion/contracts/dispatch-api-constants";
+import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -33,7 +34,7 @@ import { inboxDismissByTypeRequest, inboxDismissRequest } from "../../api/client
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
   myRepliesKey,
   userAgentStateQuery,
 } from "../../api/queries";
@@ -52,6 +53,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { type KeptSurfaceWrite, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
+import { withUnreadTaken } from "./one-read";
 import { type InboxWriteScope, inboxWriteScope, inWriteScope } from "./write-scope";
 
 /** One row a press names, and what the page drew in it. The server writes a row's mark only
@@ -263,7 +265,7 @@ function withRows(answer: MyRepliesResponse, dropped: readonly DroppedRow[]): My
  *  it was made in, with the place each held. Only one of the two views is written: a dismiss is
  *  made in the Inbox, a restore in Done. */
 interface DismissRollback {
-  readonly count: number | undefined;
+  readonly count: MeInboxCounts | undefined;
   /** What left the Inbox's own read. */
   readonly inbox: readonly DroppedRow[];
   /** What left each page of the Dismissed read, by page. */
@@ -330,7 +332,7 @@ export function useInboxDismiss({
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
   const inboxKey = inboxThreadsQuery().queryKey;
   const dismissedKey = dismissedThreadsQuery().queryKey;
-  const countKey = myRepliesCountQuery().queryKey;
+  const countKey = myInboxCountQuery().queryKey;
 
   const live = (rows: readonly string[], out: boolean) => {
     setPending((current) => {
@@ -419,13 +421,13 @@ export function useInboxDismiss({
           queryClient.setQueryData(inboxKey, applied.answer);
         }
       }
-      // The count every badge shares drops by the unread rows this press takes out, clamped at
+      // The counts every badge shares drop by the unread rows this press takes out, clamped at
       // zero. A restored thread was marked read by the dismiss that took it out, so putting it
       // back counts for nothing.
-      const count = queryClient.getQueryData<number>(countKey);
+      const count = queryClient.getQueryData(countKey);
       const unread = inbox.filter(({ row }) => row.unread).length;
       if (count !== undefined && unread > 0) {
-        queryClient.setQueryData(countKey, Math.max(0, count - unread));
+        queryClient.setQueryData(countKey, withUnreadTaken(count, unread));
       }
       return { count: unread > 0 ? count : undefined, dismissed, inbox };
     },

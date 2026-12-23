@@ -100,20 +100,21 @@ func madePods(made sandbox.PodContract) podRolesRuntime {
 	return podRolesRuntime{podFacts: podFacts{made: made}}
 }
 
-// A review role the deployment defines waits for a pod whose role-init prepares its recorded
+// A review role an issue's plan defines waits for a pod whose role-init prepares its recorded
 // review commits (the joined-step-reports contract entry), above an unchanged general floor; the
 // built-in reviewer and every other role wait on nothing, and no role waits once the pod records
 // the capability.
 func TestCustomReviewPodWaitsAreTargetedToTheReviewCommitsCapability(t *testing.T) {
 	t.Parallel()
-	deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
-	for _, role := range []string{"security-reviewer", "critic"} {
-		deployment.Roles[role] = planwords.RoleDef{Name: role, Type: planwords.TypeReview}
-	}
+	commits := roleCommits(planRolesFixture(podUpdateIssue,
+		map[claim.Role]planwords.Type{"security-reviewer": planwords.TypeReview, "critic": planwords.TypeReview}, nil))
 	for _, role := range []claim.Role{"security-reviewer", "critic", claim.RoleReviewer, claim.RoleTester} {
 		pods := newReviewRolePods(madePods(belowReviewCommits("pod-a")), time.Now, quietLogger())
 		c := supervise.Claim{Role: role, Issue: podUpdateIssue, State: supervise.StateReady}
-		reviews := deployment.ReviewsRecordedHead(role, nil)
+		reviews, err := commits.ReviewsRecordedHead(t.Context(), podUpdateIssue, role)
+		if err != nil {
+			t.Fatalf("read whether the %s reviews a recorded head: %v", role, err)
+		}
 		want := role == "security-reviewer" || role == "critic"
 		if err := pods.waits(c, reviews, "row 1"); (err != nil) != want {
 			t.Fatalf("%s waits = %v, want wait=%t above the unchanged general floor", role, err, want)
@@ -126,16 +127,15 @@ func TestCustomReviewPodWaitsAreTargetedToTheReviewCommitsCapability(t *testing.
 }
 
 // A role of type review an issue's plan defines waits for a pod whose role-init prepares its
-// recorded review commits, as a review role of the deployment does, on that issue alone: the same
-// name on an issue whose plan defines none waits on nothing, and the plan's role of type testing
-// over the deployment's review role of its name waits on nothing, while that deployment's role on an
-// issue whose plan defines none still waits. Each claim's answer is the daemon's reader's for its
-// issue (roleCommits), which the caller reads and hands the wait, so the wait reads no role's
-// definition itself; a review role in a pod at the capability waits on nothing.
+// recorded review commits, on that issue alone: the same name on an issue whose plan defines none
+// waits on nothing, and the plan's role of type testing waits on nothing. Each claim's answer is
+// the daemon's reader's for its issue (roleCommits), which the caller reads and hands the wait, so
+// the wait reads no role's definition itself; a review role in a pod at the capability waits on
+// nothing.
 func TestAPlanReviewRoleWaitsForAPodThatPreparesItsReviewCommits(t *testing.T) {
 	t.Parallel()
 	const other = "LEGION-999"
-	commits := roleCommits(planRolesFixture(podUpdateIssue, map[claim.Role]planwords.Type{"prober": planwords.TypeReview},
+	commits := roleCommits(planRolesFixture(podUpdateIssue,
 		map[claim.Role]planwords.Type{"critic": planwords.TypeReview, "prober": planwords.TypeTesting}, nil))
 	pods := newReviewRolePods(madePods(belowReviewCommits("pod-a")), time.Now, quietLogger())
 	for _, tc := range []struct {
@@ -146,7 +146,6 @@ func TestAPlanReviewRoleWaitsForAPodThatPreparesItsReviewCommits(t *testing.T) {
 		{"critic", podUpdateIssue, true},
 		{"critic", other, false},
 		{"prober", podUpdateIssue, false},
-		{"prober", other, true},
 	} {
 		reviews, err := commits.ReviewsRecordedHead(t.Context(), tc.issue, tc.role)
 		if err != nil {
@@ -167,7 +166,6 @@ func TestAPlanReviewRoleWaitsForAPodThatPreparesItsReviewCommits(t *testing.T) {
 func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T) {
 	t.Parallel()
 	deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
-	deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: planwords.TypeReview}
 	logs := &testlog.Buffer{}
 	pods := newReviewRolePods(madePods(belowReviewCommits("pod-a")), time.Now, slog.New(slog.NewJSONHandler(logs, nil)))
 	review := supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, "critic"), Role: "critic", Issue: podUpdateIssue, State: supervise.StateReady}
@@ -183,7 +181,7 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 			t.Fatalf("the custom review role's decision after %s's = %v, want the same wait", role, err)
 		}
 	}
-	const event = "supervise: the issue pod is replaced before a review role the deployment or the issue's plan defines starts, because its role-init prepares no recorded review commits for that role"
+	const event = "supervise: the issue pod is replaced before a review role the issue's plan defines starts, because its role-init prepares no recorded review commits for that role"
 	if lines := loggedLines(t, logs.String(), event); len(lines) != 1 || lines[0]["pod"] != "pod-a" || lines[0]["issue"] != review.Issue {
 		t.Fatalf("wait events = %+v, want one for pod-a of %s", lines, review.Issue)
 	}
@@ -215,7 +213,7 @@ func reviewStepRunner(t *testing.T, role claim.Role, publisher outboxNotices) (*
 	return runner, sup, pool
 }
 
-// A message the daemon holds for a review role the deployment defines, here a merge forward's
+// A message the daemon holds for a review role an issue's plan defines, here a merge forward's
 // landed message, waits, published nowhere, while the role's pod lacks the role-init that prepares
 // its recorded review commits, and is published once, to the role at its recorded head, once the
 // pod that replaces it records the capability.
@@ -226,9 +224,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 			t.Parallel()
 			publisher := &holderPublisher{}
 			runner, sup, pool := reviewStepRunner(t, role, publisher)
-			deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
-			deployment.Roles[string(role)] = planwords.RoleDef{Name: string(role), Type: planwords.TypeReview}
-			sup.deps.RoleCommits = deployment.CommitsOf(nil)
+			sup.deps.RoleCommits = roleCommits(planRolesFixture("LEGION-208", map[claim.Role]planwords.Type{role: planwords.TypeReview}, nil))
 			pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
 			sup.deps.DeliveryWaits = pods.waits
 			sup.deps.ReviewHead = (&pullRequestHead{head: "sha-2"}).read
@@ -310,7 +306,7 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 
 // A conflict notice addressed to a numbered agent of a review role is held by the claim's role, as
 // every message to a review role is (deliverHeld). On the issue's plan `critic critic`, of the
-// deployment's critic of type review, the running step 2 is the second agent's of the role,
+// plan's critic of type review, the running step 2 is the second agent's of the role,
 // critic-2 (record.NameAgents), which works it on a claim of its own, and the record owes that
 // claim the notice of the conflict of the pull request's head sha-2 (workflow.ConflictNoticeAt).
 // The notice is judged by the claim's role, critic, as the claim's machine and the pod-update sweep
@@ -351,9 +347,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
 	runner, sup := runnerOn(t, pool, records, phase.Step, "in_progress", publisher, quietLogger())
-	deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
-	deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: planwords.TypeReview}
-	sup.deps.RoleCommits = deployment.CommitsOf(nil)
+	sup.deps.RoleCommits = roleCommits(planRolesFixture(key, map[claim.Role]planwords.Type{"critic": planwords.TypeReview}, nil))
 	recorded := &pullRequestHead{head: "sha-2"}
 	sup.deps.ReviewHead = recorded.read
 	sup.deps.Specs = headSpecs{recorded: recorded, commits: sup.deps.RoleCommits}

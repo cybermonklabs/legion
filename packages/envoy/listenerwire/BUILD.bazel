@@ -27,7 +27,7 @@ go_test(
     ],
     # Its tests run the declared go with its module proxy (go list, and go list -deps -export,
     # which compiles the clients' export data) in the tree of the files declared here (source_tree,
-    # testcheckout): this package, the seven client packages' sources (commands_go_srcs) and the
+    # testcheckout): this package, the client packages' sources (commands_go_srcs), and the
     # workspace and module files (the go tool's //:go_work). A file it does not declare is not in
     # the tree, so it runs in the sandbox and Bazel can reuse its result.
     data = [
@@ -44,6 +44,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/wirecheck",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
     ],
 )
 

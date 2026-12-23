@@ -50,10 +50,12 @@ func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]stri
 	return &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, supervisor: sup, log: jsonLogger(logs), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}, logs
 }
 
-// askRow enqueues and leases the ask of askedRound to role on runner's store.
+// askRow is the ask of askedRound to role, queued in runner's outbox and leased as a lane leases
+// the row it runs.
 func askRow(t *testing.T, runner *outbox, role claim.Role) record.OutboxRow {
 	t.Helper()
-	return leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: role, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now()))
+	return leasedOutboxRow(t, runner.pool, runner.records,
+		mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: role, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now()))
 }
 
 // The ask reaches the role it names on that role's own topic, a worker and the architect alike,
@@ -285,7 +287,8 @@ func TestPodUpdateAskWakesNoReleasedPod(t *testing.T) {
 	rig.runner.log = jsonLogger(logs)
 	resumes := len(rig.rt.CallsOf("Resume"))
 
-	row := leasedOutboxRow(t, rig.pool, rig.runner.records, mustOutboxRow(t, rig.issue.Key, record.UpdateAsk{Role: claim.RoleImplementer, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now()))
+	row := leasedOutboxRow(t, rig.runner.pool, rig.runner.records,
+		mustOutboxRow(t, rig.issue.Key, record.UpdateAsk{Role: claim.RoleImplementer, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now()))
 	if err := rig.runner.execute(ctx, row); err != nil {
 		t.Fatalf("the ask to a released role = %v, want the row finished", err)
 	}

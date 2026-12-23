@@ -76,6 +76,9 @@ const (
 	// it, alone or beside ScopePerson, and only when its person ticked it for that Dispatch sign-in
 	// (ConsentableScopes); the exchange grants it to no other token.
 	ScopeP0 = "p0"
+	// ScopeSettings permits changing Dispatch settings. It is read on a consented token before the
+	// sign-in flow can grant it, so it stays out of ConsentableScopes.
+	ScopeSettings = "settings"
 	// ScopeIssueCreate lets a credential create issues within its existing project access, without
 	// granting person or bypassing the P0 rules. Where DISPATCH_ISSUE_CREATE_SCOPE is on, Dispatch
 	// lets a credential that holds it or ScopePerson create an issue, and holds one that holds it

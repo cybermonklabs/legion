@@ -164,10 +164,13 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  *
  * A completion's key holds the phase entry, the commit and the verdict (`eventID` in
  * `answerCompletion`) and no report, so a completion sent again at the same commit is the same
- * key whatever report it carries: Dispatch keeps the first report under it, another report is
- * refused `HANDOFF_RETRY_CHANGED`, and the intake answers `HANDOFF_ALREADY_RECORDED`. No new
- * report makes a new key, so the reminder's last instruction tells every role to tell its
- * architect. A call that carries no report has a commit in its key too (retro, the merger), a look
+ * key whatever report it carries. Where the daemon took that completion, Dispatch keeps the first
+ * report under the key, another report is refused `HANDOFF_RETRY_CHANGED` and the same report is
+ * answered `HANDOFF_ALREADY_RECORDED`. Where it refused the completion and spent the key, no record
+ * holds the key, so any report is answered `HANDOFF_ALREADY_RECORDED` (daemon API contract entry
+ * `20261220094954`). No new report makes a new key, so the reminder's last instruction tells
+ * every role to tell its architect. A call that carries no report has a commit in its key too
+ * (retro, the merger), a look
  * and its verdict (a check's report, `eventID` in `checkReport`), or the issue and its run (the
  * report of the retro after a close). That instruction rests on the key and on the cases above,
  * not on a kept refusal of a check's report: for a step's completion it follows a kept refusal of
