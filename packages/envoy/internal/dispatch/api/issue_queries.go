@@ -2343,8 +2343,6 @@ type issuePullRequest struct {
 // its artifacts unless its exclude= names them and each other part only where its include= names
 // it (the route map's J3). Given no part, readIssueParts reads the row alone: one batch of the
 // row's statement, without its progress (issueRowStatement), and its external links', and no
-// second batch. The singular pullRequest part belongs to GET /api/v1/issues/{key}; the
-// pullRequestHeads part is opt-in on GET /api/v2/issues/{key}.
 type issueReadParts struct {
 	// artifacts is how the read reads the issue's artifacts, if at all (issueArtifactsRead).
 	artifacts issueArtifactsRead

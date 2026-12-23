@@ -298,7 +298,6 @@ type issueReadV2 struct {
 	// with include=comment_count (issueCommentCountStatement). It comes before the lists below, as
 	// Blocks does.
 	CommentCount *int `json:"comment_count,omitempty"`
-	// PullRequestHeads pairs each attributed pull request's source branch and head commit.
 	PullRequestHeads *[]issuePullRequestHead `json:"pull_request_heads,omitempty"`
 	// Artifacts are the issue's artifacts, [] when it holds none. Only exclude=artifacts leaves
 	// them out, which omitzero makes optional in the document: every other read writes the member,

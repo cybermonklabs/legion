@@ -11,7 +11,6 @@ import (
 func init() { registerEngineContractCase("recovery", testEngineRecovery) }
 
 func testEngineRecovery(t *testing.T) {
-	// Each row must build from the same checkout, but it gets fresh processes and its own evidence.
 	evidence := filepath.Dir(os.Getenv(liveDaemonLogEnv))
 	for _, row := range []struct {
 		name string

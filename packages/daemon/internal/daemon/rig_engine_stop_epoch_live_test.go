@@ -50,8 +50,6 @@ func testEngineStopEpoch(t *testing.T) {
 	if _, err := db.Exec(t.Context(), `update issues set status='in_progress' where key=any($1)`, []string{root, child, grandchild, moved, other}); err != nil {
 		t.Fatal(err)
 	}
-	// Outbox writes can update events after commit. Capture the inserting transaction,
-	// not xmin of the most recently updated event tuple.
 	if _, err := db.Exec(t.Context(), `
 		create table observed_stop_commit(event_id bigint primary key, transaction_id xid8 not null);
 		create function observe_stop_commit() returns trigger language plpgsql as $$

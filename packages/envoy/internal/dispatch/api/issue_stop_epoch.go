@@ -19,7 +19,6 @@ func isWorkStopStatus(status string) bool {
 
 const workStopEpochSQL = "run_epoch = run_epoch + 1, architect_session_attempt = null"
 
-// Only use the locked walk; a child close must not walk a second, larger subtree.
 func descendantsBelow(rows []refs.IssueDescendant, root, target string) []refs.IssueDescendant {
 	if root == target {
 		return rows
