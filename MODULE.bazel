@@ -23,6 +23,7 @@ single_version_override(
         "//patches:rules_go-tool-gc-goopts.patch",
         "//patches:rules_go-nogo-list-analyzers.patch",
         "//patches:rules_go-test-archive-nogo.patch",
+        "//patches:rules_go-sdk-license.patch",
     ],
     version = "0.65.0",
 )

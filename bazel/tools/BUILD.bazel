@@ -66,6 +66,13 @@ go_module_command(
     x_defs = {"main.Version": "0.24.0"},
 )
 
+go_module_command(
+    name = "go-licenses",
+    srcs = ["//tools:pinned_go_licenses"],
+    package = "github.com/google/go-licenses/v2",
+    proxy = "@go_module_proxy_go_licenses//:proxy",
+    visibility = ["//visibility:public"],
+)
 linux_tool(
     name = "actionlint",
     macos = True,
