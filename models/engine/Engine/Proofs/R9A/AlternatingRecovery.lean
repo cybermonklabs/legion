@@ -275,6 +275,245 @@ theorem trackedReleaseAlternation (merge : OpaqueMerge.State) :
   · exact ⟨offlineNotJoint rfl rfl, owed, rfl, rfl⟩
   · exact ⟨offlineNotJoint rfl rfl, owed, rfl, rfl⟩
 
+private structure OfflineWindow where
+  state : RuleRunner.State
+  cursor : GapControls.Cursor
+  tracks : state.gap = some cursor
+  down : cursor.connected = false
+  unattached : state.modeIssue = none
+  configured : state.native.limits.isSome = true
+  quiet : state.native.pendingInput = none
+  live : (state.native.drain.ledger state.fleet 0).process ≠ .crashed
+
+private def offlineFromRelease (merge : OpaqueMerge.State) : OfflineWindow :=
+  let cursor := { baseCursor merge with published := 3 }
+  { state := disconnected (released merge) cursor
+    cursor := { cursor with connected := false }
+    tracks := rfl
+    down := rfl
+    unattached := rfl
+    configured := rfl
+    quiet := rfl
+    live := by decide }
+
+private def downCursor (w : OfflineWindow) : GapControls.Cursor := published w.cursor .dispatch
+private def crashState (w : OfflineWindow) : RuleRunner.State := processState w.state .crashed
+private def onlineState (w : OfflineWindow) : RuleRunner.State := reconnected (crashState w) (downCursor w)
+private def onlineCursor (w : OfflineWindow) : GapControls.Cursor :=
+  ((downCursor w).withFleet (crashState w).fleet).reconcile.cursor
+private def tickState (w : OfflineWindow) : RuleRunner.State := tickedState (onlineState w) (onlineCursor w)
+private def lostState (w : OfflineWindow) : RuleRunner.State := disconnected (tickState w) (onlineCursor w)
+private def recoveredState (w : OfflineWindow) : RuleRunner.State := processState (lostState w) .recovered
+
+private theorem crashTracked (w : OfflineWindow) : (crashState w).gap = some (downCursor w) := by
+  simp [crashState, processState, downCursor, w.tracks]
+
+private theorem recoveredTracked (w : OfflineWindow) :
+    (recoveredState w).gap = some (published { onlineCursor w with connected := false } .dispatch) := rfl
+
+private theorem gapKeepsQuiet (s : RuleRunner.State) (e : GapControls.Event) (f : TimedFleet.State) :
+    (s.native.captureGap s.fleet e f).pendingInput = s.native.pendingInput := by
+  cases s.native.limits <;> cases e <;> rfl
+
+private theorem onlineQuiet (w : OfflineWindow) : (onlineState w).native.pendingInput = none := by
+  change ((crashState w).native.captureGap _ _ _).pendingInput = none
+  rw [gapKeepsQuiet]
+  exact w.quiet
+
+private theorem recoveredQuiet (w : OfflineWindow) : (recoveredState w).native.pendingInput = none := by
+  change ((tickState w).native.captureGap _ _ _).pendingInput = none
+  rw [gapKeepsQuiet]
+  exact onlineQuiet w
+
+private theorem onlineLimits (w : OfflineWindow) : (onlineState w).native.limits = w.state.native.limits :=
+  RuleRunner.NativeState.captureGapKeepsLimits _ _ _ _
+
+private theorem gapKeepsControl (s : RuleRunner.State) (e : GapControls.Event) (f : TimedFleet.State) :
+    (s.native.captureGap s.fleet e f).drain.control = s.native.drain.control := by
+  cases h : s.native.limits <;> cases e <;> rfl
+
+private theorem crashedControl (w : OfflineWindow) :
+    (crashState w).native.drain.control 0 =
+      some { (w.state.native.drain.ledger w.state.fleet 0).toControl with process := .crashed } :=
+  rfl
+
+private theorem onlineControl (w : OfflineWindow) :
+    (onlineState w).native.drain.control = (crashState w).native.drain.control :=
+  gapKeepsControl (crashState w) _ _
+
+private theorem tickControl (w : OfflineWindow) :
+    (tickState w).native.drain.control = (onlineState w).native.drain.control := by
+  change ((onlineState w).native.captureFleet _ .tick _).drain.control = _
+  cases limits : (onlineState w).native.limits <;> rfl
+
+private theorem lostControl (w : OfflineWindow) :
+    (lostState w).native.drain.control = (tickState w).native.drain.control :=
+  gapKeepsControl (tickState w) _ _
+
+private theorem ledgerCrashed (s : RuleRunner.State) (w : OfflineWindow)
+    (keeps : s.native.drain.control = (crashState w).native.drain.control) :
+    (s.native.drain.ledger s.fleet 0).process = .crashed := by
+  unfold NativeDrain.State.ledger
+  rw [keeps, crashedControl]
+  rfl
+
+private def nextOffline (w : OfflineWindow) : OfflineWindow where
+  state := recoveredState w
+  cursor := published { onlineCursor w with connected := false } .dispatch
+  tracks := recoveredTracked w
+  down := rfl
+  unattached := w.unattached
+  configured := by
+    change ((tickState w).native.captureGap _ _ _).limits.isSome = true
+    rw [RuleRunner.NativeState.captureGapKeepsLimits]
+    change (onlineState w).native.limits.isSome = true
+    rw [onlineLimits]
+    exact w.configured
+  quiet := recoveredQuiet w
+  live := by
+    change (((lostState w).native.drain.setControl 0 _).ledger _ 0).process ≠ .crashed
+    simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put]
+
+private def windows (merge : OpaqueMerge.State) : Nat → OfflineWindow
+  | 0 => offlineFromRelease merge
+  | n + 1 => nextOffline (windows merge n)
+
+private def phaseState (w : OfflineWindow) : Nat → RuleRunner.State
+  | 0 => w.state
+  | 1 => crashState w
+  | 2 => onlineState w
+  | 3 => tickState w
+  | _ => lostState w
+
+private def phaseEvent (w : OfflineWindow) : Nat → RuleRunner.Event
+  | 0 => .drain (.crash 0)
+  | 1 => .gap (.reconnect (downCursor w).published)
+  | 2 => .gap (.fleet .tick)
+  | 3 => .gap .disconnect
+  | _ => .drain (.boot 0)
+
+private def phaseOwner : Nat → Part
+  | 0 | 4 => .dispatch
+  | _ => .daemon
+
+private theorem phaseValid (w : OfflineWindow) (phase : Nat) (bound : phase < 5) :
+    let after := if phase + 1 = 5 then (nextOffline w).state else phaseState w (phase + 1)
+    ComposedStep Original (phaseState w phase) {} (phaseOwner phase) (phaseEvent w phase) none after {} := by
+  have quiet (p : Nat) : (phaseState w p).native.pendingInput = none := by
+    rcases p with _ | _ | _ | _ | rest
+    · exact w.quiet
+    · exact w.quiet
+    · exact onlineQuiet w
+    · exact onlineQuiet w
+    · exact recoveredQuiet w
+  have ordinary (p : Nat) : RuleRunner.NativeUrgency.permits Original (phaseState w p) (phaseEvent w p) :=
+    Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
+  rcases phase with _ | _ | _ | _ | _ | rest
+  · exact ⟨crashEdge w.state w.unattached w.live, rfl, ordinary 0⟩
+  · exact ⟨reconnectEdge (crashTracked w) w.unattached w.down, rfl, ordinary 1⟩
+  · have cfg : (onlineState w).native.limits.isSome = true := by
+      rw [onlineLimits]
+      exact w.configured
+    exact ⟨tickEdge rfl w.unattached cfg (onlineQuiet w) rfl, rfl, ordinary 2⟩
+  · exact ⟨disconnectEdge rfl w.unattached rfl, rfl, ordinary 3⟩
+  · have down := ledgerCrashed (lostState w) w ((lostControl w).trans ((tickControl w).trans (onlineControl w)))
+    exact ⟨bootEdge (lostState w) w.unattached down, rfl, ordinary 4⟩
+  · omega
+
+private theorem phaseNoOverlap (w : OfflineWindow) (phase : Nat) : ¬ jointlyUp (phaseState w phase) := by
+  rcases phase with _ | _ | _ | _ | rest
+  · exact offlineNotJoint w.tracks w.down
+  · exact offlineNotJoint (crashTracked w) w.down
+  · exact fun up => up.2 (ledgerCrashed _ w (onlineControl w))
+  · exact fun up => up.2 (ledgerCrashed _ w ((tickControl w).trans (onlineControl w)))
+  · exact offlineNotJoint rfl rfl
+
+private theorem phaseKeepsFleet (w : OfflineWindow) (phase : Nat) : (fleet (phaseState w phase)) = fleet w.state := by
+  rcases phase with _ | _ | _ | _ | rest <;> rfl
+
+private theorem windowFacts (merge : OpaqueMerge.State) (n : Nat) :
+    fleet (windows merge n).state = fleet (released merge) ∧ (timed (windows merge n).state).now = n := by
+  induction n with
+  | zero => exact ⟨rfl, rfl⟩
+  | succ n ih =>
+    refine ⟨ih.1, ?_⟩
+    change (timed (windows merge n).state).now + 1 = n + 1
+    rw [ih.2]
+
+/-- A repeatable actual tail from the reachable released state. Each round
+takes a same-issue crash, reconnect, timer tick, disconnect, and boot. -/
+def alternatingRecoveryTail (merge : OpaqueMerge.State) : Runner Original where
+  state n := phaseState (windows merge (n / 5)) (n % 5)
+  owner n := phaseOwner (n % 5)
+  event n := phaseEvent (windows merge (n / 5)) (n % 5)
+  sender _ := {}
+  senderEvent _ := none
+  valid n := by
+    change ComposedStep Original _ _ _ none _ _
+    have h : n % 5 < 5 := Nat.mod_lt _ (by decide)
+    have step := phaseValid (windows merge (n / 5)) (n % 5) h
+    dsimp only at step
+    by_cases boundary : n % 5 + 1 = 5
+    · have div : (n + 1) / 5 = n / 5 + 1 := by omega
+      have rem : (n + 1) % 5 = 0 := by omega
+      simpa [boundary, div, rem, phaseState, windows] using step
+    · have div : (n + 1) / 5 = n / 5 := by omega
+      have rem : (n + 1) % 5 = n % 5 + 1 := by omega
+      simpa [boundary, div, rem] using step
+
+theorem alternatingTailFacts (merge : OpaqueMerge.State) :
+    let tail := alternatingRecoveryTail merge
+    (∀ n, ¬ jointlyUp (tail.state n) ∧ ArchitectOwed (tail.state n) root ∧
+      (fleet (tail.state n)).release = .ready 1) ∧ ClockRuns tail := by
+  let tail := alternatingRecoveryTail merge
+  obtain ⟨_, isReady, wanted, absent⟩ := trackedReleasePrefix merge
+  refine ⟨?_, ?_⟩
+  · intro n
+    have same := (phaseKeepsFleet (windows merge (n / 5)) (n % 5)).trans (windowFacts merge (n / 5)).1
+    refine ⟨phaseNoOverlap _ _, ?_, ?_⟩
+    · change (fleet (tail.state n)).admission.wanted root ∧ ¬ LiveOrReplacing (world (tail.state n)) root
+      change fleet (tail.state n) = fleet (released merge) at same
+      rw [← same] at wanted
+      exact ⟨wanted, fun live => absent (by simpa [show world (tail.state n) = world (released merge) from
+        congrArg (fun f : Fleet.State => f.engine.world) same] using live)⟩
+    · exact (congrArg Fleet.State.release same).trans isReady
+  · intro n due
+    refine ⟨5 * (n + due), by omega, ?_⟩
+    change due ≤ (timed (phaseState (windows merge (5 * (n + due) / 5)) ((5 * (n + due)) % 5))).now
+    have div : 5 * (n + due) / 5 = n + due := by omega
+    have rem : (5 * (n + due)) % 5 = 0 := by omega
+    rw [div, rem]
+    change due ≤ (timed (windows merge (n + due)).state).now
+    rw [(windowFacts merge _).2]
+    omega
+
+/-- Both recovery handlers run arbitrarily late, but no architect start is
+selected in this tail. Its finite reachable prefix is `trackedReleaseAlternation`. -/
+theorem alternatingTailServiceCadence (merge : OpaqueMerge.State) :
+    let tail := alternatingRecoveryTail merge
+    (∀ n, ∃ m ≥ n, ∃ mark, tail.event m = .gap (.reconnect mark)) ∧
+    (∀ n, ∃ m ≥ n, tail.event m = .drain (.boot 0)) ∧
+    (∀ n id, ¬ Seen tail n (.start root id)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro n
+    refine ⟨5 * n + 1, by omega, (downCursor (windows merge n)).published, ?_⟩
+    change phaseEvent (windows merge ((5 * n + 1) / 5)) ((5 * n + 1) % 5) = _
+    rw [show (5 * n + 1) / 5 = n by omega, show (5 * n + 1) % 5 = 1 by omega]
+    rfl
+  · intro n
+    refine ⟨5 * n + 4, by omega, ?_⟩
+    change phaseEvent (windows merge ((5 * n + 4) / 5)) ((5 * n + 4) % 5) = _
+    rw [show (5 * n + 4) / 5 = n by omega, show (5 * n + 4) % 5 = 4 by omega]
+    rfl
+  · intro n id label
+    change timedEvent (phaseEvent (windows merge (n / 5)) (n % 5)) = some (.start root id) at label
+    generalize n % 5 = phase at label
+    rcases phase with _ | _ | _ | _ | other <;> cases label
+
+#print axioms alternatingTailServiceCadence
+#print axioms alternatingRecoveryTail
+#print axioms alternatingTailFacts
+
 #print axioms trackedReleaseAlternation
 #print axioms trackedGrantPrefix
 #print axioms trackedReleasePrefix
