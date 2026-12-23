@@ -88,7 +88,8 @@ theorem rebootPreservesGrant (merge : OpaqueMerge.State) (rules : Rules)
     funext id
     simp [NativeTiming.meters, blank]
   have native : s.native.captureFleet s.fleet rebootEvent s.fleet = s.native := by
-    change { s.native with spent := NativeTiming.meters s.fleet s.native.spent s.fleet.now,
+    change { s.native with
+      spent := NativeTiming.meters s.fleet s.native.spent s.fleet.now
       drain := d.afterFleet s.fleet rebootEvent s.fleet } = s.native
     rw [sameDrain, metered]
   have result := rebootStep rules merge parent

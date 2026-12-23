@@ -1,4 +1,6 @@
 import Engine.Proofs.R12a.GrantTape
+import Engine.Proofs.R12a.StopClock
+import Engine.Proofs.R12a.SenderReceipt
 import Engine.Proofs.FairContinuation.All
 
 namespace Engine.V7.Contracts.Proofs.R12a.PersonWaitTape
@@ -437,5 +439,115 @@ def waitSharedPrefix (merge : OpaqueMerge.State) (profile : LaunchProfile) :
 
 #print axioms waitSharedStep
 #print axioms waitSharedPrefix
+
+inductive UnansweredChoice where
+  | keeps | forcesReplacement | dropsSlot
+
+def UnansweredChoice.profile : UnansweredChoice → LaunchProfile
+  | .keeps => .original
+  | .forcesReplacement => .replacedWait
+  | .dropsSlot => .releasedWait
+
+private def UnansweredChoice.event : UnansweredChoice → RuleRunner.Event
+  | .keeps => .fleet .tick
+  | .forcesReplacement => .fleet (.start key 4)
+  | .dropsSlot => .fleet (.base (.admission (.release 3)))
+
+private def UnansweredChoice.after (choice : UnansweredChoice) (merge : OpaqueMerge.State) : RuleRunner.State :=
+  match choice with
+  | .keeps => StopContinuation.clockSample (unattended merge) 1
+  | .forcesReplacement => replacementStarted merge
+  | .dropsSlot => releasedWaitSlot merge
+
+private theorem waitingClockTick (merge : OpaqueMerge.State) :
+    ComposedStep Original (unattended merge) {} .daemon (.fleet .tick) none
+      (UnansweredChoice.keeps.after merge) {} := by
+  apply StopContinuation.unstampedClockTick Original (unattended merge) 0 rfl rfl rfl {} rfl rfl rfl
+  intro id attempt stored worker _
+  change (if id = 3 then some (⟨key, .architect, .ended⟩ : Attempt)
+    else if id = 3 then some ⟨key, .architect, .running⟩
+    else if id = 3 then some ⟨key, .architect, .pending⟩ else none) = some attempt at stored
+  by_cases same : id = 3
+  · have exactAttempt : (⟨key, .architect, .ended⟩ : Attempt) = attempt :=
+      Option.some.inj (by simpa only [same, ite_true] using stored)
+    subst attempt
+    cases worker
+  · simp [same] at stored
+
+private theorem unansweredEdge (choice : UnansweredChoice) (merge : OpaqueMerge.State) :
+    ComposedStep choice.profile.rules (unattended merge) {} .daemon choice.event none (choice.after merge) {} := by
+  cases choice
+  · exact waitingClockTick merge
+  · exact ⟨(registeredWaitReplaced merge).1, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨(registeredWaitSlotRemoved merge).1, rfl, Or.inr (Or.inl trivial)⟩
+
+def unansweredPrefix (choice : UnansweredChoice) (merge : OpaqueMerge.State) :
+    FairContinuation.Prefix choice.profile.rules 14 where
+  state n := if n ≤ 13 then waitState merge n else choice.after merge
+  sender _ := {}
+  owner n := if n < 13 then waitOwner n else .daemon
+  event n := if n < 13 then waitEvent n else choice.event
+  senderEvent _ := none
+  valid n within := by
+    by_cases waiting : n < 13
+    · simpa only [waiting, show n ≤ 13 by omega, show n + 1 ≤ 13 by omega, ite_true]
+        using waitSharedStep merge choice.profile n (by omega)
+    · have fork : n = 13 := by omega
+      subst n
+      exact unansweredEdge choice merge
+
+theorem unansweredOutcomes (merge : OpaqueMerge.State) :
+    (fleet ((unansweredPrefix .keeps merge).state 14)).hasAdmittedSlot key ∧
+    (unansweredPrefix .forcesReplacement merge).event 13 = .fleet (.start key 4) ∧
+    (timed ((unansweredPrefix .dropsSlot merge).state 14)).current key ∧
+    ¬ (fleet ((unansweredPrefix .dropsSlot merge).state 14)).hasAdmittedSlot key :=
+  ⟨openSlot merge, rfl, (registeredWaitSlotRemoved merge).2⟩
+
+#print axioms unansweredPrefix
+#print axioms unansweredOutcomes
+
+private def waitGrantReply : ReplyPayload := .grant (.committed ⟨0, 2⟩)
+
+private def settledUnansweredState (choice : UnansweredChoice) (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n < 14 then (unansweredPrefix choice merge).state n else choice.after merge
+
+private def settledUnansweredEvent (choice : UnansweredChoice) (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.Event :=
+  if n < 14 then (unansweredPrefix choice merge).event n else settleOneEvent (.grant 3) (n - 14)
+
+private def settledUnansweredOwner (choice : UnansweredChoice) (merge : OpaqueMerge.State) (n : Nat) : Part :=
+  if n < 14 then (unansweredPrefix choice merge).owner n else settleOnePart (.grant 3) (n - 14)
+
+private def settledUnansweredTag (n : Nat) : Option SenderAction :=
+  if n < 14 then none else settleOneTag (.grant 3) (n - 14)
+
+def settledUnansweredPrefix (choice : UnansweredChoice) (merge : OpaqueMerge.State) :
+    FairContinuation.Prefix choice.profile.rules 17 where
+  state := settledUnansweredState choice merge
+  sender n := settleOne {} (.grant 3) waitGrantReply (n - 14)
+  owner := settledUnansweredOwner choice merge
+  event := settledUnansweredEvent choice merge
+  senderEvent := settledUnansweredTag
+  valid n within := by
+    by_cases early : n < 14
+    · have stateBound : settledUnansweredState choice merge (n + 1) = (unansweredPrefix choice merge).state (n + 1) := by
+        by_cases last : n + 1 = 14
+        · rw [last]; rfl
+        · simp only [settledUnansweredState, show n + 1 < 14 by omega, ite_true]
+      rw [stateBound]
+      simpa only [settledUnansweredState, settledUnansweredOwner, settledUnansweredEvent, settledUnansweredTag,
+        early, ite_true, show n - 14 = 0 by omega, show n + 1 - 14 = 0 by omega, settleOne]
+        using (unansweredPrefix choice merge).valid n early
+    · have recorded : RequestRecorded (choice.after merge) (.grant 3) := by
+        intro absent
+        cases choice <;> cases absent
+      have durable : DurableReply (choice.after merge) (.grant 3) = some waitGrantReply := by
+        cases choice <;> rfl
+      have actual := settleOneEdge choice.profile.rules (choice.after merge) {} (.grant 3) waitGrantReply
+        (by cases choice <;> rfl) (by intro _ impossible; cases impossible)
+        recorded durable rfl rfl rfl (n - 14) (by omega)
+      simpa only [settledUnansweredState, settledUnansweredOwner, settledUnansweredEvent, settledUnansweredTag,
+        early, show ¬ n + 1 < 14 by omega, ite_false, show n + 1 - 14 = n - 14 + 1 by omega] using actual
+
+#print axioms settledUnansweredPrefix
 
 end Engine.V7.Contracts.Proofs.R12a.PersonWaitTape
