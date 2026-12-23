@@ -6,4 +6,4 @@ body: |-
   modules as `v1.55.1-legion.26`.
 time: 2026-12-23T04:57:05Z
 custom:
-  Issue: INFRA-7430
+  Issue: pr8985

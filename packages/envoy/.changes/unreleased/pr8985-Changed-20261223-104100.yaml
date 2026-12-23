@@ -6,4 +6,4 @@ body: |-
   read built about 5 MB of such maps per edit.
 time: 2026-12-23T10:41:00Z
 custom:
-  Issue: INFRA-7430
+  Issue: pr8985

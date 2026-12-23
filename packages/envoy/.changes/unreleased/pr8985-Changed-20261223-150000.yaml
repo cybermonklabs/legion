@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  Each document version records its parser totals (`document_version_totals`) and the Yjs state
+  its text was rendered from (`document_version_states`), keyed by the version, so an agent's
+  edit takes the document-wide counts its verdicts need from the version before it and the blocks
+  it changed, rather than measuring every block. A room loaded from stored state ahead of the
+  latest version derives that version's totals from the blocks changed since it; a version
+  written before the table existed has no row, and its next load takes the whole path, counted
+  with the cause `no version state`. Both migrations add a table and change nothing existing.
+
+  A room holds less memory for the same document: the records an edit's approval carry reads are
+  kept in a few words a block, a room block is smaller, and a cold socket's room takes the
+  document its admission decoded, so the stored state is decoded once rather than twice. A
+  version write of a document holding asks no longer copies the version's blocks to read its
+  typed facts.
+time: 2026-12-23T15:00:00Z
+custom:
+  Issue: pr8985
