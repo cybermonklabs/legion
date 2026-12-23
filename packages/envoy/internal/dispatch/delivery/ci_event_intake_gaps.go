@@ -145,24 +145,16 @@ var errCIDurableGone = errors.New("the durable is no longer on the hub")
 // (countCIGaps).
 func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read func(context.Context) (ciStreamReading, error),
 	now time.Time) (ciGapFinding, []ciGap, error) {
-	conn, ctx, release, err := holdCIDurable(ctx, pool, durable)
-	if err != nil {
-		return ciGapFinding{}, nil, err
-	}
-	defer release()
-	// The stream is read only once the durable's key is held: a fetch's record (recordCIFetch)
-	// waits for the key, so every fetched sequence stored is one the reading's stream holds, and a
-	// last sequence below it is a stream created again, never a reading older than the fetch.
-	reading, err := read(ctx)
-	if err != nil {
-		return ciGapFinding{}, nil, err
-	}
-	tx, err := conn.Begin(ctx)
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	stored, err := readCIPosition(ctx, tx, durable, true)
+	if err != nil {
+		return ciGapFinding{}, nil, err
+	}
+	reading, err := read(ctx)
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
@@ -345,7 +337,7 @@ func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpd
 // The batch's commit clears the open time (cievents.RecordApplied). Its transaction holds the
 // durable's key from before it begins, so it waits for a watch or a batch outside it.
 func recordCIFetch(ctx context.Context, pool *store.Pool, durable string, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
-	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(cievents.DurableKey(durable)))
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
