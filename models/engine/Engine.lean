@@ -12,3 +12,5 @@ import Engine.ControlProofs
 import Engine.Contracts
 import Engine.NativeTimingControls
 import Engine.NativeDrainControls
+import Engine.Proofs.R9.R9C
+import Engine.Proofs.R9.StopWitness
