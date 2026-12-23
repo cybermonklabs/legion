@@ -21,10 +21,9 @@ const (
 )
 
 type stepFixture struct {
-	sum      summary
-	cgroup   *cgroupFile
-	cloudsql map[string]any
-	// A nil map is a file the step does not hold at all.
+	sum        summary
+	cgroup     *cgroupFile
+	cloudsql   map[string]any
 	statements map[string]any
 	size       map[string]any
 	profile    []byte
@@ -248,8 +247,6 @@ func TestStepCheckPassesAConformingStep(t *testing.T) {
 func TestStepCheckRatesMatchSchedule(t *testing.T) {
 	f := newStepFixture()
 	s := &f.sum
-	// The 2x segment runs three times as long as the 1x segment. The run sends 1.75 times the
-	// base rates across the window, and records the scaled target for reads only.
 	s.Config.Schedule = schedule{{Factor: 1, DurationS: 900}, {Factor: 2, DurationS: 2700}}
 	const mean = 1.75
 	s.Events.OfferedPerS *= mean
@@ -292,8 +289,6 @@ func TestStepCheckFlagsAHalfReadRate(t *testing.T) {
 	}
 	wantClause(t, out, "R5 loop target", "FAIL",
 		"factor 2 from config.loop_factor", "reads 38.50/s = 1x (-50.00%)", "writes 7.00/s = 2x (+0.00%)")
-	// The step's own generator met what it was asked for, so the measured clauses stand: the
-	// control is caught by the target and not by a shortfall that never happened.
 	wantClause(t, out, "R5 reads sent", "ok")
 	wantClause(t, out, "R5 reads sent (loop)", "ok")
 	if err := runStepCheck([]string{f.write(t, "2x-half-reads-again")}); err == nil {
@@ -495,9 +490,6 @@ func TestStepCheckReadsCriterionFFromWhatTheStepHolds(t *testing.T) {
 		{"no cgroup.json", func(f *stepFixture) { f.cgroup = nil }, filesNoCgroup, []string{"no cgroup.json"}},
 		{"a cgroup.json of no role", func(f *stepFixture) {
 			f.cgroup.Roles = map[string]cgroupRole{}
-			// A run that names a generator role the sampler read no series for is an error and
-			// no reading at all (curves.go markVoid), which would never reach a clause; this
-			// step recorded no generator, so the file is read as it stands.
 			f.sum.Config.GeneratorRole = ""
 		}, filesNoRoles, []string{"cgroup.json", "no role at all"}},
 		{"a cgroup.json that did not sample Dispatch", func(f *stepFixture) {

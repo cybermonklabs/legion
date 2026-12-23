@@ -32,7 +32,7 @@
   Keep the assertion on the result, or rethrow the original error.
   Under real timers, `settled` observes both outcomes and returns fulfilled values even when they are falsy.
 
-- A command whose rows wait through the shared wait or `turnsUntil` loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as the `test` scripts of `packages/test-fixtures` and `packages/cipher-client` do; `packages/envoy-client`, `packages/pi-envoy` and `packages/pi-legion` load it through their `bunfig.toml`, so a bare `bun test` there loads it too.
+- A command whose rows wait through the shared wait or `turnsUntil` loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as the `test` script of `packages/cipher-client` does. `packages/envoy-client`, `packages/pi-envoy` and `packages/pi-legion` load it through their `bunfig.toml`, so a bare `bun test` there loads it too.
   The preload marks the start of each row, the end of each row's body, the end of each row and the start of a run, so each wait of a row ends before the row's guard, and so does a wait in a `beforeAll` or in a row's first `afterEach`.
   Without it a wait counts from its own start, and its failure says so.
   A hook that no mark directly precedes counts from an earlier mark, so its waits end earlier than its own clock would allow, never later (`packages/test-fixtures/src/row-deadline.ts`).
@@ -40,8 +40,7 @@
 
 - A command sets one guard, its `--timeout`.
   A row or a hook sets no timeout of its own by default, neither a third argument to `test` or `beforeAll` nor a `setDefaultTimeout`: a native override alone does not declare the shared wait's guard.
-  The exceptions are a row of `packages/dispatch/e2e/__tests__` that states its limit through `bounded-subprocess.ts`'s `rowLimit` or through `outside-path-reach-fixtures.ts`'s `row` and `probingRow`;
-  a row whose existing guard must be preserved, or whose work needs more than the command's guard by design, such as one that starts a cold role pane (5-6 s, more than Bun's 5000 ms default), which calls `@legion/test-fixtures/deadline`'s `useRowGuard(ms)` for the shared wait's deadline and passes the same value as `test`'s third argument, which Bun honours as the row's kill under `bun test`, `--parallel` and `bun run test` alike, so the two agree in every mode (the guard is forgotten at the next mark, so it belongs to that one row);
+  The exceptions are a row whose existing guard must be preserved, or whose work needs more than the command's guard by design, such as one that starts a cold role pane (5-6 s, more than Bun's 5000 ms default), which calls `@legion/test-fixtures/deadline`'s `useRowGuard(ms)` for the shared wait's deadline and passes the same value as `test`'s third argument, which Bun honours as the row's kill under `bun test`, `--parallel` and `bun run test` alike, so the two agree in every mode (the guard is forgotten at the next mark, so it belongs to that one row);
   a row whose subject begins only after a setup it does not test, such as a cold pane's start, which bounds the setup with `useRowGuard` and, once the setup is done, calls `restartRowGuard(ms)`, so the subject's waits end by that call plus `ms` whatever the setup took, and passes the sum of both guards as `test`'s third argument (the stuck-tool row of `packages/pi-legion/extensions/controller-start-omp.test.ts`);
   and if that row's own cleanup runs past the command's guard in raw awaits (no shared wait), its `afterEach` passes the same value as its own hook timeout, which Bun arms a clock of its own for;
   and a hook or a row whose work is one measured download or one measured process run with no shared wait in it.

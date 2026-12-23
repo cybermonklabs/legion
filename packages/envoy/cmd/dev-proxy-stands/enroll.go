@@ -40,21 +40,14 @@ import (
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
-// enrollTimeout bounds each of the two calls: a local broker answers in milliseconds, and a
-// stack whose broker is wedged must fail rather than hang the script that started it.
 const enrollTimeout = 30 * time.Second
 
-// enrollReport is the JSON the enrolment writes to standard output.
 type enrollReport struct {
-	// CredentialID is the launcher credential the service login won.
-	CredentialID string `json:"credential_id"`
-	// EnrollmentID is what AGENT_SECRETS_KEY_DIR/enrollment holds and every session proof names.
-	EnrollmentID string `json:"enrollment_id"`
-	// LeaseExpiresAt is when the enrolment lapses unless the session renews it.
+	CredentialID   string    `json:"credential_id"`
+	EnrollmentID   string    `json:"enrollment_id"`
 	LeaseExpiresAt time.Time `json:"lease_expires_at"`
 }
 
-// runEnrollPod is `dev-airlock-stands enroll-pod`.
 func runEnrollPod(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("dev-airlock-stands enroll-pod", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -85,8 +78,6 @@ func runEnrollPod(ctx context.Context, args []string, stdout, stderr io.Writer) 
 			return exitUsageError
 		}
 	}
-	// The one rule both halves of this client read an address by, so --url takes an address
-	// typed with however many trailing slashes exactly as agent-secrets does.
 	base := cipherclient.WithoutTrailingSlashes(*url)
 	registrarToken, err := readToken(*tokenFile)
 	if err != nil {
@@ -104,8 +95,6 @@ func runEnrollPod(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		fmt.Fprintf(stderr, "dev-airlock-stands enroll-pod: generate the launcher key: %v\n", err)
 		return 1
 	}
-	// The request object names one launcher_credential detail whose service is the one the
-	// broker holds the registrar account for; it refuses a login that names another.
 	request, err := record.Sign(key, base, []record.AuthorizationDetail{
 		{Type: record.KindLauncherCredential, Identifier: *service, Service: *service},
 	}, "", "", nil, time.Now())
@@ -163,7 +152,6 @@ func runEnrollPod(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	return 0
 }
 
-// readToken is one projected token file, less the newline a writer leaves on it.
 func readToken(path string) (string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -176,8 +164,6 @@ func readToken(path string) (string, error) {
 	return token, nil
 }
 
-// call makes one JSON call and reads its answer into out. A refusal is an error naming the
-// status and the broker's own body, which carries the contract's code and no credential.
 func call(ctx context.Context, method, url string, headers map[string]string, body, out any) error {
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -193,7 +179,6 @@ func call(ctx context.Context, method, url string, headers map[string]string, bo
 	for name, value := range headers {
 		request.Header.Set(name, value)
 	}
-	// The request carries a Proof header, so a redirect answered for the broker is refused.
 	answer, err := redirects.Refused(http.DefaultClient).Do(request)
 	if err != nil {
 		return err

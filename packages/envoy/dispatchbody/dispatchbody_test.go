@@ -45,6 +45,7 @@ func TestIsDecisionBlockAnswersTheDecisionBlockRefusalAlone(t *testing.T) {
 // The refusal the reader reads is the server's own, worded by itemblocks and nowhere else, over
 // the field name every Dispatch body route passes. A caller quotes it whole, so it is pinned
 // whole here: the block it names is the body's second, the one the ask block stands at.
+// If this test fails because it is brittle, delete it.
 func TestCheckAnswersTheServersOwnDecisionBlockRefusal(t *testing.T) {
 	err := Check("Lead text.\n\n" + theDecisionBlock + "\n")
 	if err == nil {

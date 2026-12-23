@@ -197,7 +197,8 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 // storedCopy reads, through reader, the copy a duplicate verdict on item's publish to subject
 // named at seq: the message the stream holds at seq on subject, item's own topic for a send or a
 // topic publish and the holder's agent subject for a role forward (roleSend.heldCopy). Its
-// message id is made of its dedupe key and the subject it was stored on (bus.ForwardMsgID, or the
+// message id is made of its dedupe key (with a hash of a Legion daemon outbox key's content,
+// bus.MsgIDKey) and the subject it was stored on (bus.ForwardMsgID, or the
 // id a role forward takes past a withdrawn frame, withdrawnForwardMsgID), save a keyed send's
 // hand-off, which is stored on the session's hand-off subject under the id its agent subject's
 // copy takes (legionHandoffTarget.msgID). The read is of subject alone, so the message is that

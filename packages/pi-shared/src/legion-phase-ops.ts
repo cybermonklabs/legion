@@ -563,9 +563,7 @@ export const PHASE_OP_SENTENCES = {
  * What a worker whose completion is refused HANDOFF_STALE_ENTRY does, word for word the text the
  * daemon ends that refusal with (`StaleEntryInstruction` in
  * `packages/daemon/internal/intake/facts.go`), so the worker reads one instruction in its tool and
- * in the refusal. The daemon's golden test writes its constant to
- * `packages/contracts/fixtures/daemon-api/stale-entry.json`, and `legion-phase-ops.test.ts` holds
- * the description below to that file.
+ * in the refusal; a change on either side changes the other.
  */
 export const STALE_ENTRY_INSTRUCTION =
   "End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. " +
@@ -575,18 +573,14 @@ export const STALE_ENTRY_INSTRUCTION =
 /**
  * What a worker whose completion is refused HANDOFF_RUN_SUPERSEDED does, word for word the text the
  * daemon ends that refusal with (`RunSupersededInstruction` in
- * `packages/daemon/internal/core/workflow/words.go`). The daemon's golden test writes its constant
- * to `packages/contracts/fixtures/daemon-api/run-superseded.json`, and `legion-phase-ops.test.ts`
- * holds the description below to that file.
+ * `packages/daemon/internal/core/workflow/words.go`); a change on either side changes the other.
  */
 export const RUN_SUPERSEDED_INSTRUCTION = "end this turn without completing and tell the architect";
 
 /**
  * What a worker whose completion is refused PLAN_SINKS_HELD does, word for word the text the
  * daemon ends that refusal with (`PlanSinksHeldInstruction` in
- * `packages/daemon/internal/record/record_holds.go`). The daemon's golden test writes its constant
- * to `packages/contracts/fixtures/daemon-api/plan-sinks-held.json`, and `legion-phase-ops.test.ts`
- * holds the description below to that file.
+ * `packages/daemon/internal/record/record_holds.go`); a change on either side changes the other.
  */
 export const PLAN_SINKS_HELD_INSTRUCTION =
   "do not give up and keep your work: end this turn without completing, and send this same completion again once the " +
@@ -595,9 +589,7 @@ export const PLAN_SINKS_HELD_INSTRUCTION =
 /**
  * What a worker whose completion is refused HANDOFF_NOT_CURRENT_STEP does, word for word the text
  * the daemon ends that refusal with (`NotCurrentStepInstruction` in
- * `packages/daemon/internal/core/workflow/words.go`). The daemon's golden test writes its constant
- * to `packages/contracts/fixtures/daemon-api/not-current-step.json`, and `legion-phase-ops.test.ts`
- * holds the description below to that file.
+ * `packages/daemon/internal/core/workflow/words.go`); a change on either side changes the other.
  */
 export const NOT_CURRENT_STEP_INSTRUCTION =
   "end this turn without completing; the daemon sends you any next task itself";

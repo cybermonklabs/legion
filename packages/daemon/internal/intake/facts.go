@@ -1424,7 +1424,7 @@ type PullRequestSynchronized struct {
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
 
-// PullRequestReview is a submitted review on a pull request.
+// PullRequestReview is a submission or dismissal of a review on a pull request.
 type PullRequestReview struct {
 	Repo   string
 	Number int
@@ -2471,7 +2471,7 @@ type HeldPlan struct {
 // id, the task it is a part of (plan.Task.PartOf), its block's `parent` whole (plan.Task.ParentRef)
 // and its owner (plan.Task.Owner).
 type HeldBlock struct {
-	ID, PartOf, ParentRef, Owner string
+	ID, BlockID, PartOf, ParentRef, Owner string
 }
 
 // HeldPlanOf is read, a version of the plan in force as register_plan read it from its blocks
@@ -2479,7 +2479,7 @@ type HeldBlock struct {
 func HeldPlanOf(read plan.Plan) HeldPlan {
 	held := HeldPlan{ArtifactID: read.ArtifactID, Version: read.Version, Tasks: make([]HeldBlock, len(read.Tasks))}
 	for i, task := range read.Tasks {
-		held.Tasks[i] = HeldBlock{ID: task.ID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner}
+		held.Tasks[i] = HeldBlock{ID: task.ID, BlockID: task.BlockID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner}
 	}
 	return held
 }

@@ -485,9 +485,11 @@ head_env=$(yq -r '[.jobs[].steps[]
 # shellcheck disable=SC2016 # ${{ … }} is GitHub's expression syntax, not a shell expansion
 check "the step takes the head and its message from the push payload" \
   "$(is "$head_env" 'HEAD_SHA=${{ github.event.after }} HEAD_MESSAGE=${{ github.event.head_commit.message }}')"
+# Only the ancestry check of a previous dispatch may use the compare API.
 walked=$(yq -r '.jobs[].steps[] | select(has("run")) | .run' "$bypass_workflow" |
-  grep -c 'event\.commits\|/compare/' || true)
-check "and no run: step walks the push's commits or reads the compare API" "$(is "$walked" 0)"
+  grep -E 'event\.commits|/compare/' |
+  grep -vF "compare/\$started_head...\$sha?per_page=1\" --jq '.merge_base_commit.sha'" || true)
+check "and no run: step enumerates the push's commits" "$(is "$walked" "")"
 
 echo "case: skip-checks last in a trailer block of its own is GitHub's trailer"
 # GitHub: "If you already have other trailers in your commit message, `skip-checks` should be
@@ -1286,7 +1288,8 @@ while [ "$#" -gt 0 ]; do
     *) words+=("$1"); shift ;;
   esac
 done
-answer() { if [ -n "$filter" ]; then jq -c "$filter" "$1"; else cat "$1"; fi; }
+# Like gh api --jq, print a string without JSON quotes.
+answer() { if [ -n "$filter" ]; then jq -cr "$filter" "$1"; else cat "$1"; fi; }
 refuse() { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }
 repo=repos/cybermonklabs/legion
 case "${words[*]}" in
@@ -1294,6 +1297,12 @@ case "${words[*]}" in
   "workflow run "*) printf '%s\n' "${words[*]}" >> "$dir/dispatched" ;;
   "api $repo/commits/$HEAD_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100") answer "$dir/ci-ok.json" ;;
   "api $repo/actions/workflows/ci.yaml/runs?event=workflow_dispatch&status=success&created=>="*) answer "$dir/workflow-runs.json" ;;
+  "api $repo/actions/workflows/ci.yaml/runs?branch=main&event=workflow_dispatch&actor=github-actions%5Bbot%5D&per_page=100&page=1")
+    answer "$dir/main-dispatch-runs.json" ;;
+  "api $repo/actions/workflows/ci.yaml/runs?branch=main&event=workflow_dispatch&actor=github-actions%5Bbot%5D&per_page=100&page=2")
+    answer "$dir/main-dispatch-runs.next" ;;
+  "api $repo/compare/"*"...$HEAD_SHA?per_page=1")
+    answer "$dir/main-dispatch-compare.json" ;;
   "api $repo/commits/$HEAD_SHA/pulls?per_page=100")
     [ ! -e "$dir/refuse-pulls" ] || refuse
     if [ "$version" = 2022-11-28 ]; then
@@ -1378,6 +1387,7 @@ GIT
 chmod +x "$step_dir/bin/gh" "$step_dir/bin/git"
 printf '%s\n' '{"total_count": 0, "check_runs": []}' > "$step_dir/ci-ok.json"
 printf '%s\n' '{"total_count": 0, "workflow_runs": []}' > "$step_dir/workflow-runs.json"
+printf '%s\n' '{"total_count": 0, "workflow_runs": []}' > "$step_dir/main-dispatch-runs.json"
 printf '%s\n' "$bot_tree" > "$step_dir/tree"
 jq -r '.[] | "\(.sha) \(.tree)"' <<<"$bot_history" > "$step_dir/history"
 printf '%s\n' "$bot_head" > "$step_dir/pull-head"
@@ -1427,13 +1437,48 @@ check "starts no run" "$(is "$dispatched" "")"
 check "and its summary says the merge bot landed the head" \
   "$(contains "$(cat "$step_dir/summary")" "^- this push's head is the squash commit of a pull request the merge bot landed: no run is started\$")"
 
-echo "case: the workflow's step starts ci.yaml for a head GitHub associates with no pull request"
-# The control of the case above: the same stand-ins record the dispatch an untested push gets.
+echo "case: the workflow's step starts ci.yaml for a head GitHub associates with no pull request or previous dispatch"
+# The control of the case above: with no started run, use the base of this push.
 printf '%s\n' '[]' > "$step_dir/no-pulls.json"
 step_run "$step_dir/no-pulls.json"
 check "the step passes" "$(is "$status" 0)"
 check "and starts ci.yaml on main, measured from the commit before the push" \
   "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$bot_before")"
+
+echo "case: a replacement dispatch compares from the running head, not a waiting or replaced head"
+last_started=$(jq -r '.[2].sha' <<<"$bot_history")
+jq -n --arg waiting "$bot_before" --arg running "$last_started" --arg completed "$bot_head" \
+  '{total_count: 4, workflow_runs: [
+    {status: "pending", conclusion: null, head_sha: $waiting},
+    {status: "completed", conclusion: "cancelled", head_sha: $waiting},
+    {status: "in_progress", conclusion: null, head_sha: $running},
+    {status: "completed", conclusion: "success", head_sha: $completed}
+  ]}' > "$step_dir/main-dispatch-runs.json"
+jq -n --arg sha "$last_started" '{status: "ahead", merge_base_commit: {sha: $sha}}' > "$step_dir/main-dispatch-compare.json"
+step_run "$step_dir/no-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "starts ci.yaml on main with the range the waiting run would have checked" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$last_started")"
+
+echo "case: the newest completed dispatch can be the comparison base after a page of pending runs"
+jq '{total_count: 102, workflow_runs: [.workflow_runs[2:][] | .status = "completed" | .conclusion = "success"]}' \
+  "$step_dir/main-dispatch-runs.json" > "$step_dir/main-dispatch-runs.next"
+jq '{total_count: 102, workflow_runs: [range(100) as $i | .workflow_runs[$i % 2]]}' \
+  "$step_dir/main-dispatch-runs.json" > "$step_dir/main-dispatch-runs.pending"
+mv "$step_dir/main-dispatch-runs.pending" "$step_dir/main-dispatch-runs.json"
+step_run "$step_dir/no-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "starts ci.yaml on main measured from the completed dispatch" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$last_started")"
+mv "$step_dir/main-dispatch-runs.next" "$step_dir/main-dispatch-runs.json"
+
+echo "case: a completed dispatch on diverged history does not become the comparison base"
+jq -n --arg sha "$bot_before" '{status: "diverged", merge_base_commit: {sha: $sha}}' > "$step_dir/main-dispatch-compare.json"
+step_run "$step_dir/no-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "starts ci.yaml on main measured from the commit before the push" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$bot_before")"
+printf '%s\n' '{"total_count": 0, "workflow_runs": []}' > "$step_dir/main-dispatch-runs.json"
 
 echo "case: a failed read of the head's pull requests ends the step and starts no run"
 touch "$step_dir/refuse-pulls"

@@ -26,8 +26,7 @@ func TestDeletingABlockOfATypedBlockInATightItemKeepsTheBlocksApart(t *testing.T
 	for _, test := range []struct {
 		name, markdown, stored string
 		blocks                 int
-		// inItem marks a document whose deleted block is the item's own, held by no typed block.
-		inItem bool
+		inItem                 bool
 	}{
 		{
 			name:     "a paragraph after a quote",
@@ -83,7 +82,6 @@ func TestDeletingABlockOfATypedBlockInATightItemKeepsTheBlocksApart(t *testing.T
 			if markdown != test.stored {
 				t.Fatalf("the stored version is %q, want %q", markdown, test.stored)
 			}
-			// The blocks the delete left are the blocks the stored version reads back as.
 			back := liveTree(t, service, artifactID)
 			holder := back.Children[0].Children[0]
 			if !test.inItem {
@@ -99,7 +97,6 @@ func TestDeletingABlockOfATypedBlockInATightItemKeepsTheBlocksApart(t *testing.T
 	}
 }
 
-// blockIDOfType is the block id of the first block of kind in tree.
 func blockIDOfType(t *testing.T, tree *pmdoc.Node, kind string) string {
 	t.Helper()
 	var found string

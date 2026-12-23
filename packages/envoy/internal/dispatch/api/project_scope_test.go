@@ -53,6 +53,57 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 	})
 }
 
+// The controller rule stands in for the settings scope alone, on a write of the one project a row
+// addresses: register refuses a table where a route, or an authority rule, names it on a GET, on a
+// write of any other class, or beside scopes that are not exactly settings. The table as it
+// stands names it nowhere else, and each misplaced row below is named while the two placed rows
+// are not.
+func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) {
+	t.Parallel()
+	if faults := controllerRuleFaults((&server{deps: Deps{TestHooksEnabled: true}}).routes()); len(faults) > 0 {
+		t.Fatalf("the table names the controller rule where it may not:\n%s", strings.Join(faults, "\n"))
+	}
+	project := func(method, pattern string, scopes routeScopeSet) routeRow {
+		return routeRow{Method: method, Pattern: pattern, Scope: scopeProject, ProjectOf: projectPathProject, OAuthScopes: scopes}
+	}
+	routeLevel := func(row routeRow) apiRoute {
+		row.OAuthAlternative = controllerRule
+		return apiRoute{routeRow: row}
+	}
+	fieldLevel := func(row routeRow, scopes routeScopeSet) apiRoute {
+		row.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "member"}, Scopes: scopes, Alternative: controllerRule}}
+		return apiRoute{routeRow: row}
+	}
+	deployment := project(http.MethodPut, "/api/v2/projects/{key}/deployment-wide", settingsScope)
+	deployment.Scope, deployment.ProjectOf = scopeDeployment, projectPathNone
+	routes := []apiRoute{
+		routeLevel(project(http.MethodPut, "/api/v2/projects/{key}/placed", settingsScope)),
+		fieldLevel(project(http.MethodPatch, "/api/v2/projects/{key}/placed-member", nil), settingsScope),
+		routeLevel(project(http.MethodGet, "/api/v2/projects/{key}/a-read", settingsScope)),
+		routeLevel(deployment),
+		routeLevel(project(http.MethodPut, "/api/v2/projects/{key}/person", v2PersonScope)),
+		routeLevel(project(http.MethodPut, "/api/v2/projects/{key}/settings-and-person", routeScopeSet{model.ScopeSettings, model.ScopePerson})),
+		routeLevel(project(http.MethodPut, "/api/v2/projects/{key}/no-scope", nil)),
+		fieldLevel(project(http.MethodPatch, "/api/v2/projects/{key}/person-member", nil), v2PersonScope),
+		fieldLevel(deployment, settingsScope),
+	}
+	var named []string
+	for _, fault := range controllerRuleFaults(routes) {
+		named = append(named, strings.SplitN(fault, ":", 2)[0])
+	}
+	if want := []string{
+		"GET /api/v2/projects/{key}/a-read",
+		"PUT /api/v2/projects/{key}/deployment-wide",
+		"PUT /api/v2/projects/{key}/person",
+		"PUT /api/v2/projects/{key}/settings-and-person",
+		"PUT /api/v2/projects/{key}/no-scope",
+		"PATCH /api/v2/projects/{key}/person-member member",
+		"PUT /api/v2/projects/{key}/deployment-wide member",
+	}; !slices.Equal(named, want) {
+		t.Fatalf("controllerRuleFaults named %q, want %q", named, want)
+	}
+}
+
 // projectFixture is one project with an object of every addressing kind the check resolves. A
 // check result is recorded only by seedCheckResult, since recording one takes a Verification
 // document that no other test of a fixture needs, so result is empty until then.
