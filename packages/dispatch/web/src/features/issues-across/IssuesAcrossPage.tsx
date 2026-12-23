@@ -130,6 +130,7 @@ function IssuesAcrossTable({
             row={row}
           />
         )}
+        scrollTestId="issues-across-scroll"
       />
     </>
   );
