@@ -22,10 +22,7 @@ go_test(
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
     deadline = 600,  # keep
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-    ],  # keep
+    tags = ["cpu:16"],  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
         "//packages/envoy/internal/bus",

@@ -655,7 +655,7 @@ func TestHoldExpiryMatchesTheDatabaseClock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	opts := duty.HoldOptions{TTL: 3 * time.Second, Renew: 500 * time.Millisecond, Margin: time.Second, Clock: clocktest.New(tickDue)}
+	opts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second, Clock: clocktest.New(tickDue)}
 
 	if _, held, err := duty.Expiry(ctx, database.Pool, holdName); err != nil || held {
 		t.Fatalf("Expiry with no row: held %v, error %v; want not held", held, err)
@@ -664,8 +664,8 @@ func TestHoldExpiryMatchesTheDatabaseClock(t *testing.T) {
 	mustTakeHold(t, database.Pool, uuid.New(), opts)
 	before := databaseNow(t, database)
 	remaining, held, err := duty.Expiry(ctx, database.Pool, holdName)
-	if err != nil || !held {
-		t.Fatalf("Expiry of a live hold: held %v, error %v", held, err)
+	if err != nil || !held || remaining <= 0 {
+		t.Fatalf("Expiry of a live hold = %s, held %v, error %v; want a positive remainder", remaining, held, err)
 	}
 	var expiresAt, after time.Time
 	if err := database.Pool.QueryRow(ctx, `select expires_at, now() from duty_holds where name = $1`, holdName).Scan(&expiresAt, &after); err != nil {

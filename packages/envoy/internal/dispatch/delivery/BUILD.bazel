@@ -394,7 +394,6 @@ go_test_part(
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     tags = [
         "cpu:16",
-        "exclusive-if-local",
     ],
 )
 

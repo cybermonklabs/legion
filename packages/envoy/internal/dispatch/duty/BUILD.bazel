@@ -82,6 +82,5 @@ go_test_part(
     deadline = 600,
     tags = [
         "cpu:16",
-        "exclusive-if-local",
     ],
 )

@@ -141,5 +141,4 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    tags = ["exclusive-if-local"],
 )

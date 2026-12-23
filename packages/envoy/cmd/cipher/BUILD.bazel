@@ -637,10 +637,7 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 60,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-    ],
+    tags = ["cpu:16"],
 )
 
 # If this test fails because it is brittle, delete it.

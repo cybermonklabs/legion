@@ -642,16 +642,18 @@ func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	counter := &sendCounter{}
+	holdClock := clocktest.New(time.Time{})
 	first := startProcessWith(t, "first", database, url, counter, nil, func(o *Outbox) {
-		o.clock = clocktest.New(time.Time{})
-	})
+		o.clock, o.holdClock = clocktest.New(time.Time{}), holdClock
+	}, bus.WithWindowClock(holdClock))
 	waitFor(t, "the first outbox taking the publisher hold", first.outbox.Publishing)
+	stagePublisherHold(t, database, first.outbox.instance)
 	timers := clocktest.New(time.Time{})
 	var waits func() int64
 	standby := startProcessWith(t, "second", storetest.SecondProcess(t, database), url, counter, nil, func(o *Outbox) {
-		o.clock = timers
+		o.clock, o.holdClock = timers, holdClock
 		waits = standbyWaits(o)
-	})
+	}, bus.WithWindowClock(holdClock))
 	waitFor(t, "the standby resting after the LISTEN catch-up", func() bool { return waits() > 0 })
 	// The lapse timer is pending before release; the release wake stops it, not a clock move.
 	start, armed := timers.Now(), timers.Armed()
@@ -664,6 +666,7 @@ func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	if !timers.Now().Equal(start) {
 		t.Fatal("the standby's clock moved during the hand-over")
 	}
+	stagePublisherHold(t, database, standby.outbox.instance)
 	event := writeMessage(t, standby, "after the hand-over")
 	waitForPublished(t, database, counter, event)
 }
@@ -905,6 +908,7 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	silent := startProcessWith(t, "silent", database, proxy.URL(), counter, nil, probes.setOutboxWithHoldClock,
 		bus.WithWindowClock(probes), bus.WithPublishAcknowledgementClock(ack))
 	waitFor(t, "the first process taking the publisher hold", silent.outbox.Publishing)
+	stagePublisherHold(t, database, silent.outbox.instance)
 	working := startProcess(t, "working", storetest.SecondProcess(t, database), url, counter)
 
 	proxy.Freeze()

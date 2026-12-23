@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -1304,6 +1305,49 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 
 func TestSyncDeadlineIsRecordedOnTheRow(t *testing.T) {
 	t.Parallel()
+	if !t.Run("caller cancellation bound", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			importer := &Importer{owner: context.Background()}
+			// Hold the shared flight without network I/O so the bubble advances
+			// time only when the caller waits, not when the runner is busy.
+			release := make(chan struct{})
+			defer close(release)
+			importer.syncs.DoChan(syncKey("CORE", archRepo), func() (any, error) {
+				<-release
+				return &syncFlight{startedAt: time.Now()}, nil
+			})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			answered := make(chan error, 1)
+			go func() {
+				_, err := importer.Sync(ctx, "CORE", archRepo)
+				answered <- err
+			}()
+			synctest.Wait()
+			select {
+			case err := <-answered:
+				t.Fatalf("caller answered before cancellation with its flight held: %v", err)
+			default:
+			}
+
+			cancelled := time.Now()
+			cancel()
+			select {
+			case err := <-answered:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancelled caller: err=%v, want its own cancellation", err)
+				}
+				if waited := time.Since(cancelled); waited > time.Second {
+					t.Fatalf("the cancelled caller returned after %v, want at most 1 s", waited)
+				}
+			case <-time.After(time.Second + time.Nanosecond):
+				t.Fatal("the cancelled caller waited more than 1 s with its flight held")
+			}
+		})
+	}) {
+		return
+	}
+
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
 
 	fake := &fakeSource{t: t, files: validFiles(), holdArchBlobs: true}
@@ -1332,22 +1376,17 @@ func TestSyncDeadlineIsRecordedOnTheRow(t *testing.T) {
 	deadlines2 := clocktest.New(start)
 	importer2.Clock = deadlines2
 	ctx, cancel := context.WithCancel(context.Background())
-	var returned time.Time
+	defer cancel()
 	answered2 := make(chan syncAnswer, 1)
 	go func() {
 		source, err := importer2.Sync(ctx, "CORE", archRepo)
-		returned = time.Now()
 		answered2 <- syncAnswer{source: source, err: err}
 	}()
 	fake2.blobs.waitHeld(t)
 	cancel()
-	cancelled := time.Now()
 	err = waitForSync(t, answered2, "the cancelled caller").err
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled caller: err=%v, want its own cancellation", err)
-	}
-	if waited := returned.Sub(cancelled); waited > time.Second {
-		t.Fatalf("the cancelled caller returned %v after the cancel; want it answered at once", waited)
 	}
 	deadlines2.AwaitArmedAt(t, "the abandoned flight's deadline, syncTimeout after it began", start.Add(syncTimeout))
 	deadlines2.Advance(syncTimeout)
