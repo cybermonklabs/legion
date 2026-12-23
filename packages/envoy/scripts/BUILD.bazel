@@ -9,11 +9,6 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build", "dispatch_release_source")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 
-exports_files(
-    ["database-skips.sh"],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 sh_binary(
     name = "e2e_local_runner",
     srcs = ["e2e-local-bazel.sh"],
@@ -187,13 +182,6 @@ exports_files(
         "//tests/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
         "//tools/models/internal/runner:__pkg__",
-    ],
-)
-
-exports_files(
-    ["forced-order.sh"],
-    visibility = [
-        "//.github/scripts:__pkg__",
     ],
 )
 
@@ -510,7 +498,6 @@ filegroup(
         "dispatch-build-prepare.sh",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
@@ -611,6 +598,8 @@ exports_files(
     [
         "pack-envoy-binaries.sh",
         "squawk-migrations-check.sh",
+        "squawk-migrations.sh",
+        "test-intake-receiver-image.sh",
     ],
     visibility = ["//packages/envoy:__pkg__"],
 )

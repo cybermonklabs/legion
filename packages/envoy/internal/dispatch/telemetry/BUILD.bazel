@@ -24,7 +24,6 @@ go_library(
 # The tests that start the store (migratedStore, sharedStore.Start), each in one list of
 # CONTAINER_PARTS, a part of its own below. telemetry_test, which loads no image, skips them all
 # (CONTAINERS); a container test in no list runs there and fails, as it finds no image helper.
-# .github/scripts/go_name_lists.py fails a name that two lists hold or that no test declares.
 #
 # Tests within a part are serial. They reuse one pair of servers and start
 # with fresh databases and streams; tests that use the reader start their own.
@@ -402,7 +401,6 @@ filegroup(
 # The CI volume part, the review rounds' read part and the deliveries' projection part have the same
 # ClickHouse cap; their peak memory use may differ (the two reads' fills asked for 846 and 791 MiB
 # of their 1 GiB servers in run 51155846925, one server each).
-# .github/scripts/go_name_lists.py checks the reservation on every public part.
 # keep
 [
     go_test_part(

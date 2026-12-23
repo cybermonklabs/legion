@@ -101,7 +101,7 @@ refuses none "differential.sh: --base-build names the base and --head-test the h
 no_state=$(build no-state -)
 refuses - "differential.sh: --base-build names $no_state, which holds no readable state" --base-build "$no_state" --head-test "$binary"
 unset_state=$(build unset unset)
-refuses - "differential.sh: the change base's state is unset: Bazel's client environment held no LEGION_BASE_SHA and no CI_COMPARISON_KIND=none (bazel/change_base.bzl); CI's legs export one (.github/scripts/ci-leg.sh), and a run outside CI names its base with LEGION_BASE_SHA=<commit> bazel test <target>" --base-build "$unset_state" --head-test "$binary"
+refuses - "differential.sh: the change base's state is unset: set LEGION_BASE_SHA=<commit> or CI_COMPARISON_KIND=none before bazel test (bazel/change_base.bzl)" --base-build "$unset_state" --head-test "$binary"
 odd_state=$(build odd maybe)
 refuses - "differential.sh: $odd_state/state holds 'maybe', and a change base's state is base, none or unset" --base-build "$odd_state" --head-test "$binary"
 unbuilt=$(build unbuilt base)

@@ -261,7 +261,6 @@ resources:
                   "token.actions.githubusercontent.com:job_workflow_ref":
                     - cybermonklabs/legion/.github/workflows/ci.yaml@*
                     - cybermonklabs/legion/.github/workflows/docs-site.yaml@*
-                    - cybermonklabs/legion/.github/workflows/dispatch-browser.yaml@*
                     - cybermonklabs/legion/.github/workflows/worker-image.yaml@*
                     - cybermonklabs/legion/.github/workflows/cache-upload.yaml@refs/heads/main
     options:
@@ -321,7 +320,6 @@ resources:
                   "token.actions.githubusercontent.com:job_workflow_ref":
                     - cybermonklabs/legion/.github/workflows/ci.yaml@*
                     - cybermonklabs/legion/.github/workflows/docs-site.yaml@*
-                    - cybermonklabs/legion/.github/workflows/dispatch-browser.yaml@*
                     - cybermonklabs/legion/.github/workflows/worker-image.yaml@*
     options:
       provider: ${aws}

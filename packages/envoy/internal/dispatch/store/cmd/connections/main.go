@@ -1,8 +1,7 @@
 // Command connections prints testlimits.FullSizeServerConnections: the connections a Dispatch test
 // lane's Postgres must allow beyond its superuser reserve (superuser_reserved_connections).
 //
-// .github/scripts/pg-connection-ceiling.sh runs it to check a CI lane's server against the code,
-// and adds only that server's own superuser reserve, so no workflow holds the number.
+// The count excludes the server's own superuser reserve.
 //
 // With -process it prints store.ConnectionsPerProcess instead: the most connections one Dispatch
 // server process opens. packages/pi-legion/scripts/skill-scenarios/rig.sh sizes each concurrent

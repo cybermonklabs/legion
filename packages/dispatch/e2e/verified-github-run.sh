@@ -16,7 +16,7 @@
 # navigator.onLine as true.
 #
 # Run from packages/dispatch, as the target runs it (bazel/bun/runner.sh, directory
-# packages/dispatch), after .github/scripts/dispatch-browser-built-inputs.sh has exported the built
+# packages/dispatch), after packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh has exported the built
 # programs.
 set -euo pipefail
 

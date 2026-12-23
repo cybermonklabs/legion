@@ -5,7 +5,7 @@
  *
  * Run it from packages/dispatch, with `gh` signed in to a token that reads this repository's
  * Actions artifacts. It lists the artifacts named `dispatch-browser-report-1` - the merged report
- * the merge job of .github/workflows/dispatch-browser.yaml uploads on a run's first attempt,
+ * the archived browser workflow uploaded on a run's first attempt,
  * whose report.json holds every row of every shard and alone leg with its time - a hundred to a
  * call, until it has <count> of main's, and downloads each report it reads: about <count> + 3
  * calls of the repository's shared hourly budget, and two more for each run `--run` names. It

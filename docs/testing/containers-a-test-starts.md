@@ -12,7 +12,6 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
 - A test binary that starts itself again as a helper process links no testcontainers-go.
   That library's package init reads every process on the machine, which cost 7.6 to 11.5 s and 600 to 910 MB of allocation at each start of `internal/daemon`'s test binary on a box that ran 13,000 to 20,000 processes, and the binary pays it at each of its starts.
   Such a test drives its container through the docker CLI, with `--cpus` and `--memory` on `docker create`.
-  `.github/scripts/testcontainers_links.py` holds every command and every self-starting test binary of both modules to that rule in CI and names the import chain.
   A developer container on the host's Docker socket reads that socket as its own machine, whose 127.0.0.1 is the container's:
   for the envoy module's testcontainers tests, set `TESTCONTAINERS_HOST_OVERRIDE` to the host as the container reaches it (the bridge gateway, `host.docker.internal`), where testcontainers-go dials their ports.
   No override serves the NATS server of `packages/envoy-client/test/nats-server.ts`:
@@ -30,7 +29,7 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   A Postgres whose data directory is a `tmpfs` mount counts that data against its memory limit.
   `scripts/e2e/docs/overview.md` lists each proof's container limits.
 
-- Give a PostgreSQL container that uses `dynamic_shared_memory_type=posix` (the default) at least 1 GiB at `/dev/shm`, as CI's PostgreSQL services have.
+- Give a PostgreSQL container that uses `dynamic_shared_memory_type=posix` (the default) at least 1 GiB at `/dev/shm`.
   Use `--shm-size 1g` with `docker run`, `hostConfig.ShmSize = 1 << 30` in Go, `shm_size: 1g` in Compose, or a memory-backed `emptyDir` with `sizeLimit: 1Gi` mounted at `/dev/shm` in Kubernetes.
   Docker's 64 MiB default can fill during a test run, failing a statement with “could not resize shared memory segment … No space left on device” and sometimes forcing the server to restart.
   Docker sets this size at container creation, so a script that reuses the container must refuse one with less.

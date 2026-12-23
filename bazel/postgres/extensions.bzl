@@ -21,20 +21,17 @@ PGDG's pgvector and pg_textsearch merged into it:
   which Ubuntu 24.04 does not carry.
 - The PostgreSQL 18 service also carries compiled `en_US.utf8` and `C.utf8` locale data from
   Ubuntu's pinned glibc packages. Its server uses these inputs rather than the host locale archive.
-- No pgvector is in that archive. PGDG's own archive holds 0.8.7 for PostgreSQL 18 as a `.deb` of
-  Ubuntu 24.04, `0.8.7-2.pgdg24.04+1`, the version a new install gets on CI's Postgres
-  (.github/ci-images.yaml's pgvector-textsearch row) and the one .github/docker/browser.Dockerfile
-  pins. conda-forge, the tree's earlier source, stops at 0.8.6, and an older pgvector here would
-  make a Dispatch migration that moves vector to 0.8.7 untestable on this server. Its `data.tar.*`
+- No pgvector is in that archive. PGDG's archive holds 0.8.7 for PostgreSQL 18 as a `.deb` for
+  Ubuntu 24.04, `0.8.7-2.pgdg24.04+1`. An older version would leave the Dispatch migration to
+  0.8.7 untested on this server. Its `data.tar.*`
   holds `usr/lib/postgresql/18/lib/vector.so` (which loads nothing but libc), the control file, the
   full script of 0.8.7 and every update script up to it under
   `usr/share/postgresql/18/extension/`, and the package's copyright file, which the tree keeps as it
   keeps pg_textsearch's. Each sha256 is the one noble-pgdg's `Packages` index gives the file. The
   library is built for PostgreSQL 18, and an extension built for one minor version of a major loads
   on another.
-- No pg_textsearch is in that archive either, and CI's Postgres preloads it (.github/ci-images.yaml's
-  pgvector-textsearch row). PGDG's own archive holds 1.5.1 for PostgreSQL 18 as a `.deb` of
-  Ubuntu 24.04, the host and the route of PgBouncer below. Its `data.tar.*` holds
+- PGDG's archive holds pg_textsearch 1.5.1 for PostgreSQL 18 as a `.deb` for Ubuntu 24.04.
+  Its `data.tar.*` holds
   `usr/lib/postgresql/18/lib/pg_textsearch.so` (which loads nothing but libc), the control file and
   the versioned SQL files under `usr/share/postgresql/18/extension/`, and the package's copyright
   file, which the tree keeps because the PostgreSQL License asks that its notice go with every copy.

@@ -30,23 +30,12 @@ exports_files(
 
 # keep
 filegroup(
-    name = "pinned_golangci_lint",
-    srcs = [
-        "pinned/golangci-lint/go.mod",
-        "pinned/golangci-lint/go.sum",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
-# keep
-filegroup(
     name = "pinned_go_licenses",
     srcs = [
         "pinned/go-licenses/go.mod",
         "pinned/go-licenses/go.sum",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
         "@go_module_proxy_go_licenses//:__pkg__",
@@ -71,33 +60,6 @@ filegroup(
         "pinned/nats-server-config-reloader/go.sum",
     ],
     visibility = ["//bazel/tools:__pkg__"],
-)
-
-# keep
-filegroup(
-    name = "bazelci_testdata",
-    srcs = glob(
-        ["bazelci/testdata/**"],
-        exclude = [
-            "bazelci/testdata/capture-ext/**",
-            "bazelci/testdata/capture-ws/**",
-        ],
-    ),
-    visibility = ["//tools/bazelci:__subpackages__"],
-)
-
-# keep
-filegroup(
-    name = "bazelci_testdata_leg",
-    srcs = glob([
-        "bazelci/testdata/bazel/cold/bep.json",
-        "bazelci/testdata/bazel/cold/testlogs/**",
-        "bazelci/testdata/bazel/failure/bep.json",
-        "bazelci/testdata/bazel/flaky/bep.json",
-        "bazelci/testdata/bazel/flaky/testlogs/**",
-        "bazelci/testdata/uploads/build/results/bep.json",
-    ]),
-    visibility = ["//.github/scripts:__pkg__"],
 )
 
 sh_binary(

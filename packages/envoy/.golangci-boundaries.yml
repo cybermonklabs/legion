@@ -1,7 +1,5 @@
 # golangci-lint's configuration for the boundaries of this module's code.
-# //.github/scripts:dispatch_boundary (.github/scripts/dispatch-boundary.sh), in a test leg of
-# ci.yaml, lints with it from this directory, with the golangci-lint that GolangciVersion in
-# tools/quality/internal/tools/golangci.go pins, by the command a local run takes too:
+# Run the module-boundary check from this directory with the pinned GolangCI-Lint tool.
 #
 #   go run ./cmd/dispatch-modules lint [--exact] [--golangci-lint <path>]
 #

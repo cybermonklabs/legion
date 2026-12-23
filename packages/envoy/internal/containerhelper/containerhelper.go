@@ -15,7 +15,7 @@
 // stop that.
 //
 // A test binary that starts itself again cannot link testcontainers-go, whose package init each
-// start would pay (.github/scripts/testcontainers_links.py), so an image helper command links it
+// start would pay, so an image helper command links it
 // instead and the test binary calls the command. This package imports no testcontainers, so the
 // packages of the commands' arguments (internal/testnats/cmd/natsimage/helper,
 // internal/eventstoreimage/helper), which the test binaries import, link none either. Each

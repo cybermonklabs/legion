@@ -1,8 +1,7 @@
 /** `bun packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts --expected <browser-expected.json>
- *  --records <dir>`: the browser row accounting of ci-ok, read from the graph's targets rather than
- *  from job names. Every browser target `targets` selected left exactly one record in the test
- *  legs' evidence, with the blob report and the row count it owes, and each lane's shard targets
- *  ran each row of their selection exactly once.
+ *  --records <dir>` checks browser rows in artifacts from the retired CI workflow.
+ *  Every selected target must have one record with its reports, and each lane's shards
+ *  must have run each selected row exactly once.
  *
  * What it reads.
  * - `<browser-expected.json>`, which ci.yaml's `targets` job writes from the tags the target
@@ -14,12 +13,11 @@
  *   line a result, `{"id": {"label", ...}, "status", "execution"}`, and beside it
  *   `ordinary/testlogs/<package>/<target>/test.outputs/`, the target's undeclared outputs,
  *   unzipped. A label's results in one file are one record, however many attempts it ran. On a
- *   run that owes the daily pair, .github/scripts/ci-leg.sh's daily step reruns the leg's daily set
+ *   run that owes the daily pair, the former CI leg runner's daily step reruns the leg's daily set
  *   from nothing and keeps that run's evidence beside it, in `fresh/`.
  *   The leg's verdict judges that run; it is a rerun within the same leg and no other leg's, so
  *   this reading does not read it.
- * - In a record's outputs, what its target owes (the suite scripts write it,
- *   .github/scripts/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh): a shard
+ * - Each record's test outputs:
  *   target `blob-report/report-<lane>-shard-<n>.zip`, `rows/<lane>-shard-<n>.txt` (its row count),
  *   `rows/<lane>-shard-<n>.seconds` (the seconds its runner took, start to exit) and its two row lists,
  *   `rows/<lane>-shard-<n>.selection.jsonl` and `.ran.jsonl` (e2e/shard-reporter.ts); an alone
@@ -320,8 +318,8 @@ export function targetRowFaults(
 const usage =
   "usage: bun packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts " +
   "--expected <browser-expected.json> --records <dir>\n" +
-  "  --expected  the browser targets ci.yaml's targets job selected, with their identities\n" +
-  "  --records   the test-browser legs' evidence: each leg artifact's ordinary/test-results.jsonl\n" +
+  "  --expected  the recorded browser target list, with its tags\n" +
+  "  --records   the downloaded browser leg artifacts, each with ordinary/test-results.jsonl\n" +
   "              and ordinary/testlogs/";
 
 /** The reading over `argv` (the arguments after the script): the lines it prints and its exit

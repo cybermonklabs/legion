@@ -27,8 +27,7 @@ packages/contracts/src/dispatch-api-v2.generated.ts
 **/docker-data
 tmp
 docs
-# The documentation site is a root workspace, so every frozen Bun install needs its manifest
-# (.github/scripts/check-bun-workspace-manifests.sh).
+# A frozen Bun install needs the manifests for every root workspace.
 !docs/site/package.json
 skills/AGENTS.md
 

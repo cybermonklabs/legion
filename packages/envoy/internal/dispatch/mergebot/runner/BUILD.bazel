@@ -19,21 +19,13 @@ go_library(
     ],
 )
 
-# INFRA-6469's plan task t-re-inventory names the two tests: the inventory, which reads ci.yaml at
-# ../../../../../../.github/workflows/ci.yaml (its path from this package in the checkout and in the
-# runfiles), and the comparator over the captured runs of testdata/native/.
-# gazelle:exclude checks_inventory_test.go
+# gazelle:exclude expression_test.go
 # gazelle:exclude compare_test.go
 # keep
 go_test(
-    name = "checks_inventory_test",
-    srcs = ["checks_inventory_test.go"],
-    data = [
-        "testdata/native/50944622511/ci.yaml",
-        "//:.github/workflows/ci.yaml",
-    ],
+    name = "expression_test",
+    srcs = ["expression_test.go"],
     embed = [":runner"],
-    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
 )
 
 # keep
@@ -44,14 +36,14 @@ go_test(
     embed = [":runner"],
 )
 
-# The workflow expression and route tests read the captured one-job workflow.
+# The runtime proof uses recorded push-capable workflows, not the shipped pull-request workflow.
 # keep
 exports_files(
-    ["testdata/native/50944622511/ci.yaml"],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
+    [
+        "testdata/native/50503770135/ci.yaml",
+        "testdata/native/50944622511/ci.yaml",
     ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 go_test(

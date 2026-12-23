@@ -1,6 +1,6 @@
 load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
-load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 # Gazelle writes the BUILD.bazel file of every Go package, and //:gazelle_test, which a test leg
 # runs, fails a Go change whose BUILD.bazel change is missing; `bazel run //:gazelle` writes it.
@@ -15,8 +15,134 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 # gazelle:exclude **/testdata/**/*.go
 # gazelle:exclude **/node_modules
 # gazelle:exclude docs/research
-# gazelle:exclude .github/scripts
 gazelle(name = "gazelle")
+
+# keep
+tool_harness_test(
+    name = "check_release_credentials",
+    size = "small",
+    src = ".github/scripts/check-release-credentials.sh",
+    data = [
+        ".github/actions/private-names-packed-plugin/action.yml",
+        ".github/actions/private-names-release-notes/action.yml",
+        ".github/scripts/shell_commands.py",
+        ".github/scripts/workflow_conditions.py",
+        ".github/workflows/dispatch-grant-backfill.yaml",
+        ".github/workflows/image-candidate.yaml",
+        ".github/workflows/release.yaml",
+        ".github/workflows/release-envoy-infra.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release-tree-tested.yaml",
+    ],
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "check_release_credentials_test",
+    size = "small",
+    src = ".github/scripts/check-release-credentials.test.sh",
+    data = [
+        ".github/scripts/check-release-credentials.sh",
+        ".github/scripts/shell_commands.py",
+        ".github/scripts/workflow_conditions.py",
+        "//bazel/sh:test-lib.sh",
+    ],
+    parts = "--parts",
+    shard_count = 3,
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "check_image_trigger_paths",
+    size = "small",
+    src = ".github/scripts/check-image-trigger-paths.sh",
+    args = ["--workflows-only"],
+    data = [
+        ".github/actions/install-changie/action.yml",
+        ".github/actions/private-names-packed-plugin/action.yml",
+        ".github/actions/private-names-release-notes/action.yml",
+        ".github/actions/setup-bun/action.yml",
+        ".github/scripts/workflow_paths.py",
+        ".github/workflows/frontdoor-tailscale-image.yaml",
+        ".github/workflows/release.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release-tree-tested.yaml",
+        ".github/workflows/worker-image.yaml",
+        "//bazel:bazel_patterns.py",
+        "//packages/daemon:release_worker_image_inputs",
+        "//packages/envoy:release_envoy_image_inputs",
+        "//packages/envoy/infra:frontdoor_tailscale_image_inputs",
+        "//scripts:daemon-contract-order.sh",
+    ],
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "check_image_trigger_paths_test",
+    size = "small",
+    src = ".github/scripts/check-image-trigger-paths.test.sh",
+    data = [
+        ".github/scripts/check-image-trigger-paths.sh",
+        ".github/scripts/workflow_paths.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel/sh:test-lib.sh",
+    ],
+    parts = "--parts",
+    shard_count = 13,
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "release_tree_check_test",
+    size = "small",
+    src = ".github/scripts/release-tree-check.test.sh",
+    data = [".github/scripts/release-tree-check.sh"],
+    tools = [
+        "git",
+        "jq",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_push_test",
+    size = "medium",
+    timeout = "long",
+    src = ".github/scripts/release-push.test.sh",
+    data = [
+        ".github/ci-tools.yaml",
+        ".github/private-names.toml",
+        ".github/scripts/ci-tools.sh",
+        ".github/scripts/gh-read.sh",
+        ".github/scripts/release-bump.sh",
+        ".github/scripts/release-push.sh",
+        ".github/scripts/workflow_conditions.py",
+        ".github/workflows/release.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        "//bazel/sh:test-lib.sh",
+        "//packages/pi-legion:.changie.yaml",
+    ],
+    tools = [
+        "changie",
+        "git",
+        "jq",
+        "pyyaml",
+        "tar",
+    ],
+)
+
+filegroup(
+    name = "model_installer_inputs",
+    srcs = [
+        ".github/actions/install-model-tools/action.yml",
+        ".github/actions/install-model-tools/install.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
 
 # keep
 gazelle_test(
@@ -112,24 +238,13 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Biome's configuration: the root biome.json, the sleep rule's plugin that an override of it names
-# (Biome runs under no configuration whose plugin it cannot read), and .gitignore, which its
-# vcs.useIgnoreFile reads.
+# Root Biome configuration and its VCS ignore input.
 filegroup(
     name = "biome_config",
     srcs = [
         ".gitignore",
         "biome.json",
-        ":biome_sleep_plugin",
     ],
-    visibility = ["//visibility:public"],
-)
-
-# The sleep rule's Biome plugin, which an override of the root biome.json names, and one of each
-# nested configuration that runs the rule (packages/claude-envoy's and packages/test-fixtures').
-filegroup(
-    name = "biome_sleep_plugin",
-    srcs = [".github/biome/no-test-sleep.grit"],
     visibility = ["//visibility:public"],
 )
 
@@ -197,77 +312,12 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The browser image's build recipe, which ci_images.recipe_sha256 hashes whole: every file of
-# .github/docker, for the targets that hash it.
-# keep
-filegroup(
-    name = "github_docker",
-    srcs = glob([".github/docker/**"]),
-    visibility = ["//visibility:public"],
-)
-
-# Browser shards read these setup declarations as well as their package data. These pins
-# describe the runtime the shard job sets up around the target: the container image's recipe and
-# the image and tool pins it is built from, and the Bun the job's steps build the contracts with.
-# The browser workflow itself is no input: an edit to a job of it changes nothing a shard runs.
-# keep
+# Shared inputs for the remaining browser test targets. The host loads Chromium from Bazel.
 filegroup(
     name = "dispatch_browser_runtime_inputs",
-    srcs = [
-        ".github/ci-images.yaml",
-        ".github/docker/browser.Dockerfile",
-        ":dispatch_browser_ci_tools_excerpt",
-        "//.github/actions/setup-bazel:non_build_files",
-        "//.github/actions/setup-bun:non_build_files",
-        "//.github/scripts:ci-tools.sh",
-    ],
+    srcs = [".bun-version"],
     visibility = ["//visibility:public"],
 )
-
-# The rows of .github/ci-tools.yaml whose tools the shard job sets up before a shard runs, for the
-# x86_64 runner it runs on alone (ci.yaml's test-browser job and dispatch-browser.yaml's
-# shard-share job each run on ubuntu-24.04): .github/actions/setup-bazel's bazelisk, Bazel and
-# bazel-remote (the job asks for no bazel-diff), and .github/actions/setup-bun's Bun, whose row is
-# the baseline one on a CPU without avx2. An edit to any other row, an -aarch64 row among them,
-# re-keys no shard; a job moved to an arm64 runner moves these rows with it.
-ci_tools_excerpt(
-    name = "dispatch_browser_ci_tools_excerpt",
-    ci_tools = ".github/ci-tools.yaml",
-    rows = [
-        "bazelisk",
-        "bazel",
-        "bazel-remote",
-        "bun-linux-x64",
-        "bun-linux-x64-baseline",
-    ],
-)
-
-# The pgvector-textsearch image's complete context, hashed by ci_images.recipe_sha256.
-# keep
-filegroup(
-    name = "github_pgvector_textsearch",
-    srcs = glob([".github/pgvector-textsearch/**"]),
-    visibility = ["//visibility:public"],
-)
-
-# The tar-build image's complete context, hashed by ci_images.recipe_sha256.
-# keep
-filegroup(
-    name = "github_tar_build",
-    srcs = glob([".github/tar-build/**"]),
-    visibility = ["//visibility:public"],
-)
-
-# No test builds the images of .github/ci-images.yaml's `built:` rows
-# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-# and .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which
-# .github/workflows/image-publish.yaml calls, builds each one and pushes it.
-# //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh) refuses
-# a tree whose recipe hash differs from the label of the image at its row's digest, so a recipe
-# change lands with the row of an image built from it; each job pins a digest of the package, the
-# worker image's tar stage names its row, and the change that moves the row moves the pins that
-# must run the new image. A build here would download from apt, PGDG, Alpine and GitHub on every
-# merge group, and no job would run what it built.
 
 # Every workflow, for the targets that read each of them.
 # keep
@@ -277,9 +327,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Every architecture note, which //packages/envoy/cmd/architecture-check:architecture_notes judges
-# whole (.github/actions/architecture-check/action.yml, inputs.path.default), for the targets that
-# read the notes.
+# Architecture notes consumed by the architecture-check test.
 # keep
 filegroup(
     name = "dispatch_architecture",
@@ -287,8 +335,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Every spec file, which //packages/envoy/cmd/spec-check:spec_files judges whole
-# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one).
+# Spec documents consumed by the spec-check test.
 # keep
 filegroup(
     name = "dispatch_spec",

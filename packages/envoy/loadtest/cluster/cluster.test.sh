@@ -34,7 +34,7 @@ part_render() (
   cluster=$repo/packages/envoy/loadtest/cluster
   tools=$repo/bin
   out=$repo/nats.yaml
-  mkdir -p "$cluster" "$tools" "$repo/.github/scripts"
+  mkdir -p "$cluster" "$tools" "$repo/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
   cp -- "$here"/{cluster.sh,render-nats.sh,nats-values.yaml,nats-*.tgz} "$cluster/"
   chart=("$cluster"/nats-*.tgz)
@@ -46,14 +46,14 @@ part_render() (
     ln -s "$(command -v "$tool")" "$tools/$tool"
   done
   export RENDER_FETCH_LOG=$repo/fetch.log RENDER_HELM=$helm
-  cat >"$repo/.github/scripts/fetch-ci-tool.sh" <<'EOF'
+  cat >"$repo/scripts/fetch-ci-tool.sh" <<'EOF'
 #!/bin/sh
 set -eu
 [ "$#" = 2 ] && [ "$1" = helm ]
 printf '%s\n' "$1" >>"$RENDER_FETCH_LOG"
 cp -- "$RENDER_HELM" "$2"
 EOF
-  chmod +x "$repo/.github/scripts/fetch-ci-tool.sh"
+  chmod +x "$repo/scripts/fetch-ci-tool.sh"
 
   render() {
     PATH=$tools "$BASH" "$cluster/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$out"

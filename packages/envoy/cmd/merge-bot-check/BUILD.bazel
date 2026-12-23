@@ -57,7 +57,6 @@ go_test(
     srcs = [
         "dispatch_test.go",
         "evidence_test.go",
-        "failed_targets_script_test.go",
         "failed_targets_symlink_test.go",
         "failed_targets_test.go",
         "github_stack_codeowners_test.go",
@@ -86,8 +85,6 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "job-minutes.sh",
-        "//.github/scripts:base-tool.sh",
-        "//.github/scripts:leg-failed-targets.sh",
     ],
     embed = [":merge-bot-check_lib"],
     deps = [

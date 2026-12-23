@@ -6,6 +6,7 @@ exports_files([
     "postgresql.lock.json",
     "tar.lock.json",
     "tmux.lock.json",
+    "wget.lock.json",
     "zsh.lock.json",
 ])
 

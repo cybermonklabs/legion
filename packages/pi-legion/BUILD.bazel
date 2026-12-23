@@ -418,18 +418,18 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 exports_files(
     [".changie.yaml"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//:__pkg__"],
 )
 
 # keep
 exports_files(
     ["scripts/skill-scenarios/rig.sh"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep

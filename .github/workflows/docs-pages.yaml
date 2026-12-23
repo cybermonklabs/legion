@@ -5,19 +5,15 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 
 # Builds the documentation site (docs/site) on each push to main, and
 # publishes it to GitHub Pages, at the address .github/scripts/repo-paths.sh derives from the
-# repository this runs in (https://cybermonklabs.github.io/legion/ today). The build is docs-site.yaml's,
-# which holds those steps once. In merge groups and trains ci.yaml's test legs run the site's
-# Bazel targets (//docs/site:typecheck and //docs/site:build); this workflow is main's half.
+# repository this runs in. docs-site.yaml builds the site from its Bazel test outputs.
 #
 # A `workflow_dispatch` run starts this workflow on any branch. The build job runs as it does on
 # main, with the `upload-pages-artifact` step that no other caller of docs-site.yaml asks for, so
 # a dispatch of a branch proves that step before the merge. The deploy job runs on main alone (the
 # `ref` job's exact test of the ref), so a dispatch of a branch deploys nothing to the live site.
 #
-# A workflow of its own, so a push to main builds and deploys the site at all: ci.yaml has no
-# `push:` trigger, and its test legs build the site without publishing it. Of the pushes
-# waiting in the group below only the newest builds, and the site loses nothing by that: each
-# build covers the whole tree, so the site still ends at the newest commit.
+# A push to main needs this workflow to publish the site. The CI test job publishes no Pages site.
+# Of the pushes waiting in the group below, only the newest builds and publishes.
 #
 # The push carries no paths: list: Bazel's graph is the one record of what the site reads, so
 # the site builds on each push to main.
@@ -51,10 +47,7 @@ permissions:
   contents: read
 
 jobs:
-  # The shared build, plus the three steps only main needs. `upload-pages-artifact` adds two: the
-  # docs-site-dist artifact, which the site_names job below downloads and scans with the
-  # deployment's term list, and the Pages artifact the deploy job below publishes. `save-cache`
-  # adds the save of the go-docs cache entry.
+  # The shared build uploads the site once for the private-name scan and once for Pages.
   #
   # No timeout-minutes: GitHub's keywords for a job that calls a reusable workflow leave it out.
   # docs-site.yaml's own job carries the limit.
@@ -63,14 +56,12 @@ jobs:
     # GITHUB_TOKEN permissions, not this file's block (GitHub's reusable-workflow reference,
     # "Supported keywords for jobs that call a reusable workflow"), so the scopes docs-site.yaml
     # needs are declared here. `contents: read` is its `actions/checkout` step's, and that step
-    # is the whole of what this call asks the token for: every other step reads the checkout,
-    # the Actions cache or the artifact service.
+    # is the whole of what this call asks the token for.
     permissions:
       contents: read
     uses: ./.github/workflows/docs-site.yaml
     with:
       upload-pages-artifact: true
-      save-cache: true
 
   # Says whether the run is on main, for deploy's `if:`, which cannot test that itself: GitHub
   # compares `github.ref` with a string ignoring case, so a branch named `Main` would deploy.

@@ -23,7 +23,7 @@ var traceRows = [][]traceCase{startedRows, removalRows, lifeRows}
 
 func readSharedCases(t *testing.T) []mergegroupcanceltest.Case {
 	t.Helper()
-	cases := mergegroupcanceltest.ReadCases(t, "../../../../../../.github/merge-group-cancels.cases.json")
+	cases := mergegroupcanceltest.ReadCases(t, "../../../../../../packages/envoy/mergegroupcancel/merge-group-cancels.cases.json")
 	modes := map[string]int{}
 	for _, tc := range cases {
 		modes[tc.Mode]++
