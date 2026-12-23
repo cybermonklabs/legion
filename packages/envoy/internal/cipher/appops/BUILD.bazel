@@ -16,6 +16,7 @@ go_library(
 
 go_test(
     name = "appops_test",
+    size = "small",
     srcs = [
         "appops_test.go",
         "callof_test.go",

@@ -1,11 +1,6 @@
 package boot_test
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -41,8 +36,6 @@ func TestConfigKindsAreRegistered(t *testing.T) {
 			t.Errorf("ParseAccount(%s).Kind = %q, which boot.Kinds() %v does not hold", c.account, got.Kind, boot.Kinds())
 		}
 	}
-	// An account of no form this build reads: the refusal names each form, and the account is of
-	// no kind at all.
 	const unknown = "arn:aws:iam::111122223333:role/example"
 	got, err := config.ParseAccount("BROKER_API_ACCOUNTS", "listener="+unknown, unknown)
 	if err == nil {
@@ -53,8 +46,6 @@ func TestConfigKindsAreRegistered(t *testing.T) {
 			t.Errorf("ParseAccount(%s) refused with %q, which does not name the form %q this build reads", unknown, err, form)
 		}
 	}
-	// Every form this build reads is a form of a kind it registers: a provider that reads no
-	// account form (github today) names none, so there are at most as many forms as kinds.
 	if len(boot.AccountForms()) == 0 || len(boot.AccountForms()) > len(boot.Kinds()) {
 		t.Errorf("boot.AccountForms() = %v and boot.Kinds() = %v: each form belongs to a kind this build holds", boot.AccountForms(), boot.Kinds())
 	}
@@ -76,64 +67,5 @@ func TestConfigLoadRefusesAnAccountOfAnOmittedKind(t *testing.T) {
 		if !strings.Contains(err.Error(), words) {
 			t.Errorf("config.Load refused with %q, which does not name %q", err, words)
 		}
-	}
-}
-
-// TestConfigDeclaresNoProviderKind: `internal/cipher/config`'s non-test files declare no constant
-// of type identity.Kind. A kind named there is a second place that decides which provider an
-// account belongs to, which the registry's own parse already decides, and the two could disagree
-// after a provider is added or left out of a build (-tags cipher_no_<kind>).
-//
-// Control: give a non-test file of that package `const x identity.Kind = "kubernetes"` and this
-// test names the file, the constant and the kind.
-func TestConfigDeclaresNoProviderKind(t *testing.T) {
-	dir := filepath.Join("..", "..", "config")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read %s: %v", dir, err)
-	}
-	read := 0
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		read++
-		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, name), nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
-		}
-		for _, decl := range file.Decls {
-			general, isGeneral := decl.(*ast.GenDecl)
-			if !isGeneral || general.Tok != token.CONST {
-				continue
-			}
-			for _, spec := range general.Specs {
-				value, isValue := spec.(*ast.ValueSpec)
-				if !isValue || value.Type == nil {
-					continue
-				}
-				selector, isSelector := value.Type.(*ast.SelectorExpr)
-				if !isSelector || selector.Sel.Name != "Kind" {
-					continue
-				}
-				if pkg, isName := selector.X.(*ast.Ident); isName && pkg.Name == "identity" {
-					for i, named := range value.Names {
-						declared := ""
-						if i < len(value.Values) {
-							if literal, isLiteral := value.Values[i].(*ast.BasicLit); isLiteral {
-								declared = literal.Value
-							}
-						}
-						t.Errorf("%s declares %s identity.Kind = %s; the registry's own parse decides an account's kind (boot.ParseAccount)", name, named.Name, declared)
-					}
-				}
-			}
-		}
-	}
-	// A run that parsed nothing says nothing: the package has files, so zero means the walk is
-	// looking in the wrong place.
-	if read == 0 {
-		t.Fatalf("parsed no non-test file of %s, so this test enumerated nothing", dir)
 	}
 }

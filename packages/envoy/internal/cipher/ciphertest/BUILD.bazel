@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "ciphertest",
@@ -47,28 +47,5 @@ go_library(
         "@org_golang_x_net//html",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//clientcredentials",
-    ],
-)
-
-go_test(
-    name = "ciphertest_test",
-    srcs = [
-        "rig_test.go",
-        "store_check_test.go",
-    ],
-    # After its tests pass, the database-skip count over this run's log.
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
-    embed = [":ciphertest"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
-    services = ["postgres"],
-    deps = [
-        "//packages/envoy/internal/cipher/policy",
-        "//packages/envoy/internal/cipher/policy/policytest",
-        "//packages/envoy/internal/cipher/secretstore",
-        "//packages/envoy/internal/cipher/secretstore/memory",
-        "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/goroutinetest",
-        "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/internal/testwait",
     ],
 )

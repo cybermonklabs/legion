@@ -24,8 +24,6 @@ func TestTheSettlementTreeReadWalksTheRoomUnderItsReadLock(t *testing.T) {
 	typeIntoLastParagraph(t, live, "first ")
 	rendering.observe()
 
-	// The keystrokes run without the test's helpers, which call t.Fatal, since this goroutine is
-	// not the test's own.
 	target := lastParagraphText(t, live)
 	const rounds = 200
 	var wg sync.WaitGroup

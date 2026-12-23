@@ -216,7 +216,6 @@ func TestLoginIssuesAKeyBoundCredentialOnTypedCodeApproval(t *testing.T) {
 	if state, issued, err := svc.recordState(ctx, view.RecordID); err != nil || state != "issued" || issued != credentialID {
 		t.Fatalf("recordState = %q %q, %v; want issued %q", state, issued, err, credentialID)
 	}
-	// The credential expires CredentialLifetime after the approval.
 	var expiresAt time.Time
 	if err := svc.Store.Pool.QueryRow(ctx, `select expires_at from launcher_credentials where id=$1`, credentialID).Scan(&expiresAt); err != nil {
 		t.Fatal(err)
@@ -225,9 +224,6 @@ func TestLoginIssuesAKeyBoundCredentialOnTypedCodeApproval(t *testing.T) {
 		t.Fatalf("expires_at = %s, want between %s and %s", expiresAt, earliest, latest)
 	}
 
-	// The key-bound credential authenticates a proof.SignLauncher proof by the same machine key
-	// through AuthenticateLauncher's own issuance-chain re-verification, and refuses one by
-	// another key.
 	verifier := &proof.Verifier{
 		Skew:           time.Minute,
 		LookupLauncher: svc.Enroll.AuthenticateLauncher,
@@ -742,9 +738,6 @@ func TestChainVerificationRefusesADecisionTheBrokerDidNotWrite(t *testing.T) {
 			ctx := context.Background()
 			recordID, credentialID := approvedCredential(t, svc)
 
-			// Sanity: the untouched credential authenticates — otherwise a broken fixture (or a
-			// regression that always refuses) could make the refusal below pass for the wrong
-			// reason.
 			if _, live, err := svc.Enroll.AuthenticateLauncher(ctx, credentialID); err != nil || !live {
 				t.Fatalf("AuthenticateLauncher(before tamper) = live=%v err=%v, want live=true", live, err)
 			}
