@@ -200,7 +200,8 @@ func (r *outbox) forgetNotice(id int64, notice roleNotice) {
 
 // recordOwedNotice writes, in tx, the notice row owes (owedNotice), and forgets it once tx
 // commits. Each write that finishes, retries or ends a row that may have published calls it before
-// its own write of the row, so the row, the durable source of the message, outlives no notice the
+// its own write of the row and after the locks that write takes before the row (lockOwedNotice,
+// or endNotice's EndNotice), so the row, the durable source of the message, outlives no notice the
 // listener took for it: where the notice's write fails, the row's write fails with it and the row
 // runs again when its lease lapses.
 func (r *outbox) recordOwedNotice(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
@@ -213,6 +214,19 @@ func (r *outbox) recordOwedNotice(ctx context.Context, tx pgx.Tx, row record.Out
 	}
 	pg.OnCommit(ctx, func() { r.forgetNotice(row.ID, notice) })
 	return nil
+}
+
+// lockOwedNotice takes, where row owes a notice (owedNotice), the locks its caller's own write of
+// the row takes before the row, the decisions it claims where that write takes them
+// (record.LockNoticeBeforeRow), since the notice's write updates the row (record.AcceptRoleNotice).
+// A write that held the row while it waited for the row's logical key would close a cycle with a
+// drop that holds the key and then deletes the leased row (record.Store.DropCatchUps,
+// DropOutboxRows), which PostgreSQL ends by failing one of the two.
+func (r *outbox) lockOwedNotice(ctx context.Context, tx pgx.Tx, row record.OutboxRow, decisions bool) error {
+	if _, owed := r.owedNotice(row); !owed {
+		return nil
+	}
+	return record.LockNoticeBeforeRow(ctx, tx, row.ID, decisions)
 }
 
 // sentBefore answers the listener's answer to an earlier run of row, in this outbox, that sent the
