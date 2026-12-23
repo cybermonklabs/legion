@@ -651,6 +651,7 @@ For a project-scoped grant, use `daemon/-/-=system:serviceaccount:<namespace>:<n
 The broker takes the projects from the account's token-exchange entry, the same entry that scopes its Dispatch token.
 Keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon release. Once it runs with the new calls, switch the broker entry to `-` and restart the daemon to replace its existing grants.
 For rollback, restore the broker entry to `*` and reconnect the daemon before disabling `scoped_nats_intake`.
+Before disabling scoped intake, stop new events on the lanes the old client does not read and let the scoped daemon finish those lanes. Check that both pending and unacknowledged counts are zero. This includes the separate rank and access-change consumers and the three private intake consumers. If the publishers cannot stop or a consumer has work left, keep scoped intake on.
 
 Before each opt-in, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --project <KEY> <first-scoped-release-commit>` to check the image pin.
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
