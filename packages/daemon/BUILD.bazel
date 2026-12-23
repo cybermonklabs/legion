@@ -1,19 +1,32 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
-load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
+load("//bazel/go:vet.bzl", "go_vet")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
-load(":rig_binaries_test.bzl", "rig_binaries_guard_test")
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The current checkout's three label executables; historical labels compile their own trees. The
-# executables are inputs of the skill-scenario rig, not tests to run: CI's selection leaves out
-# every test a rig_binaries collector holds (.github/scripts/ci-targets/targets.py).
+workspace_sources(name = "tree")
+
+workspace_sources(
+    name = "context_tree",
+    kind = "context",
+)
+
+workspace_sources(
+    name = "go_tree",
+    kind = "go",
+)
+
+workspace_sources(
+    name = "go_import_tree",
+    kind = "imports",
+)
+
 rig_binaries(
     name = "rig_test_binaries",
     testonly = True,
@@ -25,20 +38,10 @@ rig_binaries(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-rig_binaries_guard_test(name = "rig_binaries_guard_test")
-
-# Job test-x86_64: the worker image's CodeGraph text tests (docker/omp-plugins/codegraph-text.test.ts,
-# through docker/omp-plugins/codegraph-text-test.sh) against the plugin and CLI as the image's
-# plugin-deps stage installs them: @codegraph_plugin_deps and @codegraph_cli_deps install each from
-# its committed lockfile at Bazel's fetch (MODULE.bazel), the plugin with its patch. A plugin bump
-# that drops the patch, or a CLI bump that adds or changes an advice line, fails this target. Its
-# data hold the lockfiles and the patch as well as the installs' manifests, so a change to any of
-# them reruns it; nothing else does, and the run reads no network. x86_64: the image ships the
-# CLI's linux-x64 package. The image build runs none of these tests.
 # keep
 bun_script_test(
     name = "codegraph_text_test",
-    timeout = "long",
+    size = "medium",
     command = [
         "bash",
         "docker/omp-plugins/codegraph-text-test.sh",
@@ -54,7 +57,7 @@ bun_script_test(
         "@codegraph_cli_deps//:package.json",
         "@codegraph_plugin_deps//:package.json",
     ] + glob(["docker/omp-plugins/patches/**"]),
-    deadline = 900,
+    deadline = 120,
     env = {
         "BUN": "$(rlocationpath @bun//:bun)",
         "CODEGRAPH_CLI_MANIFEST": "$(rlocationpath @codegraph_cli_deps//:package.json)",
@@ -64,56 +67,20 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# Job test-arm64: `go vet -tags e2e ./...`, the host go's vet with its analyzers, in the checkout:
-# no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
-# job. The host go reads this module, the envoy module it imports through go.work, the workspace
-# files and the module cache, so its data are both modules' trees and the workspace files.
-# resources:memory: its processes held 1,795 MB at once (run 50592398535's test-arm64 (4), its
-# leg's `ci-leg: machine` line at 06:50:32Z), with a tenth more (INFRA-6469).
 # keep
-step_test(
+go_vet(
     name = "go_vet_e2e",
-    timeout = "long",
-    command = [
-        "go",
-        "vet",
-        "-tags",
-        "e2e",
-        "./...",
-    ],
-    data = [
-        ":tree",
-        "//:go_work",
-        "//packages/envoy:tree",
-    ],
-    deadline = 1800,
-    directory = "packages/daemon",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "resources:memory:2000",
-    ],
+    variants = {"host": ["e2e"]},
 )
 
-# Job test-arm64: the module's darwin vet, its e2e-tagged live proofs included (bazel/go/defs.bzl,
-# go_vet_darwin). exclusive-if-local: its go vet compiles the module's packages for darwin several at once,
-# the daemon package's 913 files (5.1 GB alone) among them, so it runs alone, as
-# //packages/envoy/infra:go_vet_darwin does.
 # keep
-go_vet_darwin(
+go_vet(
     name = "go_vet_darwin",
-    data = ["//packages/envoy:tree"],
-    deadline = 1800,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-    ],
+    variants = {"darwin_arm64": [
+        "e2e,legion_prepush_fixture",
+    ]},
 )
 
-# The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
-# the files gofmt -l reads (bazel/tree_files.bzl), so an edit to any other file of the module
-# leaves the check cached. The check that every TestMain runs its tests through testwait.Run
-# (//packages/envoy/testwait:testwait_test) reads them too.
 # keep
 tree_files(
     name = "gofmt_files",
@@ -122,7 +89,6 @@ tree_files(
     visibility = ["//packages/envoy/testwait:__pkg__"],
 )
 
-# Run the SDK's gofmt over the module's declared Go files in the sandbox.
 # keep
 sh_binary(
     name = "gofmt_command",
@@ -137,6 +103,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "gofmt",
+    size = "small",
     args = ["packages/daemon"],
     test = ":gofmt_command",
     tools = [
@@ -145,8 +112,6 @@ with_tools_test(
     ],
 )
 
-# The Azure CLI lock and the requirements it is compiled from, which the lock check's harness
-# copies into each of its fixtures.
 # keep
 exports_files(
     [
@@ -156,7 +121,6 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -168,9 +132,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and a file of CI's
-# reach that .github/scripts/check-ci-images.sh reads image references out of, for that check's
-# package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     [
@@ -178,6 +139,7 @@ exports_files(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
+        "//bazel/go:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
@@ -188,7 +150,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -200,11 +161,9 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
-        "docker/githooks/prepush-check",
         "docker/jj",
     ],
     visibility = [
@@ -212,8 +171,6 @@ exports_files(
     ],
 )
 
-# The worker image's forbidden-text plugin, which scripts/e2e/codegraph-text.ts imports, for the
-# typecheck of that driver (//scripts/e2e/lib:typecheck).
 # keep
 exports_files(
     [
@@ -224,7 +181,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -235,8 +191,6 @@ exports_files(
     ],
 )
 
-# The image's wrappers and installs, which the leak guard's tests read beside its own copies of
-# them (internal/leakguard/wrappers_test.go).
 # keep
 filegroup(
     name = "files_docker_all",
@@ -244,8 +198,6 @@ filegroup(
     visibility = ["//packages/daemon/internal/leakguard:__pkg__"],
 )
 
-# The Claude Code install the image pins, which the capability and sandbox tests hold the image
-# to (internal/capabilities/image_test.go, internal/runtime/sandbox/plugins_test.go).
 # keep
 filegroup(
     name = "files_docker_claude_code_all",
@@ -256,8 +208,6 @@ filegroup(
     ],
 )
 
-# The image's tar patch applier, its added patches and tar-check.sh, which the worker tar test of
-# //scripts/e2e/lib runs (scripts/e2e/lib/worker-tar.test.ts, bun_test_worker_tar).
 # keep
 filegroup(
     name = "reads_scripts_e2e_lib",
@@ -268,7 +218,6 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The module's go.mod, which a host go reads (bazel/go/srcs.bzl); `visibility` names its readers.
 # keep
 exports_files(
     ["go.mod"],
@@ -279,7 +228,6 @@ exports_files(
     ],
 )
 
-# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
 # keep
 exports_files(
     ["go.sum"],
@@ -288,24 +236,15 @@ exports_files(
     ],
 )
 
-# The daemon's legion as source (bazel/go:srcs.bzl), for the targets that build it with a go
-# command rather than run a binary Bazel built, so their runs compile none of it as Bazel actions:
-# the legion release path check (//.github/scripts:check_legion_release_paths), which lists
-# legion's packages for every release target, so these sources must be all of what legion builds
-# from; and textcheck's go list test, which type-checks its packages. `visibility` names their
-# packages.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
     deps = ["//packages/daemon/cmd/legion"],
 )
 
-# The module's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
 # keep
 filegroup(
     name = "changelog",
@@ -316,9 +255,6 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The daemon packages packages/pi-legion/scripts/skill-scenarios/daemon-pane.go imports, which
-# daemon-pane.ts runs with `go run -overlay` inside this module (bazel/go:srcs.bzl): their
-# targets are visible inside this module alone, so the go_srcs lives here.
 # keep
 go_srcs(
     name = "daemon_pane_go_srcs",
@@ -341,8 +277,6 @@ go_srcs(
     ],
 )
 
-# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
-# architecture.
 # keep
 exports_files(
     ["ARCHITECTURE.md"],

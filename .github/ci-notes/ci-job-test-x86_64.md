@@ -60,11 +60,6 @@ A `smoke-image` job built the image before: after `targets`, and before any x86_
 It took 5.2 to 5.6 minutes in runs 49453248856 (cold) and 49459318325 (warm), both at c01806ec, as its build never takes a cached result, so those legs started about six minutes after the arm64 legs.
 No browser target reads the image.
 
-## Other image builds
-
-The worker image target builds where the graph reaches it in a merge group, train or daily run, and on a dispatch of `main` or of `test-x86_64` ([where CI builds it](ci-job-worker-image.md#where-ci-builds-the-worker-image)); a pull request leaves it out, as it is `external` and its timeout is eternal, so a pull request's run builds no image.
-CI builds and probes without publishing; the release workflows own publication and attestation.
-
 ## The intake receiver's image
 
 `//packages/envoy:intake_receiver_image_amd64`, tagged `x86_64`, and `//packages/envoy:intake_receiver_image_arm64`, untagged and so of the arm64 class ([test-arm64](ci-job-test-arm64.md)), each build `packages/envoy/docker/intake-receiver.Dockerfile`, the Dockerfile `release-envoy-listener.yaml` publishes the receiver from, on a runner of its own architecture, so no build runs under emulation.

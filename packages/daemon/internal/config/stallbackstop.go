@@ -17,7 +17,7 @@ import (
 // stallBackstopKey is the per-role bound of the daemon's own stall backstop: how long after a
 // claim's recorded last step (supervise.StepRecord) the daemon ends the turn that step belongs to
 // and brings the session back with its task still owed (internal/daemon's backstopStalledTurns).
-// It is a mapping of a role, Legion's or one of `roles`, to a decimal number of hours, the shape
+// It is a mapping of one of Legion's roles to a decimal number of hours, the shape
 // `worker_backends` and `role_config_files` give a per-role key, and like `role_config_files` it
 // may name the controller.
 const stallBackstopKey = "worker_stall_backstop_hours"
@@ -33,7 +33,7 @@ const stallBackstopKey = "worker_stall_backstop_hours"
 //
 // The daemon holds them for one purpose: its backstop bound must stay above the whole ladder a
 // working plugin runs, and the file is refused for a bound below it (checkStallBackstops). They
-// are no legion.yaml key, so no settings block carries them (api's settingsExcluded).
+// are no legion.yaml key, so no settings block carries them.
 type StallLimits struct {
 	// CallBound is LEGION_STALL_CALL_BOUND_MS where the deployment set one, and nil where it set
 	// none. It is a pointer because one value set there is every role's — the daemon copies one
@@ -285,15 +285,6 @@ func (c Config) StallBackstopFor(role claim.Role) time.Duration {
 	if bound, named := c.WorkerStallBackstops[role]; named {
 		return bound
 	}
-	return c.UnnamedStallBackstopFor(role)
-}
-
-// UnnamedStallBackstopFor is the backstop of role where `worker_stall_backstop_hours` names no
-// bound for it: twice the role's own bound, and never below its ladder (StallBackstopFor). A role
-// the plan of a claim's issue defines runs under it whatever the file names for a deployment role
-// of that name, since such a role takes none of the settings the deployment keys by its name
-// (internal/daemon's stallBackstopOf).
-func (c Config) UnnamedStallBackstopFor(role claim.Role) time.Duration {
 	called := c.StallLimits.CallBoundFor(role)
 	return max(saturatingSum(called, called), c.StallLadderFor(role))
 }
@@ -332,15 +323,15 @@ func saturatingSum(parts ...time.Duration) time.Duration {
 }
 
 // readStallBackstops is `worker_stall_backstop_hours`: a mapping of a role (RoleConfigRoles, the
-// controller among them, or a role of `roles`) to the number of hours the daemon's backstop waits
+// controller among them) to the number of hours the daemon's backstop waits
 // after that role's last recorded step, a decimal among them as every other hours key is
 // (readHours). 0 is the backstop off for that role and is the one reason this key reads its own
 // numbers rather than calling readHours, which refuses 0 because every key it serves arms a timer
 // that a zero would fire at once. A name that fits neither the key grammar nor the role grammar
 // (nameShape), which a token's run (tokenShaped) fails, is refused by its line; a role named
 // twice, a value that is no number and a negative value are each refused naming the entry. Whether
-// a name is a role, Legion's or one of `roles`, is checkDeploymentRoleKeys', once both keys are
-// read: it is the one refusal of a name that is none.
+// a name is a role of RoleConfigRoles is checkDeploymentRoleKeys', once the file is read: it is the
+// one refusal of a name that is none.
 func readStallBackstops(value *yaml.Node, key string) (map[claim.Role]time.Duration, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -353,7 +344,7 @@ func readStallBackstops(value *yaml.Node, key string) (map[claim.Role]time.Durat
 		roleNode, hoursNode := value.Content[i], value.Content[i+1]
 		role := claim.Role(roleNode.Value)
 		if !nameShape(roleNode.Value) {
-			return nil, fmt.Errorf("%s: it must be a Legion role (%s) or a role of the deployment", unknownKeyAt(roleNode, key), runtime.JoinRoles(RoleConfigRoles))
+			return nil, fmt.Errorf("%s: it must be a Legion role (%s)", unknownKeyAt(roleNode, key), runtime.JoinRoles(RoleConfigRoles))
 		}
 		if _, seen := bounds[role]; seen {
 			return nil, fmt.Errorf("%s names %s twice", key, role)
@@ -390,7 +381,7 @@ func readStallBackstops(value *yaml.Node, key string) (map[claim.Role]time.Durat
 // variable where its text holds a token's run (keyWithDuration, durationShown), and the ladder by
 // `their sum`. 0 is the backstop off for that role and is refused nothing.
 func checkStallBackstops(cfg Config) error {
-	for _, role := range cfg.OverlayRoles() {
+	for _, role := range RoleConfigRoles {
 		bound, named := cfg.WorkerStallBackstops[role]
 		if !named || bound == 0 {
 			continue

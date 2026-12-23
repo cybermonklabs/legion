@@ -13,30 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// commit_pull_reads.go bounds when a writer may apply a commit's read-through answer, and tells a
-// read refused that bound what holds the commit. Its caller is the results read
-// (api/results_comparison.go, comparisonReader.readThroughHead). A writer claims the commit before
-// applying an answer and ends its claim with one terminal call. A read-only caller takes no claim
-// and only reads the writers' holds (Held, Refuses, CompletedSince), since it stores nothing after
-// its request.
-// Speculative fetches can run before a claim, so this cache does not bound their total cost.
-//
-// The claims live in one process's memory (CommitPullReads). What a writer's Complete and Settle
-// hold, its read also records for every process on the database (RecordCommitPullAnswered, the
-// table commit_pull_reads), and every results read reads those records before it reads any bases
-// (AnsweredCommitPulls): Dispatch runs several processes behind one load balancer, and a caller's
-// asks land on any of them, so an answer one process stored holds the others off GitHub too.
-//
-// A writer's answer that names no pull request headed at the commit is held longer, for every
-// process, where Dispatch hears the changes that can move it (api/results_comparison.go,
-// comparisonReader.holdsUntilHeadMoves): its commit_pull_reads row stands until a head row is
-// written at that commit, which deletes it in the head write's own transaction
-// (endCommitPullReads), or until its backstop, CommitPullHeldUntil, at most CommitPullHeldMost
-// after the claim. A result at a commit moves only where a stored open or merged head is at that
-// commit, and a pull_request event writes such a head, so nothing short of a head write teaches
-// a later read anything. The backstop bounds what a lost delivery costs: the first read after it
-// asks GitHub again and stores the pull request the delivery would have written.
-
 // CommitPullReadStaleAfter is how long one commit's read-through stands before another may be
 // claimed for that commit. Each read costs one GET /repos/{owner}/{repo}/commits/{sha}/pulls for
 // each page GitHub lists, at most commitPullPages, and one to five more, pages of 100 commits
@@ -67,8 +43,6 @@ const CommitPullSettledFor = time.Hour
 // (PullRequestEventsArrive).
 const CommitPullHeldMost = 24 * time.Hour
 
-// commitPullHeldSpread is how many seconds the ends of answers held together spread over: the
-// second half of CommitPullHeldMost.
 const commitPullHeldSpread = uint32(CommitPullHeldMost / 2 / time.Second)
 
 // CommitPullHeldUntil is the moment a held answer about sha, claimed at claimed, ends:
@@ -160,9 +134,6 @@ type CommitPullReads struct {
 	completions uint64
 }
 
-// commitPullEntry is what holds one pair (hold), the moment the claim that holds it was granted
-// (claimed), which names the holder whose terminal call may end it, the moment it stops refusing
-// claims (until), and, for a completed hold, the count of the completion that made it (ended).
 type commitPullEntry struct {
 	hold    CommitPullHold
 	claimed time.Time
@@ -170,14 +141,8 @@ type commitPullEntry struct {
 	ended   uint64
 }
 
-// commitPullReadSweepAt is the size the map is swept from. An entry whose span has passed
-// refuses nothing and is overwritten by the next claim for its pair, so it is dead weight; below
-// this size the weight is not worth a walk, and above it a process that reads the results of
-// many issues for weeks would otherwise hold one entry per commit it ever asked about.
 const commitPullReadSweepAt = 1024
 
-// commitPullKey is the pair one read-through is spent on: a repository, under the name its
-// caller resolved, and a commit.
 type commitPullKey struct {
 	repo string
 	sha  string
@@ -231,8 +196,6 @@ func (c *CommitPullReads) Refuses(repoFull, sha string, now time.Time) bool {
 	return c.Held(repoFull, sha, now) != CommitPullUnheld
 }
 
-// heldLocked is what holds key at now, the one test Claim, Held, Refuses and CompletedSince read
-// the hold by: the entry's hold while its span has not passed, and CommitPullUnheld after.
 func (c *CommitPullReads) heldLocked(key commitPullKey, now time.Time) CommitPullHold {
 	entry, found := c.holds[key]
 	if !found || !now.Before(entry.until) {
@@ -285,11 +248,6 @@ func (c *CommitPullReads) Release(repoFull, sha string, claimed time.Time) {
 	c.end(repoFull, sha, claimed, CommitPullUnheld)
 }
 
-// end makes hold what holds the pair where the claim granted at claimed still holds it in flight,
-// counting the completion where hold is CommitPullCompleted, and drops the entry where hold is
-// CommitPullUnheld. A claim that lapsed and was granted again is another holder's, whose entry
-// another moment names, so a late terminal call of the first holder leaves it as it is. It reports
-// whether it ended this holder's claim and, unless it released it, when the resulting hold ends.
 func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold CommitPullHold) (time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -389,19 +347,6 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 	return nil
 }
 
-// endCommitPullReads deletes, in the head write's transaction tx, every commit_pull_reads row of
-// sha in repoFull, the repository compared without case: every hold of a commit a head is now
-// written at, a held answer, a settle, a claim's record and an answer at the head alike. A result
-// at that commit can stand at a basis now, so the next read reads the stored heads and, where they
-// do not answer, asks GitHub once.
-//
-// It reads first and deletes only where a row is there. Postgres gives a transaction its id at the
-// first row it changes or locks, so a delete that matches no row takes none, but the xid rig takes
-// a delete it cannot place between two of its polls as the start of the window it measures
-// (xidwindowtest.XidShape), and most head writes are at a commit no hold names. On the intake's path
-// the delivery's claim (claimEffect) gave the transaction its id already, so there the read and any
-// delete run inside its window. A hold recorded after the read is one recorded after the head
-// write, which is harmless: every read reads the stored heads at a commit before any hold of it.
 func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) error {
 	var held bool
 	if err := tx.QueryRow(ctx, `

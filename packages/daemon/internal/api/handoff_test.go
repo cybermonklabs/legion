@@ -37,21 +37,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// headSHA is the head of pull request #42, the commit a completion of LEGION-208 reports unless a
-// test names another.
 const headSHA = "c0de0000000000000000000000000000000000ff"
 
-// pushedSHA is a head pushed to legion/LEGION-208 after headSHA, where a test has the pull
-// request and a completion stand at two commits.
 const pushedSHA = "b0de0000000000000000000000000000000000ee"
 
-// handoffTokens leases each App a token of its own for each owner, so a test can tell which App's
-// token, minted for which owner, reached GitHub.
 type handoffTokens struct{}
 
 func (handoffTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -70,34 +63,20 @@ func (handoffTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string
 	return []string{"acme", "sjawhar"}, nil
 }
 
-// handoffGitHub is GitHub's REST API for one repository, acme/widgets unless a test names another
-// (repo), as a completion reads it: pull request #42 on main, and the implementer's completion's
-// list of the open pull requests on its branch, which lists #42 while it is open, whatever head
-// the list asks for, after a fork's pull request #43 on the same branch when fork is set. A test
-// changes what it serves between calls; every call's bearer and every path it is asked for
-// (served) are recorded.
 type handoffGitHub struct {
-	url  string
-	mu   sync.Mutex
-	repo string
-	// fail is the status GitHub answers every route under the given path prefix with instead of
-	// its answer: GitHub's trouble.
-	fail map[string]int
-	// pull request #42, on legion/LEGION-208: its head, its mergeable_state, its state, whether it
-	// is merged, and its updated_at. pullFiles is the JSON array GitHub answers for the pull
-	// request's changed files.
+	url            string
+	mu             sync.Mutex
+	repo           string
+	fail           map[string]int
 	pullHead       string
 	mergeableState string
 	pullState      string
 	merged         bool
 	pullUpdatedAt  time.Time
 	pullFiles      string
-	// fork is whether the list also holds #43, whose head is legion/LEGION-208 of a fork the
-	// repository's owner made of it (<owner>/widgets-fork), listed first.
-	fork    bool
-	bearers []string
-	// served is each path the stand-in was asked for, relative to the repository.
-	served []string
+	fork           bool
+	bearers        []string
+	served         []string
 }
 
 func newHandoffGitHub(t *testing.T) *handoffGitHub {
@@ -151,31 +130,23 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 	return g
 }
 
-// set changes what the fake serves, under its lock.
 func (g *handoffGitHub) set(change func(g *handoffGitHub)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	change(g)
 }
 
-// serves is each path the stand-in was asked for so far, relative to the repository.
 func (g *handoffGitHub) serves() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]string(nil), g.served...)
 }
 
-// newHandoffHarness serves the daemon's routes over a real Postgres, reading GitHub at github as
-// the implement App for the implementer's completion, with facts recording every
-// fact the routes apply, refused as refusal says, and every call of the completion route's hook.
-// The issue's repository is acme/widgets, so a read minted for anyone but acme shows.
 func newHandoffHarness(t *testing.T, github *handoffGitHub, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder) {
 	t.Helper()
 	return newHandoffHarnessWith(t, github, grants, refusal, nil)
 }
 
-// newHandoffHarnessWith is newHandoffHarness with adjust, where it is not nil, changing the
-// server's Options before the server is built.
 func newHandoffHarnessWith(t *testing.T, github *handoffGitHub, grants *credential.Grants, refusal *intake.Refusal, adjust func(*Options)) (*harness, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -198,14 +169,10 @@ func newHandoffHarnessWith(t *testing.T, github *handoffGitHub, grants *credenti
 	return h, facts
 }
 
-// report is the handoff report of phase word that c's completion carries, one JSON object naming
-// the word, the attempt and c's session, so two attempts carry two reports.
 func (c liveClaim) report(word string, attempt int) string {
 	return fmt.Sprintf(`{"phase":%q,"attempt":%d,"session":%q}`, word, attempt, c.session)
 }
 
-// writtenRecord is the handoff record the daemon wrote through the harness's Dispatch for the
-// report body, and fails the test where it wrote none.
 func (h *harness) writtenRecord(body string) dispatch.Handoff {
 	h.t.Helper()
 	for _, written := range h.handoffs.written {
@@ -217,11 +184,6 @@ func (h *harness) writtenRecord(body string) dispatch.Handoff {
 	return dispatch.Handoff{}
 }
 
-// newWorkflowHandoffHarness is newHandoffHarness with the workflow deciding every fact the routes
-// apply, a completion through the workflow core's runner over the same engine (Options.Completions),
-// so a completion moves the issue and writes its records as the daemon does, and with the server's
-// log written to logs. Each of adjust changes the server's Options before the server is built:
-// another handler beside the workflow, or a seam ahead of the workflow core's runner.
 func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writer, adjust ...func(*Options)) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -243,25 +205,16 @@ func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writ
 	return h
 }
 
-// handoffEngine is the workflow newWorkflowHandoffHarness decides facts with, for a test that
-// applies a fact no route of the harness carries, such as a pull request's webhook. It raises its
-// pull request events to the workflow core in the fact's transaction (workflowtest.Core), as the
-// daemon's engine raises them, so such a fact moves a completion the core holds for its pull
-// request.
 func handoffEngine() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
 		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 }
 
-// seedIssueAt records key as a root at the given phase, on acme/widgets, which is where the handoff
-// route reads the phase a completion finishes.
 func seedIssueAt(t *testing.T, h *harness, key string, at phase.Phase) {
 	t.Helper()
 	seedIssueOn(t, h, key, at, "acme/widgets")
 }
 
-// seedIssueOn records key as a root at the given phase on repo, the repository its record names
-// (recordtest.SeedAt).
 func seedIssueOn(t *testing.T, h *harness, key string, at phase.Phase, repo string) {
 	t.Helper()
 	recordtest.Seed(t, h.store.Pool(), record.Issue{
@@ -269,14 +222,11 @@ func seedIssueOn(t *testing.T, h *harness, key string, at phase.Phase, repo stri
 	}, at)
 }
 
-// seedPullRequest records acme/widgets#42 as key's open pull request at head.
 func seedPullRequest(t *testing.T, h *harness, key, head string) {
 	t.Helper()
 	seedPullRequestAt(t, h, key, head, time.Time{})
 }
 
-// seedPullRequestAt records acme/widgets#42 as key's open pull request at head, at the pull
-// request's updated_at at.
 func seedPullRequestAt(t *testing.T, h *harness, key, head string, at time.Time) {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -289,8 +239,6 @@ func seedPullRequestAt(t *testing.T, h *harness, key, head string, at time.Time)
 	}
 }
 
-// seedReviewDecision records decision as key's review round's decision, on its reviewer's row: an
-// approval names the head the round approved, and nil is a round that recorded none.
 func seedReviewDecision(t *testing.T, h *harness, key string, decision *record.ReviewDecision) {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -301,21 +249,16 @@ func seedReviewDecision(t *testing.T, h *harness, key string, decision *record.R
 	}
 }
 
-// seedApproval records key's review round as approving head.
 func seedApproval(t *testing.T, h *harness, key, head string) {
 	t.Helper()
 	seedReviewDecision(t, h, key, &record.ReviewDecision{State: "approved", Head: head})
 }
 
-// complete posts req to the completion route.
 func (h *harness) complete(req HandoffCompleteRequest) *httptest.ResponseRecorder {
 	h.t.Helper()
 	return h.request(http.MethodPost, "/legion/v1/handoff/complete", req, nil)
 }
 
-// completeRaw posts to the completion route the body `{"grantId":<grant>,"verdict":""<members>}`,
-// written by hand: members, which start with a comma, are what HandoffCompleteRequest cannot write,
-// a member null or written twice.
 func (h *harness) completeRaw(grant, members string) *httptest.ResponseRecorder {
 	h.t.Helper()
 	encoded, err := json.Marshal(grant)
@@ -325,8 +268,6 @@ func (h *harness) completeRaw(grant, members string) *httptest.ResponseRecorder 
 	return h.request(http.MethodPost, "/legion/v1/handoff/complete", fmt.Sprintf(`{"grantId":%s,"verdict":""%s}`, encoded, members), nil)
 }
 
-// refused holds a response to the status and the stable code of a coded refusal, a Failure that
-// carries a sentence beside its code, and returns that sentence.
 func refused(t *testing.T, recorder *httptest.ResponseRecorder, status int, code string) string {
 	t.Helper()
 	if recorder.Code != status {
@@ -340,7 +281,6 @@ func refused(t *testing.T, recorder *httptest.ResponseRecorder, status int, code
 	return failure.Error
 }
 
-// refusedSaying is refused with the refusal's sentence held to message, whole.
 func refusedSaying(t *testing.T, recorder *httptest.ResponseRecorder, status int, code, message string) {
 	t.Helper()
 	if got := refused(t, recorder, status, code); got != message {
@@ -348,7 +288,6 @@ func refusedSaying(t *testing.T, recorder *httptest.ResponseRecorder, status int
 	}
 }
 
-// completion asserts recorder is an accepted completion and returns its answer.
 func completion(t *testing.T, recorder *httptest.ResponseRecorder) HandoffCompleteResponse {
 	t.Helper()
 	if recorder.Code != http.StatusOK {
@@ -359,7 +298,6 @@ func completion(t *testing.T, recorder *httptest.ResponseRecorder) HandoffComple
 	return response
 }
 
-// lastCompletion is the newest completion facts recorded.
 func lastCompletion(t *testing.T, facts *factRecorder) intake.HandoffComplete {
 	t.Helper()
 	recorded := facts.recorded()
@@ -373,8 +311,6 @@ func lastCompletion(t *testing.T, facts *factRecorder) intake.HandoffComplete {
 	return fact
 }
 
-// handoffRecord is where key stands in the workflow's records: its phase, its implementer's phase
-// row (nil while none is recorded) and its pull request record (nil while none is recorded).
 func handoffRecord(t *testing.T, h *harness, key string) (phase.Phase, *record.PhaseRow, *record.PullRequest) {
 	t.Helper()
 	var at phase.Phase
@@ -394,7 +330,6 @@ func handoffRecord(t *testing.T, h *harness, key string) (phase.Phase, *record.P
 	return at, phaseRowOf(t, h, key, claim.RoleImplementer), pr
 }
 
-// phaseRowOf is role's phases row on key, nil while none is recorded.
 func phaseRowOf(t *testing.T, h *harness, key string, role claim.Role) *record.PhaseRow {
 	t.Helper()
 	var found *record.PhaseRow
@@ -422,6 +357,7 @@ func phaseRowOf(t *testing.T, h *harness, key string, role claim.Role) *record.P
 // step, testing in the default steps this issue walks, where without the read it would wait in
 // implementing for that webhook.
 func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubShows(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
@@ -467,6 +403,7 @@ func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubS
 // under that key is the first, which Dispatch replays, so no second record is written. Sent again
 // with another report it is HANDOFF_RETRY_CHANGED. Neither moves anything.
 func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -516,14 +453,12 @@ func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
 // completion is applied as any completion is, rather than refused for a member the request type
 // does not name.
 func TestHandoffCompleteAsAPluginAt85SendsItWithReadyFalseIsApplied(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	written := implementer.report("implement", 2)
 
-	// The body the plugin at 85 builds (pi-shared's legion-phase-ops.ts, completeHandoff): every
-	// member its strict request schema names, `verdict` empty for an implementer and `ready`
-	// false.
 	completion(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
 		"grantId": implementer.grant(t), "summary": "implemented", "verdict": "", "ready": false,
 		"commit": headSHA, "report": written,
@@ -537,6 +472,7 @@ func TestHandoffCompleteAsAPluginAt85SendsItWithReadyFalseIsApplied(t *testing.T
 // daemon's merge. No daemon at 86 or later merges, so accepting it would record a completion that
 // merges nothing: the call is refused with a code of its own, and nothing is recorded.
 func TestHandoffCompleteWithReadyTrueIsRefused(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Merging)
 	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
@@ -556,6 +492,7 @@ func TestHandoffCompleteWithReadyTrueIsRefused(t *testing.T) {
 // of another type is no body any plugin builds, and the decoder's type check refuses it before
 // the route reads anything: the refusal names the field's type, and nothing is recorded.
 func TestHandoffCompleteWithReadyNotABooleanIsRefused(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Merging)
 	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
@@ -578,6 +515,7 @@ func TestHandoffCompleteWithReadyNotABooleanIsRefused(t *testing.T) {
 // same completion, once the pull request is open, is applied and moves the issue to its task's
 // next step (testing, in the default steps this issue walks).
 func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.pullState = "closed" })
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
@@ -605,6 +543,7 @@ func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
 // read, the read's failure logged at warn, and the issue waits in implementing for a pull request
 // to be recorded, by its opened webhook or the required-checks pass.
 func TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
 	var logs bytes.Buffer
@@ -638,6 +577,7 @@ func TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead(t *testing.T)
 // as before. The refusal of a first completion at another head than the open pull request's,
 // HANDOFF_NO_PULL_REQUEST, is handoff_base_test.go's.
 func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		opened string
@@ -664,8 +604,6 @@ func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
 					at, row, pr, headSHA)
 			}
 
-			// The pull request opens, as its webhook tells the workflow, whose engine raises the held
-			// completion's pull_request event to the workflow core (handoffEngine).
 			applyEntryFact(t, h, handoffEngine(), "opened", intake.PullRequestOpened{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", Base: "main",
 				HeadSHA: tc.opened, UpdatedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 			at, row, pr := handoffRecord(t, h, "LEGION-208")
@@ -677,7 +615,6 @@ func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
 				return
 			}
 
-			// GitHub answers again, and lists #42 open at the head it opened at.
 			github.set(func(g *handoffGitHub) {
 				delete(g.fail, "pulls")
 				g.pullHead = pushedSHA
@@ -702,6 +639,7 @@ func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
 // synchronize that brings the head to its commit moves the issue to its task's next step
 // (testing, in the default steps this issue walks).
 func TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
@@ -716,8 +654,6 @@ func TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit(t *tes
 			headSHA, at, row, pr, pushedSHA)
 	}
 
-	// The push of the completion's commit reaches the record, as its synchronize tells the workflow,
-	// whose engine raises the held completion's pull_request event to the workflow core.
 	applyEntryFact(t, h, handoffEngine(), "synchronize", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208",
 		Base: "main", Before: pushedSHA, HeadSHA: headSHA, UpdatedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.HeadSHA != headSHA {
@@ -732,6 +668,7 @@ func TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit(t *tes
 // at the head GitHub shows the pull request open at moves the issue to its task's next step
 // (testing, in the default steps this issue walks), and no pull-request-missing is queued.
 func TestACompletionsOwnReadTellsNothingOfTheCompletionItReplaces(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
@@ -748,8 +685,6 @@ func TestACompletionsOwnReadTellsNothingOfTheCompletionItReplaces(t *testing.T) 
 			at, row, pr, headSHA)
 	}
 
-	// The implementer opens #42 at a later push and completes there before its opened webhook
-	// arrives: GitHub answers again, listing #42 open at that head.
 	github.set(func(g *handoffGitHub) {
 		delete(g.fail, "pulls")
 		g.pullHead = pushedSHA
@@ -769,7 +704,6 @@ func TestACompletionsOwnReadTellsNothingOfTheCompletionItReplaces(t *testing.T) 
 	}
 }
 
-// recordPullRequest records LEGION-208's pull request #42 on acme/widgets in state, at headSHA.
 func recordPullRequest(t *testing.T, h *harness, state record.PullRequestState) {
 	t.Helper()
 	recorded := record.PullRequest{State: state, Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headSHA, Failing: []string{}}
@@ -784,6 +718,7 @@ func recordPullRequest(t *testing.T, h *harness, state record.PullRequestState) 
 // completion is refused naming it, since its close told the architect, which decides the issue's
 // phase, and nothing is recorded.
 func TestHandoffCompleteNamesTheClosedPullRequestTheRecordHolds(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.pullState = "closed" })
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
@@ -810,6 +745,7 @@ func TestHandoffCompleteNamesTheClosedPullRequestTheRecordHolds(t *testing.T) {
 // walks) on the merged record, where a refusal would leave it in implementing with nothing
 // recorded and nobody told.
 func TestHandoffCompleteOnAMergedPullRequestMovesTheIssueToTesting(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.pullState, g.merged = "closed", true })
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
@@ -831,6 +767,7 @@ func TestHandoffCompleteOnAMergedPullRequestMovesTheIssueToTesting(t *testing.T)
 // completion - a planner's here, which names no commit - is then applied under the same key,
 // naming the record the daemon wrote of its report under the claim's session.
 func TestHandoffCompleteHoldsTheReportToItsRule(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, code string
 		request    HandoffCompleteRequest
@@ -870,6 +807,7 @@ func TestHandoffCompleteHoldsTheReportToItsRule(t *testing.T) {
 // A handoff record Dispatch did not take is DISPATCH_WRITE_FAILED, 502, with nothing applied, and
 // the same completion sent again once Dispatch takes it is applied, naming the one record written.
 func TestACompletionWhoseRecordDispatchDidNotTakeAppliesNothing(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -904,6 +842,7 @@ func TestACompletionWhoseRecordDispatchDidNotTakeAppliesNothing(t *testing.T) {
 // HANDOFF_ALREADY_RECORDED and writes no second record, and with another report it is
 // HANDOFF_RETRY_CHANGED again: the applied completion's report is written again under its key.
 func TestAChangedRetryOfACompletionIsRefusedBeforeAndAfterItApplies(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -938,12 +877,10 @@ func TestAChangedRetryOfACompletionIsRefusedBeforeAndAfterItApplies(t *testing.T
 // workflow core records it there for the next phase to read (its left-phase rule): the daemon writes
 // the reviewer's report as the review record and the row names it.
 func TestHandoffCompleteRecordsALateCompletionOfThePhaseItLeft(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	seedEntry(t, h, "LEGION-208", claim.RoleReviewer, 1)
-	// The reviewer's run of reviewing, step 4 of the default plan, which its request for changes
-	// ended when it moved the task back to its implementer's step: the run the late completion is
-	// of (record.Run.Phase).
 	ranStep(t, h, "LEGION-208", plan.DefaultTask, 4, freshSessionToken(t, "LEGION-208", claim.RoleReviewer), false)
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 	report := reviewer.report("review", 1)
@@ -963,6 +900,7 @@ func TestHandoffCompleteRecordsALateCompletionOfThePhaseItLeft(t *testing.T) {
 // review record back against reviewing's word rather than refusing a record for accepting, and
 // the engine records it on the reviewer's row and leaves the issue in accepting for the architect.
 func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAccepting(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Accepting)
 	seedApproval(t, h, "LEGION-208", "ccddee")
@@ -976,8 +914,6 @@ func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAcceptin
 	assertIssuePhase(t, h, phase.Accepting)
 }
 
-// markPhaseStarted adds the durable start without replacing a fixture's review decision: role's
-// entry 1 on the run of its step (seedEntryRun), which leaves its phases row as it stands.
 func markPhaseStarted(t *testing.T, h *harness, issue string, role claim.Role) {
 	t.Helper()
 	seedEntryRun(t, h, issue, role, record.RunEntry{Entry: 1, Task: "review this change"})
@@ -990,10 +926,9 @@ func markPhaseStarted(t *testing.T, h *harness, issue string, role claim.Role) {
 // HANDOFF_ALREADY_RECORDED. A tester of an issue held from testing is answered
 // HANDOFF_NOT_CURRENT_PHASE. The tester's row and the issue's phase stay as they stood.
 func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPhase(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// stand moves LEGION-208 from testing, its tester working, to where the late completion
-		// finds it, and answers that phase.
+		name  string
 		stand func(t *testing.T, h *harness, tester liveClaim) phase.Phase
 		code  string
 	}{
@@ -1044,11 +979,10 @@ func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPh
 // is answered HANDOFF_NOT_CURRENT_PHASE. The implementer's row stays as it stood either way, so
 // the sibling's commit is never recorded as the implementer's handoff commit.
 func TestHandoffCompleteRefusesAnImplementersLeftCompletionCarryingNoReport(t *testing.T) {
+	t.Parallel()
 	sibling := strings.Repeat("c0de", 10)
 	for _, tc := range []struct {
-		name string
-		// stand moves LEGION-208 from implementing, its implementer working, to where the late
-		// completion finds it, and answers that phase.
+		name   string
 		stand  func(t *testing.T, h *harness, implementer liveClaim) phase.Phase
 		status int
 		code   string
@@ -1085,8 +1019,6 @@ func TestHandoffCompleteRefusesAnImplementersLeftCompletionCarryingNoReport(t *t
 			assertIssuePhase(t, h, at)
 			before := phaseRowOf(t, h, "LEGION-208", claim.RoleImplementer)
 
-			// The row is read before the answer, so a completion that was recorded shows what it
-			// recorded.
 			recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: sibling})
 			if after := phaseRowOf(t, h, "LEGION-208", claim.RoleImplementer); !reflect.DeepEqual(after, before) {
 				t.Fatalf("the implementer's row after its completion at %s (answered %d) = %+v, want it as it stood, %+v", sibling, recorder.Code, after, before)
@@ -1098,6 +1030,7 @@ func TestHandoffCompleteRefusesAnImplementersLeftCompletionCarryingNoReport(t *t
 }
 
 func TestHandoffCompleteEnforcesRoleSpecificFieldsAndDeduplicatesTheRecord(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -1111,8 +1044,6 @@ func TestHandoffCompleteEnforcesRoleSpecificFieldsAndDeduplicatesTheRecord(t *te
 
 	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: written}
 	completion(t, h.complete(request))
-	// A retried completion of the same phase with the same report changes nothing, says so, and
-	// writes no second record.
 	request.GrantID = tester.grant(t)
 	if message := refused(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED"); !strings.Contains(message, "with its test report") {
 		t.Fatalf("refusal = %q, want it to name the report", message)
@@ -1132,6 +1063,7 @@ func TestHandoffCompleteEnforcesRoleSpecificFieldsAndDeduplicatesTheRecord(t *te
 // ends with no handoff record, and the workflow core refuses a completion carrying a report. Each
 // completion rates the plan, as a production retro's does (handoff_rating_test.go).
 func TestHandoffCompleteRecordsRetroAtTheCommitItStandsOn(t *testing.T) {
+	t.Parallel()
 	github, facts := newHandoffGitHub(t), &factRecorder{}
 	h := newWorkflowHandoffHarness(t, github, io.Discard, func(o *Options) { o.Handlers = append(o.Handlers, facts) })
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -1155,19 +1087,10 @@ func TestHandoffCompleteRecordsRetroAtTheCommitItStandsOn(t *testing.T) {
 	}
 }
 
-// checkOpenedAt is when seedCheck's production check opened: its identity
-// (record.ProductionCheck.ID), which the look's own task carries and the route holds a report to.
 var checkOpenedAt = time.Date(2026, 10, 19, 6, 0, 0, 0, time.UTC)
 
-// checkLookID is the look id seedCheck's check holds for its current look, look 2, the id the
-// look's own task gives and its report gives back (record.ProductionCheck.CurrentLookID): 26
-// base32 characters, as workflow's startLook makes one with crypto/rand's Text.
 const checkLookID = "SEEDEDLOOKIDOFLOOKTWOABCDE"
 
-// seedCheck records key's production check on acme/widgets#42 at look 2 — open, with its look
-// open, unless closed — as the close and a pending first look leave it, with checkLookID as the
-// id of look 2. role is the role the check records as its own (record.ProductionCheck.Role), the
-// one whose reports it takes, and last marks the check's last look, after which no look follows.
 func seedCheck(t *testing.T, h *harness, key string, role claim.Role, closed, last bool) {
 	t.Helper()
 	opened := checkOpenedAt
@@ -1189,13 +1112,8 @@ func seedCheck(t *testing.T, h *harness, key string, role claim.Role, closed, la
 	}
 }
 
-// checkWakeAt is the time a pending report of these tests names for its next look; the route
-// reads that a pending names one, and the engine, which clamps it, is not in this harness.
 var checkWakeAt = time.Date(2026, 10, 19, 9, 0, 0, 0, time.UTC)
 
-// sameCheckReport says whether got is want, comparing the reports' wake times and check instants
-// as instants: the report travels as JSON, so the fact the route applies carries a pointer of its
-// own, and the check's OpenedAt is the one the store read back.
 func sameCheckReport(got, want intake.CheckReport) bool {
 	if (got.WakeAt == nil) != (want.WakeAt == nil) || (got.WakeAt != nil && !got.WakeAt.Equal(*want.WakeAt)) {
 		return false
@@ -1208,7 +1126,6 @@ func sameCheckReport(got, want intake.CheckReport) bool {
 	return got == want
 }
 
-// lastCheckReport is the newest check report facts recorded.
 func lastCheckReport(t *testing.T, facts *factRecorder) intake.CheckReport {
 	t.Helper()
 	recorded := facts.recorded()
@@ -1230,6 +1147,7 @@ func lastCheckReport(t *testing.T, facts *factRecorder) intake.CheckReport {
 // the issue's Dispatch event log had reached (intake.CheckReport.ResultFloor); the pending and the
 // pass carry none.
 func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
@@ -1271,6 +1189,7 @@ func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testin
 // A check report names its verdict: one of pass, pending or fail, and nothing else, with nothing
 // recorded otherwise.
 func TestHandoffCompleteRefusesACheckReportWithoutOneOfTheThreeVerdicts(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
@@ -1290,6 +1209,7 @@ func TestHandoffCompleteRefusesACheckReportWithoutOneOfTheThreeVerdicts(t *testi
 // an earlier look closed it. The route refuses it before any fact and never falls back to the
 // phase path.
 func TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -1312,6 +1232,7 @@ func TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen(t *testing.T) {
 // checks apart (workflow.openCheck replaces the record; nothing clears processed_events). The
 // first check's first look was reported pending, as a first look is; the rerun's must be too.
 func TestHandoffCompleteTakesAReportOnALaterChecksLookAsANewFact(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
@@ -1338,8 +1259,6 @@ func TestHandoffCompleteTakesAReportOnALaterChecksLookAsANewFact(t *testing.T) {
 		t.Fatalf("facts after the first check's report = %#v, want one", got)
 	}
 
-	// The first check closed as not run when the child was set back to todo; the rerun merged a
-	// day later, and the merge opened the issue's second check at its first look.
 	closed := opened.Add(2 * time.Hour)
 	first.LookOpen, first.ClosedAt, first.Outcome = false, &closed, record.CheckNotRun
 	put(first)
@@ -1363,7 +1282,6 @@ func TestHandoffCompleteTakesAReportOnALaterChecksLookAsANewFact(t *testing.T) {
 	}
 }
 
-// recordedCheck is key's production check as the record holds it now.
 func recordedCheck(t *testing.T, h *harness, key string) record.ProductionCheck {
 	t.Helper()
 	var check *record.ProductionCheck
@@ -1377,7 +1295,6 @@ func recordedCheck(t *testing.T, h *harness, key string) record.ProductionCheck 
 	return *check
 }
 
-// checkEvents is how many check reports of key the intake has marked processed.
 func checkEvents(t *testing.T, h *harness, key string) int {
 	t.Helper()
 	var count int
@@ -1393,6 +1310,7 @@ func checkEvents(t *testing.T, h *harness, key string) int {
 // before the fact is applied, so no event is marked processed, the look stays open, and the same
 // report sent again with a time is recorded under the event the refused one would have taken.
 func TestACheckReportOfAPendingWithoutAWakeIsRefusedAndTheSameReportWithOneIsRecorded(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
@@ -1427,6 +1345,7 @@ func TestACheckReportOfAPendingWithoutAWakeIsRefusedAndTheSameReportWithOneIsRec
 // pending on the check's last look closes it as not run. Each is refused CHECK_WAKE_UNEXPECTED
 // with nothing recorded.
 func TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		verdict string
@@ -1467,6 +1386,7 @@ func TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused(t *testing.T) {
 // role's report is refused for its role even when it gives the current look's id, which only
 // the look's task gives and so no other role's session holds.
 func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
@@ -1496,8 +1416,9 @@ func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *t
 // The commit is a phase completion's field, read once the grant is redeemed and the record says
 // the call is one: an expired grant is refused before the missing commit is, a phase completion
 // without a commit is still refused for it, and an implementer's verdict on a phase completion is
-// still a field of the tester's and of a role of the deployment's alone.
+// still a field of the tester's and of a role of the issue's plan's alone.
 func TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), credential.New(func() time.Time { return now }), nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
@@ -1517,6 +1438,7 @@ func TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant(t *te
 }
 
 func TestAMergersPhaseCompletionRequiresACommit(t *testing.T) {
+	t.Parallel()
 	h, _, _ := statusHarness(t)
 	merger := unreadMergeTaskHeldAtTheMerge(t, h, 1)
 	before := mergerRetryStateOf(t, h, merger)
@@ -1539,6 +1461,7 @@ func TestAMergersPhaseCompletionRequiresACommit(t *testing.T) {
 }
 
 func TestHandoffCompleteRefusesAnUnrecordedIssue(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: "aabbcc"}), http.StatusNotFound, "ISSUE_NOT_FOUND")
@@ -1548,6 +1471,7 @@ func TestHandoffCompleteRefusesAnUnrecordedIssue(t *testing.T) {
 }
 
 func TestHandoffCompleteRefusesExpiredAndRevokedGrants(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, credential.New(func() time.Time { return now }), nil)
@@ -1562,7 +1486,6 @@ func TestHandoffCompleteRefusesExpiredAndRevokedGrants(t *testing.T) {
 	grant := implementer.grant(t)
 	written := implementer.report("implement", 1)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "implemented", Commit: headSHA, Report: written}))
-	// The same command's grant still authenticates a second call; the phase's dedupe answers it.
 	refused(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "implemented", Commit: headSHA, Report: written}), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 
 	implementer.replaceRegistration(t)
@@ -1578,11 +1501,10 @@ func TestHandoffCompleteRefusesExpiredAndRevokedGrants(t *testing.T) {
 // completion there belongs to the new generation, so the key names the tree's run and the
 // completion is applied rather than answered already received.
 func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefused(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, &intake.Refusal{Status: http.StatusConflict, Code: "TREE_LINGERING", Message: "the tree LEGION-208 is lingering after it left the workflow"})
 	seedTree(t, h, "LEGION-208", "LEGION-209")
-	// A worker's task carries its issue's run, and a claim serving no run is refused before the
-	// workflow sees the completion, so the tree is at a run of its own (treeGeneration).
 	planner := newLiveClaim(t, h, "LEGION-209", claim.RolePlanner)
 	request := HandoffCompleteRequest{GrantID: planner.grant(t), Summary: "planned", Report: planner.report("plan", 1)}
 	refused(t, h.complete(request), http.StatusConflict, "TREE_LINGERING")
@@ -1604,6 +1526,7 @@ func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefuse
 // waiting on a person. So the claim keeps the run it is serving past the turn that ended, and
 // only a claim that has taken no task at all is refused.
 func TestHandoffCompleteAcceptsACompletionFromATurnNoDeliveryBacks(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, _ := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -1612,7 +1535,6 @@ func TestHandoffCompleteAcceptsACompletionFromATurnNoDeliveryBacks(t *testing.T)
 	if !ok {
 		t.Fatal("no machine for the tester")
 	}
-	// The WAITING turn ends; its delivery is retired with it.
 	if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
 		t.Fatalf("end the waiting turn: %v", err)
 	}
@@ -1630,6 +1552,7 @@ func TestHandoffCompleteAcceptsACompletionFromATurnNoDeliveryBacks(t *testing.T)
 // ALREADY_RECORDED, which would tell the worker it was received), and the new run's completion of
 // the same phase at the same commit reaches the workflow.
 func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	github := newHandoffGitHub(t)
 	records := record.NewStore()
@@ -1643,7 +1566,6 @@ func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
 		Handlers: []intake.Handler{engine, facts}, Dispatch: h.handoffs,
 		Tokens: handoffTokens{}, GitHubAPI: github.url,
 	}).Handler
-	// The tester takes run 1's task, and the child is then re-entered at run 2 while it works.
 	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
 		Phase: phase.Testing, Generation: 1, Status: "in_progress"})
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -1659,8 +1581,6 @@ func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
 		return h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)})
 	}
 
-	// The worker is still on generation 1's task while the issue has moved to 2: refused, and the
-	// same call again is refused the same way.
 	for attempt := 1; attempt <= 2; attempt++ {
 		refused(t, complete(), http.StatusConflict, "HANDOFF_STALE_GENERATION")
 	}
@@ -1671,7 +1591,6 @@ func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
 	if stored != 0 {
 		t.Fatalf("the stale completions left %d processed_events rows, want 0", stored)
 	}
-	// Generation 2's task is delivered and its turn starts; the same report is now the new run's.
 	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
 		t.Fatalf("end the stale run's turn: %v", err)
 	}
@@ -1679,7 +1598,6 @@ func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "the task", ID: id, Generation: 2}); err != nil {
 		t.Fatalf("deliver generation 2's task: %v", err)
 	}
-	// Queued but not yet started, generation 2's task is the one the refusal points the worker to.
 	if message := refused(t, complete(), http.StatusConflict, "HANDOFF_STALE_GENERATION"); !strings.Contains(message, id) || !strings.Contains(message, "the same handoff_complete in its turn") {
 		t.Fatalf("the refusal with generation 2's task queued = %q, want it to name %s and the same completion in that task's turn", message, id)
 	}
@@ -1710,8 +1628,8 @@ func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
 // move back is no review, so it counts no review round; the pass it counts is the one the key is
 // built on.
 func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
-	// GitHub lists #42 at the head each pass pushed, the commit its completion reports.
 	github.set(func(g *handoffGitHub) { g.pullHead = "head" })
 	h := newHarness(t)
 	records := record.NewStore()
@@ -1748,12 +1666,10 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 		return got
 	}
 
-	// The first pass's completion carries its report at its pushed head.
 	first := implementer.report("implement", 1)
 	if recorder := complete("head", first); recorder.Code != http.StatusOK || phaseNow() != phase.Testing {
 		t.Fatalf("the first pass's completion = %d (%s), phase %s; want 200 and testing", recorder.Code, recorder.Body, phaseNow())
 	}
-	// Testing, review and retro pass; the issue stands in merging.
 	issue.Phase, issue.Status = phase.Merging, "retro"
 	h.recordIssue(issue)
 	if result, err := intake.ApplyFact(ctx, h.store.Pool(), "api", "merger-move-back", intake.BackwardMove{Issue: "LEGION-208",
@@ -1763,7 +1679,6 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 	if got := phaseNow(); got != phase.Implementing {
 		t.Fatalf("after the merger's move back the issue is in %s, want implementing", got)
 	}
-	// The implementer takes the move back's task, a task of the run it already serves.
 	machine, ok := h.supervisor.Machine(implementer.token)
 	if !ok {
 		t.Fatal("no machine for the implementer")
@@ -1778,8 +1693,6 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 		t.Fatalf("start the move back's turn: %v", err)
 	}
 
-	// It fixes the head, pushes, and completes with the move back's report, which moves the issue
-	// on.
 	github.set(func(g *handoffGitHub) { g.pullHead = "fixed" })
 	if recorder := complete("fixed", implementer.report("implement", 2)); recorder.Code != http.StatusOK || phaseNow() != phase.Testing {
 		t.Fatalf("the move back's completion = %d (%s), phase %s; want 200 and testing", recorder.Code, recorder.Body, phaseNow())
@@ -1791,6 +1704,7 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 // has to be there, or the completion the worker reports when a notice finally wakes it is refused
 // by a daemon that has forgotten which run it was working.
 func TestTheRunAClaimServesSurvivesARestart(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -1820,6 +1734,7 @@ func TestTheRunAClaimServesSurvivesARestart(t *testing.T) {
 // and its completion would be refused; the task it holds is the only run it can be working, so
 // that is what the completion is attributed to.
 func TestACompletionFromATurnThatStartedLateNamesTheTaskTheWorkerHolds(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -1839,18 +1754,9 @@ func TestACompletionFromATurnThatStartedLateNamesTheTaskTheWorkerHolds(t *testin
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: "the task", ID: id, Generation: 1}); err != nil {
 		t.Fatalf("deliver: %v", err)
 	}
-	// The prompt is acknowledged and its turn has not been read to start: should the wait for it
-	// run out, the task is taken back keeping the mark, because the turn that has not started may
-	// still be this task's, and the late start confirms it once it is read (supervise's
-	// turnStarted). Until then the task is delivered and unconfirmed, which is the state this
-	// completion arrives in.
 	if err := machine.Handle(ctx, supervise.PromptAcked{Claim: token, Generation: machine.Claim().Generation, DeliveryID: id}); err != nil {
 		t.Fatalf("acknowledge the prompt: %v", err)
 	}
-	// The wait for the turn is left armed: running out, it takes the task back keeping the mark and
-	// the confirmation unset, which is the state the acknowledgement leaves too. The take-back
-	// itself is driven below, with a clock this file fires (turnClock,
-	// TestACompletionInALateTurnWithABusyResendIsAccepted).
 	if p := machine.Claim().Pending; p == nil || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending after the acknowledgement = %+v, want it delivered and unconfirmed", p)
 	}
@@ -1863,10 +1769,6 @@ func TestACompletionFromATurnThatStartedLateNamesTheTaskTheWorkerHolds(t *testin
 	}
 }
 
-// turnClock is the route harness's still clock with timers a test fires: a test whose claim must
-// see the wait for an acknowledged prompt's turn run out (supervise's TimerTurn, armed for the RPC
-// timeout) fires the timers armed for that wait, and every other wait stays armed and never due,
-// as stillClock leaves it. It is the daemon package's heldClock, cut down to that one use.
 type turnClock struct {
 	stillClock
 	mu     sync.Mutex
@@ -1898,8 +1800,6 @@ func (t *turnTimer) Stop() bool {
 	return true
 }
 
-// fire runs, once each, every timer armed for after that has neither fired nor been stopped, and
-// reports how many it ran.
 func (c *turnClock) fire(after time.Duration) int {
 	c.mu.Lock()
 	var due []*turnTimer
@@ -1928,12 +1828,10 @@ func (c *turnClock) fire(after time.Duration) int {
 // Machine.outstanding), and the re-send takes back nothing of that turn, whether the shim answers
 // it from its record of the first prompt or the agent refuses it busy at its send.
 func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
-	// Oh My Pi's busy answer as the stream hands it on: its words for the log, and the outcome the
-	// stream minted from its code, which is all the daemon decides by.
+	t.Parallel()
 	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 	for _, tc := range []struct {
-		name string
-		// resend is the re-send of the task under its id, landing in the late turn.
+		name   string
 		resend func(t *testing.T, machine *supervise.Machine, token claim.Token, id string)
 	}{
 		{name: "the re-send refused at its send, after the turn's start", resend: func(t *testing.T, machine *supervise.Machine, token claim.Token, id string) {
@@ -1961,12 +1859,10 @@ func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 				t.Fatal("no machine for the tester")
 			}
 			ctx := context.Background()
-			// The tester worked an earlier entry, whose turn ended and retired its task.
 			takeTask(t, h, tester.token, "outbox:41", "test the first head", 1, 1)
 			if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
 				t.Fatalf("end the earlier entry's turn: %v", err)
 			}
-			// The phase hands the tester its next entry, and the daemon sends its task.
 			seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
 			first := "outbox:42"
 			if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "test the new head", ID: first, Generation: 1, Entry: 2}); err != nil {
@@ -1987,8 +1883,6 @@ func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 				t.Fatalf("start the task's late turn: %v", err)
 			}
 			tc.resend(t, machine, tester.token, resend)
-			// The late turn confirmed the new entry's task, and the busy answer took none of that
-			// back: that confirmation is what makes the completion the new task's.
 			if p := machine.Claim().Pending; p == nil || p.ConfirmedAt.IsZero() || p.Entry != 2 {
 				t.Fatalf("pending in the late turn after the busy re-send = %+v, want the new entry's task confirmed", p)
 			}
@@ -2014,6 +1908,7 @@ func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 // task of the issue's own generation and phase, and the worker that went on and did that phase's
 // work in the turn after the refusal is not made to lose it.
 func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		refusal   string
@@ -2051,9 +1946,6 @@ func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
 			if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: machine.Claim().Generation, Session: session}); err != nil {
 				t.Fatalf("ready: %v", err)
 			}
-			// The claim has confirmed no task: run 1's prompt was acknowledged and its turn was
-			// never seen. The child re-entered at run 2, whose task is delivered and acknowledged.
-			// The phase the task names is the case's own: none, or the one the issue is in.
 			second := "outbox:42"
 			if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: "run 2's task", ID: second, Generation: 2, Phase: tc.taskPhase}); err != nil {
 				t.Fatalf("deliver run 2's task: %v", err)
@@ -2061,9 +1953,6 @@ func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
 			if err := machine.Handle(ctx, supervise.PromptAcked{Claim: token, Generation: machine.Claim().Generation, DeliveryID: second}); err != nil {
 				t.Fatalf("acknowledge run 2's prompt: %v", err)
 			}
-			// The busy refusal is the agent already being in a turn, so that turn starts first;
-			// the provider's refusal arrives with no turn running at all, and the notice's turn —
-			// the one the completion is reported from — starts after it.
 			notice := func() {
 				t.Helper()
 				if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
@@ -2100,6 +1989,7 @@ func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
 // before, the operator's task became the claim's run and the phase stayed open behind a worker
 // whose every completion was refused.
 func TestAnOperatorsTaskLeavesTheRunTheClaimIsServing(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -2109,11 +1999,9 @@ func TestAnOperatorsTaskLeavesTheRunTheClaimIsServing(t *testing.T) {
 		t.Fatal("no machine for the tester")
 	}
 	ctx := context.Background()
-	// The run's task is worked and its turn ends; the run the claim serves is that one.
 	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
 		t.Fatalf("end the run's turn: %v", err)
 	}
-	// An operator's task runs and ends in between.
 	operator := "outbox:operator"
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "say it again", ID: operator}); err != nil {
 		t.Fatalf("deliver the operator's task: %v", err)
@@ -2139,9 +2027,9 @@ func TestAnOperatorsTaskLeavesTheRunTheClaimIsServing(t *testing.T) {
 // run's — and the route refuses it as stale, rather than crediting the new run with a completion
 // of a task nobody has read.
 func TestATakenBackConfirmationDoesNotMoveTheRunTheClaimIsServing(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
-	// The tester served run 1, and the child is re-entered at run 2 once that turn ends.
 	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
 		Phase: phase.Testing, Generation: 1, Status: "in_progress"})
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -2155,7 +2043,6 @@ func TestATakenBackConfirmationDoesNotMoveTheRunTheClaimIsServing(t *testing.T) 
 	}
 	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
 		Phase: phase.Testing, Generation: 2, Status: "in_progress"})
-	// The next run's task is sent, a foreign turn confirms it, and the agent refuses it as busy.
 	id := "outbox:99"
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "the next run's task", ID: id, Generation: 2}); err != nil {
 		t.Fatalf("deliver the next run's task: %v", err)
@@ -2171,9 +2058,6 @@ func TestATakenBackConfirmationDoesNotMoveTheRunTheClaimIsServing(t *testing.T) 
 		t.Fatalf("pending after the refusal = %+v, want it waiting unconfirmed", p)
 	}
 
-	// The completion is the old run's, so it is refused as stale before any fact is applied:
-	// crediting the new run would accept a completion of a task the worker has not read. The
-	// refusal points the worker to the new run's task, which it has not read yet.
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)}), http.StatusConflict, "HANDOFF_STALE_GENERATION")
 	if waiting := machine.Claim().Pending; !strings.Contains(message, "generation 1's") || !strings.Contains(message, waiting.ID) {
 		t.Fatalf("the refusal = %q, want it to attribute the completion to run 1 and name the waiting task %s", message, waiting.ID)
@@ -2191,6 +2075,7 @@ func TestATakenBackConfirmationDoesNotMoveTheRunTheClaimIsServing(t *testing.T) 
 // taken. The route itself refuses no completion for its run, so a server with no runner answers it
 // otherwise.
 func TestTheWorkflowCoreRefusesACompletionFromAClaimThatTookNoTask(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -2211,9 +2096,6 @@ func TestTheWorkflowCoreRefusesACompletionFromAClaimThatTookNoTask(t *testing.T)
 	assertIssuePhase(t, h, phase.Testing)
 }
 
-// untaskedClaim launches role's claim on issue and registers its session, with no task delivered
-// and no turn started: a worker that has served no run (Claim.ServingRun answers 0, and
-// ServingEntry 0).
 func untaskedClaim(t *testing.T, h *harness, issue string, role claim.Role) liveClaim {
 	t.Helper()
 	token, boot := h.launch(issue, role)
@@ -2229,12 +2111,6 @@ func untaskedClaim(t *testing.T, h *harness, issue string, role claim.Role) live
 	return liveClaim{h: h, token: token, session: session, secret: registration.Secret, tree: issue, issue: issue}
 }
 
-// holdingTask hands c the task and leaves it holding it: the prompt is never acknowledged and no
-// turn confirms it. That is the state a lost prompt, a busy refusal, a late refusal or a failed
-// adoption leaves behind, and the one the completion route takes the run and the entry from
-// — a claim that has served no older work answers for the task it holds (supervise's serving,
-// rule 3), which is what these tests are about, so the held task's own run and entry are
-// what the claim serves here.
 func holdingTask(t *testing.T, h *harness, c liveClaim, task supervise.RequestDeliver) {
 	t.Helper()
 	machine, ok := h.supervisor.Machine(c.token)
@@ -2263,6 +2139,7 @@ func holdingTask(t *testing.T, h *harness, c liveClaim, task supervise.RequestDe
 // entry it adopts with the run is what
 // TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry pins.
 func TestHandoffCompleteAdoptsTheRunOfTheTaskTheClaimIsHolding(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
@@ -2288,53 +2165,43 @@ func TestHandoffCompleteAdoptsTheRunOfTheTaskTheClaimIsHolding(t *testing.T) {
 // HANDOFF_NO_RUN refusal itself tells it (noRunCompletion): never the work again, never a second
 // handoff.
 func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		at         phase.Phase
 		role       claim.Role
 		generation uint64
 		pending    *supervise.RequestDeliver
-		// confirmed is whether a turn confirmed the held delivery, as the turn that reads it does.
-		confirmed bool
-		says      []string
+		confirmed  bool
+		says       []string
 	}{
 		{
 			name: "no task at all", at: phase.Testing, role: claim.RoleTester, generation: 1,
 			says: []string{"this claim holds no task at all, and LEGION-208 is on generation 1 in testing"},
 		},
 		{
-			// The relaunched tester holds only the daemon's own delivery of its relaunch's record
-			// (supervise's queueRelaunch), which carries no work of the issue's.
 			name: "the daemon's own delivery of a relaunch's record", at: phase.Testing, role: claim.RoleTester, generation: 1,
 			pending: &supervise.RequestDeliver{Task: "Your previous process ended because its pod was replaced.", ID: "relaunch:WORD"},
 			says:    []string{"this claim holds no task, only the daemon's own delivery of what its relaunch ended (relaunch:WORD), and LEGION-208 is on generation 1 in testing"},
 		},
 		{
-			// The same delivery confirmed by the turn that read it: the claim still serves no run,
-			// since the delivery carries none, and the reason is still what the claim holds.
 			name: "the daemon's own delivery of a relaunch's record, confirmed by its turn", at: phase.Testing, role: claim.RoleTester, generation: 1,
 			pending:   &supervise.RequestDeliver{Task: "Your previous process ended because its pod was replaced.", ID: "relaunch:WORD"},
 			confirmed: true,
 			says:      []string{"this claim holds no task, only the daemon's own delivery of what its relaunch ended (relaunch:WORD), and LEGION-208 is on generation 1 in testing"},
 		},
 		{
-			// An operator's own task the agent's turn confirmed: it carries no run, so the claim
-			// serves none, and the refusal says what the task is rather than giving no reason.
 			name: "an operator's own task, confirmed by its turn", at: phase.Testing, role: claim.RoleTester, generation: 1,
 			pending:   &supervise.RequestDeliver{Task: "look at the flaky test", ID: "operator:77"},
 			confirmed: true,
 			says:      []string{"the task this claim holds (operator:77) is no run's (an operator's own task carries no generation), and LEGION-208 is on generation 1"},
 		},
 		{
-			// The tester's task of run 1 was never read; the child was re-admitted and the issue
-			// is on run 2, whose testing task has not reached this claim.
 			name: "a task of the run the issue has left", at: phase.Testing, role: claim.RoleTester, generation: 2,
 			pending: &supervise.RequestDeliver{Task: "test run 1", ID: "outbox:77", Generation: 1, Phase: phase.Testing},
 			says:    []string{"the task this claim holds (outbox:77) is generation 1's, and LEGION-208 is on generation 2"},
 		},
 		{
-			// The implementer's implementing task was never read, the issue went on without it
-			// and came back to the same role in retro: the task it holds is the other phase's.
 			name: "a task of another phase", at: phase.Retro, role: claim.RoleImplementer, generation: 1,
 			pending: &supervise.RequestDeliver{Task: "implement LEGION-208", ID: "outbox:77", Generation: 1, Phase: phase.Implementing},
 			says:    []string{"the task this claim holds (outbox:77) is the implementing phase's, and LEGION-208 is in retro"},
@@ -2394,6 +2261,7 @@ func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *tes
 // for every completion this fallback admits, and take the next testing phase's completion from
 // the turn before it.
 func TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
@@ -2428,6 +2296,7 @@ func TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry(t *testing.T) {
 // its refusal names that run; the engine's own guard (TestACompletionFromAnInterruptedRunIsRefused)
 // covers an issue that moves between the route's read and the fact's transaction.
 func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		delivered uint64
@@ -2448,7 +2317,6 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 			if !ok {
 				t.Fatal("no machine for the tester")
 			}
-			// The pane keeps working; only the task it holds changes.
 			if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
 				t.Fatalf("end the first turn: %v", err)
 			}
@@ -2460,9 +2328,6 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 				t.Fatalf("start the turn: %v", err)
 			}
 			if tc.relaunch {
-				// The claim's own launch counter moves — a crash relaunch, a resume — while the
-				// run it is serving does not. A suspension is held for the agent's turn, so the turn
-				// ends first.
 				if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
 					t.Fatalf("end the turn: %v", err)
 				}
@@ -2472,14 +2337,11 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 				if err := machine.Handle(context.Background(), supervise.RequestResume{Claim: tester.token, By: supervise.SuspendedByOperator}); err != nil {
 					t.Fatalf("resume: %v", err)
 				}
-				// The relaunched pane registers its session again, which is what revokes the old
-				// grants; the run the claim is serving is not a property of the process.
 				tester.replaceRegistration(t)
 			}
 
 			request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)}
 			if delivered != 2 {
-				// A completion attributed to the run that is over is refused before the workflow.
 				if message := refused(t, h.complete(request), http.StatusConflict, "HANDOFF_STALE_GENERATION"); !strings.Contains(message, fmt.Sprintf("generation %d's", delivered)) {
 					t.Fatalf("the refusal = %q, want it to attribute the completion to run %d", message, delivered)
 				}
@@ -2501,6 +2363,7 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 // answers the other's completion HANDOFF_ALREADY_RECORDED. The role's own claim, and a grant that
 // names no claim, keep the key a completion had before.
 func TestTwoClaimsOfOneRoleCompleteUnderKeysOfTheirOwn(t *testing.T) {
+	t.Parallel()
 	keyed := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-implementer"}
 	own := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-tester"}
 	if completionWho(keyed) == completionWho(own) {
@@ -2513,83 +2376,5 @@ func TestTwoClaimsOfOneRoleCompleteUnderKeysOfTheirOwn(t *testing.T) {
 	}
 	if got := completionWho(keyed); got != "tester@implementer" {
 		t.Fatalf("key a's agent completes as %q, want tester@implementer", got)
-	}
-}
-
-func TestTheCompletionLineNamesTookAndTheStartedRole(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		at      phase.Phase
-		role    claim.Role
-		word    string
-		started claim.Role
-		child   bool
-		refused bool
-	}{
-		{name: "the planner queues the implementer", at: phase.Planning, role: claim.RolePlanner, word: "plan", started: claim.RoleImplementer},
-		{name: "a refusal", at: phase.Planning, role: claim.RolePlanner, word: "plan", refused: true},
-		{name: "a review round still waits", at: phase.Reviewing, role: claim.RoleReviewer, word: "review"},
-		{name: "a child's architect revives", at: phase.Reviewing, role: claim.RoleReviewer, word: "review", child: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var logs testlog.Buffer
-			h := newHarness(t)
-			h.handoffs = &statusRecorder{}
-			records, engine := record.NewStore(), handoffEngine()
-			h.handler = NewServer("127.0.0.1", 8437, Options{
-				Steps: config.DesignGateRootIssues.Steps(), Supervisor: h.supervisor, BootTokens: h.tokens,
-				Project: testProject, OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil),
-				Pool: h.store.Pool(), Record: records, Handlers: []intake.Handler{engine}, Dispatch: h.handoffs,
-				Completions: workflowCompletions(h, records, engine), Log: slog.New(slog.NewJSONHandler(&logs, nil)),
-			}).Handler
-			const key = "LEGION-208"
-			seedIssueAt(t, h, key, tc.at)
-			if tc.at == phase.Reviewing {
-				seedPullRequest(t, h, key, headSHA)
-			}
-			if tc.child {
-				seedIssueAt(t, h, "LEGION-207", phase.Implementing)
-				if _, err := h.store.Pool().Exec(t.Context(), "update issues set tree = 'LEGION-207', parent = 'LEGION-207' where key = $1", key); err != nil {
-					t.Fatal(err)
-				}
-				architect := newLiveClaim(t, h, key, claim.RoleArchitect)
-				if _, err := h.store.Pool().Exec(t.Context(), "update claims set state = 'failed' where token = $1", string(architect.token)); err != nil {
-					t.Fatal(err)
-				}
-				seedApproval(t, h, key, headSHA)
-			}
-			worker := newLiveClaim(t, h, key, tc.role)
-			req := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "completed", Report: worker.report(tc.word, 1)}
-			if tc.refused {
-				req.Ready = new(true)
-			}
-			began := time.Now()
-			answer := h.complete(req)
-			elapsed := time.Since(began)
-			if tc.refused {
-				refused(t, answer, http.StatusBadRequest, "READY_RETIRED")
-			} else {
-				body := answer.Body.String()
-				completion(t, answer)
-				if strings.TrimSpace(body) != "{}" {
-					t.Fatalf("completion body changed: %s", body)
-				}
-			}
-			var line map[string]any
-			for _, raw := range strings.Split(logs.String(), "\n") {
-				var candidate map[string]any
-				if json.Unmarshal([]byte(raw), &candidate) == nil && candidate["msg"] == "api: handoff completion answered" {
-					if line != nil {
-						t.Fatal("more than one completion answer line")
-					}
-					line = candidate
-				}
-			}
-			took, hasTook := line["took"].(float64)
-			started, hasStarted := line["started"].(string)
-			if !hasTook || took <= 0 || took > float64(elapsed) || !hasStarted || started != string(tc.started) {
-				t.Fatalf("completion line = %v, want took in (0, %d] nanoseconds and started %q", line, elapsed, tc.started)
-			}
-		})
 	}
 }

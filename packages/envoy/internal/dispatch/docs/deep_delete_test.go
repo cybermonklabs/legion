@@ -38,9 +38,6 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 			t.Fatal(err)
 		}
 		var opening []byte
-		// Admission reads the valid seed first. The append below makes that preload stale
-		// before the room loads, so takePreload's head comparison discards it. This keeps the
-		// page admitted before the content becomes outside-schema, as a legacy page can be.
 		service.afterSocketPreload = func(room string, _ *persistence.LoadResult) {
 			if room != artifactID {
 				return
@@ -89,8 +86,6 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 		if held := deleterFragment.Len(); held != 2 {
 			t.Fatalf("the deleting document holds %d blocks, want the chain's root and the paragraph", held)
 		}
-		// The delete is checked by what it left: one that deleted nothing would make no update,
-		// and the room would be sent nothing to test.
 		deletion := docspeer.Transact(deleter, func(txn *crdt.Transaction) {
 			deleterFragment.Delete(txn, 0, 1)
 		})

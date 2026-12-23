@@ -68,7 +68,7 @@ func TestTheStallBackstopTakesAPerRoleBound(t *testing.T) {
 
 // 0 is the backstop off for that role, and it is the one value below the role's ladder the file
 // may set: no sweep acts on a role whose bound is 0, so nothing of the ladder is in its way.
-func TestAZeroStallBackstopSwitchesTheRoleOff(t *testing.T) {
+func TestAZeroStallBackstopSwitchesTheBackstopOffForThatRole(t *testing.T) {
 	cfg, err := Load(backstopFile(t, "worker_stall_backstop_hours: {tester: 0, implementer: 0}\n"), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)

@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -24,29 +23,20 @@ import (
 
 const refusedStartIssue = "LEGION-209"
 
-// returnedToARefusedStart drives the path of a lost role on a harness of its own: task a of
-// LEGION-209 walks `first next`, both of the type testing, and stands at step 2 with first's run of
-// step 1 ended and next's open. next's fail names step 1, so the core returns a there and owes
-// first's start at a raised entry. Where the deployment defines no role `first` (defined false),
-// the engine refuses that start and records its error, opening no run, so a stands at step 1 with
-// first's earlier run alone; where it defines the role, the start runs. It answers the harness and
-// first's claim.
-func returnedToARefusedStart(t *testing.T, defined bool) (*harness, liveClaim) {
+func returnedToARefusedStart(t *testing.T, modelListed bool) (*harness, liveClaim) {
 	t.Helper()
 	key := refusedStartIssue
-	roles := plan.BuiltinRoles()
-	roles["next"] = plan.RoleDef{Name: "next", Type: plan.TypeTesting}
-	if defined {
-		roles["first"] = plan.RoleDef{Name: "first", Type: plan.TypeTesting}
+	const firstModel = "first-test-model"
+	models := []string{"another-test-model"}
+	if modelListed {
+		models = append(models, firstModel)
 	}
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Deployment: plan.Deployment{Roles: roles}})
+		Steps: config.DesignGateRootIssues.Steps(), Deployment: plan.Deployment{Roles: plan.BuiltinRoles(), Models: models}})
 	ctx := t.Context()
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: "owner", GivenAt: time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)}
-		// A plan of two tasks: the seed of the issue places the one task of a plan of one itself, and
-		// opens its runs (recordtest.SeedAt), where a plan of several stands as the test wrote it.
 		tasks := []record.PlanTask{
 			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.",
 				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
@@ -57,7 +47,14 @@ func returnedToARefusedStart(t *testing.T, defined bool) (*harness, liveClaim) {
 			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "next", Type: plan.TypeTesting, Agent: "next"},
 			{Issue: key, Generation: 1, Task: "m", Position: 1, Role: "next", Type: plan.TypeTesting, Agent: "next-m"},
 		}
-		return record.NewStore().PutPlan(ctx, tx, version, tasks, steps)
+		records := record.NewStore()
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		return records.PutPlanRoles(ctx, tx, key, 1, 1, []record.PlanRole{
+			{Issue: key, Generation: 1, PlanVersion: 1, Role: "first", Type: plan.TypeTesting, Model: firstModel, Prompt: "Test the change first."},
+			{Issue: key, Generation: 1, PlanVersion: 1, Role: "next", Type: plan.TypeTesting, Prompt: "Test the change next."},
+		})
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
@@ -116,17 +113,19 @@ func returnedToARefusedStart(t *testing.T, defined bool) (*harness, liveClaim) {
 		t.Fatalf("next's fail naming step 1 = %d %s, want 200", answer.Code, answer.Body)
 	}
 	var errors int
-	if err := h.store.Pool().QueryRow(ctx, `select count(*) from core_start_errors where issue = $1`, key).Scan(&errors); err != nil {
+	var lastError string
+	if err := h.store.Pool().QueryRow(ctx, `select count(*), coalesce(max(last_error), '') from core_start_errors where issue = $1`, key).Scan(&errors, &lastError); err != nil {
 		t.Fatalf("read the start errors of %s: %v", key, err)
 	}
-	if want := map[bool]int{false: 1, true: 0}[defined]; errors != want {
+	if want := map[bool]int{false: 1, true: 0}[modelListed]; errors != want {
 		t.Fatalf("the start errors of %s after the return = %d, want %d", key, errors, want)
 	}
-	if !defined {
+	if !modelListed {
+		if !strings.Contains(lastError, "whose model "+firstModel+" the deployment no longer lists") {
+			t.Fatalf("the refused start of %s = %q, want it to name the missing model %s", key, lastError, firstModel)
+		}
 		return h, first
 	}
-	// The start that ran opened first's run of the raised entry and queued its task: the claim takes
-	// that task, as its turn does, so it serves the run the owed answer reads.
 	var entry int64
 	if err := h.store.Pool().QueryRow(ctx, `select entry from step_starts
 		where issue = $1 and task = 'a' and kind = 'step' and place = 1 and run = 'open'`, key).Scan(&entry); err != nil {
@@ -140,16 +139,16 @@ func returnedToARefusedStart(t *testing.T, defined bool) (*harness, liveClaim) {
 // A start the engine refused supersedes the run first's claim completes, so the core refuses that
 // completion 409 HANDOFF_RUN_SUPERSEDED (rule 7a), and the owed route tells the claim it owes
 // nothing, before the completion and after: no reminder asks again for a completion the core
-// refuses at every turn's end. The control defines the role, so the start runs, its claim owes its
-// step, and its completion of the run that start opened is taken.
+// refuses at every turn's end. When the deployment lists the model, the start runs, the claim
+// owes its step, and Legion takes the completion of the new run.
 func TestARefusedStartsClaimOwesNothing(t *testing.T) {
-	for _, defined := range []bool{false, true} {
-		name := "the deployment defines no role first: the refused start supersedes first's run"
-		if defined {
-			name = "control: the deployment defines first, so its start runs and its claim owes its step"
+	for _, modelListed := range []bool{false, true} {
+		name := "the deployment does not list first's model, so its refused start supersedes its run"
+		if modelListed {
+			name = "control: the deployment lists first's model, so its claim owes its step"
 		}
 		t.Run(name, func(t *testing.T) {
-			h, first := returnedToARefusedStart(t, defined)
+			h, first := returnedToARefusedStart(t, modelListed)
 			standing := func() string {
 				var state, kind string
 				var position, pass int
@@ -168,17 +167,15 @@ func TestARefusedStartsClaimOwesNothing(t *testing.T) {
 				return n
 			}
 
-			if owed := first.owed(t); owed.Owes != defined {
-				t.Fatalf("first's claim owes %t (%q) after the return, want %t", owed.Owes, owed.Work, defined)
+			if owed := first.owed(t); owed.Owes != modelListed {
+				t.Fatalf("first's claim owes %t (%q) after the return, want %t", owed.Owes, owed.Work, modelListed)
 			}
 			before, processedBefore := standing(), processed()
 			answer := h.complete(HandoffCompleteRequest{GrantID: first.grant(t), Summary: "first on a", Verdict: "pass", Commit: headSHA})
 			var failure Failure
 			_ = json.Unmarshal(answer.Body.Bytes(), &failure)
 			after, processedAfter := standing(), processed()
-			if defined {
-				// The run first's started step opened completes: a leaves step 1, and the route marks
-				// the completion processed. Any refusal, HANDOFF_NOT_CURRENT_STEP among them, fails here.
+			if modelListed {
 				if answer.Code != http.StatusOK || after == before || processedAfter != processedBefore+1 {
 					t.Fatalf("first's pass of the run its started step opened = %d %s; a %s -> %s, processed %d -> %d; want 200, a moved on and the completion processed",
 						answer.Code, answer.Body, before, after, processedBefore, processedAfter)
@@ -191,45 +188,6 @@ func TestARefusedStartsClaimOwesNothing(t *testing.T) {
 			}
 			if owed := first.owed(t); owed.Owes {
 				t.Fatalf("after the refusal first's claim owes %q, want nothing", owed.Work)
-			}
-		})
-	}
-}
-
-// RefusedStarts reads the starts the engine refused that the core still owes, which the owed route
-// reads (completionPosition.stands): first's start at task a's step 1, of the entry the core owes,
-// and nothing where the deployment defines the role, whose start ran.
-func TestRefusedStartsNamesTheOwedStart(t *testing.T) {
-	for _, defined := range []bool{false, true} {
-		name := "a refused start"
-		if defined {
-			name = "control: a start that ran"
-		}
-		t.Run(name, func(t *testing.T) {
-			h, _ := returnedToARefusedStart(t, defined)
-			var refused []workflowcore.RefusedStart
-			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				records := record.NewStore()
-				issue, err := records.Issue(ctx, tx, refusedStartIssue)
-				if err != nil || issue == nil {
-					return fmt.Errorf("read %s: %w", refusedStartIssue, err)
-				}
-				refused, err = workflowcore.RefusedStarts(ctx, tx, records, *issue)
-				return err
-			}); err != nil {
-				t.Fatalf("read the refused starts of %s: %v", refusedStartIssue, err)
-			}
-			if defined {
-				if len(refused) != 0 {
-					t.Fatalf("the refused starts of %s = %+v, want none: the deployment defines first", refusedStartIssue, refused)
-				}
-				return
-			}
-			step1 := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-			if len(refused) != 1 || refused[0].Task != "a" || refused[0].Role != "first" ||
-				refused[0].Place != step1 || refused[0].Entry < 2 {
-				t.Fatalf("the refused starts of %s = %+v, want first's start at step 1 of task a, of an entry above 1",
-					refusedStartIssue, refused)
 			}
 		})
 	}

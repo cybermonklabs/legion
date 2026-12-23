@@ -16,14 +16,16 @@ It runs in two ways:
 `e2e.yaml`'s `head-worker-image` job makes that dispatch on the e2e run's branch before each kind proof that reads its own head's image.
 Builds of one commit share one concurrency group, and no run cancels a build that has started.
 The [worker image's build group](../../.github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled) keeps pending builds of one commit separate from the production release queue.
-`ci.yaml` does not build the worker image. The `Worker Image` workflow runs the Dockerfile's probes.
+`ci.yaml` does not build the worker image.
+The `Worker Image` workflow runs the Dockerfile's probes.
 To check a branch without publishing an image, run `gh workflow run worker-image.yaml --ref <branch> -f publish=false`.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
 the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the two plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`);
 the OMP pin (`.omp-pin`); the Go module the image compiles `legion` from (`packages/daemon/**`, but for its `_test.go` files and every `testdata` directory, which the `.dockerignore` drops) and its build inputs;
 the context's `.dockerignore`; and the workflows (`worker-image.yaml`, and `release.yaml`, which calls it on a release).
-The Dockerfile's final step runs `legion probe-image`. The build must pass before the workflow publishes the image.
+The Dockerfile probes the image before the final browser payload scan.
+Both must pass before the workflow publishes the image.
 The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds), plus `tools/go.mod`, `tools/go.sum`, `tools/moves/cmd` and `tools/moves/internal` for `legion-carry`.
 The build context leaves out tools' `_test.go` files, every `testdata` directory, and the test-only packages `tools/moves/internal/testrepo` and `tools/moves/internal/splittest`.
 The image compiles these binaries at `go.work`'s Go version.

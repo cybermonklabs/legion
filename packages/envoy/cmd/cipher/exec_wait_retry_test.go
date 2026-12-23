@@ -204,9 +204,6 @@ func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
 			t.Parallel()
 			broker, served := flakyBroker(t, row.polls)
 			backoffs := filepath.Join(t.TempDir(), "backoffs")
-			// The rows run side by side, each binary on one P: one left to size GOMAXPROCS to the
-			// host starts a thread for each P its collector's idle mark workers take, about 80 on
-			// a 288-CPU host.
 			stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, []string{"GOMAXPROCS=1", backoffLogEnv + "=" + backoffs, backoffVirtualEnv + "=1"},
 				"FLAKY_ME", "--wait", row.wait, "--", "sh", "-c", `test "$FLAKY_ME" = `+flakyValue+` && echo ran-the-child`)
 			ran := strings.Contains(stdout, "ran-the-child")
@@ -221,16 +218,12 @@ func TestExecFormWaitOutlivesFailedStatusPolls(t *testing.T) {
 					t.Errorf("stderr = %q, want it to carry %q", stderr, want)
 				}
 			}
-			// The broker's address is clean, so every line naming a failed read prints the call
-			// it made, whatever wait that read asked the broker to hold it for.
 			if strings.Contains(stderr, redact.NotPrinted) {
 				t.Errorf("stderr = %q: a read of a clean broker address prints its call", stderr)
 			}
 			if row.exit == exitPending && strings.Contains(stderr, "is still waiting for approval") {
 				t.Errorf("stderr = %q: a wait that ran out on failed polls says it read the request pending", stderr)
 			}
-			// A wait that ended on an answer asked exactly the polls the script lists; one that ran
-			// out asked at least them.
 			if n := int(served.Load()); n < len(row.polls) || (row.exit != exitPending && n != len(row.polls)) {
 				t.Errorf("the broker served %d status polls, want %d", n, len(row.polls))
 			}
@@ -256,8 +249,6 @@ func TestOnlyAFailureARetryCanCureIsRetried(t *testing.T) {
 		{fmt.Errorf("wrapped: %w", reset), true},
 		{&cutOffError{base: cipheraddr.New(base), method: http.MethodGet, url: base + "/v1/requests/x", cause: &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}}, true},
 		{&cutOffError{base: cipheraddr.New(base), method: http.MethodGet, url: base + "/v1/requests/x", cause: io.ErrUnexpectedEOF}, true},
-		// The helper's socket failing under a machine session's proof is the local signer's
-		// failure, not a poll that did not reach the broker: it ends the wait, as before.
 		{fmt.Errorf("sign proof: %w", &net.OpError{Op: "read", Net: "unix", Err: os.NewSyscallError("read", syscall.ECONNRESET)}), false},
 		{&unreachableError{"the broker's address is not a valid URL", cipheraddr.New(base), http.MethodGet, base, errNothingSent, ""}, false},
 		{&apiError{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED", Message: "slow down"}, true},

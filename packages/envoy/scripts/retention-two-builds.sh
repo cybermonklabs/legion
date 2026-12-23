@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Run the previous and current owning bus clients against one test hub, each with its keeper
-# passing every 200 ms: first both at limits retention, then the current build switching the stream
-# to interest retention with the previous build beside it. The run deletes the stream first. In each
-# phase the build that starts first runs 8 seconds and the second 4, and the first must still run
-# when the second ends, so the two overlap for the second's whole run, some 20 keeper passes of
-# each. Each client checks the stream's retention every 100 ms and fails at the first other value;
-# the run fails too when either logged a keeper's rewrite of the stream or a retention step's
-# failure. Run it with agent-infra's legion-remote-test (legion/remote-test): --script with
-# --second-ref <previous commit>, which sets RT_SECOND_ROOT to that checkout and
-# LEGION_TEST_NATS_URL to the test hub.
 set -euo pipefail
 : "${RT_SECOND_ROOT:?the previous checkout is required}"
 : "${LEGION_TEST_NATS_URL:?the test hub is required}"

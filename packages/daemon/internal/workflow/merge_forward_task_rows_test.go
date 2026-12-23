@@ -1,12 +1,5 @@
 package workflow
 
-// A merge forward is asked on one pull request of an issue, and each message of it names that pull
-// request's repository and number (record.MergeForwardMessage.Repo, PullRequest). Two tasks of an
-// issue can stand at one head, and each can hold an ask of it, so the reads and writes of a message
-// find its row by that repository and number, never by the head: the judgement of a queued message
-// (MergeForwardAt), the end of a delivered ask (recordAskEnd), and the release of a first
-// conflicting read the fact of whose number names it (conflictConfirmDone).
-
 import (
 	"context"
 	"reflect"
@@ -20,27 +13,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// taskRowsHead is the commit both tasks of taskRowsIssue stand at in the rows that give them one
-// head: the head of their need, where neither has an implementation step of its own.
 const taskRowsHead = "head-of-c"
 
-// taskRowsAskedAt is when the asks of taskRowsIssue were made, and taskRowsFirstRead when the
-// first read found their head conflicting.
 var (
 	taskRowsAskedAt   = time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 	taskRowsFirstRead = time.Date(2026, 10, 16, 11, 59, 0, 0, time.UTC)
 )
 
-// taskRowsIssue seeds a child under openTree's root, whose plan at generation 1 holds task c;
-// task b, which needs c; and task a, which needs b, so a is the task that merges and b is not.
-// Each took its branch at its start, in that order: c the issue's own, b the b branch, a the a
-// branch; c and b are done, and a stands at its merge, so the issue stands in merging
-// (standAsRows). a's pull request is #41 and b's #42, each open with the merge forward and the
-// first conflicting read given (none for nil).
 func taskRowsIssue(t *testing.T, pool *pgxpool.Pool, a, b taskRow) {
 	t.Helper()
 	ctx := t.Context()
@@ -86,22 +68,17 @@ func taskRowsIssue(t *testing.T, pool *pgxpool.Pool, a, b taskRow) {
 	}
 }
 
-// taskRow is what taskRowsIssue seeds on one task's pull request: its head, its merge forward and
-// its first conflicting read.
 type taskRow struct {
 	head     string
 	forward  *record.MergeForward
 	conflict *record.ConflictRead
 }
 
-// askOf is a merge forward of head asked of the implementer while the issue stands in merging,
-// where the merger is held for it, landed at landed ("" for not landed).
 func askOf(head, landed string) *record.MergeForward {
 	return &record.MergeForward{Head: head, Base: "main", Phase: phase.Merging, Why: record.ConflictCheckNotGreen, AskedAt: taskRowsAskedAt,
 		Landed: landed}
 }
 
-// taskPullRequestOf is the pull request of task of LEGION-209 as the record holds it.
 func taskPullRequestOf(t *testing.T, pool *pgxpool.Pool, task string) record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest
@@ -148,7 +125,7 @@ func TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames(t *testing.T) {
 			var pr *record.PullRequest
 			var left string
 			seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-				_, pr, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, plan.Deployment{}, "LEGION-209", record.MergeForwardMessage{PullRequest: row.number, Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: row.head})
+				_, pr, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, "LEGION-209", record.MergeForwardMessage{PullRequest: row.number, Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: row.head})
 				return err
 			})
 			if pr == nil || pr.Number != row.want {
@@ -203,7 +180,7 @@ func TestAMergeForwardMessageKeepsItsRepositoryThroughItsFenceAndEnd(t *testing.
 				t.Fatalf("the queued merge-forward messages = %+v, want the selected ask alone", messages)
 			}
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				_, pr, left, err := MergeForwardAt(t.Context(), engine.store, tx, plan.Deployment{}, issue.Key, messages[0])
+				_, pr, left, err := MergeForwardAt(t.Context(), engine.store, tx, issue.Key, messages[0])
 				if err != nil {
 					return err
 				}
@@ -276,8 +253,6 @@ func TestAnAskEndAndAConflictConfirmWriteOnlyTheirOwnTasksRow(t *testing.T) {
 	}
 }
 
-// linkedAskHead is the head that b's own pull request of taskRowsIssue and the pull request
-// LEGION-209 links in acme/gadgets both stand at, each asked to merge it forward.
 const linkedAskHead = "head-of-the-link"
 
 // The end of a delivered ask of a pull request the issue links in another repository records the

@@ -1066,12 +1066,6 @@ def check_fill_restores(where: str, caches: dict, refilled: set, problems: list)
         given_lookup = given.get("lookup-only")
         lookup_text = str(given_lookup).strip().lower() if isinstance(given_lookup, bool) else str(given_lookup).strip()
         restore_keys = given.get("restore-keys")
-        if (where == CACHE_WORKFLOW and job_id == "worker-tar-cache"
-                and given.get("key") == "${{ steps.lookup.outputs.cache-primary-key }}"
-                and given.get("path") == "${{ runner.temp }}/worker-tar-cache"
-                and given_lookup is None and restore_keys == "worker-tar-v1-${{ runner.arch }}-"):
-            # This restore runs after the lookup and supplies BuildKit input, not a hit verdict.
-            continue
         if family in refilled:
             prefix = str(given.get("key", "")).rstrip() + "-"
             # The fill's restore of such a family has one shape: no lookup-only at all (an
