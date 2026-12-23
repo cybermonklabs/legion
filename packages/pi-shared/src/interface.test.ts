@@ -66,6 +66,15 @@ afterEach(() => {
 });
 
 describe("the Envoy plugin interface", () => {
+  test("an old v11 Envoy publisher cannot pair with the controller runtime interface", () => {
+    const from = "file:///plugins/pi-envoy-v11/dist/envoy.js";
+    store[ENVOY_PLUGIN_INTERFACE_KEY] = foreignInterface(11, from);
+    expect(readEnvoyPluginInterface()).toEqual({ kind: "mismatch", found: 11, expected: 12, from });
+    expect(
+      publishEnvoyPluginInterface("file:///plugins/pi-envoy-v12/dist/envoy.js")
+    ).toBeUndefined();
+  });
+
   test("is created by whoever touches it first, and a later publisher joins that same object with the consumer's state intact", () => {
     // A Legion consumer runs before any Envoy entry published: it records a sent turn on the
     // object it created.

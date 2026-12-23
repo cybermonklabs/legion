@@ -42,11 +42,9 @@ claude-envoy is the same design for Claude Code.
 
 - A Legion controller is told every event delivered to its conversation; a person's targeted Dispatch request is checked against Dispatch's stored copy first.
 
-- Local diagnostics and shell results go to the live controller's host notification and log, not its model.
-  The host notification can be an unshown frame in RPC mode.
-  Envoy still records handled deliveries in the ledger.
-  The controller's requests omit Dispatch-first, session answers, and visible local notices already present in the transcript.
-  The listener does not identify which service sent a sessionless message, so broker receipts and matching sends both reach the model as cards.
+- Transport diagnostics go to the live controller's host notification and log. Gap notices, failed-delivery cards, and shell results remain in its conversation.
+  The controller's requests omit Dispatch-first, automatic session answers, and the retired tagged startup turn.
+  The broker omits automatic receipts at the source. Addressed messages with the same format still reach the model.
 
 - A controller does not restore the retired `notifications.legion.<project>.controller` interest.
   Role claims and Slack mention subscriptions use their own paths.

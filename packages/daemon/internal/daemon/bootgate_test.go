@@ -343,7 +343,8 @@ step=$(sed -n "${n}p" "$dir/plan")
 [ -n "${OMP_PROFILE:-}" ] && root="$root/profiles/$OMP_PROFILE"
 installed=$(cd "$root/plugins/node_modules/@sjawhar/pi-legion" 2>/dev/null && pwd -P)
 envoy=$(cd "$root/plugins/node_modules/@sjawhar/pi-envoy" 2>/dev/null && pwd -P)
-legion="LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=$(url "$installed/dist/legion.js")?mtime=1\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n"
+legion_loaded="LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=$(url "$installed/dist/legion.js")?mtime=1\n"
+legion="${legion_loaded}LEGION_PLUGIN_ENVOY_INTERFACE=1\n"
 with_envoy="LEGION_ENVOY_INTERFACE=1\nLEGION_ENVOY_LOADED_FROM=$(url "$envoy/dist/envoy.js")?mtime=1\n"
 case "$step" in
 yes) printf '%b' "$legion$with_envoy" >&2; exit 0 ;;
@@ -361,7 +362,7 @@ yes-elsewhere) printf '%b' "LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=
 yes-unowned) printf '%b' "LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=$(url "$HOME/unowned/legion.js")\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n$with_envoy" >&2; exit 0 ;;
 # No pi-envoy; a skill asked for is missing too, so a test can see which refusal wins.
 yes-no-envoy) printf '%b' "${legion}LEGION_ENVOY_INTERFACE=none\n" >&2; [ -z "${LEGION_PROMPT_SKILLS:-}" ] || echo "LEGION_PROMPT_SKILLS_MISSING=$LEGION_PROMPT_SKILLS" >&2; exit 0 ;;
-yes-envoy-mismatch) printf '%b' "${legion}LEGION_ENVOY_INTERFACE=2\nLEGION_ENVOY_LOADED_FROM=$(url "$envoy/dist/envoy.js")?mtime=1\n" >&2; exit 0 ;;
+yes-envoy-mismatch) printf '%b' "${legion_loaded}LEGION_PLUGIN_ENVOY_INTERFACE=11\nLEGION_ENVOY_INTERFACE=12\nLEGION_ENVOY_LOADED_FROM=$(url "$envoy/dist/envoy.js")?mtime=1\n" >&2; exit 0 ;;
 yes-legacy) printf '%b' "$legion${with_envoy}LEGION_LEGACY_PLUGIN_LOADED_FROM=$(url "$HOME/legacy/dist/legion.js")?mtime=1\n" >&2; exit 0 ;;
 yes-envoy-elsewhere) printf '%b' "${legion}LEGION_ENVOY_INTERFACE=1\nLEGION_ENVOY_LOADED_FROM=$(url "$HOME/envoy-elsewhere/dist/envoy.js")?mtime=1\n" >&2; exit 0 ;;
 yes-then-die) echo LEGION_PLUGIN_LOADED=yes >&2; echo "database is locked" >&2; exit 1 ;;
@@ -933,7 +934,7 @@ func TestTheLoadProbeRefusesAPluginAtAnotherEnvoyInterface(t *testing.T) {
 	err := gate.verify(context.Background())
 
 	envoy, _ := filepath.EvalSymlinks(filepath.Dir(envoyManifestAt(filepath.Join(gate.env["HOME"], ".omp", "profiles", "gate"))))
-	want := "pi-envoy at " + testbin.FileURL(envoy+"/dist/envoy.js") + "?mtime=1 publishes plugin interface 2; pi-legion speaks 1: install both releases built from this daemon's commit into OMP profile gate"
+	want := "pi-envoy at " + testbin.FileURL(envoy+"/dist/envoy.js") + "?mtime=1 publishes plugin interface 12; pi-legion speaks 11: install both releases built from this daemon's commit into OMP profile gate"
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
 	}

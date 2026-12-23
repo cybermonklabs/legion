@@ -562,28 +562,16 @@ const LATE_BTW_NOTE =
 const CONTROLLER_UNMATCHED_REQUEST =
   "The message was not sent: it does not match the request Dispatch stored for this controller.";
 
-// These are records written by the plugins, not inbound cards. Their transcript
-// copies can outlive the release that produced them.
-function withoutRetiredControllerInput(messages: readonly unknown[]): unknown[] | undefined {
+// The retired startup producer tagged this turn when it wrote the transcript.
+function withoutRetiredControllerStart(messages: readonly unknown[]): unknown[] | undefined {
   let kept: unknown[] | undefined;
   for (const [index, item] of messages.entries()) {
     if (
       typeof item === "object" &&
       item !== null &&
-      (("role" in item &&
-        item.role === "user" &&
-        messageTag(item) === LEGACY_CONTROLLER_START_TAG) ||
-        ("role" in item &&
-          item.role === "custom" &&
-          "customType" in item &&
-          item.customType === "envoy-message" &&
-          "display" in item &&
-          item.display === true &&
-          "details" in item &&
-          typeof item.details === "object" &&
-          item.details !== null &&
-          "localNotice" in item.details &&
-          item.details.localNotice === true))
+      "role" in item &&
+      item.role === "user" &&
+      messageTag(item) === LEGACY_CONTROLLER_START_TAG
     ) {
       kept ??= messages.slice(0, index);
     } else {
@@ -598,7 +586,7 @@ function controllerRequest(messages: readonly unknown[], aged: unknown[] | undef
   const noSkill = withoutDispatchFirst(incoming);
   const noAnswers = withoutSessionAnswers(noSkill ?? incoming, [], true);
   const result =
-    withoutRetiredControllerInput(noAnswers ?? noSkill ?? incoming) ?? noAnswers ?? noSkill ?? aged;
+    withoutRetiredControllerStart(noAnswers ?? noSkill ?? incoming) ?? noAnswers ?? noSkill ?? aged;
   return result === undefined ? undefined : { messages: result };
 }
 
@@ -2030,10 +2018,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // the frame to whoever takes the session next (`deliverRelayed`).
     cardNotShown,
     handNotice: (content) => {
-      if (isController(hostSessionID())) {
-        reportLocalDiagnostic(activeSessionContext, content, "warning");
-        return;
-      }
       void pi.sendMessage(
         { customType: "envoy-message", content, display: true, details: LOCAL_ENVOY_NOTICE },
         { deliverAs: "steer", triggerTurn: false }
@@ -2345,9 +2329,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   // Runs a person's `!command` in the session's working directory using the host's shell.
-  // The report goes to Dispatch and the live view. A controller sees it as a diagnostic.
-  // Another agent receives a transcript copy on its next turn. Running the command outside
-  // the delivery queue lets the session keep taking frames while the shell runs.
+  // The report goes to Dispatch and the live view, with a transcript copy on the next turn.
+  // Running the command outside the delivery queue lets the session keep taking frames.
   // See `../src/typed-shell` for the differences from the host's own bang command.
   const runShellCommandTurn = (
     delivery: DispatchDelivery,
@@ -2414,7 +2397,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // host that moved on is handed nothing, and the report the person and the live view
         // read says so rather than leaving them to assume the agent read the output.
         const handed = sessionOpen(session);
-        const controller = handed && isController(session);
         const printed = shellCommandReport(line, result);
         report = handed ? printed : shellCommandWithheldReport(printed);
         // The frame carries the Dispatch message id, so the live view re-keys it over the
@@ -2440,9 +2422,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // it at its next prompt and fires `message_end` for it then, and the live view already
         // holds the report above, keyed on that message, so the stream leaves the copy out
         // (`DispatchMessageCardDetails`).
-        if (controller) {
-          reportLocalDiagnostic(activeSessionContext, shellCommandMessage(report), "info");
-        } else if (handed) {
+        if (handed) {
           try {
             void pi.sendMessage(
               {
@@ -4100,13 +4080,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const tellGapNotice = (addressed: string, notice: ConsumerGapNotice): void => {
-    const text = `envoy: ${notice.message}`;
-    if (sessionOpen(addressed) && isController(addressed)) {
-      reportLocalDiagnostic(activeSessionContext, text, "warning");
-    } else {
-      logger.warn(text);
-      sendNotice(gapNoticeText(notice));
-    }
+    logger.warn(`envoy: ${notice.message}`);
+    if (sessionOpen(addressed)) sendNotice(gapNoticeText(notice));
   };
 
   // What this session was already shown, and the notice naming a frame it could not be shown
@@ -4128,14 +4103,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             // thrown back at the ledger, which reports it as a notice that could not be shown
             // (`failureNoticeFailed`), as it does for a notice the host refused.
             showFailureNotice: async (addressed, notice) => {
-              if (sessionOpen(addressed) && isController(addressed) && !shuttingDown) {
-                reportLocalDiagnostic(
-                  activeSessionContext,
-                  envoyNoticeText(failureNoticeFields(notice)),
-                  "warning"
-                );
-                return "shown";
-              }
               const outcome = showReplayCard(
                 addressed,
                 envoyNoticeText(failureNoticeFields(notice)),

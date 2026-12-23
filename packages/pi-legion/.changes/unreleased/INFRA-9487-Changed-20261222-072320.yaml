@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   A controller no longer reads Dispatch records into its requests or starts a model turn when
   it claims its role. It keeps the project's Slack mention subscriptions and no longer follows
-  the legacy controller topic.
+  the legacy controller topic. Both plug-ins use interface version 12 and must be updated together.
 time: 2026-12-22T07:23:20Z
 custom:
   Issue: INFRA-9487

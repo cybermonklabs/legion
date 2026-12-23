@@ -95,17 +95,21 @@ test(
 );
 
 test(
-  "a registration gap notifies the controller while its host is busy",
+  "a busy controller gets a registration gap card when the host settles",
   inRow(async () => {
-    const logs = noticeLog();
     const session = await bootConsumer("controller-inbound-gap", {
       beforeStart: markController,
       gap: true,
       turn: "streaming",
     });
-    expectNotice(session.notifications, logs, "no longer holds some messages");
     expect(session.fixture.deliveries).toEqual([]);
-    expect(session.heldNotices("no longer holds some messages")).toEqual([]);
+    expect(session.heldNotices("no longer holds some messages")).toHaveLength(1);
+    await session.interrupt();
+    await session.tick();
+    await until(
+      "the gap card to reach the settled controller",
+      rowProbe(() => session.cards("no longer holds some messages").length === 1)
+    );
   })
 );
 
@@ -157,23 +161,25 @@ test(
 );
 
 test(
-  "giving up on a frame tells the controller and records the failed delivery without a card",
+  "giving up on an addressed frame shows the controller a recovery card before settlement",
   inRow(async () => {
-    const logs = noticeLog();
     const session = await bootConsumer("controller-failed-frame", {
       beforeStart: markController,
-      refuseCard: ({ content }) => !content.includes("message not shown"),
+      refuseCard: (message) =>
+        message.details?.event_id === "evt-controller-refused-card" &&
+        !message.content.includes("message not shown"),
     });
-    for (const delivered of [1, 2, 3]) {
-      const inbox = session.relay(9, peer("controller-refused-card"), { delivered });
-      const disposition = delivered === 3 ? "done" : "nak";
-      await until(
-        `frame attempt ${delivered} to settle`,
-        rowProbe(() => session.replies(inbox).includes(disposition))
-      );
-    }
-    expectNotice(session.notifications, logs, "message not shown");
-    expect(session.fixture.deliveries).toEqual([]);
+    await onPassClock(async (clock) => {
+      for (const delivered of [1, 2, 3]) {
+        const inbox = session.relay(9, peer("controller-refused-card"), { delivered });
+        const disposition = delivered === 3 ? "done" : "nak";
+        await clock.hold(`frame attempt ${delivered} to settle`, () =>
+          session.replies(inbox).includes(disposition)
+        );
+      }
+    });
+    const [notice] = session.cards("evt-controller-refused-card");
+    expect(notice?.content).toMatch(/message not shown[\s\S]*envoy_inbox/i);
     expect(session.entries()).toContainEqual(
       expect.objectContaining({
         customType: REPLAY_DELIVERED_ENTRY,
@@ -184,9 +190,8 @@ test(
 );
 
 test(
-  "a typed shell result notifies the controller without replacing the Dispatch reply",
+  "a typed shell result reaches controller context without replacing the Dispatch reply",
   inRow(async () => {
-    const logs = noticeLog();
     const body = "!printf 'controller-%s' shell-output";
     const replies: unknown[] = [];
     const keyedResponse = keyedLayer((url: URL, init?: RequestInit) => {
@@ -231,8 +236,9 @@ test(
       "the shell result to settle",
       rowProbe(() => session.replies(inbox).includes("done"))
     );
-    expectNotice(session.notifications, logs, "controller-shell-output");
-    expect(session.fixture.deliveries).toEqual([]);
+    expect(session.fixture.deliveries).toContainEqual(
+      expect.objectContaining({ content: expect.stringContaining("controller-shell-output") })
+    );
     expect(session.dispatchReplies).toEqual([`/api/v1/messages/${MESSAGE}/reply`]);
     expect(replies).toMatchObject([
       { command_outcome: "ran", body: expect.stringContaining("controller-shell-output") },
@@ -375,20 +381,24 @@ test(
       content: [{ type: "text", text: "Real operator input" }],
       timestamp: 2,
     };
-    const conversation = [summary, human, tail];
-    const local = {
+    const historical = [
+      "message not shown",
+      "no longer holds some messages",
+      "controller-shell-output",
+    ].map((content) => ({
       role: "custom",
       customType: "envoy-message",
-      content: "Preclaim outage",
+      content,
       display: true,
       details: LOCAL_ENVOY_NOTICE,
-    };
+    }));
+    const conversation = [summary, human, ...historical, tail];
     const stale = [
       summary,
       userTextMessage(DISPATCH_FIRST_MARKER),
       human,
       userTextMessage(SESSION_ANSWERS_MARKER),
-      local,
+      ...historical,
       tail,
     ];
     expect(await hook({ messages: stale }, session.context)).toEqual({ messages: conversation });
