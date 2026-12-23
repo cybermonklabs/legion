@@ -253,3 +253,25 @@ func TestCoveringTopicsKeepsGlobalAndProjectRoleLanes(t *testing.T) {
 		}
 	}
 }
+
+func TestCoveringTopicsTakesLongDotHeavyTopics(t *testing.T) {
+	t.Parallel()
+	// Each long topic is 4 MiB of one-letter tokens, too long for a consumer filter: a walk that
+	// hashed each of its prefixes whole would hash about 4·10^12 bytes for each one that nothing
+	// covers, minutes past this test's deadline. The wildcard's head is about as long as a carried
+	// form's subject can be.
+	head := "notifications.team.x." + strings.Repeat("a.", 2000)
+	long := strings.Repeat("a.", 1<<21) + "b"
+	covered := head + long
+	topics := []string{head + ">", covered}
+	for _, family := range []string{"u", "v", "w"} {
+		topics = append(topics, "notifications.team."+family+"."+long)
+	}
+	for i := range 64 {
+		topics = append(topics, fmt.Sprintf("notifications.team.k%02d.>", i))
+	}
+	want := slices.Sorted(slices.Values(slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return topic == covered })))
+	if got := CoveringTopics(topics); !slices.Equal(got, want) {
+		t.Fatalf("CoveringTopics kept %d topics, want %d: all but the long topic under %.40q…, which its wildcard covers", len(got), len(want), head)
+	}
+}

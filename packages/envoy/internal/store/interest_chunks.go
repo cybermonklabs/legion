@@ -124,6 +124,7 @@ func CoveringTopics(topics []string) []string {
 	forms := make([][]string, len(unique))
 	carries := make([]bool, len(unique))
 	byHead := map[string][]int{}
+	longest := 0
 	for i, topic := range unique {
 		forms[i] = contracts.TopicForms(topic)
 		carries[i] = !slices.ContainsFunc(forms[i], func(form string) bool { return !consumerCarries(form) })
@@ -131,6 +132,7 @@ func CoveringTopics(topics []string) []string {
 			for _, form := range forms[i] {
 				head := literalHead(form)
 				byHead[head] = append(byHead[head], i)
+				longest = max(longest, len(head))
 			}
 		}
 	}
@@ -148,10 +150,12 @@ func CoveringTopics(topics []string) []string {
 	kept := make([]string, 0, len(unique))
 	for i, topic := range unique {
 		coveredBy := func(j int) bool { return j != i && covers(j, i) && (j < i || !covers(i, j)) }
-		// A covering topic has a form that contains this topic, its first form, so it is filed under
-		// this topic whole or under this topic's text ahead of one of its tokens.
+		// A topic that covers this one has a form that contains it, so that form's literal head is
+		// this topic whole or this topic's text ahead of one of its tokens. Each prefix looked up is
+		// hashed whole, so the walk stops past the longest head, which a carried form's subject limit
+		// bounds, rather than hash a long topic once for each of its tokens.
 		covered := slices.ContainsFunc(byHead[topic], coveredBy)
-		for at := 0; at < len(topic) && !covered; at++ {
+		for at := 0; at < len(topic) && at <= longest && !covered; at++ {
 			if at == 0 || topic[at-1] == '.' {
 				covered = slices.ContainsFunc(byHead[topic[:at]], coveredBy)
 			}
@@ -163,9 +167,6 @@ func CoveringTopics(topics []string) []string {
 	return kept
 }
 
-// literalHead is the text of form ahead of its first wildcard token, which every subject the form
-// contains starts with, or all of form when it has no wildcard token, since such a form contains no
-// subject but itself.
 func literalHead(form string) string {
 	at := 0
 	for token := range strings.SplitSeq(form, ".") {
