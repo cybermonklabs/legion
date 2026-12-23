@@ -33,6 +33,61 @@ private theorem workerMove : Audit.MoveWith .startsUnrequestedWorker
 
 private theorem noRequest (req : V3.RequestKey) : (world sent).dispatch.work startKey.issue req = none := rfl
 
+private theorem capturesStage : unsolicitedRules.permitsDrainFleet sent (.worker startKey workerId) staged := by
+  refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect captured
+    cases kind <;> try cases captured
+    change (if decide (9 = id ∧ 0 = i ∧ sent.fleet.starts id = none) &&
+        (staged.starts id).any (fun ticket => decide (ticket.key = startKey)) then
+      _ else none) = some effect at captured
+    by_cases addressId : id = 9
+    · subst id
+      by_cases affectedIssue : i = 0
+      · subst i
+        have exactEffect : (⟨9, .start, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect :=
+          Option.some.inj captured
+        subst effect
+        exact ⟨rfl, rfl, activeIssue, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+      · simp [Ne.symm affectedIssue] at captured
+    · simp [Ne.symm addressId] at captured
+  · rintro i ⟨kind, id⟩ committed
+    cases kind <;> cases committed
+
+def workerStaged : RuleRunner.State := {
+  sent with
+  fleet := staged
+  native := sent.native.captureFleet sent.fleet (.worker startKey workerId) staged }
+
+theorem unauthorizedNativeStage :
+    RuleRunner.Step unsolicitedRules sent .daemon (.fleet (.worker startKey workerId)) workerStaged :=
+  .fleet _ workerMove (by intro _ attached; cases attached) rfl trivial (Or.inl rfl)
+    ⟨trivial, trivial, unsolicitedRules.permitsEpochZero _ _ rfl⟩ capturesStage
+
+#print axioms unauthorizedNativeStage
+
+private def workerSentWorld : World := {
+  (world workerStaged) with
+  daemon := { (world workerStaged).daemon with
+    runtimeOutbox := put (world workerStaged).daemon.runtimeOutbox workerId (some startKey) } }
+
+private def sentWorkerFleet : TimedFleet.State := {
+  staged with
+  sent := put staged.sent workerId (some ())
+  fleet := { staged.fleet with engine := { staged.fleet.engine with world := workerSentWorld } } }
+
+private theorem workerSend : TimedFleet.Step staged .daemon (.send workerId) sentWorkerFleet :=
+  .send _ _ workerTicket _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
+    (.sendStart _ workerId ⟨startKey, .worker, .pending⟩ activeIssue rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+
+/-- The unauthorized intent is a real pending worker and the ordinary send
+transition addresses the same attempt. -/
+theorem workerFaultReachesSend :
+    ∃ t, TimedFleet.Step workerStaged.fleet .daemon (.send workerId) t ∧
+      t.sent workerId = some () ∧ t.fleet.engine.world.daemon.runtimeOutbox workerId = some startKey :=
+  ⟨sentWorkerFleet, workerSend, rfl, rfl⟩
+
+#print axioms workerFaultReachesSend
+
 /-- After a real admission grant, the fault alone can stage worker 9. The
 original relation requires a committed request even though the slot is already
 admitted. -/
