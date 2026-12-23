@@ -37,7 +37,6 @@
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:3126c4210588546c7b5c9f576270498fbb08958f897761d13321b4516d3e0abb
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:83f21ab16576dc6171e698cb056cc17fe9a91815856e213811e2cb0ea1ff19e5
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:915050394be01c6c8e717c6ea994ff6173e515ece5e2c5f66260a6aa133ac999
--- replaces: 20261102122300_pull_request_heads.up.sql sha256:0a7dbf52cb85b56c02623ad50c1bfac0f965342a5175b4700bf0636b4d6ef1cd
 --
 -- `repo` uses the name the row's writer gives the repository. Read-throughs can also create head
 -- rows without a `pull_request` event.
@@ -116,12 +115,7 @@
 -- A writer's results read asks GitHub through `delivery.Attributor.ReadCommitPulls` and stores the
 -- heads through `delivery.StoreCommitPulls` only once it takes the shared claim of the repository
 -- and commit, when it applies the answer. A read-only results read uses `ReadCommitPulls` and keeps
--- its answer only for that request, taking no shared claim. The read-through keys each pull
--- request GitHub names under the repository it asked, but for a pull request of the asked fork's
--- parent, as GitHub names that parent, of a repository the App is installed on nowhere, which it
--- keys under that repository with `read_via` naming the fork
--- (`20261218074801_pull_request_heads_read_via`), and for a pull request of any other repository
--- whose head is on the asked repository's branch, which it stores nowhere.
+-- its answer only for that request, taking no shared claim.
 --
 -- `pull_request_heads_issue_head` serves the results comparison. `pull_request_heads_open_stale`
 -- serves the reconcile's open rows. `20261128191029_pull_request_heads_merged_unread_any_issue`

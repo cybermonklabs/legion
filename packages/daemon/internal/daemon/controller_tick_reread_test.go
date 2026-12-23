@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -404,12 +405,17 @@ func tickRuntime(t *testing.T, pool *store.Pool, client dispatch.Client) *workfl
 // tickRuntimeIn is tickRuntime for the daemon of project.
 func tickRuntimeIn(t *testing.T, pool *store.Pool, client dispatch.Client, project string) *workflowRuntime {
 	t.Helper()
+	return tickRuntimeWithStore(t, pool, client, project, record.NewStore())
+}
+
+func tickRuntimeWithStore(t *testing.T, pool *store.Pool, client dispatch.Client, project string, postgres *record.Postgres) *workflowRuntime {
+	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	records := record.Store(projectRecords{Store: record.NewStore(), project: project})
+	records := record.Store(projectRecords{Store: postgres, project: project})
 	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, project, log)
 	return &workflowRuntime{
-		pool: pool, records: records, admission: admission,
+		pool: pool, records: records, recordStore: postgres, admission: admission,
 		handlers:        []intake.Handler{blockers.NewMirror(records, project), engine, admission},
 		dispatch:        client,
 		dispatchProject: project, bootID: "test-boot", log: log,
@@ -487,7 +493,7 @@ func registerProjectController(t *testing.T, pool *store.Pool, project string) {
 // reads a controller registered.
 func registerProjectControllerAs(t *testing.T, dsn, project, session string) {
 	t.Helper()
-	st, err := store.Open(context.Background(), dsn)
+	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

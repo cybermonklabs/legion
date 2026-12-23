@@ -176,7 +176,7 @@ func ciLateDelivery(t *testing.T, repo, event, action string, body map[string]an
 	item := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{
 		Event: event, Delivery: fmt.Sprintf("ci-late-%s-%d", event, ciLateSeq.Add(1)), Body: body,
 	}, raw)
-	item.Topic = cievents.CICopySubject(owner, name, event, action)
+	item.Topic = contracts.GithubCICopySubject(owner, name, event, action)
 	return item
 }
 

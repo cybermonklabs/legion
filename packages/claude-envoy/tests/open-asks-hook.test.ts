@@ -2438,36 +2438,37 @@ const REVIEWED_WAIT_SITES: readonly {
   {
     file: "packages/envoy-client/src/nats-credential.ts",
     text: "for await (const status of statuses)",
-    count: 2,
+    count: 3,
     bound:
-      "two loops over a NATS connection's statuses: the one at :625 runs in a `void` task no " +
-      "caller awaits; the one at :711 is awaited (:735) only in a race with `late`, which " +
-      "AbortSignal.timeout(reconnectMs) (:707) rejects. The open-asks hook opens no NATS connection",
+      "three loops over a NATS connection's statuses: keepNatsCredential's and " +
+      "watchFileCredential's each run in a `void` task no caller awaits, stopped as the " +
+      "connection closes; followNatsCredential's is awaited only in a race with `late`, which " +
+      "AbortSignal.timeout(reconnectMs) rejects. The open-asks hook opens no NATS connection",
   },
   {
     file: "packages/cipher-client/src/broker-request.ts",
-    text: "proved.fetch(url, requestInit(options, signal, headers))",
+    text: "proved.fetch(url, requestInit(options, signal, headers, proved.progress?.sent))",
     count: 1,
     bound:
-      "requestInit merges openid-client's own signal and `signal` into the request's (:112); its " +
+      "requestInit merges openid-client's own signal and `signal` into the request's (:152); its " +
       "callers pass AbortSignal.timeout(BROKER_REQUEST_MS) (device-login.ts, brokerConfiguration) and the trade's " +
-      "AbortSignal.any([closed, attempt]) (token-client.ts:560), attempt being " +
-      "AbortSignal.timeout(this.#attemptMs) (token-client.ts:557)",
+      "AbortSignal.any([closed, attempt]) (token-client.ts:730), attempt being " +
+      "AbortSignal.timeout(this.#attemptMs) (token-client.ts:725)",
   },
   {
     file: "packages/cipher-client/src/device-login.ts",
     text: "fetchImpl(url, requestInit(options, deadline, options.headers))",
     count: 1,
     bound:
-      "requestInit (broker-request.ts:112) merges `deadline`, AbortSignal.timeout(BROKER_REQUEST_MS), armed just before it in brokerConfiguration's customFetch",
+      "requestInit (broker-request.ts:152) merges `deadline`, AbortSignal.timeout(BROKER_REQUEST_MS), armed just before it in brokerConfiguration's customFetch",
   },
   {
     file: "packages/cipher-client/src/person-identity.ts",
     text: "send(url, requestInit(init, signal, init.headers))",
     count: 1,
     bound:
-      "openid-client calls it with the signal of its own `timeout` (ISSUER_TIMEOUT_SECONDS, :117), " +
-      "which requestInit merges with the caller's (broker-request.ts:112)",
+      "openid-client calls it with the signal of its own `timeout` (ISSUER_TIMEOUT_SECONDS, :122), " +
+      "which requestInit merges with the caller's (broker-request.ts:152)",
   },
   {
     file: "packages/claude-envoy/hooks/detached-reader.ts",
@@ -2484,6 +2485,13 @@ const REVIEWED_WAIT_SITES: readonly {
     count: 1,
     bound:
       "DispatchClient's default fetchImpl (its constructor's `fetchImpl = fetch`), called by #fetch for the requests of #sendOnce and #attempt",
+  },
+  {
+    file: "packages/envoy-client/src/dispatch-http.ts",
+    text: "fetchImpl(input, init)",
+    count: 1,
+    bound:
+      "readingTokenExpiry's wrapper forwards init, and so the caller's signal, to the fetchImpl it wraps; every DispatchClient request passes its deadline signal in init (#sendOnce and #attempt), and the open-asks mode does not reach readingTokenExpiry",
   },
   {
     file: "packages/envoy-client/src/session-answers.ts",
@@ -2556,8 +2564,8 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "the broker client's default fetch (:360), handed to each trade's request (:807) and called at " +
-      "broker-request.ts:149 under the trade's signal",
+      "the broker client's default fetch (:463), handed to each trade's request (:1151) and called at " +
+      "broker-request.ts:253 under the trade's signal",
   },
   {
     file: "packages/cipher-client/src/device-login.ts",
@@ -2573,7 +2581,7 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "a person sign-in's default fetch (:118), called only at :128 under openid-client's timeout",
+      "a person sign-in's default fetch (:100), called only at :110 under openid-client's timeout",
   },
   {
     file: "packages/cipher-client/src/pool-identity.ts",
@@ -2581,7 +2589,7 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "the pool identity's default fetch (:171), called only at :197 under AbortSignal.timeout(POOL_TIMEOUT_MS)",
+      "the pool identity's default fetch (:151), called only at :177 under AbortSignal.timeout(POOL_TIMEOUT_MS)",
   },
   {
     file: "packages/cipher-client/src/signin-pass-over.ts",

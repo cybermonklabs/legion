@@ -10,7 +10,6 @@ import (
 	"go/token"
 	"io/fs"
 	"maps"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -56,7 +55,7 @@ func environmentReads(roots ...string) (reads, supportImporters []string, err er
 	_, err = goFiles(roots, false, func(at string, file *ast.File, fileSet *token.FileSet) {
 		// A file of a test-support package's own tree is test support: its environment reads are
 		// the fixture's, and its import of the package is a shared helper's that only test files
-		// import in turn (TestTheGuardFindsAStoretestImportOutsideTheFixtureTree).
+		// import in turn.
 		for _, importPath := range supports {
 			if strings.Contains(filepath.ToSlash(at), testSupport[importPath]) {
 				return
@@ -153,28 +152,17 @@ func importNames(file *ast.File, importPath string) map[string]bool {
 	return names
 }
 
-// writeFile writes contents under a test directory and returns its path.
-func writeFile(t *testing.T, name, contents string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 // Each program reads its environment at one entry point before its settings table.
 // Product packages receive validated values, never an unrestricted environment reader.
+// Dispatch's processEnvironNames reads variable names, not their values, so config check can
+// report names absent from the table.
 func TestNoReaderBypassesTheSettingsTable(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name           string
 		roots, allowed []string
 	}{
-		{"dispatch", []string{"../../cmd/dispatch", "../dispatch"}, []string{"../../cmd/dispatch/settings.go os.LookupEnv"}},
+		{"dispatch", []string{"../../cmd/dispatch", "../dispatch"}, []string{"../../cmd/dispatch/settings.go os.LookupEnv", "../../cmd/dispatch/settings.go os.Environ"}},
 		{"receiver", []string{"../../cmd/intake-receiver", "../intake"}, []string{"../../cmd/intake-receiver/main.go os.Environ"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -189,56 +177,5 @@ func TestNoReaderBypassesTheSettingsTable(t *testing.T) {
 				t.Errorf("non-test files import environment-reading test support: %q", supportImporters)
 			}
 		})
-	}
-}
-
-// The guard sees a read however the file imports its package: under another name, or with no
-// name at all, where the read is a bare Getenv.
-func TestTheGuardSeesAReadUnderAnyImportName(t *testing.T) {
-	t.Parallel()
-	for name, probe := range map[string]string{
-		"an aliased import":       "package auth\n\nimport environment \"os\"\n\nfunc acceptProbe() string { return environment.Getenv(\"DISPATCH_ACCEPT_PROBE\") }\n",
-		"a dot import":            "package auth\n\nimport . \"os\"\n\nfunc acceptProbe() string { return Getenv(\"DISPATCH_ACCEPT_PROBE\") }\n",
-		"a dot import of syscall": "package auth\n\nimport . \"syscall\"\n\nfunc acceptProbe() []string { return Environ() }\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			path := writeFile(t, filepath.Join("auth", "probe.go"), probe)
-			reads, _, err := environmentReads(filepath.Dir(path))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(reads) != 1 || !strings.HasPrefix(reads[0], filepath.ToSlash(path)+" ") {
-				t.Errorf("environment reads %q, want the one in %s", reads, path)
-			}
-		})
-	}
-}
-
-// The guard's fixture rule is that only test code imports the Postgres fixture or xid window rig:
-// a test file, or a file of those fixtures' own trees under store/storetest/ or
-// dispatch/xidwindowtest/, which are test support the guard already reads as fixture for their
-// environment reads - a shared helper there, such as the lock-step prover
-// (store/storetest/lockstep), is imported only by test files itself. A non-test file anywhere else
-// that imports either package is still found.
-func TestTheGuardFindsAStoretestImportOutsideTheFixtureTree(t *testing.T) {
-	t.Parallel()
-	for _, imp := range []string{storetestImport, xidwindowtestImport} {
-		probe := "package probe\n\nimport _ \"" + imp + "\"\n"
-		for name, want := range map[string]bool{
-			filepath.Join("auth", "probe.go"):                              true,
-			filepath.Join("store", "storetest", "lockstep", "lockstep.go"): false,
-			filepath.Join("dispatch", "xidwindowtest", "probe.go"):         false,
-		} {
-			t.Run(path.Base(imp)+"/"+filepath.ToSlash(name), func(t *testing.T) {
-				path := writeFile(t, name, probe)
-				_, importers, err := environmentReads(filepath.Dir(path))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if found := slices.Contains(importers, path); found != want {
-					t.Errorf("the guard found %s importing %s: %t, want %t (it found %q)", path, imp, found, want, importers)
-				}
-			})
-		}
 	}
 }

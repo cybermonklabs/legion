@@ -56,7 +56,7 @@ func windowLaneEnvelope(t *testing.T, run windowLaneRun, delivery string) contra
 		t.Fatal(err)
 	}
 	envelope := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: delivery, Body: decoded}, body)
-	envelope.Topic = cievents.CICopySubject(owner, name, contracts.GithubCheckRun, action)
+	envelope.Topic = contracts.GithubCICopySubject(owner, name, contracts.GithubCheckRun, action)
 	return envelope
 }
 

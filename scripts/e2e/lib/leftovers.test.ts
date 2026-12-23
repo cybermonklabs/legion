@@ -1,7 +1,7 @@
 import { afterEach, expect } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { ownGroup, untilRunning } from "./own-group";
 import { procRootOf } from "./proc-root";
@@ -9,7 +9,7 @@ import { libRowBoundMs, rowWaits } from "./row-waits";
 import { shellQuote } from "./script-functions";
 
 // refuse_leftovers (lib/leftovers.sh) is a stage driver's check that no earlier run of its stage left
-// a process running whose driver is gone: a process names its run by /tmp/<PREFIX>.<driver pid>. in
+// a process running whose driver is gone: a process names its run by <dir>/<PREFIX>.<driver pid>. in
 // its command line, its environment or its working directory. It reads the processes of
 // `${proc_root:-/proc}`; each row points proc_root at a proc root of its own processes
 // (lib/proc-root.ts), so its time is its own and not the host's process count.
@@ -113,6 +113,31 @@ host.test(
 );
 
 host.test(
+  "names a process of an earlier run whose work directory is under another TMPDIR than /tmp",
+  async () => {
+    const gone = goneDriver();
+    const base = join(dir, "elsewhere");
+    mkdirSync(base, { recursive: true });
+    const runDir = mkdtempSync(join(base, `${prefix}.${gone}.`));
+    try {
+      const byCwd = await sleeper({ cwd: runDir });
+      const byEnv = await sleeper({ env: { RUN: `${runDir}/state` } });
+      const r = check(procRootOf(dir, [byCwd, byEnv]));
+      expect(r.err).toBe("");
+      for (const pid of [byCwd, byEnv]) expect(r.out).toContain(`process ${pid}, `);
+      expect(r.out).toEndWith("status 1\n");
+    } finally {
+      for (const pid of started.splice(0)) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+      Bun.spawnSync(["rm", "-rf", runDir]);
+    }
+  }
+);
+
+host.test(
   "starts no program for each process it reads: the working directories it needs are read by one find",
   async () => {
     // A tr, a readlink and a cat that record each call and then run the real one: a walk that ran
@@ -171,8 +196,12 @@ host.test(
       out: `refuse_leftovers: find exited 137 reading the working directories under ${root}: find ended with status 137 and printed nothing\nstatus 2\n`,
       err: "",
     });
+    const find = hostTool("find");
+    if (find === null) throw new Error("find is not on PATH");
     const unreadable = said(
-      findStub(`/usr/bin/find "$@"\necho "find: '$proc_root/1/cwd': Permission denied" >&2\nexit 1`)
+      findStub(
+        `${shellQuote(find)} "$@"\necho "find: '$proc_root/1/cwd': Permission denied" >&2\nexit 1`
+      )
     );
     expect(unreadable).toEqual({ out: "status 0\n", err: "" });
   }

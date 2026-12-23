@@ -16,30 +16,45 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-func TestDockerMountKeepsAColonAndQuotesAComma(t *testing.T) {
-	if got := DockerMount("/work/a:b", "/repo"); got != "type=bind,src=/work/a:b,dst=/repo" {
-		t.Errorf("DockerMount of a path holding a colon = %q", got)
+func dockerTestImage(t *testing.T) string {
+	t.Helper()
+	image := os.Getenv("QUALITY_TEST_DOCKER_IMAGE")
+	if image == "" {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatal("the Docker target did not declare its fixture image")
+		}
+		t.Skip("run //tools/quality/internal/tools:tools_docker_test to supply the pinned fixture image")
 	}
-	if got := DockerMount(`/work/a,b"c`, "/repo"); got != `type=bind,"src=/work/a,b""c",dst=/repo` {
-		t.Errorf("DockerMount of a path holding a comma and a quote = %q", got)
-	}
+	return image
 }
 
 func TestIntegrationDockerMountReadsARootHoldingAColon(t *testing.T) {
-	requireTools(t, "docker")
-	root := filepath.Join(t.TempDir(), "a:b,c")
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "x.sh"), []byte("#!/bin/sh\necho $1\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	res, err := NewShellCheck().Run(context.Background(), run.Env{Temp: t.TempDir()}, run.Side{Name: "head", Root: root, Files: []string{"x.sh"}}, run.Plan{})
+	image := dockerTestImage(t)
+	// Docker resolves a mount's source on the daemon's own host, and Bazel's sandbox gives the test
+	// a /tmp of its own, where t.TempDir is, which that host's /tmp is not. TEST_TMPDIR, where Bazel
+	// sets it, is a directory of the host's at the same path on both sides
+	// (packages/dispatch/e2e/visual-run.sh), so the mounted roots go there.
+	parent, err := os.MkdirTemp(os.Getenv("TEST_TMPDIR"), "quality-docker-mount-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Findings) != 1 || res.Findings[0].Rule != "SC2086" || res.Findings[0].Path != "x.sh" {
-		t.Fatalf("ShellCheck in a root holding a colon and a comma found %+v, want the one SC2086 of x.sh", res.Findings)
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+	for _, name := range []string{"a:b,c", `a,b"c`} {
+		root := filepath.Join(parent, name)
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		const want = "the file inside the selected mount\n"
+		if err := os.WriteFile(filepath.Join(root, "fixture"), []byte(want), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := dockerRun(context.Background(), root, "--pull=never", "--network=none", "--mount", DockerMount(root, "/repo"), image, "cat", "/repo/fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Exit != 0 || string(res.Stdout) != want {
+			t.Fatalf("Docker mount of %q: exit=%d stdout=%q stderr=%q", root, res.Exit, res.Stdout, res.Stderr)
+		}
 	}
 }
 
@@ -310,6 +325,9 @@ func TestCaptureTailPreservesTheWritePosition(t *testing.T) {
 func requireTools(t *testing.T, programs ...string) {
 	t.Helper()
 	if os.Getenv("QUALITY_REQUIRE_TOOLS") != "1" {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatal("Bazel did not enable the declared quality-tool integrations")
+		}
 		t.Skip("an integration test: set QUALITY_REQUIRE_TOOLS=1 to run it against the real tools")
 	}
 	for _, p := range programs {
@@ -317,4 +335,22 @@ func requireTools(t *testing.T, programs ...string) {
 			t.Fatalf("QUALITY_REQUIRE_TOOLS=1 and %s is not on PATH", p)
 		}
 	}
+}
+
+// The separate Docker suite covers the daemon boundary. Run the declared native
+// binary here even on machines that also install a Docker client.
+func requireNativeLint(t *testing.T, tool string) {
+	t.Helper()
+	requireTools(t, tool, "sh", "git")
+	bin := t.TempDir()
+	for _, name := range []string{tool, "sh", "git"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
 }

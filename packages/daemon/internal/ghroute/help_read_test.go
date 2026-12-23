@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
@@ -31,11 +32,13 @@ import (
 // pipes, and never answers, and the read's context ends once gh has recorded that helper:
 // ReadHelp gives up naming the stop of gh's group, and the helper is gone too. exec runs the one
 // stop procgroup gives the read whichever end of its context comes, the timeout's or this one. Each
-// wait has the test binary's deadline as its only bound (testwait.Remaining), and so has the read's
-// own timeout (TestMain), and each stand-in sleeps about a day, so a stop that never comes fails
-// the row by name and no sleep ends by itself before it.
+// wait's bound is testwait.DefaultSpan (testwait.Remaining, testwait.Receive), the first case gives
+// the read a timeout of its own of two days, longer than any of those waits, and each stand-in
+// sleeps about a day, so a stop that never comes fails the row by name, no timeout of the read's
+// own ends it first, and no sleep ends by itself before it.
+//
+//nolint:paralleltest // it sets the package variable helpTimeout.
 func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
-	// Not parallel: it sets the package variable helpTimeout.
 	if _, err := os.ReadFile("/proc/self/cmdline"); err != nil {
 		t.Fatalf("/proc does not answer (%v): this row reads from it whether gh's helper is still running", err)
 	}
@@ -53,7 +56,7 @@ func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
 		}()
 		t.Cleanup(func() {
 			cancel()
-			<-ended
+			testwait.Receive(t, "the help read to end after its cancel", ended)
 		})
 		return answered, cancel
 	}
@@ -65,6 +68,12 @@ func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
 			t.Fatal(err)
 		}
 		ghroutetest.KillRecordedHelper(t, ghPid, ghSeconds)
+		// The read's own timeout is longer than the row's waits, so only the passed deadline can end
+		// the read before the row gives up: under TestMain's span the timeout would end it within
+		// the span, as that stop would, and the row would read the timeout's stop as the deadline's.
+		timeout := helpTimeout
+		helpTimeout = 48 * time.Hour
+		t.Cleanup(func() { helpTimeout = timeout })
 		deadline := testwait.NewPassedDeadline()
 		answered, _ := read(t, deadline, gh)
 		testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll, "gh to start", func() bool {

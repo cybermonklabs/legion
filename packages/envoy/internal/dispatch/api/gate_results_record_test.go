@@ -86,7 +86,7 @@ func (r gateRig) counted(err error) (gateRig, *countedEvidence, *logtest.Buffer)
 // and its pass_stands there.
 func (r gateRig) gateCheckAt(t *testing.T, head, blockID string) displaymodel.CheckBlock {
 	t.Helper()
-	body, _, err := r.gate.s.readIssueChecks(t.Context(), r.issue, head, &ciGate{judged: ciHeadKeyOf(r.repo, head)}, nil)
+	body, _, err := r.gate.s.readIssueChecks(t.Context(), r.issue, head, &ciGate{}, nil, nil)
 	if err != nil {
 		t.Fatalf("the gate's read of %s at %s: %v", r.issue, head, err)
 	}
@@ -290,12 +290,12 @@ func TestTheGateReadsTheOneRecordOfAHeadTwoPullRequestsShare(t *testing.T) {
 	}
 }
 
-// TestTheGatesOrdinaryReadReadsARecordGapAsUndecided: on the part rig, whose checks name branches,
-// #70's record lacks the facts of its go-checks run's suite. The ordinary read, which decides c1 at
-// its subject #70, reads it record_undecided as the read at the head does, so c1 fails and the
-// results stay read: a lower pull request that conflicts with #70 is judged. A failed read of the
-// record leaves the results not read.
-func TestTheGatesOrdinaryReadReadsARecordGapAsUndecided(t *testing.T) {
+// TestTheGateReadsARecordGapAtABranchCheckAsUndecided: on the part rig, whose checks name
+// branches, #70's record lacks the facts of its go-checks run's suite. The gate's read at #70's
+// head, where c1 applies, reads c1 record_undecided, so c1 fails and the results stay read: a lower
+// pull request that conflicts with #70 is judged. A failed read of the record leaves the results
+// not read.
+func TestTheGateReadsARecordGapAtABranchCheckAsUndecided(t *testing.T) {
 	t.Parallel()
 	r := newPartCIGateRigOf(t, true)
 	if got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70); err != nil || !got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
@@ -307,12 +307,11 @@ func TestTheGatesOrdinaryReadReadsARecordGapAsUndecided(t *testing.T) {
 	}
 }
 
-// TestTheGatesOrdinaryReadReadsTheRecordAtTheAskedHeadAlone: c1 names two parts' branches, so #70
-// and #72, open on them, are both its subjects, and only the record of #70's head holds c1's run.
-// Asked at #70's head, the gate takes #70's subject alone (gateResultsOf), so it reads no record of
-// #72's head, neither in the read at the head, whose commit #72's is not, nor in the ordinary read,
-// and logs no gap of it.
-func TestTheGatesOrdinaryReadReadsTheRecordAtTheAskedHeadAlone(t *testing.T) {
+// TestTheGateReadsTheRecordAtTheAskedHeadAlone: c1 names two parts' branches, so it applies to
+// #70 and #72, open on them, and only the record of #70's head holds c1's run. Asked at #70's head,
+// the gate reads the checks at that commit alone, so it reads no record of #72's head and logs no
+// gap of it.
+func TestTheGateReadsTheRecordAtTheAskedHeadAlone(t *testing.T) {
 	t.Parallel()
 	const first, second = "legion/GATE-1-p1", "legion/GATE-1-p2"
 	r := newGateRig(t, ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+first+" "+second+"\"}\n"+
@@ -329,10 +328,10 @@ func TestTheGatesOrdinaryReadReadsTheRecordAtTheAskedHeadAlone(t *testing.T) {
 		t.Errorf("the gate read the record of #70's head %d times; want it read: %v", read, records.reads)
 	}
 	if read := records.reads[r.repo+"@"+ciEachHeadH3]; read != 0 {
-		t.Errorf("the gate read the record of #72's head %d times; want none, as the gate takes no subject of #72: %v", read, records.reads)
+		t.Errorf("the gate read the record of #72's head %d times; want none, as the gate reads #70's head alone: %v", read, records.reads)
 	}
 	if held := logs.Lines("dispatch: merge gate: Dispatch's CI record cannot decide a check"); held != "" {
-		t.Errorf("the gate logged a gap of a record it takes no subject from: %s", held)
+		t.Errorf("the gate logged a gap of a record of another head: %s", held)
 	}
 }
 
@@ -379,35 +378,53 @@ func TestTheGateAnswersALaterFailedReadWithAnErrorAlone(t *testing.T) {
 	}
 }
 
-// TestTheGateAnswersEachFailedStepOfItsOrdinaryReadWithAnErrorAlone: on the part rig
-// (newPartCIGateRig), whose checks name branches, the gate's read at #70's head answers c1, and the
-// ordinary read then places the checks. Each step of the ordinary read that can fail, failed in turn
-// (GateReader.faults), answers an error that carries the planted one, in the step's own words, and
-// nothing else, as the failed carry of the owner's acceptance does
-// (TestTheGateAnswersALaterFailedReadWithAnErrorAlone): the read itself, its comparison, the resolve
-// of the issue's repository and the issue's attributed heads.
-func TestTheGateAnswersEachFailedStepOfItsOrdinaryReadWithAnErrorAlone(t *testing.T) {
+// TestTheGateAnswersAFailedReadOfTheStoredHeadsWithAnErrorAlone: the gate places the checks of
+// the asked pull request from its stored head among the issue's attributed heads (storedGateHead).
+// A failed read of those heads (GateReader.faults) answers that error and nothing else, as the
+// failed carry of the owner's acceptance does (TestTheGateAnswersALaterFailedReadWithAnErrorAlone).
+func TestTheGateAnswersAFailedReadOfTheStoredHeadsWithAnErrorAlone(t *testing.T) {
 	t.Parallel()
-	r := newPartCIGateRig(t)
+	r := newGateRig(t, ciEachHeadVerification)
 	if got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70); err != nil || !got.Read {
-		t.Fatalf("with no step failed the gate answers %+v (%v); want a read", got, err)
+		t.Fatalf("without a failed read the gate answers %+v (%v); want a read", got, err)
 	}
-	for _, row := range []struct {
-		step string
-		// says is what the step's error says: the planted error's words, and the step's own where it
-		// has an error of its own.
-		says string
-	}{
-		{step: "ordinary read", says: "the planted failure of the ordinary read"},
-		{step: "comparison", says: "read the checks of " + r.issue + ": the ordinary read answered no comparison\nthe planted failure of the comparison"},
-		{step: "resolve", says: "read the repository of " + r.issue + ": the resolve did not answer\nthe planted failure of the resolve"},
-		{step: "attributed heads", says: "the planted failure of the attributed heads"},
-	} {
-		planted := errors.New("the planted failure of the " + row.step)
-		r.gate.faults = map[string]error{row.step: planted}
-		got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70)
-		if want := (mergebot.IssueResults{}); !errors.Is(err, planted) || err.Error() != row.says || !reflect.DeepEqual(got, want) {
-			t.Errorf("with the %s failed the gate answers %+v (%v); want an error that says %q, with %+v", row.step, got, err, row.says, want)
-		}
+	planted := errors.New("the stored heads read failed")
+	r.gate.faults = map[string]error{"stored heads": planted}
+	got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70)
+	if want := (mergebot.IssueResults{}); !errors.Is(err, planted) || !reflect.DeepEqual(got, want) {
+		t.Errorf("with the stored heads read failed the gate answers %+v (%v); want the planted error with %+v", got, err, want)
 	}
+}
+
+// TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim: #70's stored head names another issue
+// by its branch, and the merge bot's claim of #70 names the rig's issue in its body alone. The gate
+// takes #70 for the rig's issue from that explicit claim (gateOpenHeads), so c1, a check CI proves
+// that names no branch, passes on the run Dispatch's CI record holds at #70's head; with the
+// assignee's acceptance at that head the pull request is ready. GitHub is asked for no CI.
+func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim(t *testing.T) {
+	t.Parallel()
+	r := newGateRig(t, ciEachHeadVerification)
+	other := issueInRepository(t, r.handler, "OTHER", r.repo, "The issue named by the branch")
+	ctx, pool := t.Context(), r.served.deps.Store.Pool
+	const url = "https://github.com/acme/widgets/pull/70"
+	if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1 and url = $2`, r.issue, url); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1, head_ref = $2, checked_at = now() where repo = $3 and number = 70`,
+		other.Key, "legion/"+other.Key, r.repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select repo, number, head_sha, event_at, $2, true
+		from pull_request_heads where repo = $1 and number = 70`, r.repo, r.issue); err != nil {
+		t.Fatal(err)
+	}
+	r.github.deliver(t, r.repo, headCommit, completedRun(81, "go-checks", "success"))
+	recordAssigneeGateAcceptanceOf(t, r, 70, headCommit)
+	results, ready := r.readinessAt(t, headCommit, 70)
+	if !results.Read || len(results.Failing) != 0 || !ready.Ready {
+		t.Fatalf("the passing branchless check of the body claim did not stand: results=%+v readiness=%+v", results, ready)
+	}
+	r.github.requireNoCIRead(t, "the gate's answer for the body claim")
 }

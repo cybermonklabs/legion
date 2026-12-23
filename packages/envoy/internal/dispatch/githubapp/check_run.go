@@ -257,6 +257,11 @@ func (c *Client) WorkflowRunAttemptJSON(ctx context.Context, token, owner, repo 
 	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(runID, 10)+"/attempts/"+strconv.Itoa(attempt), responseLimit)
 }
 
+// WorkflowJobJSON reads one job by its job ID, not the jobs of its workflow run.
+func (c *Client) WorkflowJobJSON(ctx context.Context, token, owner, repo string, jobID int64) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/actions/jobs/"+strconv.FormatInt(jobID, 10), responseLimit)
+}
+
 // SuiteCheckRunsPageJSON reads page page of a check suite's runs of its newest attempt, 100 to a
 // page (`GET /repos/{owner}/{repo}/check-suites/{suite}/check-runs?filter=latest&per_page=100&page=N`).
 // filter=latest lists only the runs of the suite's newest attempt, which is what the repair counts.

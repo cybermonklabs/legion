@@ -26,30 +26,42 @@ const WindowSourceLane = "lane"
 //     record touches it.
 //
 // A name with no run or status is in none of them. Runs is the newest run (the highest id) of each
-// name the record holds, by name, which the approval check reads; Statuses each context's newest
-// status, in context order. Generation is the record's Head.Generation, and Source
-// WindowSourceLane.
+// name the record holds, by name, which the approval check reads; AppRuns the newest run of each
+// name by each App, in the order of name and then App, which decide the four sets and which a check
+// the base branch's rules pin to an App is judged by (mergewindow.CheckRun); Statuses each
+// context's newest status, in context order. Generation is the record's Head.Generation, and
+// Source WindowSourceLane.
 type WindowChecks struct {
 	Passed     map[string]string `json:"passed"`
 	Failed     map[string]string `json:"failed"`
 	Running    map[string]string `json:"running"`
 	NotPassed  map[string]string `json:"not_passed"`
 	Runs       []RunRef          `json:"check_runs"`
+	AppRuns    []RunRef          `json:"check_runs_by_app"`
 	Statuses   []WindowStatus    `json:"statuses"`
 	Generation uint64            `json:"generation"`
 	Source     string            `json:"source"`
 }
 
-// RunRef is one check run as the window keeps it: its id, name, status and conclusion ("" while
-// it has not concluded), and whether the record holds it unresolved (GapUnresolved: two completed
-// states of it differ and no read has settled them), so its stored conclusion may be the one that
-// changed.
+// RunRef is one check run as the window keeps it: its id, name, the App that created it (AppID,
+// which AppRuns alone name, 0 in Runs), status and conclusion ("" while it has not concluded), and
+// whether the record holds it unresolved (GapUnresolved: two completed states of it differ and no
+// read has settled them), so its stored conclusion may be the one that changed.
 type RunRef struct {
 	ID         int64  `json:"id"`
 	Name       string `json:"name"`
+	AppID      int64  `json:"app_id,omitempty"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
 	Unresolved bool   `json:"unresolved,omitempty"`
+}
+
+// concluded is r's conclusion where r has completed, and "" where it has not.
+func (r RunRef) concluded() string {
+	if r.Status != string(cievidence.RunCompleted) {
+		return ""
+	}
+	return r.Conclusion
 }
 
 // WindowStatus is one commit status as the window keeps it: its context, state and time. The
@@ -63,32 +75,29 @@ type WindowStatus struct {
 // windowPending is the Running detail of a name a pending status runs.
 const windowPending = "pending"
 
-// WindowView is the merge window's view of h, a head's record (Read), judged as GitHub judges a
-// required check: each name's newest run, the highest id across every workflow and App, decides,
-// once the runs contracts.ReviewerVerdictDecision drops under verdictAppID are left out; each
-// context's newest status merges with the runs of its name (MergeStatuses); and a name a gap of the
-// record touches reads unread, whatever its runs and status say. No rule of INFRA-7388's selection
+// WindowView is the merge window's view of h, a head's record (Read), once the runs
+// contracts.ReviewerVerdictDecision drops under verdictAppID are left out. Each name is judged by the
+// newest run, the highest id across every workflow, of each App that posts it (decide): a fail or a
+// cancellation of any App's newest run fails it, though another App's run of it is newer and
+// passed, and it passes only where every App's newest run passed (#11225, #11280); each context's
+// newest status merges with the runs of its name (MergeStatuses); and a name a gap of the record
+// touches reads unread, whatever its runs and status say. No rule of INFRA-7388's selection
 // (cichecks.Select, which the results routes and the settler apply) and no list of the runs
 // Dispatch writes apply here: the window leaves out its own checks by its own rule, and takes the
 // approval check from the trusted App's run.
 func WindowView(h Head, verdictAppID string) WindowChecks {
 	view := WindowChecks{
 		Passed: map[string]string{}, Failed: map[string]string{}, Running: map[string]string{}, NotPassed: map[string]string{},
-		Runs: newestRuns(h.Runs, h.Missing, verdictAppID), Statuses: []WindowStatus{}, Generation: h.Generation, Source: WindowSourceLane,
+		Runs: newestRuns(h.Runs, h.Missing, verdictAppID, false), AppRuns: newestRuns(h.Runs, h.Missing, verdictAppID, true),
+		Statuses: []WindowStatus{}, Generation: h.Generation, Source: WindowSourceLane,
 	}
-	for _, run := range view.Runs {
-		conclusion := run.Conclusion
-		if run.Status != string(cievidence.RunCompleted) {
-			conclusion = ""
+	for start := 0; start < len(view.AppRuns); {
+		end := start + 1
+		for end < len(view.AppRuns) && view.AppRuns[end].Name == view.AppRuns[start].Name {
+			end++
 		}
-		switch cievidence.Conclusion(conclusion).Class() {
-		case cievidence.ClassPass, cievidence.ClassNoResult:
-			view.Passed[run.Name] = conclusion
-		case cievidence.ClassFail, cievidence.ClassCancelled:
-			view.Failed[run.Name] = conclusion
-		default:
-			view.Running[run.Name] = run.Status
-		}
+		view.decide(view.AppRuns[start:end])
+		start = end
 	}
 	statuses := make([]WindowStatus, len(h.Statuses))
 	for i, status := range h.Statuses {
@@ -107,6 +116,45 @@ func WindowView(h Head, verdictAppID string) WindowChecks {
 	return view
 }
 
+// decide puts the name of runs, the newest run of each App of one name, in its set: Failed with the
+// conclusion of the newest of them that failed or was cancelled, where one did; else Running with
+// the status of the newest of them that has not concluded, where one has not; else Passed, with
+// success where each concluded success, and else the conclusion of the newest of them that
+// concluded neutral or skipped. So the strict successes are the names each App's newest run
+// concluded success.
+func (v *WindowChecks) decide(runs []RunRef) {
+	var failed, running, passed *RunRef
+	newest := func(held **RunRef, run *RunRef) {
+		if *held == nil || run.ID > (*held).ID {
+			*held = run
+		}
+	}
+	for i := range runs {
+		run := &runs[i]
+		switch cievidence.Conclusion(run.concluded()).Class() {
+		case cievidence.ClassPass, cievidence.ClassNoResult:
+			if run.Conclusion != string(cievidence.ConclusionSuccess) {
+				newest(&passed, run)
+			}
+		case cievidence.ClassFail, cievidence.ClassCancelled:
+			newest(&failed, run)
+		default:
+			newest(&running, run)
+		}
+	}
+	name := runs[0].Name
+	switch {
+	case failed != nil:
+		v.Failed[name] = failed.Conclusion
+	case running != nil:
+		v.Running[name] = running.Status
+	case passed != nil:
+		v.Passed[name] = passed.Conclusion
+	default:
+		v.Passed[name] = string(cievidence.ConclusionSuccess)
+	}
+}
+
 // verdictRefused says whether contracts.ReviewerVerdictDecision drops the run named name that the
 // App appID created.
 func verdictRefused(name string, appID int64, verdictAppID string) bool {
@@ -118,24 +166,36 @@ func verdictRefused(name string, appID int64, verdictAppID string) bool {
 }
 
 // newestRuns is the newest run, the highest id, of each name of runs that the verdict rule keeps,
-// by name, each marked unresolved where a gap of missing says so.
-func newestRuns(runs []cievidence.CheckRun, missing []Gap, verdictAppID string) []RunRef {
-	newest := map[string]cievidence.CheckRun{}
+// by name, or with byApp of each name and App, in the order of name and then App, with its App;
+// each marked unresolved where a gap of missing says so.
+func newestRuns(runs []cievidence.CheckRun, missing []Gap, verdictAppID string, byApp bool) []RunRef {
+	type key struct {
+		name string
+		app  int64
+	}
+	newest := map[key]cievidence.CheckRun{}
 	for _, run := range runs {
 		if verdictRefused(run.Name, run.AppID, verdictAppID) {
 			continue
 		}
-		if held, found := newest[run.Name]; !found || run.ID > held.ID {
-			newest[run.Name] = run
+		k := key{name: run.Name}
+		if byApp {
+			k.app = run.AppID
+		}
+		if held, found := newest[k]; !found || run.ID > held.ID {
+			newest[k] = run
 		}
 	}
-	refs := make([]RunRef, 0, len(newest))
-	for _, name := range slices.Sorted(maps.Keys(newest)) {
-		run := newest[name]
+	keys := slices.SortedFunc(maps.Keys(newest), func(a, b key) int {
+		return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.app, b.app))
+	})
+	refs := make([]RunRef, 0, len(keys))
+	for _, k := range keys {
+		run := newest[k]
 		unresolved := slices.ContainsFunc(missing, func(g Gap) bool {
 			return g.Reason == GapUnresolved && g.Name == run.Name && (g.SuiteID == 0 || g.SuiteID == run.CheckSuiteID)
 		})
-		refs = append(refs, RunRef{ID: run.ID, Name: run.Name, Status: string(run.Status), Conclusion: string(run.Conclusion), Unresolved: unresolved})
+		refs = append(refs, RunRef{ID: run.ID, Name: run.Name, AppID: k.app, Status: string(run.Status), Conclusion: string(run.Conclusion), Unresolved: unresolved})
 	}
 	return refs
 }

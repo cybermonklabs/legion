@@ -65,9 +65,18 @@ func EdgePermissions(machineID string, projects []string) (Permissions, error) {
 	return rules(grant), nil
 }
 
-// DispatchDurables names the fixed durables Dispatch binds, which a hub reserves for one Dispatch user.
+// DispatchDurables are the fixed stream consumers whose Dispatch grant includes deletion
+// (natsgrant.DispatchDurables). The merge bot's runner durable is not one of them: mergebot's
+// TestRunnerConsumerUsesDispatchGrantWithoutDelete fails when it is. Nor is the CI intake's
+// dispatch-ci, which Dispatch never deletes.
 func DispatchDurables() []string {
 	return natsgrant.DispatchDurables()
+}
+
+// DispatchReservedDurables are every fixed durable Dispatch binds, which a hub reserves for one
+// Dispatch user: DispatchDurables and the two it never deletes (natsgrant.DispatchReservedDurables).
+func DispatchReservedDurables() []string {
+	return natsgrant.DispatchReservedDurables()
 }
 
 // DispatchPermissions is the grant of Dispatch's one NATS user, which envoy-dispatch and the
@@ -102,4 +111,14 @@ func HostPermissions(machineID string) Permissions {
 // IntakeReceiverPermissions wraps the receiver's one grant for a static NATS user.
 func IntakeReceiverPermissions() Permissions {
 	return rules(natsgrant.IntakeReceiver())
+}
+
+// ClickHousePermissions is the grant of the event store's NATS reader, Redpanda Connect, as a
+// static user holds it (natsgrant.ClickHouse): the info, pull and acknowledgements of ClickHouse's
+// two durables, clickhouse-notifications and clickhouse-ci, and every reply inbox. It holds no
+// consumer create, so each durable must exist before the reader binds it. A gcp:NatsHub or
+// gcp:ClusteredNatsHub user with clickHouse holds it; the auth service answers the reader's
+// broker-minted credential with the same grant.
+func ClickHousePermissions() Permissions {
+	return rules(natsgrant.ClickHouse())
 }

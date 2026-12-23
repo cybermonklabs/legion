@@ -1,5 +1,6 @@
 load("@rules_itest//:itest.bzl", "itest_service", "itest_service_group")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:services.bzl", "NATS_JETSTREAM_POOL")
 
 # The NATS services a target names (bazel/go/services.bzl), each from bazel/tools' declared release
@@ -80,9 +81,5 @@ itest_service_group(
     visibility = ["//visibility:public"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

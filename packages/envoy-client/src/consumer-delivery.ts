@@ -1,4 +1,9 @@
-import { GITHUB_TOPIC_PREFIX, legacyAgentSubject, topicForms } from "@legion/contracts";
+import {
+  githubNamedOnlyKind,
+  legacyAgentSubject,
+  topicForms,
+  topicNamesGithubKind,
+} from "@legion/contracts";
 import { z } from "zod";
 import {
   type DedupeIdentity,
@@ -303,12 +308,6 @@ function parseIdentity(data: string) {
   return event_id === undefined && dedupe_key === undefined ? undefined : identity.data;
 }
 
-/** Whether `subject` is under the CI kind on GitHub's lane, `notifications.github.<owner>.<repo>.ci.>`. */
-function isGithubCICopySubject(subject: string): boolean {
-  const tokens = subject.split(".");
-  return tokens.length >= 6 && subject.startsWith(GITHUB_TOPIC_PREFIX) && tokens[4] === "ci";
-}
-
 /**
  * Whether a followed topic, expanded as the subscription it stands for, reaches a frame whose
  * subject reads as `forms`: the one "does this topic reach this frame" check the follow filter
@@ -321,9 +320,17 @@ function isGithubCICopySubject(subject: string): boolean {
  * follow in, and this client is the last reader of it. Comparing the spellings as they stand
  * would drop every such frame, and drop it in silence (`receive` answers `done` and the resume
  * point passes it). Until the old form is refused only.
+ *
+ * A frame on a subject under a kind of GitHub's lane a session gets only by naming it, ci or
+ * stream (`namedOnly`, which the caller reads once per frame with `githubNamedOnlyKind`), is
+ * reached only by a topic of GitHub's lane that holds that kind itself in the kind's place
+ * (`topicNamesGithubKind`): a `*` there or before the owner's place, or a `>` at or before the
+ * kind's place, does not. The listener's subject index hands such a frame to no other session, and
+ * `packages/contracts/fixtures/github-named-only-follow.json` is one table both run, so the two
+ * cannot drift into a frame the listener delivered and this drops in silence.
  */
-function reaches(topic: string, forms: readonly string[], ciSubject: boolean): boolean {
-  if (ciSubject && topic.split(".")[4] !== "ci") return false;
+function reaches(topic: string, forms: readonly string[], namedOnly: string | undefined): boolean {
+  if (namedOnly !== undefined && !topicNamesGithubKind(topic, namedOnly)) return false;
   const patterns = topicForms(topic).flatMap((form) => expandSubscriptionTopics([form]));
   return forms.some((form) => patterns.some((pattern) => subjectsOverlap(pattern, form)));
 }
@@ -512,10 +519,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const followedAt = (subject: string): number | undefined => {
     if (ownsSubject(subject)) return Number.NEGATIVE_INFINITY;
     const forms = topicForms(subject);
-    const ciSubject = forms.some(isGithubCICopySubject);
+    const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
     let earliest: number | undefined;
     for (const [topic, at] of follows) {
-      if (!reaches(topic, forms, ciSubject)) continue;
+      if (!reaches(topic, forms, namedOnly)) continue;
       if (earliest === undefined || at < earliest) earliest = at;
     }
     return earliest;

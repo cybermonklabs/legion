@@ -605,7 +605,8 @@ func healthz(ctx context.Context, port int) (int, string, error) {
 	if err != nil {
 		return 0, "", err
 	}
-	defer resp.Body.Close()
+	// The status and body carry the answer; closing a read-only body cannot change either.
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(body), err
 }
@@ -709,7 +710,11 @@ func postListenerHost(t *testing.T, port int, path, body, host string) (int, str
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("close the listener's response: %v", err)
+		}
+	}()
 	answer, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	return resp.StatusCode, string(answer)
@@ -724,7 +729,11 @@ func getListener(t *testing.T, port int, path string) (int, string) {
 	require.NoError(t, err)
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("close the listener's response: %v", err)
+		}
+	}()
 	answer, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	return resp.StatusCode, string(answer)
@@ -758,7 +767,11 @@ func serverLog(t *testing.T, ctx context.Context, server natsServer) string {
 	t.Helper()
 	logs, err := server.Logs(ctx)
 	require.NoError(t, err)
-	defer logs.Close()
+	defer func() {
+		if err := logs.Close(); err != nil {
+			t.Errorf("close the NATS server's logs: %v", err)
+		}
+	}()
 	text, err := io.ReadAll(logs)
 	require.NoError(t, err)
 	return string(text)

@@ -133,6 +133,53 @@ func newPairWith(t *testing.T, pFile string, settleQ bool) *pair {
 	return x
 }
 
+func TestRankApprovalCarriesOnlyAcrossMergesOfMain(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	for _, row := range []struct {
+		name, wantConclusion, wantTitle string
+		edit                            bool
+		resolve                         bool
+	}{
+		{name: "only merges of main", wantConclusion: "failure", wantTitle: "Held by #2"},
+		{name: "merge of main with a conflict resolution", resolve: true, wantConclusion: "failure", wantTitle: "Held by #2"},
+		{name: "ordinary commit after a merge of main", edit: true, wantConclusion: "success", wantTitle: freeTitle(1)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			x := newPair(t)
+			h := x.h
+			approved := x.q
+			if row.resolve {
+				approved = h.Commit(approved, "branch changes a second file", map[string]string{"main-only.txt": "branch\n"})
+				h.Push(2, approved)
+				h.Settle(2, approved)
+			}
+			h.Approve(2, approved)
+			h.Pass()
+			x.w.require(t, "approval at the current head", create(x.p, "failure", "Held by #2"), create(approved, "success", freeTitle(2)))
+			main2 := h.Commit(x.base, "main advances", map[string]string{"main-only.txt": "main\n"})
+			h.PushMain(x.base, main2)
+			var head string
+			if row.resolve {
+				head = mergeWithEdits(t, h.Origin, h.Work(), approved, map[string]string{"main-only.txt": "resolved\n"}, "merge main with resolution", approved, main2)
+			} else {
+				head = mergeOn(t, h.Origin, h.Work(), approved, main2, "merge main")
+			}
+			if row.edit {
+				head = h.Commit(head, "add unreviewed work", map[string]string{"unreviewed.txt": "new work\n"})
+			}
+			h.Push(2, head)
+			h.Settle(2, head)
+			h.Pass()
+			got, ok := h.GitHub.LatestCheckRun(x.p)
+			if !ok || got.Conclusion != row.wantConclusion || got.Title != row.wantTitle {
+				t.Errorf("lower-ranked check = %q %q (posted: %t), want %q %q", got.Conclusion, got.Title, ok, row.wantConclusion, row.wantTitle)
+			}
+		})
+	}
+}
+
 func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -145,16 +192,16 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	h.Pass()
 	w.require(t, "1. Q's approval at its head", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
 
-	// Q's approval of its earlier head counts at the head a push gives it, so Q still holds P.
+	// The old approval still stands, but Q cannot hold P without an approval at q2.
 	q2 := h.Commit(x.q, "q edits s again", map[string]string{"s.txt": "q2\n"})
 	h.Push(2, q2)
 	h.Settle(2, q2)
 	h.Pass()
-	w.require(t, "2. a push to Q", create(q2, "success", freeTitle(2)))
+	w.require(t, "2. a push to Q", create(q2, "success", freeTitle(2)), create(x.p, "success", freeTitle(1)))
 
 	h.Approve(2, q2)
 	h.Pass()
-	w.require(t, "3. Q approved again", patch(x.p), patch(q2))
+	w.require(t, "3. Q approved again", create(x.p, "failure", "Held by #2"), patch(q2))
 
 	// P stays held: its run's summary names Q's place in the queue, so only that patch is written.
 	// Q still passes, so its run takes the queued title as a patch. The queue read that answers
@@ -1017,6 +1064,7 @@ func TestEvaluatorPostsEveryChangeBesideAnUnavailableSibling(t *testing.T) {
 	t.Parallel()
 	for _, sibling := range []string{"unread_sibling", "token_held_sibling"} {
 		t.Run(sibling, func(t *testing.T) {
+			t.Parallel()
 			for _, operation := range []string{"create", "patch"} {
 				t.Run(operation, func(t *testing.T) {
 					t.Parallel()
@@ -1667,12 +1715,29 @@ func TestPostAttemptsShareInstallationBudget(t *testing.T) {
 	}
 }
 
-// A conflict answer survives a wake that changes nothing it was asked about, and an approval of an
-// earlier head asks the worker nothing.
+// A conflict answer and a decided carry answer survive a wake that changes neither question.
 func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	conflictCalls, changed := 0, false
+	conflictCalls, carryCalls, changed := 0, 0, false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/forward-merges" {
+			var req conflicts.ForwardMergeRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			carryCalls++
+			if len(req.Pairs) != 1 {
+				t.Errorf("got %d carry questions, want one", len(req.Pairs))
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{
+				{Pair: req.Pairs[0], ConflictMerges: []string{}},
+			}})
+			return
+		}
 		if r.URL.Path != "/v1/conflicts" {
 			t.Errorf("the window asked the worker %s, want its conflict questions alone", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -1695,7 +1760,7 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	t.Cleanup(server.Close)
 	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 	h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
-		s := window(pull(1, issueAt("ACME", 30), atHead(fmt.Sprintf("%040x", 1)), func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = "older" }),
+		s := window(pull(1, issueAt("ACME", 30), atHead(fmt.Sprintf("%040x", 1)), func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = fmt.Sprintf("%040x", 3) }),
 			pull(2, issueAt("ACME", 20), atHead(fmt.Sprintf("%040x", 2))))
 		if changed {
 			s.MergeGroups = []string{fmt.Sprintf("%040x", 99)}
@@ -1703,13 +1768,13 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 		return s, nil
 	}
 	h.Pass()
-	if conflictCalls != 1 {
-		t.Fatalf("the first pass asked the worker %d times, want once", conflictCalls)
+	if conflictCalls != 1 || carryCalls != 1 {
+		t.Fatalf("the first pass asked %d conflict and %d carry requests, want one of each", conflictCalls, carryCalls)
 	}
 	changed = true
 	h.Pass()
-	if conflictCalls != 1 {
-		t.Fatalf("unrelated wake repeated answered work: conflicts 1 -> %d", conflictCalls)
+	if conflictCalls != 1 || carryCalls != 1 {
+		t.Fatalf("unrelated wake repeated answered work: conflicts 1 -> %d, carries 1 -> %d", conflictCalls, carryCalls)
 	}
 }
 

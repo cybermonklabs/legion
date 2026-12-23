@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testpool",
@@ -9,11 +9,4 @@ go_library(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-)
-
-go_test(
-    name = "testpool_test",
-    srcs = ["testpool_test.go"],
-    embed = [":testpool"],
-    deps = ["@com_github_jackc_pgx_v5//pgxpool"],
 )

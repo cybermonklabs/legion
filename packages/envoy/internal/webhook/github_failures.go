@@ -55,16 +55,17 @@ func newFailedDeliveries(kept int, age time.Duration) *failedDeliveries {
 	return &failedDeliveries{kept: kept, age: age, now: time.Now, logged: make(map[failedDelivery]struct{})}
 }
 
-func (f *failedDeliveries) deliveryFailed(w http.ResponseWriter, delivery, action string, err error) {
-	status, answer := f.logFailure(delivery, action, err)
+func (f *failedDeliveries) deliveryFailed(w http.ResponseWriter, action string, err error, on failedOn) {
+	status, answer := f.logFailure(action, err, on)
 	http.Error(w, answer, status)
 }
 
-func (f *failedDeliveries) logFailure(delivery, action string, err error) (status int, answer string) {
+// logFailure also serves a per-record refusal that must not fail the whole delivery.
+func (f *failedDeliveries) logFailure(action string, err error, on failedOn) (status int, answer string) {
 	result, status, answer := failureOutcome(err)
-	line := failureLine(action, result, err)
-	if !f.first(failedDelivery{delivery, action + " " + result}) {
-		line = "redelivery " + delivery + ": " + line
+	line := failureLine(action, result, err, on)
+	if !f.first(failedDelivery{on.delivery, action + " " + result}) {
+		line = "redelivery " + on.delivery + ": " + line
 	}
 	log.Print(line)
 	return status, answer

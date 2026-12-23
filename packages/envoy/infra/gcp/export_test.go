@@ -182,43 +182,28 @@ const (
 	ClusteredHubListenerGraceSeconds    = clusteredHubListenerGraceSeconds
 )
 
-// DispatchRollingUpdate is the resolved rolling update's bounds, for the tests outside the package.
-type DispatchRollingUpdate struct {
-	MaxUnavailable int
-	MaxSurge       int
-}
-
 // DispatchSettings is the resolved Dispatch configuration the external tests assert without
-// exporting the component's internal representation. RollingUpdate is nil unless StrategyType is
-// RollingUpdate.
+// exporting the component's internal representation.
 type DispatchSettings struct {
 	DatabaseVersion string
-	DatabaseTier    string
 	// DatabaseName and DatabaseUser are the database and the login DATABASE_URL names, and
 	// ExistingNetwork the network as the lookup compares it, "" when its input is unset.
-	DatabaseName       string
-	DatabaseUser       string
-	ExistingNetwork    string
-	DeletionProtection bool
-	Namespace          string
-	Replicas           int
-	StrategyType       string
-	RollingUpdate      *DispatchRollingUpdate
-	AgentSecretsURL    string
-	AppClientID        string
-	AppID              string
-	AppKeySecretName   string
-	AppKeySecretKey    string
-	AppCPU             string
-	AppMemory          string
-	AppEphemeral       string
-	ProxyEphemeral     string
-	PprofPort          int
-	// ServerURL is DISPATCH_SERVER_URL and the url output (serverURL), and OutsideOrigin the
-	// second origin as rendered, "" when unset. SignInDomain and SignInWorkspaceDomains are
-	// DISPATCH_SIGNIN_DOMAIN and DISPATCH_SIGNIN_WORKSPACE_DOMAINS' entries as rendered.
+	DatabaseName     string
+	DatabaseUser     string
+	ExistingNetwork  string
+	AgentSecretsURL  string
+	AppClientID      string
+	AppID            string
+	AppKeySecretName string
+	AppKeySecretKey  string
+	AppCPU           string
+	AppMemory        string
+	AppEphemeral     string
+	ProxyEphemeral   string
+	PprofPort        int
+	// ServerURL is DISPATCH_SERVER_URL and the url output. SignInDomain and SignInWorkspaceDomains
+	// are DISPATCH_SIGNIN_DOMAIN and DISPATCH_SIGNIN_WORKSPACE_DOMAINS' entries as rendered.
 	ServerURL              string
-	OutsideOrigin          string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
 
@@ -232,17 +217,11 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	if err != nil {
 		return DispatchSettings{}, err
 	}
-	strategy := dispatchStrategyFor(s.replicas)
 	settings := DispatchSettings{
 		DatabaseVersion:        s.databaseVersion,
-		DatabaseTier:           s.databaseTier,
 		DatabaseName:           s.databaseName,
 		DatabaseUser:           s.databaseUser,
 		ExistingNetwork:        s.existingNetwork,
-		DeletionProtection:     s.deletionProtection,
-		Namespace:              s.namespace,
-		Replicas:               s.replicas,
-		StrategyType:           strategy.strategyType,
 		AgentSecretsURL:        s.agentSecretsURL,
 		AppClientID:            s.appClientID,
 		AppID:                  s.appID,
@@ -254,15 +233,11 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		ProxyEphemeral:         s.appResources.proxyEphemeralStorage,
 		PprofPort:              s.pprofPort,
 		ServerURL:              s.serverURL(),
-		OutsideOrigin:          s.outsideOrigin,
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
 
 		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
 		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,
-	}
-	if rolling := strategy.rollingUpdate; rolling != nil {
-		settings.RollingUpdate = &DispatchRollingUpdate{MaxUnavailable: rolling.maxUnavailable, MaxSurge: rolling.maxSurge}
 	}
 	return settings, nil
 }
@@ -277,5 +252,12 @@ func DispatchKubeconfig(endpoint, ca, name string) string {
 // credential, which no refusal of the URL reads: nil when the URL renders an environment.
 func DispatchListenerEnvError(hostname, url string) error {
 	_, err := dispatchListenerEnv(dispatchSettings{hostname: hostname, namespace: defaultDispatchNamespace}, corev1.EnvVarArgs{}, hostname+"-listener", url)
+	return err
+}
+
+// ResolveEventStore is newEventStoreSettings' refusal, for gcp:EventStore's refusal table, which
+// needs no engine.
+func ResolveEventStore(args *EventStoreArgs) error {
+	_, err := newEventStoreSettings(args)
 	return err
 }

@@ -101,6 +101,13 @@ var statesCIFromEventsIssues = []statesIssueSpec{
 	{row: "two-workflows", title: "One check name in two workflows reads ambiguous, never the newer pass"},
 }
 
+func init() {
+	registerStatesCase(statesCase{
+		Name: statesCIFromEventsGroup, Order: 11, Repo: liveRepo,
+		Issues: statesCIFromEventsIssues, Run: (*statesProof).ciFromEvents,
+	})
+}
+
 // statesWindowAppID is the GitHub App whose webhook the run's listener serves
 // (ENVOY_MERGE_WINDOW_APP_ID): 5341305, the App production's listener names. The listener records
 // and copies a `status` delivery only where that App's webhook sent it, with hook target type

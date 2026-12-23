@@ -52,8 +52,8 @@ func connectDispatchPublisher(t *testing.T, server, via string, extra ...bus.Con
 	return client
 }
 
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestDispatchNATSExitCloseWhileWriteStalls(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
 	for _, name := range []string{"publisher", "agent-stream"} {
 		t.Run(name, func(t *testing.T) {
 			testnats.RequireSocketQueues(t)
@@ -103,8 +103,8 @@ func TestDispatchNATSExitCloseWhileWriteStalls(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestDispatchNATSExitCloseFlushesHealthyPublisher(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
 	_, url := testnats.Start(t)
 	subscriber := testnats.Connect(t, url)
 	defer subscriber.Close()

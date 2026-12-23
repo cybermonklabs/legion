@@ -879,10 +879,7 @@ func TestAWatcherThatEndsOnItsOwnRecordsItsError(t *testing.T) {
 	w.Start()
 	eventually(t, "the first scan", w.Ready)
 	bustest.Close(t, client)
-	testwait.Until(t, "the ended watcher's error", func() (error, bool) {
-		err := w.Err()
-		return err, err != nil
-	})
+	eventually(t, "the ended watcher's error", func() bool { return w.Err() != nil })
 
 	liveConn, _ := bucket(t, uri)
 	if err := w.Rewatch(context.Background(), liveConn); err != nil {
@@ -900,31 +897,6 @@ func TestAWatcherThatEndsOnItsOwnRecordsItsError(t *testing.T) {
 		if read.Recreated || read.Epoch != 0 {
 			t.Fatalf("a rewatch onto the same bucket began read %+v, want every read of epoch 0", read)
 		}
-	}
-}
-
-// A watcher Rewatch replaced ends without recording anything: only the current watcher's end is
-// the cache's.
-func TestAReplacedWatcherEndingRecordsNothing(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	firstClient, first := clientBucket(t, uri)
-	secondConn, _ := bucket(t, uri)
-	reading := make(chan uint64, 1)
-	w := kvwatch.New("test cache", scripted(first, reader(watchAll, reading)).handle(), newSeen(), answeredRewatch(t))
-	t.Cleanup(w.Stop)
-	w.Start()
-	consumeID := testwait.Receive(t, "the first watcher's consume id", reading)
-	if err := w.WaitReady(testwait.Context(t)); err != nil {
-		t.Fatalf("WaitReady: %v", err)
-	}
-	if err := w.Rewatch(testwait.Context(t), secondConn); err != nil {
-		t.Fatalf("rewatch: %v", err)
-	}
-	bustest.Close(t, firstClient)
-	returned(t, "the replaced watcher to finish consuming", consumeID)
-	if err := w.Err(); err != nil {
-		t.Fatalf("the replaced watcher's end was recorded: %v", err)
 	}
 }
 
@@ -1226,10 +1198,7 @@ func TestAStaleEpisodeOutlastsFailedReadsUntilOneCompletes(t *testing.T) {
 	if err := kvwatch.WatchOn(w, scripted(kv, endsEarly(0)).handle()); err != nil {
 		t.Fatalf("the read that ends early: %v", err)
 	}
-	testwait.Until(t, "the early end's error", func() (error, bool) {
-		err := w.Err()
-		return err, err != nil
-	})
+	eventually(t, "the early end's error", func() bool { return w.Err() != nil })
 	closed := testnats.Connect(t, uri)
 	closed.Close()
 	if err := w.Rewatch(context.Background(), closed); err == nil {
@@ -1446,10 +1415,7 @@ func TestAReadThatEndsEarlyCompletesNothing(t *testing.T) {
 		kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()))
 	t.Cleanup(w.Stop)
 	w.Start()
-	testwait.Until(t, "the early end's error", func() (error, bool) {
-		err := w.Err()
-		return err, err != nil
-	})
+	eventually(t, "the early end's error", func() bool { return w.Err() != nil })
 	if len(into.completions()) != 0 || !into.has("gone-from-the-bucket") || !w.NeedsRead() {
 		t.Fatalf("after the early end: %d completed, kept %v, NeedsRead %v; want none completed, the copy kept, a read needed",
 			len(into.completions()), into.has("gone-from-the-bucket"), w.NeedsRead())

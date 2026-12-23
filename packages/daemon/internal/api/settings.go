@@ -98,6 +98,8 @@ type Settings struct {
 	// its roles reach Dispatch, never with what: the credential is a broker trade, and no path of
 	// a file holding one rides here (`dispatch_token_transition_file` stays out).
 	DispatchTokenBroker bool `json:"dispatch_token_broker,omitempty"`
+	// BlockerMergeEndsWait lets an issue start before its blocker is done when the required merges are confirmed.
+	BlockerMergeEndsWait bool `json:"blocker_merge_ends_wait,omitempty"`
 	// Projects is `{}` while the file declares none.
 	Projects map[string]ProjectSettings `json:"projects"`
 	Gates    GatesSettings              `json:"gates"`
@@ -127,8 +129,8 @@ type Settings struct {
 	// it that way (config's readMinutes).
 	WorkerSilenceMinutes float64 `json:"worker_silence_minutes"`
 	// WorkerBackgroundHours is `worker_background_hours`: how long a session may report background
-	// work running in every report since it began, or a turn/send hold on working-copy adoption may
-	// last, before the daemon notifies the architect. The notice does not release the hold.
+	// work running in every report since it began before the daemon notifies the architect. The
+	// notice does not prompt a worker.
 	WorkerBackgroundHours float64 `json:"worker_background_hours"`
 	// PodUpdateMaxOpenRounds and PodUpdateRoundsPerMinute are `pod_update_max_open_rounds` and
 	// `pod_update_rounds_per_minute`: how many issues may hold an open update round at once, and
@@ -254,8 +256,9 @@ type KubernetesSettings struct {
 	// SessionStore is the settled store's kind and nothing else of it: always one that keeps
 	// sessions in a database (ompsessions.Store.InDatabase), since `runtime: kubernetes` refuses
 	// "pvc" (readSessionStore).
-	SessionStore string                `json:"session_store"`
-	AgentSecrets *AgentSecretsSettings `json:"agent_secrets,omitempty"`
+	SessionStore           string                `json:"session_store"`
+	CaptureSessionEvidence bool                  `json:"capture_session_evidence,omitempty"`
+	AgentSecrets           *AgentSecretsSettings `json:"agent_secrets,omitempty"`
 	// Plugins is the settled pair, whatever its source, absent while the daemon knows none.
 	Plugins *PluginsSettings `json:"plugins,omitempty"`
 	// Setup is the argv every role runs before each start of its Oh My Pi, `[]` while the
@@ -653,6 +656,7 @@ func SettingsOf(cfg config.Config) Settings {
 		NatsURLs:                                make([]string, len(cfg.NatsURLs)),
 		DispatchURL:                             endpointOf(cfg.DispatchURL),
 		DispatchTokenBroker:                     cfg.DispatchTokenBroker,
+		BlockerMergeEndsWait:                    cfg.BlockerMergeEndsWait,
 		Projects:                                make(map[string]ProjectSettings, len(cfg.Projects)),
 		Gates:                                   GatesSettings{Design: append([]record.DesignStep{}, cfg.Gates.Steps()...)},
 		LingerHours:                             cfg.Linger.Hours(),
@@ -800,10 +804,11 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 			Issue:      reservationSettingsOf(block.Resources.Issue),
 			Controller: reservationSettingsOf(block.Resources.Controller),
 		},
-		SessionStore:     string(block.SessionStore.Kind),
-		Setup:            stringsOf(block.Setup),
-		TestPostgres:     block.TestPostgres,
-		TestPostgresDisk: block.TestPostgresDisk,
+		SessionStore:           string(block.SessionStore.Kind),
+		CaptureSessionEvidence: block.CaptureSessionEvidence,
+		Setup:                  stringsOf(block.Setup),
+		TestPostgres:           block.TestPostgres,
+		TestPostgresDisk:       block.TestPostgresDisk,
 		RepositoryCache: RepositoryCacheSettings{
 			Volume:         block.RepositoryCache.Volume,
 			RefreshMinutes: block.RepositoryCache.RefreshMinutes,

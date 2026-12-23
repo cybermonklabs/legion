@@ -34,15 +34,15 @@ def HeldAtRetro (t : Task) : Prop := (stepAt t t.«at»).2 = true ∧ t.state = 
 instance (t : Task) : Decidable (HeldAtRetro t) := by unfold HeldAtRetro; infer_instance
 
 /-- doc.go: the report of `t`'s last step, at the place that counts its steps (steps stand first on a line): that
-step's row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as Body, under its phase's handoff
-word where the step's role writes that record; none where that place is no place of its line. -/
+step's row's Version, Role, Session, Commit as Head, Verdict, Summary, Report as Body and Record, under its phase's
+handoff word where the step's role writes that record; none where that place is no place of its line. -/
 def lastStepReport (s : State) (t : Task) : Handoff :=
   if (stepAt t (stepCount t)).2 = true then
     let step := (stepAt t (stepCount t)).1
     let row := rowAt s.rows t.id (stepCount t) step.role
     { word := if (handoffOf step.phase).2 = step.role then (handoffOf step.phase).1 else "",
       version := row.version, role := row.role, session := row.session, head := row.commit, verdict := row.verdict,
-      summary := row.summary, body := row.report }
+      summary := row.summary, body := row.report, record := row.record }
   else default
 
 /-- doc.go:697-699, a hold on the acceptance that still holds the task at index `k` of `X`, told as a move tells it,
@@ -63,17 +63,19 @@ def HoldTold (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
 
 /-- doc.go's release of the task at index `k` of `X`, giving `Y`. A task not held for its children at its retro is
 left. Where one of the three holds on the acceptance still holds it, that hold is told as a move tells it, with no
-phase-finished notice before it (`HoldTold`). Where none does, the task runs again where it stands, MovedAt is the
-event's time, and its place is entered as a move enters it, not moved back, with no reason and no notice of the move,
-carrying the report of its last step. -/
+phase-finished notice before it (`HoldTold`). Where none does, the task runs again where it stands, the move that held
+it cleared (`retroHeldMovedBack`), MovedAt is the event's time, and its place is entered as a move enters it, not moved
+back, with no reason and no notice of the move, carrying the report of its last step. -/
 def ReleaseOne (k : Nat) (X Y : Stepping) : Prop :=
   (¬ HeldAtRetro (X.s.tasks.getD k default) → Y = X) ∧
   (HeldAtRetro (X.s.tasks.getD k default) → (retroHoldOf X.s (X.s.tasks.getD k default)).2 = true →
     Y.«at» = X.«at» ∧ HoldTold X k Y) ∧
   (HeldAtRetro (X.s.tasks.getD k default) → (retroHoldOf X.s (X.s.tasks.getD k default)).2 = false →
     Y.«at» = X.«at» ∧ Y.s.movedAt = X.«at» ∧
-      Entry { X with s.movedAt := X.«at» } k { X.s.tasks.getD k default with state := TaskRunning } false
-        (lastStepReport X.s { X.s.tasks.getD k default with state := TaskRunning }) "" default [] Y.s Y.effects)
+      Entry { X with s.movedAt := X.«at» } k
+        { X.s.tasks.getD k default with state := TaskRunning, retroHeldMovedBack := false } false
+        (lastStepReport X.s { X.s.tasks.getD k default with state := TaskRunning, retroHeldMovedBack := false })
+        "" default [] Y.s Y.effects)
 
 /-- doc.go's third pass from the stepping `B`: where OutOfWorkflow, Lingers or TreeWaits holds, nothing; else each
 task, in task order, released by `ReleaseOne` from the stepping the task before it left. -/
@@ -315,8 +317,9 @@ theorem ReleasedSoFar.extend {B b b' : Stepping} {k : Nat} (h : ReleasedSoFar B 
     rw [hk]
     exact hR
 
-/-- The task at index `k` of `b`, running again. -/
-def runningAt (b : Stepping) (k : Nat) : Task := { b.s.tasks.getD k default with state := TaskRunning }
+/-- The task at index `k` of `b`, running again, the move that held it cleared. -/
+def runningAt (b : Stepping) (k : Nat) : Task :=
+  { b.s.tasks.getD k default with state := TaskRunning, retroHeldMovedBack := false }
 
 /-- `b` with the task at index `k` running again and `MovedAt` the stepping's time, as the release enters it. -/
 def releasedFrom (b : Stepping) (k : Nat) : Stepping :=
@@ -638,13 +641,18 @@ theorem returnLacking_not_attests {st : Stepping} (h : st.s.attests = false) : r
   rw [returnLacking_eq]
   simp [h]
 
-/-- The return pass takes no task that neither passed nor runs, and rejoins none. -/
+/-- The return pass takes no task that neither passed nor runs, rejoins none, and asks no read of one. -/
 theorem returnsLacking_state {s : State} {t : Task} (hp : t.state ≠ TaskPassed) (hr : t.state ≠ TaskRunning) :
-    returnsLacking s t = false ∧ rejoinsUnread s t = false := by
+    returnsLacking s t = false ∧ rejoinsUnread s t = false ∧ (forwardWaits s t).2 = false := by
   have h1 : (t.state == TaskPassed) = false := by simpa using hp
   have h2 : (t.state == TaskRunning) = false := by simpa using hr
-  unfold returnsLacking rejoinsUnread
-  simp [h1, h2]
+  refine ⟨?_, ?_, ?_⟩
+  · unfold returnsLacking
+    simp [h1, h2]
+  · unfold rejoinsUnread
+    simp [h1, h2]
+  · unfold forwardWaits
+    simp [h1, h2, hr]
 
 /-- A task that reads no implementation input holds every attestation head its read must hold. -/
 theorem containsAttestationHeads_of_noInputs {s : State} {t : Task} (h : implementationInputs s.tasks t = []) :
@@ -656,8 +664,11 @@ theorem containsAttestationHeads_of_noInputs {s : State} {t : Task} (h : impleme
     induction l with
     | nil => rfl
     | cons _ _ ih => simpa using ih
+  have hh : heldAttestationHeads s t = true := by
+    unfold heldAttestationHeads
+    simp [h, hfold]
   unfold containsAttestationHeads
-  simp [h, hfold]
+  rw [hh, Bool.or_true]
 
 /-- A task that reads no implementation input needs no attestation head. -/
 theorem neededAttestationHeads_of_noInputs {s : State} {t : Task} (h : implementationInputs s.tasks t = []) :
@@ -685,24 +696,29 @@ theorem readStands_of_noInputs {s : State} {t : Task} (h : implementationInputs 
 
 /-- The return pass takes a task whose own current head's read stands for the inputs it needs now (`readStands`,
 main's `ReadStands` at cybermonklabs/legion#9982's 22fa0ba1), whose join is current and that reads no implementation
-input neither back nor to a rejoin: its read lacks nothing, and it can be read. Restated at LEGION's decisions of
-2026-12-17 06:33Z and 08:05Z, which return or rejoin a task no read of whose head stands where its read is due and
-cannot be asked. -/
+input neither back nor to a rejoin, where its pass did not go stale (`passMoved`): its read lacks nothing, and it can be
+read; and asks no read of it where none waits (`forwardWaits`). The pass returns or rejoins a task no read of whose
+head stands where its read is due and cannot be asked. -/
 theorem returnsLacking_read {s : State} {t : Task} (hc : readStands s t = true)
-    (hj : joinedCurrent s.tasks t = true) (hi : implementationInputs s.tasks t = []) :
-    returnsLacking s t = false ∧ rejoinsUnread s t = false := by
+    (hj : joinedCurrent s.tasks t = true) (hi : implementationInputs s.tasks t = [])
+    (hm : passMoved s t = false) (hf : (forwardWaits s t).2 = false) :
+    returnsLacking s t = false ∧ rejoinsUnread s t = false ∧ (forwardWaits s t).2 = false := by
   have hl : readLacksInput s t = false := by
     unfold readLacksInput
     simp [hj, containsAttestationHeads_of_noInputs hi]
   have hu : unreadable s t = false := by
     unfold unreadable
     simp [hc]
-  unfold returnsLacking rejoinsUnread
-  simp [hl, hu]
+  refine ⟨?_, ?_, hf⟩
+  · unfold returnsLacking
+    simp [hl, hu, hm]
+  · unfold rejoinsUnread
+    simp [hu, hm]
 
-/-- The return pass changes nothing where it returns and rejoins no task. -/
+/-- The return pass changes nothing where it returns and rejoins no task, and asks no read. -/
 theorem returnLacking_none {st : Stepping}
-    (h : ∀ t ∈ st.s.tasks, returnsLacking st.s t = false ∧ rejoinsUnread st.s t = false) :
+    (h : ∀ t ∈ st.s.tasks,
+      returnsLacking st.s t = false ∧ rejoinsUnread st.s t = false ∧ (forwardWaits st.s t).2 = false) :
     returnLacking st = st := by
   rw [returnLacking_eq]
   split
@@ -710,20 +726,22 @@ theorem returnLacking_none {st : Stepping}
   · refine forIn_invariant_mem st.s.tasks st _ (fun p => p = st) rfl ?_
     intro t ht p hp
     subst hp
-    simp only [lackingStep, (h t ht).1, (h t ht).2, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    simp only [lackingStep, (h t ht).1, (h t ht).2.1, (h t ht).2.2, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     rfl
 
 /-- The return pass changes nothing where each task's own current head's read stands for the inputs it needs now (it
 covered the joined head and compared the inputs the task's join takes now, main's `ReadStands` at 22fa0ba1), its join
-is current and it reads no implementation input, or it neither passed nor waits for attestation. -/
+is current, it reads no implementation input, and its own pull request is not open (so its pass neither went stale nor
+waits for a read of whether only merges of main lead to the pull request's head: `passMoved`, `forwardWaits`, spec
+R13), or it neither passed nor waits for attestation. -/
 theorem returnLacking_read {st : Stepping}
     (h : ∀ t ∈ st.s.tasks, (ownHeadCovered t = true ∧ t.readComparedKnown = true ∧
       t.readCompared = (joinInputs st.s.tasks t).1 ∧ joinedCurrent st.s.tasks t = true ∧
-      implementationInputs st.s.tasks t = []) ∨
+      implementationInputs st.s.tasks t = [] ∧ (t.pullState == PullRequestOpen) = false) ∨
       t.state ≠ TaskPassed ∧ (t.state ≠ TaskRunning ∨ t.wait ≠ WaitAttestation)) :
     returnLacking st = st := by
   refine returnLacking_none fun t ht => ?_
-  rcases h t ht with ⟨hc, hk, he, hj, hi⟩ | ⟨hp, hw⟩
+  rcases h t ht with ⟨hc, hk, he, hj, hi, hpo⟩ | ⟨hp, hw⟩
   · have hready : (joinInputs st.s.tasks t).2 = true := by
       have hj' := hj
       unfold joinedCurrent at hj'
@@ -732,7 +750,15 @@ theorem returnLacking_read {st : Stepping}
       cases r
       · simp at hj'
       · rfl
-    exact returnsLacking_read (readStands_of_noInputs hi hc hk hready he) hj hi
+    have hm : passMoved st.s t = false := by
+      unfold passMoved movedFrom
+      simp [hpo]
+    have hf : (forwardWaits st.s t).2 = false := by
+      unfold forwardWaits forwardDue
+      dsimp only
+      repeat' split
+      all_goals simp [hpo]
+    exact returnsLacking_read (readStands_of_noInputs hi hc hk hready he) hj hi hm hf
   · have h1 : (t.state == TaskPassed) = false := by simpa using hp
     have h2 : (t.state == TaskRunning && t.wait == WaitAttestation) = false := by
       rcases hw with hw | hw
@@ -740,11 +766,15 @@ theorem returnLacking_read {st : Stepping}
       · simp [show (t.wait == WaitAttestation) = false by simpa using hw]
     have h3 : (t.state == TaskRunning && t.wait == WaitAttestation && merges t) = false := by
       rw [h2, Bool.false_and]
-    constructor
+    refine ⟨?_, ?_, ?_⟩
     · unfold returnsLacking
       simp [h1, h3]
     · unfold rejoinsUnread
       simp [h1, h3]
+    · unfold forwardWaits waitsAtMergeGate
+      rcases hw with hw | hw
+      · simp [h1, hw]
+      · simp [h1, hw]
 
 /-- A `Settle` of `settleState`: no attestation settle, as the plan does not attest; the run of `a`'s retro place is
 over, as `a` is held for its children and stands in no step, and ends first; then `a` is released and its retro

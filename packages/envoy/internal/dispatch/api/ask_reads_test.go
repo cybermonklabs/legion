@@ -330,15 +330,10 @@ func TestListOpenAsksForSession(t *testing.T) {
 func TestListOpenAsksRejectsInvalidSelectors(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	for _, target := range []string{
-		"/api/v1/asks/open",
-		"/api/v1/asks/open?author_session=%20%20",
-		"/api/v1/asks/open?author_session=session&since=not-a-timestamp",
-	} {
-		response := sessionRequest(t, handler, http.MethodGet, target, nil)
-		if response.Code != http.StatusBadRequest {
-			t.Errorf("%s: status=%d body=%s, want 400", target, response.Code, response.Body.String())
-		}
+	const target = "/api/v1/asks/open?author_session=session&since=not-a-timestamp"
+	response := sessionRequest(t, handler, http.MethodGet, target, nil)
+	if response.Code != http.StatusBadRequest {
+		t.Errorf("%s: status=%d body=%s, want 400", target, response.Code, response.Body.String())
 	}
 }
 

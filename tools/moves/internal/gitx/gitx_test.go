@@ -179,6 +179,89 @@ func TestMergeTreeReportsConflicts(t *testing.T) {
 	})
 }
 
+// PatchRenames reads each rename that git diff declares, with a path Git quotes reversed as git
+// apply reads it, under both core.quotePath settings, and takes neither a copy nor an edit for one.
+func TestPatchRenamesReadsGitHeaders(t *testing.T) {
+	testrepo.Isolate(t)
+	const source = "from space\tquote\"back\\slash é.txt"
+	const destination = "to space\tquote\"back\\slash é.txt"
+	dir := testrepo.Init(t, map[string]string{"plain.txt": "plain\n", source: "quoted\n", "kept.txt": "kept\n", "edited.txt": "before\n"})
+	testrepo.Git(t, dir, "mv", "plain.txt", "moved plain.txt")
+	testrepo.Git(t, dir, "mv", source, destination)
+	testrepo.Write(t, dir, map[string]string{"copy.txt": "kept\n", "edited.txt": "after\n"})
+	testrepo.Git(t, dir, "add", "-A")
+	want := [][2]string{{"plain.txt", "moved plain.txt"}, {source, destination}}
+	for _, quotePath := range []string{"true", "false"} {
+		patch := testrepo.Git(t, dir, "-c", "core.quotePath="+quotePath, "diff", "--cached", "--full-index", "--find-renames", "--find-copies-harder") + "\n"
+		if !strings.Contains(patch, "\nrename to \"to space\\t") || !strings.Contains(patch, "\ncopy to copy.txt\n") || !strings.Contains(patch, "\n+after\n") {
+			t.Fatalf("core.quotePath=%s: fixture needs a quoted rename, a copy and an edit:\n%s", quotePath, patch)
+		}
+		got, err := gitx.PatchRenames([]byte(patch))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("core.quotePath=%s: PatchRenames = %+q, want %+q\n%s", quotePath, got, want, patch)
+		}
+	}
+}
+
+func TestPatchProbeKeepsCleanHunks(t *testing.T) {
+	testrepo.Isolate(t)
+	for _, name := range []string{"text", "binary"} {
+		t.Run(name, func(t *testing.T) {
+			binary := name == "binary"
+			ctx := context.Background()
+			source := "choice=base\n" + strings.Repeat("spacer\n", 6) + "clean=base\n"
+			if binary {
+				source = "\x00" + source
+			}
+			patched := strings.ReplaceAll(strings.ReplaceAll(source, "choice=base", "choice=patch"), "clean=base", "clean=patch")
+			branch := strings.ReplaceAll(source, "choice=base", "choice=branch")
+			dir := testrepo.Init(t, map[string]string{"f.txt": source})
+			baseOID := testrepo.Git(t, dir, "rev-parse", "HEAD:f.txt")
+			testrepo.Write(t, dir, map[string]string{"f.txt": patched})
+			// Git's binary literal records require a blank line after the encoded data.
+			patch := testrepo.Git(t, dir, "diff", "--full-index", "--binary") + "\n\n"
+			input := testrepo.Commit(t, dir, map[string]string{"f.txt": branch}, nil, "branch edit")
+			r := open(t, dir)
+			postOID, err := r.HashBlob(ctx, []byte(patched))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := r.ApplyPatch(ctx, input, []byte(patch))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Clean || !slices.Equal(got.Conflicted, []string{"f.txt"}) {
+				t.Fatalf("ApplyPatch = %+v, want a native conflict at f.txt", got)
+			}
+			want := []gitx.Stage{
+				{Mode: "100644", OID: baseOID, Number: 1, Path: "f.txt"},
+				{Mode: "100644", OID: testrepo.Git(t, dir, "rev-parse", input+":f.txt"), Number: 2, Path: "f.txt"},
+				{Mode: "100644", OID: postOID, Number: 3, Path: "f.txt"},
+			}
+			if !slices.Equal(got.Stages, want) {
+				t.Fatalf("native stages changed: %+v, want %+v", got.Stages, want)
+			}
+			probe, err := r.Blob(ctx, got.Tree+":f.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := branch
+			if !binary {
+				expected = strings.ReplaceAll(expected, "clean=base", "clean=patch")
+			}
+			if string(probe) != expected {
+				t.Fatalf("probe lost input or clean hunks: %q, want %q", probe, expected)
+			}
+			if status := testrepo.Git(t, dir, "status", "--porcelain"); status != "" {
+				t.Fatalf("probe wrote checkout: %s", status)
+			}
+		})
+	}
+}
+
 // In a jj checkout that is not colocated, git cannot find a repository from the checkout's root,
 // and Open takes the store jj names.
 func TestOpenNonColocatedJJ(t *testing.T) {

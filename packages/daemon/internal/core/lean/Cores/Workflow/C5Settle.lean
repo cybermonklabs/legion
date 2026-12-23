@@ -395,12 +395,12 @@ theorem AddsOwes.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroH
   repeat' adds_step
 
 theorem AddsOwes.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : AddsOwes a x) : AddsOwes a (awaitChildren x ti t mb c n) := by
+    {reason : String} (h : AddsOwes a x) : AddsOwes a (awaitChildren x ti t mb c n reason) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' adds_step
 
-theorem AddsOwes.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : AddsOwes a x) : AddsP a (holdsStart x t mb c n) := by
+theorem AddsOwes.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : AddsOwes a x) : AddsP a (holdsStart x t mb c n reason) := by
   show AddsP a _
   ok_unfold [Workflow.holdsStart]
   repeat' adds_step
@@ -417,7 +417,7 @@ theorem AddsOwes.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim 
 
 theorem AddsOwes.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
     {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : AddsOwes a x) :
-    AddsOwes a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    AddsOwes a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   gen_pre
@@ -428,7 +428,7 @@ theorem AddsOwes.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim
   repeat' adds_step
 
 theorem AddsOwes.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended) := by
+    {ended : Notice} {fresh : Bool} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended fresh) := by
   ok_unfold [Workflow.enter]
   repeat' adds_step
 
@@ -445,6 +445,11 @@ theorem AddsOwes.tellInputHead {a x : Stepping} {input source verdict head : Str
 theorem AddsOwes.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} (h : AddsOwes a x) :
     AddsOwes a (queueAttestationRead x s' t) := by
   ok_unfold [Workflow.queueAttestationRead]
+  repeat' adds_step
+
+theorem AddsOwes.readForward {a x : Stepping} {t : Task} {head : String} (h : AddsOwes a x) :
+    AddsOwes a (readForward x t head) := by
+  ok_unfold [Workflow.readForward]
   repeat' adds_step
 
 theorem AddsOwes.finishPass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (finishPass x) := by
@@ -483,8 +488,8 @@ theorem AddsOwes.waitVerifying {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : 
   ok_unfold [Workflow.waitVerifying]
   repeat' adds_step
 
-theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
-    AddsOwes a (rejoinAttester x ti) := by
+theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : AddsOwes a x) :
+    AddsOwes a (rejoinAttester x ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' adds_step
 
@@ -617,7 +622,9 @@ theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a 
       · exact AddsOwes.returnMoved hp
     · split
       · exact AddsOwes.rejoinAttester hp
-      · exact hp
+      · split
+        · exact AddsOwes.readForward hp
+        · exact hp
 
 /-! ## The clause -/
 

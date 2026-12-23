@@ -36,8 +36,9 @@ const deliveryReconcileLeaseName = "delivery-reconcile"
 // two NATS closes fit inside stopGrace: the step reads on the pass's context, which the signal
 // ends. Mutant: the step's read on a context the signal does not end (the shutdown runs past its
 // exit deadline; fails).
+//
+//nolint:paralleltest // it holds the shutdown to its exit deadline, a wall-clock bound load could break.
 func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher(t *testing.T) {
-	// Not parallel: it holds the shutdown to its exit deadline, a wall-clock bound load could break.
 	testnats.RequireSocketQueues(t)
 	database := storetest.Open(t)
 	_, url := testnats.Start(t)
@@ -104,7 +105,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	signal()
 	go func() {
 		ids <- goroutinetest.ID()
-		deadline, err := serveUntilStopped(ctx, signal, server, listener, service, database.Pool,
+		deadline, err := serveUntilStopped(ctx, signal, server, startServing(signal, server, listener), service, database.Pool,
 			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 		returned <- stopped{deadline, err, time.Now()}
 	}()

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -29,12 +30,13 @@ const harnessWindowApp = 1
 // in the window's view, and the ask for a read of it that the view's record makes
 // (delivery.CIWindow.RecordHead) brings the read the window takes the approval from; a failing run
 // of the window's own check (merge-window) holds nothing, and the view holds it in no set
-// (delivery's windowOwnCheck); a failing test holds the pull request. The window reads GitHub here
+// (mergewindow.IsMergeOutputCheck, which delivery's windowView applies); a failing test holds the
+// pull request. The window reads GitHub here
 // only through the refresh, never a complete pass, whose list of the open pull requests would read
 // the approval whatever the view held, so the approval comes from the view's ask alone. Mutants:
 // the view built from the selection's input with the list of the runs Dispatch writes
 // (cievents.SelectionInput with cievents.DispatchChecks), which leaves the approval run out of the
-// view, so no read is asked and no approval taken (both rows fail); windowOwnCheck not applied to
+// view, so no read is asked and no approval taken (both rows fail); IsMergeOutputCheck not applied to
 // the view (merge-window in its failed set; both rows fail); a failing run not read as failed (test
 // running, not failed; the second row fails).
 func TestTheWindowJudgesItsChecksOutsideTheSelectionFilter(t *testing.T) {
@@ -57,7 +59,7 @@ func TestTheWindowJudgesItsChecksOutsideTheSelectionFilter(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := mergewindowtest.NewHarness(t, storetest.Open(t), mergewindowtest.WithApprovalCheck(legionVerification))
-			h.RequireChecks("test", mergewindow.CheckRunName, legionVerification.Name)
+			h.RequireChecks("test", checknames.MergeWindowCheck, legionVerification.Name)
 			h.Issue("ACME-1", "ACME", 2, "A")
 			head := h.Commit(h.Origin.SHA("main"), "add a file", map[string]string{"outside.txt": "outside the selection\n"})
 			short := head[:7]
@@ -69,7 +71,7 @@ func TestTheWindowJudgesItsChecksOutsideTheSelectionFilter(t *testing.T) {
 				// hold one run of the approval check.
 				cievidence.CheckRun{ID: 9001, Name: legionVerification.Name, AppID: legionVerification.AppID, CheckSuiteID: 2,
 					Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
-				cievidence.CheckRun{ID: 102, Name: mergewindow.CheckRunName, AppID: harnessWindowApp, CheckSuiteID: 3,
+				cievidence.CheckRun{ID: 102, Name: checknames.MergeWindowCheck, AppID: harnessWindowApp, CheckSuiteID: 3,
 					Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionFailure})
 			h.SettleAsRecorded(1, head)
 			h.Refresh()
@@ -82,8 +84,8 @@ func TestTheWindowJudgesItsChecksOutsideTheSelectionFilter(t *testing.T) {
 				t.Errorf("the window's view of %s fails %v, its failed_checks %v; want both %v", short, got, failedColumn, row.failed)
 			}
 			for _, set := range []map[string]string{view.Passed, view.Failed, view.Running, view.NotPassed} {
-				if detail, held := set[mergewindow.CheckRunName]; held {
-					t.Errorf("the window's view of %s holds its own check %s (%q), want it in no set", short, mergewindow.CheckRunName, detail)
+				if detail, held := set[checknames.MergeWindowCheck]; held {
+					t.Errorf("the window's view of %s holds its own check %s (%q), want it in no set", short, checknames.MergeWindowCheck, detail)
 				}
 			}
 			if !slices.Contains(view.Runs, cievents.RunRef{ID: 9001, Name: legionVerification.Name, Status: "completed", Conclusion: "success"}) {

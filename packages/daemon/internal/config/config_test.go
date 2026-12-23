@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -201,6 +202,28 @@ func TestRelativeStateDirResolvesAgainstTheConfigsDirectory(t *testing.T) {
 	}
 }
 
+// A state directory whose workspaces would be laid out under /vws/workspaces, where every
+// workspace is read as a virtual-mode pod's, is refused: /vws itself, and one under
+// /vws/workspaces. A state directory under /vws that lays out nothing there loads, as main loads
+// it: /vws/legion and /vws/state/legion, and /vwsx beside it.
+func TestAStateDirWhoseWorkspacesAreUnderTheVirtualRootIsRefused(t *testing.T) {
+	load := func(dir string) (Config, error) {
+		return Load(writeConfigFile(t, strings.Replace(minimalFile, "state_dir: /var/lib/legion", "state_dir: "+dir, 1)), noEnv)
+	}
+	for _, dir := range []string{"/vws", "/vws/workspaces/acme", "/tmp/../vws", "/vws//workspaces/../workspaces/x"} {
+		cleaned := filepath.Clean(dir)
+		want := "state_dir " + cleaned + " lays its workspaces out at " + filepath.Join(cleaned, "workspaces") + ", under /vws/workspaces, where every workspace is read as a virtual-mode pod's"
+		if _, err := load(dir); err == nil || err.Error() != want {
+			t.Errorf("state_dir %s: Load = %v, want %q", dir, err, want)
+		}
+	}
+	for _, dir := range []string{"/vws/legion", "/vws/state/legion", "/vwsx", "/vws/workspacesx"} {
+		if cfg, err := load(dir); err != nil || cfg.StateDir != dir {
+			t.Errorf("state_dir %s lays out nothing under /vws/workspaces: Load = %q, %v; want it loaded", dir, cfg.StateDir, err)
+		}
+	}
+}
+
 // defaultsFor is the Config minimalFile resolves to on port: every key it leaves out at its default,
 // on the loopback bind and the tmux runtime, with the API on port, the worker stream on `port + 1`
 // and a loopback daemon URL — except omp_invocation, which has none: the OMP fork pin's one home
@@ -229,6 +252,7 @@ func defaultsFor(port int) Config {
 		PromptFailureLimit:                      3,
 		PromptRetireLimit:                       2,
 		WorkerWakesPerMinute:                    8,
+		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
 		GitHubGraphQLShare:                      0.5,
 		EnvoyURL:                                "http://127.0.0.1:9020",
@@ -1152,6 +1176,40 @@ func TestLoadReadsPrivateKeyCommand(t *testing.T) {
 	}
 	if cfg.GitHubApps.Implement.PrivateKey != "command-key" {
 		t.Errorf("command key = %q, want command-key", cfg.GitHubApps.Implement.PrivateKey)
+	}
+}
+
+func TestLoadConfiguresAppOperationsOnlyForATokenCommand(t *testing.T) {
+	const url = "https://cipher.example.com"
+	const token = "/var/run/legion/account-token"
+	const endpoint = "app_operations_url: " + url
+	const tokenFile = "app_operations_token_file: " + token
+	for _, tc := range []struct {
+		name, app, wantError string
+	}{
+		{"token mode", "token_command: exit 1\n    " + endpoint + "/\n    " + tokenFile, ""},
+		{"missing token file", "token_command: exit 1\n    " + endpoint, "app_operations_token_file"},
+		{"missing URL", "token_command: exit 1\n    " + tokenFile, "app_operations_url"},
+		{"non-TLS endpoint", "token_command: exit 1\n    app_operations_url: http://cipher.example.com\n    " + tokenFile, "must use https"},
+		{"key mode", "private_key: implement-test-key\n    " + endpoint + "\n    " + tokenFile, "requires token_command"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(minimalFile, "private_key: implement-test-key", tc.app, 1)
+			cfg, err := LoadForValidation(writeConfigFile(t, body), noEnv)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("LoadForValidation = %v, want %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.GitHubApps.Implement.AppOperationsURL != url || cfg.GitHubApps.Implement.AppOperationsTokenFile != token ||
+				cfg.GitHubApps.Review.AppOperationsURL != "" || cfg.GitHubApps.Review.AppOperationsTokenFile != "" {
+				t.Error("the loader did not keep the route and account token file on the implement App alone")
+			}
+		})
 	}
 }
 

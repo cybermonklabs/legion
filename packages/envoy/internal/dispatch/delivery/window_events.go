@@ -8,6 +8,7 @@ package delivery
 // the window's passes fill each row's decision.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,10 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// windowCheckRenamed is the window's check run by the name its writer switch gives it, which a
-// ruleset can require in place of mergewindow.CheckRunName.
-const windowCheckRenamed = "Legion merge order"
 
 // windowPullRequestKinds is the journal's kind of each pull_request action it records. A change of
 // base branch is read from the base the envelope carries, whatever its action (windowFormerBase).
@@ -282,10 +279,11 @@ func windowMainPush(ctx context.Context, pool *store.Pool, e windowEnvelope) ([]
 
 // journalWindowCheckRuns journals the check runs of record, Dispatch's CI record of repo's pull
 // request number at head, as the CI intake records the window's view of that head: the newest run
-// of each name (the highest id) that has concluded, of a check the repository requires
-// (merge_window_repositories.required_checks) that is not windowOwnCheck, where head is the head the
-// pull request's facts hold and its head row is open. Each row takes GitHub's completed_at as the
-// record holds it, and the time it is written where the record holds none.
+// of each name by each App (the highest id of each name and App) that has concluded, of a check the
+// repository requires (merge_window_repositories.required_checks) that is no merge output
+// (mergewindow.IsMergeOutputCheck), where head is the head the pull request's facts hold and its
+// head row is open. Each row takes GitHub's completed_at as the record holds it, and the time it is
+// written where the record holds none.
 func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, number int, head string, record cievents.Head) error {
 	var required []string
 	err := pool.QueryRow(ctx, `
@@ -300,15 +298,23 @@ func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, 
 	if err != nil {
 		return err
 	}
-	newest := map[string]cievidence.CheckRun{}
+	type appRun struct {
+		name string
+		app  int64
+	}
+	newest := map[appRun]cievidence.CheckRun{}
 	for _, run := range record.Runs {
-		if held, found := newest[run.Name]; !found || run.ID > held.ID {
-			newest[run.Name] = run
+		k := appRun{run.Name, run.AppID}
+		if held, found := newest[k]; !found || run.ID > held.ID {
+			newest[k] = run
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(newest)) {
-		run := newest[name]
-		if run.Status != cievidence.RunCompleted || run.Conclusion == "" || !slices.Contains(required, name) || windowOwnCheck(name) {
+	keys := slices.SortedFunc(maps.Keys(newest), func(a, b appRun) int {
+		return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.app, b.app))
+	})
+	for _, k := range keys {
+		run := newest[k]
+		if run.Status != cievidence.RunCompleted || run.Conclusion == "" || !slices.Contains(required, run.Name) || mergewindow.IsMergeOutputCheck(run.Name) {
 			continue
 		}
 		event := windowEvent{number: number, head: head, kind: "check_run", id: strconv.FormatInt(run.ID, 10)}
@@ -321,12 +327,6 @@ func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, 
 		}
 	}
 	return nil
-}
-
-// windowOwnCheck is whether name is the bot's check or the window's own, by either name: neither
-// is a fact of a verdict, and requiring either would make readiness circular.
-func windowOwnCheck(name string) bool {
-	return name == mergewindow.BotCheckRunName || name == mergewindow.CheckRunName || name == windowCheckRenamed
 }
 
 // writeWindowEvent writes one row of the journal for repo, which notifies the window's evaluator

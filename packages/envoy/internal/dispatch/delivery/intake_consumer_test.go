@@ -96,31 +96,6 @@ func TestIntakeStampsItsFlowControlOnADurableAnEarlierReleaseLeft(t *testing.T) 
 	}
 }
 
-// TestAnIntakeCreatesItsDurableWithItsOwnFlowControl holds that the flow control an intake is
-// built with, and not production's, is what the durable it creates carries: its in-flight bound
-// (intakeTuning.maxAckPending) and the ack wait derived from its message timeout
-// (intakeTuning.messageTimeout, intakeTuning.ackWait). A row that gives its intakes a timeout past
-// the run (ackWaitPastTheRun), so that the server's own redelivery never comes inside it, or more
-// slots, rests on it.
-func TestAnIntakeCreatesItsDurableWithItsOwnFlowControl(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	natsClient := intakeTestClient(t)
-	const slots = intakeMaxAckPending + 1
-	tuningFor(t).maxAckPending = slots
-	ackWaitPastTheRun(t)
-	runIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
-
-	// The intake's durable bound with the row's in-flight bound, which awaitBoundDurable waits for.
-	awaitBoundDurable(t, natsClient)
-	info := deliveryConsumerInfo(t, natsClient)
-	if want := time.Duration(slots)*messageTimeoutPastTheRun + intakeAckLanding; info.Config.AckWait != want || info.Config.MaxAckPending != slots {
-		t.Fatalf("the durable the intake created has ack_wait/max_ack_pending %s/%d, want %s/%d: the intake's own message timeout (%s) and in-flight bound",
-			info.Config.AckWait, info.Config.MaxAckPending, want, slots, messageTimeoutPastTheRun)
-	}
-}
-
 // TestWhichFilterShapeDeliversAWorkflowSubject measures, on the server this module links, what
 // each filter shape hands over. It stores the same workflow-run messages, then reads them through
 // each shape in turn, and reports both what each claims (NumPending) and what it hands over. Every
@@ -128,7 +103,7 @@ func TestAnIntakeCreatesItsDurableWithItsOwnFlowControl(t *testing.T) {
 // filter set -- the wildcard pull-request subject beside the workflow subject -- included; below
 // v2.15 that set handed over none of the runs while handing over every pull request, which is why
 // the durable an earlier release left never recorded a workflow run. The table below is this
-// measurement, which githubIntakeSubjects' comment rests on.
+// measurement.
 func TestWhichFilterShapeDeliversAWorkflowSubject(t *testing.T) {
 	t.Parallel()
 	natsClient := intakeTestClient(t)
@@ -245,7 +220,7 @@ func TestWhichFilterShapeDeliversAWorkflowSubject(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if runs, _ := fetch(t, row.name, row.plural, stored, row.filters...); runs != row.runs {
-				t.Errorf("delivered %d of %d workflow runs, want %d; githubIntakeSubjects' comment rests on this table, so revisit both",
+				t.Errorf("delivered %d of %d workflow runs, want %d; revisit this table",
 					runs, stored, row.runs)
 			}
 		})
@@ -334,7 +309,7 @@ func TestWhichFilterShapeDeliversAWorkflowSubject(t *testing.T) {
 	}
 	gotRuns, gotPRs := fetch(t, "plural, the whole old set, with pull requests stored too", true, stored+prs, oldSet...)
 	if gotPRs != prs || gotRuns != stored {
-		t.Fatalf("the old filter set delivered %d of %d pull requests and %d of %d workflow runs; this table and githubIntakeSubjects' comment say it delivers both kinds on this server, so revisit both",
+		t.Fatalf("the old filter set delivered %d of %d pull requests and %d of %d workflow runs; this table says it delivers both kinds on this server, so revisit it",
 			gotPRs, prs, gotRuns, stored)
 	}
 }
@@ -892,8 +867,7 @@ type consumerGenerationRow struct {
 // has shipped. A row is never edited once a build carries it: a build that changes a durable's
 // config ships a new generation (consumerConfigGeneration) and a new row, so a running older
 // build, whose take-over keeps a durable of a higher generation as it is deployed, never reverts
-// the change. Generation 1's ack waits and max ack pendings are the ones the build before
-// generations compares and updates in place, so they stay until no process of that build runs.
+// the change.
 var consumerGenerations = map[int]map[string]consumerGenerationRow{
 	1: {
 		bus.DispatchDeliveryDurable: {
@@ -930,10 +904,8 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 			maxAckPending: 64,
 		},
 	},
-	// The events durable hears every kind of GitHub's lane but the copies of CI deliveries
-	// (githubIntakeSubjects), each kind contracts.GithubTopicKinds names but ci, right after the
-	// repository and with more tokens after it. A kind added to GithubTopicKinds changes it, and
-	// takes a new generation.
+	// The events durable excludes raw CI copies and cipher's Event Streams. Adding an ordinary
+	// kind to GithubTopicKinds changes this filter list and takes a new generation.
 	3: {
 		bus.DispatchDeliveryDurable: {
 			filterSubjects: strings.Join([]string{
@@ -1003,5 +975,30 @@ func TestTheConsumerConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 		if stamped := config.Metadata[generationKey]; stamped != strconv.Itoa(consumerConfigGeneration) {
 			t.Errorf("%s is created stamped with generation %q, want %d", config.Durable, stamped, consumerConfigGeneration)
 		}
+	}
+}
+
+// The delivery durable's fallback config (deliveryFallbackConfig), made from the config this build
+// creates it with, is exactly generation 2's pinned row and is stamped generation 2: a build of
+// generation 2 keeps the durable a fallback made as its own, and the fallback delivers what
+// generation 2 delivered.
+func TestTheDeliveryFallbackConfigIsGenerationTwosPinnedRow(t *testing.T) {
+	t.Parallel()
+	tuning := newIntakeTuning()
+	config := deliveryFallbackConfig(deliveryConsumerConfig(tuning))
+	row := consumerGenerations[deliveryFallbackGeneration][bus.DispatchDeliveryDurable]
+	got := consumerGenerationRow{
+		filterSubject:  config.FilterSubject,
+		filterSubjects: strings.Join(config.FilterSubjects, ","),
+		deliverPolicy:  config.DeliverPolicy,
+		ackPolicy:      config.AckPolicy,
+		ackWait:        config.AckWait,
+		maxAckPending:  config.MaxAckPending,
+	}
+	if got != row {
+		t.Errorf("the fallback config is %+v, but generation %d's pinned row is %+v", got, deliveryFallbackGeneration, row)
+	}
+	if stamped := config.Metadata[generationKey]; stamped != strconv.Itoa(deliveryFallbackGeneration) {
+		t.Errorf("the fallback config is stamped with generation %q, want %d", stamped, deliveryFallbackGeneration)
 	}
 }

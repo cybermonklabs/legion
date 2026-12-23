@@ -3,12 +3,13 @@ package main
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -100,7 +101,8 @@ const runtimeUndecidedLine = "dispatch: merge gate: Dispatch's CI record cannot 
 // readings replace held about 60 of them. The planted fault that takes that line away
 // (results-no-undecided-line) leaves no read to count: that run waits instead for a group that
 // leaves #3 out for its issue's results, which shows the gate read it, and goes on to the assertion
-// that names the fault.
+// that names the fault. With unnamed-check-nowhere planted, c1 applies to no pull request, so the
+// gate reads no check at #3's head and logs none: that run reads the first group alone.
 const runtimeGateReads = 10
 
 // runtimeGateReadsAfterFirstGroup counts the lines of runtimeUndecidedLine that name head in output
@@ -138,11 +140,12 @@ func runtimeGateReadsAfterFirstGroup(output, head string) int {
 // and a detail that names the gap: the suite with no workflow run, or no row of the head. #12's
 // record holds two runs of one suite that did not conclude alike, and no attempt the earlier one is
 // in, which would decide between them, so the gate reads c1 ambiguous there, not passing, and the
-// server logs the head with the fact "earlier attempts not recorded". With the CI reconcile, which
-// lists a head's check runs at GitHub, held off by its lease, the GitHub stand-in lists no check run
-// of ACME-1's heads, nor of ACME-2's, which the gate reads by its ordinary read too. All of it is
-// read through runtimeGateReads of the gate's reads at #3's head after the first group the bot
-// records.
+// server logs the head with the fact "earlier attempts not recorded". The GitHub stand-in lists no
+// check run of ACME-1's heads, nor of ACME-2's, which the gate reads by its ordinary read too. All
+// of it is read through runtimeGateReads of the gate's reads at #3's head after the first group the
+// bot records. Each check applies to the pull requests of the branches it names, and one that names
+// none to those whose branch no check of its document names (checkapply): `dispatch results` prints
+// c1 at each of ACME-1's pull requests, and b5 and b6 each at the one pull request of its branch.
 //
 // Each planted fault of runtimeControls whose subtest is "results" fails the assertion that names
 // it: a run of any App counts (results-any-app); the map's entries are not read (results-no-map);
@@ -151,8 +154,10 @@ func runtimeGateReadsAfterFirstGroup(output, head string) int {
 // at a head, or the ordinary read, lists the head's check runs at GitHub (results-lists-github,
 // results-ordinary-lists-github); the gate logs nothing of a check the record cannot decide
 // (results-no-undecided-line); a head with no row reads absent, so the gate logs nothing there
-// (results-no-row-absent); and the gate logs nothing of the ambiguous answer
-// (results-no-attempts-line).
+// (results-no-row-absent); the gate logs nothing of the ambiguous answer
+// (results-no-attempts-line); a check that names branches applies to every pull request of its
+// issue (named-check-everywhere); and one that names none applies to no pull request, so the gate
+// leaves no pull request of ACME-1 out for c1 (unnamed-check-nowhere).
 func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	t.Parallel()
 	if control := *mergeBotRuntimeControl; control != "" {
@@ -211,6 +216,9 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		default:
 		}
 		reads := runtimeGateReadsAfterFirstGroup(h.process.Output.String(), head(gateGap))
+		if *mergeBotRuntimeControl == "unnamed-check-nowhere" {
+			return readWith("the first group", h.process.Output), true
+		}
 		if *mergeBotRuntimeControl != "results-no-undecided-line" {
 			return readWith(fmt.Sprintf("%d of %d reads", reads, runtimeGateReads), h.process.Output), reads >= runtimeGateReads
 		}
@@ -295,18 +303,41 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	attemptsLogged := slices.ContainsFunc(undecided, func(line map[string]string) bool {
 		return line["head"] == head(gateLaterAttempt) && line["check_run"] == "go-checks" && line["fact"] == "earlier attempts not recorded"
 	})
+	// The pull requests each check applies to, as `dispatch results` prints them: c1, which names no
+	// branch, at each of ACME-1's, whose branches no check of ACME-1 names, and b5 and b6 each at the
+	// pull request of the branch it names alone (checkapply).
+	appliesTo := map[string][]int{"c1": {gateOtherApp, gateCIApp, gateGap, gateNoRow, gateLaterAttempt}, "b5": {gateBranchGap}, "b6": {gateBranchNoRow}}
+	reports := map[string]string{}
+	applied := true
+	for issue, ids := range map[int][]string{gateIssue: {"c1"}, gateBranchIssue: {"b5", "b6"}} {
+		key := fmt.Sprintf("ACME-%d", issue)
+		reports[key] = h.cli("results", "--issue", key)
+		subjects, headings := runtimeResultsSubjects(t, reports[key], ids)
+		for _, id := range ids {
+			applied = applied && headings[id] == 1 && slices.Equal(subjects[id], appliesTo[id])
+		}
+	}
 
 	t.Logf("%d reads at #%d's head after the first group, the last group %+v", reads, gateGap, judgedOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
 	t.Logf("#%d's window checks %+v (%v); undecided lines %d, unlogged %v, #%d's earlier attempts not recorded logged %t; "+
-		"listings of ACME-1's heads %d, of ACME-2's %d",
-		gateOtherApp, window.CheckRuns, windowErr, len(undecided), unlogged, gateLaterAttempt, attemptsLogged, listed, branchListed)
+		"listings of ACME-1's heads %d, of ACME-2's %d; each check at its pull requests in dispatch results %t",
+		gateOtherApp, window.CheckRuns, windowErr, len(undecided), unlogged, gateLaterAttempt, attemptsLogged, listed, branchListed, applied)
+
+	assertApplicability := func(name string, controls []string, ok bool, observed any) {
+		t.Helper()
+		h.assertions = append(h.assertions, runtimeAssertion{name, "c-results-snapshot", controls, ok, fmt.Sprintf("%+v", observed)})
+		if !ok {
+			t.Errorf("assertion %s (c-results-snapshot): %v", name, observed)
+		}
+	}
+	assertApplicability("results-cli-applies-by-branch", []string{"named-check-everywhere", "unnamed-check-nowhere"}, applied, reports)
 
 	const check = "c-gate-surface"
 	h.assert("window-lists-other-app-pass", check, nil, windowPassed, fmt.Sprintf("%+v (%v)", window, windowErr))
 	h.assert("no-check-run-listing", check, []string{"results-lists-github"}, listed == 0, fmt.Sprintf("%d listings of ACME-1's heads", listed))
 	h.assert("no-ordinary-read-listing", check, []string{"results-ordinary-lists-github"}, branchListed == 0,
 		fmt.Sprintf("%d listings of ACME-2's heads, which the gate reads by its ordinary read", branchListed))
-	h.assert("other-app-not-passing", check, []string{"results-any-app"}, notPassing(gateOtherApp), judgedOf(gateOtherApp))
+	h.assert("other-app-not-passing", check, []string{"results-any-app", "unnamed-check-nowhere"}, notPassing(gateOtherApp), judgedOf(gateOtherApp))
 	h.assert("ci-app-passes", check, nil, free(gateCIApp), judgedOf(gateCIApp))
 	h.assert("old-name-passes-through-map", check, []string{"results-no-map"}, free(gateOldName), judgedOf(gateOldName))
 	h.assert("lower-conflicting-free", check, []string{"results-gap-read-failed-at-head"}, free(gateLowerOf[gateGap]) && free(gateLowerOf[gateNoRow]),
@@ -340,25 +371,34 @@ func storeRuntimeCIChecksMap(h *mergeBotRuntime) {
 	}
 }
 
-// holdRuntimeLease takes the loop lease name (duty.Exclusive) on a connection of the test's own
-// pool and holds it until the test ends, so the loop that takes it skips each pass meanwhile. A
-// pass that holds it now is waited out: pg_try_advisory_lock answers false rather than queueing.
-func holdRuntimeLease(h *mergeBotRuntime, name string) {
-	t := h.t
-	conn, err := h.database.Pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatalf("take a connection for the %s lease: %v", name, err)
+// runtimeResultsSubjects reads report, what `dispatch results` printed of an issue, for the pull
+// requests each check of ids applies to: the number of each subject line under the check's
+// heading, sorted, by check, and how many headings each check has.
+func runtimeResultsSubjects(t *testing.T, report string, ids []string) (subjects map[string][]int, headings map[string]int) {
+	t.Helper()
+	subjectLine := regexp.MustCompile(`^  - #([0-9]+)\b`)
+	subjects, headings = map[string][]int{}, map[string]int{}
+	section := ""
+	for line := range strings.Lines(report) {
+		if strings.HasPrefix(line, "- ") {
+			section = ""
+			for _, id := range ids {
+				if strings.HasPrefix(line, "- "+id+" ") {
+					section = id
+					headings[id]++
+				}
+			}
+		}
+		if match := subjectLine.FindStringSubmatch(line); section != "" && match != nil {
+			number, err := strconv.Atoi(match[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			subjects[section] = append(subjects[section], number)
+		}
 	}
-	testwait.Until(t, "the "+name+" lease", func() (withOutput[bool], bool) {
-		var held bool
-		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, blockIndexLeaseNamespace, name).Scan(&held); err != nil {
-			t.Fatalf("take the %s lease: %v", name, err)
-		}
-		return readWith(held, h.process.Output), held
-	})
-	t.Cleanup(func() {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`, blockIndexLeaseNamespace, name); err != nil {
-			t.Errorf("give the %s lease back: %v", name, err)
-		}
-	})
+	for _, id := range ids {
+		slices.Sort(subjects[id])
+	}
+	return subjects, headings
 }

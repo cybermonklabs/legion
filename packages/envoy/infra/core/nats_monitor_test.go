@@ -70,7 +70,9 @@ func monitorHealthz(host net.IP, port int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer resp.Body.Close()
+	// The answer is its status alone: the body is drained and dropped, so neither its read nor its
+	// close says anything of it.
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return resp.StatusCode == http.StatusOK, nil
 }
@@ -89,8 +91,9 @@ var monitorArgs = []string{"--http_port", "-1"}
 // The control, TestAStartScriptWithoutPrivateProjectsServesMonitoringAsBefore, runs the same
 // arguments without privateProjects: the listener is on every address, as before, so the outside
 // address reaches it. It shows this test's outside read can succeed.
+//
+//nolint:paralleltest // natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 func TestAPrivateStartScriptServesMonitoringOnLoopbackAlone(t *testing.T) {
-	// Not parallel: natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 	configPath := filepath.Join(t.TempDir(), "nats-server.conf")
 	script, err := privateOnly().StartScript(nil, monitorArgs, configPath)
 	require.NoError(t, err)
@@ -109,8 +112,9 @@ func TestAPrivateStartScriptServesMonitoringOnLoopbackAlone(t *testing.T) {
 // TestAStartScriptWithoutPrivateProjectsServesMonitoringAsBefore is the control above, and R9's
 // row for the start script: without privateProjects the configuration sets no monitoring host,
 // so the listener is on every address, as before.
+//
+//nolint:paralleltest // natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 func TestAStartScriptWithoutPrivateProjectsServesMonitoringAsBefore(t *testing.T) {
-	// Not parallel: natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 	configPath := filepath.Join(t.TempDir(), "nats-server.conf")
 	script, err := withCallout().StartScript(nil, monitorArgs, configPath)
 	require.NoError(t, err)

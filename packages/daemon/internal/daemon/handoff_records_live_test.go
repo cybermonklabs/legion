@@ -111,8 +111,9 @@ type handoffRecordsLive struct {
 // TestHandoffRecordsLive drives the proof's steps against one booted daemon and one Dispatch.
 // A10 runs after the others, since it stops Dispatch under the daemon, and the retry of its
 // completion last.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestHandoffRecordsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newHandoffRecordsLive(t)
 	r.step("a6-a-40kb-handoff-reads-back-byte-identical-two-writes-are-versions-1-and-2", r.a6RoundTrip)
@@ -413,9 +414,7 @@ func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 	}
 	r.note("POST /legion/v1/handoff/complete as %s with its report (verdict pass): %d", tester.session, status)
 	written := r.recorded(r.a7, "test", 1, tester.session, report)
-	// The tester's turn ends with its completion, as a worker's does. Main's supervision holds a
-	// phase task while another role of the issue is in a turn, since the two would share the
-	// working copy (supervise's sendPending), so the reviewer is prompted only once it has.
+	// The tester's turn ends with its completion, as a worker's does.
 	tester.endTurn()
 	got := r.waitPhase(r.a7, phase.Reviewing)
 	r.note("read back: %s is in %s", r.a7, got.Phase)
@@ -447,8 +446,7 @@ func (r *handoffRecordsLive) rounds() {
 	t := r.t
 	implementer := r.claimant(claim.RoleImplementer, r.renew, "ses_renew_implementer")
 	// Each round completes inside the turn of its own task: the shim holds a prompt until the step
-	// reads it, so a round that read no task would end the earlier turn and leave its own running,
-	// and the tester's next task would wait behind it (supervise's sendPending).
+	// reads it, so a round that read no task would end the earlier turn and leave its own running.
 	task := implementer.awaitPrompt()
 	r.note("the implementer's shim was prompted: %q", task.Message)
 	first := string(r.smallBody(r.renew, "implement", "round 1"))
@@ -459,8 +457,7 @@ func (r *handoffRecordsLive) rounds() {
 	}
 	r.note("POST /legion/v1/handoff/complete as %s with its round-1 report: %d", implementer.session, status)
 	r.recorded(r.renew, "implement", 1, implementer.session, first)
-	// The implementer's turn ends with its completion, as the tester's does below: the tester's
-	// task is held while another role of the issue is in a turn (supervise's sendPending).
+	// The implementer's turn ends with its completion, as the tester's does below.
 	implementer.endTurn()
 	r.waitPhase(r.renew, phase.Testing)
 	r.note("read back: %s is in testing", r.renew)
@@ -851,7 +848,9 @@ func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, i
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		s.t.Fatal(err)
 	}
-	command := exec.Command(name, args...)
+	bound := testwait.Context(s.t)
+	command := exec.CommandContext(bound, name, args...)
+	command.WaitDelay = time.Second
 	command.Dir = s.dir
 	command.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -871,6 +870,9 @@ func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, i
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()
+	if bound.Err() != nil {
+		s.t.Fatalf("run %s %s: gave up waiting for it to exit when its bound (testwait.Context) ended: %v", name, strings.Join(args, " "), err)
+	}
 	code := 0
 	if err != nil {
 		exit, ok := err.(*exec.ExitError)
@@ -1328,10 +1330,11 @@ func (d *handoffDispatch) do(request *http.Request) (int, []byte) {
 
 // handoffDispatchIssue is the part of a Dispatch issue the seed copies into the daemon's record.
 type handoffDispatchIssue struct {
-	Title   string `json:"title"`
-	Status  string `json:"status"`
-	Rank    string `json:"rank"`
-	LastSeq int64  `json:"last_seq"`
+	Title             string `json:"title"`
+	Status            string `json:"status"`
+	Rank              string `json:"rank"`
+	LastSeq           int64  `json:"last_seq"`
+	PrimaryArtifactID string `json:"primary_artifact_id"`
 }
 
 func (d *handoffDispatch) issue(key string) handoffDispatchIssue {

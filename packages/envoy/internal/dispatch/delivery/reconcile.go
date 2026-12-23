@@ -86,12 +86,6 @@ type Reconcile struct {
 	clock reconcileClock
 	// parentReadEvery is what ReadParentPullRequestsEvery set, zero for ParentPullRequestReadEvery.
 	parentReadEvery time.Duration
-	// installedParents is each repository, lowercased, that the parent pull requests step found the
-	// App installed on, and notParents each row its guard left, its repository lowercased
-	// (moveParentPullRequests), both for the process's life. Only runOnce touches them, and the loop
-	// runs it on one goroutine.
-	installedParents map[string]bool
-	notParents       map[pullRequestKey]bool
 	// buildCommit is the commit this process serves (ServesBuild), "" for an unstamped build: the
 	// move of the parent pull requests runs only while every live process serves it
 	// (processes.EveryLiveServes, moveParentPullRequests).
@@ -416,7 +410,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	// The production deploys this pass's runs reached, then the attribution of merged pull
 	// requests to the deploys whose commits hold their merges, within its own allowance of calls,
 	// so a deploy recorded here can be attributed in the same pass.
-	if _, err := RecordProductionDeploys(ctx, r.pool, settings); err != nil {
+	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)
 	}
 	recordRead("attribute merged pull requests to deploys", r.reconcileDeployAttribution(ctx))

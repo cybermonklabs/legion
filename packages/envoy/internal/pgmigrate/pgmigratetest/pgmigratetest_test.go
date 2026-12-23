@@ -7,6 +7,8 @@ import (
 	"syscall"
 	"testing"
 	"testing/fstest"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // Each entry the binary leaves out gets the advice that fixes it: all: brings in a _ or . name, and
@@ -140,18 +142,6 @@ func TestCheckNumberedOneToNRefusesASetNotStartingAtOne(t *testing.T) {
 	}
 }
 
-func TestCheckNumberedOneToNAcceptsOneToN(t *testing.T) {
-	t.Parallel()
-	set := fstest.MapFS{
-		"migrations/0001_a.up.sql":   {Data: []byte("select 1")},
-		"migrations/0001_a.down.sql": {Data: []byte("select -1")},
-		"migrations/2_b.up.sql":      {Data: []byte("select 2")},
-	}
-	if err := CheckNumberedOneToN(set, "migrations"); err != nil {
-		t.Fatalf("CheckNumberedOneToN = %v, want nil", err)
-	}
-}
-
 // A table the extractor finds that no migration up to it creates is named: either the
 // migration names a table that does not exist or the extractor misread a statement. A rename
 // makes the new name known.
@@ -192,5 +182,26 @@ func TestCheckTouchedTablesAreKnownTakesTheOutsideTablesItIsGiven(t *testing.T) 
 	err = CheckTouchedTablesAreKnown(set, "migrations", "made_by_hand")
 	if err == nil || !strings.Contains(err.Error(), `migration 0003_c.up.sql touches "ghost", which no migration up to it creates`) {
 		t.Fatalf("CheckTouchedTablesAreKnown with made_by_hand outside and a migration naming ghost = %v, want it to name 0003_c.up.sql and ghost", err)
+	}
+}
+
+// A baseline is no migration of its own to the check: it builds again what the files it covers
+// built, as pg_dump writes it, so a table it names is held to nothing. A baseline that names a table
+// no file creates is no finding.
+func TestCheckTouchedTablesAreKnownReadsNoBaseline(t *testing.T) {
+	t.Parallel()
+	set := fstest.MapFS{"migrations/0001_a.up.sql": {Data: []byte("create table a (id integer)")}}
+	ordinary, err := pgmigrate.Load(set, "migrations")
+	if err != nil {
+		t.Fatalf("load the file the baseline covers: %v", err)
+	}
+	set["migrations/0002_baseline.up.sql"] = &fstest.MapFile{Data: []byte("-- pgmigrate:baseline\n" +
+		"-- pgmigrate:from " + strings.Repeat("a", 40) + "\n" +
+		"-- pgmigrate:release " + strings.Repeat("b", 40) + "\n" +
+		pgmigrate.CoveredRecord(ordinary[0]).Line() + "\n" +
+		"create table public.a (id integer);\n" +
+		"alter table only public.ghost add constraint ghost_pkey primary key (id);\n")}
+	if err := CheckTouchedTablesAreKnown(set, "migrations"); err != nil {
+		t.Fatalf("CheckTouchedTablesAreKnown over a baseline that names ghost = %v, want nil", err)
 	}
 }

@@ -1,7 +1,5 @@
 package delivery
 
-// The intake's durable hears no copy of a CI delivery the listener publishes on GitHub's lane.
-
 import (
 	"slices"
 	"strings"
@@ -16,13 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The durable a real intake creates and binds takes, on a real hub, a message of every kind of
-// GitHub's lane it took before, each kind contracts.GithubTopicKinds names right after the
-// repository and with more tokens after it, a pull request's pr.<n> among them, and none of the
-// copies the listener publishes of a CI delivery under the ci kind, ci.<event>.<action>. The
-// copies are stored first, so a filter that took one would hand it over ahead of the kinds it
-// takes.
-func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
+// The real durable takes both the bare subject and a subject with trailing tokens for every
+// ordinary GitHub kind. Raw CI copies and Event Streams messages are stored first, so a filter
+// that takes either hands it over before the ordinary webhook or settlement events.
+func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -38,11 +33,15 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
 		t.Fatalf("open the jetstream API: %v", err)
 	}
 	for _, kind := range []string{"workflow_job.completed", "workflow_run.requested", "check_run.created", "check_suite.completed", "status.success", "merge_group.checks_requested", "pull_request.enqueued"} {
-		publishSubject(t, js, contracts.GithubCICopySubject("acme", "widgets", strings.Split(kind, ".")[0], strings.Split(kind, ".")[1]))
+		event, token, _ := strings.Cut(kind, ".")
+		publishSubject(t, js, contracts.GithubCICopySubject("acme", "widgets", event, token))
+	}
+	for _, kind := range []string{"stream.7.merge_conflict", "stream.7.read", "stream.7.unwatched"} {
+		publishSubject(t, js, contracts.GithubSubject("acme", "widgets", kind))
 	}
 	var wanted []string
 	for _, kind := range contracts.GithubTopicKinds {
-		if kind == contracts.GithubCIKind {
+		if kind == contracts.GithubCIKind || kind == contracts.GithubEventStreamsKind {
 			continue
 		}
 		wanted = append(wanted, contracts.GithubSubject("acme", "widgets", kind), contracts.GithubSubject("acme", "widgets", kind+".7"))
@@ -71,7 +70,7 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
 		heard = append(heard, msg.Subject())
 	}
 	if !slices.Equal(heard, wanted) {
-		t.Fatalf("the durable's filters %q %q take %q, want every kind but the CI copies, in order: %q",
+		t.Fatalf("the durable's filters %q %q take %q, want every kind but raw CI copies and Event Streams, in order: %q",
 			deployed.FilterSubject, deployed.FilterSubjects, heard, wanted)
 	}
 	info, err := probe.Info(t.Context())

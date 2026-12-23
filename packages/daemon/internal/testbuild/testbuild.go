@@ -6,6 +6,7 @@ package testbuild
 
 import (
 	"debug/buildinfo"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -34,16 +35,15 @@ const RootEnv = "LEGION_E2E_REPO_ROOT"
 // tests build the command.
 const PrebuiltEnv = "LEGION_E2E_PREBUILT_ENVOY"
 
-// dispatchCommand is the Dispatch server's command, which a test starts only as the test build:
-// `go build -tags dispatchTestTag`, the build that holds the test hooks.
+// dispatchCommand is the Dispatch server's command.
 const (
 	dispatchCommand = "./cmd/dispatch"
 	dispatchTestTag = "testhooks"
 )
 
 // shared is this test process's build directory and the build of each command. Main sets main
-// before the package's tests run; EnvoyBinary refuses to run without it, since only Main removes
-// the directory.
+// before the package's tests run; EnvoyBinary and Dir refuse to run without it, since only Main
+// removes the directory.
 var shared struct {
 	main bool
 
@@ -64,7 +64,7 @@ type build struct {
 func EnvoyBinary(t testing.TB, command string) string {
 	t.Helper()
 	if !shared.main {
-		t.Fatal("testbuild.EnvoyBinary needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(m.Run)) }")
+		t.Fatal("testbuild.EnvoyBinary needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(func() int { return testwait.Run(m) })) }")
 	}
 	built := memo(command)
 	built.once.Do(func() { built.path, built.err = buildEnvoy(command) })
@@ -72,6 +72,16 @@ func EnvoyBinary(t testing.TB, command string) string {
 		t.Fatal(built.err)
 	}
 	return built.path
+}
+
+// Dir is the one directory this process builds into, made on first use and removed by Main. It
+// refuses with an error when Main does not run the package's tests, as EnvoyBinary refuses, since
+// only Main removes the directory.
+func Dir() (string, error) {
+	if !shared.main {
+		return "", errors.New("testbuild.Dir needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(m.Run)) }")
+	}
+	return buildDir()
 }
 
 // Main runs a package's tests and removes the directory their binaries were built into, answering
@@ -139,7 +149,7 @@ func buildEnvoy(command string) (string, error) {
 	started := time.Now()
 	args := []string{"build", "-C", module, "-o", binary}
 	if command == dispatchCommand {
-		// A Dispatch server a test starts is the testhooks build, as every launcher of one builds it.
+		// The Dispatch this builds is the testhooks build.
 		args = append(args, "-tags", dispatchTestTag)
 	}
 	build := exec.Command("go", append(args, command)...)

@@ -11,7 +11,7 @@
 # round itself, whose read keeps the pod while new work is unpushed and ends with no replacement;
 # once the role pushed in a later turn, a second round replaces the pod and the implementer resumes
 # in its session with both works. The driver is
-# packages/daemon/internal/daemon/automatic_upgrade_live_test.go (-tags e2e); scripts/e2e/README.md
+# packages/daemon/internal/daemon/automatic_upgrade_live_test.go (-tags e2e); scripts/e2e/docs/automatic-upgrade-kind.md
 # lists its steps and its controls.
 #
 # The run's git server is the driver's own: git's http-backend over TLS under a CA of the run's, on
@@ -205,7 +205,7 @@ note "the image the run upgrades to is $new_image: the node's containerd holds i
 pass
 
 begin store
-docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
+docker run -d --name "$pg" --cpus 2 --memory 2g --shm-size 1g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
 for _ in $(seq 1 60); do
   docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1 && break
   sleep 1

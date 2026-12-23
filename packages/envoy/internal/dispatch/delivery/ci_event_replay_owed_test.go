@@ -45,7 +45,7 @@ func TestAReplayedCIMessageMarksTheIssueAtItsHeadOwed(t *testing.T) {
 	body := checkRunBodyAt(953, head, "failure")
 	envelope := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: "delivery-replayed-owed"},
 		[]byte(body))
-	envelope.Topic = cievents.CICopySubject("octo-org", "octo-repo", contracts.GithubCheckRun, "completed")
+	envelope.Topic = contracts.GithubCICopySubject("octo-org", "octo-repo", contracts.GithubCheckRun, "completed")
 	data, err := json.Marshal(envelope)
 	if err != nil {
 		t.Fatalf("encode the envelope: %v", err)

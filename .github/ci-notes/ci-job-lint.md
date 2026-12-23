@@ -10,8 +10,9 @@ The quality report runs in `pr-title`; the sections here describe checks that ou
 
 Each lint check is a Bazel test selected by the build graph.
 On a pull request the legs run the reached checks that are sandboxed and whose timeout is short or moderate, and `pr-title` runs Biome itself ([lint that decides](#lint-that-decides)); a merge group requests every check, and Bazel's cache answers each one whose inputs did not change.
-The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), whole-tree ShellCheck (`//.github/scripts:shellcheck_tree`, one cached ShellCheck action for each shell file, `bazel/shellcheck.bzl`), whole-tree Biome (`//.github/scripts:check_biome_tree`), the TypeScript tests' sleep rule (`//.github/scripts:check_biome_sleeps`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
-Go formatting runs through the `gofmt` targets named in `.github/scripts/gofmt-check.sh`, which check the daemon, tools, skill-scenario and e2e-library Go files.
+The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), whole-tree ShellCheck (`//.github/scripts:shellcheck_tree`, one cached ShellCheck action for each shell file, `bazel/shellcheck.bzl`), the check that refuses a new `time.Sleep` in an in-scope Envoy test file (`//.github/scripts:check_test_sleeps`), whole-tree Biome (`//.github/scripts:check_biome_tree`), the TypeScript tests' sleep rule (`//.github/scripts:check_biome_sleeps`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
+The Go formatting targets run `bazel/go/gofmt-check.sh` with Bazel's Go SDK formatter over the declared Go files of daemon, envoy, envoy infra, tools, the skill-scenario rig, the e2e library and the GitHub actions.
+The formatter is a Bazel input; the tests do not use the runner's `gofmt`.
 The code rules of `packages/envoy/internal/lint` run as `//packages/envoy:code_rules_vet` ([the code-rule vet](#the-code-rule-vet)).
 The test inventory is a whole-graph check in the `targets` job or a test leg.
 
@@ -91,7 +92,7 @@ go vet keys a package's vet result on the package's compile, which hashes only t
 Some analyzers also read the files the build leaves out (`pass.IgnoredFiles`), so a cache that held an earlier tree's results could pass a new finding in such a file.
 The tag sets share that one cache within the run, and `code-rules` runs through `go-vet-tool.sh`, as the darwin vet does, which keeps the multichecker's `-tags` flag out of each package's vet key (that script says why), so a package that two sets build alike is compiled and vetted once.
 
-The target is tagged `exclusive`: its go vet compiles several of the module's packages at once, the dispatch API's among them, as the darwin vet does, whose compiles held 11.5 GB at once in a test-x86_64 leg (`packages/envoy/BUILD.bazel`, `go_vet_darwin`).
+The target is tagged `exclusive-if-local`: its go vet compiles several of the module's packages at once, the dispatch API's among them, as the darwin vet does, whose compiles held 11.5 GB at once in a test-x86_64 leg (`packages/envoy/BUILD.bazel`, `go_vet_darwin`).
 So Bazel runs it alone, after the leg's other tests.
 
 ## Why every buildx step skips the builder's teardown

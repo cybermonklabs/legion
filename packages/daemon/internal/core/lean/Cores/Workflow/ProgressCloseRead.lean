@@ -213,6 +213,12 @@ theorem reads_agree {a b : List Task} (h : ViewsAgree a b) («from» «to» : St
     rw [hv.2.2.1]
   rw [this, visitReads_agree h]
 
+theorem attestationNamed_agree {a b : List Task} (h : ViewsAgree a b) (e : Attestation) :
+    attestationNamed b e = attestationNamed a e := by
+  obtain ⟨hfound, hv⟩ := h.find e.attester
+  apply attestationNamed_congr e hfound hv.1 hv.2.1
+  rw [implementationInputs_agree h, implementationInputs_congr_needs hv.2.2.1]
+
 /-- `containsAttestationHeads` reads of the tasks only their views. -/
 theorem containsAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (he : b.evidence = a.evidence)
     (t : Task) : containsAttestationHeads b t = containsAttestationHeads a t := by
@@ -221,8 +227,8 @@ theorem containsAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.t
   have hok : ∀ id, (Workflow.taskOf b.tasks id).2 = (Workflow.taskOf a.tasks id).2 := fun id => (h.find id).1
   have hph : ∀ id, (Workflow.taskOf b.tasks id).1.passedHead = (Workflow.taskOf a.tasks id).1.passedHead :=
     fun id => (h.find id).2.2.2.2.1
-  unfold containsAttestationHeads
-  simp only [Id.run, hI, hR, hok, hph, he]
+  unfold containsAttestationHeads heldAttestationHeads
+  simp only [Id.run, hI, hR, hok, hph, he, attestationNamed_agree h]
 
 /-- `neededAttestationHeads` reads of the tasks only their views. -/
 theorem neededAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (he : b.evidence = a.evidence)
@@ -233,7 +239,7 @@ theorem neededAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.tas
   have hph : ∀ id, (Workflow.taskOf b.tasks id).1.passedHead = (Workflow.taskOf a.tasks id).1.passedHead :=
     fun id => (h.find id).2.2.2.2.1
   unfold neededAttestationHeads
-  simp only [Id.run, hI, hR, hok, hph, he]
+  simp only [Id.run, hI, hR, hok, hph, he, attestationNamed_agree h]
 
 /-- `readInputs` reads the join and the heads at which the inputs were attested. -/
 theorem readInputs_congr {a b : State} {t : Task} (hj : joinInputs b.tasks t = joinInputs a.tasks t)
@@ -264,7 +270,7 @@ theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → �
 theorem joinInputs_congr {a b : List Task} {t : Task} (h1 : implementationInputs a t = implementationInputs b t)
     (h2 : ∀ id ∈ t.needs ++ implementationInputs b t, FoundAlike (Workflow.taskOf a id) (Workflow.taskOf b id)) :
     joinInputs a t = joinInputs b t := by
-  unfold joinInputs
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or]
   rw [h1]
   simp only [Id.run]
   congr 1
@@ -303,7 +309,7 @@ theorem joinInputs_ready {tasks : List Task} {t : Task}
     (h : ∀ id ∈ t.needs ++ implementationInputs tasks t, (Workflow.taskOf tasks id).2 = true ∧
       stepsPassed (Workflow.taskOf tasks id).1 = true ∧ (Workflow.taskOf tasks id).1.passedHead ≠ "") :
     (joinInputs tasks t).2 = true := by
-  unfold joinInputs
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or]
   simp only [Id.run]
   generalize t.needs ++ implementationInputs tasks t = L at h
   have key : ∀ (l : List String) (acc : List Input), (∀ id ∈ l, (Workflow.taskOf tasks id).2 = true ∧
@@ -371,7 +377,7 @@ theorem forIn_some_val {α R A : Type} (v : R) (f : α → Option R × A → Id 
 /-- Where the join of `t` is ready, each task it joins passed. -/
 theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
     ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
-  unfold joinInputs at hr
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or] at hr
   simp only [Id.run_bind] at hr
   revert hr
   generalize t.needs ++ implementationInputs tasks t = L

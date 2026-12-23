@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
 
@@ -287,8 +288,9 @@ func requireTerms(t *testing.T, report map[string]string, output string, names .
 
 // stagedGeneration is a generation the stage started, with the status its role-init reports, read
 // on a goroutine of its own, and ended, closed once that pipe has ended: role-init has reported
-// the shim's status and closed it, or is gone.
+// the shim's status and closed it, or is gone. t is the stage's, whose goroutine finish runs on.
 type stagedGeneration struct {
+	t       *testing.T
 	who     string
 	process *roleProcess
 	raw     []byte
@@ -296,17 +298,17 @@ type stagedGeneration struct {
 }
 
 // running reads process's status pipe from now on, whose stage lines are who.
-func running(who string, process *roleProcess) *stagedGeneration {
-	role := &stagedGeneration{who: who, process: process, ended: make(chan struct{})}
+func running(t *testing.T, who string, process *roleProcess) *stagedGeneration {
+	role := &stagedGeneration{t: t, who: who, process: process, ended: make(chan struct{})}
 	go func() { role.raw, _ = io.ReadAll(process.status); close(role.ended) }()
 	return role
 }
 
 // finish waits for role-init's end and prints its status (finishGeneration).
 func (r *stagedGeneration) finish() {
-	<-r.ended
+	testwait.Receive(r.t, r.who+"'s role-init to report its shim's status", r.ended)
 	_ = r.process.status.Close()
-	finishGeneration(r.who, r.process, r.raw)
+	finishGeneration(r.t, r.who, r.process, r.raw)
 }
 
 // pidfdWatch is a pidfd on each process a row watches, by its name: the process is gone once its
@@ -483,8 +485,9 @@ type microVMRecorder struct {
 // TestMicroVMRecorderHelper is the recorder: role B's shim and the stage's sentinel. It records
 // the name of every signal it gets, one a line, but SIGURG, which the Go runtime sends its own
 // threads, and SIGCHLD; SIGKILL, which no process can catch, reads as its end.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestMicroVMRecorderHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(microVMRecorderEnv)
 	if encoded == "" {
 		return
@@ -632,7 +635,7 @@ func (s *microVMStage) state() error {
 	if err != nil {
 		return err
 	}
-	b := running("stage-b", bProcess)
+	b := running(s.t, "stage-b", bProcess)
 	bReady, err := s.awaitReady("b", b.ended)
 	if err != nil {
 		return err
@@ -646,7 +649,7 @@ func (s *microVMStage) state() error {
 	if err != nil {
 		return err
 	}
-	a := running("stage", aProcess)
+	a := running(s.t, "stage", aProcess)
 	aReady, err := s.awaitReady("a", a.ended)
 	if err != nil {
 		return err
@@ -900,7 +903,15 @@ func (s *microVMStage) takeRoleA(roleInit int) heldRoleA {
 // startShim runs one generation of role over the stage's layout through role-init in microVM mode,
 // with argv its shim and env added to the stage's own environment.
 func (s *microVMStage) startShim(role string, generation uint64, argv, env []string) (*roleProcess, error) {
-	process, err := newRoleProcess(RoleInitConfig{RoleCover: s.cover, Role: role, Generation: generation, MicroVM: true, Argv: argv},
+	return s.startShimInPod(role, generation, argv, env, "")
+}
+
+// startShimInPod is startShim in a pod whose vwsd serves its admin socket in adminDir, "" in a
+// pod with no vwsd: the stage's cover with that directory (RoleCover.AdminDir).
+func (s *microVMStage) startShimInPod(role string, generation uint64, argv, env []string, adminDir string) (*roleProcess, error) {
+	cover := s.cover
+	cover.AdminDir = adminDir
+	process, err := newRoleProcess(RoleInitConfig{RoleCover: cover, Role: role, Generation: generation, MicroVM: true, Argv: argv},
 		append(os.Environ(), env...), os.Stdout, os.Stderr)
 	if err != nil {
 		return nil, err

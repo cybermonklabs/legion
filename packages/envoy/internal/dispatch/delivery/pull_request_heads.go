@@ -126,6 +126,11 @@ type PullRequestHead struct {
 	// attributionCheck is an event's attribution inputs, for the database-only recheck under
 	// the head row's publication lock. Other callers supply no check.
 	attributionCheck *headAttributionCheck
+	windowClaimKey   string
+	windowClaimRead  bool
+	// windowClaimInRepo is whether the read of the claim found the head branch in the pull
+	// request's own repository (headInOwnRepository), stored beside the claim.
+	windowClaimInRepo bool
 	// windowAttributionPending fences incomplete refreshes without changing checked_at's
 	// delivery reconcile semantics.
 	windowAttributionPending bool
@@ -136,6 +141,21 @@ type headAttributionCheck struct {
 	facts      attributionFacts
 	headRepo   string
 }
+
+const storeWindowClaim = `
+	with written as (
+		insert into merge_bot_pull_request_claims as claim (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select h.repo, h.number, h.head_sha, h.event_at, $3, $4
+		from pull_request_heads h where h.repo = $1 and h.number = $2 and h.state = 'open'
+			and h.head_sha = $5 and h.event_at is not distinct from $6::timestamptz
+		on conflict (repo, number) do update set
+			(head_sha, updated_at, body_issue_key, head_in_repo) =
+			(excluded.head_sha, excluded.updated_at, excluded.body_issue_key, excluded.head_in_repo)
+		where (claim.head_sha, claim.updated_at, claim.body_issue_key, claim.head_in_repo) is distinct from
+			(excluded.head_sha, excluded.updated_at, excluded.body_issue_key, excluded.head_in_repo)
+		returning 1
+	)
+	select pg_notify($7, '') from written`
 
 // PullRequestHeadState is the state a row stores for a pull request from GitHub's own word for
 // it: state is GitHub's `state` of the pull request, open or closed, and merged whether it
@@ -303,6 +323,13 @@ func markHeadNotStored(err error) error {
 // ci_read_sha, ci_gave_up_sha and ci_read_whole_sha are columns no process writes any more; no
 // write here names them, and a row keeps what an older build left in them.
 //
+// Every write, applied or refused by the event-time guard, ends the holds of its head commit:
+// right after the row's advisory lock, in its own transaction, it deletes the commit_pull_reads
+// rows of head.HeadSHA in head.Repo, the repository compared without case (endCommitPullReads).
+// The delete takes the rows of one pair before any owner lock this write takes, so two head writes
+// cannot each hold an owner lock while waiting on the other's rows. A refused write costs at most
+// one more ask of GitHub, and a transaction that fails rolls the delete back with the write.
+//
 // A merged pull request's merge commit is recorded as on its base branch, for good, as soon as
 // this row is written: GitHub completing the merge is itself the proof that the branch held
 // that commit, and branch_commits keeps a yes for good (branch.go). Nothing can prove it
@@ -446,6 +473,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, head.Repo, head.Number); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
+	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
+		return headWritten{}, markHeadNotStored(err)
+	}
 	repo, err := storedHeadSpelling(ctx, tx, head.Repo, head.Number)
 	if err != nil {
 		return headWritten{}, err
@@ -526,6 +556,12 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	written := headWritten{repo: head.Repo}
 	if applied {
+		if head.windowClaimRead {
+			if _, err := tx.Exec(ctx, storeWindowClaim, head.Repo, head.Number, head.windowClaimKey,
+				head.windowClaimInRepo, head.HeadSHA, head.EventAt, mergewindow.MergeWindowChannel); err != nil {
+				return headWritten{}, markHeadNotStored(err)
+			}
+		}
 		recordMove := records && !sameText(left, head.IssueKey)
 		if recordMove {
 			if _, err := claimEffect(ctx, tx, effectAttribution); err != nil {
@@ -1261,6 +1297,8 @@ type AttributedHead struct {
 	Number  int
 	HeadSHA string
 	HeadRef string
+	// InRepo is false when a claim or merge-window read found the head outside Repo.
+	InRepo bool
 	// Open is whether the pull request is open; a merged one's head is its final head.
 	Open            bool
 	CheckedAt       *time.Time
@@ -1275,6 +1313,14 @@ type AttributedHead struct {
 	// results read of a check that names the repository its CI runs in (`ci_repo`) reads, and
 	// among the rows on a check's branches.
 	MergeRank int
+}
+
+// ApplicabilityBranch is the branch a check can name in the pull request's repository.
+func (head AttributedHead) ApplicabilityBranch() string {
+	if !head.InRepo {
+		return ""
+	}
+	return head.HeadRef
 }
 
 // MergeTime is one merged pull request row as a read that orders merged pull requests by when
@@ -1823,7 +1869,8 @@ func (a HeadAnswers) args() []any {
 // the pull request's writes keep current.
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule,
-		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank from (
+		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank,
+		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at, pull_repo)
 			repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule
 		from (
@@ -1898,7 +1945,7 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 	for rows.Next() {
 		var head AttributedHead
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank); err != nil {
+			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)
@@ -2573,13 +2620,14 @@ func commitReadRefusedForGood(err error) bool {
 // are text any account that can open one writes, this row is written for any author and any
 // repository the App watches, and an attributed row is exactly what a `before_merge` result's
 // commit stands at (HeadAttributedTo), which is the reviewer's approval condition. So a pull
-// request whose first source that names an issue names none that resolves here attributes
-// nobody, rather than an issue a weaker source mentions; and neither does a pull request whose
-// head is not in this repository, since on a public repository anyone may open one from a fork at
-// any commit of their choosing — including an earlier one that already carries a recorded pass —
-// and title it after an issue, which would make that commit a basis the recorded pass stands at
-// again. Either way the row is still written, since the reconcile and the head itself are wanted
-// either way, but with no issue and the source "none".
+// request whose link or trailer names no issue that resolves here attributes nobody, rather than
+// an issue a weaker source mentions, and a branch's or a mention's key of another issue names
+// nothing; and neither does a pull request whose head is not in this repository, since on a
+// public repository anyone may open one from a fork at any commit of their choosing — including
+// an earlier one that already carries a recorded pass — and title it after an issue, which would
+// make that commit a basis the recorded pass stands at again. Either way the row is still written,
+// since the reconcile and the head itself are wanted either way, but with no issue and the source
+// "none".
 //
 // The head is tested before any candidate is taken, since a fork's head attributes nobody
 // whatever the title names. The verdict, the issue, its source and the reason, comes from the two
@@ -2652,10 +2700,11 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 
 // attributeHead reads the commit messages when their trailers can still decide: no source above
 // commit trailers has named an issue, even when title or body prose already mentions one. The
-// read costs one GitHub call per page of 100 commits. Links, a cited issue, the branch or a body
-// trailer end the walk without that read, even when they credit nobody. A pull request whose
-// head is not this repository's is not read at all: it attributes nobody whatever its commits
-// say, which is headAttribution's own ownHead and not a second test here.
+// read costs one GitHub call per page of 100 commits. A link or a body trailer ends the walk
+// without that read, even where it credits nobody, and so do a cited issue and the branch that
+// name an issue of the pull request's repository. A pull request whose head is not this
+// repository's is not read at all: it attributes nobody whatever its commits say, which is
+// headAttribution's own ownHead and not a second test here.
 //
 // A commit read GitHub refuses answers nobody with source "none", incomplete and marked as
 // refused so leaveUnreadIfOvertaken applies the same rule, and marked as unanswered where GitHub
@@ -2782,8 +2831,8 @@ func parentRepositoryOf(payload pullRequestPayload, repoFull, forkParent string)
 }
 
 // readThroughRowKey is the key ReadCommitPulls stores payload's pull request under and the read_via
-// it gives the row, or skip for a pull request it stores nowhere, or the rate limit that stops the
-// read. A pull request whose head branch lives in repoFull and whose repository is another
+// it gives the row, or skip for a pull request it stores nowhere. A pull request whose head
+// branch lives in repoFull and whose repository is another
 // (crossRepositoryBase) is a parent's only where that repository is the one GitHub names as
 // repoFull's parent, which forkParent reads once a read (parentRepositoryOf): a parent's pull
 // request of a repository whose events do not reach Dispatch (installedForEvents) is keyed under
@@ -2793,12 +2842,9 @@ func parentRepositoryOf(payload pullRequestPayload, repoFull, forkParent string)
 // parent's pull request whose name does not split and one of an installed parent included, is
 // keyed under repoFull with none.
 //
-// A rate limit on the read of repoFull's parent or on the installation lookup is returned, as
-// githubapp.AsRateLimit names it, and stops the read: its caller answers the rows attributed
-// before it with it, so a results read fails its claim rather than completing it, and asks
-// nothing more of GitHub while the limit holds. Any other failure of either skips this one pull
-// request, logged at WARN, and the read goes on with the rest; the next read of the commit asks
-// again. Every answer it skips it logs.
+// A rate limit stops the read. Other lookup errors skip the row but make the discovery
+// incomplete so it cannot complete its claim. An unreadable repository is skipped without
+// failing discovery, as it is when the App cannot see that repository.
 func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pullRequestPayload, repoFull string, forkParent func(context.Context) (string, error)) (key, readVia string, skip bool, err error) {
 	base := crossRepositoryBase(payload, repoFull)
 	if base == "" {
@@ -2806,12 +2852,11 @@ func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pu
 	}
 	parentOfFork, err := forkParent(ctx)
 	if err != nil {
-		if _, limited := githubapp.AsRateLimit(err); limited {
-			return "", "", false, fmt.Errorf("read the parent of %s, which %s#%d may be a pull request of: %w", repoFull, base, payload.Number, err)
+		if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+			return "", "", true, nil
 		}
-		slog.Warn("dispatch delivery: read the parent of a repository a commit's pull request may be of",
-			"repo", repoFull, "number", payload.Number, "base_repo", base, "error", err)
-		return "", "", true, nil
+		_, limited := githubapp.AsRateLimit(err)
+		return "", "", !limited, fmt.Errorf("read the parent of %s, which %s#%d may be a pull request of: %w", repoFull, base, payload.Number, err)
 	}
 	parent := parentRepositoryOf(payload, repoFull, parentOfFork)
 	if parent == "" {
@@ -2825,12 +2870,11 @@ func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pu
 	}
 	installed, err := installedForEvents(ctx, client, parentOwner, parentName)
 	if err != nil {
-		if _, limited := githubapp.AsRateLimit(err); limited {
-			return "", "", false, fmt.Errorf("read whether the App is installed on %s, the repository of %s#%d: %w", parent, parent, payload.Number, err)
+		if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+			return "", "", true, nil
 		}
-		slog.Warn("dispatch delivery: check whether the App is installed on a parent's repository",
-			"repo", parent, "number", payload.Number, "error", err)
-		return "", "", true, nil
+		_, limited := githubapp.AsRateLimit(err)
+		return "", "", !limited, fmt.Errorf("read whether the App is installed on %s, the repository of %s#%d: %w", parent, parent, payload.Number, err)
 	}
 	if installed {
 		return repoFull, "", false, nil
@@ -3150,8 +3194,13 @@ func (a *Attributor) readPullRequestHead(
 	}
 	facts := heldFacts(heldTo, repoFull, payload)
 	facts.CommitMessages = attributed.messages
+	head := headRow(repoFull, "", payload, attributed, checkedAt)
+	if head.State == "open" && a.readsMergeBotClaims(repoFull) {
+		head.windowClaimKey, head.windowClaimRead = dispatchClaimKey(payload.Body), true
+		head.windowClaimInRepo = headInOwnRepository(repoFull, headRepositoryOf(payload, repoFull))
+	}
 	return headRead{
-		head:                 headRow(repoFull, "", payload, attributed, checkedAt),
+		head:                 head,
 		facts:                facts,
 		headRepo:             heldHeadRepository(payload, heldTo, repoFull),
 		readVia:              readVia,
@@ -3215,15 +3264,13 @@ func RepositoryUnreadable(err error) bool {
 // for a writer (api/results_comparison.go's readThroughHead), or ReadCommitPulls alone for a
 // read-only caller, passing the answer to the rest of its own request (HeadAnswers.Add).
 //
-// atHead is the difference between the two answers GitHub gives about a commit no pull request
-// of Dispatch's heads. GitHub naming nothing leaves the question wide open — the pull request
-// may open at that commit a moment later, which is the whole of what this read repairs — while
-// GitHub naming a pull request whose head is another commit has answered it for now: the commit
-// is behind that pull request, and only a pull request opened later can put a head back on it.
-// So the read-time caller holds the pair off for CommitPullSettledFor on that answer rather
-// than asking again every CommitPullReadStaleAfter (delivery.CommitPullReads.Settle). The rows
-// written say nothing of it on their own: the row of a pull request whose head has moved on is
-// written at the head it has now, not at the commit that was asked about.
+// atHead reports whether a retained pull request heads the commit. If no retained
+// row heads the commit, the results reader may hold the read until a head is stored
+// where it hears the events that write that head, bounded by CommitPullHeldMost.
+// Otherwise it settles for CommitPullSettledFor only if it stored a row; an empty
+// answer holds only for the claim's span.
+// The rows written say nothing of it on their own: the row of a pull request whose head has
+// moved on is written at the head it has now, not at the commit that was asked about.
 //
 // An attribution that fails part-way leaves the rows attributed before it written, as it always
 // has, and answers its error. A write that fails stops the store and answers its error; by then
@@ -3248,14 +3295,16 @@ func (a *Attributor) ReadThroughCommitPulls(
 
 // CommitPulls is what one read of GitHub found for one commit (Attributor.ReadCommitPulls): the
 // head row each pull request GitHub named would be written as, in the order GitHub named them,
-// and whether any of them has the commit as its head (AtHead), of the pull requests it keeps (it
-// keeps no pull request of another fork of the parent, readThroughRowKey). A writer's read stores
-// it (StoreCommitPulls). A read-only caller's read passes it to the rest of its own request instead
-// (HeadAnswers.Add), whose reads of the results path lay it on the stored rows
+// whether any pull request it keeps has the commit as its head (AtHead; see readThroughRowKey),
+// and whether GitHub named any pull request whose base repository is missing or differs from the
+// repository read (OtherBase), even if it keeps no row for that pull request. A writer's read
+// stores the rows (StoreCommitPulls). A read-only caller's read passes them to the rest of its own
+// request (HeadAnswers.Add), whose reads of the results path lay them on the stored rows
 // (Branches.ApplyCommitOnBranch among them), so both reads answer alike.
 type CommitPulls struct {
-	Heads  []PullRequestHead
-	AtHead bool
+	Heads     []PullRequestHead
+	AtHead    bool
+	OtherBase bool
 	// stamped carries only the checked marker of an unreadable existing row, not a new merge.
 	stamped bool
 }
@@ -3289,9 +3338,9 @@ type CommitPulls struct {
 // and the read-through keys the answer under repoFull as before. Each such answer costs one
 // installation lookup (installedForEvents), which nothing caches. A rate limit on that lookup, or
 // on the read of repoFull's parent, answers the rows attributed before it with the limit, as a
-// failed attribution does; any other failure of either leaves that one pull request unstored and
-// the read goes on. A pull request of that shape whose base is any other repository is another
-// fork's, which anyone can open on any branch of repoFull: it is stored nowhere
+// failed attribution does. Other lookup errors leave that pull request unstored and make the
+// discovery incomplete, while the read goes on. A pull request of that shape whose base is any
+// other repository is another fork's: it is stored nowhere
 // (readThroughRowKey). Its reads wait between their tries on the Attributor's page clock
 // (readGitHubPage, Attributor.WithPageWaits): the results routes, its callers, pass none.
 //
@@ -3310,6 +3359,7 @@ func (a *Attributor) ReadCommitPulls(
 		return CommitPulls{}, err
 	}
 	var pulls CommitPulls
+	var parentLookupErr error
 	// parentOfRepo is the repository GitHub names as repoFull's parent, read once the first answer
 	// that may be a parent's pull request asks for it (readThroughRowKey). A failed read keeps no
 	// answer: a rate limit stops the read, and any other failure lets the next such answer ask again.
@@ -3326,9 +3376,17 @@ func (a *Attributor) ReadCommitPulls(
 		return parentOfRepo, nil
 	}
 	for _, payload := range payloads {
+		if base := payload.Base.Repo.FullName; base == "" || !strings.EqualFold(base, repoFull) {
+			pulls.OtherBase = true
+		}
 		key, readVia, skip, err := readThroughRowKey(ctx, client, payload, repoFull, forkParent)
 		if err != nil {
-			return pulls, err
+			if !skip {
+				return pulls, err
+			}
+			if parentLookupErr == nil {
+				parentLookupErr = err
+			}
 		}
 		if skip {
 			continue
@@ -3349,7 +3407,7 @@ func (a *Attributor) ReadCommitPulls(
 		}
 		pulls.Heads = append(pulls.Heads, head)
 	}
-	return pulls, nil
+	return pulls, parentLookupErr
 }
 
 // StoreCommitPulls is the store half of ReadThroughCommitPulls: it writes each head row pulls
@@ -3499,6 +3557,13 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		check = &headAttributionCheck{attributor: in.attributor, facts: facts, headRepo: headRepo}
 	}
 	before, reopened := envelopeHeadMove(payload)
+	// An envelope that names no head repository cannot say whether the claim is a fork's, so it
+	// leaves the claim unread for the window's read of the pull request.
+	var claim string
+	claimRead := state == "open" && payload["body_truncated"] != "true" && headRepo != "" && in.attributor.readsMergeBotClaims(repoFull)
+	if claimRead {
+		claim = dispatchClaimKey(facts.Body)
+	}
 	return attributed.messages, UpsertPullRequestHead(ctx, in.pool, in.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		BaseRef: payload["base_ref"], State: state,
@@ -3507,6 +3572,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check,
+		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
 	})
 }
 

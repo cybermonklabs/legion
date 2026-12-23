@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -22,11 +23,14 @@ const (
 	botBaseSHA = "base00000000000000000000000000000000000a"
 )
 
-var botRequired = []string{mergebot.CIOKCheck, "pr-title", "legion-verdict", mergewindow.BotCheckRunName}
+var botRequired = []string{mergebot.CIOKCheck, "pr-title", "legion-verdict", checknames.MergeBotCheck}
 
 // botPassAt is the time of the window pass these tests judge.
 var botPassAt = time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
 
+// readyPull is #number at place on the board, ready at its head: approved there, mergeable, and
+// each of its checks a success, a run of GitHub Actions (actionsApp), the App the rules after the
+// cutover take ci-ok and pr-title from alone (cutOverRules).
 func readyPull(number, place int) mergewindow.PullRequest {
 	head := botHead(number)
 	priority := 2
@@ -39,6 +43,8 @@ func readyPull(number, place int) mergewindow.PullRequest {
 		PassedChecks:     []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
 		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
 		Mergeable:        mergewindow.MergeableYes,
+		CheckRuns: []mergewindow.CheckRun{{Name: mergebot.CIOKCheck, Conclusion: "success", App: actionsApp}, {Name: "pr-title", Conclusion: "success", App: actionsApp},
+			{Name: "private-names", Conclusion: "success", App: actionsApp}, {Name: "legion-verdict", Conclusion: "success", App: actionsApp}},
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: own.Issue,
 			Project: own.Project, Priority: &priority, BoardRank: own.Board,
 			Ranked: deliveryrank.Ranked{Own: own, Effective: own}},
@@ -118,8 +124,8 @@ func leftOutText(rows []mergebot.LeftOut) string {
 		if r.Rank.Priority != nil {
 			priority = fmt.Sprint(*r.Rank.Priority)
 		}
-		lines = append(lines, fmt.Sprintf("  #%d %s check=%q behind=%d fact=%q rank={known=%t issue=%s P%s board=%s ranked=%+v}",
-			r.Number, r.Reason, r.Check, r.Behind, r.Fact, r.Rank.Known, r.Rank.IssueKey, priority, r.Rank.BoardRank, r.Rank.Ranked))
+		lines = append(lines, fmt.Sprintf("  #%d %s own_readiness=%q check=%q behind=%d fact=%q rank={known=%t issue=%s P%s board=%s ranked=%+v}",
+			r.Number, r.Reason, r.OwnReadiness, r.Check, r.Behind, r.Fact, r.Rank.Known, r.Rank.IssueKey, priority, r.Rank.BoardRank, r.Rank.Ranked))
 	}
 	return strings.Join(lines, "\n")
 }

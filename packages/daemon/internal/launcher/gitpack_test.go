@@ -255,7 +255,7 @@ const waitForever = "end=$((SECONDS + 60)); while [ \"$SECONDS\" -lt \"$end\" ];
 // standInBound ends the bounds of a sweep's packs where the row says (end), at a fact of the
 // pack's run, rather than at a time a loaded machine can reach before the stand-in has made its
 // files: each bound the sweep asks for (gitLockSweep.expire) is a testwait.StandInDeadline that
-// passes at end, as the deadline it stands in for passes (docs/testing.md). A bound asked for after
+// passes at end, as the deadline it stands in for passes (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md). A bound asked for after
 // end has passed already.
 type standInBound struct {
 	ended chan struct{}
@@ -306,8 +306,8 @@ func startPass(t *testing.T, s *gitLockSweep, ctx context.Context, first bool, b
 		}
 		select {
 		case <-p.done:
-		case <-time.After(cleanupBeforeDeadline(t)):
-			t.Errorf("the sweep's pass did not return, to 10 s before the test binary's deadline")
+		case <-time.After(cleanupBound(t)):
+			t.Errorf("the sweep's pass did not return before its testwait bound expired")
 		}
 	})
 	return p
@@ -579,9 +579,9 @@ func TestRefPack(t *testing.T) {
 			bound.end()
 			cancel()
 			if done == nil {
-				done = <-served
+				done = testwait.Receive(t, "serve's return after its first pass", served)
 			}
-			<-done
+			testwait.Receive(t, "the sweep's ticker to return", done)
 		})
 		awaitFile(t, ready)
 		bound.end()
@@ -1201,7 +1201,7 @@ func TestRefPackThatCouldNotStartCountsAsFailed(t *testing.T) {
 		s.interval, s.firstBound, s.git = time.Hour, 0, git
 		ctx, cancel := context.WithCancel(context.Background())
 		done := s.serve(ctx)
-		t.Cleanup(func() { cancel(); <-done })
+		t.Cleanup(func() { cancel(); testwait.Receive(t, "the sweep's ticker to return", done) })
 		requireNoStart(t, started, log)
 		requireLine(t, log, fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q did not start: %q", s.ws.Clone, "the first pass's bound of 0s ended before it"))
 		s.mu.Lock()

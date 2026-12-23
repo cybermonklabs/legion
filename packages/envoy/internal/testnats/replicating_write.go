@@ -217,7 +217,7 @@ func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) fun
 	// readWait for its answer, so one that draws none is sent again, until the end of a wait on a
 	// server's own fact (until, testDeadline). A hold whose wait reaches that end is released by the
 	// cleanup registered above.
-	until(t, boundOf(t), fmt.Sprintf("the leader of %s to hold the write of %s in process (a probe answered 10164)", stream, subject), func() (error, bool) {
+	untilErr(t, boundOf(t), fmt.Sprintf("the leader of %s to hold the write of %s in process (a probe answered 10164)", stream, subject), func() (error, bool) {
 		if !leads() {
 			t.Fatalf("%s", moved(fmt.Sprintf("member %s stopped leading it before it held the write in process (%s)", info.Cluster.Leader, c.leaderChange(group, term))))
 		}

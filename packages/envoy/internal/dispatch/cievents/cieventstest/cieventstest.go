@@ -340,7 +340,7 @@ func (w *Writer) raw(event, repo, action string, body map[string]any) cievents.R
 	envelope := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{
 		Event: event, Delivery: fmt.Sprintf("cieventstest-%s-%d-%d", event, time.Now().UnixNano(), seq), Body: body,
 	}, encoded)
-	envelope.Topic = cievents.CICopySubject(owner, name, event, action)
+	envelope.Topic = contracts.GithubCICopySubject(owner, name, event, action)
 	data, err := json.Marshal(envelope)
 	if err != nil {
 		w.t.Fatalf("cieventstest: encode the %s envelope: %v", event, err)

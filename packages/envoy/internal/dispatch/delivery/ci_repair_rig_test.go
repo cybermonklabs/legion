@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // The CI repair's rig: the CI intake's rig (newCIRig) with the repair step over it, as production
@@ -68,23 +67,32 @@ func (c *repairClock) set(at time.Time) {
 
 type repairRig struct {
 	*ciRig
-	gh        *githubtest.Counter
-	step      *cievents.RepairStep
-	publisher *lanerepair.Publisher
-	clock     *repairClock
-	stepLogs  *lockedBuffer
-	mu        sync.Mutex
-	answers   map[string]gitHubAnswer
-	noInstall bool
-	calls     []githubrate.Call
+	gh           *githubtest.Counter
+	step         *cievents.RepairStep
+	publisher    *lanerepair.Publisher
+	clock        *repairClock
+	stepLogs     *lockedBuffer
+	mu           sync.Mutex
+	answers      map[string]gitHubAnswer
+	noInstall    bool
+	calls        []githubrate.Call
+	beforeAnswer func(string)
+	statusReads  []statusRead
 }
 
-// newRepairRig is a repair rig whose intake is not started: the test starts it (start). A stand-in
-// consumer holds every message of the interest-retained stream, so a test reads back what the
-// intake has acknowledged: a delivery's publish time, and the repair's messages.
-func newRepairRig(t *testing.T) *repairRig {
+type statusRead struct {
+	Owner, Repo, SHA, Context string
+}
+
+func (rig *repairRig) readStatuses() []statusRead {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	return append([]statusRead(nil), rig.statusReads...)
+}
+
+func newRepairRigWithOptions(t *testing.T, options ciRigOptions) *repairRig {
 	t.Helper()
-	rig := &repairRig{ciRig: newCIRig(t, cievents.Default(), ciRigOptions{}), answers: map[string]gitHubAnswer{},
+	rig := &repairRig{ciRig: newCIRig(t, cievents.Default(), options), answers: map[string]gitHubAnswer{},
 		stepLogs: &lockedBuffer{}, clock: &repairClock{now: time.Now().UTC()}}
 	rig.standIn()
 	mux := http.NewServeMux()
@@ -124,21 +132,12 @@ func newRepairRig(t *testing.T) *repairRig {
 	}
 	t.Cleanup(func() { bustest.Close(t, busClient) })
 	rig.publisher = &lanerepair.Publisher{GitHub: client, Bus: busClient, Readers: cievents.Readers(), Now: rig.clock.Now}
-	rig.step = rig.newStep(rig.metrics)
+	rig.step = rig.newStep()
 	return rig
 }
 
-// newStep is a repair step over the rig, with production's waits, logging to the rig's step log and
-// keeping its gauge on registry.
-func (rig *repairRig) newStep(registry *metrics.Registry) *cievents.RepairStep {
-	return rig.stepWith(cievents.DefaultWaits, registry)
-}
-
-// stepWith is newStep with waits in place of production's.
-func (rig *repairRig) stepWith(waits cievents.Waits, registry *metrics.Registry) *cievents.RepairStep {
-	step := cievents.NewRepairStep(rig.pool, rig.publisher, waits, slog.New(slog.NewJSONHandler(rig.stepLogs, nil)), registry)
-	step.Now = rig.clock.Now
-	return step
+func (rig *repairRig) newStep() *cievents.RepairStep {
+	return cievents.NewRepairStep(rig.pool, rig.publisher, slog.New(slog.NewJSONHandler(rig.stepLogs, nil)))
 }
 
 // answer serves the answer the test set for the request: by "<METHOD> <path>", a listing page by
@@ -152,11 +151,20 @@ func (rig *repairRig) answer(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var request struct {
 			Variables struct {
+				Owner   string `json:"owner"`
+				Repo    string `json:"name"`
+				SHA     string `json:"oid"`
 				Context string `json:"context"`
 			} `json:"variables"`
 		}
 		_ = json.Unmarshal(body, &request)
+		rig.mu.Lock()
+		rig.statusReads = append(rig.statusReads, statusRead(request.Variables))
+		rig.mu.Unlock()
 		key = "graphql " + request.Variables.Context
+	}
+	if rig.beforeAnswer != nil {
+		rig.beforeAnswer(key)
 	}
 	rig.mu.Lock()
 	a, ok := rig.answers[key]

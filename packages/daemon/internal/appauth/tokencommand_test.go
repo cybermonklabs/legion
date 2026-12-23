@@ -825,9 +825,9 @@ func TestTokenModeAnInstalledOwnersCallerBackAfterTheRunFinishedGetsItsRelease(t
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the token_command's run to end", run.done)
-	// The caller comes back under no deadline but the test binary's: a deadline of its own that
-	// passed while a loaded machine held the caller before it asked would meet the run's end in
-	// one select, which may answer either.
+	// The caller comes back under testwait.Remaining: a short deadline of its own that passed while
+	// a loaded machine held the caller before it asked would meet the run's end in one select, which
+	// may answer either.
 	later, cancelLater := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancelLater()
 	owners, err := tokens.InstalledOwners(later, Implement)
@@ -1303,5 +1303,15 @@ func TestTokenModeAReadOnlyReleaseDoesNotStandInForAWriteRequest(t *testing.T) {
 	want := []string{"acme|1", "acme|"}
 	if got := broker.runs(t); !slices.Equal(got, want) {
 		t.Fatalf("command runs = %q, want %q", got, want)
+	}
+}
+
+func TestTokenModeAnEnrollmentPendingLimitIsTransient(t *testing.T) {
+	tokens := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "1", TokenCommand: "echo 'broker: too many pending requests (PENDING_REQUEST_LIMIT)' >&2; exit 1"}}, Options{})
+	defer tokens.Close()
+	var transient *TransientError
+	_, err := tokens.Token(t.Context(), Implement, "acme")
+	if !errors.As(err, &transient) || !errors.Is(err, ErrApprovalPending) || !Pending(err) {
+		t.Fatalf("Token on PENDING_REQUEST_LIMIT = %v, want a transient approval wait", err)
 	}
 }

@@ -4,8 +4,7 @@
 // compile. The rebuild runs only past maxUpdateItems, a constant 1 << 20 items, so the history this
 // test builds cannot be smaller. The test starts no goroutine of its own: the refusal and the
 // rebuild run on its goroutine. The rebuild's concurrent paths stay under the detector in the
-// parallel tests of upload_rebuild_test.go. docs_norace_test, a plain build (BUILD.bazel), runs it
-// at full size.
+// parallel tests of upload_rebuild_test.go. docs_norace_rebuild_test runs it at full size.
 
 package docs
 
@@ -36,10 +35,9 @@ import (
 // its anchor mark and its margin record, the kept paragraph keeps its block id, every version stays,
 // the upload's version stands at the rebuilt head, and the replaced history's client is stored as
 // retired, outside the document.
+//
+//nolint:paralleltest // it holds a history of a million items, and run with the other tests of upload_rebuild_test.go, no race detector, it peaked at 535 MiB resident, and at 1.6 GiB under the race detector (a build Job).
 func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
-	// Not parallel: it holds a history of a million items, and run with the other tests of
-	// upload_rebuild_test.go, no race detector, it peaked at 535 MiB resident, and at 1.6 GiB under
-	// the race detector (a build Job).
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	ctx := context.Background()

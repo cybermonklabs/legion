@@ -436,6 +436,9 @@ func SearchMergedPullRequests(ctx context.Context, waits pageClock, client *gith
 // searches at once -- the same reasoning as reconcile.go's reconcilePartialConcurrency: enough to
 // meaningfully parallelize an App installed on several accounts without treating one reconcile
 // pass as free to hammer GitHub as hard as it can.
+// This bounds the search workers, not HTTP concurrency: the client's bulk GraphQL lane shares
+// four connections across installations. A page that cannot take its slot inside the client's
+// 20-second wait or the caller's earlier deadline returns a slot error without sending.
 const installationSearchConcurrency = 8
 
 // SearchMergedPullRequestsAcrossInstallation finds every pull request merged in [since, until)
@@ -691,10 +694,10 @@ func fetchSearchPage(ctx context.Context, waits pageClock, client *githubapp.Cli
 	}
 	body, status, header, err := queryGitHubPage(ctx, waits, client, token, searchPullRequestsQuery, variables)
 	if err != nil {
-		return searchPage{}, fmt.Errorf("page after %q (%s): %w", after, pageAttemptsNote(), err)
+		return searchPage{}, fmt.Errorf("page after %q: %w", after, err)
 	}
 	if err := githubapp.CheckResponse(status, header, body); err != nil {
-		return searchPage{}, fmt.Errorf("page after %q (%s): %w", after, pageAttemptsNote(), err)
+		return searchPage{}, fmt.Errorf("page after %q: %w", after, err)
 	}
 	var response searchPullRequestsResponse
 	if err := json.Unmarshal(body, &response); err != nil {

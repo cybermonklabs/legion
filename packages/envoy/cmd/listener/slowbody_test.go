@@ -43,6 +43,8 @@ func (p *slowBodyPublisher) PublishEachWithin(_ context.Context, e contracts.Env
 	return nil
 }
 
+func (p *slowBodyPublisher) MaxPayload(context.Context) (int64, bool) { return 0, false }
+
 type noCI struct{}
 
 func (noCI) Record(context.Context, contracts.CIObservation) error                   { return nil }
@@ -194,8 +196,9 @@ func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *tes
 
 // A GitHub sender that goes away partway through its body fails the read, and the failure is
 // logged with what the delivery was and how far its body got.
+//
+//nolint:paralleltest // it swaps the log package's output (log.SetOutput).
 func TestAGitHubBodyReadFailureIsLogged(t *testing.T) {
-	// Not parallel: it swaps the log package's output (log.SetOutput).
 	logged := &lockedBuffer{}
 	previous := log.Writer()
 	log.SetOutput(logged)

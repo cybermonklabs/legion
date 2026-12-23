@@ -11,7 +11,8 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 // the before window alone, and `no-before` the after window alone; `read-fails` holds an error
 // answer of the RUM read and no log lines; `no-build` holds two Rewrite actions that name no build;
 // `nothing-read` holds a whole RUM answer with no action and no log line, as a project or an
-// environment that holds no Dispatch answers.
+// environment that holds no Dispatch answers; `queued` holds `ready`'s after window of runs, each
+// record carrying its queue time, as the build that writes it does.
 
 const script = fileURLToPath(new URL("../acceptance/model-aid-timing.sh", import.meta.url));
 const fixtures = fileURLToPath(new URL("../acceptance/model-aid-timing.fixture", import.meta.url));
@@ -67,8 +68,8 @@ test(
     expect(await timing("server", "ready", { aid: "rewrite" })).toEqual({
       code: 0,
       lines: [
-        `rewrite before ${SERVER.before}: failed 1, rewritten 3; failed share 25%; first_text_ms p50 62100 p90 63800 (the largest: 3 values); whole_ms p50 62100 p90 63800 (the largest: 3 values); refined_ms none`,
-        `rewrite after ${SERVER.after}: failed 1, not_applied 1, rewritten 10; failed share 16.7%; first_text_ms p50 3300 p90 6600; whole_ms p50 3300 p90 6600; refined_ms p50 34000 p90 52000 (the largest: 4 values)`,
+        `rewrite before ${SERVER.before}: failed 1, rewritten 3; failed share 25%; first_text_ms p50 62100 p90 63800 (the largest: 3 values); whole_ms p50 62100 p90 63800 (the largest: 3 values); refined_ms none; queued: not recorded`,
+        `rewrite after ${SERVER.after}: failed 1, not_applied 1, rewritten 10; failed share 16.7%; first_text_ms p50 3300 p90 6600; whole_ms p50 3300 p90 6600; refined_ms p50 34000 p90 52000 (the largest: 4 values); queued: not recorded`,
         "rewrite: the after window is ready: 10 shown of the 10 it needs",
       ],
     });
@@ -87,10 +88,25 @@ test(
     const server = await timing("server", "failed-fastest", { aid: "rewrite" });
     expect(server.code).toBe(0);
     expect(server.lines[1]).toBe(
-      `rewrite after ${SERVER.after}: failed 6, not_applied 1, rewritten 10; failed share 41.2%; first_text_ms p50 3300 p90 6600; whole_ms p50 3300 p90 6600; refined_ms p50 34000 p90 52000 (the largest: 4 values)`
+      `rewrite after ${SERVER.after}: failed 6, not_applied 1, rewritten 10; failed share 41.2%; first_text_ms p50 3300 p90 6600; whole_ms p50 3300 p90 6600; refined_ms p50 34000 p90 52000 (the largest: 4 values); queued: not recorded`
     );
   },
   rowLimit("short", "short")
+);
+
+test(
+  "MT2b: a build whose records carry the queue time prints its p50 and p90 over every run and how many waited",
+  async () => {
+    expect(await timing("server", "queued", { aid: "rewrite", before: "none" })).toEqual({
+      code: 0,
+      lines: [
+        "rewrite before: none (BEFORE_BUILD is none: no build before the after window records this measure)",
+        `rewrite after ${SERVER.after}: failed 1, not_applied 1, rewritten 10; failed share 16.7%; first_text_ms p50 3300 p90 6600; whole_ms p50 3300 p90 6600; refined_ms p50 34000 p90 52000 (the largest: 4 values); queued_ms p50 0 p90 1200, waited in 2 of 12 runs`,
+        "rewrite: the after window is ready: 10 shown of the 10 it needs",
+      ],
+    });
+  },
+  rowLimit("short")
 );
 
 test(
@@ -151,7 +167,7 @@ test(
     expect(await timing("server", "ready", { aid: "rewrite", before: typo.server })).toEqual({
       code: 2,
       lines: [
-        `rewrite before ${typo.server}: no record; failed share none; first_text_ms none; whole_ms none; refined_ms none`,
+        `rewrite before ${typo.server}: no record; failed share none; first_text_ms none; whole_ms none; refined_ms none; queued: not recorded`,
         `UNKNOWN: the before window of rewrite holds no record of ${typo.server} among the 16 read; check BEFORE_BUILD`,
       ],
     });

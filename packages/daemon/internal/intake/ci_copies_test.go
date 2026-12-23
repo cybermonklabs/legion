@@ -5,21 +5,21 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/subjectforms"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The GitHub consumer the daemon opens for the repositories it hears takes, on a real hub, every
-// subject Envoy's goldens publish for those repositories (packages/contracts/fixtures/
-// github-envelopes, which Envoy's golden test writes from its webhook fixtures), and none of the
-// copies Envoy's listener publishes of a CI delivery under the ci kind, ci.<event>.<action>. The
-// copies are stored first, so a filter that took one would hand it over ahead of the goldens.
+// The durable hears webhook subjects from Envoy's fixtures and cipher's Event Streams, without
+// reading raw CI copies. Copies are stored first so an overbroad filter hands one over before
+// the normal backlog.
 func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 	t.Parallel()
 	goldens, err := filepath.Glob(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "*.json"))
@@ -51,13 +51,14 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Repositories = repositories
-	if _, err := OpenConsumers(t.Context(), js, countedFixturePool(migratedPool(t)), spec); err != nil {
+	if _, err := OpenConsumers(t.Context(), js, testpg.ForProject(migratedPool(t)), spec); err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	for _, repository := range repositories {
 		for _, kind := range []string{"workflow_job.completed", "workflow_run.requested", "check_run.created", "check_suite.completed", "status.success", "merge_group.checks_requested", "pull_request.enqueued"} {
 			publish(t, js, GitHubRepositoryPrefix(repository)+".ci."+kind, []byte(`{}`))
 		}
+		wanted = append(wanted, GitHubRepositoryPrefix(repository)+".stream.7.read")
 	}
 	for _, subject := range wanted {
 		publish(t, js, subject, []byte(`{}`))
@@ -76,27 +77,34 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 		heard = append(heard, msg.Subject())
 	}
 	if !slices.Equal(heard, wanted) {
-		t.Fatalf("the GitHub consumer of %v handed over %q, want every golden subject but no CI copy, in order: %q", repositories, heard, wanted)
+		t.Fatalf("the GitHub consumer of %v handed over %q, want webhook and Event Streams subjects but no CI copy, in order: %q", repositories, heard, wanted)
 	}
 	if info := consumerInfo(t, stream, githubConsumerName(spec.Project)); info.NumPending != 0 {
 		t.Fatalf("the GitHub consumer leaves %d messages pending past the goldens, want none", info.NumPending)
 	}
 }
 
-// filtersTake reports whether one of filters takes subject as NATS matches a filter subject: a `*`
-// token takes any one token, and a `>` that ends the filter takes one or more.
-func filtersTake(filters []string, subject string) bool {
-	tokens := strings.Split(subject, ".")
-	return slices.ContainsFunc(filters, func(filter string) bool {
-		parts := strings.Split(filter, ".")
-		for i, part := range parts {
-			if part == ">" {
-				return i == len(parts)-1 && len(tokens) > i
-			}
-			if i >= len(tokens) || part != "*" && part != tokens[i] {
-				return false
-			}
+// The daemon explicitly follows Event Streams facts it decodes and excludes raw CI copies.
+func TestTheDaemonNamesStreamWithoutFollowingCICopies(t *testing.T) {
+	t.Parallel()
+	repository := ghrepo.MustParse("acme/widgets")
+	prefix := GitHubRepositoryPrefix(repository)
+	filters := githubFilters([]ghrepo.Repository{repository})
+	want := append(subjectforms.GithubFiltersWithoutNamedOnly(prefix), prefix+".stream.>")
+	if !slices.Equal(filters, want) {
+		t.Errorf("the daemon's GitHub filters of %s are %q, want %q", repository, filters, want)
+	}
+	for _, subject := range []string{prefix + ".stream", prefix + ".ci.workflow_job.completed"} {
+		if filtersTake(filters, subject) {
+			t.Errorf("the daemon's GitHub filters of %s take %s", repository, subject)
 		}
-		return len(parts) == len(tokens)
-	})
+	}
+	for _, subject := range []string{
+		prefix + ".pr.7", prefix + ".pr.7.review", prefix + ".push.branch.main",
+		prefix + ".stream.7.merge_conflict", prefix + ".stream.7.read", prefix + ".stream.7.unwatched",
+	} {
+		if !filtersTake(filters, subject) {
+			t.Errorf("the daemon's GitHub filters of %s leave out %s", repository, subject)
+		}
+	}
 }

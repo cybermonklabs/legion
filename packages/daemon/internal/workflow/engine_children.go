@@ -38,11 +38,7 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 // (refuseChild). A child recorded on a repository nothing named before has that repository heard
 // and cached from here (Config.HearRepository).
 //
-// The daemon holds no record of this child, so this entry is the one moment the issue-unit
-// experiments the project declares are drawn for it (drawExperiments), in the transaction that
-// records it: a draw covers a unit from the moment the daemon records that unit, so a re-entry, a
-// rerun and an adoption, each of a record the daemon already holds, draw nothing, and an
-// experiment declared after a child was recorded never reaches it.
+// The first record and its issue-unit experiment assignments share a transaction.
 func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue) error {
 	resolution, err := e.ResolveIssueRepository(fact)
 	if err != nil {
@@ -60,7 +56,7 @@ func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	}
 	runs.parentChanged = true
 	e.HearRepository(ctx, resolution.GitHubRepo)
-	return e.drawExperiments(ctx, tx, fact.Key)
+	return experiment.DrawAndRecord(ctx, tx, e.store, fact.Key, e.cfg.Experiments, config.ExperimentIssue, e.cfg.ExperimentSource, e.now(), fact.CreatedAt)
 }
 
 // RecordedFact is the todo fact an issue's own record already says, for a run no live event
@@ -181,14 +177,6 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 // starts it (gateOpened) when the line reaches it. The gate and the blockers are therefore read
 // where the line is read, once for the whole project, rather than here once per child.
 //
-// A child entering beneath an ancestor the daemon has already accepted waits while that ancestor
-// stands in retro or merging before anything starts it (record.AcceptedAncestor, which the
-// waiting line reads),
-// and the architect above the child is told so here. The two doors an agent uses refuse such a
-// child outright (api's CHILD_UNDER_ACCEPTED_PARENT), so what reaches this is a person's own move
-// to todo, which the daemon records rather than undoes: the record is the honest one, and the
-// notice says what the daemon will and will not do with it.
-//
 // It draws nothing: the one entry the daemon holds no record of the child before is
 // recordChild's, which draws that child's issue-unit experiments in this same transaction once
 // this has recorded it.
@@ -201,24 +189,7 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
 	if readmitted {
 		child.ReadmittedGeneration, child.ReadmittedSeq = generation, fact.Seq
 	}
-	if err := e.WriteIssue(ctx, tx, child); err != nil {
-		return err
-	}
-	ancestor, err := record.AcceptedAncestorOf(ctx, e.store, tx, root.Tree, child.Key, parentKey)
-	if err != nil || ancestor == "" {
-		return err
-	}
-	return e.notice(ctx, tx, child.Key, ChildUnderAcceptedParentNotice(child.Key, ancestor))
-}
-
-// drawExperiments draws every issue-unit experiment the project declares (Config.Experiments)
-// for issue and records the answers against its own key, in the caller's transaction
-// (experiment.DrawAndRecord): one answer per experiment, under the mode the project declares it
-// at and at this engine's clock. The tree-unit experiments of the tree the issue stands in are
-// no part of this: they are drawn once for the whole tree, when the tree is opened (admit's
-// promoteHolds).
-func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) error {
-	return experiment.DrawAndRecord(ctx, tx, e.store, issue, e.cfg.Experiments, config.ExperimentIssue, e.cfg.ExperimentSource, e.now())
+	return e.WriteIssue(ctx, tx, child)
 }
 
 // treeMembers is every issue of root's tree, the root included, read by tree (record.Store.TreeIssues),

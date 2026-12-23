@@ -46,10 +46,10 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 // A page is 100 objects, and a check run carries both an output.summary and an output.text,
 // each of which GitHub caps at 65,535 characters: a full page at both caps is about 13 MB of
 // text before the JSON around it. Sixteen MiB is that bound with room over it, derived from
-// GitHub's own caps and a full page — not measured against any repository. A head whose answer
-// is past it is no failure of the pass that reads it: the pass skips that head, counts it and
-// logs it (cireconcile's headFailed). The other reads are far smaller (a page of 100 pull
-// requests is well under it) and share it, since one bound is one thing to reason about.
+// GitHub's own caps and a full page — not measured against any repository. A page past it fails
+// its read (ResponseTooLargeError) rather than being cut short. The other reads are far smaller (a
+// page of 100 pull requests is well under it) and share it, since one bound is one thing to reason
+// about.
 const PollResponseLimit = 16 << 20
 
 // objectsPerPage is GitHub's maximum page size for checks and commit statuses.
@@ -255,29 +255,37 @@ func responseMessage(body []byte) string {
 	return answer.Message
 }
 
-// DefaultBranch is the name of the repository's default branch (`GET /repos/{owner}/{repo}`,
-// `default_branch` alone), the branch a default-branch result's commit must be on, and one of
-// the two an after-merge result's commit may be on (the other is the base branch its issue's pull
-// request merged into). A 403 or 404 is ErrRepositoryUnreadable.
-func (c *Client) DefaultBranch(ctx context.Context, token, owner, repo string) (string, error) {
+// RepositoryAnswer is what Client.Repository reads of GitHub's answer about a repository: its
+// default branch, which a default-branch result's commit must be on and one of the two an
+// after-merge result's commit may be on (the other is the base branch its issue's pull request
+// merged into), the name GitHub gives it now, which a rename or a transfer changes and GitHub's
+// redirect from the old name answers, and whether it is a fork.
+type RepositoryAnswer struct {
+	DefaultBranch string `json:"default_branch"`
+	FullName      string `json:"full_name"`
+	Fork          bool   `json:"fork"`
+}
+
+// Repository is what GitHub answers of the repository (`GET /repos/{owner}/{repo}`). A 403 or 404
+// is ErrRepositoryUnreadable, and an answer naming no default branch is an error: every caller
+// reads the branch.
+func (c *Client) Repository(ctx context.Context, token, owner, repo string) (RepositoryAnswer, error) {
 	if c == nil {
-		return "", ErrNoAppKey
+		return RepositoryAnswer{}, ErrNoAppKey
 	}
 	path := RepoPath(owner, repo)
 	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
 	if err != nil {
-		return "", err
+		return RepositoryAnswer{}, err
 	}
-	var repository struct {
-		DefaultBranch string `json:"default_branch"`
+	var answer RepositoryAnswer
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return RepositoryAnswer{}, fmt.Errorf("decode %s/%s: %w", owner, repo, ShownErr(err))
 	}
-	if err := json.Unmarshal(body, &repository); err != nil {
-		return "", fmt.Errorf("decode %s/%s: %w", owner, repo, ShownErr(err))
+	if answer.DefaultBranch == "" {
+		return RepositoryAnswer{}, fmt.Errorf("%s/%s: GitHub named no default branch", owner, repo)
 	}
-	if repository.DefaultBranch == "" {
-		return "", fmt.Errorf("%s/%s: GitHub named no default branch", owner, repo)
-	}
-	return repository.DefaultBranch, nil
+	return answer, nil
 }
 
 // RepoPath is the API path of owner/repo, each part escaped as CommitOnBranch escapes its own.

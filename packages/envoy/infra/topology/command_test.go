@@ -137,14 +137,19 @@ func (h *commandHub) args(word string, extra ...string) []string {
 	return append([]string{word, "--servers", h.url, "--token-file", h.tokenFile}, extra...)
 }
 
-// madeLines are the five exact change lines an empty hub requires, in table order.
+// madeLines lists the changes an empty hub requires, in table order.
 func madeLines() []string {
 	return []string{
 		"made stream KV_envoy_listener",
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
+		"made stream KV_envoy_private_projects",
 		"made stream ENVOY_CI_EVENTS",
 		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
+		"made stream ENVOY_INTAKE_DELIVERIES",
+		"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
+		"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
+		"made stream OBJ_envoy_intake_bodies",
 	}
 }
 
@@ -197,9 +202,10 @@ func (w *writeWatch) take(t *testing.T) []string {
 	}
 }
 
-// Check reports all five missing items, sends no mutation, and becomes clean after Apply.
+// Check reports each missing item, sends no mutation, and becomes clean after Apply.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyCheckSendsNoWrite(t *testing.T) {
-	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
@@ -208,15 +214,20 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"stream KV_envoy_listener is missing",
 		"stream ENVOY_MEASURE is missing",
 		"stream KV_legion_tasks is missing",
+		"stream KV_envoy_private_projects is missing",
 		"stream ENVOY_CI_EVENTS is missing",
 		"consumer clickhouse-ci on stream ENVOY_CI_EVENTS is missing",
+		"stream ENVOY_INTAKE_DELIVERIES is missing",
+		"consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES is missing",
+		"consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES is missing",
+		"stream OBJ_envoy_intake_bodies is missing",
 	}, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
 	h.settle(t)
-	require.Len(t, watch.take(t), 5, "the same watcher must see Apply's writes")
+	require.Len(t, watch.take(t), len(madeLines()), "the same watcher must see Apply's writes")
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
 	require.Empty(t, stdout.String())
@@ -225,8 +236,9 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 }
 
 // Apply prints every change, does nothing on a second run, and reports each limit it refuses.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyPrintsEachChange(t *testing.T) {
-	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
@@ -270,6 +282,27 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 		require.Contains(t, stderr.String(), "ENVOY_MEASURE: max_bytes")
 		require.Empty(t, watch.take(t))
 	})
+}
+
+type brokenStdout struct{}
+
+func (brokenStdout) Write([]byte) (int, error) {
+	return 0, errors.New("write /dev/stdout: no space left on device")
+}
+
+func TestTopologyReportsLinesItCannotPrint(t *testing.T) {
+	// Not parallel: each three-member cluster runs alone in the shared issue pod.
+	h := startHub(t, calloutBinary(t), 0, false)
+	var stderr bytes.Buffer
+	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), brokenStdout{}, &stderr), stderr.String())
+	require.Contains(t, stderr.String(), "no space left on device")
+	stderr.Reset()
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), brokenStdout{}, &stderr), stderr.String())
+	require.Contains(t, stderr.String(), "no space left on device")
+	h.settle(t)
+	stderr.Reset()
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), brokenStdout{}, &stderr), stderr.String())
+	require.Empty(t, stderr.String(), "an apply that changed nothing has no line to print")
 }
 
 // refusalLog records when each timestamped refusal was written. cancel ends A6's context in
@@ -350,8 +383,9 @@ func requireRefusals(t *testing.T, text string, times []time.Time, waits []time.
 
 // Each admission state is exercised for both words, on the real callout service. Only the
 // successful check rows start provisioned; refusal rows must send no topology write.
+//
+//nolint:paralleltest // each row plants a recorder in the package's admission timer.
 func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
-	// Not parallel: each row plants a recorder in the package's admission timer.
 	binary := calloutBinary(t)
 	for _, word := range []string{"apply", "check"} {
 		t.Run(word, func(t *testing.T) {
@@ -471,7 +505,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					if wantCode == 0 && word == "apply" {
 						require.Equal(t, madeLines(), lines(stdout.String()))
 						h.settle(t)
-						require.Len(t, watch.take(t), 5)
+						require.Len(t, watch.take(t), len(madeLines()))
 					} else {
 						require.Empty(t, stdout.String())
 						if row != "A5" {
@@ -485,8 +519,9 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 }
 
 // The static topology user's seed works beside the callout, with only Topology's inbox grant.
+//
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
-	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	for _, word := range []string{"apply", "check"} {
 		var stdout, stderr bytes.Buffer
@@ -562,6 +597,29 @@ func TestTopologyRefusesTwoCredentialsOrNone(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestTopologyTreatsBlankCredentialFlagsAsUnset(t *testing.T) {
+	for _, word := range []string{"apply", "check"} {
+		for _, args := range [][]string{
+			{"--token-file", "token", "--seed-file="},
+			{"--seed-file", "seed", "--token-file="},
+		} {
+			t.Run(word+"/"+args[0], func(t *testing.T) {
+				var stdout, stderr bytes.Buffer
+				// No server is supplied: the command must get past credential selection,
+				// without reading a file or dialing a server.
+				require.Equal(t, 2, command.Command(t.Context(), append([]string{word}, args...), &stdout, &stderr))
+				require.Contains(t, stderr.String(), "--servers is required")
+			})
+		}
+	}
+	t.Run("apply/blank Google audience", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		args := []string{"apply", "--token-file", "token", "--google-audience", " "}
+		require.Equal(t, 2, command.Command(t.Context(), args, &stdout, &stderr))
+		require.Contains(t, stderr.String(), "--servers is required")
+	})
 }
 
 // --placement-wait is apply's alone and never negative: either word refuses a value it cannot take

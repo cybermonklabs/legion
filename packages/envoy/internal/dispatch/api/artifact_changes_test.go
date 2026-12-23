@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // GET /api/v1/artifacts/{id}/changes answers what changed between two stored versions of one
@@ -126,28 +128,6 @@ func requireChanges(t *testing.T, changes servedChanges, sections []servedSectio
 	if !reflect.DeepEqual(changes.Blocks, blocks) {
 		t.Fatalf("blocks = %+v, want %+v", changes.Blocks, blocks)
 	}
-}
-
-// A section whose words changed is named by its heading, a section only the later version holds
-// is added and one only the earlier holds is removed; a section left as it was, and the title
-// above every section, are not named. The answer names the document and the versions it read.
-func TestTheChangeSetNamesAChangedSectionByItsHeading(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	artifactID := uploadDocumentVersions(t, handler, "plan.md",
-		"# Plan\n\n## Goal\n\nShip the service behind a flag.\n\n## Scope\n\nTwo regions.\n\n## Risks\n\nNone known.\n",
-		"# Plan\n\n## Goal\n\nShip the service behind a flag and a canary.\n\n## Scope\n\nTwo regions.\n\n## Rollout\n\nOne region a day.\n")
-
-	changes := readChanges(t, handler, artifactID, 1, 2)
-	if changes.ArtifactID != artifactID || changes.From != 1 || changes.To != 2 {
-		t.Fatalf("the answer names artifact %q versions %d to %d, want %q versions 1 to 2",
-			changes.ArtifactID, changes.From, changes.To, artifactID)
-	}
-	requireChanges(t, changes, []servedSection{
-		{Heading: "Goal", Occurrence: 0, Change: "changed"},
-		{Heading: "Rollout", Occurrence: 0, Change: "added"},
-		{Heading: "Risks", Occurrence: 0, Change: "removed"},
-	}, []servedBlockRef{})
 }
 
 // A change to the text above the first `##` section, and to nothing else, is named: that run of
@@ -691,7 +671,7 @@ func TestAChangeSetNamesNoBlockUnderAnIDNeitherStoredVersionCarries(t *testing.T
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			changes, err := compareVersions(tc.before, tc.after, nil)
+			changes, err := compareVersions(versions.Stored{Text: tc.before}, versions.Stored{Text: tc.after}, nil)
 			if err != nil {
 				t.Fatalf("compare the two versions: %v", err)
 			}

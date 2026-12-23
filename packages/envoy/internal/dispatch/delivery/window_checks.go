@@ -17,18 +17,22 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // windowView is the window's view of head, Dispatch's CI record of a pull request's head, judged
-// as GitHub judges a required check (cievents.WindowView), without the window's own checks
-// (windowOwnCheck), which requiring would make readiness circular.
+// by the newest run of each App of each name (cievents.WindowView), without the merge window's and
+// merge bot's own checks (mergewindow.IsMergeOutputCheck), which requiring would make readiness
+// circular.
 func windowView(head cievents.Head, verdictAppID string) cievents.WindowChecks {
 	view := cievents.WindowView(head, verdictAppID)
 	for _, set := range []map[string]string{view.Passed, view.Failed, view.Running, view.NotPassed} {
-		maps.DeleteFunc(set, func(name, _ string) bool { return windowOwnCheck(name) })
+		maps.DeleteFunc(set, func(name, _ string) bool { return mergewindow.IsMergeOutputCheck(name) })
 	}
+	view.AppRuns = slices.DeleteFunc(view.AppRuns, func(run cievents.RunRef) bool { return mergewindow.IsMergeOutputCheck(run.Name) })
 	return view
 }
 
@@ -70,6 +74,32 @@ func windowCheckLists(view cievents.WindowChecks) (failed, passed, running, stri
 type windowHeldView struct {
 	Source     string `json:"source"`
 	Generation uint64 `json:"generation"`
+}
+
+// windowPullRequestCheckRuns is each run of view's AppRuns, the newest run of each check name by
+// each App, as the window's readiness reads one (mergewindow.CheckRun), in the order of name and
+// then App: its App, its conclusion ("" while it has not completed), and whether that conclusion
+// failed or was cancelled (cievidence.Conclusion.Class), read from the run itself and not from the
+// set of its name. A required check that the base branch's rules pin to an App is judged by its
+// App's run alone (mergewindow.FirstUnsuccessfulCheck), which the four lists of windowCheckLists,
+// merging every producer of a name, cannot tell. A name the view reads not passed, one a gap of the
+// record touches, gives no run, so no pinned check passes on a record that cannot decide it. nil
+// where it gives no run.
+func windowPullRequestCheckRuns(view cievents.WindowChecks) []mergewindow.CheckRun {
+	var runs []mergewindow.CheckRun
+	for _, ref := range view.AppRuns {
+		if _, unread := view.NotPassed[ref.Name]; unread {
+			continue
+		}
+		conclusion := ref.Conclusion
+		if ref.Status != string(cievidence.RunCompleted) {
+			conclusion = ""
+		}
+		class := cievidence.Conclusion(conclusion).Class()
+		runs = append(runs, mergewindow.CheckRun{Name: ref.Name, Conclusion: conclusion, App: ref.AppID,
+			Failed: class == cievidence.ClassFail || class == cievidence.ClassCancelled})
+	}
+	return runs
 }
 
 // recordWindowObservation writes in, the view of a head's checks, into the head's row, in one

@@ -10,10 +10,10 @@ import (
 func TestReadSSE(t *testing.T) {
 	const nonce = 42
 	stream := ": open\n\n" +
-		"id: 41\nevent: comment.created\ndata: {\"id\":41,\"type\":\"comment.created\",\"created_at\":\"2026-10-27T05:00:00.123456789Z\",\"payload\":{\"body\":\"" + markerTag(nonce, 1234) + " hello\"}}\n\n" +
+		"id: 95\nevent: comment.created\ndata: {\"id\":41,\"type\":\"comment.created\",\"created_at\":\"2026-10-27T05:00:00.123456789Z\",\"payload\":{\"body\":\"" + markerTag(nonce, 1234) + " hello\"}}\n\n" +
 		": heartbeat\n\n" +
-		// Another run's marker, with the same counter: not this run's.
-		"id: 40\nevent: issue.updated\ndata: {\"id\":40,\"type\":\"issue.updated\",\"created_at\":\"2026-10-27T05:00:01Z\",\"payload\":{\"body\":\"" + markerTag(nonce+1, 1234) + "\"}}\n\n"
+		// With no ID in the event, use the stream ID. The marker belongs to another run.
+		"id: 40\nevent: issue.updated\ndata: {\"type\":\"issue.updated\",\"created_at\":\"2026-10-27T05:00:01Z\",\"payload\":{\"body\":\"" + markerTag(nonce+1, 1234) + "\"}}\n\n"
 	clock := time.Unix(1000, 0)
 	now := func() time.Time { clock = clock.Add(time.Millisecond); return clock }
 	var got []liveFrame

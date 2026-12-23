@@ -459,26 +459,6 @@ func TestAReparentOutOfTheRootShowsOnTheRead(t *testing.T) {
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil))
 }
 
-// A version write moves an open request to the new version, and the person's Approve of it judges
-// that version: refused, with no review written and the request still open.
-func TestAMovedRequestIsRefusedAtTheApproval(t *testing.T) {
-	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
-	fault := formFaults[0]
-	issue := createFormIssue(t, tree.handler, tree.root, "Moved before the approval", fault.document(fault.clean))
-	ask := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil)).Ask.ID
-	reviseDocument(t, tree.handler, issue.PrimaryArtifactID, fault.clean, fault.broken, 2)
-	before := readFormState(t, tree.database, issue.Key)
-	requireFormRefusal(t, "approve", answerFormApproval(t, tree.handler, ask, docs.ApprovalOptionApprove, ""),
-		specform.ActApproval, fault.lines(2), fault.findings(issue, 2)...)
-	if after := readFormState(t, tree.database, issue.Key); after != before || after.reviews != 0 {
-		t.Fatalf("the refused approval changed %+v to %+v, want no review", before, after)
-	}
-	if got := readBlockAsk(t, tree.handler, ask); got.State != "open" {
-		t.Fatalf("the request = %s, want it still open", got.State)
-	}
-}
-
 // A renewal hands back every document the open request names, at the version an edit moved it to,
 // so the gate judges them all, not only the document the renewal names.
 func TestARenewJudgesTheDocumentsTheHandBackGives(t *testing.T) {

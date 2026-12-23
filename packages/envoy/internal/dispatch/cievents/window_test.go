@@ -20,11 +20,11 @@ func windowRun(id int64, name string, app, suite int64, status cievidence.RunSta
 		URL: "https://github.com/acme/widgets/runs/" + name}
 }
 
-// Each name is judged as GitHub judges a required check, by its newest run of any App: a pass or
-// no result passes it with its conclusion, a fail or a cancellation fails it, a run that has not
-// concluded runs it, and a name a gap of the record touches reads not passed, unread, whatever its
-// run says. A tester run another App than the verdict App created is dropped, a run of another App
-// counts like any other, and a ci-ok that started after contracts.CIOKEvidenceEnd passes as GitHub
+// Each name is judged by the newest run of each App that posts it, every name here by one App: a
+// pass or no result passes it with its conclusion, a fail or a cancellation fails it, a run that has
+// not concluded runs it, and a name a gap of the record touches reads not passed, unread, whatever
+// its run says. A tester run another App than the verdict App created is dropped, a run of another
+// App counts like any other, and a ci-ok that started after contracts.CIOKEvidenceEnd passes as GitHub
 // reads it. Runs holds the newest run of each name the verdict rule keeps. Mutants: the oldest run
 // deciding (lint and unit read failed; fails); the gap not read (e2e passes; fails); the verdict rule
 // not applied (tester fails; fails); a run of another App than GitHub Actions dropped (codeql reads
@@ -115,6 +115,50 @@ func TestTheWindowTakesTheNewestRunOfARequiredCheckAcrossWorkflows(t *testing.T)
 					view.Passed, view.Failed, view.NotPassed, row.passed, row.failed)
 			}
 		})
+	}
+}
+
+// A name two Apps post is judged by each App's newest run, as #11225 and #11280 judge it: the
+// newest run of one App failing fails the name, though the other App's run of it is newer and
+// passed, and a name passes only where each App's newest run passed, strict only where each
+// concluded success. AppRuns holds one run of each name and App, the highest id of each, with its
+// App, in the order of name and then App; Runs still names each check once, by its newest run of
+// any App. Mutant: the newest run across Apps deciding (test reads passed success; fails).
+func TestWindowViewJudgesANameByTheNewestRunOfEachApp(t *testing.T) {
+	t.Parallel()
+	started := contracts.CIOKEvidenceEnd.Add(-time.Hour)
+	done := cievidence.RunCompleted
+	head := Head{Known: true, Generation: 7, Runs: []cievidence.CheckRun{
+		windowRun(1, "test", 15368, 1, done, cievidence.ConclusionSuccess, started),
+		windowRun(2, "test", 57789, 2, done, cievidence.ConclusionSuccess, started),
+		windowRun(3, "test", 57789, 2, done, cievidence.ConclusionFailure, started),
+		windowRun(4, "test", 15368, 1, done, cievidence.ConclusionSuccess, started),
+		windowRun(5, "lint", 15368, 1, done, cievidence.ConclusionSuccess, started),
+		windowRun(6, "lint", 57789, 2, done, cievidence.ConclusionNeutral, started),
+	}}
+	view := WindowView(head, "")
+	if want := map[string]string{"test": "failure"}; !reflect.DeepEqual(view.Failed, want) {
+		t.Errorf("Failed = %v, want %v: App 57789's newest run of test failed", view.Failed, want)
+	}
+	if want := map[string]string{"lint": "neutral"}; !reflect.DeepEqual(view.Passed, want) {
+		t.Errorf("Passed = %v, want %v: each App's newest run of lint passed, one of them neutral", view.Passed, want)
+	}
+	completed := string(done)
+	wantAppRuns := []RunRef{
+		{ID: 5, Name: "lint", AppID: 15368, Status: completed, Conclusion: "success"},
+		{ID: 6, Name: "lint", AppID: 57789, Status: completed, Conclusion: "neutral"},
+		{ID: 4, Name: "test", AppID: 15368, Status: completed, Conclusion: "success"},
+		{ID: 3, Name: "test", AppID: 57789, Status: completed, Conclusion: "failure"},
+	}
+	if !reflect.DeepEqual(view.AppRuns, wantAppRuns) {
+		t.Errorf("AppRuns = %+v, want %+v", view.AppRuns, wantAppRuns)
+	}
+	wantRuns := []RunRef{
+		{ID: 6, Name: "lint", Status: completed, Conclusion: "neutral"},
+		{ID: 4, Name: "test", Status: completed, Conclusion: "success"},
+	}
+	if !reflect.DeepEqual(view.Runs, wantRuns) {
+		t.Errorf("Runs = %+v, want %+v", view.Runs, wantRuns)
 	}
 }
 

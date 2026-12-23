@@ -3,16 +3,159 @@ package contracts
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
-// GithubCIKind is the kind token, after a repository, of the copy GitHub's lane carries of a CI
-// delivery whole (GithubCICopy): notifications.github.<owner>.<repo>.ci.<event>.<token>. check_run
-// and check_suite are named by it in githubEventKinds too, and the listener publishes no other
-// envelope of either: a pull request's CI folds into the CI store, and a finished Actions job is
-// also published as job.<run_id>.completed.
+// GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
+// sits: notifications.github.<owner>.<repo>.ci.>. The copy GitHub's lane carries of a CI delivery
+// whole (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
+// check_run and check_suite are named by it in githubEventKinds too, and the listener publishes no
+// other envelope of either: a pull request's CI folds into the CI store, and a finished Actions job
+// is also published as job.<run_id>.completed.
 const GithubCIKind = "ci"
+
+// GitHubCICopyTTL leaves the stream's longer retention for evidence that can name an expired copy.
+const GitHubCICopyTTL = 12 * time.Hour
+
+// GitHubCIReceiptTTL bounds the recovery evidence while leaving ordinary notifications unchanged.
+const GitHubCIReceiptTTL = 24 * time.Hour
+
+const GitHubCIReceiptKind = "receipt"
+
+// GitHubCIReceiptFilter is the exact receipt subject filter for the Dispatch CI consumer.
+const GitHubCIReceiptFilter = GithubTopicPrefix + "*.*." + GithubCIKind + "." + GitHubCIReceiptKind
+
+func IsGitHubCIReceiptSubject(subject string) bool {
+	rest, ok := strings.CutPrefix(subject, GithubTopicPrefix)
+	if !ok {
+		return false
+	}
+	owner, rest, _ := strings.Cut(rest, ".")
+	repo, suffix, _ := strings.Cut(rest, ".")
+	return owner != "" && repo != "" && suffix == GithubCIKind+"."+GitHubCIReceiptKind
+}
+
+type GitHubCIReceiptRepository struct {
+	FullName string `json:"full_name"`
+	ID       uint64 `json:"id,omitempty"`
+}
+
+// GitHubCIReceipt names a raw copy without retaining the signed body past that copy's expiry.
+// The broker's receipt timestamp bounds the raw store time from above.
+type GitHubCIReceipt struct {
+	Repository   GitHubCIReceiptRepository `json:"repository"`
+	HeadSHA      string                    `json:"head_sha"`
+	Kind         string                    `json:"kind"`
+	ObjectID     uint64                    `json:"object_id,omitempty"`
+	Context      string                    `json:"context,omitempty"`
+	Attempt      uint64                    `json:"attempt,omitempty"`
+	DeliveryGUID string                    `json:"-"`
+	RawSequence  uint64                    `json:"raw_sequence"`
+}
+
+func GitHubCIReceiptDedupeKey(delivery string) string { return "ci-receipt." + delivery }
+
+// GitHubCIReceiptFor names the object of the signed delivery whose raw copy the stream acknowledged.
+func GitHubCIReceiptFor(input GithubEnvelopeInput, rawSequence uint64) (Envelope, error) {
+	id, context, attempt, head := githubCIObject(input.Event, input.Body)
+	switch input.Event {
+	case "status":
+		id = ""
+	case "pull_request":
+		// The repository and pull request number together identify a queue entry.
+		id = nestedNumberString(input.Body, "pull_request", "number")
+		if id == "" {
+			id = nestedNumberString(input.Body, "number")
+		}
+	}
+	owner, repo := githubRepo(input.Body)
+	fullName := nestedString(input.Body, "repository", "full_name")
+	if fullName == "" {
+		// Do not promote the raw subject's "unknown" fallback to a repository name.
+		login := nestedString(input.Body, "repository", "owner", "login")
+		name := nestedString(input.Body, "repository", "name")
+		if login != "" && name != "" {
+			fullName = login + "/" + name
+		}
+	}
+	objectID, _ := strconv.ParseUint(id, 10, 64)
+	runAttempt, _ := strconv.ParseUint(attempt, 10, 64)
+	repoID, _ := strconv.ParseUint(nestedNumberString(input.Body, "repository", "id"), 10, 64)
+	receipt := GitHubCIReceipt{
+		Repository: GitHubCIReceiptRepository{FullName: fullName, ID: repoID},
+		HeadSHA:    head, Kind: input.Event, ObjectID: objectID, Context: context, Attempt: runAttempt,
+		DeliveryGUID: input.Delivery, RawSequence: rawSequence,
+	}
+	topic := githubCIReceiptSubject(owner, repo)
+	if err := receipt.validate(topic); err != nil {
+		return Envelope{}, err
+	}
+	payload, err := json.Marshal(receipt)
+	if err != nil {
+		return Envelope{}, err
+	}
+	item := githubCIEnvelope(input, topic, "CI receipt")
+	item.DedupeKey = GitHubCIReceiptDedupeKey(input.Delivery)
+	item.Source = "envoy"
+	item.Payload = string(payload)
+	return item, nil
+}
+
+// DecodeGitHubCIReceipt takes the delivery GUID from the envelope instead of repeating it in the
+// payload. A consumer must still check its repository grant.
+func DecodeGitHubCIReceipt(subject string, envelope Envelope) (GitHubCIReceipt, error) {
+	var receipt GitHubCIReceipt
+	if !IsGitHubCIReceiptSubject(subject) || envelope.Topic != subject || envelope.Source != "envoy" ||
+		envelope.DedupeKey != GitHubCIReceiptDedupeKey(envelope.SourceEventID) {
+		return receipt, fmt.Errorf("invalid GitHub CI receipt envelope on %q", subject)
+	}
+	if err := json.Unmarshal([]byte(envelope.Payload), &receipt); err != nil {
+		return GitHubCIReceipt{}, err
+	}
+	receipt.DeliveryGUID = envelope.SourceEventID
+	if err := receipt.validate(subject); err != nil {
+		return GitHubCIReceipt{}, err
+	}
+	return receipt, nil
+}
+
+func githubCIReceiptSubject(owner, repo string) string {
+	return GithubSubject(owner, repo, GithubCIKind+"."+GitHubCIReceiptKind)
+}
+
+var receiptHead = regexp.MustCompile(CommitIDPattern)
+
+func (r GitHubCIReceipt) validate(subject string) error {
+	owner, repo, split := strings.Cut(r.Repository.FullName, "/")
+	_, kind := githubCICopyActions[r.Kind]
+	if !split || owner == "" || repo == "" || strings.Contains(repo, "/") ||
+		!strings.EqualFold(subject, githubCIReceiptSubject(owner, repo)) {
+		return fmt.Errorf("GitHub CI receipt does not name the subject's repository")
+	}
+	if !kind || !receiptHead.MatchString(r.HeadSHA) || r.DeliveryGUID == "" || r.RawSequence == 0 {
+		return fmt.Errorf("GitHub CI receipt lacks kind, head, delivery or raw sequence")
+	}
+	if r.Kind == GithubWorkflowRun && r.Attempt == 0 {
+		return fmt.Errorf("GitHub CI workflow run receipt must name the exact attempt")
+	}
+	switch r.Kind {
+	case "status":
+		if r.Context == "" || r.ObjectID != 0 {
+			return fmt.Errorf("GitHub CI status receipt must name a context")
+		}
+	case "merge_group":
+		// GitHub identifies a merge group by its head; it does not send an object ID.
+	default:
+		if r.ObjectID == 0 || r.Context != "" {
+			return fmt.Errorf("GitHub CI receipt must name an object ID")
+		}
+	}
+	return nil
+}
 
 // GithubWorkflowJob and GithubWorkflowRun are the GitHub events of an Actions job and of a run.
 const (
@@ -41,20 +184,42 @@ func GithubCICopySubject(owner, repo, event, token string) string {
 	return GithubSubject(owner, repo, GithubCIKind+"."+SanitizeSubjectSegment(event)+"."+SanitizeSubjectSegment(token))
 }
 
-// IsGithubCICopySubject reports whether subject is under the CI kind on GitHub's lane,
-// notifications.github.<owner>.<repo>.ci.>. The subject index asks it of every subject it
-// matches, so it allocates nothing.
-func IsGithubCICopySubject(subject string) bool {
+// githubKindsNamedOnly are the kinds of GitHub's lane a subscriber gets only by naming them: the CI
+// kind (GithubCIKind), whose copies carry each CI delivery's body whole, the busiest subjects of the
+// lane, and the Event Streams events (GithubEventStreamsKind), which a reader that does not decode them
+// would take and give up. A topic or filter of the lane takes their subjects only by naming the kind
+// in the kind's place: one with a `*` there or a `>` at or before it takes none of them
+// (GithubSessionTopics, GithubFiltersWithoutNamedOnly, IsGithubNamedOnlySubject).
+var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind}
+
+// GithubKindNamedOnly reports whether kind, a kind token of GitHub's lane, is one a subscriber gets
+// only by naming it (githubKindsNamedOnly).
+func GithubKindNamedOnly(kind string) bool {
+	return slices.Contains(githubKindsNamedOnly, kind)
+}
+
+// IsGithubCIKindSubject identifies bodies that use the raw CI representation at the edge.
+func IsGithubCIKindSubject(subject string) bool {
 	kind, more, ok := githubKindToken(subject)
 	return ok && more && kind == GithubCIKind
 }
 
-// NamesGithubCI reports whether topic, a session's topic, names the CI copies' kind literally:
-// notifications.github.<owner>.<repo>.ci, with any tokens after it. A topic that reaches the
-// copies only through a wildcard at or before the kind token does not (GithubTopicWithoutCI).
-func NamesGithubCI(topic string) bool {
+// IsGithubNamedOnlySubject reports whether subject is under a kind of GitHub's lane a subscriber
+// gets only by naming it, notifications.github.<owner>.<repo>.ci.> or …stream.>: any subject under
+// the kind, a CI delivery's copy or another. The subject index asks it of every subject it matches,
+// so it allocates nothing.
+func IsGithubNamedOnlySubject(subject string) bool {
+	kind, more, ok := githubKindToken(subject)
+	return ok && more && GithubKindNamedOnly(kind)
+}
+
+// NamesGithubNamedOnlyKind reports whether topic, a session's topic, names a kind a subscriber
+// gets only by naming it, literally: notifications.github.<owner>.<repo>.ci or …stream, with any
+// tokens after it. A topic that reaches such a subject only through a wildcard at or before the
+// kind token does not (GithubSessionTopics).
+func NamesGithubNamedOnlyKind(topic string) bool {
 	kind, _, ok := githubKindToken(topic)
-	return ok && kind == GithubCIKind
+	return ok && GithubKindNamedOnly(kind)
 }
 
 // githubKindToken is the kind token, the fifth, of subject on GitHub's lane, whether a token
@@ -74,32 +239,58 @@ func githubKindToken(subject string) (kind string, more, ok bool) {
 	return kind, more, true
 }
 
-// GithubTopicWithoutCI is topic, a session's topic, as the filters that follow it but the copies
-// of CI deliveries: a topic of GitHub's lane whose kind token, the fifth, is `*`, or is covered by
-// a `>` at or before it, becomes one topic for each kind of GithubTopicKinds but GithubCIKind, the
-// kind in that token's place (with `.>` after it for a `>`, so every token after the kind is
-// followed). A `>` before the kind leaves `*` for each token up to it, since every GitHub subject
-// names an owner and a repository. Every other topic, one that names a kind, ci among them, and
-// one outside GitHub's lane, is itself. A session follows the copies only by naming the kind.
-func GithubTopicWithoutCI(topic string) []string {
-	if !strings.HasPrefix(topic, GithubTopicPrefix) {
+// GithubSessionTopics expands repository and kind wildcards without including kinds that
+// sessions must name explicitly. A topic that names a kind keeps its spelling.
+func GithubSessionTopics(topic string) []string {
+	filters := githubWildcardFilters(topic, false)
+	if len(filters) == 0 {
 		return []string{topic}
+	}
+	return filters
+}
+
+// GithubNamedOnlyFromWildcard returns the named-only parts removed from a wildcard.
+// The session consumer uses them to count messages it passes over when narrowing.
+func GithubNamedOnlyFromWildcard(topic string) []string {
+	return githubWildcardFilters(topic, true)
+}
+
+func githubWildcardFilters(topic string, namedOnly bool) []string {
+	if !strings.HasPrefix(topic, GithubTopicPrefix) {
+		return nil
 	}
 	tokens := strings.Split(topic, ".")
 	full := slices.Index(tokens, ">")
 	if full >= 2 && full <= 4 {
-		prefix := slices.Clone(tokens[:full])
+		prefix := tokens[:full]
 		for len(prefix) < 4 {
 			prefix = append(prefix, "*")
 		}
-		return GithubFiltersWithoutCI(strings.Join(prefix, "."))
+		base := strings.Join(prefix, ".")
+		if namedOnly {
+			filters := make([]string, 0, 2*len(githubKindsNamedOnly))
+			for _, kind := range githubKindsNamedOnly {
+				filter := base + "." + kind
+				filters = append(filters, filter, filter+".>")
+			}
+			return filters
+		}
+		return GithubFiltersWithoutNamedOnly(base)
 	}
 	if len(tokens) < 5 || tokens[4] != "*" {
-		return []string{topic}
+		return nil
+	}
+	if namedOnly {
+		filters := make([]string, 0, len(githubKindsNamedOnly))
+		for _, kind := range githubKindsNamedOnly {
+			tokens[4] = kind
+			filters = append(filters, strings.Join(tokens, "."))
+		}
+		return filters
 	}
 	expanded := make([]string, 0, len(GithubTopicKinds))
 	for _, kind := range GithubTopicKinds {
-		if kind != GithubCIKind {
+		if !GithubKindNamedOnly(kind) {
 			tokens[4] = kind
 			expanded = append(expanded, strings.Join(tokens, "."))
 		}
@@ -152,14 +343,12 @@ func GithubCICopy(input GithubEnvelopeInput, raw []byte) (Envelope, bool) {
 	return item, true
 }
 
-// GithubCICopyMarker is the copy that stands for a delivery whose copy (GithubCICopy) the hub
-// cannot take whole: on the same subject and key, its payload a GithubCIMarker naming the delivery
-// without its body. Its caller has the delivery's copy, so the delivery has a token.
-func GithubCICopyMarker(input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
-	owner, repo := githubRepo(input.Body)
-	token := githubCICopyToken(input.Event, input.Body)
-	item := githubCIMarkerEnvelope(input, GithubCICopySubject(owner, repo, input.Event, token), token, bodyBytes, reason)
-	item.DedupeKey = GithubCICopyDedupeKey(input.Delivery)
+// GithubCICopyMarker is the copy that stands for copied, a delivery's copy (GithubCICopy) the hub
+// cannot take whole: on copied's subject and key, its payload a GithubCIMarker naming the delivery
+// without its body.
+func GithubCICopyMarker(copied Envelope, input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
+	item := githubCIMarkerEnvelope(input, copied.Topic, githubCICopyToken(input.Event, input.Body), bodyBytes, reason)
+	item.DedupeKey = copied.DedupeKey
 	return item
 }
 
@@ -172,19 +361,23 @@ func GithubCICopyMarker(input GithubEnvelopeInput, bodyBytes int, reason string)
 // ObjectName is left out. RunAttempt is the attempt of the run, or of the job's run, that a
 // workflow delivery belongs to: GitHub's read of a run answers its latest attempt, so a reader that
 // keys a run by its repository, id and attempt reads the attempt here. CheckRun keeps the fields
-// needed to place a check run whose body was omitted.
+// needed to place a check run whose body was omitted. RepositoryID and RepositoryNodeID are
+// GitHub's ids of the repository, as every payload of a delivery carries them beside its
+// owner/name (githubRepositoryIDs), each left out where GitHub sent none.
 type GithubCIMarker struct {
-	BodyOmitted string         `json:"body_omitted"`
-	BodyBytes   int            `json:"body_bytes"`
-	Event       string         `json:"event"`
-	Action      string         `json:"action"`
-	Delivery    string         `json:"delivery"`
-	Repository  string         `json:"repository"`
-	ObjectID    string         `json:"object_id"`
-	ObjectName  string         `json:"object_name,omitempty"`
-	RunAttempt  string         `json:"run_attempt"`
-	HeadSHA     string         `json:"head_sha"`
-	CheckRun    map[string]any `json:"check_run,omitempty"`
+	BodyOmitted      string         `json:"body_omitted"`
+	BodyBytes        int            `json:"body_bytes"`
+	Event            string         `json:"event"`
+	Action           string         `json:"action"`
+	Delivery         string         `json:"delivery"`
+	Repository       string         `json:"repository"`
+	RepositoryID     string         `json:"repository_id,omitempty"`
+	RepositoryNodeID string         `json:"repository_node_id,omitempty"`
+	ObjectID         string         `json:"object_id"`
+	ObjectName       string         `json:"object_name,omitempty"`
+	RunAttempt       string         `json:"run_attempt"`
+	HeadSHA          string         `json:"head_sha"`
+	CheckRun         map[string]any `json:"check_run,omitempty"`
 }
 
 // githubCIMarkerEnvelope is the marker of a delivery on topic, whose subject names token: a
@@ -193,18 +386,21 @@ type GithubCIMarker struct {
 // summary.
 func githubCIMarkerEnvelope(input GithubEnvelopeInput, topic, token string, bodyBytes int, reason string) Envelope {
 	owner, repo := githubRepo(input.Body)
+	repositoryID, repositoryNodeID := githubRepositoryIDs(input.Body)
 	objectID, objectName, runAttempt, headSHA := githubCIObject(input.Event, input.Body)
 	marker := GithubCIMarker{
-		BodyOmitted: reason,
-		BodyBytes:   bodyBytes,
-		Event:       input.Event,
-		Action:      stringValue(input.Body["action"]),
-		Delivery:    input.Delivery,
-		Repository:  owner + "/" + repo,
-		ObjectID:    objectID,
-		ObjectName:  objectName,
-		RunAttempt:  runAttempt,
-		HeadSHA:     headSHA,
+		BodyOmitted:      reason,
+		BodyBytes:        bodyBytes,
+		Event:            input.Event,
+		Action:           stringValue(input.Body["action"]),
+		Delivery:         input.Delivery,
+		Repository:       owner + "/" + repo,
+		RepositoryID:     repositoryID,
+		RepositoryNodeID: repositoryNodeID,
+		ObjectID:         objectID,
+		ObjectName:       objectName,
+		RunAttempt:       runAttempt,
+		HeadSHA:          headSHA,
 	}
 	if input.Event == "check_run" {
 		if run, ok := input.Body["check_run"].(map[string]any); ok {
@@ -260,9 +456,12 @@ func githubCISummary(event, token string, body map[string]any) string {
 	owner, repo := githubRepo(body)
 	switch event {
 	case GithubWorkflowJob:
-		return workflowJobSummary(body)
+		return fmt.Sprintf("workflow_job %s %s/%s: %s run %s %s", token, owner, repo,
+			first(nestedString(body, event, "name"), 90), nestedNumberString(body, event, "run_id"), githubCIStatus(body, event))
 	case GithubWorkflowRun:
-		return workflowRunSummary(body)
+		return fmt.Sprintf("workflow_run %s %s/%s: %s run %s attempt %s %s %s", token, owner, repo,
+			first(nestedString(body, event, "name"), 90), nestedNumberString(body, event, "id"),
+			nestedNumberString(body, event, "run_attempt"), nestedString(body, event, "event"), githubCIStatus(body, event))
 	case "check_run":
 		return fmt.Sprintf("check_run %s %s/%s: %s check run %s %s", token, owner, repo,
 			first(nestedString(body, event, "name"), 90), nestedNumberString(body, event, "id"), githubCIStatus(body, event))
@@ -286,22 +485,4 @@ func githubCIStatus(body map[string]any, event string) string {
 		status += "/" + conclusion
 	}
 	return status
-}
-
-func workflowJobSummary(body map[string]any) string {
-	owner, repo := githubRepo(body)
-	return fmt.Sprintf("workflow_job %s %s/%s: %s run %s %s",
-		stringValue(body["action"]), owner, repo,
-		first(nestedString(body, GithubWorkflowJob, "name"), 90),
-		nestedNumberString(body, GithubWorkflowJob, "run_id"), githubCIStatus(body, GithubWorkflowJob))
-}
-
-func workflowRunSummary(body map[string]any) string {
-	owner, repo := githubRepo(body)
-	return fmt.Sprintf("workflow_run %s %s/%s: %s run %s attempt %s %s %s",
-		stringValue(body["action"]), owner, repo,
-		first(nestedString(body, GithubWorkflowRun, "name"), 90),
-		nestedNumberString(body, GithubWorkflowRun, "id"),
-		nestedNumberString(body, GithubWorkflowRun, "run_attempt"),
-		nestedString(body, GithubWorkflowRun, "event"), githubCIStatus(body, GithubWorkflowRun))
 }

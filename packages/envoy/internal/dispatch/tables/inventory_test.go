@@ -35,10 +35,10 @@ func repositoryRoot(t testing.TB) string {
 	return testcheckout.In(t, *dispatchRoot)
 }
 
-// outsidePaths are the 20 paths outside internal/dispatch, under packages/envoy: each is held by a
+// outsidePaths are the 19 paths outside internal/dispatch, under packages/envoy: each is held by a
 // module or is listed in shared-packages.txt, and not both.
 var outsidePaths = []string{
-	"going", "dispatchblocks", "dispatchbody", "steprecord",
+	"going", "dispatchbody", "steprecord",
 	"cmd/dispatch-seed", "cmd/dispatch-route-adopt", "cmd/spec-check", "cmd/architecture-check",
 	"internal/runnerlog", "loadtest", "loadtest/browsertype", "loadtest/listenerclient",
 	"loadtest/cluster", "loadtest/vm", "internal/weborigin", "internal/principal", "internal/pglisten",
@@ -51,12 +51,11 @@ var outsidePaths = []string{
 // Go file of the two packages is a module's file claim.
 var sharedFiles = []string{
 	"internal/cistore/cached.go", "internal/cistore/cistore.go", "internal/cistore/combine.go",
-	"internal/cistore/loop.go", "internal/cistore/read_requests.go", "internal/cistore/render.go",
-	"internal/cistore/verify_held.go",
-	"internal/cistore/verify.go", "internal/cistore/write.go",
+	"internal/cistore/loop.go", "internal/cistore/render.go",
+	"internal/cistore/write.go",
 	"internal/cistore/burst_test.go", "internal/cistore/callers_loss_recovery_test.go",
 	"internal/cistore/ci_ok_end_test.go",
-	"internal/cistore/cistore_test.go", "internal/cistore/claim_takeover_test.go",
+	"internal/cistore/cistore_test.go",
 	"internal/cistore/e2e_test.go",
 	"internal/cistore/empty_suite_test.go", "internal/cistore/expiry_test.go",
 	"internal/cistore/failed_checks_running_test.go", "internal/cistore/grant_test.go",
@@ -65,34 +64,42 @@ var sharedFiles = []string{
 	"internal/cistore/held_route_test.go",
 	"internal/cistore/jetstream_twins_test.go", "internal/cistore/legacy_test.go",
 	"internal/cistore/loop_test.go", "internal/cistore/merge_window_test.go",
-	"internal/cistore/read_requests_test.go",
+	"internal/cistore/open_listener_test.go",
+	"internal/cistore/record_apps_test.go",
 	"internal/cistore/record_bound_test.go", "internal/cistore/record_fields_test.go", "internal/cistore/record_runs_test.go",
 	"internal/cistore/record_wait_bound_test.go",
-	"internal/cistore/render_test.go", "internal/cistore/rewatch_bench_test.go", "internal/cistore/runs_test.go",
+	"internal/cistore/render_test.go", "internal/cistore/retained_status_record_test.go",
+	"internal/cistore/rewatch_bench_test.go", "internal/cistore/runs_test.go",
 	"internal/cistore/settlement_fixture_test.go", "internal/cistore/settlement_size_test.go",
 	"internal/cistore/stale_copy_test.go", "internal/cistore/status_event_test.go",
+	"internal/cistore/status_held_test.go",
 	"internal/cistore/statuses_test.go", "internal/cistore/suite_facts_test.go", "internal/cistore/suite_request_test.go",
 	"internal/cistore/summary_bench_test.go", "internal/cistore/summary_helpers_test.go",
-	"internal/cistore/summary_loop_test.go", "internal/cistore/summary_request_context_test.go",
-	"internal/cistore/verdict_app_suite_test.go", "internal/cistore/verify_held_test.go",
-	"internal/cistore/verify_retire_test.go", "internal/cistore/verify_stop_label_test.go",
-	"internal/cistore/verify_suite_test.go", "internal/cistore/verify_test.go",
+	"internal/cistore/summary_loop_test.go",
+	"internal/cistore/verdict_app_suite_test.go",
 	"internal/cistore/whole_reads_test.go", "internal/cistore/write_close_test.go",
-	"internal/cistore/write_loss_recovery_test.go", "internal/cistore/writer_test.go",
-	"internal/contracts/ci_lane.go", "internal/contracts/ci_ok.go", "internal/contracts/dedupe.go", "internal/contracts/dispatch_frame.go",
+	"internal/cistore/write_loss_recovery_test.go",
+	"internal/contracts/ci_lane.go", "internal/contracts/ci_lane_control.go", "internal/contracts/ci_lane_start.go",
+	"internal/contracts/ci_ok.go", "internal/contracts/ci_repair.go", "internal/contracts/dedupe.go", "internal/contracts/dispatch_frame.go",
 	"internal/contracts/dispatch_frame_generated.go", "internal/contracts/generated.go",
+	"internal/contracts/github_body.go",
+	"internal/contracts/github_ci.go",
 	"internal/contracts/listenerwire.go", "internal/contracts/message_envelope.go",
-	"internal/contracts/normalize.go", "internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
-	"internal/contracts/step_place.go", "internal/contracts/subject_project.go",
+	"internal/contracts/normalize.go", "internal/contracts/plan_rating.go", "internal/contracts/status_answer.go", "internal/contracts/step_answers.go",
+	"internal/contracts/step_place.go", "internal/contracts/subject_project.go", "internal/contracts/task_subagent.go",
 	"internal/contracts/approval_frame_test.go",
-	"internal/contracts/ci_lane_test.go", "internal/contracts/ci_observations_test.go",
+	"internal/contracts/ci_lane_test.go", "internal/contracts/ci_observations_test.go", "internal/contracts/ci_repair_test.go",
 	"internal/contracts/ci_unattributed_test.go", "internal/contracts/dedupe_test.go",
 	"internal/contracts/dispatch_frame_test.go", "internal/contracts/envelope_size_test.go",
 	"internal/contracts/export_test.go", "internal/contracts/generated_test.go",
+	"internal/contracts/github_body_test.go",
+	"internal/contracts/github_ci_test.go",
 	"internal/contracts/golden_test.go", "internal/contracts/message_envelope_test.go",
 	"internal/contracts/normalize_pushed_at_test.go",
-	"internal/contracts/normalize_test.go", "internal/contracts/parallel_rule_test.go",
+	"internal/contracts/normalize_repository_id_test.go",
+	"internal/contracts/normalize_test.go",
 	"internal/contracts/plan_rating_test.go", "internal/contracts/push_subject_test.go",
+	"internal/contracts/status_answer_test.go",
 	"internal/contracts/step_answers_test.go", "internal/contracts/subject_project_test.go",
 	"internal/contracts/verdict_app_test.go",
 }
@@ -102,11 +109,10 @@ var sharedFiles = []string{
 // files; TestTheLintCoversEveryDispatchPackage holds the same rules over fixture trees.
 func TestTheLintCoversEveryDispatchPackageOfTheRepository(t *testing.T) {
 	root := repositoryRoot(t)
-	data, err := os.ReadFile(filepath.Join(root, PackageDir, LintPackagesFile))
+	committed, err := ReadLintPackages(os.DirFS(root))
 	if err != nil {
 		t.Fatal(err)
 	}
-	committed := strings.Fields(string(data))
 	generated, err := LintPackages(root)
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +124,7 @@ func TestTheLintCoversEveryDispatchPackageOfTheRepository(t *testing.T) {
 	for _, list := range []struct {
 		name     string
 		patterns []string
-	}{{"lint-packages.txt", committed}, {"LintPackages", generated}} {
+	}{{LintPackagesDir, committed}, {"LintPackages", generated}} {
 		if problems := lint.problems(list.patterns); len(problems) > 0 {
 			t.Errorf("%s; from packages/envoy run go run ./cmd/dispatch-modules write:\n%s", list.name, strings.Join(problems, "\n"))
 		}
@@ -134,7 +140,7 @@ func TestTheLintCoversEveryDispatchPackageOfTheRepository(t *testing.T) {
 		{"./internal/contracts/...", EnvoyTree + "/internal/contracts"},
 	} {
 		if problems := lint.problems(without(committed, dropped.pattern)); !slices.ContainsFunc(problems, startsWith(dropped.dir+":")) {
-			t.Errorf("lint-packages.txt without %s gives %v, want %s named", dropped.pattern, problems, dropped.dir)
+			t.Errorf("%s without %s gives %v, want %s named", LintPackagesDir, dropped.pattern, problems, dropped.dir)
 		}
 	}
 	differences, err := SameCoverage(root, without(committed, "./going/..."), generated)
@@ -142,12 +148,12 @@ func TestTheLintCoversEveryDispatchPackageOfTheRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(differences, startsWith(EnvoyTree+"/going:")) {
-		t.Errorf("SameCoverage(lint-packages.txt without ./going/..., LintPackages()) = %v, want %s/going named", differences, EnvoyTree)
+		t.Errorf("SameCoverage(%s without ./going/..., LintPackages()) = %v, want %s/going named", LintPackagesDir, differences, EnvoyTree)
 	}
 	swapped := slices.Clone(committed)
 	swapped[0], swapped[1] = swapped[1], swapped[0]
 	if differences, err := SameCoverage(root, committed, swapped); err != nil || len(differences) > 0 {
-		t.Errorf("SameCoverage(lint-packages.txt, the same with two lines swapped) = %v, %v, want none", differences, err)
+		t.Errorf("SameCoverage(%s, the same with two patterns swapped) = %v, %v, want none", LintPackagesDir, differences, err)
 	}
 	eachPatternLoads()
 }

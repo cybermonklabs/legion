@@ -8,8 +8,10 @@
 // the client's injected clock, so no row sleeps.
 
 import { expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { scrub } from "@legion/contracts/held-secrets";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { until } from "@legion/test-fixtures/wait";
+import { settled } from "@legion/test-fixtures/wait";
 import { newDpopKey } from "../dpop";
 import type { SubjectToken, TokenSource } from "../source";
 import { BrokerTokenClient, type BrokerTokenClientOptions } from "../token-client";
@@ -105,6 +107,7 @@ test("a sign-in is traded for the proxy placeholder and how the session reaches 
       const held = await client.proxyPlaceholder();
       expect(held, row).toEqual({
         placeholder: PLACEHOLDER,
+        proxyPassword: PLACEHOLDER,
         proxyUrl: "http://proxy.example:3128",
         caCertificate: AUTHORITY,
         names: { DISPATCH_APPROVE_TOKEN: { hosts: ["dispatch.example"] } },
@@ -121,6 +124,23 @@ test("a sign-in is traded for the proxy placeholder and how the session reaches 
     } finally {
       broker.stop();
     }
+  }
+});
+
+test("the proxy password is read independently of the application placeholder and held for redaction", async () => {
+  const password = `airlock-${randomBytes(16).toString("hex")}-a-`;
+  const broker = stubBroker(() => ({
+    body: placeholderAnswer((answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = password;
+    }),
+  }));
+  try {
+    const held = await (await personClient(broker.url)).proxyPlaceholder();
+    expect(held.placeholder).toBe(PLACEHOLDER);
+    expect(held.proxyPassword).toBe(password);
+    expect(scrub(`proxy password: ${password}`)).toBe("proxy password: <withheld>");
+  } finally {
+    broker.stop();
   }
 });
 
@@ -147,8 +167,29 @@ test("an answer that is not a proxy placeholder is refused and never handed out"
     "no proxy": (answer) => {
       delete answer.proxy;
     },
-    "a proxy password other than the placeholder": (answer) => {
-      (answer.proxy as Record<string, unknown>).proxy_password = "another";
+    "no proxy password": (answer) => {
+      delete (answer.proxy as Record<string, unknown>).proxy_password;
+    },
+    "a non-string proxy password": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = 42;
+    },
+    "an empty proxy password": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = "";
+    },
+    "a distinct proxy password shorter than 22 ASCII characters": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = "p".repeat(21);
+    },
+    "a proxy password with URL punctuation": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = `${"p".repeat(22)}@`;
+    },
+    "a proxy password with a non-ASCII letter": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = `${"p".repeat(22)}é`;
+    },
+    "a proxy password with a trailing newline": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = `${"p".repeat(22)}\n`;
+    },
+    "a proxy password longer than 43 ASCII characters": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = "p".repeat(44);
     },
     "a proxy URL that is no http URL": (answer) => {
       (answer.proxy as Record<string, unknown>).proxy_url = "ftp://proxy.example";
@@ -196,8 +237,8 @@ test("a broker's refusal of the placeholder trade is thrown as the trade's refus
     const refusal = await refusalOf(
       async () => await (await personClient(broker.url)).proxyPlaceholder()
     );
-    expect(refusal).not.toBeNull();
-    expect(String(refusal)).toContain("invalid_request");
+    expect(refusal).toBeInstanceOf(BrokerRefusedError);
+    expect(refusal).toMatchObject({ status: 400, code: "invalid_request" });
   } finally {
     broker.stop();
   }
@@ -287,11 +328,11 @@ test("Retry-After: with a signal, the wait ends when the signal does", async () 
   const clock = { now: OUTAGE_START };
   const broker = stubBroker(() => KEY_SET_OUTAGE);
   // The wait holds until the call's own signal ends it, moving no clock.
-  const waits: number[] = [];
+  const waiting = Promise.withResolvers<number>();
   const held = (ms: number, signal?: AbortSignal): Promise<void> => {
-    waits.push(ms);
     const { promise, resolve } = Promise.withResolvers<void>();
     signal?.addEventListener("abort", () => resolve(), { once: true });
+    waiting.resolve(ms);
     return promise;
   };
   try {
@@ -301,8 +342,7 @@ test("Retry-After: with a signal, the wait ends when the signal does", async () 
     });
     const life = new AbortController();
     const call = refusalOf(() => client.proxyPlaceholder(life.signal));
-    await until("the call waiting out the 503's Retry-After", () => waits.length === 1);
-    expect(waits).toEqual([5_000]);
+    expect(await settled("the Retry-After wait", waiting.promise)).toBe(5_000);
     life.abort();
     const error = await call;
     expectOutage(error);

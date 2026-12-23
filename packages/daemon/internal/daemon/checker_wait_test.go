@@ -44,9 +44,10 @@ type checkerWaitClock struct {
 
 func (c *checkerWaitClock) Now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
 
-// TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod boots the actual daemon,
-// listener, Dispatch, launchers and Sandbox runtime. Each route must independently wake a pod
-// after a real release. A queued start or a message mark cannot satisfy its receiver assertions.
+// The actual daemon, listener, Dispatch, launchers and Sandbox runtime keep the checking
+// session reachable between looks. A verifying issue keeps its pod; once the workflow has
+// left, each message route must independently wake a checker from a real release.
+// A queued start or a message mark cannot satisfy the receiver assertions.
 func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T) {
 	t.Parallel()
 	names := []string{"running-tree"}
@@ -89,14 +90,6 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 	// before the clock moves for the next.
 	var checksMu sync.Mutex
 	checks := map[string]record.ProductionCheck{}
-	// Every copy the live stage sends is held by the listener for its session's consumer
-	// (idleRigCopyHold), and the cases send theirs together: the listener holds at most 64 messages
-	// back at once (cmd/listener's unplaceableDeferralCap), and decides a message that arrives
-	// while that many are held at once, with no delayed NAK for checkerWaitRedelivery to read. So
-	// no case releases its pod before every case has sent its live messages and the listener has
-	// decided every copy it held (checkerWaitCopiesDecided).
-	var live sync.WaitGroup
-	live.Add(len(rig.issues) - 1)
 	// waited counts the cases whose released dispatch message the listener held back on its first
 	// delivery. Its cap can refuse a few of them a slot when the cases send at once
 	// (checkerWaitRedelivery), but not every one: a stage in which none waited no longer checks the
@@ -105,8 +98,6 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 	run, wait := subtestsAtOnce(t)
 	for _, issue := range rig.issues[1:] {
 		run(issue.name, func(t *testing.T) {
-			var liveSent sync.Once
-			defer liveSent.Do(live.Done)
 			standing, ending, _ := strings.Cut(issue.name, "-")
 			checkerWaitStanding(t, rig, issue, standing)
 			first := checkerWaitOpen(t, rig, issue, 1)
@@ -150,10 +141,12 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 				}
 				checkerWaitUnchanged(t, rig, snapshot, stored)
 			}
-			liveSent.Do(live.Done)
-			live.Wait()
-			checkerWaitCopiesDecided(t, rig)
-			for _, route := range []string{"role", "direct", "dispatch"} {
+			releasedRoutes := []string{"role", "direct", "dispatch"}
+			if standing == "verifying" {
+				checkerWaitHeld(t, rig, issue, workflow.IdleHoldVerifying.String())
+				releasedRoutes = nil
+			}
+			for _, route := range releasedRoutes {
 				before := rig.agents.role(issue.key, string(issue.role))
 				starts := rig.pods.starts(issue.pod)
 				rig.awaitReleased(issue)
@@ -434,27 +427,6 @@ func checkerWaitSend(t *testing.T, r *idleWakeRig, d *scratchDispatch, issue idl
 // setting changes. It differs from the rig's agent wait (idleRigAgentWait), so the delay of the
 // listener's NAK says which of the two the listener took.
 const idleRigCopyHold = 9 * time.Second
-
-// checkerWaitCopiesDecided waits until the rig listener's durable has decided every message it
-// holds back (its NumAckPending reads 0): the copies it holds for a live session's consumer
-// (idleRigCopyHold) before it reads whether that consumer took them.
-func checkerWaitCopiesDecided(t *testing.T, r *idleWakeRig) {
-	t.Helper()
-	stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
-	if err != nil {
-		t.Fatal(err)
-	}
-	idleRigEventually(t, "the listener to decide every copy it holds for a live session's consumer", func() bool {
-		found, held := false, 0
-		consumers := stream.ListConsumers(t.Context())
-		for info := range consumers.Info() {
-			if strings.HasPrefix(info.Name, "listener-idlerig") {
-				found, held = true, held+info.NumAckPending
-			}
-		}
-		return consumers.Err() == nil && found && held == 0
-	})
-}
 
 // checkerWaitRedelivery observes the listener's answer to this exact Dispatch message on its first
 // delivery, which takes one of three paths. On the no-record path the listener answers with its

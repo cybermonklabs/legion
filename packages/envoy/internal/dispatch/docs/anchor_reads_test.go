@@ -141,6 +141,7 @@ var anchorReadParameters = []string{"text", "text[]"}
 func TestAnchorReadsSearchTheirTablesAnchorIndex(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	seedAnchoredRows(t, database)
 	ctx := context.Background()
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -168,6 +169,30 @@ func TestAnchorReadsSearchTheirTablesAnchorIndex(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// seedAnchoredRows writes, on issue DOC-1, open asks and unresolved comments each anchored to a
+// document of its own, then has ANALYZE count asks and comments, so the plans the test reads rest
+// on rows it wrote. Over empty tables the planner would weigh each index by whatever the table's
+// last DDL left in pg_class: a rewrite leaves an index never counted, a single build leaves it
+// counted empty, and a scan of an empty-counted partial index such as asks_open looks free.
+func seedAnchoredRows(t *testing.T, database *store.Store) {
+	t.Helper()
+	createDocument(t, database, "# Seed")
+	anchor := `jsonb_build_object('artifact_id', gen_random_uuid()::text, 'mark_id', 'seed-' || n, 'version', 1, 'quote', 'Seed')`
+	for _, statement := range []string{
+		`insert into asks (id, issue_key, author, question, anchor, state)
+			select gen_random_uuid(), 'DOC-1', '{"kind":"user","id":"alice"}', 'Seeded ask', ` + anchor + `, 'open'
+			from generate_series(1, 500) n`,
+		`insert into comments (id, issue_key, author, body, anchor, resolved)
+			select gen_random_uuid(), 'DOC-1', '{"kind":"user","id":"alice"}', 'Seeded comment', ` + anchor + `, false
+			from generate_series(1, 500) n`,
+		"analyze asks, comments",
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("seed the anchored rows: %v", err)
+		}
 	}
 }
 

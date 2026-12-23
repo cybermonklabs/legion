@@ -30,6 +30,10 @@ const CILaneEnvVar = "ENVOY_CI_LANE"
 // (GitHubWebhook.CICopies).
 const CICopiesEnvVar = "ENVOY_GITHUB_CI_COPIES"
 
+// BodiesEnvVar turns on GitHub's body on each non-CI envelope the GitHub route publishes
+// (GitHubWebhook.Bodies).
+const BodiesEnvVar = "ENVOY_GITHUB_BODIES"
+
 // WebhookConfig holds parsed configuration for enabled webhook providers.
 // Nil pointer = provider not enabled.
 type WebhookConfig struct {
@@ -52,15 +56,13 @@ type GitHubWebhook struct {
 	// start that sets neither.
 	VerdictAppID string
 	// MergeWindowAppID is the merge window's App id, trimmed, from ENVOY_MERGE_WINDOW_APP_ID: the
-	// App that posts the `merge-window` check run, Dispatch's own App. Such a run of that App, when
-	// the listener writes it first, is marked the merge window's own in the CI record
-	// (cistore.WithMergeWindowApp), and while a head's settlement waits on its verify answer it
+	// App that posts the `merge-window` check run. Such a run of that App, when the listener first
+	// writes it, is marked the merge window's own in the CI record (cistore.WithMergeWindowApp), and
 	// takes no claim away. Empty where the variable is unset or blank, where the listener marks no
-	// run. Only the listener may first mark a run; every writer preserves the stored mark for the
-	// same CheckRunID, including an absent mark. A run first found by Dispatch stays ordinary.
-	// It is also the one App whose webhook may deliver a `status` the listener records on its CI
-	// records and publishes on GitHub's lane (WithStatusApp); empty, it records and publishes no
-	// status.
+	// run. Every later write of the same CheckRunID keeps the stored mark, including an absent mark.
+	// The merge window's App is also the one App whose webhook may deliver a `status` the listener
+	// records on its CI records and publishes a copy of on GitHub's lane (WithStatusApp); empty, it
+	// records and publishes no status.
 	// A value that is not a GitHub App id refuses the start.
 	MergeWindowAppID string
 	// MergeBotAppID is the merge bot's App id, trimmed, from ENVOY_MERGE_BOT_APP_ID: the App that
@@ -89,6 +91,11 @@ type GitHubWebhook struct {
 	// envelopes; any other value refuses the start. It is turned on only once every durable consumer
 	// that covers the copies has a running reader, since a durable nobody reads holds them.
 	CICopies bool
+	// Bodies is BodiesEnvVar set to "on": each envelope of a non-CI kind the route publishes carries
+	// GitHub's event and its body as GitHub sent it (github_event, github_body), or the marker of a
+	// body too large for one message (github_body_omitted), beside its capped payload (WithBodies).
+	// Unset or blank, the envelopes carry neither; any other value refuses the start.
+	Bodies bool
 }
 
 // SlackWebhook holds Slack-specific webhook configuration.
@@ -198,6 +205,10 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if err != nil {
 		return err
 	}
+	bodies, err := onOrUnset(BodiesEnvVar)
+	if err != nil {
+		return err
+	}
 	cfg.GitHub = &GitHubWebhook{
 		Secret:            strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
 		MentionTrigger:    trigger,
@@ -207,6 +218,7 @@ func loadGitHub(cfg *WebhookConfig) error {
 		RepositoryRenames: renames,
 		CILane:            ciLane,
 		CICopies:          ciCopies,
+		Bodies:            bodies,
 	}
 	return nil
 }

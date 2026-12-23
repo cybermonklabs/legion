@@ -21,15 +21,14 @@ type DispatchChecks struct {
 	Approval     mergewindow.ApprovalCheck
 }
 
-// Written says whether r is a run Dispatch writes: the merge window's own runs, by name alone
-// (mergewindow.CheckRunName, OrderCheckRunName and BotCheckRunName); legion-verdict where the
-// verdict rule calls it the verdict App's own run (contracts.ReviewerVerdictDecision answers
-// VerdictAppsOwnRun); and the approval check's run, keyed on both its name and its App, so a rename
-// of the check changes the settings and no code. Where either approval setting is unset, no
-// approval run is written; a same-name run of another App is not.
+// Written says whether r is a run Dispatch writes: the merge window's and the merge bot's own runs,
+// by name alone (mergewindow.IsMergeOutputCheck); legion-verdict where the verdict rule calls it
+// the verdict App's own run (contracts.ReviewerVerdictDecision answers VerdictAppsOwnRun); and the
+// approval check's run, keyed on both its name and its App, so a rename of the check changes the
+// settings and no code. Where either approval setting is unset, no approval run is written; a
+// same-name run of another App is not.
 func (d DispatchChecks) Written(r cievidence.CheckRun) bool {
-	switch r.Name {
-	case mergewindow.CheckRunName, mergewindow.OrderCheckRunName, mergewindow.BotCheckRunName:
+	if mergewindow.IsMergeOutputCheck(r.Name) {
 		return true
 	}
 	if contracts.ReviewerVerdictDecision(r.Name, strconv.FormatInt(r.AppID, 10), d.VerdictAppID) == contracts.VerdictAppsOwnRun {

@@ -16,18 +16,17 @@ import {
 } from "./TableShell";
 
 /**
- * Tailwind's own definitions of the utilities the sticky head, the densities' cells and the tight
- * box's border are written in; `.border` carries the solid style Tailwind's base layer gives every
- * element. happy-dom applies a stylesheet it is given but loads none of the application's
- * generated CSS, so what the shell draws is read from the computed style with these in the
- * document: a head that stopped sticking, or a density that stopped being the tighter one,
- * computes something else here whatever class it carries.
+ * Tailwind's own definitions of the utilities the sticky head and the densities' cells are written
+ * in. happy-dom applies a stylesheet it is given but loads none of the application's generated
+ * CSS, so what the shell draws is read from the computed style with these in the document: a head
+ * that stopped sticking, or a density that stopped being the tighter one, computes something else
+ * here whatever class it carries.
  */
 const SHELL_CSS =
   ".sticky{position:sticky}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}" +
   ".py-1{padding-top:0.25rem;padding-bottom:0.25rem}" +
-  ".py-0\\.5{padding-top:0.125rem;padding-bottom:0.125rem}" +
-  ".border{border-style:solid;border-width:1px}.rounded{border-radius:0.25rem}" +
+  ".px-2{padding-left:0.5rem;padding-right:0.5rem}.first\\:pl-3:first-child{padding-left:0.75rem}" +
+  ".last\\:pr-3:last-child{padding-right:0.75rem}.h-11{height:2.75rem}.h-9{height:2.25rem}" +
   ".overflow-x-auto{overflow-x:auto}";
 
 async function withStylesheet(body: () => void | Promise<void>): Promise<void> {
@@ -215,30 +214,40 @@ test("the compact density draws a shorter cell than the comfortable one", async 
   });
 });
 
-test("the tight density pads a cell half as much as the compact one, in a box with a rounded border", async () => {
+// The snug density keeps a row to the 44 px of a control in it and the head to 36 px, with 8 px
+// of padding at each side of a cell and 12 px at the row's outer edges.
+test("the snug density sets a row at 44 px under a 36 px head, its cells 8 px a side and 12 px at the row's edges", async () => {
   await withStylesheet(() => {
     const view = render(
-      <TableShell label="Per day" size="tight" stickyHead>
+      <TableShell label="Tokens" size="snug">
         <TableHead>
-          <TableHeadCell>Day</TableHeadCell>
+          <TableHeadCell>Name</TableHeadCell>
+          <TableHeadCell>Token</TableHeadCell>
+          <TableHeadCell>Expires</TableHeadCell>
         </TableHead>
         <TableBody>
           <TableRow>
-            <TableCell>2026-09-05</TableCell>
+            <TableCell>architect</TableCell>
+            <TableCell>dsp_AbCdEf12</TableCell>
+            <TableCell>28 Feb 2027</TableCell>
           </TableRow>
         </TableBody>
       </TableShell>
     );
     try {
-      // happy-dom reports the computed length in pixels: 0.125rem at the 16px root.
-      const cell = getComputedStyle(screen.getByRole("cell", { name: "2026-09-05" }));
-      expect([cell.paddingTop, cell.paddingBottom]).toEqual(["2px", "2px"]);
-      const box = getComputedStyle(shell());
-      expect([box.borderTopStyle, box.borderTopWidth, box.borderTopLeftRadius]).toEqual([
-        "solid",
-        "1px",
-        "4px",
-      ]);
+      // happy-dom reports the computed length in pixels: 0.5rem, 0.75rem, 2.75rem and 2.25rem at
+      // the 16px root. A cell sets no padding above or below: the row's height is its line.
+      const sides = (name: string) => {
+        const cell = getComputedStyle(screen.getByRole("cell", { name }));
+        return [cell.paddingLeft, cell.paddingRight];
+      };
+      expect(sides("architect")).toEqual(["12px", "8px"]);
+      expect(sides("dsp_AbCdEf12")).toEqual(["8px", "8px"]);
+      expect(sides("28 Feb 2027")).toEqual(["8px", "12px"]);
+      const row = screen.getByRole("cell", { name: "architect" }).closest("tr");
+      expect(row === null ? "no row" : getComputedStyle(row).height).toBe("44px");
+      const head = getComputedStyle(screen.getByRole("columnheader", { name: "Token" }));
+      expect([head.height, head.paddingLeft, head.paddingRight]).toEqual(["36px", "8px", "8px"]);
     } finally {
       view.unmount();
     }
@@ -295,7 +304,7 @@ test("a box whose rows hold a control takes tabindex -1, and its controls keep t
 // of the Steps tables included: where the browser makes such a box a Tab stop, the reader scrolls
 // it by keys from there, and -1 would take that stop away.
 test("a box whose rows hold no control takes no tabindex at any density", () => {
-  for (const size of ["comfortable", "compact", "dense", "tight"] as const) {
+  for (const size of ["comfortable", "compact", "dense", "snug"] as const) {
     const view = render(
       <TableShell fadeTrailing={size === "dense"} label={`Days ${size}`} size={size}>
         <TableHead>

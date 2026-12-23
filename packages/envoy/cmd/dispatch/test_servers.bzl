@@ -7,11 +7,13 @@ load("//bazel/go:defs.bzl", "go_binary")
 # its environment ask cmdtest for (cmdtest.BuildStamped): by each go_binary's name, the command name
 # the tests ask with and the commit they stamp, natsDownCommit (nats_unreachable_test.go,
 # native_receipts_test.go), groupCancelCommit (merge_group_cancel_harness_test.go), fleetBuildC1
-# and fleetBuildC2 (multiprocess_test.go), and factsReleaseC1 and factsReleaseC2
-# (legion_facts_build_multiprocess_test.go).
+# and fleetBuildC2 (multiprocess_test.go), factsReleaseC1 and factsReleaseC2
+# (legion_facts_build_multiprocess_test.go), and the non-commit stamp decisions-build-b
+# (step_boot_test.go).
 STAMPED = {
     "dispatch_test_c1": ("envoy-dispatch-c1", "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"),
     "dispatch_test_c2": ("envoy-dispatch-c2", "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"),
+    "dispatch_test_decisions_b": ("envoy-dispatch-decisions-b", "decisions-build-b"),
     "dispatch_test_facts_c1": ("envoy-dispatch-facts-c1", "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"),
     "dispatch_test_facts_c2": ("envoy-dispatch-facts-c2", "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"),
     "dispatch_test_merge_group_cancel": ("envoy-dispatch-merge-group-cancel", "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"),

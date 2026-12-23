@@ -8,7 +8,7 @@ import Cores.Workflow.Faults.Compare
 
 `load` decodes the state a comparison starts from; `stepBytes` applies one encoded event to the
 state Lean keeps and answers the next state with the encoding of it and the effects; `roundtrip` decodes,
-marks and encodes a value of one workflow type for the codec's test. The two fault exports are
+marks and encodes a value of one workflow type for the codec's test. The three fault exports are
 `stepBytes` over the planted comparison faults of `Faults/Compare.lean`.
 -/
 
@@ -37,6 +37,10 @@ def stepMovedAtBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :
 def stepMovedBackBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
   answer Faults.Compare.stepMovedBack s b
 
+@[export cores_workflow_step_fault_unspent_dropped]
+def stepUnspentDroppedBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
+  answer Faults.Compare.stepUnspentDropped s b
+
 /-- The copy's models of a read, by `kind`, from the encoding of the state and a task's id, then:
 - kind 0, the answer's inputs, the digest and the compared inputs' value: the task the engine's write of a read's
   answer leaves (`answeredTask`, `Fact.lean`);
@@ -58,7 +62,7 @@ def readAnswerBytes (kind : UInt32) (b : ByteArray) : Option ByteArray := do
   guard bs.isEmpty
   pure (encode (Progress.answeredTask s t inputs digest compared))
 
-/-- The type numbers of `leancopy`'s `KindState` to `KindAgentWaitIdentity`. -/
+/-- The type numbers of `leancopy`'s `KindState` to `KindReadForward`. -/
 @[export cores_workflow_roundtrip]
 def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   match kind with
@@ -105,6 +109,8 @@ def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   | 40 => marked AgentOccupant b
   | 41 => marked AgentWaiter b
   | 42 => marked AgentWaitIdentity b
+  | 43 => marked Forward b
+  | 44 => marked ReadForward b
   | _ => none
 
 end Workflow.Link

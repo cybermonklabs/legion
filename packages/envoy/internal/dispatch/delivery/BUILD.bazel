@@ -7,6 +7,7 @@ go_library(
         "applied_deliveries.go",
         "attribution.go",
         "attribution_reason.go",
+        "blocker_evidence.go",
         "branch.go",
         "changes.go",
         "check_rows.go",
@@ -139,10 +140,12 @@ go_test(
         "attribution_rule_test.go",
         "attribution_test.go",
         "attribution_trailer_backfill_test.go",
+        "branch_facts_test.go",
         "call_budget_test.go",
         "callers_loss_recovery_test.go",
         "change_outbox_test.go",
         "changes_test.go",
+        "check_constraints_test.go",
         "ci_event_intake_age_test.go",
         "ci_event_intake_apply_test.go",
         "ci_event_intake_held_test.go",
@@ -155,16 +158,18 @@ go_test(
         "ci_event_intake_watch_test.go",
         "ci_event_intake_window_test.go",
         "ci_event_replay_owed_test.go",
+        "ci_prefix_recovery_test.go",
         "ci_repair_rig_test.go",
-        "ci_repair_step_test.go",
         "ci_results_repair_harness_test.go",
         "ci_results_repair_sweep_test.go",
         "ci_results_repair_test.go",
         "ci_results_test.go",
+        "ci_ttl_outage_test.go",
         "citation_boundary_test.go",
         "citation_corpus_test.go",
         "citation_reach_test.go",
         "commit_held_test.go",
+        "commit_pull_holds_test.go",
         "commit_pull_reads_test.go",
         "conclusion_readers_test.go",
         "consumer_replicas_test.go",
@@ -198,6 +203,7 @@ go_test(
         "github_runs_test.go",
         "groups_test.go",
         "held_durable_backoff_test.go",
+        "held_durable_holder_test.go",
         "intake_burst_test.go",
         "intake_checks_test.go",
         "intake_ci_copies_test.go",
@@ -236,12 +242,10 @@ go_test(
         "keyed_test.go",
         "linear_history_test.go",
         "main_test.go",
-        "measure_rows_test.go",
         "merges_read_only_test.go",
         "merges_test.go",
-        "operating_limits_test.go",
-        "parallel_rule_test.go",
         "parent_agent_test.go",
+        "parent_pull_requests_owed_test.go",
         "parent_pull_requests_test.go",
         "parent_pull_requests_timer_test.go",
         "population_test.go",
@@ -267,7 +271,9 @@ go_test(
         "store_jobs_test.go",
         "store_order_test.go",
         "store_runs_test.go",
+        "take_deadline_bound_test.go",
         "takeover_denied_test.go",
+        "takeover_fallback_test.go",
         "takeover_start_test.go",
         "tester_continuation_failures_test.go",
         "tester_incomplete_reviews_test.go",
@@ -278,6 +284,7 @@ go_test(
         "window_approval_check_test.go",
         "window_bot_facts_test.go",
         "window_branch_rules_test.go",
+        "window_check_apps_test.go",
         "window_checks_order_test.go",
         "window_checks_test.go",
         "window_ci_ok_end_test.go",
@@ -301,6 +308,7 @@ go_test(
         "window_queue_clock_test.go",
         "window_queue_membership_test.go",
         "window_queue_reconcile_test.go",
+        "window_read_retry_test.go",
         "window_reconcile_every_test.go",
         "window_reconcile_test.go",
         "window_refresh_test.go",
@@ -329,6 +337,7 @@ go_test(
     # its leg's `ci-leg: machine` line at 08:38:55Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1600"],  # keep
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
@@ -374,10 +383,9 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
-        "//packages/envoy/oplimit",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -388,7 +396,7 @@ go_test(
     ],
 )
 
-# The xid window rows the race build cannot judge, alone (exclusive) in the plain build, by
+# The xid window rows the race build cannot judge, alone (exclusive-if-local) in the plain build, by
 # their prefix, so a row added later lands here. They judge gaps
 # (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres server delivery_test's services start, in
 # the sandbox.
@@ -402,7 +410,10 @@ go_test_part(
     ],
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

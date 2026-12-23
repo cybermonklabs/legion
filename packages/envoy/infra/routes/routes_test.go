@@ -38,6 +38,7 @@ type fakeHub struct {
 	onLog     map[string]func()
 	unstamped map[string]bool
 	closed    bool
+	closeErr  error
 	// listed are the routes a pod's /routez lists only in some of its reads (listedRoute);
 	// routezReads counts each pod's /routez reads.
 	listed      map[string][]listedRoute
@@ -194,7 +195,7 @@ func (h *fakeHub) setAnswer(key, answer string) {
 
 func (h *fakeHub) Close() error {
 	h.closed = true
-	return nil
+	return h.closeErr
 }
 
 // atEnv sets every pod's route port INFO to one without auth_required, as at the env stage, and

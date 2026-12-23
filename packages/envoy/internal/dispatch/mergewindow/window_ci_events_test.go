@@ -147,7 +147,7 @@ func laneEnvelope(t *testing.T, event, token, delivery string, body map[string]a
 	}
 	envelope := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: body}, raw)
 	owner, name, _ := strings.Cut(mergewindowtest.Repo, "/")
-	envelope.Topic = cievents.CICopySubject(owner, name, event, token)
+	envelope.Topic = contracts.GithubCICopySubject(owner, name, event, token)
 	return envelope
 }
 

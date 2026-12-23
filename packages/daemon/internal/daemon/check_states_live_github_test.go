@@ -3,10 +3,12 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"slices"
@@ -39,16 +41,15 @@ import (
 //     Dispatch does before it reads;
 //   - the daemon's workflow token (workflowAppToken, workflowTokenRecorder's lease): the daemon's
 //     own reads;
-//   - an installation token the stand-in minted, with neither User-Agent. Dispatch has two other
-//     clients of the App, each minting and keeping its own token (cmd/dispatch: the API's, which
-//     the delivery intakes, the delivery reconcile and the API routes share and which is the only
-//     GitHub client a part of the server's API, the check states settler among them, can reach;
-//     and the CI reconcile pass's own, ciReconciler). A token is the CI reconcile pass's once the
-//     stand-in has seen it list the runs of the CI-results workflows (contracts.CIResultsPath and
-//     CIResultsPushPath), which that pass alone lists, after its heads, in every pass
-//     (cireconcile's readCIResultsRuns). The rig waits for that listing before any case drives a
-//     head (awaitReconcileToken), so every read of a head the pass makes carries a token the
-//     stand-in already knows as the pass's. Every other minted token is the API client's.
+//   - an installation token the stand-in minted, with neither User-Agent: the client of Dispatch's
+//     API (cmd/dispatch), which the delivery intakes, the delivery reconcile with its CI-results
+//     repair, and the API routes share and which is the only GitHub client a part of the server's
+//     API, the check states settler among them, can reach. Such a request is attributed by its path
+//     alone, never by its token, since every part of the server that holds that client carries the
+//     same token: a listing of the runs of the CI-results workflows (contracts.CIResultsPath and
+//     CIResultsPushPath) is the CI-results repair's, which the delivery reconcile lists in every
+//     pass, and the rig waits for one before any case drives a head (awaitReconcileToken); every
+//     other request is the API client's.
 //
 // A request of the API client's token that reads a commit's CI evidence -- its check runs, its
 // check suites or its commit statuses, or one check run or check suite -- is attributable to state
@@ -57,10 +58,12 @@ import (
 // settlement's. So a settler that read GitHub for its states would read GitHub's 500 and leave its
 // line in the log, which every case reads. The API client's other reads (a pull request, its
 // commits, the installation's repositories) are logged as the delivery intake's and answered, and
-// the CI reconcile pass's, the repair's and the backfill's are answered as GitHub answers them. GET
-// /rate_limit, which the backfill reads its limit from, is answered and left out of every count, as
-// Dispatch's counter of GitHub calls leaves it out. Every answer carries X-RateLimit-Limit,
-// X-RateLimit-Remaining and X-RateLimit-Reset, as GitHub's do and as the backfill requires.
+// the CI-results repair's listings and the repair's and the backfill's requests are answered as
+// GitHub answers them. GET /rate_limit, which the backfill reads its limit from, is answered and
+// left out of every count, as Dispatch's counter of GitHub calls leaves it out. Every answer
+// carries X-RateLimit-Limit, X-RateLimit-Remaining and X-RateLimit-Reset, as GitHub's do and as
+// the backfill requires.
+// The applicability group's window repositories use the window stand-in instead.
 //
 // What GitHub holds of each head the case tells the stand-in (holds): the check runs it answers a
 // read of that head's check runs with, and with each run its check suite and its workflow run
@@ -70,7 +73,7 @@ import (
 // The makers a request of the stand-in's log is attributed to.
 const (
 	statesMakerApp        = "dispatch-app"
-	statesMakerReconcile  = "ci-reconcile"
+	statesMakerReconcile  = "ci-results-repair"
 	statesMakerRepair     = "ci-repair"
 	statesMakerBackfill   = "ci-backfill"
 	statesMakerSettlement = "state-settlement"
@@ -103,8 +106,8 @@ var statesInstallationGrant = map[string]string{
 	"statuses": "read",
 }
 
-// statesCIResultsListing is the listing of a CI-results workflow's runs, which only the CI reconcile
-// pass sends: `/repos/{owner}/{repo}/actions/workflows/<.github/workflows/ci-results.yaml or
+// statesCIResultsListing is the listing of a CI-results workflow's runs, which only the CI-results
+// repair sends: `/repos/{owner}/{repo}/actions/workflows/<.github/workflows/ci-results.yaml or
 // ci-results-push.yaml, escaped>/runs`.
 var statesCIResultsListing = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)ci-results(-push)?\.yaml/runs$`)
 
@@ -153,22 +156,49 @@ func (run statesRun) updatedAt() time.Time {
 	return run.startedAt
 }
 
-// statesPull is one pull request GitHub holds, as a read of it answers: open, unless closed says
-// GitHub closed it, merged at mergedAt where merged says so.
+// statesPull is one pull request GitHub holds. It is open unless state is closed or it merged.
+// body is its description, where a standalone `Dispatch: <key>` line claims its issue for the
+// merge bot (statesClaim).
 type statesPull struct {
-	number    int
-	head      string
-	branch    string
-	title     string
-	updatedAt time.Time
-	closed    bool
-	merged    bool
-	mergedAt  time.Time
+	number      int
+	repo        string
+	head        string
+	branch      string
+	title       string
+	body        string
+	updatedAt   time.Time
+	state       string
+	merged      bool
+	mergedAt    time.Time
+	mergeCommit string
 }
 
-// statesGitHub is the stand-in: its URL, its log, how many tokens it minted and, of those, the CI
-// reconcile pass's, what GitHub holds of each head and pull request, and the branch of each head a
-// pull request was at.
+func (p statesPull) open() bool {
+	return !p.merged && (p.state == "" || p.state == "open")
+}
+
+// statesClaim is the body of a pull request that claims issue key, as a Legion pull request's
+// does: the merge bot and its window read an issue's checks only for a pull request that claims
+// the issue by a link or by this line, never by its title.
+func statesClaim(key string) string {
+	return "Dispatch: " + key
+}
+
+func (p statesPull) repository() string {
+	if p.repo != "" {
+		return p.repo
+	}
+	return liveRepo
+}
+
+type statesPullKey struct {
+	repo   string
+	number int
+}
+
+// statesGitHub is the stand-in: its URL, its log, how many tokens it minted, when it was sent each
+// listing of the CI-results runs, what GitHub holds of each head and pull request, the branch of
+// each head a pull request was at, and the window and land stand-ins a case's stack adds.
 type statesGitHub struct {
 	t   *testing.T
 	url string
@@ -176,16 +206,18 @@ type statesGitHub struct {
 	mu        sync.Mutex
 	logged    []statesGitHubRequest
 	minted    int
-	reconcile map[string]struct{}
+	listings  []time.Time
 	runs      map[string][]statesRun
-	pulls     map[int]statesPull
+	pulls     map[statesPullKey]statesPull
 	branches  map[string]string
+	window    *rankWindowGitHub
+	land      *statesLandGitHub
 }
 
 // startStatesGitHub starts the stand-in.
 func startStatesGitHub(t *testing.T) *statesGitHub {
 	t.Helper()
-	g := &statesGitHub{t: t, reconcile: map[string]struct{}{}, runs: map[string][]statesRun{}, pulls: map[int]statesPull{},
+	g := &statesGitHub{t: t, runs: map[string][]statesRun{}, pulls: map[statesPullKey]statesPull{},
 		branches: map[string]string{}}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
 	return g
@@ -203,7 +235,7 @@ func (g *statesGitHub) holds(head string, runs ...statesRun) {
 func (g *statesGitHub) pull(pull statesPull) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.pulls[pull.number] = pull
+	g.pulls[statesPullKey{repo: pull.repository(), number: pull.number}] = pull
 	g.branches[pull.head] = pull.branch
 }
 
@@ -240,7 +272,27 @@ func (g *statesGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	g.mu.Lock()
 	maker := g.makerLocked(token, agent, path)
 	g.mu.Unlock()
-	status, answer := g.answer(maker, token, req.Method, path, req.URL.Query(), body)
+	var status int
+	var answer any
+	handled := false
+	if g.land != nil && maker != statesMakerDaemon {
+		status, answer, handled = g.land.answer(req, body)
+	}
+	windowRequest := g.window != nil && maker != statesMakerDaemon &&
+		(path == "/graphql" || strings.HasPrefix(path, "/repos/acme/legion/") ||
+			strings.HasPrefix(path, "/repos/acme/infra/") || path == "/repos/acme/legion" || path == "/repos/acme/infra") &&
+		!strings.HasSuffix(path, "/installation") && !statesCIResultsListing.MatchString(path)
+	if !handled && windowRequest {
+		recorder := httptest.NewRecorder()
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		g.window.serve(recorder, req)
+		status = recorder.Code
+		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+			g.t.Errorf("decode window GitHub answer for %s %s: %v", req.Method, path, err)
+		}
+	} else if !handled {
+		status, answer = g.answer(maker, token, req.Method, path, req.URL.Query(), body)
+	}
 	g.mu.Lock()
 	g.logged = append(g.logged, statesGitHubRequest{at: arrived, method: req.Method, path: path, query: req.URL.RawQuery,
 		token: token, agent: agent, asked: maker, status: status})
@@ -271,10 +323,8 @@ func statesIsJWT(token string) bool {
 }
 
 // makerLocked attributes a request of token and agent, its User-Agent, to path (the stand-in's
-// header comment), learning a minted token as the CI reconcile pass's at its listing of the
-// CI-results runs. g.mu is held.
+// header comment), noting when it was sent a listing of the CI-results runs. g.mu is held.
 func (g *statesGitHub) makerLocked(token, agent, path string) string {
-	_, reconciles := g.reconcile[token]
 	switch {
 	case agent == statesRepairAgent:
 		return statesMakerRepair
@@ -286,12 +336,10 @@ func (g *statesGitHub) makerLocked(token, agent, path string) string {
 		return statesMakerApp
 	case strings.HasPrefix(token, workflowAppToken):
 		return statesMakerDaemon
-	case reconciles:
-		return statesMakerReconcile
 	case !strings.HasPrefix(token, statesMintPrefix):
 		return statesMakerNobody
 	case statesCIResultsListing.MatchString(path):
-		g.reconcile[token] = struct{}{}
+		g.listings = append(g.listings, time.Now())
 		return statesMakerReconcile
 	case statesCIEvidence.MatchString(path):
 		return statesMakerSettlement
@@ -299,33 +347,22 @@ func (g *statesGitHub) makerLocked(token, agent, path string) string {
 	return statesMakerIntake
 }
 
-// maker is what made request, by every token the stand-in has learned by now: a token learned as
-// the CI reconcile pass's after a request of it was answered names that pass, whatever the
-// request was attributed to then.
-func (g *statesGitHub) maker(request statesGitHubRequest) string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if _, reconciles := g.reconcile[request.token]; reconciles && request.asked == statesMakerIntake {
-		return statesMakerReconcile
-	}
-	return request.asked
-}
-
-// awaitReconcileToken waits until the stand-in has learned a token of the CI reconcile pass, and
-// fails the run, naming what it waited for, where it has learned none within within.
-func (g *statesGitHub) awaitReconcileToken(within time.Duration) {
+// awaitReconcileToken waits until the stand-in has been sent a listing of the CI-results runs at
+// or after since -- the CI-results repair of a Dispatch process started by then has run a pass --
+// and fails the run naming what it waited for at within.
+func (g *statesGitHub) awaitReconcileToken(since time.Time, within time.Duration) {
 	g.t.Helper()
 	deadline := time.Now().Add(within)
 	for {
 		g.mu.Lock()
-		learned := len(g.reconcile) > 0
+		listed := slices.ContainsFunc(g.listings, func(at time.Time) bool { return !at.Before(since) })
 		g.mu.Unlock()
-		if learned {
+		if listed {
 			return
 		}
 		if time.Now().After(deadline) {
-			g.t.Fatalf("the stand-in of GitHub saw no listing of the CI-results runs within %s, so it cannot tell the CI reconcile pass's token from the API client's: %s",
-				within, g.summary(time.Time{}))
+			g.t.Fatalf("the stand-in of GitHub saw no listing of the CI-results runs within %s, so no pass of Dispatch's CI-results repair has run: %s",
+				within, g.summary(since))
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -340,7 +377,7 @@ func (g *statesGitHub) since(from time.Time) []statesLoggedRequest {
 	var out []statesLoggedRequest
 	for _, request := range logged {
 		if !request.at.Before(from) && request.path != "/rate_limit" {
-			out = append(out, statesLoggedRequest{statesGitHubRequest: request, maker: g.maker(request)})
+			out = append(out, statesLoggedRequest{statesGitHubRequest: request, maker: request.asked})
 		}
 	}
 	return out
@@ -442,8 +479,16 @@ func (g *statesGitHub) answer(maker, token, method, path string, query url.Value
 // appAnswer answers the App's own requests: the installation of any repository, the installation's
 // grant, the installations of the App and a token mint, whose token holds what the mint asked.
 func (g *statesGitHub) appAnswer(method, path string, body []byte) (int, any) {
+	grant := statesInstallationGrant
+	if g.window != nil {
+		grant = make(map[string]string, len(statesInstallationGrant))
+		for key, value := range statesInstallationGrant {
+			grant[key] = value
+		}
+		grant["checks"] = "write"
+	}
 	installation := map[string]any{"id": statesInstallation, "app_id": 1, "app_slug": "check-states-proof",
-		"account": map[string]any{"login": "acme"}, "permissions": statesInstallationGrant}
+		"account": map[string]any{"login": "acme"}, "permissions": grant}
 	switch {
 	case method == http.MethodGet && strings.HasPrefix(path, "/repos/") && strings.HasSuffix(path, "/installation"):
 		return http.StatusOK, installation
@@ -453,14 +498,28 @@ func (g *statesGitHub) appAnswer(method, path string, body []byte) (int, any) {
 		return http.StatusOK, []any{installation}
 	case method == http.MethodPost && path == "/app/installations/"+strconv.Itoa(statesInstallation)+"/access_tokens":
 		var asked struct {
-			Permissions map[string]string `json:"permissions"`
+			Permissions   map[string]string `json:"permissions"`
+			Repositories  []string          `json:"repositories"`
+			RepositoryIDs []int             `json:"repository_ids"`
 		}
 		_ = json.Unmarshal(body, &asked)
 		g.mu.Lock()
 		g.minted++
 		token := statesMintPrefix + strconv.Itoa(g.minted)
 		g.mu.Unlock()
-		return http.StatusCreated, map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "permissions": asked.Permissions}
+		answer := map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "permissions": asked.Permissions}
+		if (len(asked.RepositoryIDs) != 0 || len(asked.Repositories) != 0) && g.window != nil {
+			repositories := []map[string]any{}
+			for _, repo := range append([]*rankWindowGitHub{g.window}, g.window.others...) {
+				_, name, _ := strings.Cut(repo.repo, "/")
+				if slices.Contains(asked.RepositoryIDs, repo.repoID) || slices.Contains(asked.Repositories, name) {
+					repositories = append(repositories, map[string]any{"id": repo.repoID, "full_name": repo.repo})
+				}
+			}
+			answer["repositories"] = repositories
+			answer["repository_selection"] = "selected"
+		}
+		return http.StatusCreated, answer
 	}
 	return http.StatusNotFound, map[string]any{"message": "Not Found"}
 }
@@ -488,7 +547,11 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}
 	}
 	if path == "/installation/repositories" {
-		return http.StatusOK, map[string]any{"total_count": 1, "repositories": []any{statesRepository(liveRepo)}}
+		repos := []any{statesRepository(liveRepo)}
+		if g.window != nil {
+			repos = append(repos, statesRepository("acme/legion"), statesRepository("acme/infra"))
+		}
+		return http.StatusOK, map[string]any{"total_count": len(repos), "repositories": repos}
 	}
 	if path == "/rate_limit" {
 		core := map[string]any{"limit": statesRateLimit, "remaining": statesRateLimit - 1, "used": 1,
@@ -567,7 +630,7 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 		number, tail, _ := strings.Cut(rest, "/")
 		n, err := strconv.Atoi(number)
 		g.mu.Lock()
-		pull, held := g.pulls[n]
+		pull, held := g.pulls[statesPullKey{repo: liveRepo, number: n}]
 		g.mu.Unlock()
 		switch {
 		case err != nil || !held:
@@ -598,18 +661,32 @@ func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {
 	switch {
 	case isRepository && len(parts) == 2:
 		return http.StatusOK, map[string]any{"full_name": parts[0] + "/" + parts[1], "default_branch": "main"}
+	case isRepository && len(parts) == 6 && strings.Join(parts[2:], "/") == "git/ref/heads/main":
+		if g.window != nil {
+			repo := parts[0] + "/" + parts[1]
+			for _, window := range append([]*rankWindowGitHub{g.window}, g.window.others...) {
+				if window.repo == repo {
+					window.mu.Lock()
+					head := window.base
+					window.mu.Unlock()
+					return http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": head}}
+				}
+			}
+		}
 	case isRepository && len(parts) == 3 && parts[2] == "pulls":
 		g.mu.Lock()
 		var listed []any
 		for _, pull := range g.pulls {
-			listed = append(listed, statesPullObject(pull))
+			if pull.repository() == parts[0]+"/"+parts[1] && pull.open() {
+				listed = append(listed, statesPullObject(pull))
+			}
 		}
 		g.mu.Unlock()
 		return http.StatusOK, listed
 	case isRepository && len(parts) >= 4 && parts[2] == "pulls":
 		n, err := strconv.Atoi(parts[3])
 		g.mu.Lock()
-		pull, held := g.pulls[n]
+		pull, held := g.pulls[statesPullKey{repo: parts[0] + "/" + parts[1], number: n}]
 		g.mu.Unlock()
 		switch {
 		case err != nil || !held:
@@ -620,6 +697,26 @@ func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {
 		}
 	}
 	return http.StatusNotFound, map[string]any{"message": "Not Found"}
+}
+
+func (r *statesProof) checkStandInPullLifecycle() {
+	g := startStatesGitHub(r.t)
+	g.pull(statesPull{number: 1})
+	g.pull(statesPull{number: 2, merged: true})
+	path := "/repos/" + liveRepo + "/pulls"
+	status, body := g.daemonAnswer(http.MethodGet, path)
+	if status != http.StatusOK {
+		r.fail("github-open-list", "list pull requests: status %d, body %v", status, body)
+	}
+	listed := body.([]any)
+	if len(listed) != 1 || listed[0].(map[string]any)["number"] != 1 {
+		r.fail("github-open-list", "open list = %v, want only #1", listed)
+	}
+	status, body = g.daemonAnswer(http.MethodGet, path+"/2")
+	if status != http.StatusOK || body.(map[string]any)["state"] != "closed" {
+		r.fail("github-merged-pull-state", "read merged pull request: status %d, body %v, want closed #2", status, body)
+	}
+	r.note("GitHub's stand-in lists open #1 alone and reports merged #2 as closed")
 }
 
 // statesRepositoryID is the id GitHub gives liveRepo, under any case spelling of its name: every
@@ -633,23 +730,32 @@ func statesRepository(full string) map[string]any {
 }
 
 // statesPullObject is pull as GitHub's REST answers a read of it: open on main at its head, from a
-// branch of the repository itself, mergeable and clean, unless pull says GitHub closed or merged it.
+// branch of its repository, mergeable and clean, unless pull says GitHub closed or merged it.
 func statesPullObject(pull statesPull) map[string]any {
-	object := map[string]any{
-		"number": pull.number, "state": "open", "title": pull.title, "body": "",
-		"html_url":   fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull.number),
-		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
-		"mergeable":  true, "mergeable_state": "clean", "merged": false, "draft": false,
-		"user": map[string]any{"login": "check-states-author"},
-		"base": map[string]any{"ref": "main", "repo": statesRepository(liveRepo)},
-		"head": map[string]any{"ref": pull.branch, "sha": pull.head, "repo": statesRepository(liveRepo)},
+	repo := pull.repository()
+	state := "closed"
+	if pull.open() {
+		state = "open"
 	}
-	if pull.closed || pull.merged {
-		object["state"], object["closed_at"] = "closed", pull.updatedAt.UTC().Format(time.RFC3339)
+	object := map[string]any{
+		"number": pull.number, "state": state, "title": pull.title, "body": pull.body,
+		"html_url":   fmt.Sprintf("https://github.com/%s/pull/%d", repo, pull.number),
+		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
+		"mergeable":  true, "mergeable_state": "clean", "merged": pull.merged, "draft": false,
+		"user": map[string]any{"login": "check-states-author"},
+		"base": map[string]any{"ref": "main", "repo": statesRepository(repo)},
+		"head": map[string]any{"ref": pull.branch, "sha": pull.head, "repo": statesRepository(repo)},
+	}
+	if state == "closed" {
+		object["closed_at"] = pull.updatedAt.UTC().Format(time.RFC3339)
 	}
 	if pull.merged {
-		object["merged"], object["merged_at"] = true, pull.mergedAt.UTC().Format(time.RFC3339)
-		object["merge_commit_sha"] = headCommit(pull.head, "merge")
+		mergeCommit := pull.mergeCommit
+		if mergeCommit == "" {
+			mergeCommit = headCommit(pull.head, "merge")
+		}
+		object["merged_at"] = pull.mergedAt.UTC().Format(time.RFC3339)
+		object["merge_commit_sha"] = mergeCommit
 		object["merged_by"] = map[string]any{"login": "check-states-author"}
 	}
 	return object

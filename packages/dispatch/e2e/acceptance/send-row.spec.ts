@@ -1,5 +1,5 @@
 // From the repo root, start the local stack:
-//   GOMAXPROCS=2 GOFLAGS=-p=1 GOGC=40 GOMEMLIMIT=1300MiB NODE_OPTIONS=--max-old-space-size=1800 \
+//   GOMAXPROCS=2 GOFLAGS=-p=1 GOGC=40 GOMEMLIMIT=1300MiB \
 //     bash scripts/e2e/envoy-session-delivery.sh --serve
 // Set SEND_ROW_ORIGIN to the printed Dispatch URL and SEND_ROW_OMP and SEND_ROW_CLAUDE to the
 // printed Oh My Pi and Claude Code session IDs. Set PLAYWRIGHT_BROWSERS_PATH to $TMPDIR/ms-playwright.

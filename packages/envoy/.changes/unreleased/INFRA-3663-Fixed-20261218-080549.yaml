@@ -15,12 +15,15 @@ body: |-
   reconcile reads each open such row once an hour with the fork's installation token (caller kind
   `parent_pull_requests`, log line `dispatch delivery: parent pull requests pass`), and the head
   pass leaves those rows to it; a read that fails is read again an hour on rather than at every
-  pass, and a renamed fork keeps the row's issue. At every pass, while every live process serves
-  one build, it moves to the parent's key each row the release before keyed under the fork whose
-  head a guard read shows lives in the fork and whose url names the fork's parent (`dispatch
-  delivery: a parent's pull request moved to its own repository`; a row that is no parent's is
-  named once at WARN; a move that fails is logged and noted, holds back no other row and does not
-  fail the pass). Once the App is
+  pass, and a renamed fork keeps the row's issue. While every live process serves one build, it
+  moves to the parent's key each row the release before keyed under the fork whose head a guard
+  read shows lives in the fork and whose url names the fork's parent (`dispatch delivery: a
+  parent's pull request moved to its own repository`; a row that is no parent's is named once at
+  WARN; a move that fails is logged and noted, holds back no other row and does not fail the
+  pass). It checks a row once, when a write owes the check: a trigger of `pull_request_heads`
+  owes it at each write that keys a row under one repository with the url of another, into the
+  new table `pull_request_moves_owed`, and the migration owes it for each such row stored before
+  it, so a pass over rows no write changed reads none of them. Once the App is
   installed on the parent, the parent's first event clears the row's `read_via`. A pass recorded
   at the fork's commit still stands at such a pull request, whose basis now names the parent's
   repository, also where a pod of the release before recorded it during the roll (naming the

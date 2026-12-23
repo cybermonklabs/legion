@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "testbuild_test",
-    srcs = ["testbuild_test.go"],
+    srcs = ["prebuilt_test.go"],
     embed = [":testbuild"],
+    tools = ["go"],  # keep
 )

@@ -1,22 +1,20 @@
 // Package askedofexpr holds the rule that one expression decides which person an ask waits on,
-// in one spelling: askedOfPersonExpression (internal/dispatch/api/ask_rows.go).
+// in one spelling: AskedOfPersonExpression (internal/dispatch/inbox/inboxsql/asks.go).
 //
 // An ask waits on the person it was handed to, else the assignee of its issue, else the default
 // assignee of the project reached through either owner. Every read that names that person - the
-// seven reads that reads lists - names the constant instead of spelling the rule again, and the rule's
-// opening and the join that reaches the project through either owner are spelled once in the
-// module's Go, in ask_rows.go. A read with its own copy of the rule answers a different person:
-// the two-step spelling that stops at the assignee sends a question standing on an issue nobody
-// holds to nobody.
+// seven reads that reads lists, in package api and in package inboxsql - names the constant
+// instead of spelling the rule again, and the rule's opening and the join that reaches the project
+// through either owner are spelled once in the module's Go, in inboxsql's asks.go. A read with its
+// own copy of the rule answers a different person: the two-step spelling that stops at the
+// assignee sends a question standing on an issue nobody holds to nobody.
 //
 // The rule reads each non-test file of the module as written, its comments included, for the
 // rule's opening in each spelling SQL's lexical rules give it (RuleNeedle) and for the join; and
-// it reads the declarations of package api for the seven reads. The opening is the needle rather
-// than the whole expression, because a read that reintroduced the two-step spelling, under any
-// alias, is what the count exists to catch, and the whole expression would count it zero times.
-// A test spells the rule on purpose, so test files are outside it. The module's .sql files are no
-// Go, and the test TestNoMigrationSpellsWhoWaits
-// (internal/dispatch/api/one_expression_guard_test.go) reads them.
+// it reads the declarations of packages api and inboxsql for the seven reads. The opening is the
+// needle rather than the whole expression, because a read that reintroduced the two-step
+// spelling, under any alias, is what the count exists to catch, and the whole expression would
+// count it zero times. Test files and .sql files are outside this Go analyzer's scope.
 package askedofexpr
 
 import (
@@ -32,27 +30,35 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Analyzer reports each spelling of the rule for which person an ask waits on outside ask_rows.go,
-// ask_rows.go spelling it other than once, and a read of the seven that no longer names
-// askedOfPersonExpression.
+// Analyzer reports each spelling of the rule for which person an ask waits on outside RuleFile,
+// RuleFile spelling it other than once, and a read of the seven that no longer names
+// AskedOfPersonExpression.
 var Analyzer = &analysis.Analyzer{
 	Name: "askedofexpr",
-	Doc:  "reports a spelling of the rule for which person an ask waits on, or of the join it reads, in a non-test file other than internal/dispatch/api/ask_rows.go, and a read of an ask's person in package api that does not name askedOfPersonExpression",
+	Doc:  "reports a spelling of the rule for which person an ask waits on, or of the join it reads, in a non-test file other than internal/dispatch/inbox/inboxsql/asks.go, and a read of an ask's person in package api or inboxsql that does not name AskedOfPersonExpression",
 	Run:  run,
 }
 
 // RuleFile is the one file of the module, by its path within packages/envoy, that spells the rule
 // and its join, once each.
-const RuleFile = "internal/dispatch/api/ask_rows.go"
+const RuleFile = "internal/dispatch/inbox/inboxsql/asks.go"
+
+// RulePackage is the package RuleFile is a file of.
+const RulePackage = "github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 
 // expressionName is the identifier every read must name instead of spelling the rule again.
-const expressionName = "askedOfPersonExpression"
+const expressionName = "AskedOfPersonExpression"
 
-// reads are the seven reads that name a person an ask waits on, each by its declaration in package
-// api: a package-level value by its name, a function by its name and "'s query".
-var reads = []string{
-	"askReadColumns", "listInbox's query", "listOpenAsks's query", "myRepliesOwner",
-	"handAskOn's query", "askWaitingOnPerson's query", "readMyAnswers's query",
+// reads are the seven reads that name a person an ask waits on, by the package each is declared in
+// and its declaration there: a package-level value by its name, a function by its name and
+// "'s query". The Inbox's own fragments are inboxsql's; the routes that read an ask's person
+// are api's.
+var reads = map[string][]string{
+	routes.APIPackage: {
+		"readInboxAsks's query", "listOpenAsks's query",
+		"handAskOn's query", "askWaitingOnPerson's query", "readMyAnswers's query",
+	},
+	RulePackage: {"AskReadColumns", "myRepliesNotOpenAsk"},
 }
 
 // The SQL lexical rules RuleNeedle reads, as PostgreSQL's lexer has them (src/backend/parser/scan.l):
@@ -143,13 +149,14 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 		}
 	}
-	if pass.Pkg.Path() != routes.APIPackage {
+	listed, holdsReads := reads[pass.Pkg.Path()]
+	if !holdsReads {
 		return nil, nil
 	}
-	if !ruleFileRead {
-		report.Absence(pass, token.NoPos, "%s is gone from package api, so the rule for which person an ask waits on is written nowhere the rule can hold it to", RuleFile)
+	if pass.Pkg.Path() == RulePackage && !ruleFileRead {
+		report.Absence(pass, token.NoPos, "%s is gone from package %s, so the rule for which person an ask waits on is written nowhere the rule can hold it to", RuleFile, pass.Pkg.Name())
 	}
-	// declarations are each declaration of package api by the name a read is listed under, with
+	// declarations are each declaration of the package by the name a read is listed under, with
 	// the place a finding names it at.
 	type declaration struct {
 		node ast.Node
@@ -174,10 +181,10 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 		}
 	}
-	for _, read := range reads {
+	for _, read := range listed {
 		found, declared := declarations[read]
 		if !declared {
-			report.Absence(pass, token.NoPos, "%s is no longer declared in package api: the reads this rule holds to %s have moved", read, expressionName)
+			report.Absence(pass, token.NoPos, "%s is no longer declared in package %s: the reads this rule holds to %s have moved", read, pass.Pkg.Name(), expressionName)
 			continue
 		}
 		if !namesTheExpression(found.node) {

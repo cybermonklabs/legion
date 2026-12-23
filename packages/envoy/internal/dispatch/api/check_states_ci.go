@@ -37,13 +37,16 @@ type checkStateHead struct {
 	mapFailed    error
 }
 
-// checkStatePullRequest is one pull request at a subject's commit: its number, and isFormer, which
-// says the commit is a former head of it, where false says the commit is its current open head.
-// At a commit two pull requests share, the commit can be a former head of one and the current head
-// of the other, so each carries its own.
+// checkStatePullRequest is one pull request at a subject's commit. Its branch is the
+// current head's applicability branch, even for a former head. Its rowRepo is where
+// the pull request is stored: the parent's repository for a pull request learned
+// through its fork, otherwise the subject's repository. isFormer is per pull request
+// because a commit can be the former head of one and the current head of another.
 type checkStatePullRequest struct {
 	number   int
+	branch   string
 	isFormer bool
+	rowRepo  string
 }
 
 // checkStateCI is the read of one check CI proves at one subject: ci, its `ci` member as the
@@ -63,7 +66,9 @@ type checkStateCI struct {
 // the one its `ci_check` names, trimmed (docs.CheckAttributesOfBlock).
 //
 // It reads the record of head once (evidence.Read), in head's own repository, and writes nothing.
-// A head with no such check reads nothing. The answers are these:
+// A pull request number two rows hold at the commit, each keyed under its own repository
+// (checkStatePullRequest.rowRepo), is named once. A head with no such check reads nothing. The
+// answers are these:
 //
 //   - A read of the CI checks maps that failed (mapFailed), or a read of the record that failed,
 //     makes each check unread for the case read_failed, and the error is that read's: the settle
@@ -95,13 +100,18 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	words := lineWords{}
 	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	labels := make([]string, 0, len(head.pullRequests))
+	named := make(map[int]bool, len(head.pullRequests))
 	current := false
-	for index, pr := range head.pullRequests {
-		if index == 0 || pr.number < at.Number {
+	for _, pr := range head.pullRequests {
+		current = current || !pr.isFormer
+		if named[pr.number] {
+			continue
+		}
+		named[pr.number] = true
+		if len(labels) == 0 || pr.number < at.Number {
 			at.Number = pr.number
 		}
 		labels = append(labels, "#"+strconv.Itoa(pr.number))
-		current = current || !pr.isFormer
 	}
 	subject := head.repo
 	if len(labels) > 0 {

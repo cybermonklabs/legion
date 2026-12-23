@@ -203,6 +203,15 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", prefix+run.ID+"/stream", "alice")
 		}
 	}
+	// An ask's Rewrite draft, refused in a reply for an ask that does not exist and streamed for
+	// one that does: an ask no run took sends its end frame at once.
+	rewriteDraft := func(prefix string) streamingCase {
+		return func(t *testing.T, rig durationRig, route string) {
+			ask := createAnswerListAsk(t, rig.handler, fileIssue(t, rig.handler), "Ship it?")
+			rig.requireTimedAtItsLastWrite(t, route, "4xx", prefix+"00000000-0000-4000-8000-000000000000/rewrites/stream", "alice")
+			rig.requireTimedAtItsFirstByte(t, route, "2xx", prefix+ask.ID+"/rewrites/stream", "alice")
+		}
+	}
 	upgrade := func(target func(t *testing.T, rig durationRig) string) streamingCase {
 		return func(t *testing.T, rig durationRig, route string) {
 			url := "ws" + strings.TrimPrefix(rig.url, "http") + target(t, rig)
@@ -247,6 +256,20 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 		},
 		"GET /api/v1/going/requests/{id}/stream": going("/api/v1/going/requests/"),
 		"GET /api/v2/going-requests/{id}/stream": going("/api/v2/going-requests/"),
+		"GET /api/v1/asks/{id}/rewrites/stream":  rewriteDraft("/api/v1/asks/"),
+		"GET /api/v2/asks/{id}/rewrites/stream":  rewriteDraft("/api/v2/asks/"),
+		// A command-bar run's frames, refused in a reply for a run that is none of the caller's and
+		// streamed for the caller's own. The run is stopped first, so the stream sends its ending
+		// and closes, as no worker of this rig takes a queued run.
+		"GET /api/v2/going-runs/{id}/events": func(t *testing.T, rig durationRig, route string) {
+			run := startCommandBarRun(t, rig.handler, "alice")
+			stopped := dispatchRequest(t, rig.handler, http.MethodPut, commandBarRuns+"/"+run+"/state", map[string]string{"state": "stopped"}, "alice")
+			if stopped.Code != http.StatusOK {
+				t.Fatalf("stop run: %d %s", stopped.Code, stopped.Body.String())
+			}
+			rig.requireTimedAtItsLastWrite(t, route, "4xx", commandBarRuns+"/00000000-0000-4000-8000-000000000000/events", "alice")
+			rig.requireTimedAtItsFirstByte(t, route, "2xx", commandBarRuns+"/"+run+"/events", "alice")
+		},
 		// A signed-in person's live socket names its page's build, or is refused.
 		"GET /ws/live": upgrade(func(*testing.T, durationRig) string {
 			return "/ws/live?" + url.Values{contracts.LiveSocketWebBuildParam: {"/assets/index-test.js"}}.Encode()

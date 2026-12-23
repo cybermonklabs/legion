@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"os"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func (state *startupState) startDelivery() (waitIntakes func()) {
@@ -58,13 +56,11 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	if boot.ParentPullRequestReadEvery > 0 {
 		reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
 	}
-	// Each pass reads the CI objects a later event proves owed, before the settings gate, with a
-	// GitHub client of its own (ciRepairStep); it needs NATS, since its answers go onto the CI lane
-	// for the intake to apply.
-	repair, err := ciRepairStep(natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, ciRepairWaits(boot), state.met)
+	// Recover only the prefixes the CI intake proved lost, before the settings gate.
+	repair, err := ciRepairStep(natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: open the CI repair step", "error", err)
-		os.Exit(1)
+		state.exitBoot()
 	}
 	if repair != nil {
 		reconcile.WithCIRepair(repair)
@@ -85,9 +81,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// names the stopped process's deliver subject, which a process of the build before holds,
 	// binding by lookup, goes on delivering at, so the next holder would read that binding as a dead
 	// holder's and take it over. Every exit after the intakes start runs it too (exitAfterIntakes,
-	// stopIntakesOnExit, and the stop during the registry's admission wait), since each intake can
-	// hold its durable before this process serves anything. With no NATS client there is nothing
-	// to wait for.
+	// stopIntakesOnExit, and a step-off stop during admission), since an intake can hold its
+	// durable before this process serves requests. With no NATS client there is nothing to wait for.
 	if natsClient != nil {
 		// The intake and the job intake (LEGION-690) each bind a durable, and the Legion state
 		// intake a third, so each takes a client of its own (delivery.StartIntakes,
@@ -112,11 +107,13 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 		// lists, apart from the merge window's list, before it acknowledges the message, for the
 		// merge-group cancel (mergecancel.RecordEvent).
-		// Held duties with a woken settings cache.
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels)
+		// Held duties with a woken settings cache. A test process ends each intake's try to
+		// take its durable at its own give-up (DISPATCH_TEST_INTAKE_TAKE_DEADLINE).
+		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels, takeDeadline)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
-			os.Exit(1)
+			state.exitBoot()
 		}
 		// dispatch://INFRA-3931: each project whose legion_settings row names a Legion daemon has
 		// its observations written from the state events that daemon publishes, which the Legion
@@ -127,12 +124,12 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// may hold their durables already.
 		readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
 		// Held duty with a woken settings worker.
-		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, readers)
+		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, readers, takeDeadline)
 		if err != nil {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 			cancel()
 			stopIntakes()
-			os.Exit(1)
+			state.exitBoot()
 		}
 		// The CI intake, the one writer of Dispatch's CI record, reads
 		// the GitHub lane's CI copies on the notification stream through its durable dispatch-ci,
@@ -152,7 +149,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			cancel()
 			stopIntakes()
 			stopLegionIntake()
-			os.Exit(1)
+			state.exitBoot()
 		}
 		waitIntakes = func() {
 			stopIntakes()
@@ -192,13 +189,12 @@ func stopIntakesOnExit(cancel context.CancelFunc, waitIntakes func()) {
 const ciRepairUserAgent = "envoy-dispatch-ci-repair"
 
 // ciRepairStep is the delivery reconcile's CI repair step (cievents.RepairStep), nil with no NATS
-// client or no App key. Its GitHub client is its own, built as the CI reconcile's is: it obeys and
+// client or no App key. Its GitHub client is its own: it obeys and
 // records the rate limits every process shares (github_rate_limits) and counts its calls on the
 // process's one counter, counted, under caller kind ci_repair (cievents.RepairCaller), and it marks
-// each request with ciRepairUserAgent. It publishes its answers through natsClient and keeps its
-// gauge and the repair answers counter on registry.
+// each request with ciRepairUserAgent. The CI intake applies its published answers.
 func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
-	counted *githubrate.Counter, waits cievents.Waits, registry *metrics.Registry) (*cievents.RepairStep, error) {
+	counted *githubrate.Counter) (*cievents.RepairStep, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -208,5 +204,5 @@ func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		return nil, err
 	}
 	publisher := &lanerepair.Publisher{GitHub: github, Bus: natsClient, Readers: cievents.Readers()}
-	return cievents.NewRepairStep(database.Pool, publisher, waits, slog.Default(), registry), nil
+	return cievents.NewRepairStep(database.Pool, publisher, slog.Default()), nil
 }

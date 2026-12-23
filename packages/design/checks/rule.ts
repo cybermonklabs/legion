@@ -31,6 +31,11 @@ export interface DesignRule {
   readonly statement?: (statement: CssStatement) => boolean;
   /** What a script's node breaks of the rule. */
   readonly script?: (node: ts.Node) => readonly ScriptFinding[];
+  /** What a script breaks after TypeScript resolves its imports. Findings refer to `source`. */
+  readonly typedScript?: (
+    source: ts.SourceFile,
+    checker: ts.TypeChecker
+  ) => Iterable<ScriptFinding>;
   /** Whether a style write breaks the rule: a key with the CSS properties it may set, or how the
    *  write hides them (`style-writes.ts`), and whether its value is a design value rather than a
    *  reading of the page (`design-value.ts`). */

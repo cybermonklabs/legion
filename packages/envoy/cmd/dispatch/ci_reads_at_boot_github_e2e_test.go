@@ -288,8 +288,7 @@ func (g *bootReadsGitHub) ownCheckRead(r githubtest.Request) bool {
 	}
 	if strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-runs") {
 		query, _ := url.ParseQuery(r.Query)
-		name := query.Get("check_name")
-		return name == mergewindow.CheckRunName || name == mergewindow.OrderCheckRunName || name == mergewindow.BotCheckRunName
+		return mergewindow.IsMergeOutputCheck(query.Get("check_name"))
 	}
 	if id, found := strings.CutPrefix(rest, "/check-runs/"); found {
 		n, err := strconv.ParseInt(id, 10, 64)

@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsinprocess"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -258,7 +261,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	go func() {
 		boot, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		consumers, err := OpenConsumers(boot, js, countedFixturePool(pool), spec)
+		consumers, err := OpenConsumers(boot, js, testpg.ForProject(pool), spec)
 		consumers.Close()
 		booted <- err
 	}()
@@ -310,7 +313,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 // out says which boot and which group was not ready.
 func bootAs(t *testing.T, label string, js jetstream.JetStream, stream jetstream.Stream, pool *pgxpool.Pool, spec ConsumerSpec) {
 	t.Helper()
-	if _, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); err != nil {
+	if _, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); err != nil {
 		t.Fatalf("%s: OpenConsumers: %v; the consumers' groups: %s", label, err, describeGroups(stream))
 	}
 }
@@ -444,13 +447,32 @@ func leadOn(t *testing.T, conn *nats.Conn, stream jetstream.Stream, name, server
 // fails and the boot with it; an order whose control delivers is a compatibility row there
 // (collisionOrder). On fresh names the consumer made again is another name, created at the
 // predecessor's last floor + 1, and after the restart every message from there arrives.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnatsinprocess.Hook, through collide), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds consumer state writes at that hook's hold points (Hooks.Hold).
 func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnatsinprocess.Hook, through
-	// collide), a process-wide CompareAndSwap that refuses a second test hooking the server at once,
-	// and holds consumer state writes at that hook's hold points (Hooks.Hold).
-	for _, where := range topologies {
+	// In Bazel each shard runs one topology/order pair. The fixed-name control and
+	// its treatment stay together. Direct go test runs the entire matrix.
+	row := -1
+	if total := os.Getenv("TEST_TOTAL_SHARDS"); total != "" && total != "1" {
+		count := len(topologies) * len(collisionOrders)
+		if total != strconv.Itoa(count) {
+			t.Fatalf("forced-order matrix has %d rows, but Bazel configured %s shards", count, total)
+		}
+		var err error
+		row, err = strconv.Atoi(os.Getenv("TEST_SHARD_INDEX"))
+		if err != nil || row < 0 || row >= count {
+			t.Fatalf("invalid forced-order matrix shard %q for %d rows", os.Getenv("TEST_SHARD_INDEX"), count)
+		}
+	}
+	for i, where := range topologies {
+		if row >= 0 && row/len(collisionOrders) != i {
+			continue
+		}
 		t.Run(where.name, func(t *testing.T) {
-			for _, order := range collisionOrders {
+			for j, order := range collisionOrders {
+				if row >= 0 && row%len(collisionOrders) != j {
+					continue
+				}
 				t.Run(order.name, func(t *testing.T) {
 					t.Run("control: the fixed name made again", func(t *testing.T) {
 						got := collide(t, where, order, func(jetstream.JetStream) ConsumerSpec { return consumerSpec(&lockedBuffer{}) }, false)
@@ -495,10 +517,9 @@ func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWri
 // second boot's consumer, the candidate is never selected, no name is created twice, and the
 // operator's status lists the candidate as retired and cleanup deletes it. On main the hold is
 // never reached: main creates the fixed name, which is no fresh name.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnatsinprocess.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds a create at that hook's hold point (Hooks.Hold at APIWorker).
 func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnatsinprocess.Hook), a
-	// process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds a
-	// create at that hook's hold point (Hooks.Hold at APIWorker).
 	server, url := testnats.StartInProcess(t)
 	hooks := testnatsinprocess.Hook(t)
 	js := inProcessJetStream(t, url)
@@ -516,12 +537,12 @@ func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T)
 	paused, cancel := context.WithCancel(context.Background())
 	stopped := make(chan error, 1)
 	go func() {
-		_, err := OpenConsumers(paused, js, countedFixturePool(pool), spec)
+		_, err := OpenConsumers(paused, js, testpg.ForProject(pool), spec)
 		stopped <- err
 	}()
 	parked := held.Reached(t)
 	cancel()
-	if err := <-stopped; err == nil {
+	if err := testwait.Receive(t, "the paused boot to stop", stopped); err == nil {
 		t.Fatal("the boot whose create was held opened, want it stopped with no answer")
 	} else {
 		t.Logf("the paused boot stopped: %v", err)

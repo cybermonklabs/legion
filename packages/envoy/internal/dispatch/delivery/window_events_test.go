@@ -282,6 +282,45 @@ func windowLaneCompletedAt(t *testing.T, message contracts.Envelope, completedAt
 	return message
 }
 
+// The CI intake journals the newest run of each App of a required check (journalWindowCheckRuns),
+// as #11280 journals a settlement's runs by App: GitHub Actions' run of lint, which completes after
+// another App's newer run of lint, is journalled beside that run, at its own completed_at, and the
+// same run delivered again writes no second row. Mutant: the newest run across Apps alone
+// journalled (run 100's row missing; fails).
+func TestTheCIIntakeJournalsTheNewestRunOfEachApp(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	window := CIWindow{Repos: []string{"acme/widgets"}}
+	head := sha("e")
+	seedWindowLanePull(t, ctx, pool, window.Repos, "acme/widgets", 24, head, "lint")
+	since := journalLastID(t, ctx, pool)
+	// deliver applies run at head in one batch, completed at completedAt where it has concluded.
+	deliver := func(run windowLaneRun, completedAt string) {
+		t.Helper()
+		after := windowLanePosition(t, ctx, pool)
+		message := windowLaneEnvelope(t, run, fmt.Sprintf("delivery-%d", after+1))
+		if run.conclusion != "" {
+			message = windowLaneCompletedAt(t, message, completedAt)
+		}
+		applyWindowLane(t, ctx, pool, window, "acme/widgets", head, after, message)
+	}
+	actions := windowLaneRun{repo: "acme/widgets", sha: head, name: "lint", id: 100, app: 15368, status: "in_progress"}
+	other := windowLaneRun{repo: "acme/widgets", sha: head, name: "lint", id: 200, app: 5341240, status: "completed", conclusion: "failure"}
+	deliver(actions, "")
+	deliver(other, "2026-01-01T00:17:00Z")
+	want := "acme/widgets #24 check_run head=" + head + " github:200 at=2026-01-01T00:17:00Z"
+	if got := journalRowsSince(t, ctx, pool, since); got != want {
+		t.Fatalf("before GitHub Actions' run completes:\n%s\nwant\n%s", got, want)
+	}
+	actions.status, actions.conclusion = "completed", "success"
+	deliver(actions, "2026-01-01T00:18:00Z")
+	deliver(actions, "2026-01-01T00:18:00Z")
+	want += "\nacme/widgets #24 check_run head=" + head + " github:100 at=2026-01-01T00:18:00Z"
+	if got := journalRowsSince(t, ctx, pool, since); got != want {
+		t.Fatalf("after GitHub Actions' run completes, delivered twice:\n%s\nwant\n%s", got, want)
+	}
+}
+
 // A journal write that fails changes neither of route's answers, as a failed window write does:
 // an approval whose payload names no review id is answered not handled with no error, and the
 // intake's log names the journal's failure once, at ERROR, with the review and the missing id. It

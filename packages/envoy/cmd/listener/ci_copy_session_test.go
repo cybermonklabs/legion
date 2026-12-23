@@ -123,14 +123,14 @@ func TestASessionFollowingGitHubAndCIReceivesBothRepresentations(t *testing.T) {
 		t.Fatalf("normalized delivery has %d envelopes, want one", len(normal))
 	}
 	input.EventID = "ci-event"
-	copy, ok := contracts.GithubCICopy(input, raw)
+	ciCopy, ok := contracts.GithubCICopy(input, raw)
 	if !ok {
 		t.Fatal("the delivery has no CI copy")
 	}
-	if normal[0].DedupeKey != "github.delivery-1" || copy.DedupeKey != "github-ci.delivery-1" {
-		t.Fatalf("normalized and CI keys are %q and %q; want distinct keys for the same delivery", normal[0].DedupeKey, copy.DedupeKey)
+	if normal[0].DedupeKey != "github.delivery-1" || ciCopy.DedupeKey != "github-ci.delivery-1" {
+		t.Fatalf("normalized and CI keys are %q and %q; want distinct keys for the same delivery", normal[0].DedupeKey, ciCopy.DedupeKey)
 	}
-	for _, item := range []contracts.Envelope{normal[0], copy} {
+	for _, item := range []contracts.Envelope{normal[0], ciCopy} {
 		if err := rig.harness.client.PublishEachWithin(testwait.Context(t), item, nil); err != nil {
 			t.Fatalf("publish %s: %v", item.Topic, err)
 		}
@@ -141,7 +141,7 @@ func TestASessionFollowingGitHubAndCIReceivesBothRepresentations(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pull.Stop()
-	for _, want := range []contracts.Envelope{normal[0], copy} {
+	for _, want := range []contracts.Envelope{normal[0], ciCopy} {
 		msg, err := pull.Next(ctx)
 		if err != nil {
 			t.Fatalf("pull %s: %v", want.Topic, err)
@@ -156,5 +156,56 @@ func TestASessionFollowingGitHubAndCIReceivesBothRepresentations(t *testing.T) {
 		if err := msg.Ack(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestAGitHubWildcardSessionReceivesNeitherNamedKind(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	for _, row := range []struct {
+		session, topic string
+	}{
+		{"ses_stream_wide", "notifications.github.acme.widgets.>"},
+		{"ses_stream_kind", "notifications.github.acme.widgets.*.>"},
+		{"ses_stream_named", "notifications.github.acme.widgets.stream.>"},
+	} {
+		registerFollowedSession(t, rig, row.session, row.session, contracts.LegacyAgentSubject(row.session), row.topic)
+		awaitSessionConsumerStored(t, rig.harness.client.Conn, row.session)
+	}
+	copySeq := rig.store(t, "notifications.github.acme.widgets.ci.workflow_job.completed")
+	streamSeqs := []uint64{
+		rig.store(t, "notifications.github.acme.widgets.stream.7.merge_conflict"),
+		rig.store(t, "notifications.github.acme.widgets.stream.7.read"),
+		rig.store(t, "notifications.github.acme.widgets.stream.7.unwatched"),
+	}
+	prSeq := rig.store(t, "notifications.github.acme.widgets.pr.7")
+	ctx := testwait.Context(t)
+	for _, row := range []struct {
+		session string
+		want    []uint64
+	}{
+		{"ses_stream_wide", []uint64{prSeq}},
+		{"ses_stream_kind", []uint64{prSeq}},
+		{"ses_stream_named", streamSeqs},
+	} {
+		session := row.session
+		pull, err := rig.consumers.Pull(ctx, session, fixedConsumerName(t, session))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pull.Stop()
+		for _, want := range row.want {
+			msg, err := pull.Next(ctx)
+			if err != nil {
+				t.Fatalf("%s: pull sequence %d: %v", session, want, err)
+			}
+			if msg.StreamSeq != want {
+				t.Fatalf("%s: delivered sequence %d, want %d (streams=%v, PR=%d, CI=%d)", session, msg.StreamSeq, want, streamSeqs, prSeq, copySeq)
+			}
+			if err := msg.Ack(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rig.awaitPending(t, session, 0)
 	}
 }

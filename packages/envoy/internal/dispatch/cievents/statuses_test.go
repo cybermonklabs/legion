@@ -84,7 +84,7 @@ func statusMarker(t *testing.T, sha, context string, seq uint64) Message {
 	payload := mustJSON(t, map[string]any{"body_omitted": "past the hub's max payload of 1048576 bytes", "body_bytes": 2_000_000,
 		"event": "status", "action": "", "delivery": fmt.Sprintf("delivery-%d", seq), "repository": testRepo,
 		"object_name": context, "head_sha": sha})
-	subject := CICopySubject(owner, repo, contracts.GithubStatusKind, "success")
+	subject := contracts.GithubCICopySubject(owner, repo, contracts.GithubStatusKind, "success")
 	return Message{Subject: subject, Kind: contracts.GithubStatusKind, StreamEpoch: testEpoch, StreamSeq: seq, PublishedAt: at(seq),
 		ID: fmt.Sprintf("delivery-%d", seq), Envelope: contracts.Envelope{Topic: subject, Payload: string(payload)}}
 }
