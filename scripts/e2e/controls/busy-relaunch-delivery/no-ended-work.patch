@@ -1,8 +1,8 @@
 --- a/packages/daemon/internal/store/claims.go
 +++ b/packages/daemon/internal/store/claims.go
-@@ -625,7 +625,7 @@
- 	// supervise's EndedWork lists; one that did records what it ended, for the next process to be
- 	// told (supervise's EndedWork, recordEnd).
+@@ -336,7 +336,7 @@
+ 		abandoned = encoded
+ 	}
  	var endedWork []byte
 -	if c.EndedWork.Cause != "" {
 +	if false {
