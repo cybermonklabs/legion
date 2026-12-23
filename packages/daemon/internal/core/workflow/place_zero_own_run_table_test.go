@@ -127,6 +127,33 @@ func TestAPlaceZeroReportReadsItsOwnRun(t *testing.T) {
 	}
 }
 
+// The worker and entry identify an acceptance run of a, not of b. Task b has no acceptance step,
+// so its report site has no run and stays on b's place-zero row, not a's acceptance row.
+func TestAPlaceZeroReportCannotUseAnotherTasksAcceptanceRun(t *testing.T) {
+	t.Parallel()
+	const role, worker = "acceptance", "acceptance-worker"
+	s := State{
+		Generation: 3,
+		Tasks: []Task{
+			{ID: "a", At: 3, State: TaskRunning, Line: []LineStep{
+				{Phase: Implementing, Role: Implementer},
+				{Phase: Reviewing, Role: Reviewer},
+				{Phase: Accepting, Role: role, Claim: worker},
+			}},
+			{ID: "b", At: 1, State: TaskRunning, Line: []LineStep{{Phase: Implementing, Role: Implementer}}},
+		},
+		Runs: []Run{{Task: "a", Place: 3, Phase: Accepting, Role: role, Claim: worker, Entry: 1, Given: true}},
+		Rows: []Row{{Task: "a", Place: 3, Role: role, Claim: worker}},
+	}
+	report := Report{Key: "worker-acceptance", Task: "b", Role: role, Claim: worker, Generation: 3, Serving: 3,
+		Entry: 1, Verdict: VerdictPass}
+	site, found := ReportSiteOf(s, report)
+	if !found || site.Task != 1 || site.Place != 0 || site.Ran || site.Entry != (Run{}) ||
+		site.Row.Task != "b" || site.Row.Place != 0 || site.Row.Role != role {
+		t.Fatalf("report site = %+v, found %t; want b's place-zero row with no run", site, found)
+	}
+}
+
 // placeZeroRaceState is t after a plan version took its test step off its line: t runs again at its
 // implementer step and holds its tester run of entry 1 under claim c at place 0, recorded at testing.
 // m stands at its test step, whose worker is c too; with mStarted its tester run of entry 2 under c
