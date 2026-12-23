@@ -84,6 +84,7 @@ func runsOf(t *testing.T, tx pgx.Tx, issue string) []string {
 }
 
 func TestAStartKeepsTheIdentityOfItsRecord(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
@@ -128,6 +129,7 @@ func TestAStartKeepsTheIdentityOfItsRecord(t *testing.T) {
 }
 
 func TestEachStartOfAPlaceIsARunAtTheNextCount(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const tester, implementer, merger claim.Token = "legion-legion-legion-1-tester", "legion-legion-legion-1-implementer", "legion-legion-legion-1-merger"
@@ -176,6 +178,7 @@ func TestEachStartOfAPlaceIsARunAtTheNextCount(t *testing.T) {
 }
 
 func TestAStartWithNoClaimIsRefused(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
@@ -191,6 +194,7 @@ func TestAStartWithNoClaimIsRefused(t *testing.T) {
 }
 
 func TestASecondOpenRunOfAPlaceIsRefused(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
@@ -227,6 +231,7 @@ func TestASecondOpenRunOfAPlaceIsRefused(t *testing.T) {
 }
 
 func TestOneRunOfAStepEndsOnce(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	merge := StepPlace{Task: "default", Kind: "merge", Place: 0}
@@ -254,6 +259,7 @@ func TestOneRunOfAStepEndsOnce(t *testing.T) {
 }
 
 func TestTheLatestRunOfAPlaceIsItsHighestCount(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
@@ -289,6 +295,7 @@ func TestTheLatestRunOfAPlaceIsItsHighestCount(t *testing.T) {
 }
 
 func TestTheOpenRunsAndTheLatestRunOfEachPlace(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	testing3, reviewing4 := StepPlace{Task: "default", Kind: "step", Place: 3}, StepPlace{Task: "default", Kind: "step", Place: 4}
@@ -321,6 +328,7 @@ func TestTheOpenRunsAndTheLatestRunOfEachPlace(t *testing.T) {
 }
 
 func TestTheOpenRunOfARole(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
@@ -367,6 +375,7 @@ func TestTheOpenRunOfARole(t *testing.T) {
 }
 
 func TestTheLastRunOfARoleIsScopedToItsGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
@@ -437,6 +446,7 @@ func TestTheLastRunOfARoleIsScopedToItsGeneration(t *testing.T) {
 }
 
 func TestTheCheckWorkerIsTheClaimOfTheRolesRunAtTheChecksGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	at := time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)
@@ -501,6 +511,7 @@ func TestTheCheckWorkerIsTheClaimOfTheRolesRunAtTheChecksGeneration(t *testing.T
 }
 
 func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	early, late := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC), time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
@@ -566,6 +577,7 @@ func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
 }
 
 func TestAClaimsRunIsARunThatStoresTheClaim(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const implementer, tester claim.Token = "legion-legion-legion-1-implementer", "legion-legion-legion-1-tester"
@@ -622,6 +634,7 @@ func TestAClaimsRunIsARunThatStoresTheClaim(t *testing.T) {
 }
 
 func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		role     claim.Role
 		runsAs   phase.Phase
@@ -724,6 +737,7 @@ func TestTheStepRolePhaseSQLRunsEachRoleAsPlanRunsAs(t *testing.T) {
 }
 
 func TestTheBootOpensAStepNoStartCountedAtTheCount0(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	accepting := StepPlace{Task: "default", Kind: "step", Place: 5}
@@ -766,6 +780,7 @@ func TestTheBootOpensAStepNoStartCountedAtTheCount0(t *testing.T) {
 }
 
 func TestAClearedGenerationKeepsTheRuns(t *testing.T) {
+	t.Parallel()
 	for _, clear := range []string{"the issue's", "the tree's"} {
 		t.Run(clear, func(t *testing.T) {
 			st := migratedStore(t)
@@ -846,6 +861,7 @@ func TestAClearedGenerationKeepsTheRuns(t *testing.T) {
 }
 
 func TestTheBootOpensAnUncountedPlaceAtTheNextCount(t *testing.T) {
+	t.Parallel()
 	for _, before := range []StepRun{RunOpen, RunEnded} {
 		t.Run(string(before), func(t *testing.T) {
 			st := migratedStore(t)
@@ -889,6 +905,7 @@ func TestTheBootOpensAnUncountedPlaceAtTheNextCount(t *testing.T) {
 }
 
 func TestARunNamesItsPlanItsBranchAndItsPullRequest(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
@@ -991,6 +1008,7 @@ func zeroIdentityControl(t *testing.T, tx pgx.Tx, at time.Time) (Run, func(name 
 }
 
 func TestAZeroTaskIDIsRefused(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
@@ -1068,6 +1086,7 @@ func TestAZeroTaskIDIsRefused(t *testing.T) {
 }
 
 func TestAZeroStepRefIsRefused(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
@@ -1128,6 +1147,7 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 }
 
 func TestAStepStartKeepsItsCommits(t *testing.T) {
+	t.Parallel()
 	const (
 		startCommit = "1111111111111111111111111111111111111111"
 		endCommit   = "2222222222222222222222222222222222222222"
@@ -1195,6 +1215,7 @@ func TestAStepStartKeepsItsCommits(t *testing.T) {
 }
 
 func TestTheLatestRunPullRequestReadsDistinguishNoRunFromNoPullRequest(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	ctx := t.Context()

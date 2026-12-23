@@ -101,6 +101,7 @@ func oneTaskStandings() []oneTaskStanding {
 }
 
 func TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -180,6 +181,7 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 }
 
 func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -321,6 +323,7 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 }
 
 func TestTheStepAStopEndedIsReadFromThePlanRows(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -385,6 +388,7 @@ func builtTask(issue string, generation uint64, state TaskState, place TaskPlace
 }
 
 func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()

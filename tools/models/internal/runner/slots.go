@@ -4,6 +4,8 @@ import (
 	"container/list"
 	"context"
 	"sync"
+
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
 type slots struct {
@@ -75,11 +77,11 @@ func (s *slots) grant() {
 	for e := s.waiters.Front(); e != nil; {
 		next := e.Next()
 		w := e.Value.(*slotWaiter)
-		if w.java && s.java {
+		switch manifest.DecideSlot(s.size-s.used, w.n, s.java, w.java) {
+		case manifest.SlotSkip:
 			e = next
 			continue
-		}
-		if s.size-s.used < w.n {
+		case manifest.SlotWait:
 			return
 		}
 		s.used += w.n

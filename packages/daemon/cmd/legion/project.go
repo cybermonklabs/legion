@@ -19,7 +19,7 @@ import (
 func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cli.Group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, release every pod of it for a move to another cluster, or change its P0 bound"},
 		projectCommand("pause", "pause the project: stop every role but the controller and hold their work", projectPause, stdout, stderr),
-		projectCommand("resume", "end the project's pause and let the held work out through the wake pacing", projectResume, stdout, stderr),
+		projectCommand("resume", "end the project's pause and release held work", projectResume, stdout, stderr),
 		newProjectReleaseCommand(stdout, stderr),
 		projectCommand("set-p0-bound", "set how many P0 issues may hold a slot outside the cap, or none, with no restart",
 			projectSetP0Bound, stdout, stderr),

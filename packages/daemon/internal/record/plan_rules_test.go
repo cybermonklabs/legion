@@ -12,6 +12,7 @@ import (
 )
 
 func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
+	t.Parallel()
 	task := func(id string, needs ...string) PlanTask { return PlanTask{Task: id, Needs: needs} }
 	for _, tc := range []struct {
 		name  string
@@ -47,6 +48,7 @@ func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 }
 
 func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		at      phase.Phase
 		state   TaskState
@@ -157,6 +159,7 @@ func TestStartHeldByChildren(t *testing.T) {
 }
 
 func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

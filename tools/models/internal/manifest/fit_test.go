@@ -38,14 +38,14 @@ func fixtureModel(t *testing.T, f *fixture) Model {
 	return m
 }
 
-// The serial sum of this entry's deep bounds is 534 minutes, above a 350-minute serial cap; the
-// runner's schedule ends them within 228 minutes on the hosted runner's 4 CPUs.
+// The serial cap includes 27 patch applications. Four slots keep the leg well within the hosted
+// time limit, even when the commands take their full caps.
 func TestFitReplacesSerialCap(t *testing.T) {
 	m := fitCatalogModel(t, "agentsession")
-	if serial := FitAt(m, "deep", "", HostedRunner, 1); serial.WorstMinutes != 534 {
-		t.Fatalf("W(1), the serial sum = %v minutes, want 534", serial.WorstMinutes)
+	if serial := FitAt(m, "deep", "", HostedRunner, 1); serial.WorstMinutes != 536.25 {
+		t.Fatalf("W(1), the serial sum = %v minutes, want 536.25", serial.WorstMinutes)
 	}
-	if got, want := Fit(m, "deep", "", HostedRunner), (FitResult{Jobs: 4, WorstMinutes: 228, HeapGiB: 10.5, Fits: true}); got != want {
+	if got, want := Fit(m, "deep", "", HostedRunner), (FitResult{Jobs: 4, WorstMinutes: (234*time.Minute + 10*time.Second).Minutes(), HeapGiB: 10.5, Fits: true}); got != want {
 		t.Fatalf("Fit = %+v, want %+v", got, want)
 	}
 	// Without simulation TLC runs the hold, the witness and the fault: 120 minutes each, 360 in
@@ -59,16 +59,69 @@ func TestFitReplacesSerialCap(t *testing.T) {
 	}
 }
 
-// At the re-reviewed bounds, simulate.timeout 30m, W(4) is 286 and 286 + 15 > 288.
+func TestFitAllowsBaselineToQueueBeforeFaults(t *testing.T) {
+	m := fitCatalogModel(t, "role-epoch")
+	// The baseline can start its first two TLC waves at 40 and 70. At 100 the last
+	// witness starts beside the first two faults' simulations; those faults hold the
+	// fault workers until 170. The last fault then takes 10 + 30 + 30 minutes.
+	if got := FitAt(m, "deep", "", HostedRunner, 4); got.WorstMinutes < 240 {
+		t.Fatalf("FitAt(4) = %+v, does not cover the legal 240-minute queue order", got)
+	}
+}
+
+func TestFitCoversInterleavedWorkerRequests(t *testing.T) {
+	m := fitCatalogModel(t, "role-epoch")
+	want := (422*time.Minute + 15*time.Second).Minutes()
+	if got := FitAt(m, "deep", "", HostedRunner, 2); got.WorstMinutes < want {
+		t.Fatalf("FitAt(2) = %+v, below %g minutes with the two Go requests interleaved", got, want)
+	}
+}
+
+func TestFitOrderSearchCoversHeadOfLineBlocking(t *testing.T) {
+	var p orderPlan
+	p.command(2, 1, false, 0, 2*time.Minute, func() {})
+	p.command(2, 1, false, 0, 2*time.Minute, func() {})
+	p.command(2, 2, false, 0, time.Minute, func() {})
+	// Either one-slot request can precede the two-slot request. Its one-slot
+	// sibling then waits behind the two-slot head rather than using the free slot.
+	if got, _, complete := p.longest(2, orderStateLimit, false); !complete || got.high != 5*time.Minute {
+		t.Fatalf("worst time = %s (complete %t), want 5m", got.high, complete)
+	}
+}
+
+func TestFitOrderSearchReleasesJavaAfterARequest(t *testing.T) {
+	var p orderPlan
+	for _, c := range []struct {
+		slots int
+		java  bool
+		bound time.Duration
+	}{
+		{1, false, 3 * time.Minute}, {2, false, time.Minute}, {1, false, 5 * time.Minute},
+		{1, true, 3 * time.Minute}, {2, true, 2 * time.Minute}, {2, true, 3 * time.Minute},
+	} {
+		heap := 0.0
+		if c.java {
+			heap = 1
+		}
+		p.command(3, c.slots, c.java, heap, c.bound, func() {})
+	}
+	// A CPU request can take a slot that a waiting Java command would have
+	// received if the active Java process had released its permit first.
+	if got, _, complete := p.longest(3, orderStateLimit, true); !complete || got.high != 13*time.Minute {
+		t.Fatalf("worst time = %s (complete %t), want 13m", got.high, complete)
+	}
+}
+
+// Increasing just the simulate cap to 30m makes the leg exceed the hosted time limit.
 func TestFitRefusesOversizedLeg(t *testing.T) {
 	m := fitCatalogModel(t, "agentsession")
 	m.Depths["deep"].Simulate.SimulateTimeout = 30 * time.Minute
-	if at := FitAt(m, "deep", "", HostedRunner, 4); at.WorstMinutes != 286 || at.Fits {
-		t.Fatalf("FitAt(4) = %+v, want W 286 and no fit", at)
+	if at := FitAt(m, "deep", "", HostedRunner, 4); at.WorstMinutes != 292.5 || at.Fits {
+		t.Fatalf("FitAt(4) = %+v, want W 292.5 and no fit", at)
 	}
 	got := Fit(m, "deep", "", HostedRunner)
-	if got.Fits || got.Jobs != 0 || !strings.Contains(got.Reason, "at --jobs 4, the time term: 301 of 288 minutes") {
-		t.Fatalf("Fit = %+v, want no fit, naming the time term and 301 of 288 minutes", got)
+	if got.Fits || got.Jobs != 0 || !strings.Contains(got.Reason, "at --jobs 4, the time term: 307.5 of 288 minutes") {
+		t.Fatalf("Fit = %+v, want no fit, naming the time term and 307.5 of 288 minutes", got)
 	}
 	for _, jobs := range []int{3, 2, 1} {
 		if at := FitAt(m, "deep", "", HostedRunner, jobs); at.Fits || !strings.Contains(at.Reason, "the time term") {
@@ -111,6 +164,56 @@ func TestFitAirlock(t *testing.T) {
 	want := FitResult{Jobs: 4, WorstMinutes: 52, HeapGiB: 0, Fits: true}
 	if got := Fit(fitCatalogModel(t, "airlock"), "deep", "", HostedRunner); got != want {
 		t.Fatalf("airlock: Fit = %+v, want %+v", got, want)
+	}
+}
+
+func TestFitReservesAnomalyAllowanceAtHardLimit(t *testing.T) {
+	m := fitCatalogModel(t, "airlock")
+	r := HostedRunner
+	r.LimitMinutes = 84 // 52 + 15 fits the 67.2-minute planning cutoff, but not with the allowance.
+	got := FitAt(m, "deep", "", r, 4)
+	if got.Fits || !strings.Contains(got.Reason, "the hard time limit:") || strings.Contains(got.Reason, "the time term:") {
+		t.Fatalf("FitAt = %+v, want only a hard-limit refusal for the anomaly allowance", got)
+	}
+}
+
+func TestFitAllowanceCoversZeroGitOrderingAndReplay(t *testing.T) {
+	m := fitCatalogModel(t, "delivery-promise")
+	stages, props, err := selected(m, "deep", "ordering-and-replay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const jobs = 4
+	full := legSpan(m, "deep", "ordering-and-replay", jobs, TranspileHeapGiB).high
+	s := newSchedule(jobs, TranspileHeapGiB)
+	s.run(m, "deep", stages, props)
+	patches := 0
+	for i, command := range s.plan.nodes {
+		// In this catalog leg the only five-second commands are its four patches.
+		if command.kind == orderCommand && command.forTime == FaultPatchBound {
+			s.plan.nodes[i].forTime = 0
+			patches++
+		}
+	}
+	if patches != 4 {
+		t.Fatalf("found %d patch commands, want 4", patches)
+	}
+	short, _, complete := s.plan.longest(jobs, orderStateLimit, false)
+	if !complete || short.high != 252*time.Minute {
+		t.Fatalf("zero-time Git search = %s (complete %t), want 252m", short.high, complete)
+	}
+	if overshoot := short.high - full; overshoot <= 0 || overshoot > ScheduleAnomalyAllowance {
+		t.Fatalf("zero-time Git overshoot %s, want a positive overshoot within %s", overshoot, ScheduleAnomalyAllowance)
+	}
+}
+
+func TestFitExplainsFamilySerialBound(t *testing.T) {
+	m := fitCatalogModel(t, "role-epoch")
+	m.Inputs = append(m.Inputs, Input{Depth: "deep", Family: "sharded", Timeout: "1m"})
+	got := FitAt(m, "deep", "", HostedRunner, 4)
+	if got.Fits || !strings.Contains(got.Reason, "the leg includes a family deadline shared by several commands") ||
+		!strings.Contains(got.Reason, "the estimate is the sum of the command bounds") {
+		t.Fatalf("FitAt = %+v, want refusal explaining the serial family bound", got)
 	}
 }
 
@@ -199,9 +302,8 @@ func TestFitTakesAPerRunTimeoutInPlaceOfItsKindBound(t *testing.T) {
 	f.refused("depths.deep", "at --jobs 4, the time term")
 }
 
-// The transpile of an entry is one command however many checks read it, and a fault patches a
-// tree of its own, so the schedule runs one transpile for each entry and one for each fault.
-func TestWorstCaseRunsOneTranspilePerEntryAndFault(t *testing.T) {
+// A fault gets its own transpile and runs a bounded git apply before searching that copy.
+func TestWorstCaseCountsEachTranspileAndThePatch(t *testing.T) {
 	f := newFixture(t)
 	f.declareTemporal()
 	f.write(fixtureDir+"/bounds.qnt", "module safety { invariant mutex = true val bothEntered = false }\nmodule live { temporal live = always(true) }\n")
@@ -211,10 +313,9 @@ func TestWorstCaseRunsOneTranspilePerEntryAndFault(t *testing.T) {
 	deep := f.depth("deep")
 	delete(deep, "simulate")
 	deep["exhaustive"].(fields)["timeouts"] = fields{"hold": "1m", "witness": "1m", "temporal": "1m", "fault": "1m", "transpile": "10s"}
-	// Four checks of a minute each; three transpiles: the safety entry, the live entry and the
-	// fault's patched tree.
-	if got := WorstCase(f.load().Models()[0], "deep", []string{"exhaustive"}, 1); got != 4*time.Minute+30*time.Second {
-		t.Fatalf("worst case = %s, want 4m30s", got)
+	// Four one-minute checks, three ten-second transpiles, and one five-second git apply.
+	if got := WorstCase(f.load().Models()[0], "deep", []string{"exhaustive"}, 1); got != 4*time.Minute+35*time.Second {
+		t.Fatalf("worst case = %s, want 4m35s", got)
 	}
 }
 
@@ -224,7 +325,7 @@ func TestWorstCaseTakesPerRunTimeouts(t *testing.T) {
 	f.declareTemporal()
 	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "1m", "witness": "2m", "temporal": "4m", "fault": "3m", "transpile": "1s"}
 	f.prop(1)["timeout"], f.prop(2)["timeout"], f.fault()["timeout"] = "10s", "30s", "20s"
-	if got := WorstCase(f.load().Models()[0], "deep", []string{"exhaustive"}, 1); got != 122*time.Second {
-		t.Fatalf("worst case = %s, want 122s: hold 60s, witness 10s, temporal 30s, fault 20s, two transpiles of 1s", got)
+	if got := WorstCase(f.load().Models()[0], "deep", []string{"exhaustive"}, 1); got != 127*time.Second {
+		t.Fatalf("worst case = %s, want 127s: hold 60s, witness 10s, temporal 30s, fault 20s, two 1s transpiles and one 5s patch", got)
 	}
 }
