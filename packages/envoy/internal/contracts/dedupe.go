@@ -13,6 +13,20 @@ const RoleForwardDedupePrefix = "envoy.role.forward."
 
 var mintedDedupeKey = regexp.MustCompile(MintedDedupeKeyPattern)
 
+// legionOutboxKeyPrefix begins the dedupe key the Legion daemon publishes an outbox row under,
+// legion-outbox:<row id>:<created_at> (OutboxPublishKey in packages/daemon/internal/record).
+const legionOutboxKeyPrefix = "legion-outbox:"
+
+// IsLegionOutboxKey reports whether key is in the Legion daemon outbox key space: it begins with
+// legion-outbox:, alone or behind RoleForwardDedupePrefix as a role forward of a row carries it,
+// whatever follows. Such a key does not name its event (DedupeKeyNamesTheUpstreamEvent), so no
+// host drops a message by it, but the listener names a stored copy under it by its content too
+// (bus.MsgIDKey). The whole space is hashed, including the legacy ID-only form, so a key
+// a caller chooses, such as one spelled as a row's own content key, can never equal that key.
+func IsLegionOutboxKey(key string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(key, RoleForwardDedupePrefix), legionOutboxKeyPrefix)
+}
+
 // AgentSendDedupeKey is the dedupe key of a direct send to sessionID's own topic
 // (notifications.agent.<session>) under idempotencyKey: the listener keys every send by it, and
 // Dispatch's outbox gives it to the copy of a comment it publishes to a session whose mention of

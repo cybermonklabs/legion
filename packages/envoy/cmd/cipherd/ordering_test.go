@@ -4,11 +4,11 @@
 // because the step before it has to have happened first. boot.go holds both as functions whose
 // collaborators are fields (brokerBoot, brokerStop), so every row here drives the real sequence
 // against collaborators of its own and reads back the order the sequence ran them in. The five
-// stop rows need nothing real at all. The five boot rows bind 127.0.0.1:0 for each port they
-// take, since the binds are among the steps they order, and the one that refuses a boot given no
-// metrics port takes none. The first boot row needs a real Postgres besides, because the race it
-// pins is one Postgres itself decides. Each row's comment names the one edit to boot.go that turns
-// that row red, which is how each of the ten is measured.
+// stop rows need nothing real at all. The six boot rows bind 127.0.0.1:0 for each port they take,
+// since the binds are among the steps they order, and the two that refuse a boot, one given no
+// metrics port and one whose first load fails, take none. The first boot row needs a real Postgres
+// besides, because the race it pins is one Postgres itself decides. Each row's comment names the
+// one edit to boot.go that turns that row red, which is how each of the eleven is measured.
 //
 // No row waits on the clock to decide an order: the sequences call each collaborator on one
 // goroutine, so a step recorded as it runs is the order itself, and the one row that does read a
@@ -21,6 +21,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"slices"
@@ -310,6 +311,34 @@ func TestBootBindsOnlyAfterTheCatchUp(t *testing.T) {
 	if !ran.is(theFirstLoad, theCatchUpReturned, theBind) {
 		t.Fatalf("the boot ran %s; want %s. A pod that binds before its catch-up load has returned is a pod the load balancer sends callers to while it still serves the tags it read before the catch-up, which is the whole window the catch-up exists to close",
 			&ran, strings.Join([]string{theFirstLoad, theCatchUpReturned, theBind}, " -> "))
+	}
+}
+
+// TestBootReportsAFirstLoadFailureASignalMet: a first policy load that fails while the process's
+// signal arrives is still a refused start, answered with the load's own error. Only a stop asked
+// for before anything failed is a clean early return; a store that refused the load is a fault an
+// operator has to read, whatever else the process was told meanwhile.
+//
+// The named revert: read the signal before the first load's error.
+func TestBootReportsAFirstLoadFailureASignalMet(t *testing.T) {
+	t.Parallel()
+	ctx, signal := context.WithCancel(t.Context())
+	defer signal()
+	refused := errors.New("the secret store refused the first policy load")
+	started, err := boot(ctx, brokerBoot{
+		LoadPolicy: func(context.Context) (*policy.Current, error) {
+			signal()
+			return nil, refused
+		},
+		StartListener: func(_ context.Context, _ *policy.Current, onConnected func()) { onConnected() },
+		Listen:        listenTCP("127.0.0.1:0"),
+		ListenMetrics: listenTCP("127.0.0.1:0"),
+		ListenWait:    bootListenWait,
+		Catchup:       func(context.Context, *policy.Current) error { return nil },
+		Log:           orderingLog(),
+	})
+	if !errors.Is(err, refused) || started.Serving != nil {
+		t.Fatalf("boot whose first load failed as a signal arrived = %v, serving %t; want the load's error %q and no serving context", err, started.Serving != nil, refused)
 	}
 }
 
