@@ -1388,7 +1388,7 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 	shared.main = true
 	processes := most
 	if raw, ok := eagerServer(); ok {
-		slots, ok := testdb.MainSlots(raw, most, fewest)
+		slots, ok := testdb.MainSlots(raw, nil, most, fewest)
 		if !ok {
 			return 1
 		}

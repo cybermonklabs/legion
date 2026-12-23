@@ -127,22 +127,32 @@ func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 }
 
 // MainSlots is TakeSlots for a TestMain: it answers the take and whether the binary may run its
-// tests. It parses the command line where nothing has (flag.Parse), as TakeSlots does. Where
-// adminURL is empty, or the command line names -test.list (go test -list runs TestMain and no
-// test), it takes nothing and answers processes as Processes, and true. Where nothing listens at
-// the server, it also takes nothing and answers processes and true, after the error's one line on
-// stderr. A test that reaches the server once it listens again holds no slot. Otherwise it answers
-// TakeSlots's take and true, or, where TakeSlots fails, writes the error to stderr as one line and
-// answers false, for the caller to exit 1 without running its tests: a server that answers the
-// take's connect and refuses it, a full one (SQLSTATE 53300) among them, ends the binary, since it
-// is the server the budget guards.
+// tests. It parses the command line where nothing has (flag.Parse), as TakeSlots does. Where the
+// command line names -test.list (go test -list runs TestMain and no test), it takes nothing and
+// answers processes as Processes, and true. Otherwise, where serverErr, Server's error for
+// adminURL, is not nil, it writes it to stderr as `testdb: <error>` and answers false, as it does
+// where TakeSlots refuses a URL that names no host: a binary whose server's URL does not parse
+// would fail each test that opens a database. Where adminURL is empty it takes nothing and answers
+// processes as Processes, and true. Where nothing listens at the server, it also takes nothing and
+// answers processes and true, after the error's one line on stderr. A test that reaches the server
+// once it listens again holds no slot. Otherwise it answers TakeSlots's take and true, or, where
+// TakeSlots fails, writes the error to stderr as one line and answers false, for the caller to exit
+// 1 without running its tests: a server that answers the take's connect and refuses it, a full one
+// (SQLSTATE 53300) among them, ends the binary, since it is the server the budget guards.
 // storetest's Run calls it for every package that runs it, and internal/dispatch/store's,
 // internal/pgmigrate's, consumernames/pgstore's and infra/core's natslive TestMains for theirs.
-func MainSlots(adminURL string, processes, fewest int) (Slots, bool) {
+func MainSlots(adminURL string, serverErr error, processes, fewest int) (Slots, bool) {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
-	if list := flag.Lookup("test.list"); adminURL == "" || list != nil && list.Value.String() != "" {
+	if list := flag.Lookup("test.list"); list != nil && list.Value.String() != "" {
+		return Slots{Processes: processes}, true
+	}
+	if serverErr != nil {
+		fmt.Fprintln(os.Stderr, "testdb:", serverErr)
+		return Slots{}, false
+	}
+	if adminURL == "" {
 		return Slots{Processes: processes}, true
 	}
 	slots, err := TakeSlots(adminURL, processes, fewest)

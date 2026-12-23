@@ -117,7 +117,7 @@ func TestSlotsChild(t *testing.T) {
 		}
 	case orders.Main:
 		var ok bool
-		slots, ok = MainSlots(orders.URL, orders.Processes, orders.Fewest)
+		slots, ok = MainSlots(orders.URL, nil, orders.Processes, orders.Fewest)
 		fmt.Printf("testdb-slots-child: may run its tests=%t\n", ok)
 		if !ok {
 			t.FailNow()

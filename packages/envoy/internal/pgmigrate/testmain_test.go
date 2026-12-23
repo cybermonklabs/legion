@@ -22,8 +22,9 @@ import (
 // It then takes the binary's slots of the test connection budget of the server testdb.Server
 // answers (testdb.MainSlots). This package makes its databases with testdb and testpg, not with
 // storetest's Run, which takes the slots for the Dispatch packages that run it. Where MainSlots
-// refuses the run it exits 1 and runs no test; with no server set it takes nothing, and testpg.URL
-// starts a server of the test's own.
+// refuses the run, a server URL that does not parse among its causes (testdb.Server's error), it
+// exits 1 and runs no test; with no server set it takes nothing, and testpg.URL starts a server of
+// the test's own.
 //
 // It runs the tests through cmdtest.Run, which makes the directory the trap test's build goes into
 // and removes it once the tests end.
@@ -31,8 +32,8 @@ func TestMain(m *testing.M) {
 	if _, err := pgparser.ParseToJSON("select 1"); err != nil {
 		panic("parse a statement with libpg_query before the tests: " + err.Error())
 	}
-	server, _, _ := testdb.Server()
-	if _, ok := testdb.MainSlots(server, 0, 0); !ok {
+	server, _, err := testdb.Server()
+	if _, ok := testdb.MainSlots(server, err, 0, 0); !ok {
 		os.Exit(1)
 	}
 	os.Exit(cmdtest.Run(func() int { return testwait.Run(m) }))

@@ -40,7 +40,9 @@ At that bound testwait writes its give-up line (`testwait: testdb.TakeSlots: gav
 Either way the binary exits 1 and runs no test.
 The exception is a server that nothing listens at: where each attempt of the take's connect is refused at its dial (`ECONNREFUSED`) or finds no route there (`EHOSTUNREACH`, `ENETUNREACH`), the binary writes `testdb: nothing listens at <host:port> (<dial error>), …`, takes no slot and runs its tests.
 Every other failure of the connect still ends the binary: a dial that times out, whether the connect's deadline or the system's own connect timeout ends it, as at a server whose listen queue drops connections because it is busy; a dial that is reset; a connection that fails after its dial; and a server that answers the connect and refuses it, a full one (SQLSTATE 53300) among them.
-A run under `go test -list`, or with `DISPATCH_TEST_DATABASE_URL` unset, takes nothing.
+A server URL that does not parse (`testdb.Server`'s error) ends the binary before the take in the four packages that call `testdb.MainSlots` themselves: it writes `testdb: <variable> does not parse`, exits 1 and runs no test.
+A binary under `storetest`'s `Main` or `Run`, or any of their forms, takes nothing on such a URL, and each test that opens a database fails on it.
+A run under `go test -list`, whatever the URL, or with no server set (neither `DISPATCH_TEST_DATABASE_URL` nor the variable `DISPATCH_TEST_DATABASE_URL_FROM` names), takes nothing.
 
 A copy of a test binary that one of its tests starts ([A Go test that starts a copy of its own test binary](a-go-test-that-starts-a-copy-of-its-own-test-binary.md#a-go-test-that-starts-a-copy-of-its-own-test-binary)) takes no slot and does not wait: its connections count in the slots of the binary that started it.
 The binary that takes slots sets `DISPATCH_TEST_SLOT_HOLDER=<its pid>` in its environment, which a copy inherits.

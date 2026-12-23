@@ -41,11 +41,12 @@ import (
 // target with no services of its own, so it inherits the job's DISPATCH_TEST_DATABASE_URL and
 // DISPATCH_TEST_SLOTS_DIR (bazel/go/services.bzl's JOB_URLS) and takes its slots on the job's
 // Postgres. With no server set, or under -test.list, it takes nothing, and testpg.URL starts a
-// server of the test's own. Where MainSlots refuses the run it exits 1 and runs no test.
+// server of the test's own. Where MainSlots refuses the run, a server URL that does not parse among
+// its causes (testdb.Server's error), it exits 1 and runs no test.
 func TestMain(m *testing.M) {
 	processes := 2 * len(testnats.Images)
-	server, _, _ := testdb.Server()
-	if _, ok := testdb.MainSlots(server, processes, processes); !ok {
+	server, _, err := testdb.Server()
+	if _, ok := testdb.MainSlots(server, err, processes, processes); !ok {
 		os.Exit(1)
 	}
 	os.Exit(cmdtest.Main(m))

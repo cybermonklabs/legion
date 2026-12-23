@@ -23,13 +23,7 @@ const coldMigrationBound = 900_000
 // Its log prints the count of migrations, the blocks and the bound.
 func TestAColdMigrationOfTheWholeSetStaysUnderTheBound(t *testing.T) {
 	// The server the target's postgres service starts (bazel/go/services.bzl).
-	server, set, err := testdb.Server()
-	if !set {
-		testdb.SkipOutsideCI(t, "set %s to the server to migrate on, as the target's postgres service does", testdb.DatabaseURLEnv)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	server := testdb.SkipWithoutServer(t)
 	var stdout, stderr bytes.Buffer
 	code := run([]string{urlFlag, server, "--bound", strconv.Itoa(coldMigrationBound)}, &stdout, &stderr)
 	for _, out := range []*bytes.Buffer{&stdout, &stderr} {

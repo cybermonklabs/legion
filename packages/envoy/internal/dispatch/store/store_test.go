@@ -1620,20 +1620,21 @@ const storeTestParallelism = 8
 // TestMain sets the package's default -parallel, takes its slots of the server's test connection
 // budget (testdb.MainSlots), then runs its tests. It drops every template the package's ladder
 // built by testdb.TeardownDeadline counted from the tests' start, failing the run on a drop error.
+// A server URL that does not parse (testdb.Server's error) ends the binary at MainSlots with exit
+// 1, before any test.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	// testdb.Server answers no URL where none is set or the one set does not parse: MainSlots then
-	// takes nothing, and no template is dropped after the tests.
 	raw, set, err := testdb.Server()
-	if _, ok := testdb.MainSlots(raw, 0, 0); !ok {
+	if _, ok := testdb.MainSlots(raw, err, 0, 0); !ok {
 		os.Exit(1)
 	}
 	started := time.Now()
 	code := testwait.Run(m)
+	// MainSlots lets a URL that does not parse through only under -test.list, where no test built a
+	// template.
 	if set && err == nil {
-		// testdb.Server refused a URL that does not parse.
 		admin, _ := url.Parse(raw)
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.
