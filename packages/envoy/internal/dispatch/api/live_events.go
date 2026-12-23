@@ -498,16 +498,9 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 	// The prior cursor check and this read are separate statements. Bind the
 	// replay to its old head in the same snapshot as the rows, even if a
 	// reset has already reused some of their IDs.
-	missed, err := s.readEventRows(ctx, model.Actor{}, eventSelect+`
-		where e.id > $1 and e.id <= $2
-		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
-		order by e.id asc limit $4
-	`, from, published, publishedAt, maxLiveReplay)
+	missed, err := s.readEventsAfterID(ctx, model.Actor{}, from, published, maxLiveReplay)
 	if err != nil {
 		return eventReplay{lag: lag}, err
-	}
-	if len(missed) != behind {
-		return eventReplay{lag: lag}, errSocketEventLogChanged
 	}
 	replayed := make([]relayedEvent, 0, len(missed))
 	size := 0
