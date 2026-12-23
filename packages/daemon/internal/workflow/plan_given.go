@@ -20,7 +20,6 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
 	if given.taken {
-		e.warnUnattested(ctx, fact, given.warned)
 		return intake.Result{}, e.addGiver(ctx, tx, fact, given.stored.Version)
 	}
 	if earlier := given.passedOver; earlier != nil {
@@ -31,12 +30,8 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 			"generation", earlier.Generation, "version", earlier.Version, "document", earlier.ArtifactID, "giver", giversOf(*earlier))
 	}
 	written, err := e.writeVersion(ctx, tx, fact, given)
-	if err != nil {
+	if err != nil || !given.recorded {
 		return intake.Result{}, err
-	}
-	e.warnUnattested(ctx, fact, given.warned)
-	if !given.recorded {
-		return intake.Result{}, nil
 	}
 	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written)
 }
@@ -66,8 +61,6 @@ type givenVersion struct {
 	version    record.PlanVersion
 	tasks      []record.PlanTask
 	steps      []record.PlanStep
-	unattested []plan.Refusal
-	warned     []plan.Refusal
 }
 
 func (g givenVersion) retextsAlone() bool {
@@ -119,7 +112,6 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 	}
 	if refusal != nil {
-		e.refusedUnattested(ctx, fact, given.unattested)
 		return givenVersion{}, refusal, nil
 	}
 	if issue != nil {

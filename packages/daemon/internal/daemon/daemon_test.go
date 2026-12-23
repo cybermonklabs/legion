@@ -2403,6 +2403,40 @@ func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 	}
 }
 
+// dispatch_token_broker reaches the tmux runtime, which then gives each Oh My Pi pane a Dispatch
+// identity of its own at the secrets broker in place of the shared token file; a deployment without
+// it tells the runtime nothing of a broker.
+func TestTheTmuxOptionsCarryTheDispatchTokenBroker(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, DispatchURL: "https://dispatch.example", DispatchTokenBroker: true}
+	if !tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger()).DispatchTokenBroker {
+		t.Error("the tmux runtime is not told dispatch_token_broker, which the configuration sets")
+	}
+	cfg.DispatchTokenBroker = false
+	if tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger()).DispatchTokenBroker {
+		t.Error("the tmux runtime is told dispatch_token_broker, which the configuration leaves out")
+	}
+}
+
+// Under dispatch_token_broker the runtime sets the broker variables on each Oh My Pi pane itself, so
+// `legion config check` refuses a runtime.tmux.pane_env that names one, with the sentence it gives
+// every other name the runtime sets. Without the setting the runtime sets none of them, and the same
+// pane_env passes.
+func TestTheConfigCheckUnderTheDispatchBrokerRefusesABrokerPaneVariable(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	cfg.Runtime.Tmux = &config.Tmux{PaneEnv: map[string]string{"AGENT_SECRETS_PANE_REGISTRAR": "account:example"}}
+	broker := cfg
+	broker.DispatchTokenBroker = true
+	const want = "tmux runtime: pane variable AGENT_SECRETS_PANE_REGISTRAR is one the runtime sets on every pane itself"
+	if _, _, err := checkStartWith(broker, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost()); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("legion config check under dispatch_token_broker answered %v, want the refusal %q", err, want)
+	}
+	if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost()); err != nil {
+		t.Errorf("legion config check without dispatch_token_broker answered %v, want a pass", err)
+	}
+}
+
 func TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{EnvoyTokenFile: "/var/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/var/run/legion/NATS_NKEY_SEED",

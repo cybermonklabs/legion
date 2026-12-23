@@ -1574,14 +1574,3 @@ func (s *planRolesScan) roles(issue string, generation uint64) []PlanRole {
 	}
 	return roles
 }
-
-func (p *StoredPlan) StepTypes() plan.StepTypes {
-	types := make(plan.StepTypes, len(p.Steps))
-	for task, steps := range p.Steps {
-		types[task] = make([]plan.Type, len(steps))
-		for i, step := range steps {
-			types[task][i] = step.Type
-		}
-	}
-	return types
-}
