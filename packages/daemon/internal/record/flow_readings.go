@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -38,10 +39,12 @@ func (s *Postgres) FlowRunsTx(ctx context.Context, tx pgx.Tx, project string, at
 }
 
 type FlowReading struct {
-	Repo      string   `json:"repo"`
-	InFlight  int      `json:"inFlight"`
-	Delivered int      `json:"delivered"`
-	Reasons   []string `json:"reasons"`
+	Repo        string   `json:"repo"`
+	InFlight    int      `json:"inFlight"`
+	Delivered   int      `json:"delivered"`
+	Reasons     []string `json:"reasons"`
+	TargetHours *string  `json:"targetHours"`
+	Limit       *int     `json:"limit"`
 }
 
 type FlowSnapshot struct {
@@ -67,6 +70,18 @@ func (s FlowSnapshot) FlowTargets(targets map[string]*big.Rat) map[string]*big.R
 		byCurrent[strings.ToLower(s.Repository(repo))] = target
 	}
 	return byCurrent
+}
+
+func (s FlowSnapshot) SetTargetHours(targets map[string]*big.Rat) {
+	targets = s.FlowTargets(targets)
+	for i := range s.Readings {
+		r := &s.Readings[i]
+		if target := targets[strings.ToLower(r.Repo)]; target != nil {
+			digits, _ := target.FloatPrec()
+			r.TargetHours = new(target.FloatString(digits))
+			r.Limit = new(signals.FlowLimit(r.Delivered, target))
+		}
+	}
 }
 
 // FlowReadingsTx uses one repository mapping for the run rows and the counts they explain.

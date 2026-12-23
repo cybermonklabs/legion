@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -217,6 +218,7 @@ type source struct {
 	architectStalls architectStallReader
 	flowReasons     func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)
 	flowVersion     func() [2]uint64
+	flowTargets     map[string]*big.Rat
 	// stateRun is the id of this daemon run, the `run` every state message it publishes carries
 	// (workflowRuntime.stateRun), which State serves as `daemon.stateRun`; empty for a daemon with
 	// no workflow, which publishes no state event and serves no run.
@@ -255,6 +257,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		runtime:      cfg.Runtime.Name,
 		admissionCap: cfg.AdmissionCap,
 		p0Bound:      cfg.AdmissionP0Bound,
+		flowTargets:  cfg.Projects[cfg.Project].FlowTargetHours,
 		startedAt:    startedAt,
 		now:          p.clock.Now,
 		secretsLogin: p.secretsLogin,
@@ -755,6 +758,7 @@ func (s *source) flowState(ctx context.Context, tx pgx.Tx, at time.Time) (*api.F
 	if snapshot.Runs == nil {
 		snapshot.Runs = []record.FlowRun{}
 	}
+	snapshot.SetTargetHours(s.flowTargets)
 	return &api.FlowAdmission{Repositories: snapshot.Readings, Runs: snapshot.Runs}, nil
 }
 

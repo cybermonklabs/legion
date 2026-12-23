@@ -699,6 +699,28 @@ type ContractView struct {
 type FlowAdmission struct {
 	Repositories []record.FlowReading `json:"repositories"`
 	Runs         []record.FlowRun     `json:"runs"`
+	beforeLimit  bool
+}
+
+func (f FlowAdmission) MarshalJSON() ([]byte, error) {
+	if !f.beforeLimit {
+		type wire FlowAdmission
+		return json.Marshal(wire(f))
+	}
+	type repository struct {
+		Repo      string   `json:"repo"`
+		InFlight  int      `json:"inFlight"`
+		Delivered int      `json:"delivered"`
+		Reasons   []string `json:"reasons"`
+	}
+	rows := make([]repository, len(f.Repositories))
+	for i, r := range f.Repositories {
+		rows[i] = repository{r.Repo, r.InFlight, r.Delivered, r.Reasons}
+	}
+	return json.Marshal(struct {
+		Repositories []repository     `json:"repositories"`
+		Runs         []record.FlowRun `json:"runs"`
+	}{rows, f.Runs})
 }
 
 // Admission is the issue cap and the issues under it, in Dispatch rank order. Concurrency is

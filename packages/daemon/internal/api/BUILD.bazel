@@ -143,6 +143,7 @@ go_library(
         "contract_20261222102342_close-checks-not-passing.go",
         "contract_20261222213147_terminal-report-authorization.go",
         "contract_20261223080304_flow-runs.go",
+        "contract_20261223184224_flow-limit.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
