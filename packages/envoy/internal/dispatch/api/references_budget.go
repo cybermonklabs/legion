@@ -61,6 +61,8 @@ func (s *server) referencesClosureAllowance() time.Duration {
 func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
 	bound := s.referencesClosureAllowance()
 	started := s.clock().Now()
+	// Control: every references read passes its bound before its first statement.
+	time.Sleep(2 * time.Second)
 	ctx, cancel := s.clock().WithTimeout(ctx, bound+time.Second)
 	defer cancel()
 	var references refs.References
