@@ -241,6 +241,35 @@ func TestAnEnsureMakesOnePartitionForItsVersion(t *testing.T) {
 	}
 }
 
+// The ensure that makes a version's partition is no part of the request whose store makes it: under
+// a caller's context that carries a commit step in each slot, as a keyed request's carries its mark
+// of its key (api's markRequestKeyCommitted), a store's ensure and the plain ensure each make and
+// attach their version's partition and take neither step.
+func TestAnEnsureThatMakesAPartitionTakesNoCommitStepOfItsCaller(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	for _, try := range []struct {
+		name    string
+		version int
+		run     func(context.Context, *Pool, int) error
+	}{
+		{"a store's ensure", 52, tryTextTreePartition},
+		{"the plain ensure", 53, ensureTextTreePartition},
+	} {
+		ctx, took := callerSteps(t.Context())
+		if err := try.run(ctx, store.Pool, try.version); err != nil {
+			t.Fatalf("%s of version %d: %v", try.name, try.version, err)
+		}
+		name := textTreePartitionName(try.version)
+		if !slices.ContainsFunc(readPartitions(t, store), func(p TextTreePartition) bool { return p.Name == name && !p.DetachPending }) {
+			t.Errorf("%s of version %d left %s unattached", try.name, try.version, name)
+		}
+		if ran := took(); len(ran) > 0 {
+			t.Errorf("%s of version %d took its caller's commit steps %q, want none", try.name, try.version, ran)
+		}
+	}
+}
+
 // The pool Open returns - production's - keeps the versions it has made the partition of, and its
 // display tree fill's pool shares that set: a second ensureTextTreePartitionOnce of a version on
 // either reads nothing and takes no key. Another process holds TextTreePartitionLockKey while they
