@@ -1765,5 +1765,215 @@ theorem abortCanReturnToDeferredUnansweredWait (merge : OpaqueMerge.State) :
 
 end DeferredAbortControl
 
+section WorkingCarryControl
+
+private def workingReaderCut (merge : OpaqueMerge.State) := dutyDepartureState merge 10
+private def workingReaderRow : Issue := { root with closeBasis := {
+  issueRevision := 2, results := put (fun _ => none) ⟨0, 2⟩ (some .holds) } }
+private def workingReaderDebt : NativeDutyDrain.Debt := ⟨key, 0, 1, none⟩
+private def workingReaderCarry : NativeDutyDrain.Disposition := ⟨workingReaderDebt, .carry⟩
+
+private def workingReaderFenced (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := workingReaderCut merge
+  let f := NativeDrain.reflect s.fleet 0 workingReaderRow .a2 1
+  { s with fleet := f, native := { s.native with
+    drain := (s.native.drain.freezeWorkers s.fleet 0 1).setControl 0 {phase := .draining .a2 .a1, epoch := 1}
+    dutyDrain := Original.afterNativeDutyDrain s 0 f (.fence 0 .a1) } }
+
+private theorem workingReaderFenceStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (workingReaderCut merge) .dispatch (.drain (.fence 0 .a1)) (workingReaderFenced merge) :=
+  .drain _ rfl (.fence _ _ 0 workingReaderRow .a2 .a1 rfl (by intro h; cases h) rfl rfl rfl (by decide))
+    (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h))) trivial
+
+private def workingReaderReceipts (merge : OpaqueMerge.State) :=
+  markComplete (markComplete (markComplete (workingReaderFenced merge) aGrant) aStart) aExecution
+
+private theorem workingReaderOrdinaryEdges (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (workingReaderFenced merge) (workingReaderReceipts merge) := by
+  let s := workingReaderFenced merge
+  let a := markComplete s aGrant
+  let b := markComplete a aStart
+  have grant := comp s aGrant ⟨3, .admissionGrant 0, .a2, 0⟩ rfl rfl rfl
+    (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
+  have start := comp a aStart ⟨3, .start, .a2, 0⟩ rfl rfl rfl
+    (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
+    (by intro _; exact ⟨rfl, _, _, .running, rfl, rfl, rfl, rfl, by decide, rfl⟩)
+  have execution := comp b aExecution ⟨3, .executionGrant, .a2, 0⟩ rfl rfl rfl
+    (by intro h; cases h) ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by change 0 < 1; decide)
+  exact .next (.next (.next .initial grant) start) execution
+
+private def workingReaderProposed (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := workingReaderReceipts merge
+  { s with native := { s.native with
+    dutyDrain := s.native.dutyDrain.record 0 0 (.work 4) workingReaderCarry } }
+
+private theorem workingReaderDebtAtFence (merge : OpaqueMerge.State) :
+    NativeDutyDrain.eligible (workingReaderCut merge).fleet 0 (.work 4) = some workingReaderDebt :=
+  NativeDutyDrain.eligibleOfSource rfl rfl ⟨workingReaderRow, rfl, rfl, Or.inl rfl⟩ ⟨_, rfl, rfl, rfl⟩
+
+private theorem workingReaderProposalStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (workingReaderReceipts merge) .dispatch (.dutyDrain 0 0 (.work 4) workingReaderCarry)
+      (workingReaderProposed merge) := by
+  have snapshot : (workingReaderReceipts merge).native.dutyDrain.snapshots (0, 0, .work 4) = some workingReaderDebt := by
+    change (NativeDutyDrain.eligible (workingReaderCut merge).fleet 0 (.work 4)).orElse (fun _ => none) = _
+    rw [workingReaderDebtAtFence]
+    rfl
+  have eligible : NativeDutyDrain.eligible (workingReaderReceipts merge).fleet 0 (.work 4) = some workingReaderDebt :=
+    NativeDutyDrain.eligibleOfSource rfl rfl ⟨{workingReaderRow with modeEpoch := 1}, rfl, rfl, Or.inl rfl⟩
+      ⟨_, rfl, rfl, rfl⟩
+  exact .dutyDrain _ _ _ _ _ ⟨rfl, (by intro h; cases h), rfl, rfl, .a1, rfl, Or.inl ⟨rfl,
+    .carry workingReaderDebt workingReaderDebt ((NativeDutyDrain.State.frozenCut rfl).trans snapshot)
+    eligible ⟨rfl, rfl, rfl, fun _ h => h⟩⟩⟩
+
+private theorem workingReaderAddresses (merge : OpaqueMerge.State) (a : NativeDrain.Addr) (effect : OpaqueModeDrain.Effect)
+    (stored : ((workingReaderProposed merge).native.drain.rows 0).effects a = some effect) :
+    a = aGrant ∨ a = aStart ∨ a = aExecution := by
+  obtain ⟨kind, id⟩ := a
+  cases kind <;> try cases stored
+  case admissionGrant gen =>
+    cases gen <;> rcases id with _ | _ | _ | _ | id <;> first | exact Or.inl rfl | cases stored
+  case start =>
+    rcases id with _ | _ | _ | _ | id <;> first | exact Or.inr (Or.inl rfl) | cases stored
+  case executionGrant =>
+    rcases id with _ | _ | _ | _ | id <;> first | exact Or.inr (Or.inr rfl) | cases stored
+
+private theorem workingReaderOrdinaryCoverage (merge : OpaqueMerge.State) :
+    (workingReaderProposed merge).native.drain.coveredAtSwitch (workingReaderProposed merge).fleet 0 1 := by
+  apply (workingReaderProposed merge).native.drain.coveredAtSwitchOfNoneHeld (workers := by intro _ impossible; cases impossible)
+  · intro addr effect found
+    rcases workingReaderAddresses merge addr effect found with rfl | rfl | rfl <;> exact ⟨.completed, rfl⟩
+  · intro id
+    rintro ⟨res, held, exactId, _, _, _, pending, _⟩
+    change res ∈ [⟨3, key, ⟨1, 0⟩, .needsGrant⟩] at held
+    have same := List.mem_singleton.mp held
+    subst res
+    change 3 = id at exactId
+    subst id
+    cases pending
+
+private theorem workingReaderResolved (merge : OpaqueMerge.State) :
+    let s := workingReaderProposed merge
+    s.native.dutyDrain.resolve s.fleet 0 0 (.work 4) = some workingReaderCarry := by
+  let s := workingReaderProposed merge
+  have eligible : NativeDutyDrain.eligible s.fleet 0 (.work 4) = some workingReaderDebt :=
+    NativeDutyDrain.eligibleOfSource rfl rfl ⟨{workingReaderRow with modeEpoch := 1}, rfl, rfl, Or.inl rfl⟩
+      ⟨_, rfl, rfl, rfl⟩
+  refine NativeDutyDrain.State.resolveCarry rfl rfl ?_ ?_ eligible
+  · intro handled
+    exact handled (show (world s).dispatch.decided 4 = none from rfl)
+  · rintro (⟨after, found, terminal⟩ | impossible)
+    · have same : ({workingReaderRow with modeEpoch := 1} : Issue) = after := Option.some.inj found
+      subst after
+      rcases terminal with dead | dead | ⟨_, dead, _⟩
+      · exact dead rfl
+      · cases dead
+      · cases dead
+    · exact impossible
+
+private theorem workingReaderTypedCoverage (merge : OpaqueMerge.State) :
+    (workingReaderProposed merge).native.dutyDrain.covered (workingReaderProposed merge).fleet 0 .a2 0 := by
+  have ready : ((workingReaderProposed merge).native.dutyDrain.resolve (workingReaderProposed merge).fleet 0 0 (.work 4)).isSome := by
+    rw [workingReaderResolved]
+    rfl
+  constructor
+  · intro duty debt stored
+    have frozen : (workingReaderProposed merge).native.dutyDrain.growingCuts (0, 0) = none := rfl
+    rw [NativeDutyDrain.State.frozenCut frozen] at stored
+    have chosen : NativeDutyDrain.eligible (workingReaderCut merge).fleet 0 duty = some debt := by
+      change (NativeDutyDrain.eligible (workingReaderCut merge).fleet 0 duty).orElse (fun _ => none) = _ at stored
+      simpa using stored
+    have source := (NativeDutyDrain.eligibleSource chosen).1
+    cases duty with
+    | work id =>
+      by_cases same : id = 4
+      · subst id
+        exact ready
+      · change ((put (fun _ => none) 4 (some (⟨key, 0, 1⟩ : OwedRecord)) id).map _) = some debt at source
+        simp [put, same] at source
+    | parent id => cases source
+    | refusal id => cases source
+  · intro duty record found
+    by_cases same : duty = .work 4
+    · subst duty
+      exact ready
+    · have distinct : ((0, 0, duty) : NativeDutyDrain.Address) ≠ (0, 0, .work 4) :=
+        fun bad => same (congrArg (fun a : NativeDutyDrain.Address => a.2.2) bad)
+      change put (fun _ => none) (0, 0, NativeDuties.Duty.work 4) (some workingReaderCarry) (0, 0, duty) =
+        some record at found
+      simp [put, distinct] at found
+
+private def workingReaderLegacy (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := workingReaderProposed merge
+  let next := NativeDrain.reflect s.fleet 0 {workingReaderRow with modeEpoch := 1} .a1 1
+  let drain := (s.native.drain.handoverGrants s.fleet 0 .a1 1).setControl 0 { phase := .active .a1, epoch := 1 }
+  { s with
+    fleet := next
+    native := { s.native with
+      drain
+      dutyDrain := Original.afterNativeDutyDrain s 0 next (.finishSwitch 0 1 .a1) } }
+
+private theorem workingReaderFinishStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (workingReaderProposed merge) .dispatch (.drain (.finishSwitch 0 1 .a1))
+      (workingReaderLegacy merge) :=
+  .drain _ rfl (.finishSwitch _ _ 0 {workingReaderRow with modeEpoch := 1} .a2 .a1 1 rfl (by intro h; cases h)
+    rfl rfl rfl (workingReaderOrdinaryCoverage merge)) (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
+    (Or.inr (Or.inr (workingReaderTypedCoverage merge)))
+
+/-- A booted native reader owes an unread duty at an active cut. The real
+subsequent fence and finish install that same open duty under A1 while
+the reader row and the admitted reservation remain. -/
+theorem activeWorkingReaderCanHandOffOpenDuty (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (workingReaderCut merge) ∧
+      Working (workingReaderCut merge) key ∧ (world (workingReaderCut merge)).currentArchitect key 3 ∧
+      (workingReaderCut merge).native.duties.reads (.work 4, 3) = none ∧
+      DutyOpen (workingReaderCut merge) key (.work 4) ∧
+      RuleRunner.nativeDeciderOwns (workingReaderCut merge).native.drain (timed (workingReaderCut merge)) key ∧
+      RuleRunner.Step Original (workingReaderCut merge) .dispatch (.drain (.fence 0 .a1)) (workingReaderFenced merge) ∧
+      (world (workingReaderFenced merge)).daemon.attempts = (world (workingReaderCut merge)).daemon.attempts ∧
+      RuleRunner.Path Original (workingReaderFenced merge) (workingReaderReceipts merge) ∧
+      RuleRunner.Step Original (workingReaderReceipts merge) .dispatch (.dutyDrain 0 0 (.work 4) workingReaderCarry)
+        (workingReaderProposed merge) ∧
+      (world (workingReaderProposed merge)).daemon.attempts = (world (workingReaderCut merge)).daemon.attempts ∧
+      RuleRunner.Step Original (workingReaderProposed merge) .dispatch (.drain (.finishSwitch 0 1 .a1))
+        (workingReaderLegacy merge) ∧
+      (world (workingReaderLegacy merge)).daemon.attempts = (world (workingReaderCut merge)).daemon.attempts ∧
+      DutyOpen (workingReaderLegacy merge) key (.work 4) ∧
+      (fleet (workingReaderLegacy merge)).occupied = (fleet (workingReaderCut merge)).occupied ∧
+      (workingReaderLegacy merge).native.dutyDrain.dispositions (0, 0, .work 4) = some workingReaderCarry ∧
+      (workingReaderLegacy merge).native.dutyDrain.successors (0, 0, .work 4) = some ⟨workingReaderDebt, .a1, 1⟩ := by
+  have bootPath (n : Nat) (bound : n ≤ 10) :
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (dutyDepartureState merge n) := by
+    induction n with
+    | zero => exact .initial
+    | succ n previous => exact .next (previous (by omega)) (dutyDeparturePrefixEdge merge n (by omega)).1
+  refine ⟨bootPath 10 (by decide), Or.inl ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩,
+    ⟨rfl, rfl⟩, rfl, ⟨_, rfl, rfl, rfl⟩, ⟨workingReaderRow, rfl, rfl, rfl, rfl, rfl⟩,
+    workingReaderFenceStep merge, rfl, workingReaderOrdinaryEdges merge, workingReaderProposalStep merge, rfl,
+    workingReaderFinishStep merge, rfl, ⟨_, rfl, rfl, rfl⟩, rfl, ?_, ?_⟩
+  · change (Option.none : Option NativeDutyDrain.Disposition).orElse (fun _ =>
+      (workingReaderProposed merge).native.dutyDrain.resolve (workingReaderProposed merge).fleet 0 0 (.work 4)) = _
+    rw [workingReaderResolved]
+    rfl
+  · change ((workingReaderProposed merge).native.dutyDrain.resolve (workingReaderProposed merge).fleet 0 0 (.work 4)).bind _ = _
+    rw [workingReaderResolved]
+    rfl
+
+theorem activeWorkingReaderHasNoPresentModeExit {rules : Rules} (r : Runner rules) (n : Nat)
+    (merge : OpaqueMerge.State) (matchesCut : r.state n = workingReaderCut merge) :
+    ¬ (CutoverOwed r n key ∨ LegacyDeciderOwns r n key) := by
+  rintro (⟨row, old, target, _, _, _, _, _, draining, _⟩ | ⟨row, _, stored, _, _, _, _, legacy, _⟩)
+  · unfold IssueDrainPhase at draining
+    rw [matchesCut] at draining
+    have native : ((workingReaderCut merge).native.drain.ledger (timed (workingReaderCut merge)) 0).phase = .active .a2 := rfl
+    cases native.symm.trans draining
+  · rw [matchesCut] at legacy
+    have native : ((workingReaderCut merge).native.drain.ledger (timed (workingReaderCut merge)) 0).phase = .active .a2 := rfl
+    cases native.symm.trans legacy
+
+#print axioms activeWorkingReaderCanHandOffOpenDuty
+#print axioms activeWorkingReaderHasNoPresentModeExit
+
+end WorkingCarryControl
+
 end
 end Engine.V7.Contracts.Proofs.R9
