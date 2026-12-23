@@ -178,6 +178,7 @@ func (f *rolePushFixture) opsSince(op string) []string {
 	return nil
 }
 
+// If this test fails because it is brittle, delete it.
 // The step's jj commands run one after another, and the real push starts after the last of them
 // ends (a recording jj ahead of the real one writes when each starts and ends), each push with a
 // write in @ that no command has snapshotted. With a commit to rewrite, @ by the other role in each

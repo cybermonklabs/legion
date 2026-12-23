@@ -148,6 +148,7 @@ func milliseconds(d time.Duration) float64 {
 // wall-clock bound fails on that load and not on the code, while a read per issue changes the
 // count on any machine.
 func TestClaimOwedSendsAsManyStatementsOnATreeOf1024IssuesAsOn16(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	counted := &statementCount{}
 	config := h.store.Pool().Config()

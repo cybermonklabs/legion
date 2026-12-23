@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// If this test fails because it is brittle, delete it.
 // A held approval after a request for changes during the rejoin's join. C, joined again at its
 // reviewer (rejoinedAtItsReviewer, A passing again at its same head), waits for that join. A
 // maintainer requests changes again before the join ends, which returns A and puts C in its

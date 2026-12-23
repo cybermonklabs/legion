@@ -72,7 +72,6 @@ func TestDeadLetterVectors(t *testing.T) {
 	}
 }
 
-// holderKeys are the role form's holder pair.
 var holderKeys = []string{"holder", "holder_generation", "holder_epoch"}
 
 // The role form carries the holder pair of the refusal and keys its copy by the mailbox stream
@@ -126,8 +125,6 @@ func TestRoleDeadLetterVectors(t *testing.T) {
 	}
 	atLeast(t, "role-form records", roles, 3)
 
-	// differOnly reports whether the records named by pair are equal but for keys, and differ in
-	// those.
 	differOnly := func(pair [2]string, keys ...string) bool {
 		first, second := maps.Clone(records[pair[0]]), maps.Clone(records[pair[1]])
 		if first == nil || second == nil || reflect.DeepEqual(first, second) {
@@ -204,8 +201,6 @@ func TestDeadLetterGrantPatternsRefuseTheOtherForm(t *testing.T) {
 		testnats.NkeyUser{Public: watcherPublic},
 	)
 	ctx := testnats.Context(t)
-	// connect connects as the user whose seed is seed, with the server's asynchronous errors on the
-	// channel it returns.
 	connect := func(name, seed string) (*natsgo.Conn, <-chan error) {
 		t.Helper()
 		violations := make(chan error, 16)
@@ -238,7 +233,6 @@ func TestDeadLetterGrantPatternsRefuseTheOtherForm(t *testing.T) {
 		{"role", roleSeed, sessionSubject, false},
 		{"role", roleSeed, sessionRSubject, false},
 	} {
-		// A connection of its own for each publish, so the violation it reports is this publish's.
 		conn, violations := connect(c.user, c.seed)
 		if err := conn.Publish(c.subject, []byte(c.user)); err != nil {
 			t.Fatalf("the %s user's publish to %s: %v", c.user, c.subject, err)

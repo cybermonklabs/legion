@@ -191,6 +191,7 @@ func (d reachDoor) reaches(state supervise.ClaimState) bool {
 		(d.overADeadProcess != nil && d.overADeadProcess(state))
 }
 
+// If this test fails because it is brittle, delete it.
 // The refusal of a claim a suspension is held over names the asking door's own live states,
 // over every state the hold can find the claim in. The fresh session's are three and the
 // compaction's two, so one sentence shared by both doors is short by `registered` at one of
@@ -199,6 +200,7 @@ func (d reachDoor) reaches(state supervise.ClaimState) bool {
 // them is, and the code each state takes is asserted with them, since the sentence changed and
 // the code did not.
 func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
+	t.Parallel()
 	all := claimStates(t)
 	stopped := statesTaken(all, startsAgain)
 	for _, door := range reachDoors() {
@@ -257,6 +259,7 @@ func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
 // to state without denying each other: the claim is ready now, held now, and reached by
 // neither door while the hold stands.
 func TestTheHeldSuspensionRefusalReadsWholeAtEachDoor(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		op    agentAction

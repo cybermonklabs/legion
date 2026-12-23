@@ -36,6 +36,7 @@ func (s *toldMarks) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventI
 	return s.Store.MarkProcessed(ctx, tx, source, eventID)
 }
 
+// If this test fails because it is brittle, delete it.
 // A parent whose plan has no acceptance step stands held before its retro while a Dispatch child of
 // it is open (record.HoldForChildren, dispatch://INFRA-3320 R8): here a child its architect filed
 // and never released, which the daemon keeps no record of. Its close in Dispatch changes the

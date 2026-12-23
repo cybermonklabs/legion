@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A watcher given WithKeys reads and follows only the keys its pattern matches: its first read
-// delivers those the bucket holds and no other, a later put of another key never reaches the
-// cache, and the read names the stream it reads (Read.Stream), the bucket's creation time.
 func TestAWatcherWithKeysReadsAndFollowsOnlyThoseKeys(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -38,8 +35,6 @@ func TestAWatcherWithKeysReadsAndFollowsOnlyThoseKeys(t *testing.T) {
 		t.Fatalf("reads begun %+v, want one naming the stream created at %s", reads, state.Created)
 	}
 
-	// other.two is stored before watched.two, and a watcher delivers in stream order, so a watcher
-	// of every key would have handed it over by the time watched.two arrives.
 	for _, key := range []string{"other.two", "watched.two"} {
 		if _, err := kv.Put(key, []byte("1")); err != nil {
 			t.Fatalf("put %s: %v", key, err)

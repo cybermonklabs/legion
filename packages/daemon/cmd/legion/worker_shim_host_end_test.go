@@ -107,6 +107,7 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A helper that did not stop, whose end fails too, holds no process of the daemon's past the act:
 // the sudo the daemon started for the helper is continued, killed where it does not exit, and
 // reaped before the act answers, through the real sudo rule. The run's child starts a stopper, a

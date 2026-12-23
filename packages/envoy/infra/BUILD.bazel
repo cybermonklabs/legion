@@ -4,10 +4,8 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 # gazelle:exclude frontdoor-tailscale/servetest
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -19,15 +17,12 @@ exports_files(
     ],
 )
 
-# The front-door Tailscale image's Dockerfile, a file of CI's reach (check-ci-images.sh), whose
-# FROMs the package mode reads.
 # keep
 exports_files(
     ["frontdoor-tailscale/frontdoor-tailscale.Dockerfile"],
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The module files a host go reads, for //:go_work (bazel/go/srcs.bzl).
 # keep
 exports_files(
     [
@@ -52,13 +47,6 @@ go_vet(
     variants = {"darwin_arm64": ["clickhouselive,natslive,pulumilive"]},
 )
 
-# The stamped provider schema, as release-envoy-infra.yaml's smoke test reads it, through the
-# declared Pulumi CLI: check-plugin-schema.sh holds repo-paths.sh's download URL to the one the
-# release stamps, and reads the version and the download URL of a provider Bazel built with both
-# stamped (-X, x_defs) from its schema. The stamped URL is a stand-in with no braces: rules_go's
-# linker reads each {...} of an x_defs value as a stamp key and drops the whole -X when the key is
-# unknown, so the release URL, which ends in Pulumi's literal ${VERSION}, would leave the default
-# URL in the binary and the check would pass without the stamp.
 _STAMPED_URL = "https://example.invalid/envoy-infra/stamped-plugin"
 
 # keep
@@ -71,6 +59,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "plugin_schema",
+    size = "small",
     data = [
         ":pulumi-resource-envoy-infra_stamped",
         "//:bazel_pins",
@@ -84,7 +73,6 @@ with_tools_test(
     tools = ["pulumi"],
 )
 
-# The provider as the release stamps it, with the stand-in URL (plugin_schema).
 # keep
 go_binary(
     name = "pulumi-resource-envoy-infra_stamped",

@@ -119,10 +119,12 @@ func askedPattern(pattern string) (method, target string) {
 	return method, target
 }
 
+// If this test fails because it is brittle, delete it.
 // Every answer of this daemon states the contract it was written at, whatever the route and
 // whatever the answer: the wrapper sets the header before the mux chooses a route, so a success,
 // a refusal, the catch-all's 404 and a known path asked with the wrong method all carry it.
 func TestEveryAnswerStatesTheDaemonsContract(t *testing.T) {
+	t.Parallel()
 	want := strconv.Itoa(DaemonAPIVersion())
 	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}}})
 

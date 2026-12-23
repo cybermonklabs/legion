@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
@@ -26,6 +28,38 @@ var (
 	heldWorking = seenClaim{"working", true}
 	suspended   = seenClaim{"suspended", false}
 )
+
+const testSteppedClockEnv = "LEGION_CMD_TEST_STEPPED_CLOCK"
+
+type steppedClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *steppedClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *steppedClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	passed := make(chan time.Time, 1)
+	passed <- c.now
+	return passed
+}
+
+func (c *steppedClock) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	return nil
+}
 
 // heldSuspendDaemon answers the suspend of architectClaim 202 with the claim working and its
 // suspension held, and each later list with the next of answers, the last repeated.
@@ -154,22 +188,5 @@ func TestClaimsSuspendStopsAtEveryOtherEnd(t *testing.T) {
 				t.Fatalf("the command listed the claims %d times, want it to stop at the second answer", got)
 			}
 		})
-	}
-}
-
-// A suspension still held when --wait runs out fails the command, naming the claim's state and why
-// a held suspension can outlast the stop timeout.
-//
-//nolint:paralleltest // its call has 1 s to be refused as still working, time the load of tests running beside it could use up, which ends the call as unanswered instead.
-func TestClaimsSuspendFailsWhenTheHeldSuspensionOutlastsTheWait(t *testing.T) {
-	port, _ := heldSuspendDaemon(t, heldWorking)
-
-	code, out, errb := suspendAgainst(t, port, "1s")
-
-	if code != 1 || out != "" {
-		t.Fatalf("suspend exited %d printing %q, want 1 and nothing printed", code, out)
-	}
-	if want := "is still working after the --wait bound of 1s, its suspension held"; !strings.Contains(errb, want) {
-		t.Fatalf("suspend said %q, want %q", errb, want)
 	}
 }

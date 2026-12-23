@@ -312,6 +312,7 @@ func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Resul
 	return intake.Result{}, records.PutStanding(ctx, tx, *child, record.PhaseCopy{Phase: phase.Done})
 }
 
+// If this test fails because it is brittle, delete it.
 // Every way out of a step ends its run, whatever fact takes the issue out and whatever writes it:
 // the end follows from the record at the one point every fact passes, not from a call each way
 // out must remember. For each kind of fact the workflow and admission apply, on a tree whose

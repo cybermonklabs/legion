@@ -52,6 +52,7 @@ func ratedAs(fact intake.HandoffComplete, score int, reason string) bool {
 // (TriggerRetroCompleted), so a late one finds the implementer's retro standing and is answered as
 // the same completion (TestARatedRetroSentAgainKeepsItsFirstRating).
 func TestTheRetrosAgentGivesTheRating(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   phase.Phase
@@ -88,6 +89,7 @@ func TestTheRetrosAgentGivesTheRating(t *testing.T) {
 // the issue stands where the twin's unrated completion leaves it, the same number of step records
 // is written, and none carries a rating.
 func TestARatingOutsideTheRetroIsTakenAndDropped(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   phase.Phase
@@ -147,6 +149,7 @@ func TestARatingOutsideTheRetroIsTakenAndDropped(t *testing.T) {
 // carries no rating. A rating of the wrong form is still refused PLAN_RATING_INPUT before anything
 // is read or recorded, as on every route.
 func TestARatingOnAProductionChecksReportIsTakenAndDropped(t *testing.T) {
+	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
@@ -186,6 +189,7 @@ func TestARatingOnAProductionChecksReportIsTakenAndDropped(t *testing.T) {
 // recorded under the completion's key, which leaves the rating out, so the unrated completion
 // names a commit of its own.
 func TestAnArchitectsCompletionInTheRetroIsNotTheRetros(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -209,6 +213,7 @@ func TestAnArchitectsCompletionInTheRetroIsNotTheRetros(t *testing.T) {
 // of an issue of its own, since the workflow moves an issue on to merging at its retro's first
 // completion taken.
 func TestARatingIsOneToFiveWithAReason(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -270,6 +275,7 @@ func TestARatingIsOneToFiveWithAReason(t *testing.T) {
 // hand, since HandoffCompleteRequest leaves a nil member out rather than writing it null. A refusal
 // records nothing, and the completion each case corrects to is taken.
 func TestAnEmptyPlanReasonIsAReasonNamed(t *testing.T) {
+	t.Parallel()
 	type rating struct {
 		rating *int
 		reason *string
@@ -333,6 +339,7 @@ func TestAnEmptyPlanReasonIsAReasonNamed(t *testing.T) {
 // refuses a NUL in any string of any body (decodeJSON): 400 naming planReason and where in it the
 // NUL stands, with nothing recorded, so the agent sends it again corrected.
 func TestARatingReasonWithANULIsRefusedAsInput(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -352,6 +359,7 @@ func TestARatingReasonWithANULIsRefusedAsInput(t *testing.T) {
 // a rated retro of another issue on the same daemon, whose one rated step record shows the count
 // sees a rating where one is written.
 func TestAnUnratedRetroIsTakenAtThisDaemonsContract(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -386,6 +394,7 @@ func TestAnUnratedRetroIsTakenAtThisDaemonsContract(t *testing.T) {
 // completion is recorded. The same report sent again, rated, is answered HANDOFF_ALREADY_RECORDED:
 // the first report stands, and still no rating is written.
 func TestARetroReportWithNoRatingIsTaken(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	for _, tc := range []struct {
 		name   string
@@ -453,6 +462,7 @@ func stepRecordPayloads(t *testing.T, h *harness, key string) []string {
 // step records stand as the first completion wrote them, its reason in one of them and no retry's
 // reason in any.
 func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -517,6 +527,7 @@ func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
 // fails there. The rating and its reason are values no default and no other field of the body
 // holds.
 func TestHandoffCompleteRequestRatedGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "handoff-complete-request-rated.json", HandoffCompleteRequest{
 		GrantID: "grant-for-one-command", Summary: "Retro done.", Commit: "c0ffee5a1d2b3c4d5e6f708192a3b4c5d6e7f809",
 		PlanRating: new(3), PlanReason: new("The tester found the bug the plan had left out."),
@@ -546,6 +557,7 @@ type planRatingCase struct {
 // down as a verdict, and an accepted case's fact is its issue's and carries the rating and the
 // reason as they were sent.
 func TestPlanRatingCasesGolden(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 
 	rated := func(name string, rating int, reason string) planRatingCase {
@@ -685,6 +697,7 @@ func ratedStepRecords(t *testing.T, h *harness, key string) int {
 //   - A held issue's rated and unrated completions, with no retry: the workflow's own refusal of a
 //     held issue (HANDOFF_NOT_CURRENT_PHASE), with no rating written.
 func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
+	t.Parallel()
 	// standing is how the issue stands when its completion is sent: held from its phase, or held
 	// from it and retried inside the fact's transaction before the workflow reads it.
 	type standing int
@@ -759,6 +772,7 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 // same and the rating is dropped (retroRatingOptionalContract): its report is recorded on the
 // reviewer's row, and the issue stays in retro unrated.
 func TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	seedApproval(t, h, "LEGION-208", "ccddee")

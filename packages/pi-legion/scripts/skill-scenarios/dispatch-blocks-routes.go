@@ -1,8 +1,3 @@
-// This file belongs to the skill-scenario rig, not Dispatch. dispatch-blocks.ts adds it to the
-// routes package through go build -overlay. A round-trip route absent from the case's api package
-// reaches the router's own fallback, as routes.mount wires it in router.go. For an /api/ path,
-// staticHandler answers the reserved-path refusal without reading the store or dashboard files.
-
 package routes
 
 import (
