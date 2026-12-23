@@ -364,6 +364,17 @@ func TestAReadEntrysPodExchangesForATokenThatOnlyReads(t *testing.T) {
 	}
 }
 
+func TestDispatchJudgeSessionCannotTradeAsAnotherService(t *testing.T) {
+	t.Parallel()
+	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) {
+		id.reads[0].Session = "dispatch-judge"
+	})
+	status, _, body := f.post(t, "/token", f.readPodForm(t), newKey(t))
+	if status != http.StatusBadRequest || body["access_token"] != nil || body["error"] != "invalid_request" {
+		t.Fatalf("trade with the judge's session and another service returned status %d and error %v; want 400 invalid_request and no access token", status, body["error"])
+	}
+}
+
 func TestTheEntryDecidesTheScopeAndARequestNamingMachineWidensNothing(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})

@@ -3,7 +3,13 @@ import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 import { api, apiErrorMessage } from "../../api/client";
-import type { Artifact, IssueReferencesAnswer, ReferenceLink } from "../../api/types";
+import { issueArtifactsQuery } from "../../api/queries";
+import type {
+  Artifact,
+  ArtifactWithTrees,
+  IssueReferencesAnswer,
+  ReferenceLink,
+} from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { ControlRow } from "../../components/ControlRow";
@@ -43,7 +49,6 @@ import {
 import { Timestamp } from "../refs/Timestamp";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { versionsNewestFirst } from "./ArtifactHeader";
 import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";
 import {
   CLOSED_ISSUE_DOCUMENT_REFUSAL,
@@ -335,13 +340,13 @@ function ArtifactRow({
   isClosed,
   issueKey,
 }: {
-  artifact: Artifact;
+  artifact: ArtifactWithTrees;
   firstScreen: boolean;
   isClosed: boolean;
   issueKey: string;
 }): ReactNode {
-  const versions = versionsNewestFirst(artifact.versions);
-  const latestVersion = versions[0];
+  const latestVersion = (artifact.versions ?? []).at(-1);
+  const versionCount = artifact.version_count ?? artifact.versions?.length ?? 0;
 
   return (
     <li
@@ -377,7 +382,7 @@ function ArtifactRow({
             <span className="whitespace-nowrap">{artifact.kind}</span>
             {" · "}
             <span className="whitespace-nowrap">
-              {versions.length} {versions.length === 1 ? "version" : "versions"}
+              {versionCount} {versionCount === 1 ? "version" : "versions"}
             </span>
             {" · "}
             {latestVersion?.size === undefined ? null : (
@@ -441,14 +446,8 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   const upload = useArtifactUpload({ issue: issueKey ?? "" }, { refusal: refusal?.words ?? null });
   const tab = useRef<HTMLDivElement>(null);
   const artifacts = useQuery({
+    ...issueArtifactsQuery(issueKey),
     enabled: issueKey !== undefined,
-    queryKey: ["artifacts", issueKey],
-    queryFn: () => {
-      if (issueKey === undefined) {
-        throw new Error("Artifact list requires an issue route.");
-      }
-      return api.listArtifacts(issueKey);
-    },
   });
   const references = useQuery({
     enabled: issueKey !== undefined,

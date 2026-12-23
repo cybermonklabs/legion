@@ -254,8 +254,7 @@ _FORCED_ORDER_V2_10_29 = ["./consumernames"]
 _FORCED_ORDER_V2_10_29_SOURCES = [
     ":forced_order_go_srcs",
     "//:go_work",
-    "//packages/envoy/consumernames:all_files",
-    "//packages/envoy/internal/testnats:all_files",
+    "//packages/envoy/internal/testnats:forced_order_v2_10_29_hooks",
 ]
 
 # keep
