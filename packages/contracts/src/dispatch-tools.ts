@@ -728,6 +728,7 @@ const READ_MESSAGE_RULE =
   "message stands alone: it names the conversation, so name no issue, project, artifact, or ref with it.";
 const READ_HISTORY_RULE =
   "history reads each body an edit or the delete of one post replaced, so it needs a ref naming one comment or one issue message: message stands alone and names a whole conversation, which keeps no history of its own.";
+const READ_JSON_RULE = "Use --json with --issue for the issue record without its event log.";
 
 /**
  * Every owner rule a tool's validation refuses a call with: a document tool's two, dispatch_read's
@@ -748,12 +749,25 @@ function readProblem(value: unknown): string | undefined {
     readonly artifact?: unknown;
     readonly ref?: unknown;
     readonly history?: unknown;
+    readonly json?: unknown;
+    readonly events?: unknown;
+    readonly all_events?: unknown;
   };
   const historyKept = input.history !== true || typeof input.ref === "string";
+  const jsonKept =
+    input.json !== true ||
+    (typeof input.issue === "string" &&
+      input.project === undefined &&
+      input.artifact === undefined &&
+      input.ref === undefined &&
+      input.message === undefined &&
+      input.events === undefined &&
+      input.all_events !== true);
   if (typeof input.message !== "string") {
     return brokenParts([
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
+      [jsonKept, READ_JSON_RULE],
     ]);
   }
   const alone =
@@ -764,14 +778,15 @@ function readProblem(value: unknown): string | undefined {
   return brokenParts([
     [alone, READ_MESSAGE_RULE],
     [historyKept, READ_HISTORY_RULE],
+    [jsonKept, READ_JSON_RULE],
   ]);
 }
 
 const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => readProblem(value) === undefined,
-  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
+  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_JSON_RULE}`,
   refusal: (value) =>
-    readProblem(value) ?? `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
+    readProblem(value) ?? `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_JSON_RULE}`,
 };
 
 /** The rule of a `components` argument's parts, which the server holds every issue write to. */
@@ -3529,6 +3544,7 @@ export const dispatchToolSpecs = [
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
+      json: z.boolean().describe("Print the issue record as JSON; use with --issue.").optional(),
       project: z.string().describe("Project key owning the document.").optional(),
       artifact: z
         .string()
@@ -3895,6 +3911,55 @@ export const dispatchToolSpecs = [
     }),
   },
   {
+    name: "dispatch_work_read",
+    example: { issue: "CORE-1" },
+    description: "Read the issue's work record as JSON, including requests, obligations and delivery.",
+    arguments: (z) => ({ issue: z.string().describe("Issue key.") }),
+    strict: true,
+  },
+  {
+    name: "dispatch_work_decide",
+    example: { issue: "CORE-1", file: "decision.json" },
+    description: "Apply one architect decision from a JSON file. Read the current work record first.",
+    arguments: (z) => ({
+      issue: z.string().describe("Issue key."),
+      file: z.string().describe("Path to the decision JSON, or - for stdin."),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_work_delivery_set",
+    example: { issue: "CORE-1", file: "delivery.json" },
+    description: "Bind the pull requests that deliver the work to their tasks and the approved verification revision.",
+    arguments: (z) => ({
+      issue: z.string().describe("Issue key."),
+      file: z.string().describe("Path to the delivery set JSON, or - for stdin."),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_work_report",
+    example: { issue: "CORE-1", file: "report.json" },
+    description: "Record the outcome and evidence for the calling worker's assigned attempt.",
+    arguments: (z) => ({
+      issue: z.string().describe("Issue key."),
+      file: z.string().describe("Path to the report JSON, or - for stdin."),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_work_close",
+    example: { issue: "CORE-1", result: "verified" },
+    description: "Request a verified close after the delivery and checks hold. A managing parent can cancel a child with a reason.",
+    arguments: (z) => ({
+      issue: z.string().describe("Issue whose architect is making the request."),
+      result: z.enum(["verified", "cancelled"]).describe("The close result."),
+      child: z.string().describe("Child issue to close, if different from the architect's issue.").optional(),
+      reason: z.string().describe("Reason for cancellation.").optional(),
+    }),
+    strict: true,
+  },
+  {
     name: "dispatch_project",
     example: { key: "CORE", name: "Core" },
     description:
@@ -3961,12 +4026,33 @@ export const dispatchToolSpecs = [
       "tokens. Turned on before that, it stops every role-holder publication on the shared " +
       "token, and stores every result recorded on the shared token " +
       "with no role, until a person turns it off. The answer names the " +
-      "project and the setting as Dispatch stored it.",
+      "project and the setting as Dispatch stored it. Set default_mode to a1 or a2 for new issues; " +
+      "existing issues keep their mode. " +
+      "A2 is supported only on the rig until E16; do not set it on a production project.",
     arguments: (z) => ({
       project: z.string().describe("Project key whose setting to change, such as CORE."),
       proven_sessions: z
         .enum(["on", "off"])
-        .describe("on turns the setting on; off turns it off and needs the person scope."),
+        .describe("on turns the setting on; off turns it off and needs the person scope.")
+        .optional(),
+      default_mode: z.enum(["a1", "a2"]).describe("Workflow mode for new issues.").optional(),
+    }),
+    validation: {
+      check: (value) =>
+        projectKeyValidation.check(value) &&
+        oneOfTwoValidation("proven_sessions", "default_mode", "").check(value),
+      message: `Name a valid project (${PROJECT_KEY_RULE}) and one of proven_sessions or default_mode.`,
+    },
+    strict: true,
+  },
+  {
+    name: "dispatch_engine_events",
+    example: { project: "CORE", after: 0 },
+    description: "Read committed engine events for a project as JSON. Pass next_after to resume. Use the project's daemon credential.",
+    arguments: (z) => ({
+      project: z.string().describe("Project key."),
+      after: z.number({ int: true, min: 0 }).describe("Return only later event sequences.").optional(),
+      limit: z.number({ int: true, min: 1, max: 500 }).describe("Maximum events in this page.").optional(),
     }),
     validation: projectKeyValidation,
     strict: true,

@@ -1,0 +1,59 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "addressed_issue": {
+      "type": "string"
+    },
+    "cancel_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "deadline": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "obligation_id": {
+      "type": "string"
+    },
+    "owed_since": {
+      "type": "string"
+    },
+    "record_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "source_kind": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "subject_issue": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "obligation_id",
+    "addressed_issue",
+    "kind",
+    "source_kind",
+    "source_id",
+    "subject_issue",
+    "owed_since",
+    "deadline",
+    "state",
+    "cancel_reason",
+    "record_revision"
+  ],
+  "type": "object"
+}

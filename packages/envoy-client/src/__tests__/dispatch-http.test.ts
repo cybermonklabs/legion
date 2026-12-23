@@ -3464,3 +3464,22 @@ describe("write recipients negotiation", () => {
     }
   });
 });
+
+test("engine write returns both close refusals without treating ordinary refusals as answers", async () => {
+  const result = {
+    request_id: "1fa6118c-88f5-4027-b4aa-c29aaeb3d4bd",
+    request_kind: "work_decision",
+    answer: "refused",
+    reason: "close_basis_unmet",
+    current_revision: 15,
+    result: { unmet: [{ condition: "after_merge", ref: "files" }, { condition: "request", ref: "open" }] },
+  };
+  const { fetchImpl } = fakeFetch([
+    jsonResponse(result, 409),
+    jsonResponse({ code: "PROJECT_SCOPE", error: "No grant" }, 403),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  const path = "/api/v2/issues/DSP-1/work-record/decisions";
+  await expect(client.sendRoute("POST", path, "{}", { engineAnswer: true })).resolves.toEqual({ payload: result });
+  await expect(client.sendRoute("POST", path, "{}", { engineAnswer: true })).rejects.toMatchObject({ code: "PROJECT_SCOPE" });
+});

@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "carrier_issue": {
+      "type": "string"
+    },
+    "number": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "number",
+    "task_id",
+    "carrier_issue"
+  ],
+  "type": "object"
+}

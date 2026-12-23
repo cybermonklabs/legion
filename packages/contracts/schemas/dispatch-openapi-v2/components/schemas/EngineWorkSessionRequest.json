@@ -1,0 +1,69 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "current_attempt": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "runtime_handle": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "type": "string"
+    },
+    "step_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "task_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "task_id",
+    "step_id",
+    "role",
+    "state",
+    "current_attempt",
+    "session_id",
+    "runtime_handle",
+    "agent_key",
+    "run_epoch",
+    "mode_epoch"
+  ],
+  "type": "object"
+}

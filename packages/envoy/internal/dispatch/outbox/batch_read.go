@@ -179,7 +179,7 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key
+	       r.window_size, ri.key, ri.project_key, e.engine_payload, coalesce(e.engine_project, '')
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -245,6 +245,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		var actor, payload, refused []byte
 		var destinations []pgtype.Text
 		var owner, recordKey, recordProject *string
+		var engine json.RawMessage
 		if err := rows.Scan(
 			&item.event.ID,
 			&item.ownerSeq,
@@ -270,6 +271,8 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.windowSize,
 			&recordKey,
 			&recordProject,
+			&engine,
+			&item.event.EngineProject,
 		); err != nil {
 			// pgx scans positionally and treats a failure as fatal to the cursor, so this row ends
 			// the batch and rows.Err() below repeats the same error. e.id and the owner's last_seq
@@ -283,6 +286,9 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			pending = append(pending, item)
 			stopped = true
 			continue
+		}
+		if len(engine) != 0 {
+			item.event.Engine = engine
 		}
 		if owner != nil {
 			item.owner = *owner

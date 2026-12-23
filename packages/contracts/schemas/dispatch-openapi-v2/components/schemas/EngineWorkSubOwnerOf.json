@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "parent_issue": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "parent_issue",
+    "task_id",
+    "request_id"
+  ],
+  "type": "object"
+}

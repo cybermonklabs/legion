@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "answer": {
+      "type": "string"
+    },
+    "current_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "request_kind": {
+      "type": "string"
+    },
+    "result": {},
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "request_id",
+    "request_kind",
+    "answer",
+    "reason",
+    "current_revision",
+    "result"
+  ],
+  "type": "object"
+}
