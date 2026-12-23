@@ -21,7 +21,7 @@ import Engine.Proofs.R9.ChoiceOpening
 import Engine.Proofs.R9.ParentOutbox
 import Engine.Proofs.R9.OutboxEnable
 import Engine.Proofs.R9.DeparturePrefix
-import Engine.Proofs.R9.ParentRearmPrefix
+import Engine.ParentRearmPrefix
 import Engine.Proofs.R9.DrainOwedCut
 import Engine.Proofs.R9.PersonWake
 import Engine.Proofs.R9.DrainEnable

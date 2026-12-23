@@ -217,6 +217,23 @@ theorem refusedParentEnvelopeProgress (r : Runner Original) (input : InputTrace)
   rw [pinned, owner] at move
   exact never ⟨m, after, Or.inl (selectedRearmOwes move chosen (known m after).1)⟩
 
+/-- Both stored parent envelopes use actual Dispatch service: either the
+first answer or the separate same-clock rearm after a stale refusal. -/
+theorem submittedParentEnvelopeProgress (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input) (dispatch : DispatchService r) (n : Nat) (key : ParentDutyKey)
+    (duty : ParentDuty) (sent : (fleet (r.state n)).engine.pending key = some duty)
+    (unowed : (fleet (r.state n)).engine.owed key = none) :
+    ∃ m ≥ n, (fleet (r.state (m + 1))).engine.owed key = some duty ∨ ¬ key.current (world (r.state m)) := by
+  cases history : (fleet (r.state n)).engine.refused key with
+  | none =>
+    obtain ⟨m, later, answered⟩ := parentOutboxProgress r input boot causal dispatch n key duty sent unowed history
+    exact ⟨m, later, answered.imp (fun wrote => wrote) (fun stale => stale.2)⟩
+  | some result =>
+    cases result
+    exact refusedParentEnvelopeProgress r input boot causal dispatch n key duty sent history unowed
+
+#print axioms submittedParentEnvelopeProgress
+
 #print axioms refusedParentEnvelopeProgress
 
 end Engine.V7.Contracts.Proofs.R9
