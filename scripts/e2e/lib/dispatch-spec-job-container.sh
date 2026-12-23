@@ -133,16 +133,17 @@ steps() {
 
   # 3. The builds the harness reads: the JavaScript workspace, the server, the contracts and the
   #    web app. run-server.sh builds ./dispatch-e2e again and the harness runs the connections
-  #    command with `go run`; building both here first leaves their packages in the cache.
+  #    command with `go run`; building both here first leaves their packages in the cache. The web
+  #    app is the test build, spelled out because the checkout may predate build:web:test.
   phase install "bun install"
   bun install --frozen-lockfile --ignore-scripts
   phase server "go build (packages/envoy)"
-  (cd packages/envoy && go build -o ./dispatch-e2e ./cmd/dispatch && go build -o /dev/null ./internal/dispatch/store/cmd/connections)
+  (cd packages/envoy && go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch && go build -o /dev/null ./internal/dispatch/store/cmd/connections)
   cd packages/dispatch
   phase contracts "build:contracts"
   bun run build:contracts
-  phase web "build:web"
-  bun run build:web
+  phase web "build:web (test build)"
+  DISPATCH_TEST_HOOKS=1 bun --bun run build:web
   disk
 
   # With --client, that commit's web client too, built in a tree of its own from that tree's own
@@ -162,7 +163,7 @@ steps() {
     phase client-contracts "build:contracts (the client's tree)"
     (cd "$S/client/packages/dispatch" && bun run build:contracts)
     phase client-web "build:web (the client's tree)"
-    (cd "$S/client/packages/dispatch" && bun run build:web)
+    (cd "$S/client/packages/dispatch" && bun --bun run build:web)
     client_dist=$S/client/packages/dispatch/web/dist
     if [ ! -f "$client_dist/index.html" ]; then
       echo "the client's build:web wrote no $client_dist/index.html"

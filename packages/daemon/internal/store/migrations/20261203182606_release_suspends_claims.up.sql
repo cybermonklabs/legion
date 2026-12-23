@@ -26,10 +26,10 @@
 -- below rewrites the mark of every project's release, not only the project of the daemon that runs
 -- it: a daemon of the release before left running on the same database would match no claim by
 -- the tokens of its own mark, and would append roles to it, which this release then reads as no
--- claim. So every daemon on the database upgrades, and rolls back, together (docs/kubernetes.md).
+-- claim. So every daemon on the database upgrades, and rolls back, together (docs/kubernetes/the-ways-back-a-rollback-runs.md).
 --
 -- At a rollback, run this way back in its place among the ways back the store's recorded
--- application order determines ("The ways back a rollback runs" in docs/kubernetes.md).
+-- application order determines ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md).
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last

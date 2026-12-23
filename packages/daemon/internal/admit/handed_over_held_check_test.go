@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -95,7 +96,7 @@ func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 	}
 	read := intake.CloseChecksRead{Issue: child, Generation: done.Generation, ReadAt: fixedNow.Add(time.Second),
 		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child}}}
-	if result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "outbox", "close-read", read, engine, admission); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", "close-read", read, engine, admission); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the read of %s's checks = %+v, %v", child, result.Refusal, err)
 	}
 	done = issue(t, pool, child)
@@ -105,7 +106,7 @@ func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 	}
 	runs := 0
 	for _, start := range roleStarts(t, pool, child, claim.RoleTester) {
-		if start.CheckLook > 0 && record.WhyLookDoesNotHold(&done, check, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) == "" {
+		if start.CheckLook > 0 && record.LookHolds(&done, check, start.Role, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
 			runs++
 		}
 	}

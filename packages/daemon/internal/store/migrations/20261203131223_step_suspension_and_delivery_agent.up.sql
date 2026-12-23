@@ -37,7 +37,7 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, in its place among the ways back of the rollback ("The ways back a
--- rollback runs" in docs/kubernetes.md), through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
+-- rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md), through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
 -- The update, the drops and the delete of this
 -- migration's row go together: the delete makes the version the store reports that release's own
 -- again, and the drops are owed to the roll-forward, which adds the columns again at their defaults;

@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
@@ -25,7 +26,6 @@ _PACKAGE = glob(
 # packages they import, the shared fixtures of contracts and the Go side's tables they hold the
 # client to, the skills a notice cites and the guide for agents.
 _TEST_DATA = _PACKAGE + [
-    "//docs/site:src/content/docs/dispatch/for-agents.md",
     "//packages/cipher-client:srcs",
     "//packages/contracts:reads_envoy_client",
     "//packages/contracts:srcs",
@@ -35,6 +35,7 @@ _TEST_DATA = _PACKAGE + [
     "//packages/envoy/internal/dispatch/api:reads_envoy_client",
     "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
+    "//packages/envoy/internal/dispatch/store/dpopreplay:dpop_proofs.go",
     "//packages/test-fixtures:srcs",
     "//skills:tree",
 ]
@@ -242,6 +243,23 @@ bun_test(
     tags = _STALL_TAGS,
 )
 
+# The standalone NKey stack links the same natsd and listener as the other live tests.
+bun_test(
+    name = "bun_test_standalone_nkey",
+    srcs = ["src/__tests__/standalone-nkey.test.ts"],
+    bun_args = [
+        "--timeout",
+        "45000",
+        "src/__tests__/standalone-nkey.test.ts",
+    ],
+    data = _STALL_DATA,
+    deadline = 900,
+    env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    script = None,
+    tags = _STALL_TAGS,
+)
+
 # Job test-arm64: the live suites against a real Dispatch, one target each, bun_test_<lane> for each
 # lane below.
 [
@@ -413,21 +431,5 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-    ],
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

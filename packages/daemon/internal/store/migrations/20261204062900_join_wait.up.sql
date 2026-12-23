@@ -51,7 +51,7 @@
 -- which register_plan takes only from the release of 20261204223521_plan_added on, holds a step
 -- that waits for a join.
 -- Run this way back in the reverse of the store's recorded application order ("The ways back
--- a rollback runs" in docs/kubernetes.md), only where recorded and absent from the destination
+-- a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md), only where recorded and absent from the destination
 -- release. Task attestation clears attestation waits before this block writes the step_wait
 -- check that refuses them.
 --

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const startBranchIssue = "LEGION-209"
@@ -151,6 +152,14 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 				tasks = append(tasks, planTask{id: "h", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, state: record.TaskRunning,
 					place: stepPlace(1)})
 			}
+			// z, needing every other task and never started, is the plan's one task that no task
+			// needs, as intake requires (record.HoldPlanSinks).
+			var sinks []string
+			for _, task := range tasks {
+				sinks = append(sinks, task.id)
+			}
+			tasks = append(tasks, planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-z"}, needs: sinks,
+				state: record.TaskWaiting})
 			seedTasks(t, pool, key, 1, tasks...)
 			records := record.NewStore()
 			seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -198,7 +207,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "ready-reviewer",
+				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "ready-reviewer",
 					intake.ClaimReady{Issue: key, Role: role, Launch: 2}, engine, admissionStub{}); err != nil {
 					t.Fatal(err)
 				}

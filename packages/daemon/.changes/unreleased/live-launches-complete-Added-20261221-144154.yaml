@@ -1,0 +1,5 @@
+kind: Added
+body: 'Under `dispatch_token_broker`, `legion state --json` adds `dispatchCredential.liveLaunchesComplete` (contract entry 20261221143320, `live-launches-complete`). It says whether `liveLaunchesWithDispatchToken` counts the current generation of every claim. A restarted daemon learns the generations an earlier daemon started only as it reads each claim its reconciliation adopted. Until that reconciliation has adopted every known claim that names a process, and each one has been read running, has left the watch or has been launched again, the field is `false` and the count can read low. A claim whose generation reads Uncertain keeps the field `false`. The field can be `true` for a short time while a process that its claim has let go still holds a token, as `docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md` says. A deployment that acts on a zero count, such as removing `dispatch_token_transition_file` or turning on proven sessions in Dispatch, waits for `true`. A caller below the entry is served the credential without the key.'
+time: 2026-12-21T14:41:54.811615411Z
+custom:
+    Issue: live-launches-complete

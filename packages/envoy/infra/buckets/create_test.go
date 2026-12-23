@@ -166,36 +166,55 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 	}
 }
 
-// A run alone on a cluster whose own STREAM.CREATE lands while its answer is lost sends the create
-// again, and the cluster answers that send without did_create, since the stream is there. No other
-// client made the bucket, so the run's line names no other client: the answer shows only that the
-// bucket is there, and this run's own first create, sent and never answered (bus.ErrStreamCreateSent),
-// may be the one that made it. A holdingRelay holds every request after the account info for 12 s,
-// past the create's 10 s wait (bus.RequestTimeout), so the first create goes unanswered and the
-// second reaches the cluster after it.
+// The command's first create reaches the cluster, but its reply never reaches the command.
+// The cluster answers the resend with the existing stream's configuration. Neither the
+// loss nor a silent STREAM.INFO after that reply should stop the command from reporting the
+// bucket as present. The server lets only the stream leader answer STREAM.INFO, which can go
+// unanswered during an election even though a peer already answered the duplicate create.
 func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	fixtureenv.Unset(t, "NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE")
 	const bucket = bus.KnownSessionBucket
+	const stream = "KV_" + bucket
 	uri := testnats.StartCluster(t, 3).Servers[0].URL()
 	_, js := jetStream(t, uri)
-	relay := startHoldingRelay(t, uri, "$JS.API.INFO")
+	reads := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.STREAM.INFO."+stream)
+	relay := testnats.StartReplyHold(t, reads.URL())
+	held := relay.Hold("$JS.API.STREAM.CREATE." + stream)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	run, client := noProof(t)
+	var stdout, stderr strings.Builder
+	done := make(chan int, 1)
 	go func() {
-		select {
-		case <-relay.held:
-			time.Sleep(bus.RequestTimeout + 2*time.Second)
-		case <-time.After(30 * time.Second):
-		}
-		relay.end()
+		defer close(done)
+		done <- command(ctx, []string{"create", "--nats", relay.URL(), "--bucket", bucket, "--replicas", "3"}, &stdout, &stderr, run, client)
 	}()
-	code, stdout, stderr := runCreate(t, "create", "--nats", relay.url, "--bucket", bucket, "--replicas", "3")
-	if code != 0 || !strings.Contains(stdout, bucket+" present at 3 copies with its own configuration") {
-		t.Fatalf("create = %d, stdout %q, stderr %q; want exit 0 and the bucket named present at 3 copies", code, stdout, stderr)
+	t.Cleanup(func() { <-done })
+	select {
+	case <-held.Withheld():
+		// Both initial looks for the absent bucket have returned. Only a read after the
+		// duplicate create can hit this drop.
+		reads.Arm(1)
+		relay.Drop()
+	case code := <-done:
+		t.Fatalf("create ended before its first reply was withheld: %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	case <-time.After(30 * time.Second):
+		t.Fatal("the cluster did not answer the first create")
 	}
-	if strings.Contains(stdout, "made by another client after the read") {
-		t.Errorf("the run says another client made the bucket, but none did: its own first create landed and its answer was lost\nstdout: %s\nstderr: %s", stdout, stderr)
+
+	const want = bucket + " present at 3 copies with its own configuration after this run sent a create whose answer was lost: left as it is\n"
+	if code := <-done; code != 0 || stdout.String() != want || stderr.Len() != 0 {
+		t.Fatalf("create = %d, stdout %q, stderr %q; want exit 0, stdout %q and no stderr; stream reads after the drop was armed: %d",
+			code, stdout.String(), stderr.String(), want, reads.Sent())
 	}
-	streamOf(t, js, bucket)
+	if got := reads.Sent(); got != 0 {
+		t.Errorf("create sent %d stream reads after the first create's reply was lost, want none", got)
+	}
+	if info := streamOf(t, js, bucket); info.Config.Replicas != 3 {
+		t.Fatalf("created stream has %d replicas, want 3", info.Config.Replicas)
+	}
 }
 
 // create can run again. A bucket there at the copies asked for with its own configuration is
@@ -204,9 +223,9 @@ func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
 // of the same create, after the first made the bucket, is that run.
 func TestACreateOfABucketThereWithItsOwnConfigurationIsPresent(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	_, uri := testnats.Start(t)
+	hub, uri := testnats.Start(t)
 	conn, js := jetStream(t, uri)
-	requests := watchStreamRequests(t, conn)
+	requests := watchStreamRequests(t, hub, conn)
 	args := []string{"create", "--nats", uri, "--bucket", bus.KnownSessionBucket, "--bucket", bus.RoleClaimBucket}
 	wantFirst := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix +
 		"created " + bus.RoleClaimBucket + " (1 copies)" + uncertainCreateSuffix
@@ -658,7 +677,7 @@ func TestARefusedSendStopsWhenTheNextWouldNotFitTheWait(t *testing.T) {
 // subject's are usage errors.
 func TestAListenersUserRunsCreateOnTheInboxPrefixItNames(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	uri, seed := listenerUserServer(t)
+	_, uri, seed := listenerUserServer(t)
 	_, js := jetStream(t, uri)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	stream := "KV_" + bus.KnownSessionBucket
@@ -787,7 +806,7 @@ func TestACreateInterruptedInItsRefusalWaitCreatesNothing(t *testing.T) {
 	stream := "KV_" + bus.KnownSessionBucket
 	server, uri := testnats.StartConfig(t, gkeUsers(t, public, watcher, "$JS.API.STREAM.CREATE."+stream), []string{"-js"}, true)
 	conn, js := jetStream(t, uri)
-	requests := watchStreamRequests(t, conn)
+	requests := watchStreamRequests(t, server, conn)
 	t.Setenv("NATS_NKEY_SEED", seed)
 
 	ctx, interrupt := context.WithCancelCause(context.Background())
@@ -1039,7 +1058,8 @@ func TestACreateOnAConnectionReportingNoServerVersionIsRefusedForThat(t *testing
 		{"control: a present bucket, the version read off the connected connection", true, false, 0, bus.KnownSessionBucket + " present at 1 copies with its own configuration: left as it is\n", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			uri, js := server(t)
+			hub, uri := testnats.Start(t)
+			_, js := jetStream(t, uri)
 			if c.present {
 				makeBuckets(t, js, bus.KnownSessionBucket)
 			}
@@ -1052,7 +1072,7 @@ func TestACreateOnAConnectionReportingNoServerVersionIsRefusedForThat(t *testing
 					t.Fatalf("a closed connection reports server version %q, want none: this row holds nothing", version)
 				}
 			}
-			requests := watchStreamRequests(t, conn)
+			requests := watchStreamRequests(t, hub, conn)
 			var stdout, stderr strings.Builder
 			code := createBuckets(t.Context(), &stdout, &stderr, versions, reads, []string{bus.KnownSessionBucket}, 1, func(string) {})
 			if code != c.code || stdout.String() != c.stdout || stderr.String() != c.stderr {

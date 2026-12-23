@@ -95,7 +95,9 @@ func (r *filterRewriteRow) requireRestored(t *testing.T, cause string) {
 	r.store.requireRewritten(t, r.s.id, r.before, "the writing listener's rewrite after "+cause)
 	r.window.requireCounted(t, "the writing listener's rewrites after "+cause, 1)
 	r.register(t, r.s, "the answering listener's heartbeat after "+cause, wantFullPath)
-	want := bus.SessionConsumerFilters(append([]string{contracts.LegacyAgentSubject(r.s.id)}, r.newer...))
+	// The newer row's filter as the listener writes it (sessionConsumerFilter): a GitHub
+	// wildcard among its topics is followed as the filters of each kind but ci.
+	want := bus.SessionConsumerFilters(sessionConsumerFilter(r.s.id, r.newer))
 	if got := r.a.filters(t, r.s.id); !slices.Equal(got, want) {
 		t.Errorf("after that heartbeat the consumer of %s filters on %v, want the newer row's %v", r.s.id, got, want)
 	} else {

@@ -142,6 +142,14 @@ func deployStatus(created bool) int {
 // image_digest or config_fingerprint it does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves
 // the repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the
 // program's current one, or a generation below the program's newest.
+//
+// A repeat, the program's current commit again with no generation or a stored generation at its
+// own commit (delivery.RepeatedDeploy), is answered from the stored row before GitHub is asked,
+// even where GitHub no longer holds the commit: a repeat records nothing, so a refusal would
+// protect no row, and the commit was asked about when its row was recorded. A commit first
+// recorded while GitHub could not be read was never proved, and its repeats are not proved either;
+// the row exists already, and a repeat changes nothing stored. A generation named again at another
+// commit is no repeat: GitHub is asked first, and RecordDeploy answers the generation's row.
 func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployInput) (displaymodel.Deploy, bool, error) {
 	ctx := r.Context()
 	repo, err := deployRepository(input.Repo)
@@ -172,6 +180,22 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if deployedAt.After(now.Add(5 * time.Minute)) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "deployed_at must not be more than five minutes in the future")
 	}
+	pool, err := s.readyPool()
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
+	record := displaymodel.Deploy{
+		Repo: repo, Program: input.Program, Commit: input.Commit, DeployedAt: deployedAt,
+		Source: "route", URL: input.URL, RecordedBy: deployWriterOf(actor),
+		Generation: input.Generation, ImageDigest: input.ImageDigest, ConfigFingerprint: input.ConfigFingerprint,
+	}
+	stored, repeated, err := delivery.RepeatedDeploy(ctx, pool, record)
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
+	if repeated {
+		return stored, false, nil
+	}
 	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, repo, input.Commit)
 	if readErr == nil && !held {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployCommitUnknown, "the repository holds no such commit")
@@ -180,14 +204,7 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if readErr != nil {
 		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", repo, "commit", input.Commit, "error", readErr)
 	}
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return displaymodel.Deploy{}, false, errorf(apicode.DatabaseUnavailable, "database unavailable")
-	}
-	deploy, created, err := delivery.RecordDeploy(ctx, s.deps.Store.Pool, displaymodel.Deploy{
-		Repo: repo, Program: input.Program, Commit: input.Commit, DeployedAt: deployedAt,
-		Source: "route", URL: input.URL, RecordedBy: deployWriterOf(actor),
-		Generation: input.Generation, ImageDigest: input.ImageDigest, ConfigFingerprint: input.ConfigFingerprint,
-	})
+	deploy, created, err := delivery.RecordDeploy(ctx, pool, s.deps.Events, record)
 	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}
