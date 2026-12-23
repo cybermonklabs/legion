@@ -8,3 +8,7 @@ import Engine.Proofs.R12b2.Violations
 import Engine.Proofs.R12b2.WorkerMeter
 import Engine.Proofs.R12b2.ModeDutyFrame
 import Engine.Proofs.R12b2.WorkerActionOrigin
+import Engine.Proofs.R12b2.ClockPolicy
+import Engine.Proofs.R12b2.EmptyFleetServices
+import Engine.Proofs.R12b2.WorkStop
+import Engine.Proofs.R12b2.WorkReplay

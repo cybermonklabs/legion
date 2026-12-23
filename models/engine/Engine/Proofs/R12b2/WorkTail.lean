@@ -166,6 +166,8 @@ private theorem noNativeWork (kind : Case) (fault : Bool) (merge : OpaqueMerge.S
   · constructor
     case attemptsEnded => exact isEnded kind fault merge n
     case noWorkOffer => exact noWorkerDecisions kind fault merge n
+    case noOverdue => intro k since absent; cases kind <;> cases fault <;> cases absent
+    case pendingSettled => intro k duty absent; cases kind <;> cases fault <;> cases absent
     case noCandidate =>
       intro i x route offer
       have found : (world s).dispatch.issues i = some x := offer.1.1
@@ -261,9 +263,10 @@ theorem workSettledTail (kind : Case) (fault : Bool) (merge : OpaqueMerge.State)
     have profile : SettledProfile (kind.rules fault) := by
       cases kind <;> cases fault <;>
         first | exact ⟨Or.inl rfl, rfl, rfl⟩ | exact ⟨Or.inr (Or.inl rfl), rfl, rfl⟩ |
-          exact ⟨Or.inr (Or.inr rfl), rfl, rfl⟩
+          exact ⟨Or.inr (Or.inr (Or.inl rfl)), rfl, rfl⟩
     exact noNeededNativeWithProfile profile _ frame
-      (noSettledLaunchWithNoSlot profile frame.toNoQueuedFleetWork empty) need _
+      (noSettledLaunchWithNoSlot profile frame.toNoQueuedFleetWork empty)
+      (by intro id; cases kind <;> cases fault <;> rfl) need _
   · intro n selects need
     refine noScopedHandlerOutsideDrain _
       (fun i => (noDraining kind fault merge n i).2)

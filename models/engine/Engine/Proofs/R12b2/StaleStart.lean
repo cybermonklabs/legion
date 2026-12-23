@@ -1121,6 +1121,8 @@ private theorem finishedFacts (fault : Bool) (merge : OpaqueMerge.State) (n : Na
         all_goals cases invalid
     case noWorkOffer =>
       cases fault <;> exact Contracts.Proofs.R12b2.noWorkReadyWithoutSources _ (fun _ => rfl) (fun _ => rfl)
+    case noOverdue => intro k since absent; cases fault <;> cases absent
+    case pendingSettled => intro k duty absent; cases fault <;> cases absent
     case grantsSettled =>
       intro id res found blank
       have same := finishedGrant fault merge n id (fun h => by cases h.symm.trans found)
@@ -1142,7 +1144,7 @@ private theorem settledNativeStaleTail (v : OpaqueModeDrain.Variant) (fault : Bo
     cases v <;> cases fault <;> exact Or.inr (Or.inl trivial)
   · intro n part selects need
     exact Contracts.Proofs.R12b2.noNeededNativeStep _ (finishedFacts fault merge (tailTime fault n))
-      (finishedNoLaunch v fault merge (tailTime fault n)) need grantReceived
+      (finishedNoLaunch v fault merge (tailTime fault n)) (by intro id; cases fault <;> rfl) need grantReceived
   · intro n selects need
     exact Contracts.Proofs.R12b2.noScopedHandlerOutsideDrain _
       (fun i => (finishedControl fault merge (tailTime fault n) i).2)

@@ -7,6 +7,7 @@ open Contracts.Proofs.R12b2 (appendNative)
 
 private def key : EscalationKey := ⟨0, 0⟩
 private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+private def rowWithBasis (basis : CloseBasis) : Issue := { row with closeBasis := basis }
 private def request : TerminalRequest := .stop key (.person 0) 0 3
 private def stamp : OpaqueModeDrain.Effect := ⟨21, .terminalRequest, .a2, 0⟩
 private def addr : NativeDrain.Addr := (.terminalRequest, 21)
@@ -19,29 +20,30 @@ def submitted (s : RuleRunner.State) : RuleRunner.State :=
     finalRequests := put s.fleet.fleet.finalRequests 21 (some request) } }
   { s with fleet := f, native := s.native.captureFleet s.fleet submit f }
 
-noncomputable def stopped (s : RuleRunner.State) : RuleRunner.State :=
+noncomputable def stopped (s : RuleRunner.State) (basis : CloseBasis := row.closeBasis) : RuleRunner.State :=
   let f := { s.fleet with fleet := { s.fleet.fleet with
-    engine := { s.fleet.fleet.engine with world := (world s).stopFamily key row (.person 0) }
+    engine := { s.fleet.fleet.engine with world := (world s).stopFamily key (rowWithBasis basis) (.person 0) }
     finalReplies := put s.fleet.fleet.finalReplies 21 (some .committed) } }
   { s with fleet := f, native := s.native.captureFleet s.fleet answer f }
 
-structure CanSubmit (s : RuleRunner.State) : Prop where
+structure CanSubmit (s : RuleRunner.State) (basis : CloseBasis := row.closeBasis) : Prop where
   configured : s.native.limits = some {}
   untracked : s.gap = none
   unattached : s.modeIssue = none
   unbuffered : s.native.pendingInput = none
-  rowAt : (world s).dispatch.issues 0 = some row
+  rowAt : (world s).dispatch.issues 0 = some (rowWithBasis basis)
   unused : (fleet s).finalRequests 21 = none
   blank : (s.native.drain.rows 0).effects addr = none
-  currentMode : (s.native.drain.ledger s.fleet 0).activeAt row stamp
+  currentMode : (s.native.drain.ledger s.fleet 0).activeAt (rowWithBasis basis) stamp
 
 /-- The actual stop request is an agent input. It gets a native terminal
 stamp before any Dispatch answer can consume it. -/
-theorem submitStop (profile : Audit.Variant) (s : RuleRunner.State) (ready : CanSubmit s) :
+theorem submitStop (profile : Audit.Variant) (s : RuleRunner.State) {basis : CloseBasis}
+    (ready : CanSubmit s basis) :
     RuleRunner.Step { fleet := profile } s .agent (.fleet submit) (submitted s) := by
   let t := (submitted s).fleet
   have authorized : request.submittable (world s) :=
-    ⟨row, ready.rowAt, rfl, rfl, rfl, by intro a h; cases h⟩
+    ⟨rowWithBasis basis, ready.rowAt, rfl, rfl, rfl, by intro a h; cases h⟩
   have actual : TimedFleet.Step s.fleet .agent submit t :=
     .base s.fleet .agent (.terminal (.submit 21)) _
       (.terminal s.fleet.fleet .agent (.submit 21) _
@@ -65,10 +67,10 @@ theorem submitStop (profile : Audit.Variant) (s : RuleRunner.State) (ready : Can
         · subst i
           have q : some stamp = some effect := by
             change ((NativeDrain.world s.fleet).dispatch.issues 0).map _ = some effect at queued
-            rw [show (NativeDrain.world s.fleet).dispatch.issues 0 = some row from ready.rowAt] at queued
+            rw [show (NativeDrain.world s.fleet).dispatch.issues 0 = some (rowWithBasis basis) from ready.rowAt] at queued
             exact queued
           cases Option.some.inj q
-          exact ⟨rfl, ready.blank, row, ready.rowAt, ready.currentMode⟩
+          exact ⟨rfl, ready.blank, rowWithBasis basis, ready.rowAt, ready.currentMode⟩
         · change (if decide ((0 : IssueId) = i) then _ else none) = some effect at queued
           simp [Ne.symm atIssue] at queued
       · simp [Ne.symm atId] at queued
@@ -76,27 +78,28 @@ theorem submitStop (profile : Audit.Variant) (s : RuleRunner.State) (ready : Can
   exact .fleet s (.native actual) (by intro i h; rw [ready.unattached] at h; cases h) ready.untracked
     trivial (Or.inl rfl) native drain
 
-structure CanAnswer (s : RuleRunner.State) : Prop where
+structure CanAnswer (s : RuleRunner.State) (basis : CloseBasis := row.closeBasis) : Prop where
   configured : s.native.limits = some {}
   untracked : s.gap = none
   unattached : s.modeIssue = none
   unbuffered : s.native.pendingInput = none
-  rowAt : (world s).dispatch.issues 0 = some row
-  noOther : ∀ i, i ≠ 0 → (world s).dispatch.issues i = none
+  rowAt : (world s).dispatch.issues 0 = some (rowWithBasis basis)
   submitted : (fleet s).finalRequests 21 = some request
   unanswered : (fleet s).finalReplies 21 = none
   stamped : (s.native.drain.rows 0).effects addr = some stamp
   unreceived : (s.native.drain.rows 0).receipts addr = none
   undisposed : (s.native.drain.rows 0).dispositions addr = none
-  currentMode : (s.native.drain.ledger s.fleet 0).activeAt row stamp
+  currentMode : (s.native.drain.ledger s.fleet 0).activeAt (rowWithBasis basis) stamp
 
 /-- The current mode and durable request authorize the actual stop commit.
 The request does not fabricate the subsequent daemon stop-feed input. -/
-theorem answerStop (profile : Audit.Variant) (s : RuleRunner.State) (ready : CanAnswer s) :
-    RuleRunner.Step { fleet := profile } s .dispatch (.fleet answer) (stopped s) := by
-  let t := (stopped s).fleet
-  have commit : TerminalCommit request (world s) ((world s).stopFamily key row (.person 0)) :=
-    .stop _ key (.person 0) 0 3 row ready.rowAt rfl (Or.inl rfl) rfl rfl (by intro a h; cases h)
+theorem answerStop (profile : Audit.Variant) (s : RuleRunner.State) {basis : CloseBasis}
+    (ready : CanAnswer s basis) :
+    RuleRunner.Step { fleet := profile } s .dispatch (.fleet answer) (stopped s basis) := by
+  let t := (stopped s basis).fleet
+  let x := rowWithBasis basis
+  have commit : TerminalCommit request (world s) ((world s).stopFamily key x (.person 0)) :=
+    .stop _ key (.person 0) 0 3 x ready.rowAt rfl (Or.inl rfl) rfl rfl (by intro a h; cases h)
   have actual : TimedFleet.Step s.fleet .dispatch answer t :=
     .base s.fleet .dispatch (.terminal (.answer 21)) _
       (.terminal s.fleet.fleet .dispatch (.answer 21) _
@@ -114,10 +117,19 @@ theorem answerStop (profile : Audit.Variant) (s : RuleRunner.State) (ready : Can
       · subst i
         have atRow := Option.some.inj (ready.rowAt.symm.trans found)
         subst x
-        exact ⟨row.withStop key (.person 0), rfl, rfl, rfl⟩
-      · change (world s).dispatch.issues i = some x at found
-        rw [ready.noOther i atIssue] at found
-        cases found
+        exact ⟨(rowWithBasis basis).withStop key (.person 0), rfl, rfl, rfl⟩
+      · change ∃ y, ((world s).stopFamily key (rowWithBasis basis) (.person 0)).dispatch.issues i = some y ∧
+          y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless
+        have other : i ≠ key.issue := atIssue
+        simp only [World.stopFamily, put, ite_eq_right other]
+        change (world s).dispatch.issues i = some x at found
+        rw [found]
+        by_cases descends : (world s).stopDescendant key.issue i = true
+        · by_cases closed : x.row.status = .done
+          · exact ⟨x, by rw [ite_eq_left descends]; exact congrArg some (ite_eq_left closed), rfl, rfl⟩
+          · exact ⟨x.withStop (x.key i) (.person 0),
+              by rw [ite_eq_left descends]; exact congrArg some (ite_eq_right closed), rfl, rfl⟩
+        · exact ⟨x, ite_eq_right descends, rfl, rfl⟩
     · rintro _ ⟨kind, _⟩ effect no; cases kind <;> cases no
     · rintro i ⟨kind, id⟩ consumed
       cases kind <;> try cases consumed
@@ -132,7 +144,7 @@ theorem answerStop (profile : Audit.Variant) (s : RuleRunner.State) (ready : Can
         · intro effect found
           have exactStamp := Option.some.inj (ready.stamped.symm.trans found)
           subst effect
-          exact ⟨row, ready.rowAt, Or.inl ready.currentMode, ready.unreceived, ready.undisposed, trivial⟩
+          exact ⟨rowWithBasis basis, ready.rowAt, Or.inl ready.currentMode, ready.unreceived, ready.undisposed, trivial⟩
         · change (s.native.drain.rows 0).effects addr = none → _
           rw [ready.stamped]
           intro impossible
@@ -175,29 +187,30 @@ private theorem ordinaryInWorkPrefix (profile : Audit.Variant) (s : RuleRunner.S
 /-- Both arms can consume the same committed stop and retire the old attempts
 through the real feed event. Slots and transport receipts are not removed here. -/
 noncomputable def appendStop {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := profile } cut)
-    (submitReady : CanSubmit (p.state cut)) (answerReady : CanAnswer (submitted (p.state cut))) :
+    {basis : CloseBasis} (submitReady : CanSubmit (p.state cut) basis)
+    (answerReady : CanAnswer (submitted (p.state cut)) basis) :
     Prefix { fleet := profile } (cut + 4) :=
   let s := p.state cut
   let submitCut := appendNative p .agent (.fleet submit) (submitted s) (submitStop profile s submitReady)
     (ordinaryInWorkPrefix profile s submitReady.unbuffered _ (by intro id impossible; cases impossible))
   have afterSubmit : submitCut.state (cut + 1) = submitted s := by
     simp [submitCut, appendNative, Contracts.Proofs.R12b2.appendCut, Nat.not_succ_le_self]
-  let answeredCut := appendNative submitCut .dispatch (.fleet answer) (stopped (submitted s))
+  let answeredCut := appendNative submitCut .dispatch (.fleet answer) (stopped (submitted s) basis)
     (by rw [afterSubmit]; exact answerStop profile (submitted s) answerReady)
     (by
       rw [afterSubmit]
       exact ordinaryInWorkPrefix profile (submitted s) answerReady.unbuffered _ (by intro id impossible; cases impossible))
-  have stoppedAt : answeredCut.state (cut + 1 + 1) = stopped (submitted s) := by
+  have stoppedAt : answeredCut.state (cut + 1 + 1) = stopped (submitted s) basis := by
     simp [answeredCut, appendNative, Contracts.Proofs.R12b2.appendCut, Nat.not_succ_le_self]
   have empty := answerReady.unbuffered
-  have stopQuiet : (stopped (submitted s)).native.pendingInput = none := empty
+  have stopQuiet : (stopped (submitted s) basis).native.pendingInput = none := empty
   let bufferedCut := appendNative answeredCut .daemon (.ingress (.stopFeed stop))
-    (stopBuffered (stopped (submitted s)))
+    (stopBuffered (stopped (submitted s) basis))
     (by rw [stoppedAt]; exact .ingress _ _ stopQuiet)
     (by rw [stoppedAt]; exact ordinaryInWorkPrefix profile _ stopQuiet _ (by intro id impossible; cases impossible))
-  have bufferedAt : bufferedCut.state (cut + 1 + 1 + 1) = stopBuffered (stopped (submitted s)) := by
+  have bufferedAt : bufferedCut.state (cut + 1 + 1 + 1) = stopBuffered (stopped (submitted s) basis) := by
     simp [bufferedCut, appendNative, Contracts.Proofs.R12b2.appendCut, Nat.not_succ_le_self]
-  appendNative bufferedCut .daemon (.applyStop stop) (retired profile (stopped (submitted s)))
+  appendNative bufferedCut .daemon (.applyStop stop) (retired profile (stopped (submitted s) basis))
     (by rw [bufferedAt]; exact .applyStop _ _ rfl)
     (by
       rw [bufferedAt]
@@ -222,16 +235,17 @@ structure CanFree (s : RuleRunner.State) : Prop where
   unattached : s.modeIssue = none
   unbuffered : s.native.pendingInput = none
   held : slot ∈ (fleet s).occupied
-  stopped : (world s).dispatch.issues 0 = some (row.withStop key (.person 0))
+  stopped : ∃ x, (world s).dispatch.issues 0 = some x ∧ x.row.status = .backlog
 
 theorem releaseStoppedSlot (profile : Audit.Variant) (s : RuleRunner.State) (ready : CanFree s) :
     RuleRunner.Step { fleet := profile } s .daemon (.fleet release) (freed s) := by
   let t := (freed s).fleet
+  obtain ⟨x, found, backlog⟩ := ready.stopped
   have why : (∃ refused, (fleet s).grantReplies slot.id = some (.refused refused)) ∨
       ∃ x, (world s).dispatch.issues slot.key.issue = some x ∧
         (x.key slot.key.issue ≠ slot.key ∨ x.row.status = .done ∨ x.row.status = .backlog ∨
           x.row.status = .icebox ∨ x.row.status = .triage) :=
-    Or.inr ⟨_, ready.stopped, Or.inr (Or.inr (Or.inl rfl))⟩
+    Or.inr ⟨x, found, Or.inr (Or.inr (Or.inl backlog))⟩
   have move : TimedFleet.Step s.fleet .daemon release t :=
     .base s.fleet .daemon (.admission (.release 3)) _
       (.admission s.fleet.fleet .daemon (.release 3) _
@@ -302,21 +316,21 @@ def appendReceipt {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := p
         (by simp [arrived, offered, arriveReply, offerReply, put])
         (by simp [arrived, arriveReply, put])⟩, urge _⟩)
 private def grantRef : RuleRunner.RequestRef := .grant 3
-private def terminalRef : RuleRunner.RequestRef := .terminal 21
+private def terminalRef (id : Nat) : RuleRunner.RequestRef := .terminal id
 private def grantReply : RuleRunner.ReplyPayload := .grant (.committed ⟨0, 2⟩)
 private def terminalReply : RuleRunner.ReplyPayload := .terminal .committed
 
-structure StoppedTransport (s : RuleRunner.State) : Prop where
+structure StoppedTransport (terminalId : Nat) (s : RuleRunner.State) : Prop where
   grantRecorded : RuleRunner.RequestRecorded s grantRef
   grantDurable : RuleRunner.DurableReply s grantRef = some grantReply
-  terminalRecorded : RuleRunner.RequestRecorded s terminalRef
-  terminalDurable : RuleRunner.DurableReply s terminalRef = some terminalReply
+  terminalRecorded : RuleRunner.RequestRecorded s (terminalRef terminalId)
+  terminalDurable : RuleRunner.DurableReply s (terminalRef terminalId) = some terminalReply
 
 private def collected (req : RuleRunner.RequestRef) (reply : RuleRunner.ReplyPayload) (before : RuleRunner.SenderState) :
     RuleRunner.SenderState := receiveReply (arriveReply (offerReply before req) req) req reply
 
-def appendExit {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := profile } cut)
-    (ready : CanFree (p.state cut)) (transport : StoppedTransport (freed (p.state cut)))
+def appendExit {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := profile } cut) (terminalId : Nat)
+    (ready : CanFree (p.state cut)) (transport : StoppedTransport terminalId (freed (p.state cut)))
     (initialSender : p.sender cut = {}) : Prefix { fleet := profile } (cut + 7) := by
   let freeCut := appendSlotRelease profile p ready
   let s := freed (p.state cut)
@@ -335,13 +349,68 @@ def appendExit {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := prof
       grantCut.sender (cut + 1 + 3) = collected grantRef grantReply {} := by
     simp [grantCut, appendReceipt, Contracts.Proofs.R12b2.appendCut, Nat.not_succ_le_self,
       collected, atRelease.1, atRelease.2]
-  exact appendReceipt profile grantCut terminalRef terminalReply (by intro id h; cases h)
+  exact appendReceipt profile grantCut (terminalRef terminalId) terminalReply (by intro id h; cases h)
     (by rw [atGrant.1]; exact transport.terminalRecorded)
     (by rw [atGrant.1]; exact transport.terminalDurable)
     (by rw [atGrant.1]; exact quiet)
     (by rw [atGrant.2] <;> rfl)
     (by rw [atGrant.2] <;> rfl)
     (by rw [atGrant.2] <;> rfl)
+
+theorem appendReceiptFrame {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := profile } cut)
+    (req : RuleRunner.RequestRef) (reply : RuleRunner.ReplyPayload)
+    (nonWork : ∀ id, req ≠ .work id) (recorded : RuleRunner.RequestRecorded (p.state cut) req)
+    (durable : RuleRunner.DurableReply (p.state cut) req = some reply)
+    (empty : (p.state cut).native.pendingInput = none)
+    (fresh : (p.sender cut).reply req = none) (quiet : (p.sender cut).offered req = none)
+    (unseen : (p.sender cut).arrived req = none) {n : Nat} (early : n ≤ cut) :
+    let q := appendReceipt profile p req reply nonWork recorded durable empty fresh quiet unseen
+    q.state n = p.state n ∧ q.sender n = p.sender n := by
+  dsimp only [appendReceipt]
+  constructor
+  · refine (Contracts.Proofs.R12b2.appendCutState _ _ (show n ≤ cut + 1 + 1 from by omega)).trans ?_
+    refine (Contracts.Proofs.R12b2.appendCutState _ _ (show n ≤ cut + 1 from by omega)).trans ?_
+    exact Contracts.Proofs.R12b2.appendCutState p _ early
+  · refine (Contracts.Proofs.R12b2.appendCutSender _ _ (show n ≤ cut + 1 + 1 from by omega)).trans ?_
+    refine (Contracts.Proofs.R12b2.appendCutSender _ _ (show n ≤ cut + 1 from by omega)).trans ?_
+    exact Contracts.Proofs.R12b2.appendCutSender p _ early
+
+#print axioms appendReceiptFrame
+
+/-- Settlement appends actual edges and leaves every earlier cut intact. -/
+theorem appendExitFrame {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := profile } cut)
+    (terminalId : Nat) (ready : CanFree (p.state cut))
+    (transport : StoppedTransport terminalId (freed (p.state cut))) (initialSender : p.sender cut = {})
+    {n : Nat} (early : n ≤ cut) :
+    let q := appendExit profile p terminalId ready transport initialSender
+    q.state n = p.state n ∧ q.sender n = p.sender n := by
+  dsimp only [appendExit]
+  constructor
+  · refine (appendReceiptFrame profile _ _ _ _ _ _ _ _ _ _ (n := n) (by omega : n ≤ cut + 1 + 3)).1.trans ?_
+    refine (appendReceiptFrame profile _ _ _ _ _ _ _ _ _ _ (n := n) (by omega : n ≤ cut + 1)).1.trans ?_
+    exact Contracts.Proofs.R12b2.appendNativeState p _ _ early
+  · refine (appendReceiptFrame profile _ _ _ _ _ _ _ _ _ _ (n := n) (by omega : n ≤ cut + 1 + 3)).2.trans ?_
+    refine (appendReceiptFrame profile _ _ _ _ _ _ _ _ _ _ (n := n) (by omega : n ≤ cut + 1)).2.trans ?_
+    exact Contracts.Proofs.R12b2.appendNativeSender p _ _ early
+
+theorem appendStopFrame {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := profile } cut)
+    {basis : CloseBasis} (submitReady : CanSubmit (p.state cut) basis)
+    (answerReady : CanAnswer (submitted (p.state cut)) basis) {n : Nat} (early : n ≤ cut) :
+    let q := appendStop profile p submitReady answerReady
+    q.state n = p.state n ∧ q.sender n = p.sender n := by
+  dsimp only [appendStop]
+  constructor
+  · refine (Contracts.Proofs.R12b2.appendNativeState _ _ _ (show n ≤ cut + 1 + 1 + 1 from by omega)).trans ?_
+    refine (Contracts.Proofs.R12b2.appendNativeState _ _ _ (show n ≤ cut + 1 + 1 from by omega)).trans ?_
+    refine (Contracts.Proofs.R12b2.appendNativeState _ _ _ (show n ≤ cut + 1 from by omega)).trans ?_
+    exact Contracts.Proofs.R12b2.appendNativeState p _ _ early
+  · refine (Contracts.Proofs.R12b2.appendNativeSender _ _ _ (show n ≤ cut + 1 + 1 + 1 from by omega)).trans ?_
+    refine (Contracts.Proofs.R12b2.appendNativeSender _ _ _ (show n ≤ cut + 1 + 1 from by omega)).trans ?_
+    refine (Contracts.Proofs.R12b2.appendNativeSender _ _ _ (show n ≤ cut + 1 from by omega)).trans ?_
+    exact Contracts.Proofs.R12b2.appendNativeSender p _ _ early
+
+#print axioms appendExitFrame
+#print axioms appendStopFrame
 
 #print axioms appendExit
 

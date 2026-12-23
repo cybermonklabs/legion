@@ -593,7 +593,8 @@ private theorem settledStaleTail (v : Variant) (fault : Bool) (merge : OpaqueMer
     fun n => (opaqueStaleSettledClock v fault merge n recover).2.1, ?_, ?_, ?_, ?_, ?_⟩
   · intro n p selects needed
     exact Contracts.Proofs.R12b2.noNeededNativeStep _ (opaqueSettlementFacts fault merge n recover)
-      (Contracts.Proofs.R12b2.noLaunchWithNoSlot (by cases fault <;> cases recover <;> rfl)) needed {}
+      (Contracts.Proofs.R12b2.noLaunchWithNoSlot (by cases fault <;> cases recover <;> rfl))
+      (by intro id; cases fault <;> cases recover <;> rfl) needed {}
   · intro n selects need
     exact Contracts.Proofs.R12b2.noScopedHandlerOutsideDrain _
       (fun i => (settledNativeNotDrained fault merge n i recover).2)
@@ -1318,7 +1319,8 @@ private theorem terminalSettledTail (v : Variant) (fault : Bool) (merge : Opaque
     cases v <;> cases fault <;> exact Or.inr (Or.inl trivial)
   · intro n p selects need
     exact Contracts.Proofs.R12b2.noNeededNativeStep _ (terminalSettledWork fault merge n)
-      (Contracts.Proofs.R12b2.noLaunchWithNoSlot (by cases fault <;> rfl)) need senderReceived
+      (Contracts.Proofs.R12b2.noLaunchWithNoSlot (by cases fault <;> rfl))
+      (by intro id; cases fault <;> rfl) need senderReceived
   · intro n selects need
     exact Contracts.Proofs.R12b2.noScopedHandlerOutsideDrain _
       (fun i => (terminalSettledControl fault merge n i).2)
