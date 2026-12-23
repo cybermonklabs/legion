@@ -22,7 +22,8 @@
 --   - events.issue_state_spans_public: the stored spans;
 --   - events.stage_visits_public: the stored visits, an open visit's age run to the read, and the
 --     check rule of 20261222150341_check_attempts (a check result of a project not marked public
---     left out of checks, and a check run of such results left out whole);
+--     left out of checks, a check run of such results left out whole, and next_check the next
+--     comparable attempt among the public projects' results), each read at the read;
 --   - events.issue_pull_requests_public: the stored pull requests, less a private repository's,
 --     and none until Dispatch's first visibility snapshot.
 -- So a public row is as far behind the issue's newest change as events.issue_timeline is: up to
@@ -123,7 +124,13 @@ WHERE project IN (SELECT project_key FROM events.public_projects);
 
 -- An open visit's age runs to the read, as events.stage_visits computes it. The check rule is
 -- 20261222150341_check_attempts', read at each read, so a project made private keeps its check
--- results out of the public visits from that moment, before its issues are computed again.
+-- results out of the public visits from that moment, before its issues are computed again:
+-- checks, a check run's row, and next_check, which is the next comparable check attempt as
+-- events.stage_visits finds it (its rule restated here), from the stored visits' results of the
+-- projects public at the read, not the stored public_next_check the refresh found. Each issue's
+-- arrays of the rule are computed a level below the read, one element for each visit, and the
+-- visits are unnested at the read itself: unnested a level below and passed up, a visit's columns
+-- took ClickHouse about 50 ms more to plan for one issue.
 CREATE OR REPLACE VIEW events.stage_visits_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH now64(3, 'UTC') AS as_of, (SELECT groupArray(project_key) FROM events.public_projects) AS public_keys
@@ -139,11 +146,32 @@ SELECT project, issue_key, v.issue_type AS issue_type, v.issue_done AS issue_don
     v.idle_minutes AS idle_minutes, v.starting_minutes AS starting_minutes, v.wait_at AS wait_at, v.waits_for AS waits_for,
     v.handoff_ids AS handoff_ids,
     arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), v.checks) AS checks,
-    v.public_next_check AS next_check
-FROM events.issue_timeline_rows FINAL
-ARRAY JOIN visits AS v
-WHERE project IN (SELECT project_key FROM events.public_projects)
-    AND (NOT startsWith(v.vid, 'check/') OR has(public_keys, splitByChar('-', v.checks[1].check_issue)[1]));
+    -- open (the visit has not ended), no_head (it holds no public result naming a revision), none
+    -- (no public attempt yet), ambiguous (two or more at the first time), or linked to the first.
+    CAST(multiIf(v.ended_at IS NULL, ('open', '', NULL), empty(keys), ('no_head', '', NULL), empty(successors), ('none', '', NULL),
+            length(successors) > 1 AND successors[2].at = successors[1].at, ('ambiguous', '', NULL),
+            ('linked', successors[1].id, toNullable(successors[1].at))),
+        'Tuple(state String, id String, at Nullable(DateTime64(3, \'UTC\')))') AS next_check
+FROM (
+    -- For each visit, the public results after its end that answer a check it holds a public
+    -- result of, at that result's revision, oldest first.
+    SELECT project, issue_key, visits, visit_keys,
+        arrayMap((y, k) -> arrayFilter(c -> c.at > ifNull(y.ended_at, toDateTime64('2200-01-01 00:00:00', 3, 'UTC'))
+            AND has(k, (c.check_issue, c.check, c.commit)), public_results), visits, visit_keys) AS visit_successors
+    FROM (
+        -- The issue's results of public projects' checks, oldest first, from every visit; and for
+        -- each visit, the (check issue, check, revision) of its public results that name a revision.
+        SELECT project, issue_key, visits,
+            arraySort(x -> (x.at, x.id), arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]),
+                arrayFlatten(arrayMap(y -> y.checks, visits)))) AS public_results,
+            arrayMap(y -> arrayDistinct(arrayMap(c -> (c.check_issue, c.check, c.commit),
+                arrayFilter(c -> c.commit != '' AND has(public_keys, splitByChar('-', c.check_issue)[1]), y.checks))), visits) AS visit_keys
+        FROM events.issue_timeline_rows FINAL
+        WHERE project IN (SELECT project_key FROM events.public_projects)
+    )
+)
+ARRAY JOIN visits AS v, visit_keys AS keys, visit_successors AS successors
+WHERE NOT startsWith(v.vid, 'check/') OR has(public_keys, splitByChar('-', v.checks[1].check_issue)[1]);
 
 CREATE OR REPLACE VIEW events.issue_pull_requests_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS

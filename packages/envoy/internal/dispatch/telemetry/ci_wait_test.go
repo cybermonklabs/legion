@@ -903,3 +903,64 @@ FROM values('job_id UInt64, run_id UInt64, attempt UInt32',(1,10,0),(2,11,1),(3,
 		t.Errorf("open parent states = %q, want %q", got, want)
 	}
 }
+
+// A marker that names no head changes an issue's stored CI as it changes the live views, which
+// apply a marker by its repository and object id: PUB-1's pull request acme/widgets#1 has two open
+// jobs on its head, 991 of run 99 and 993 of run 98. A headless workflow_job marker of 991's
+// completion marks PUB-1 changed, and after a CI refresh its stored CI counts 991 end_missing, as
+// the live view does; then a headless workflow_run marker of run 98's completion marks it again,
+// and the stored CI counts 993 end_missing too. The review of #12679 found no mark for either, so
+// the stored CI kept counting them unknown.
+func TestAHeadlessCIMarkerMarksTheIssuesOfItsJobOrRun(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "PUB", EventID: 100, Visibility: model.ProjectPublic, Repositories: []string{"acme/widgets"}}}); err != nil {
+		t.Fatal(err)
+	}
+	admin := store.Client(telemetrytest.Admin)
+	exec := func(statement string) {
+		t.Helper()
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec(`INSERT INTO events.pull_request_credit_events (project, event_id, issued_at, repo, number, to_issue, written_at) VALUES
+('PUB', 10, '2026-12-20 09:00:00', 'acme/widgets', 1, 'PUB-1', now64(3))`)
+	exec(`INSERT INTO events.pull_request_head_events (repository, number, fact_key, head_sha, received_at) VALUES
+('acme/widgets', 1, 'pr1', 'head-marker', '2026-12-20 09:00:00')`)
+	exec(`INSERT INTO events.ci_jobs_by_head (repository, head_sha, job_id, run_id, run_attempt, action_rank, status, name, runner_name, created_at, started_at, received_at)
+SELECT 'acme/widgets', 'head-marker', job, run, 1, 3, 'in_progress', 'unit', 'runner', now64(3) - INTERVAL 120 SECOND, now64(3) - INTERVAL 110 SECOND, now64(3) - INTERVAL 30 SECOND
+FROM (SELECT arrayJoin([(991, 99), (993, 98)]) AS x, x.1 AS job, x.2 AS run)`)
+	// Past the CI refresh's margin, only a new mark makes PUB-1 stale again (settleCI).
+	settleCI(t, store)
+
+	marks := func() int {
+		t.Helper()
+		return count(t, store, "SELECT count() FROM events.timeline_changes WHERE project = 'PUB' AND issue_key = 'PUB-1'")
+	}
+	const live = "SELECT open_count, end_missing_count, unknown_open_count FROM events.issue_ci_waits(project = 'PUB', issue_key = 'PUB-1')"
+	const stored = "SELECT open_count, end_missing_count, unknown_open_count FROM events.issue_ci_waits_public WHERE project = 'PUB' AND issue_key = 'PUB-1'"
+	if got, want := store.Query(t, telemetrytest.Reader, stored), "2\t0\t2"; got != want {
+		t.Fatalf("PUB-1's stored CI before any marker: got %q, want %q", got, want)
+	}
+	for _, marker := range []struct{ what, event, object, want string }{
+		{"a headless workflow_job marker of job 991's completion", "workflow_job", "991", "2\t1\t1"},
+		{"a headless workflow_run marker of run 98's completion", "workflow_run", "98", "2\t2\t0"},
+	} {
+		settleCI(t, store)
+		before := marks()
+		exec(`INSERT INTO events.ci_markers (repository, delivery_id, event, object_id, action, head_sha, body_bytes, reason, received_at, written_at) VALUES
+('acme/widgets', 'headless-` + marker.object + `', '` + marker.event + `', ` + marker.object + `, 'completed', '', 1, 'oversize', now64(3), now64(3))`)
+		if after := marks(); after <= before {
+			t.Errorf("%s marks PUB-1 changed %d times, want more than the %d before it", marker.what, after, before)
+		}
+		refreshCI(t, store)
+		if got := timelineRows(t, store, live); got != marker.want {
+			t.Fatalf("control: the live CI of PUB-1 after %s: got %q, want %q", marker.what, got, marker.want)
+		}
+		if got := store.Query(t, telemetrytest.Reader, stored); got != marker.want {
+			t.Errorf("PUB-1's stored CI after %s and a CI refresh: got %q, want %q, as the live view gives", marker.what, got, marker.want)
+		}
+	}
+}

@@ -76,6 +76,18 @@ func refreshCI(t *testing.T, store *telemetrytest.Store) {
 	runRefreshable(t, store, ciRefresh)
 }
 
+// settleCI waits until the newest change is more than 10 seconds old by the server's clock, the CI
+// refresh's margin, and runs the CI refresh (refreshCI): after it, a CI refresh computes again only
+// the issues a new change marks, as settleTimeline does for the timeline.
+func settleCI(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	testwait.Until(t, "the newest change past the CI refresh's 10-second margin", func() (string, bool) {
+		got := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC') > max(changed_at) + INTERVAL 10 SECOND FROM events.timeline_changes")
+		return got, got == "1"
+	})
+	refreshCI(t, store)
+}
+
 // restoreAll marks every issue of the store changed and refreshes until every one is stored again,
 // as the admin login, so the stored rows follow a view a control changed.
 func restoreAll(t *testing.T, store *telemetrytest.Store) {

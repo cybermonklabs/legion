@@ -547,3 +547,67 @@ func TestAVisitLinksTheNextComparableCheck(t *testing.T) {
 	}
 	restore()
 }
+
+// legion_reader reads each visit's next comparable check from the public projects at the read, as
+// the live public rule did, not as the refresh found them: PUB-1's tester visit holds results of a
+// check of OTHER-1 and of PUB-2 at one revision, each run again later (OTHER-1's first, at 11:10,
+// PUB-2's at 11:20); PUB-3's holds OTHER-1's alone. While OTHER is public, PUB-1 links to OTHER-1's
+// 11:10 result and PUB-3 to the same. Once a newer snapshot makes OTHER private, with no refresh
+// after it, PUB-1 links to PUB-2's 11:20 result, the first still public, and PUB-3 has no head left
+// (no_head), as Dispatch's login reads the live rule over the same rows. The review of #12679
+// found the stored view giving PUB-1 and PUB-3 OTHER-1's private result after the change.
+func TestAPrivateCheckProjectLeavesNoNextCheckInAPublicVisit(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	snapshot := func(event uint64, other string) {
+		t.Helper()
+		if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+			{Project: "PUB", EventID: event, Visibility: model.ProjectPublic}, {Project: "OTHER", EventID: event, Visibility: other}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot(100, model.ProjectPublic)
+	admin := store.Client(telemetrytest.Admin)
+	for _, statement := range []string{
+		`INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) VALUES
+(1, 'issue.created', 'PUB', 'PUB-1', 'user', 'ann@example.com', '2026-12-20 09:00:00', '{"key":"PUB-1","status":"in_progress","labels":["type:proof"],"created_at":"2026-12-20T09:00:00Z"}', now64(3)),
+(2, 'issue.created', 'PUB', 'PUB-3', 'user', 'ann@example.com', '2026-12-20 09:00:00', '{"key":"PUB-3","status":"in_progress","labels":["type:proof"],"created_at":"2026-12-20T09:00:00Z"}', now64(3))`,
+		`INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) VALUES
+(3, 'step.recorded', 'PUB', 'PUB-1', 'session', 'legion-daemon:PUB', '2026-12-20 10:30:00', '{"id":"a","kind":"step","role":"tester","started_at":"2026-12-20T10:00:00Z","ended_at":"2026-12-20T10:30:00Z","session":"ses_a","attempt":1,"result":"passed"}', now64(3)),
+(4, 'step.recorded', 'PUB', 'PUB-3', 'session', 'legion-daemon:PUB', '2026-12-20 10:30:00', '{"id":"c","kind":"step","role":"tester","started_at":"2026-12-20T10:00:00Z","ended_at":"2026-12-20T10:30:00Z","session":"ses_c","attempt":1,"result":"passed"}', now64(3))`,
+		`INSERT INTO events.check_results (project, issue_key, event_id, type, actor_kind, actor_id, issued_at, result_id, check_project, check_issue, check_id, commit_sha, verdict, role, written_at) VALUES
+('PUB', 'PUB-1', 5, 'result.recorded', 'session', 'ses_a', '2026-12-20 10:10:00', 'result-a-other', 'OTHER', 'OTHER-1', 'unit', 'head1', 'pass', 'tester', now64(3)),
+('PUB', 'PUB-1', 6, 'result.recorded', 'session', 'ses_a', '2026-12-20 10:12:00', 'result-a-pub', 'PUB', 'PUB-2', 'unit', 'head1', 'pass', 'tester', now64(3)),
+('PUB', 'PUB-1', 7, 'result.recorded', 'session', 'ses_b', '2026-12-20 11:10:00', 'result-b-other', 'OTHER', 'OTHER-1', 'unit', 'head1', 'pass', 'tester', now64(3)),
+('PUB', 'PUB-1', 8, 'result.recorded', 'session', 'ses_d', '2026-12-20 11:20:00', 'result-d-pub', 'PUB', 'PUB-2', 'unit', 'head1', 'pass', 'tester', now64(3)),
+('PUB', 'PUB-3', 9, 'result.recorded', 'session', 'ses_c', '2026-12-20 10:10:00', 'result-c-other', 'OTHER', 'OTHER-1', 'unit', 'head3', 'pass', 'tester', now64(3)),
+('PUB', 'PUB-3', 10, 'result.recorded', 'session', 'ses_e', '2026-12-20 11:10:00', 'result-e-other', 'OTHER', 'OTHER-1', 'unit', 'head3', 'pass', 'tester', now64(3))`,
+	} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refreshTimeline(t, store)
+
+	const public = "SELECT issue_key, vid, arrayMap(c -> c.check_issue, checks), next_check.state, next_check.id, next_check.at " +
+		"FROM events.stage_visits_public WHERE project = 'PUB' AND NOT startsWith(vid, 'check/') ORDER BY issue_key, vid"
+	// The live rule over the same rows, as the public view of 20261222150341_check_attempts read it.
+	const live = "WITH (SELECT groupArray(project_key) FROM events.public_projects) AS public_keys " +
+		"SELECT issue_key, vid, arrayMap(c -> c.check_issue, arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), checks)), " +
+		"public_next_check.state, public_next_check.id, public_next_check.at " +
+		"FROM events.stage_visits WHERE project = 'PUB' AND NOT startsWith(vid, 'check/') ORDER BY issue_key, vid"
+	before := "PUB-1\tstep/a\t['OTHER-1','PUB-2']\tlinked\tresult-b-other\t2026-12-20 11:10:00.000\n" +
+		"PUB-3\tstep/c\t['OTHER-1']\tlinked\tresult-e-other\t2026-12-20 11:10:00.000"
+	if got := store.Query(t, telemetrytest.Reader, public); got != before {
+		t.Errorf("PUB's next checks while OTHER is public:\n got %s\nwant %s", got, before)
+	}
+	snapshot(101, model.ProjectPrivate)
+	after := "PUB-1\tstep/a\t['PUB-2']\tlinked\tresult-d-pub\t2026-12-20 11:20:00.000\n" +
+		"PUB-3\tstep/c\t[]\tno_head\t\t\\N"
+	if got := timelineRows(t, store, live); got != after {
+		t.Fatalf("control: the live public rule after OTHER turned private:\n got %s\nwant %s", got, after)
+	}
+	if got := store.Query(t, telemetrytest.Reader, public); got != after {
+		t.Errorf("PUB's next checks after OTHER turned private, before any refresh:\n got %s\nwant %s", got, after)
+	}
+}

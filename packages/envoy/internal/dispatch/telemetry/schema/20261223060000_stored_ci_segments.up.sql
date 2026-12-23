@@ -55,6 +55,20 @@ ALTER TABLE events.pull_request_head_events MODIFY SETTING deduplicate_merge_pro
 
 ALTER TABLE events.pull_request_head_events ADD PROJECTION IF NOT EXISTS by_head (SELECT * ORDER BY (repository, head_sha));
 
+-- The CI lane's jobs and runs by their object ids, for the marks of a marker that names no head
+-- (a headless marker): the views apply a marker by its repository and object id, a job's id for a
+-- workflow_job marker and a run's id for a workflow_run marker, whose jobs it applies to as well.
+-- Each holds the key and the head alone.
+ALTER TABLE events.ci_jobs_by_head MODIFY SETTING deduplicate_merge_projection_mode = 'rebuild';
+
+ALTER TABLE events.ci_jobs_by_head ADD PROJECTION IF NOT EXISTS by_job (SELECT repository, job_id, head_sha ORDER BY (repository, job_id));
+
+ALTER TABLE events.ci_jobs_by_head ADD PROJECTION IF NOT EXISTS by_run (SELECT repository, run_id, head_sha ORDER BY (repository, run_id));
+
+ALTER TABLE events.ci_runs_by_head MODIFY SETTING deduplicate_merge_projection_mode = 'rebuild';
+
+ALTER TABLE events.ci_runs_by_head ADD PROJECTION IF NOT EXISTS by_run (SELECT repository, run_id, head_sha ORDER BY (repository, run_id));
+
 -- The set forms. Each is its one-issue view of 20261222150033_issue_ci_wait with the issue replaced
 -- by the issues of the parameter issues: the heads of each issue's credited pull requests, and the CI
 -- jobs and runs on them, so a pull request credited in two of the issues counts under each.
@@ -565,19 +579,30 @@ INNER JOIN (
         WHERE (repository, head_sha) IN (SELECT repository, head_sha FROM events.ci_runs_by_head WHERE head_sha != ''))
 ) AS c ON c.repo = h.repository AND c.number = h.number;
 
+-- A marker's heads: its own where it names one; else, by its object id, the head of the job a
+-- workflow_job marker names, or the heads of the run a workflow_run marker names and of that run's
+-- jobs. Each is read by key through the projections above; a headless marker of a job or run the
+-- lane has not captured marks no issue, and that job's or run's own insert marks it later.
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.timeline_changes_ci_markers_mv TO events.timeline_changes
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT DISTINCT c.project AS project, c.issue_key AS issue_key
 FROM events.ci_markers AS j
-INNER JOIN (
-    SELECT DISTINCT repository, head_sha, number FROM events.pull_request_head_events
-    WHERE (repository, head_sha) IN (SELECT repository, head_sha FROM events.ci_markers WHERE head_sha != '')
-) AS h ON h.repository = j.repository AND h.head_sha = j.head_sha
-INNER JOIN (
-    SELECT project, repo, number, issue_key FROM events.pull_request_credits
-    WHERE (repo, number) IN (SELECT repository, number FROM events.pull_request_head_events
-        WHERE (repository, head_sha) IN (SELECT repository, head_sha FROM events.ci_markers WHERE head_sha != ''))
-) AS c ON c.repo = h.repository AND c.number = h.number;
+INNER JOIN events.pull_request_credits AS c ON c.repo = j.repository
+WHERE (c.repo, c.number) IN (
+    SELECT repository, number FROM events.pull_request_head_events
+    WHERE (repository, head_sha) IN (
+        SELECT repository, head_sha FROM events.ci_markers WHERE head_sha != ''
+        UNION ALL
+        SELECT repository, head_sha FROM events.ci_jobs_by_head
+        WHERE (repository, job_id) IN (SELECT repository, object_id FROM events.ci_markers WHERE head_sha = '' AND event = 'workflow_job')
+        UNION ALL
+        SELECT repository, head_sha FROM events.ci_jobs_by_head
+        WHERE (repository, run_id) IN (SELECT repository, object_id FROM events.ci_markers WHERE head_sha = '' AND event = 'workflow_run')
+        UNION ALL
+        SELECT repository, head_sha FROM events.ci_runs_by_head
+        WHERE (repository, run_id) IN (SELECT repository, object_id FROM events.ci_markers WHERE head_sha = '' AND event = 'workflow_run')
+    )
+);
 
 -- Every minute, each issue whose stored CI has passed its ci_due is marked changed, so the next CI
 -- refresh computes it again: an open job or run counts as end_missing once its time has passed, with
@@ -590,13 +615,20 @@ SELECT project, issue_key FROM events.issue_ci_rows FINAL WHERE ci_due <= now64(
 -- Each stage visit's segments, as 20261222163556_stage_visit_segments cuts them, from the issue's
 -- stored rows alone, read by key: its visits and claims from its timeline row and its CI's claims
 -- from its CI row, each as its refresh last computed them. An open visit runs to now at the read, as
--- before. private_repo_count is the issue's credited pull requests' repositories that a project not
--- marked public names, read at the read. Each array of the sweep is computed a level below what
--- reads it, so ClickHouse analyses each once: written as one level of aliases, a read of one issue
--- took about 500 ms to plan.
+-- before. private_repo_count is the repositories, of a project not marked public, of the issue's
+-- credited pull requests now (events.pull_request_credits, read at the read, as before) and of
+-- those its two stored rows hold (the timeline row's pull requests and the CI row's), so no
+-- ordering of the two refreshes shows a private repository's CI or queue time. The credits now are
+-- read once for the read, those of private repositories alone (private_credits); as a join of
+-- every issue's credits, they took ClickHouse about 60 ms more to plan for one issue. Each array of
+-- the sweep is computed a level below what reads it, so ClickHouse analyses each once: written as
+-- one level of aliases, a read of one issue took about 500 ms to plan.
 CREATE OR REPLACE VIEW events.stored_visit_segments
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-WITH ['ci', 'merge_queue', 'spec_lock', 'other'] AS kinds
+WITH ['ci', 'merge_queue', 'spec_lock', 'other'] AS kinds,
+    (SELECT groupArray(repository) FROM events.private_repositories) AS private_repos,
+    (SELECT groupArray((toString(project), issue_key, toString(repo))) FROM events.pull_request_credits
+        WHERE repo IN (SELECT repository FROM events.private_repositories)) AS private_credits
 SELECT project, issue_key, stage, visit, vid, started_at, ended_at, open, sessions, computed_at,
     kinds[k] AS segment,
     arraySum(arrayMap(r -> dateDiff('millisecond', r.1, r.2), arrayFilter(r -> r.3 = k, runs))) / 1000 AS seconds,
@@ -634,17 +666,18 @@ FROM (
                         SELECT * EXCEPT (claims), arrayFilter(x -> x.1 < t1 AND x.2 > t0, claims) AS inside
                         FROM (
                             SELECT project, issue_key, v.stage AS stage, v.visit AS visit, v.vid AS vid, v.started_at AS started_at,
-                                v.ended_at AS ended_at, v.open AS open, v.sessions AS sessions, computed_at,
-                                toUInt64(length(arrayDistinct(arrayFilter(r -> has((SELECT groupArray(repository) FROM events.private_repositories), r),
-                                    arrayMap(p -> p.repo, pull_requests))))) AS private_repo_count,
+                                v.ended_at AS ended_at, v.open AS open, v.sessions AS sessions, computed_at, private_repo_count,
                                 assumeNotNull(v.started_at) AS t0,
                                 greatest(t0, ifNull(v.ended_at, now64(3, 'UTC'))) AS t1,
                                 arrayConcat(arrayMap(c -> (c.from_at, c.to_at, toUInt8(1)), ci_claims), segment_claims) AS claims
                             FROM (
                                 SELECT t.project AS project, t.issue_key AS issue_key, t.visits AS visits, t.segment_claims AS segment_claims,
-                                    t.pull_requests AS pull_requests, t.computed_at AS computed_at, c.ci_claims AS ci_claims
+                                    t.computed_at AS computed_at, c.ci_claims AS ci_claims,
+                                    toUInt64(length(arrayDistinct(arrayConcat(
+                                        arrayMap(x -> x.3, arrayFilter(x -> x.1 = t.project AND x.2 = t.issue_key, private_credits)),
+                                        arrayFilter(r -> has(private_repos, r), arrayConcat(arrayMap(p -> p.repo, t.pull_requests), c.ci_repos)))))) AS private_repo_count
                                 FROM events.issue_timeline_rows AS t FINAL
-                                LEFT JOIN (SELECT project, issue_key, ci_claims FROM events.issue_ci_rows FINAL) AS c
+                                LEFT JOIN (SELECT project, issue_key, ci_claims, arrayMap(w -> w.repo, ci_waits) AS ci_repos FROM events.issue_ci_rows FINAL) AS c
                                     ON c.project = t.project AND c.issue_key = t.issue_key
                             )
                             ARRAY JOIN visits AS v

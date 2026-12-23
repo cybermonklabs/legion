@@ -79,6 +79,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_check_attempts_test": [
         "TestACheckResultIsItsRecordingIssuesOwn",
+        "TestAPrivateCheckProjectLeavesNoNextCheckInAPublicVisit",
         "TestAPrivateChecksResultReachesNoPublicVisit",
         "TestAVisitLinksTheNextComparableCheck",
         "TestCheckResultsKeepTheRowIssueFactsKeeps",
@@ -206,7 +207,9 @@ CONTAINER_PARTS = {
         "TestStageVisitSegmentsAddUpToTheVisit",
     ],
     "telemetry_containers_13_test": [
+        "TestAHeadlessCIMarkerMarksTheIssuesOfItsJobOrRun",
         "TestIssueCIWaitMarksStaleOpenUnknown",
+        "TestPublicSegmentsHideAPrivateCreditWhicheverRefreshRunsFirst",
     ],
     "telemetry_containers_14_test": [
         "TestStageVisitSegmentsSpecLockFollowsTheDesignGateChanges",
