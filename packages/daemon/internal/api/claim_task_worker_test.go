@@ -85,6 +85,7 @@ func implementersOfTwoTasks(t *testing.T, h *harness, aRuns bool) {
 // workerToken returning claim.NewToken(s.project, issue, role) before its run selection:
 // each request reaches the implementer's own claim, which works no step of the plan.
 func TestARequestByRoleOfAnIssueOfSeveralTasksReachesTheAgentOfItsTask(t *testing.T) {
+	t.Parallel()
 	implB, err := claim.AgentToken(testProject, "LEGION-209", "impl-b")
 	if err != nil {
 		t.Fatal(err)
@@ -142,6 +143,7 @@ func TestARequestByRoleOfAnIssueOfSeveralTasksReachesTheAgentOfItsTask(t *testin
 // record.RoleEntryRun for the role. That selects the stale entry 50 instead of task a's own run
 // or its pre-run claim.
 func TestAWorkerLookupReadsTheSelectedStepsOwnRow(t *testing.T) {
+	t.Parallel()
 	for _, several := range []bool{false, true} {
 		for _, running := range []bool{false, true} {
 			for _, ownRow := range []bool{false, true} {

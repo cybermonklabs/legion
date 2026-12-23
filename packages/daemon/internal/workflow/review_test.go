@@ -198,6 +198,7 @@ func TestAnApprovalOnAHeadGitHubWillNotMergeTellsTheArchitectOnce(t *testing.T) 
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The notice of a head GitHub will not merge from is read by a person deciding what to push next,
 // so it names GitHub's state and every check GitHub reported on that head with its conclusion, and
 // what ends the round at that head: a state GitHub would merge from, or `blocked` with the head
@@ -703,6 +704,7 @@ func issuePhase(t *testing.T, pool *pgxpool.Pool) phase.Phase {
 // decide the round (refusesRound).
 var stepHeads = map[string]string{"head": headOne, "head-2": headTwo, "head-3": headThree}
 
+// If this test fails because it is brittle, delete it.
 // An approval is of the code the head it names carries, and stands only for that head: any push
 // may change code, so a push since the approved head leaves the approval standing for nothing,
 // whichever of the approval, the new head and its push is processed first, and a push still on its
@@ -1899,6 +1901,7 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A round stuck on an approval of other code - the reviewer's approval of an earlier head, or a
 // person's approval of the head where the reviewer completed at another - tells the architect what
 // ends it: under `review_on_github: comment` (Config.CommentReviews) the reviewer's verdict at its

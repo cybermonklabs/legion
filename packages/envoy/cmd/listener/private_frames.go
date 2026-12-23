@@ -25,40 +25,15 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// withheldPrivateProject is the reason envoy_private_frames_withheld_total counts a frame under
-// that is of a private project the session's token does not name.
 const withheldPrivateProject = "private_project_not_named"
 
-// withheldFrameUnread is the reason envoy_private_frames_withheld_total counts a frame under, on a
-// session's agent subject, whose topic or role mark no read can tell (readRoleFrame's
-// errRoleFrameUnreadable, fieldText): it cannot be placed in a project.
 const withheldFrameUnread = "frame_unread"
 
-// newPrivateWithheldCounter is envoy_private_frames_withheld_total, the frames the relay of a
-// listener that is not an edge dropped from a session, by reason.
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
 		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name")
 }
 
-// privateWithholds is the relay's verdict on msg for sessionID on a listener that is not an edge.
-// A frame passes when it names no project and the readers place it (privateFrameProjects), when
-// the session's entry records a registration with no broker token (a service's), and when each
-// project it names is the token's own or public. A frame naming a private project the token does
-// not name is dropped, and so is a frame the readers cannot place while some private project is
-// one the token does not name, under the edge's reason for it: no read shows it to be of no such
-// project. A frame the relay cannot judge yet is given back with the relay's nak delay and judged
-// again at its redelivery (frameGivesBack): one naming a project the token does not name, or one
-// the readers cannot place, while the list cannot be read; and one naming a private project, or one
-// the readers cannot place while any project is private, of a session whose scope is unknown - an
-// entry the cache does not hold yet, or one an earlier build wrote naming no project, whose
-// credential nothing recorded (entryScope) - until a registration rewrites the entry. An entry
-// that names projects is a broker token's whatever it records of the token: only a broker token
-// lists projects. With no copy of the private projects every frame passes.
-//
-// The entry is this replica's session cache's (session.SessionRegistry.Get), fed by the bucket's
-// watcher: a registration or a claim another replica writes takes effect here once the watcher
-// delivers it, and a frame judged a moment before that is judged by the credential the cache held.
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
 	if m.private == nil {
 		return framePasses()
@@ -102,28 +77,6 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	return framePasses()
 }
 
-// privateFrameProjects is the projects msg is a frame of, read with the readers the edge's frame
-// rule uses (edgeFrameVerdict), or, for a frame they cannot place, the reason the edge withholds it
-// under. The projects are those its subject names (topicNamedProjects) - the listener's own lanes
-// among them, a failed delivery's report being the project's of the subject it reports on - those
-// its envelope's topic names, and, for a Dispatch frame, the project of the event its payload
-// carries (dispatchFrameEvent, dispatchEventProject), on any subject, since Dispatch routes an
-// issue's event to a session or a role under a topic that names no project. A frame on an agent
-// subject is a message to the session, which its subject says nothing about: a role forward, a
-// role-marked send, a kept or a taken copy and a targeted Dispatch event all arrive there. It is
-// judged by what its envelope carries instead: the projects its topic names, unless the topic is an
-// agent subject, a message to a session, and the project the claim of its role works for, the role
-// the relay reads (readRoleFrame) and the role its role mark names (store.RoleClaimKeyOf), as
-// roleFrameVerdict reads them. A person's message in the session's own conversation, a send from
-// another session, Dispatch's announcement of its fleet's build (dispatchAnnouncement) and a frame
-// of no project name none.
-//
-// The readers cannot place, as the edge cannot: a frame whose topic, role mark, source, payload or
-// event key readers disagree on (frameKeyWithheld's ambiguous_key and prototype_key); a frame on an
-// agent subject whose topic or role mark no read can tell (withheldFrameUnread); and a Dispatch
-// frame whose payload is no event and no announcement (dispatchAnnouncement), whose event's project
-// and issue key disagree, or whose event names neither and is no person's message in the session's
-// own conversation on its own agent subject (withheldDispatchProjectUnread).
 func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []string, unread string) {
 	topic, _, err := exactFrameTopic(msg.Data)
 	if err != nil {
@@ -194,13 +147,6 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 	return named, ""
 }
 
-// dispatchAnnouncement reports whether a Dispatch frame whose payload the plugin shows as no event
-// (dispatchFrameEvent's nil event) is one of the announcements Dispatch makes for no project, which
-// alone such a frame passes as: stored on Dispatch's server.started subject (startup.Subject), its
-// envelope's topic that subject too, and its payload exactly the announcement's shape
-// (startup.Payload): an object of two keys, "commit" and "started_at", each a string. Every other
-// payload that is no event - one naming a project in any spelling or any type, one of other keys,
-// one missing, one that is no JSON object - is one no read can place, and is withheld as such.
 func dispatchAnnouncement(subject, topic string, data []byte) bool {
 	if subject != dispatchStartedSubject || topic != dispatchStartedSubject {
 		return false
@@ -222,13 +168,8 @@ func dispatchAnnouncement(subject, topic string, data []byte) bool {
 	return true
 }
 
-// dispatchStartedSubject is the subject and topic of Dispatch's announcement of the build its
-// server fleet serves (internal/dispatch/startup's Subject), a frame of no project.
 const dispatchStartedSubject = "notifications.dispatch.server.started"
 
-// sessionsOwnAgentSubject reports whether subject is sessionID's own agent subject, in the old
-// form or the new one under any project token: the subject a person's message in the session's own
-// conversation is stored on.
 func sessionsOwnAgentSubject(sessionID, subject string) bool {
 	if subject == contracts.LegacyAgentSubject(sessionID) {
 		return true
