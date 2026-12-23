@@ -54,8 +54,6 @@ const unusableStoredSessionsMessage = "broker: stored session names the session 
 
 // A slow or failed census must not delay broker startup or publish a zero it did not read.
 func logUnusableStoredSessions(ctx context.Context, db *pgxpool.Pool, registry *metrics.Registry, log *slog.Logger) {
-	// One word holds both the count and whether it was read (-1 until then), so a scrape never
-	// pairs a count of before the read with the mark of after it.
 	var value atomic.Int64
 	value.Store(-1)
 	registry.NewOptionalGaugeFunc("broker_unusable_stored_session_names",

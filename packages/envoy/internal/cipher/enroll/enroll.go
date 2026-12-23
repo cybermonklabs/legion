@@ -856,8 +856,6 @@ func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor, kind, reason str
 	if err != nil {
 		return endedEnrollment{}, err
 	}
-	// A pod enrolled before enrolment refused a name exchange.ValidStoredSession refuses can still
-	// hold one; it is not copied onto the requests that move, which keep no session instead.
 	if session != nil && !exchange.ValidStoredSession(*session) {
 		session = nil
 	}

@@ -388,17 +388,13 @@ func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	for name, sessionID := range map[string]string{
-		"too long":          strings.Repeat("a", maxSessionIDLength+1),
-		"whitespace":        "sess with space",
-		"control character": "sess\twith\ttab",
-		// Format characters write nothing visible: a right-to-left override and a zero-width
-		// space can each change how a log viewer shows the name.
+		"too long":               strings.Repeat("a", maxSessionIDLength+1),
+		"whitespace":             "sess with space",
+		"control character":      "sess\twith\ttab",
 		"right-to-left override": "sess\u202ewith-override",
 		"zero-width space":       "sess\u200bwith-zwsp",
-		// The token exchange's rule (exchange.ValidSession) holds here too: a wildcard and the
-		// broker's person-pod prefix are refused as they are at an enrolment and a trade.
-		"wildcard":          "sess-*",
-		"person-pod prefix": "pod/sess",
+		"wildcard":               "sess-*",
+		"person-pod prefix":      "pod/sess",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), sessionID); !errors.Is(err, ErrSessionIDInvalid) {
