@@ -2,15 +2,18 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -19,8 +22,10 @@ func TestKeptIssueEventPagesDoNotShareAuthorOnlyAskCounts(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
+	counter := &roundTrips{}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: database, identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
+		store: traced, identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 	})
 	const alice, bob = "alice@d.example", "bob@d.example"
 	seedPeople(t, database, alice, bob)
@@ -39,6 +44,9 @@ func TestKeptIssueEventPagesDoNotShareAuthorOnlyAskCounts(t *testing.T) {
 	request := func(t *testing.T, login, method, target string, body any, etag string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := newDispatchRequest(t, method, target, body, "")
+		if method == http.MethodGet {
+			req = req.WithContext(context.WithValue(req.Context(), countedRead{}, true))
+		}
 		req.AddCookie(cookies[login])
 		if etag != "" {
 			req.Header.Set("If-None-Match", etag)
@@ -67,32 +75,49 @@ func TestKeptIssueEventPagesDoNotShareAuthorOnlyAskCounts(t *testing.T) {
 	}
 	publicIssue, scopedIssue := issue("Choose a public port"), issue("Choose a port with a reserved citation")
 	publicAsk := open(publicIssue, "Which public port should we choose?")
+	zeroAsk := open(publicIssue, "Which choice has no citations?")
 	scopedAsk := open(scopedIssue, "Which other port should we choose?")
 	citingIssue := issue("Record the reasons for both port choices")
-	post("/api/v1/issues/"+citingIssue+"/comments", map[string]any{
-		"body": "The first choice depends on dispatch://" + publicIssue + "/ask/" + publicAsk +
-			". The second choice depends on dispatch://" + scopedIssue + "/ask/" + scopedAsk + ".",
-	})
+	cite := func(issue, ask string) string {
+		return decodeBody[model.Comment](t, post("/api/v1/issues/"+citingIssue+"/comments", map[string]any{
+			"body": "The choice depends on dispatch://" + issue + "/ask/" + ask + ".",
+		})).ID
+	}
+	publicSource, scopedSource := cite(publicIssue, publicAsk), cite(scopedIssue, scopedAsk)
 
 	// The comment writer refuses author visibility. Seed the same reserved comment and mention
 	// as TestAV2AskWriteCountsItsBacklinksAsItsCaller does; the requests and count worker below
 	// are real. replies_to and a lens's part_of are both excluded from the ask card's count.
 	author := model.Actor{Kind: "user", ID: alice, Proven: true}
 	comment := seedAuthorOnlyComment(t, database, citingIssue, author, "A note Alice keeps to herself.")
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('comment', $1, 'mentions', 'ask', $2)
-	`, comment, scopedAsk); err != nil {
-		t.Fatalf("write the author-only comment's mention: %v", err)
+	insertReservedMention := func() {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), `
+			insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('comment', $1, 'mentions', 'ask', $2)
+		`, comment, scopedAsk); err != nil {
+			t.Fatalf("write the author-only comment's mention: %v", err)
+		}
 	}
+	insertReservedMention()
 	awaitSettledDocuments(t, database)
+	for source, ask := range map[string]string{publicSource: publicAsk, scopedSource: scopedAsk} {
+		var reached []string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select array_agg(distinct to_id) from refs
+			where from_kind = 'comment' and from_id = $1 and to_kind = 'ask'
+		`, source).Scan(&reached); err != nil || !slices.Equal(reached, []string{ask}) {
+			t.Fatalf("pending comment %s cites asks %v, want only %s: %v", source, reached, ask, err)
+		}
+	}
 	if askCountFill == nil {
 		t.Fatal("the mounted test binary does not include the kept count worker fixture")
 	}
 	askCountFill(t, database)
 	for _, fixture := range []struct {
 		ask    string
+		count  int64
 		deltas []int64
-	}{{publicAsk, nil}, {scopedAsk, []int64{1}}} {
+	}{{publicAsk, 1, nil}, {zeroAsk, 0, nil}, {scopedAsk, 1, []int64{1}}} {
 		var count int64
 		var deltas []int64
 		if err := database.Pool.QueryRow(t.Context(), `
@@ -100,8 +125,8 @@ func TestKeptIssueEventPagesDoNotShareAuthorOnlyAskCounts(t *testing.T) {
 		`, fixture.ask).Scan(&count, &deltas); err != nil {
 			t.Fatalf("read the worker's stored count for ask %s: %v", fixture.ask, err)
 		}
-		if count != 1 || !slices.Equal(deltas, fixture.deltas) {
-			t.Fatalf("ask %s stored count=%d deltas=%v, want count=1 deltas=%v", fixture.ask, count, deltas, fixture.deltas)
+		if count != fixture.count || !slices.Equal(deltas, fixture.deltas) {
+			t.Fatalf("ask %s stored count=%d deltas=%v, want count=%d deltas=%v", fixture.ask, count, deltas, fixture.count, fixture.deltas)
 		}
 	}
 	// An ask read does not use the event-page cache. Establish the two readers' answers before
@@ -124,6 +149,60 @@ func TestKeptIssueEventPagesDoNotShareAuthorOnlyAskCounts(t *testing.T) {
 		}
 	}
 
+	measure := func(t *testing.T, login, path, tag string, warm bool) *httptest.ResponseRecorder {
+		t.Helper()
+		counter.take()
+		response := request(t, login, http.MethodGet, path, nil, tag)
+		trips, batch := counter.takeBatched()
+		var proofs, pageReads, countReads int
+		for _, sql := range trips {
+			if strings.Contains(sql, "from backlink_counts c") {
+				proofs++
+			}
+			if strings.HasPrefix(sql, eventSelect) {
+				pageReads++
+			}
+		}
+		for _, sql := range batch {
+			if strings.Contains(sql, "from backlink_counts c") {
+				countReads++
+			}
+		}
+		t.Logf("%s status=%d: handler DB calls=%d, kept count proofs=%d, event row reads=%d, batched kept/live count reads=%d",
+			path, response.Code, len(trips), proofs, pageReads, countReads)
+		if warm && (proofs != 1 || pageReads != 0 || countReads != 0) {
+			t.Errorf("warm feed must check one count proof without reading the event page or its counts")
+		}
+		if !warm && (pageReads != 1 || countReads != 1) {
+			t.Errorf("fresh feed must read one event page and its batched counts")
+		}
+		return response
+	}
+	// Let the actual count worker drain each pending row before the next case.
+	unrelated := func(t *testing.T, version, login, path, ask, tag, source string, count int) {
+		t.Helper()
+		queued, err := database.Pool.Exec(t.Context(), `
+			insert into backlink_pending (kind, key) values ('graph_node', 'comment:' || $1)
+		`, source)
+		if err != nil || queued.RowsAffected() != 1 {
+			t.Fatalf("queue pending source %s: %v (%d rows)", source, err, queued.RowsAffected())
+		}
+		defer askCountFill(t, database)
+		hits := served.listAnswers.answered()
+		plain := measure(t, login, path, "", true)
+		if got := requireAskEventPageCount(t, version, path, ask, plain, count); got != tag {
+			t.Errorf("unrelated pending row changed tag: got %s, want %s", got, tag)
+		}
+		if got := served.listAnswers.answered() - hits; got != 1 {
+			t.Errorf("unrelated pending row left %d byte-cache hits, want 1", got)
+		}
+		conditional := measure(t, login, path, tag, true)
+		if conditional.Code != http.StatusNotModified || conditional.Body.Len() != 0 || conditional.Header().Get("ETag") != tag {
+			t.Errorf("unrelated pending row gave status=%d ETag=%s, want 304 with %s and no body",
+				conditional.Code, conditional.Header().Get("ETag"), tag)
+		}
+	}
+
 	aliceTags := map[string]string{}
 	var lastSeq int
 	if err := database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, scopedIssue).Scan(&lastSeq); err != nil {
@@ -136,10 +215,13 @@ func TestKeptIssueEventPagesDoNotShareAuthorOnlyAskCounts(t *testing.T) {
 				t.Helper()
 				return request(t, login, http.MethodGet, path, nil, etag)
 			}
+			var publicTag string
 			if !t.Run("public", func(t *testing.T) {
 				path := feed(publicIssue)
 				first := get(t, alice, path, "")
 				etag := requireAskEventPageCount(t, version, path, publicAsk, first, 1)
+				requireAskEventPageCount(t, version, path, zeroAsk, first, 0)
+				publicTag = etag
 				hits := served.listAnswers.answered()
 				plain := get(t, bob, path, "")
 				bobETag := requireAskEventPageCount(t, version, path, publicAsk, plain, 1)
@@ -207,6 +289,22 @@ func TestKeptIssueEventPagesDoNotShareAuthorOnlyAskCounts(t *testing.T) {
 					t.Fatalf("Alice's different page reused Bob's ETag %s", bobTag)
 				}
 			})
+			t.Run("unprimed-page", func(t *testing.T) {
+				path := feed(publicIssue) + "?limit=198"
+				hits := served.listAnswers.answered()
+				fresh := measure(t, bob, path, "", false)
+				requireAskEventPageCount(t, version, path, publicAsk, fresh, 1)
+				requireAskEventPageCount(t, version, path, zeroAsk, fresh, 0)
+				if got := served.listAnswers.answered() - hits; got != 0 {
+					t.Errorf("unprimed page had %d byte-cache hits, want 0", got)
+				}
+			})
+			t.Run("public-unrelated-pending", func(t *testing.T) {
+				unrelated(t, version, bob, feed(publicIssue), publicAsk, publicTag, scopedSource, 1)
+			})
+			t.Run("same-reader-unrelated-pending", func(t *testing.T) {
+				unrelated(t, version, alice, path, scopedAsk, etag, publicSource, 2)
+			})
 		})
 	}
 
@@ -222,11 +320,19 @@ func TestKeptIssueEventPagesDoNotShareAuthorOnlyAskCounts(t *testing.T) {
 	if err := database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, scopedIssue).Scan(&afterSeq); err != nil || afterSeq != lastSeq {
 		t.Fatalf("target issue's last_seq after the citing write=%d, want %d: %v", afterSeq, lastSeq, err)
 	}
+	var marked bool
+	var queued int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select exists (select 1 from backlink_marks where target_kind = 'ask' and target_id = $1),
+			(select count(*) from backlink_pending)
+	`, scopedAsk).Scan(&marked, &queued); err != nil || !marked || queued != 0 {
+		t.Fatalf("mark-only control: marked=%t pending=%d, want true and 0: %v", marked, queued, err)
+	}
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version+"-marked-count", func(t *testing.T) {
 			path := "/api/" + version + "/issues/" + scopedIssue + "/events"
 			hits := served.listAnswers.answered()
-			plain := request(t, alice, http.MethodGet, path, nil, "")
+			plain := measure(t, alice, path, "", false)
 			etag := requireAskEventPageCount(t, version, path, scopedAsk, plain, 1)
 			conditional := request(t, alice, http.MethodGet, path, nil, aliceTags[version])
 			if got := requireAskEventPageCount(t, version, path, scopedAsk, conditional, 1); got != etag || got == aliceTags[version] {
@@ -234,6 +340,42 @@ func TestKeptIssueEventPagesDoNotShareAuthorOnlyAskCounts(t *testing.T) {
 			}
 			if got := served.listAnswers.answered() - hits; got != 0 {
 				t.Fatalf("page cache hits while the count is marked=%d, want 0", got)
+			}
+		})
+	}
+
+	// Restore and materialize the mention, then give its author-only graph source to Bob.
+	// This queues graph work through the trigger but does not write an ask mark or event.
+	insertReservedMention()
+	askCountFill(t, database)
+	changed, err := database.Pool.Exec(t.Context(), `
+		update graph_nodes set made_by = jsonb_build_object('kind', 'user', 'id', $2::text)
+		where kind = 'comment' and id = $1
+	`, comment, bob)
+	if err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("change the private citation's graph author: %v (%d rows)", err, changed.RowsAffected())
+	}
+	var pendingSource string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select i.last_seq, p.key,
+			exists (select 1 from backlink_marks m where m.target_kind = 'ask' and m.target_id = $2),
+			(select count(*) from backlink_pending)
+		from issues i cross join backlink_pending p where i.key = $1 and p.kind = 'graph_node'
+	`, scopedIssue, scopedAsk).Scan(&afterSeq, &pendingSource, &marked, &queued); err != nil ||
+		afterSeq != lastSeq || pendingSource != "comment:"+comment || marked || queued != 1 {
+		t.Fatalf("pending-only control: last_seq=%d (want %d), source=%s (want comment:%s), marked=%t pending=%d (want false and 1): %v",
+			afterSeq, lastSeq, pendingSource, comment, marked, queued, err)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version+"-affected-pending", func(t *testing.T) {
+			path := "/api/" + version + "/issues/" + scopedIssue + "/events"
+			hits := served.listAnswers.answered()
+			response := measure(t, alice, path, aliceTags[version], false)
+			if got := requireAskEventPageCount(t, version, path, scopedAsk, response, 1); got == aliceTags[version] {
+				t.Errorf("affected pending row reused old validator %s", got)
+			}
+			if got := served.listAnswers.answered() - hits; got != 0 {
+				t.Errorf("affected pending row left %d byte-cache hits, want 0", got)
 			}
 		})
 	}

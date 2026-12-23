@@ -892,8 +892,20 @@ func TestAReadCountsLivePastThePendingRowsItExpands(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			w := newKeptWorld(t)
+			readProof := func() error {
+				var id string
+				var count, public int
+				return w.pools[0].QueryRow(w.ctx, KeptAskCountProof(w.ctx), []string{w.ids.ask},
+					VisibilityArg(model.Actor{})).Scan(&id, &count, &public)
+			}
+			if err := readProof(); err != nil {
+				t.Fatalf("worker must materialize the proof row before queueing pending work: %v", err)
+			}
 			w.exec(`insert into backlink_pending (kind, key) ` + c.rows)
 			w.asWorker(`update backlink_counts set count = count + 100`)
+			if err := readProof(); (c.live && !errors.Is(err, pgx.ErrNoRows)) || (!c.live && err != nil) {
+				t.Errorf("cache proof beside %s pending: %v, want unknown=%t", c.name, err, c.live)
+			}
 			if !c.live {
 				w.requireControlDiffers(keptChecks{}, "with "+c.name+" pending")
 				return

@@ -211,11 +211,6 @@ func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []strin
 			and cardinality((select missing.ids from missing)) > 0`
 	}
 	checks := keptExactChecks(keyed, skip)
-	if !skip.noPendingCheck {
-		checks = append(checks, `(select count(*) from pending_rows) <= `+strconv.Itoa(keptPendingReadLimit),
-			`not exists (select 1 from pending_rows p where p.kind = 'everything')`,
-			`not exists (select 1 from pending_reached r where r.ask = c.target_id)`)
-	}
 	return `with ` + keptPendingRead + `, stored as materialized (
 		select c.target_id as id, ` + keptReaderCount("c", backlinkSeen) + ` as count
 		from backlink_counts c
@@ -238,13 +233,18 @@ func keptExactChecks(keyed string, skip keptChecks) []string {
 	if !skip.noMarkCheck {
 		checks = append(checks, `not exists (select 1 from backlink_marks m where m.target_kind = 'ask' and m.target_id = c.target_id)`)
 	}
+	if !skip.noPendingCheck {
+		checks = append(checks, `(select count(*) from pending_rows) <= `+strconv.Itoa(keptPendingReadLimit),
+			`not exists (select 1 from pending_rows p where p.kind = 'everything')`,
+			`not exists (select 1 from pending_reached r where r.ask = c.target_id)`)
+	}
 	return checks
 }
 
 // KeptAskCountProof is the issue feed's cache check. Bind its distinct page ask IDs at $1 and
 // VisibilityArg(reader) at $2. It returns each exact count beside its public part. Missing or
-// marked rows prove nothing. Pending work may reach any of the asks; skip the cache rather than
-// expand that work on a cache check. The feed can then use its ordinary live count path.
+// marked rows prove nothing, nor do rows reached by pending work. Like the ordinary read, it
+// proves no counts when the pending rows exceed the read limit or name everything.
 func KeptAskCountProof(ctx context.Context) string {
 	if _, rewritten := ctx.Value(countStatementKey{}).(CountStatement); rewritten {
 		return ""
@@ -254,9 +254,9 @@ func KeptAskCountProof(ctx context.Context) string {
 
 var keptAskCountProofSQL = sync.OnceValue(func() string {
 	checks := keptExactChecks(`c.target_id = any($1::text[])`, keptChecks{})
-	return `select c.target_id, (` + keptReaderCount("c", "$2") + `)::int, c.count
+	return `with ` + keptPendingRead + `
+		select c.target_id, (` + keptReaderCount("c", "$2") + `)::int, c.count
 		from backlink_counts c where ` + strings.Join(checks, "\n\t\tand ") + `
-		and not exists (select 1 from backlink_pending)
 		order by c.target_id collate "C"`
 })
 

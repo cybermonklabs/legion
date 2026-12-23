@@ -7,9 +7,10 @@ body: |-
   still see records of no project that do not belong to an unreadable file.
 
   Event pages and logs show ask backlink counts for the reader. Both issue event feeds keep a
-  page with a reader-only count under that actor's validator. Shared live and replay payloads
-  omit the count. A new `references_changed` event can name targets in the event's own project
-  and public projects, not other private projects. It can
+  page with a reader-only count under that actor's validator. They still serve cached pages
+  when they can verify that pending count work reaches none of the page's asks. Shared live
+  and replay payloads omit the count. A new `references_changed` event can name targets in
+  the event's own project and public projects, not other private projects. It can
   name projectless targets while all projects are public. This is a write-time filter, not a
   per-subscriber read check. Lens reads by `on` or `chain` report nodes in unreadable projects
   as missing.
