@@ -240,7 +240,7 @@ go_test(
     ],
 )
 
-_ROUTE_CHECK_PEERS = "TestRouteCheckPeers"
+_ROUTE_CHECK_PEERS = "TestRouteCheckRefusesARouteThatIsNotTheHubs"
 
 _ROUTE_CHECK_LOGS = "TestRouteCheckLogs"
 

@@ -30,7 +30,7 @@ const (
 )
 
 // If this test fails because it is brittle, delete it.
-func TestRouteCheckPeers(t *testing.T) {
+func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	testRouteCheck(t, routeCheckPeers)
 }
 
