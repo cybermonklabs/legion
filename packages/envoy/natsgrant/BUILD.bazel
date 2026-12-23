@@ -59,7 +59,6 @@ go_test(
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
     embed = [":natsgrant"],
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
@@ -123,7 +122,6 @@ go_test(
     }),
 )
 
-# The tests of natsgrant_test's //go:build natslive files, in its build with that tag.
 # keep
 go_tagged_test(
     name = "natsgrant_natslive_test",

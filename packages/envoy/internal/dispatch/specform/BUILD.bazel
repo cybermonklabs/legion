@@ -1,3 +1,4 @@
+load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
@@ -70,39 +71,34 @@ go_test(
     ],
 )
 
-# The counted row: it builds this package's tests again with coverage counters (go list, go test
-# -c), with the declared Go SDK and module proxy, in the tree of its declared files (source_tree,
-# testcheckout): the counted packages' sources (counted_go_srcs), this package's test files and
-# testdata, and the workspace and module files (the go tool's //:go_work). A file it does not
-# declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result.
 # keep
 go_test_part(
     name = "specform_counted_test",
+    size = "small",
+    timeout = "short",
     of = "specform_test",
     args = [
         "-test.run",
         anchored(COUNTED),
     ],
-    data = glob([
-        "*_test.go",
-        "testdata/**",
-    ]) + [":counted_go_srcs"],
-    tags = [],
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    data = glob(["testdata/**"]) + [":specform_counted_binary"],
+    env = {"SPECFORM_COUNTED_BINARY": "$(rlocationpath :specform_counted_binary)"},
 )
 
 # keep
 go_srcs(
     name = "counted_go_srcs",
-    deps = [":specform"] + [
-        "//packages/envoy/internal/dispatch/pmdoc",
-        "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/testwait",
-        "//packages/envoy/testcheckout",
-        "//packages/envoy/testgo",
-        "@com_github_reearth_ygo//crdt",
+    testonly = True,
+    deps = [":specform_test"],
+)
+
+# keep
+go_coverage_test_binary(
+    name = "specform_counted_binary",
+    testonly = True,
+    srcs = [
+        ":counted_go_srcs",
+        "//:go_work",
     ],
+    modules = "specform_counted_modules.txt",
 )

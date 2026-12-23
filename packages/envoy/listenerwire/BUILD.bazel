@@ -61,8 +61,6 @@ go_tagged_test(
     ],
 )
 
-# The files gen-go.ts --check compares with its renders and the Bun tests of //packages/contracts
-# read, named in their data: src/envoy-catchup.test.ts runs the catch-up vectors.
 # keep
 filegroup(
     name = "reads_contracts",

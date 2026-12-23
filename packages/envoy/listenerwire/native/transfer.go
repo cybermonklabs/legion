@@ -10,31 +10,18 @@ import (
 	"unicode/utf8"
 )
 
-// A session's transfer key, <sid> in the envoy_transfers bucket, which only the move tool writes,
-// the topic keys t.<tkey>.<topic> of its followed subjects, and the reason of the Cipher transition
-// a move appends: the twins of packages/contracts' decodeEnvoyTransfer, encodeEnvoyTransfer,
-// envoyTransferTopicKey, envoyTransitionReason and parseEnvoyTransitionReason, which
-// fixtures/envoy-native/transfer.json holds both to. A transfer state is JSON in the context
-// records' rules: v first, no white space, digests of 64 lowercase hexadecimal characters, ids of
-// 32, whole numbers in decimal, times in their canonical text (canonicalTime), and every other
-// string a word of this package.
-
 // Transfer is a session's transfer key. Every state holds the transfer id (128 random bits as 32
 // lowercase hexadecimal characters), the session, the SHA-256 of the source stream's identity and
 // the target profile. Commit is set exactly for TransferCommitted, TransferOpen and
 // TransferActivated, and RoleCut exactly for TransferOpen and TransferActivated.
 type Transfer struct {
-	State      TransferState
-	TransferID string
-	SessionID  string
-	// SourceStream is the SHA-256 of the source stream's identity (TransferDigest), since no rule
-	// bounds a stream identity's length.
+	State        TransferState
+	TransferID   string
+	SessionID    string
 	SourceStream string
 	Profile      TransferProfile
 	Commit       *TransferCommit
-	// RoleCut is the identity of the role-side cut for the session's cohort, as the role side
-	// names it.
-	RoleCut string
+	RoleCut      string
 }
 
 // TransferProfile is a transfer's target profile: its name (TransferProfileLegacy or
@@ -49,13 +36,8 @@ type TransferProfile struct {
 // session's followed subjects and the Cipher transition's identity. Each followed subject has one
 // eligibility interval, the sources after Start, and its own topic key (TransferTopicKey).
 type TransferCommit struct {
-	// Start is the legacy consumer's acknowledgement floor, or, where Reason is set, the source
-	// stream's retained start.
-	Start uint64
-	// Reason says why no floor is known (FloorUnknownConsumerMissing, FloorUnknownExpired or
-	// FloorUnknownStreamReplaced); empty when Start is the floor.
-	Reason FloorUnknownReason
-	// Topics are the topic digests (TopicDigest) of the session's followed subjects, each once.
+	Start      uint64
+	Reason     FloorUnknownReason
 	Topics     []string
 	Transition TransitionIdentity
 }
@@ -79,7 +61,6 @@ type transitionWire struct {
 	At    string `json:"at"`
 }
 
-// transferWire is a transfer as the bucket stores it, in its one field order.
 type transferWire struct {
 	V            int                `json:"v"`
 	State        TransferState      `json:"state"`
@@ -114,8 +95,6 @@ func TransferKey(sid string) (string, error) {
 	return sid, nil
 }
 
-// checkTransferID refuses transferID unless it is 128 random bits as 32 lowercase hexadecimal
-// characters.
 func checkTransferID(transferID string) error {
 	if !isRandomID(transferID) {
 		return fmt.Errorf("native: %q is not a transfer id", transferID)
@@ -189,8 +168,6 @@ func ParseTransitionReason(reason string) (string, bool) {
 	return transferID, true
 }
 
-// committed reports whether a transfer in state carries a commit, and opened whether it carries a
-// role-side cut too.
 func committed(state TransferState) bool {
 	return state == TransferCommitted || state == TransferOpen || state == TransferActivated
 }
@@ -318,8 +295,6 @@ func decodeTransferCommit(r *recordReader) *TransferCommit {
 	return c
 }
 
-// decodeTransferTopics reads a committed transfer's topic digests: each once, at most
-// TransferMaxTopics.
 func decodeTransferTopics(r *recordReader) []string {
 	values := r.array("topics")
 	if r.failed() == nil && len(values) > TransferMaxTopics {
@@ -346,10 +321,6 @@ func decodeTransferTopics(r *recordReader) []string {
 	return topics
 }
 
-// ValidFollowedSubject reports whether subject is a followed subject: a NATS subject under
-// notifications. of at most the bus's longest, whose tokens are non-empty, with '*' and '>' only as
-// whole tokens and '>' only last, and with no white space or control character. The TypeScript twin
-// is isFollowedSubject in packages/contracts' src/envoy-native-records.ts.
 func ValidFollowedSubject(subject string) bool {
 	if !strings.HasPrefix(subject, "notifications.") || len(subject) > SubjectMaxBytes || !utf8.ValidString(subject) {
 		return false

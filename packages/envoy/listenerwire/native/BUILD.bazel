@@ -97,8 +97,6 @@ go_test(
     ],
 )
 
-# The tests of native_test's //go:build natslive files, in its build with that tag. Each
-# starts its NATS server in the test process (internal/testnats), on localhost.
 # keep
 go_tagged_test(
     name = "native_natslive_test",
@@ -107,8 +105,6 @@ go_tagged_test(
     tag = "natslive",
 )
 
-# The files gen-go.ts --check compares with its renders and the Bun tests of //packages/contracts
-# read, named in their data.
 # keep
 filegroup(
     name = "reads_contracts",

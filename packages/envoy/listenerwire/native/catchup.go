@@ -8,39 +8,6 @@ import (
 	"strings"
 )
 
-// The wire forms of two catch-up reads, the pieces of catch-up's tail check that this package
-// declares, and the frame-acceptance check of a frame's mailbox: the twins of packages/contracts'
-// src/envoy-native-catchup.ts, and fixtures/envoy-native/inherited-read.json and
-// fixtures/envoy-native/role-catchup.json hold both languages to the same bytes.
-//
-// The inherited read is how a successor N reads the direct mail of the predecessors its session's
-// succession links name. Each heartbeat tail check and each inherited-read request carries a
-// progress report in its ProgressReportField: for each predecessor, its session id and the last
-// sequence of its copies the library handled since its last report, for at most the predecessors
-// of the answer before it (ProgressReportWithin). The tail check's answer says in its
-// PredecessorMailField whether any predecessor holds a copy that can reach N, and the library then
-// sends an inherited read. That read sends the predecessors' copies in catch-up frames of its
-// request, each naming the predecessor's context mailbox in Nats-Subject (Frame.MailboxSession and
-// MailboxContext), and its answer lists the predecessors it covered, each with the last sequence it
-// sent, and names the predecessor to go on from where the next entry would pass the stored-read
-// page budget (InheritedReadPageTake), so a chain of any length is listed in pages. The tail check's
-// request and answer are the catch-up service's own types, which carry the first two pieces;
-// nothing here declares them.
-//
-// The ordered role catch-up is the read with which a role holder fills the gap before a role copy
-// whose predecessor is above its position: a request on RoleCatchupSubject,
-// envoy.roles.v1.catchup.session.<sid>.<ctx>, the role service's request subject, which bounds its
-// page by a count of frames and of bytes; catch-up frames of that request in one chain, which
-// BuildServiceFrame makes; and an answer that names its last frame's sequence, the last of the
-// page, and carries gap evidence at or below it, each gap as a gap with its gap digest.
-//
-// The requests and answers are JSON in the rules of the context records: one object with no white
-// space and its fields in the order each encoder writes them, v (CatchupFormVersion) first; a
-// request id as 32 lowercase hexadecimal characters, 128 random bits; and each sequence a whole
-// number in decimal from 0 to JSONSequenceMax. Each decoder refuses text CheckJSONText refuses, a v
-// other than CatchupFormVersion, a missing or unknown field and a value of another form, and each
-// encoder refuses what its decoder refuses.
-
 // PredecessorSeq is a predecessor and a last sequence of its copies, the entry of a progress report
 // and of an inherited read's answer. In a progress report LastSeq is the last sequence of the
 // predecessor's copies that the library handled since its last report, at least 1; in an answer,
@@ -122,8 +89,6 @@ type RoleCatchupAnswer struct {
 	Gaps            []FrameGap
 }
 
-// readPredecessorSeqs reads raw as a list of entries {session, last_seq}, each last_seq at least
-// least, no predecessor named twice, into r's first refusal.
 func readPredecessorSeqs(r *recordReader, what string, raw json.RawMessage, least uint64) []PredecessorSeq {
 	if r.failed() != nil {
 		return nil
@@ -173,7 +138,6 @@ func appendPredecessorSeqs(out []byte, entries []PredecessorSeq) ([]byte, error)
 	return append(out, ']'), nil
 }
 
-// appendOptionalSession appends session as a JSON string, or null where it is empty.
 func appendOptionalSession(out []byte, session string) []byte {
 	if session == "" {
 		return append(out, "null"...)
@@ -181,7 +145,6 @@ func appendOptionalSession(out []byte, session string) []byte {
 	return AppendJSONString(out, session)
 }
 
-// optionalSession reads a field that is null, read as empty, or a session id of the native path.
 func (r *recordReader) optionalSession(key string) string {
 	if r.failed() != nil || IsJSONNull(r.fields[key]) {
 		return ""
@@ -259,7 +222,6 @@ func EncodePredecessorMail(held PredecessorMail) []byte {
 	return strconv.AppendBool(nil, bool(held))
 }
 
-// appendFormHead appends a request's or an answer's opening: v and its request id.
 func appendFormHead(request string) []byte {
 	out := append([]byte(`{"v":`), strconv.Itoa(CatchupFormVersion)...)
 	out = append(out, `,"request":`...)
@@ -342,9 +304,6 @@ func EncodeInheritedReadAnswer(a InheritedReadAnswer) ([]byte, error) {
 	return out, nil
 }
 
-// inheritedReadPageRequest stands for the request id of the answer InheritedReadPageTake measures:
-// every request id is randomIDHexLength lowercase hexadecimal characters, which JSON writes as they
-// are, so any one gives an answer its size. The TypeScript twin measures with the same id.
 var inheritedReadPageRequest = strings.Repeat("0", randomIDHexLength)
 
 // InheritedReadPageTake is the number of predecessor entries one answer takes, in chain order: the
@@ -444,7 +403,6 @@ func AcceptFrameMailbox(f Frame, c FrameAcceptanceContext) bool {
 		slices.Contains(p.Covered, f.MailboxSession)
 }
 
-// integerWithin reads a whole number from least to max.
 func (r *recordReader) integerWithin(key string, least, max uint64) uint64 {
 	if r.failed() != nil {
 		return 0
@@ -506,10 +464,6 @@ func EncodeRoleCatchupRequest(r RoleCatchupRequest) ([]byte, error) {
 	return out, nil
 }
 
-// roleGap reads one gap of a role catch-up answer: a scalar gap {kind, covered_seq} of a covered
-// sequence from 1 to lastSeq, or a retention descriptor's gap {kind, from, through}, its kind
-// retention and 0 <= from < through <= lastSeq, each with its digest over the role mailbox subject
-// and the stream identity.
 func (r *recordReader) roleGap(subject, streamID string, lastSeq uint64) FrameGap {
 	kind := r.word("kind", roleGapKinds)
 	if !r.has("from") && !r.has("through") {

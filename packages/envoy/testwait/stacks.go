@@ -14,28 +14,18 @@ import (
 	"time"
 )
 
-// stackBound is the most text a give-up prints of goroutine stacks after the waiting goroutine's
-// own: enough to read one test's goroutines, and the closing line says what it cut.
 const stackBound = 64 << 10
 
-// oneLine keeps diagnostic text to one line.
 var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 
 // Wait is one wait that ended. Began, End and GaveUp are the caller's values, read on the clock its
 // wait reads, and EndDescription says what its end means (the test deadline less a caller's spare,
 // for example).
 type Wait struct {
-	// What is what the wait waited for. A wait that reached its end records it, for a later
-	// collateral line to name, unless it began on a synctest bubble's clock (inBubble); a spent
-	// wait records nothing and prints no What (its own failure line names what it waited for), so
-	// a caller whose wait is always spent leaves What empty.
 	What           string
 	Began, End     time.Time
 	EndDescription string
-	// GaveUp is the caller's clock as the wait gave up, the clock Began was read on, so a clock a
-	// test steps gives the span the wait waited as it gives the span it began late. Zero reads
-	// time.Now() in its place, for a caller whose Began is the wall clock's.
-	GaveUp time.Time
+	GaveUp         time.Time
 }
 
 // DeadlineLess is the EndDescription of a Wait or a Bound that ends at the test binary's deadline
@@ -44,37 +34,21 @@ func DeadlineLess(spare time.Duration) string {
 	return "the test binary's deadline less " + spare.String()
 }
 
-// waited is a completed wait that can explain a later one that begins after its end.
 type waited struct {
 	test, what string
 	duration   time.Duration
 }
 
-// binary holds the state shared by every Envoy and daemon testwait package linked into this test
-// binary. The longest completed wait is named in a collateral failure; a first spent wait with no
-// completed wait does not make a false causal claim. A deadline bound that ended while its test
-// ran counts as completed once its timer runs (endedBounds). A wait or a bound that began on a
-// synctest bubble's clock is not recorded (inBubble).
-// stacksPrinted says a give-up of the binary has printed the goroutine stacks, which a collateral
-// give-up prints only where none has.
 var binary struct {
 	sync.Mutex
 	longest       *waited
 	stacksPrinted bool
 }
 
-// processStart is the real clock's time as the package was initialised, which runs outside every
-// testing/synctest bubble. A bubble's clock starts at midnight UTC 2000-01-01, before any process
-// began, so a time before processStart was read on a bubble's clock.
 var processStart = time.Now()
 
-// inBubble says began was read on a testing/synctest bubble's clock (processStart). That clock is
-// not the one the test binary's deadline runs on, so the binary neither records a wait or a bound
-// that began on it nor calls such a wait collateral: how long such a wait waited, or how far after
-// its end it began, says nothing reliable of that deadline.
 func inBubble(began time.Time) bool { return began.Before(processStart) }
 
-// longer is whichever of a and b waited longer, a where they waited as long; nil is neither.
 func longer(a, b *waited) *waited {
 	if a == nil || (b != nil && b.duration > a.duration) {
 		return b
@@ -82,27 +56,12 @@ func longer(a, b *waited) *waited {
 	return a
 }
 
-// record makes c the binary's longest completed wait where it waited longer than the one recorded.
-// Its caller passes no wait that began on a synctest bubble's clock (inBubble).
 func record(c *waited) {
 	binary.Lock()
 	binary.longest = longer(binary.longest, c)
 	binary.Unlock()
 }
 
-// diagnostics is the stack text that follows the failure of wait in t, and whether that text holds
-// the goroutine stacks. A wait whose Began was read on a synctest bubble's clock (inBubble) records
-// nothing and prints a dump, whether or not it reached its end. Any other wait that reached its end
-// records itself and prints a dump. A spent wait not read on a bubble's clock, one that began after
-// its own end (Began is not before End), did not wait: its line says it is collateral, how long it
-// waited, how far after its caller's end it began, and names the longest completed testwait wait
-// recorded so far, a deadline bound of a test still running that has ended among them
-// (endedBounds); it records nothing of its own. Where no give-up of the binary has printed the
-// goroutine stacks yet, it prints them after that line, so a binary whose deadline a wait outside
-// testwait used up still prints them once; otherwise it prints the line alone, as the earlier dump
-// shows what the binary was doing. How long a wait waited runs from Began to GaveUp, or to
-// time.Now() where GaveUp is zero. when says when the stacks were read; empty means as the wait
-// gave up.
 func diagnostics(t testing.TB, wait Wait, when string) (string, bool) {
 	gaveUp := wait.GaveUp
 	if gaveUp.IsZero() {
@@ -115,7 +74,6 @@ func diagnostics(t testing.TB, wait Wait, when string) (string, bool) {
 	spent := !wait.Began.Before(wait.End) && !inBubble(wait.Began)
 	if !spent {
 		binary.Lock()
-		// Only a wait longer than the one recorded allocates a waited record, reads t.Name, and escapes What.
 		candidate := waited{duration: duration}
 		if !inBubble(wait.Began) && longer(binary.longest, &candidate) == &candidate {
 			binary.longest = &waited{test: t.Name(), what: oneLine.Replace(wait.What), duration: duration}
@@ -126,7 +84,6 @@ func diagnostics(t testing.TB, wait Wait, when string) (string, bool) {
 	}
 
 	late := wait.Began.Sub(wait.End)
-	// The bound's own timer establishes its end, even where this give-up reads another clock.
 	ended := endedBounds()
 	binary.Lock()
 	binary.longest = longer(binary.longest, ended)
@@ -148,8 +105,6 @@ func diagnostics(t testing.TB, wait Wait, when string) (string, bool) {
 	return line + dumpStacks(t.Name(), when), true
 }
 
-// traces is the trace of every goroutine, from one dump of them all. runtime.Stack writes the
-// calling goroutine's trace first, so the waiting one leads.
 func traces() []string {
 	dump := make([]byte, 1<<20)
 	for {
@@ -161,8 +116,6 @@ func traces() []string {
 	}
 }
 
-// printStacks writes stacks to t's output, beside t's own log. go test -json files each line under
-// t, and go test without -v prints them with t's failure.
 func printStacks(t testing.TB, stacks string) {
 	_, _ = io.WriteString(t.Output(), stacks)
 }
@@ -189,7 +142,6 @@ func Fail(t testing.TB, text string, wait Wait) {
 	t.Fatalf("%s", text)
 }
 
-// owner is whose goroutine a stack is, in the order a give-up prints them.
 type owner int
 
 const (
@@ -217,9 +169,6 @@ var (
 	frameOffset  = regexp.MustCompile(` \+0x[0-9a-f]+$`)
 )
 
-// readTrace reads a goroutine's id from its trace's header, its creator's id from the first creator
-// line, and whether it runs a test (a testing.tRunner frame) or the test binary's runner (a
-// testing.runTests frame). Only a goroutine that dumpStacks groups needs its stackKey.
 func readTrace(trace string) *goroutine {
 	g := &goroutine{trace: strings.TrimRight(trace, "\n")}
 	lines := strings.Split(g.trace, "\n")
@@ -246,9 +195,6 @@ func readTrace(trace string) *goroutine {
 	return g
 }
 
-// stackKey is what goroutines of one stack share in g's trace: its state without the minutes it
-// has waited, its frames without their argument values and offsets, and its creator line without
-// the creator's id. The labels after the state are left out too.
 func (g *goroutine) stackKey() string {
 	lines := strings.Split(g.trace, "\n")
 	key := make([]string, 0, len(lines))
@@ -353,9 +299,6 @@ func dumpStacks(name, when string) string {
 	printed, printedGoroutines, size := 1, 1, 0
 	cutGroups, cutGoroutines := 0, 0
 	for i, group := range groups {
-		// A group prints a line naming its goroutines where it has more than one, then its first
-		// goroutine's trace and a blank line. Its size is counted before any of it is written, so a
-		// group past the bound is never copied.
 		header := ""
 		if n := len(group.goroutines); n > 1 {
 			ids := make([]string, 0, min(n, groupIDs))
@@ -371,8 +314,6 @@ func dumpStacks(name, when string) string {
 		stack := group.goroutines[0].trace
 		length := len(header) + len(stack) + len("\n\n")
 		if size+length > stackBound {
-			// This group and every later one are cut, though a later one might fit: the stacks
-			// printed stay the first groups in owner order.
 			cutGroups = len(groups) - i
 			for _, cut := range groups[i:] {
 				cutGoroutines += len(cut.goroutines)

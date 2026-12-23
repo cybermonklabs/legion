@@ -27,7 +27,7 @@ exports_files(
         "//.github/actions:__pkg__",
         "//.github/actions/setup-bazel:__pkg__",
         "//packages/daemon:__pkg__",
-        "//packages/envoy:__pkg__",
+        "//packages/envoy/checks/gofmt:__pkg__",
         "//packages/envoy/infra/scripts:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//scripts/e2e/lib:__pkg__",

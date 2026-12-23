@@ -8,12 +8,6 @@ import (
 	"unicode/utf8"
 )
 
-// The subject builders of the native families, the twins of packages/contracts'
-// src/envoy-native-subjects.ts, which fixtures/envoy-native/subjects.json holds both to. A
-// project-less direct message's subject is contracts.AgentSubject(contracts.NoProject, sid); this
-// package has no builder for it.
-
-// legionTokenAlphabet is every character a Legion project token holds.
 const legionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 // ValidSubjectToken reports whether token is one NATS subject token that names nothing but itself:
@@ -41,7 +35,6 @@ func ValidLegacySessionID(sid string) bool {
 	return len(sid) <= LegacySessionIDMaxBytes && sessionIDPattern.MatchString(sid)
 }
 
-// checkNativeSessionID refuses sid unless it is a session id of the native path.
 func checkNativeSessionID(sid string) error {
 	if !ValidNativeSessionID(sid) {
 		return fmt.Errorf("native: %q is not a session id of the native path", sid)
@@ -54,14 +47,10 @@ func ValidContextID(ctx string) bool {
 	return isDigestHex(ctx)
 }
 
-// validLegionToken reports whether token is a Legion project token: lowercase letters and digits.
 func validLegionToken(token string) bool {
 	return token != "" && strings.Trim(token, legionTokenAlphabet) == ""
 }
 
-// legionTokenProject is the project a Legion project token names, as the notifications.legion.>
-// row of contracts.SubjectProject reads it: the token's upper case, when the token is lowercase
-// letters and digits and that upper case is a project key.
 func legionTokenProject(token string) (string, bool) {
 	if !validLegionToken(token) {
 		return "", false
@@ -70,7 +59,6 @@ func legionTokenProject(token string) (string, bool) {
 	return project, projectKeyPattern.MatchString(project)
 }
 
-// underContext is prefix followed by sid and ctx, the two tokens a context's subjects end in.
 func underContext(prefix, sid, ctx string) (string, error) {
 	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
@@ -81,7 +69,6 @@ func underContext(prefix, sid, ctx string) (string, error) {
 	return prefix + sid + "." + ctx, nil
 }
 
-// bounded refuses a subject past the bus's longest.
 func bounded(subject string) (string, error) {
 	if len(subject) > SubjectMaxBytes {
 		return "", fmt.Errorf("native: a subject of %d bytes, past %d", len(subject), SubjectMaxBytes)
@@ -94,9 +81,6 @@ func SessionMailboxSubject(sid, ctx string) (string, error) {
 	return underContext(SessionMailboxPrefix, sid, ctx)
 }
 
-// underRole is prefix followed by project and role, the two tokens a role's subjects end in, neither
-// changed: project a project key, or the project-less token for a role of no project, and role one
-// subject token. A subject past SubjectMaxBytes is refused.
 func underRole(prefix, project, role string) (string, error) {
 	if project != noProject && !projectKeyPattern.MatchString(project) {
 		return "", fmt.Errorf("native: %q is not a project key", project)
@@ -118,10 +102,6 @@ func SessionLiveSubject(sid, ctx string) (string, error) {
 	return underContext(SessionLivePrefix, sid, ctx)
 }
 
-// repositoryToken is one part of a repository as an authority record's key holds it: the GitHub
-// producers' own encoding (each of subjectSegmentReplaced written as '_', as
-// contracts.SanitizeSubjectSegment writes it) with its ASCII letters lowered. A GitHub owner and
-// name are ASCII, and both languages lower those alike.
 func repositoryToken(part string) (string, error) {
 	if !utf8.ValidString(part) {
 		return "", fmt.Errorf("native: repository part %q is not UTF-8", part)
@@ -277,8 +257,6 @@ func RoleDeadLetterSubject(project, role string) (string, error) {
 	return underRole(RoleDeadLetterPrefix, project, role)
 }
 
-// keySubject is the subject of key in bucket, $KV.<bucket>.<key>, the one subject a write of the
-// key publishes to, or err when the key's builder refused it.
 func keySubject(bucket, key string, err error) (string, error) {
 	if err != nil {
 		return "", err
@@ -332,7 +310,6 @@ func PredecessorProgressKeySubject(sid, ctx, predecessor string) (string, error)
 	return keySubject(PositionsBucket, key, err)
 }
 
-// legionToken refuses token unless it is a Legion project token.
 func legionToken(token string) (string, error) {
 	if !validLegionToken(token) {
 		return "", fmt.Errorf("native: %q is not a Legion project token", token)

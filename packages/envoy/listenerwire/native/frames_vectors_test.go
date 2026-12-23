@@ -27,7 +27,6 @@ type gapVector struct {
 	MailboxStreamID    string `json:"mailbox_stream_id"`
 }
 
-// buildVector is a service frame's builder input and the headers it builds, or its refusal.
 type buildVector struct {
 	Name  string `json:"name"`
 	Input struct {
@@ -52,7 +51,6 @@ type buildVector struct {
 	Refused *frameRefusal `json:"refused"`
 }
 
-// serviceFrame is the vector's input as BuildServiceFrame takes it.
 func (v buildVector) serviceFrame() native.ServiceFrame {
 	in := v.Input
 	return native.ServiceFrame{
@@ -75,8 +73,6 @@ func (v buildVector) serviceFrame() native.ServiceFrame {
 	}
 }
 
-// decodeVector is a frame's headers, with its message's body as UTF-8 text where it has one, and
-// the frame they decode to, or its refusal.
 type decodeVector struct {
 	Name    string          `json:"name"`
 	Headers [][2]string     `json:"headers"`
@@ -147,8 +143,6 @@ type frameVectors struct {
 	} `json:"service_frame_header_bounds"`
 }
 
-// frameJSON is f as a vector writes a decoded frame, byte for byte: the TypeScript twin's field
-// order, sequences as decimal strings.
 func frameJSON(t *testing.T, f native.Frame) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -192,7 +186,6 @@ func optionalSeq(t *testing.T, value *string) *uint64 {
 	return &seq
 }
 
-// contextIDsOf is how many context ids a header block's Envoy-Session-Contexts names, 0 for none.
 func contextIDsOf(headers native.Headers) int {
 	for _, field := range headers {
 		if field.Name == native.HeaderSessionContexts {
@@ -202,8 +195,6 @@ func contextIDsOf(headers native.Headers) int {
 	return 0
 }
 
-// checkDecodeVector decodes vector's headers and body: refused as the vector says, or decoded to
-// its frame byte for byte, a gap with no data copy a reader could take for a handled message.
 func checkDecodeVector(t *testing.T, vector decodeVector) {
 	t.Helper()
 	frame, err := native.DecodeFrame(headersOf(vector.Headers).Map(), []byte(vector.Body))

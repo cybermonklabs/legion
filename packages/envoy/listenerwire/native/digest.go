@@ -12,20 +12,8 @@ import (
 	"unicode/utf8"
 )
 
-// Every native digest is SHA-256 over one byte string, written as 64 lowercase hexadecimal
-// characters. The string starts with the digest's domain tag, then holds each input in order: a
-// text input as its byte length (an unsigned 64-bit big-endian integer) followed by its UTF-8
-// bytes, a sequence as an unsigned 64-bit big-endian integer, and a kind as its one byte. The tag
-// is length-prefixed like any text, so no input of one digest reads as an input of another, and
-// the length prefixes keep two tuples whose plain concatenations are equal apart. The TypeScript
-// twin is packages/contracts/src/envoy-native-digest.ts, and both run
-// fixtures/envoy-native/digest.json.
-
-// errInvalidUTF8 refuses a text input that is not UTF-8: the TypeScript twin hashes the UTF-8 of
-// its strings, so a Go string holding other bytes has no digest both languages agree on.
 var errInvalidUTF8 = errors.New("native: a digest input is not valid UTF-8")
 
-// digestWriter writes a domain-separated digest's input straight into the hash.
 type digestWriter struct {
 	hash hash.Hash
 	err  error
@@ -73,7 +61,6 @@ func (w *digestWriter) sum() ([32]byte, error) {
 	return out, nil
 }
 
-// hexSum is the digest in lowercase hexadecimal.
 func (w *digestWriter) hexSum() (string, error) {
 	sum, err := w.sum()
 	if err != nil {
@@ -82,10 +69,6 @@ func (w *digestWriter) hexSum() (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// TextDigest is SHA-256 over tag and texts, each a text input, in lowercase hexadecimal: the digest
-// a key names its inputs by, so that the key's length is the same whatever the inputs' lengths,
-// and two tuples whose plain concatenations are equal get two keys. The TypeScript twin is
-// textDigest in packages/contracts/src/envoy-native-digest.ts.
 func TextDigest(tag string, texts ...string) (string, error) {
 	w := newDigestWriter(tag)
 	for _, text := range texts {
@@ -94,11 +77,6 @@ func TextDigest(tag string, texts ...string) (string, error) {
 	return w.hexSum()
 }
 
-// plainDigest is SHA-256 over value's bytes alone, in lowercase hexadecimal: no domain tag and no
-// length prefix, unlike the digests above. A transfer state names its source stream and profile
-// version by it (TransferDigest), and a native position the stream of its registration's resolved
-// pair (RegistrationStream); each caller refuses what it does not take first. The TypeScript twins,
-// envoyTransferDigest and registrationStream, hash with sha256Hex over textBytes.
 func plainDigest(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
@@ -213,20 +191,14 @@ func ParsePublicationDigest(value string) (PublicationDigest, error) {
 	return d, nil
 }
 
-// isDigestHex reports whether value is a SHA-256 digest as 64 lowercase hexadecimal characters:
-// the form of every native digest, copy id and context id, and of a Cipher transition's link
-// digest.
 func isDigestHex(value string) bool {
 	return IsLowerHex(value, digestHexLength)
 }
 
-// isRandomID reports whether value is 128 random bits as 32 lowercase hexadecimal characters: a
-// catch-up request id, a retry nonce or a transfer id.
 func isRandomID(value string) bool {
 	return IsLowerHex(value, randomIDHexLength)
 }
 
-// IsLowerHex reports whether value is exactly length lowercase hexadecimal characters.
 func IsLowerHex(value string, length int) bool {
 	if len(value) != length {
 		return false
