@@ -1623,11 +1623,11 @@ stop_mod() {
   sample_procs claude "$claude_pid" "${started_at[$claude_pid]}" server "$server_pid" "${server#* }"
   sleep 4.5
 }
-# not_sent_count prints how many frames the case's server logged failed because their mod request
-# never left the link's queue.
+# not_sent_count prints how many frames the case's server's relay logged failed because their mod
+# request never left the link's queue: one line each, as the server also logs the failure itself.
 not_sent_count() {
   local count
-  count=$(grep -c 'was not sent before its [0-9]* ms timeout$' "$cev/plugin-stderr-$server_pid.log" 2>/dev/null) || true
+  count=$(grep -c 'consumer delivery: frame [0-9]* failed.* was not sent before its [0-9]* ms timeout$' "$cev/plugin-stderr-$server_pid.log" 2>/dev/null) || true
   printf '%s\n' "${count:-0}"
 }
 # await_not_sent COUNT SECONDS waits, reading every 0.1 s, for the COUNTth such failure: the clear of
