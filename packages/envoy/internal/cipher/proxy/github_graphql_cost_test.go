@@ -3,6 +3,9 @@
 // The rows about what reading a GraphQL body costs the broker: the chooser reads every GraphQL
 // body of a call it decides, up to the mebibyte the proxy reads (maxGraphQLBody), so its tokens,
 // its argument lists and the names it spells are each read in time linear in the body's size.
+// Each row counts the steps of the read it measures (readSteps) and allows at most c steps for each
+// unit of its input, a count that a loaded machine does not change, and waits for the read's end
+// until the test binary's give-up (testwait) rather than within a span of the wall clock.
 package proxy
 
 import (
@@ -16,18 +19,19 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestGraphQLBlockStringsAreReadOnce: a block string ("""…""") is one string token, its \"""
 // read as """, a cut-off one ending with what it held, and its end is found by reading that
-// string alone: a document of a mebibyte of empty block strings with one escaped quote after them,
-// as large as a body the proxy reads (maxGraphQLBody), is read well inside the bound below. The
-// row stops at the bound (endsWithin), so a read that grows as the square of the document fails
-// there rather than running on. The named revert: proxy-graphql-block-string-search-rest, which
-// finds each block string's end by searching the whole rest of the document with every \"""
-// in it replaced, and read that document in about 49 s on a dev box on 2026-12-20, against about
-// 12 ms for the one walk.
+// string alone. A document of a mebibyte of empty block strings with one escaped quote after them,
+// as large as a body the proxy reads (maxGraphQLBody), is read in one step for each block string,
+// since the walk finds an empty one's end at the first byte it looks at, and two steps for the
+// \""" after them. The row allows c = 2 steps a block string, a small margin over that one step;
+// a search of the whole rest of the document for each block string's end walks that rest each
+// time, about 3n² steps for n block strings. The named revert:
+// proxy-graphql-block-string-search-rest.
 func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
 	for _, row := range []struct {
 		document string
@@ -39,27 +43,34 @@ func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
 		{`"""a"""b"""c"""`, []graphQLToken{{'s', "a"}, {'n', "b"}, {'s', "c"}}},
 		{`""""""x`, []graphQLToken{{'s', ""}, {'n', "x"}}},
 	} {
-		if got := graphQLTokens(row.document); !slices.Equal(got, row.want) {
+		if got := graphQLTokens(row.document, nil); !slices.Equal(got, row.want) {
 			t.Errorf("graphQLTokens(%s) = %v; want %v", row.document, got, row.want)
 		}
 	}
-	const bound = 5 * time.Second
-	document := strings.Repeat(`""""""`, (maxGraphQLBody-4)/6) + `\"""`
+	const c = 2
+	blocks := (maxGraphQLBody - 4) / 6
+	document := strings.Repeat(`""""""`, blocks) + `\"""`
+	var steps readSteps
 	var tokens []graphQLToken
-	endsWithin(t, fmt.Sprintf("reading a %d-byte document of empty block strings", len(document)), bound, func() { tokens = graphQLTokens(document) })
-	if want := (maxGraphQLBody - 4) / 6; len(tokens) < want || tokens[want-1] != (graphQLToken{'s', ""}) {
-		t.Fatalf("a document of %d empty block strings read as %d tokens; want each of them a string token", want, len(tokens))
+	testwait.Returns(t, fmt.Sprintf("reading a %d-byte document of %d empty block strings", len(document), blocks), func() { tokens = graphQLTokens(document, &steps) })
+	t.Logf("reading %d empty block strings took %d steps", blocks, steps.taken)
+	if steps.taken > c*blocks {
+		t.Fatalf("reading %d empty block strings took %d steps; want at most %d, %d a block string", blocks, steps.taken, c*blocks, c)
+	}
+	if len(tokens) < blocks || tokens[blocks-1] != (graphQLToken{'s', ""}) {
+		t.Fatalf("a document of %d empty block strings read as %d tokens; want each of them a string token", blocks, len(tokens))
 	}
 }
 
 // TestGraphQLArgumentsReadNestedListsOnce: a document's argument lists and input objects are
 // answered in the order they open, each with the first string or variable of each name and no
 // variable's definition, a list cut off by the document's end answered as far as it went, and a
-// stray closing punctuator of another list passed over; and a document of 100,000 nested lists is
-// read well inside the bound below, the row stopping at the bound (endsWithin). The named revert:
-// proxy-graphql-lists-copied-up, a call per list that answers its nested lists to the one around
-// it, which copies them on, and took 6 s on a dev box for 40,000 nested lists on 2026-12-20,
-// growing as the square of the depth.
+// stray closing punctuator of another list passed over. A document of 100,000 nested lists is read
+// in two steps a list: the reader's one loop turns once at each token but the colon after an
+// argument's name, and a nested list is two tokens, its opening and its closing. The row allows
+// c = 3 steps a list, a small margin over those two; a reader that answers each list's nested lists
+// to the one around it copies each list once for each list around it, about depth²/2 steps. The
+// named revert: proxy-graphql-lists-copied-up.
 func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 	for _, row := range []struct {
 		document string
@@ -72,14 +83,19 @@ func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 		{`query { a(b: [ ) ], c: "d") }`, []map[string]string{{"c": `"d`}, {}}},
 		{`query { a(owner: "x" ( [ `, []map[string]string{{"owner": `"x`}, {}, {}}},
 	} {
-		if got := graphQLArguments(graphQLTokens(row.document)); !slices.EqualFunc(got, row.want, maps.Equal) {
+		if got := graphQLArguments(graphQLTokens(row.document, nil), nil); !slices.EqualFunc(got, row.want, maps.Equal) {
 			t.Errorf("graphQLArguments(%s) = %v; want %v", row.document, got, row.want)
 		}
 	}
-	const depth, bound = 100_000, 5 * time.Second
-	tokens := graphQLTokens("query { a(b: " + strings.Repeat("[", depth) + strings.Repeat("]", depth) + `, owner: "acme") }`)
+	const depth, c = 100_000, 3
+	tokens := graphQLTokens("query { a(b: "+strings.Repeat("[", depth)+strings.Repeat("]", depth)+`, owner: "acme") }`, nil)
+	var steps readSteps
 	var lists []map[string]string
-	endsWithin(t, fmt.Sprintf("reading a document of %d nested lists", depth), bound, func() { lists = graphQLArguments(tokens) })
+	testwait.Returns(t, fmt.Sprintf("reading a document of %d nested lists", depth), func() { lists = graphQLArguments(tokens, &steps) })
+	t.Logf("reading %d nested lists took %d steps", depth, steps.taken)
+	if steps.taken > c*depth {
+		t.Fatalf("reading %d nested lists took %d steps; want at most %d, %d a list", depth, steps.taken, c*depth, c)
+	}
 	if len(lists) != depth+1 {
 		t.Fatalf("a document of %d nested lists in one argument list read as %d lists; want %d", depth, len(lists), depth+1)
 	}
@@ -91,10 +107,14 @@ func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 // TestAMebibyteOfNamesIsDecidedWithEachNameOnce: the chooser decides a GraphQL body as large as
 // the proxy reads (maxGraphQLBody) that names tens of thousands of accounts, here
 // GITHUB_ACCOUNTS_MIXED naming the first two, and the names it read are each account once, in the
-// order the body names them, a name spelled twice held once. It took 0.27 s alone and 1.89 s in a
-// run of the whole tree on a build pod (2026-12-20), so its bound is a cap on a stall, not the
-// check of its cost: TestAHeldNameIsFoundInOneLook is. The named revert:
-// proxy-account-names-scan-each, which decided this body in about 23 s of CPU on a dev box.
+// order the body names them, a name spelled twice held once. Parsing and deciding the body takes at
+// most 43 steps an account: the tokenizer turns at each of the at most 32 bytes that spell it
+// (u99999:user(login:"u99999"){id} ) but its string's closing quote, 31 steps; the argument reader
+// at each of its 11 tokens but the colon after login, 10 steps; and the chooser looks its name up
+// twice, as graphQLNames reads it and as namedAccounts holds it, 2 steps. The row allows c = 44
+// steps an account, a small margin over those 43; a set that finds a held name by reading each name
+// held before it takes about n² steps for n accounts. The named revert:
+// proxy-account-names-scan-each.
 func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	var document strings.Builder
 	document.WriteString("query{")
@@ -114,17 +134,20 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	}
 	request := httptest.NewRequest(http.MethodPost, "https://"+boundHost+"/graphql", bytes.NewReader(body))
 	app := boundGitHubApp{name: routedApp}
-	start := time.Now()
-	graphql := parseGitHubGraphQL(body)
-	_, refusal := (&Server{gitHubAPIHost: boundHost}).bindGitHubAccount(request, boundHost, graphql, app, githubOwnerLookup{})
-	took := time.Since(start)
-	t.Logf("a %d-byte body naming %d accounts took %v to decide", len(body), accounts, took)
+	const c = 44
+	var steps readSteps
+	var graphql githubGraphQL
+	var refusal *accountRefusal
+	testwait.Returns(t, fmt.Sprintf("deciding a %d-byte body naming %d accounts", len(body), accounts), func() {
+		graphql = parseCountedGitHubGraphQL(body, &steps)
+		_, refusal = (&Server{gitHubAPIHost: boundHost}).bindGitHubAccount(request, boundHost, graphql, app, githubOwnerLookup{})
+	})
+	t.Logf("a %d-byte body naming %d accounts took %d steps to decide", len(body), accounts, steps.taken)
 	if refusal == nil || refusal.code != codeGitHubAccountsMixed || !strings.Contains(refusal.why, "u0 and u1") {
 		t.Fatalf("the chooser answered %+v; want GITHUB_ACCOUNTS_MIXED naming u0 and u1", refusal)
 	}
-	const stall = 15 * time.Second
-	if took > stall {
-		t.Fatalf("a %d-byte body naming %d accounts took %v to decide; want under %v", len(body), accounts, took, stall)
+	if steps.taken > c*accounts {
+		t.Fatalf("a %d-byte body naming %d accounts took %d steps to decide; want at most %d, %d an account", len(body), accounts, steps.taken, c*accounts, c)
 	}
 	names, _ := namedAccounts(request, boundHost, boundHost, graphql)
 	if len(names) != accounts || names[0].account != "u0" || names[accounts-1].account != fmt.Sprintf("u%d", accounts-1) {
@@ -132,47 +155,39 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	}
 }
 
-// endsWithin runs read and fails the test once bound passes before read ends, naming what as the
-// read that did not end. A read that grows as the square of its input so fails at the bound, not
-// once it ends, which on a loaded pod can be past the test's deadline, where no verdict is given;
-// the read goes on in its goroutine until the test binary ends.
-func endsWithin(t *testing.T, what string, bound time.Duration, read func()) {
-	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		read()
-	}()
-	select {
-	case <-done:
-	case <-time.After(bound):
-		t.Fatalf("%s did not end within %v", what, bound)
-	}
-}
-
 // TestAHeldNameIsFoundInOneLook: the chooser holds the names a request spells with the set of
-// those held (githubNames), so holding 400,000 distinct names and each of them again takes one look
-// each: well under the bound below on a loaded build pod (0.65 s to 0.85 s on 2026-12-20), where
-// reading every name held before each one would take minutes. The row stops at the bound, so a
-// quadratic set fails it there rather than running on. The named revert:
+// those held (githubNames), so holding 400,000 distinct names and each of them again takes one look,
+// one step, a name. The row allows c = 2 steps a name, a small margin over that one; a set that
+// reads every name held before each one takes about n²/2 steps for n names. The row reads the count
+// after each 10,000 names and stops once it is past c a name, so such a set fails within its first
+// 10,000 names rather than running for the minutes its reads would take. The named revert:
 // proxy-account-names-scan-each.
 func TestAHeldNameIsFoundInOneLook(t *testing.T) {
-	const distinct, bound = 400_000, 10 * time.Second
-	start := time.Now()
-	var names githubNames
-	for round := range 2 {
-		for i := range distinct {
-			names.add(githubName{account: "u" + strconv.Itoa(i), source: sourceGraphQL})
-			if i%10_000 == 0 && time.Since(start) > bound {
-				t.Fatalf("holding names took %v by name %d of round %d; want %d names held twice under %v", time.Since(start), i, round+1, distinct, bound)
+	const distinct, c = 400_000, 2
+	var steps readSteps
+	names := githubNames{steps: &steps}
+	added := 0
+	var held [2]int
+	testwait.Returns(t, fmt.Sprintf("holding %d names twice", distinct), func() {
+		for round := range 2 {
+			for i := range distinct {
+				names.add(githubName{account: "u" + strconv.Itoa(i), source: sourceGraphQL})
+				added++
+				if added%10_000 == 0 && steps.taken > c*added {
+					return
+				}
 			}
+			held[round] = len(names.list)
 		}
-		if len(names.list) != distinct {
-			t.Fatalf("after round %d the set holds %d names; want %d, each once", round+1, len(names.list), distinct)
-		}
+	})
+	t.Logf("holding %d names took %d steps", added, steps.taken)
+	if steps.taken > c*added {
+		t.Fatalf("holding %d names took %d steps; want at most %d, %d a name", added, steps.taken, c*added, c)
 	}
-	if took := time.Since(start); took > bound {
-		t.Fatalf("holding %d names twice took %v; want under %v", distinct, took, bound)
+	for round, n := range held {
+		if n != distinct {
+			t.Fatalf("after round %d the set holds %d names; want %d, each once", round+1, n, distinct)
+		}
 	}
 	if names.list[0].account != "u0" || names.list[distinct-1].account != "u"+strconv.Itoa(distinct-1) {
 		t.Errorf("the set holds %s first and %s last; want the order the names were first read", names.list[0].account, names.list[distinct-1].account)
