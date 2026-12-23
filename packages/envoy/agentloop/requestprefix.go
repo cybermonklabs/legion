@@ -250,7 +250,8 @@ func (w *wirePrompt) apply(body []byte) ([]byte, error) {
 				w.groups = w.groups[:i]
 				break
 			}
-			g.json = body[start:end]
+			// Keep only the group's bytes; a subslice would retain the repeated system and tools.
+			g.json = bytes.Clone(body[start:end])
 		}
 		// There must be a suffix after the last learned group. A change in the
 		// SDK's item expansion must not warm the cache using a final message.

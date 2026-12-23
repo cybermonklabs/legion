@@ -120,3 +120,22 @@ func TestRequestPrefixDoesNotHideAnInvalidMessage(t *testing.T) {
 		t.Fatalf("provider received %d requests; want none", n)
 	}
 }
+
+func TestRequestPrefixKeepsOnlyTheEncodedGroup(t *testing.T) {
+	const held = `{"role":"user","content":"opening question"}`
+	body := []byte(`{"system":"` + strings.Repeat("large head ", 10000) + `","messages":[` + held + `,{"role":"assistant","content":"answer"}]}`)
+	cache := &RequestPrefix{}
+	prompt := &wirePrompt{cache: cache, field: "messages", groups: []wireGroup{{items: 1}}}
+	if _, err := prompt.apply(body); err != nil {
+		t.Fatal(err)
+	}
+	if len(cache.groups) != 1 {
+		t.Fatalf("learned %d groups, want one", len(cache.groups))
+	}
+	// Keeping a subslice would retain the entire SDK body, including repeated system
+	// and tool text, for each new group in a long turn.
+	clear(body)
+	if got := string(cache.groups[0].json); got != held {
+		t.Fatal("cached group still aliases the full SDK request body")
+	}
+}
