@@ -102,3 +102,62 @@ native_clock_inputs = repository_rule(
     implementation = _native_clock_inputs_impl,
     doc = "The fixture commit, the nested Bazel's repository cache and the Go sums of the sealed native clock test.",
 )
+
+def _native_clock_carry_resources(_os, _inputs):
+    # The carry's nested Bazel, Gazelle beside it and the carry's go commands, as the cipher
+    # shard, which runs the same carry, used them in its sizing runs.
+    return {"cpu": 4, "memory": 6112}
+
+def _native_clock_carried_impl(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".tar")
+    env = {
+        "NATIVE_CLOCK_CARRIED_OUT": out.path,
+        "PATH": ctx.executable.git.dirname + ":/usr/bin:/bin",
+        "TEST_SRCDIR": ".",
+    }
+    inputs = [ctx.attr.repository_cache.files]
+    for variable, target in [
+        ("LEGION_CARRY_BINARY", ctx.attr.legion_carry),
+        ("LEGION_TEST_BUILDIFIER", ctx.attr.buildifier),
+        ("LEGION_TEST_BUILDOZER", ctx.attr.buildozer),
+        ("NATIVE_CLOCK_BAZEL", ctx.attr.bazel),
+        ("NATIVE_CLOCK_FIXTURE", ctx.attr.fixture),
+        ("NATIVE_CLOCK_GO_MODULES", ctx.attr.modules),
+        ("NATIVE_CLOCK_GO_SDK", ctx.attr.go_sdk),
+        ("NATIVE_CLOCK_REPOSITORY_CACHE", ctx.attr.repository_cache_listing),
+    ]:
+        files = target.files.to_list()
+        if len(files) != 1:
+            fail("native_clock_carried %s: %s gives %d files, not one" % (ctx.label, target.label, len(files)))
+        env[variable] = files[0].path
+        inputs.append(target.files)
+    ctx.actions.run(
+        executable = ctx.attr.test[DefaultInfo].files_to_run,
+        arguments = ["-test.paniconexit0", "-test.run", "^TestNativeClockBuild$", "-test.v"],
+        inputs = depset(transitive = inputs),
+        tools = [ctx.attr.git[DefaultInfo].files_to_run],
+        outputs = [out],
+        env = env,
+        mnemonic = "NativeClockCarry",
+        progress_message = "Applying the native clock scenario's maps to its fixture for %{label}",
+        resource_set = _native_clock_carry_resources,
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+native_clock_carried = rule(
+    implementation = _native_clock_carried_impl,
+    attrs = {
+        "bazel": attr.label(mandatory = True, allow_single_file = True, cfg = "exec", doc = "The Bazel of the fixture's .bazelversion."),
+        "buildifier": attr.label(mandatory = True, executable = True, cfg = "exec"),
+        "buildozer": attr.label(mandatory = True, executable = True, cfg = "exec"),
+        "fixture": attr.label(mandatory = True, allow_single_file = True, doc = "@native_clock_inputs//:fixture.tar."),
+        "git": attr.label(mandatory = True, executable = True, cfg = "exec"),
+        "go_sdk": attr.label(mandatory = True, allow_single_file = True, doc = "@native_clock_inputs//:go-sdk.txt."),
+        "legion_carry": attr.label(mandatory = True, executable = True, cfg = "exec"),
+        "modules": attr.label(mandatory = True, doc = "The fixture's Go module tree (go_module_proxy, mode sums)."),
+        "repository_cache": attr.label(mandatory = True, doc = "@native_clock_inputs//:repository_cache."),
+        "repository_cache_listing": attr.label(mandatory = True, allow_single_file = True, doc = "@native_clock_inputs//:repository-cache.txt."),
+        "test": attr.label(mandatory = True, executable = True, cfg = "exec", doc = "The Go test binary that holds TestNativeClockBuild."),
+    },
+    doc = "The carried fixture (nativeClockWriteCarried): TestNativeClockBuild run as one build action, which applies the scenario's maps to the fixture with the same sealed inputs as the native clock tests and writes the trees it makes.",
+)
