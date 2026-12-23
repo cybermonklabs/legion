@@ -1815,22 +1815,9 @@ private theorem quietDrainRows (s : NativeDrain.State) (f t : TimedFleet.State) 
     (quiet : e = .tick ∨ (∃ n, e = .beginRelease n) ∨ ∃ n, e = .finishRelease n) :
     (s.afterFleet f e t).rows = s.rows := by
   funext i
-  unfold NativeDrain.State.afterFleet
-  have effects : (fun a => (NativeDrain.captureQueue s f t e i a).orElse fun _ => (s.rows i).effects a) =
-      (s.rows i).effects := by
-    funext a
-    obtain ⟨kind, id⟩ := a
-    rcases quiet with rfl | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases kind <;> rfl
-  have receipts : (fun a => if NativeDrain.captureCommit f t e i a then
-      ((s.rows i).effects a).map OpaqueModeDrain.Effect.epoch else (s.rows i).receipts a) = (s.rows i).receipts := by
-    funext a
-    obtain ⟨kind, id⟩ := a
-    rcases quiet with rfl | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases kind <;> rfl
-  change { (s.rows i) with
-    effects := fun a => (NativeDrain.captureQueue s f t e i a).orElse fun _ => (s.rows i).effects a
-    receipts := fun a => if NativeDrain.captureCommit f t e i a then
-      ((s.rows i).effects a).map OpaqueModeDrain.Effect.epoch else (s.rows i).receipts a } = s.rows i
-  rw [effects, receipts]
+  apply NativeDrain.afterFleet_other
+  rintro ⟨kind, id⟩
+  rcases quiet with rfl | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases kind <;> exact ⟨rfl, rfl⟩
 
 private theorem quietNativeRows (s : RuleRunner.State) (t : TimedFleet.State) (e : TimedFleet.Event)
     (quiet : e = .tick ∨ (∃ n, e = .beginRelease n) ∨ ∃ n, e = .finishRelease n) :
