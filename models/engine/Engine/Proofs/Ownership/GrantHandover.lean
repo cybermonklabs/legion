@@ -29,6 +29,7 @@ private theorem certifiedHandover (r : Runner Original) (n issue generation id :
   let s := r.state n
   let t := r.state (n+1)
   let old := (s.native.drain.ledger s.fleet issue).epoch - 1
+  have wrote := NativeDrain.State.handoverGrantExactly mode eligible
   obtain ⟨held, hasRow, noReceipt, noDisposition, newAddress⟩ := eligible
   have strict : old < generation := by
     have order := exit.ordered
@@ -45,7 +46,6 @@ private theorem certifiedHandover (r : Runner Original) (n issue generation id :
     rw [exit.durable.2]
     obtain ⟨_, _, _, _, _, _, pending, _⟩ := held
     exact pending
-  have wrote := NativeDrain.State.handoverGrantExactly mode eligible
   obtain ⟨x, found, epoch, exactMode⟩ := exit.reflection
   refine ⟨exit.owner, exit.label, held, exit.slots.1, exit.slots.2, congrFun exit.durable.1 id,
     reply, strict, ?_, noReceipt, noDisposition, ?_, newAddress, x, found, epoch, ?_⟩
@@ -180,7 +180,7 @@ private theorem capturesExactAddresses {s : NativeDrain.State} {f t : TimedFleet
   change (NativeDrain.captureQueue s f t e i addr).orElse (fun _ => (s.rows i).effects addr) = some effect at wrote
   cases captured : NativeDrain.captureQueue s f t e i addr with
   | none => exact known i addr effect (by simpa [captured] using wrote)
-  | some entry => exact queue i addr effect (by simpa only [captured, Option.some_orElse] using wrote)
+  | some entry => exact queue i addr effect (by rw [captured] at wrote; exact wrote)
 
 private theorem handsExactAddresses (s : NativeDrain.State) (f : TimedFleet.State)
     (issue generation : Nat) (mode : OpaqueModeDrain.Mode) (old : ExactAddresses s) :
@@ -188,7 +188,9 @@ private theorem handsExactAddresses (s : NativeDrain.State) (f : TimedFleet.Stat
   intro i ⟨kind, id⟩ effect wrote
   by_cases owns : i = issue
   · subst i
-    simp only [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, ite_eq_left (rfl : issue = issue)] at wrote
+    change (if kind = .admissionGrant generation ∧ s.canHandoverGrant f issue generation id then
+      some (⟨id, .admissionGrant generation, mode, generation⟩ : OpaqueModeDrain.Effect)
+      else (s.rows issue).effects (kind, id)) = some effect at wrote
     split at wrote
     · rename_i h
       have exactRow := Option.some.inj wrote
@@ -223,19 +225,21 @@ private theorem attachedExactAddresses (s : RuleRunner.NativeState) (f : TimedFl
     suffices rows : ExactAddresses (s.drain.switchAttachedGrants f i mode e) by split <;> exact rows
     cases e <;> first | exact old | exact handsExactAddresses _ _ _ _ _ old
     case abortSwitch =>
-      unfold NativeDrain.State.switchAttachedGrants
-      split <;> first | exact old | exact handsExactAddresses _ _ _ _ _ old
+      cases h : mode.phase <;>
+        simp only [NativeDrain.State.switchAttachedGrants, h] <;>
+        first | exact old | exact handsExactAddresses _ _ _ _ _ old
   · exact old
 
 private theorem fleetExactAddresses {rules : Rules} {s : RuleRunner.State} {t : TimedFleet.State} {e}
     (guard : rules.permitsDrainFleet s e t) (old : ExactAddresses s.native.drain) :
     ExactAddresses (s.native.captureFleet s.fleet e t).drain := by
   cases config : s.native.limits with
-  | none => simpa only [RuleRunner.NativeState.captureFleet, config] using old
+  | none => simpa [RuleRunner.NativeState.captureFleet, config] using old
   | some limits =>
     have exactGuard : s.native.drain.permitsFleet s.fleet e t rules.mode := by
       simpa only [RuleRunner.Rules.permitsDrainFleet, config] using guard
-    exact capturesExactAddresses old (fun i addr e q => (exactGuard.2.1 i addr e q).1)
+    simpa [RuleRunner.NativeState.captureFleet, config] using
+      (capturesExactAddresses old (fun i addr effect q => (exactGuard.2.1 i addr effect q).1))
 
 private theorem gapExactAddresses {rules : Rules} {s : RuleRunner.State} {t : TimedFleet.State} {e}
     (guard : rules.permitsDrainGap s e t) (old : ExactAddresses s.native.drain) :
@@ -249,7 +253,7 @@ private theorem gapExactAddresses {rules : Rules} {s : RuleRunner.State} {t : Ti
         simpa only [RuleRunner.Rules.permitsDrainGap, RuleRunner.Rules.permitsDrainFleet, configured] using guard
       simpa only [RuleRunner.NativeState.captureGap, configured] using fleetExactAddresses ready old
   | _ =>
-    cases configured : s.native.limits <;> exact old
+    cases configured : s.native.limits <;> simpa [RuleRunner.NativeState.captureGap, configured] using old
 
 private theorem stepExactAddresses {rules : Rules} {s t : RuleRunner.State} {p e}
     (move : RuleRunner.Step rules s p e t) (old : ExactAddresses s.native.drain) :

@@ -403,7 +403,8 @@ private theorem handoverKeepsOrdinary (s : NativeDrain.State) (f : TimedFleet.St
   intro addr d ordinary found
   by_cases same : i = issue
   · subst i
-    simp only [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, ite_eq_left (rfl : issue = issue)] at found
+    change (if addr = s.oldGrantAddr f issue addr.2 ∧ s.canHandoverGrant f issue generation addr.2 then
+      some (.grantHandedOver generation) else (s.rows issue).dispositions addr) = some d at found
     split at found
     · exact (ordinary generation (Option.some.inj found).symm).elim
     · exact found
@@ -417,10 +418,11 @@ private theorem attachedDispositions (s : RuleRunner.NativeState) (f : TimedFlee
   · unfold NativeDrain.State.followAttached
     suffices stable : KeepsOrdinary s.drain (s.drain.switchAttachedGrants f issue mode event) i by
       split <;> exact stable
-    cases event <;> first | exact ordinaryFrame rfl | exact handoverKeepsOrdinary _ _ _ _ _ _
+    cases event <;> simp only [NativeDrain.State.switchAttachedGrants] <;>
+      try exact ordinaryFrame rfl <;> try exact handoverKeepsOrdinary _ _ _ _ _ _
     case abortSwitch =>
-      unfold NativeDrain.State.switchAttachedGrants
-      split <;> first | exact ordinaryFrame rfl | exact handoverKeepsOrdinary _ _ _ _ _ _
+      cases h : mode.phase <;> simp only [h] <;>
+        first | exact ordinaryFrame rfl | exact handoverKeepsOrdinary _ _ _ _ _ _
   · exact ordinaryFrame rfl
 
 private theorem drainDispositions {rules : Rules} {s t : RuleRunner.State} {p e}
