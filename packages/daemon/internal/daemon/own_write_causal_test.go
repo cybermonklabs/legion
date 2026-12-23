@@ -130,6 +130,9 @@ type causalRig struct {
 	architect supervise.Claim
 	store     *causalStore
 	rootSeq   int64
+	handler   http.Handler
+	grantIDs  map[claim.Role]string
+	closedSeq int64
 }
 
 func newCausalFixture(t *testing.T) *causalRig {
@@ -138,6 +141,18 @@ func newCausalFixture(t *testing.T) *causalRig {
 	shared := newCausalStore(t)
 	r := newCausalRigOn(t, d, client, rootSeq, shared.pool)
 	r.store = shared
+	r.seed(t)
+	shared.saveSeed(t)
+	r.grants = credential.New(r.clock)
+	r.grantIDs = map[claim.Role]string{}
+	r.handler = api.NewServer("127.0.0.1", 0, api.Options{
+		Project: mnwToken, DispatchProject: mnwProject, Steps: config.DesignGateRootIssues.Steps(),
+		Supervisor: r.sup, Grants: r.grants, Pool: r.pool, Record: r.records, Handlers: r.handlers,
+		Dispatch: causalRequestDispatch{Client: client}, Log: quietLogger(),
+		PrepareRepository: func(ctx context.Context, fact intake.DispatchIssue) (intake.DispatchIssue, error) {
+			return r.prepareCausalRoute(ctx, ctx.Value(causalRequestKey{}).(*causalRouteCall), fact)
+		},
+	}).Handler
 	return r
 }
 
@@ -169,13 +184,14 @@ func newCausalRigOn(t *testing.T, d *mnwDispatch, client *dispatch.HTTPClient, r
 
 func (r *causalRig) reset(t *testing.T) {
 	t.Helper()
-	r.store.reset(t)
 	r.facts = 0
 	r.seen.mu.Lock()
 	clear(r.seen.recorded)
 	r.seen.recorded = r.seen.recorded[:0]
 	r.seen.mu.Unlock()
-	r.seed(t)
+	r.mnwRig.t, r.d.t = t, t
+	r.closedSeq = r.closeChild(t)
+	r.store.reset(t, r.closedSeq)
 }
 
 func (r *causalRig) seed(t *testing.T) {
@@ -183,6 +199,18 @@ func (r *causalRig) seed(t *testing.T) {
 	r.mnwRig.t = t
 	r.d.t = t
 	r.grants = credential.New(nil)
+	closedSeq := r.closeChild(t)
+	r.liveTree(r.rootSeq, closedSeq)
+	r.transact(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := r.records.PutMergeSnapshot(ctx, tx, mnwChild, record.Merge{Number: 43, Head: strings.Repeat("1", 40),
+			SHA: strings.Repeat("2", 40), Base: "main", Repo: liveRepo, MergedAt: r.clock().Add(-time.Hour)})
+		return err
+	})
+	seedSessionClaim(t, r.pool, string(r.owner), mnwToken, mnwRoot, mnwRoot, "ses-causal-owner")
+}
+
+func (r *causalRig) closeChild(t *testing.T) int64 {
+	t.Helper()
 	shown, err := r.client.IssueRow(t.Context(), mnwChild)
 	if err != nil {
 		t.Fatalf("read the child before the schedule: %v", err)
@@ -191,13 +219,56 @@ func (r *causalRig) seed(t *testing.T) {
 	if shown.Status != record.DoneStatus {
 		closedSeq = r.d.patch(mnwChild, map[string]any{"status": record.DoneStatus})
 	}
-	r.liveTree(r.rootSeq, closedSeq)
-	r.transact(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.records.PutMergeSnapshot(ctx, tx, mnwChild, record.Merge{Number: 43, Head: strings.Repeat("1", 40),
-			SHA: strings.Repeat("2", 40), Base: "main", Repo: liveRepo, MergedAt: r.clock().Add(-time.Hour)})
-		return err
-	})
-	seedSessionClaim(t, r.pool, string(r.owner), mnwToken, mnwRoot, mnwRoot, "ses-causal-owner")
+	return closedSeq
+}
+
+type causalRequestKey struct{}
+
+type causalRequestDispatch struct{ dispatch.Client }
+
+func (d causalRequestDispatch) SetStatusAtKeyed(ctx context.Context, reading dispatch.Issue, status, key string) (dispatch.Issue, error) {
+	return ctx.Value(causalRequestKey{}).(*causalRouteCall).remote.SetStatusAtKeyed(ctx, reading, status, key)
+}
+
+func (r *causalRig) prepareCausalRoute(ctx context.Context, call *causalRouteCall, fact intake.DispatchIssue) (intake.DispatchIssue, error) {
+	call.milestones <- causalRouteStop{fact: &fact}
+	select {
+	case <-call.release:
+		call.stopMu.Lock()
+		defer call.stopMu.Unlock()
+		if call.stopped {
+			return fact, errCausalScheduleEnded
+		}
+		return r.w.prepareObserved(ctx, fact)
+	case <-ctx.Done():
+		return fact, ctx.Err()
+	}
+}
+
+func (r *causalRig) grantID(t *testing.T, role claim.Role) string {
+	t.Helper()
+	if id := r.grantIDs[role]; id != "" {
+		return id
+	}
+	var grant credential.Grant
+	var err error
+	switch role {
+	case record.RequesterPerson:
+		grant, err = r.grants.MintOperatorController(1)
+	case claim.RoleController:
+		grant, err = r.grants.MintController("ses-causal-controller", 1)
+	case claim.RoleArchitect:
+		grant, err = r.grants.Mint(r.architect)
+	default:
+		t.Fatalf("no status route for asker %s", role)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.grantIDs != nil {
+		r.grantIDs[role] = grant.ID
+	}
+	return grant.ID
 }
 
 // consumerApply applies fact as the Dispatch consumer does: the daemon's preparation of it
@@ -223,51 +294,39 @@ func (r *causalRig) consumerApply(t *testing.T, fact intake.DispatchIssue) {
 // standing row's key again: one operation, never a second request.
 func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome causalWriteOutcome) *causalRouteCall {
 	t.Helper()
-	reading, err := r.client.IssueRow(r.ctx, mnwChild)
-	if err != nil {
-		t.Fatal(err)
+	return r.beginCausalRouteAt(t, role, outcome, 0, true)
+}
+
+func (r *causalRig) beginCausalRouteAt(t *testing.T, role claim.Role, outcome causalWriteOutcome, seq int64, readPhase bool) *causalRouteCall {
+	t.Helper()
+	if seq == 0 {
+		reading, err := r.client.IssueRow(r.ctx, mnwChild)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq = reading.LastSeq
 	}
 	call := &causalRouteCall{remote: &causalWriteDispatch{Client: r.client, outcome: outcome},
 		milestones: make(chan causalRouteStop, 2), done: make(chan *httptest.ResponseRecorder, 1), release: make(chan struct{}),
-		readingSeq: reading.LastSeq, closedAtCall: r.issue(mnwChild).Phase == phase.Done}
-	var grant credential.Grant
+		readingSeq: seq, closedAtCall: readPhase && r.issue(mnwChild).Phase == phase.Done}
 	path := "/legion/v1/issues/status"
-	fields := map[string]any{"issue": mnwChild, "status": "todo", "expectedSequence": reading.LastSeq}
-	switch role {
-	case record.RequesterPerson:
-		grant, err = r.grants.MintOperatorController(1)
-	case claim.RoleController:
-		grant, err = r.grants.MintController("ses-causal-controller", 1)
-	case claim.RoleArchitect:
-		grant, err = r.grants.Mint(r.architect)
+	fields := map[string]any{"issue": mnwChild, "status": "todo", "expectedSequence": seq}
+	if role == claim.RoleArchitect {
 		// rerun_child reads the child from Dispatch itself and takes only the grant and the issue.
 		path = "/legion/v1/children/rerun"
 		fields = map[string]any{"issue": mnwChild}
-	default:
-		t.Fatalf("no status route for asker %s", role)
 	}
-	if err != nil {
-		t.Fatal(err)
+	handler := r.handler
+	if handler == nil {
+		handler = api.NewServer("127.0.0.1", 0, api.Options{Project: mnwToken, DispatchProject: mnwProject,
+			Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Grants: r.grants, Pool: r.pool, Record: r.records,
+			Handlers: r.handlers, Dispatch: call.remote, Log: quietLogger(),
+			PrepareRepository: func(ctx context.Context, fact intake.DispatchIssue) (intake.DispatchIssue, error) {
+				return r.prepareCausalRoute(ctx, call, fact)
+			},
+		}).Handler
 	}
-	handler := api.NewServer("127.0.0.1", 0, api.Options{Project: mnwToken, DispatchProject: mnwProject,
-		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Grants: r.grants, Pool: r.pool, Record: r.records,
-		Handlers: r.handlers, Dispatch: call.remote, Log: quietLogger(),
-		PrepareRepository: func(ctx context.Context, fact intake.DispatchIssue) (intake.DispatchIssue, error) {
-			call.milestones <- causalRouteStop{fact: &fact}
-			select {
-			case <-call.release:
-				call.stopMu.Lock()
-				defer call.stopMu.Unlock()
-				if call.stopped {
-					return fact, errCausalScheduleEnded
-				}
-				return r.w.prepareObserved(ctx, fact)
-			case <-ctx.Done():
-				return fact, ctx.Err()
-			}
-		},
-	}).Handler
-	fields["grantId"] = grant.ID
+	fields["grantId"] = r.grantID(t, role)
 	body, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)
@@ -275,7 +334,8 @@ func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome caus
 	start := func() {
 		go func() {
 			answer := httptest.NewRecorder()
-			handler.ServeHTTP(answer, httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewReader(body)))
+			ctx := context.WithValue(t.Context(), causalRequestKey{}, call)
+			handler.ServeHTTP(answer, httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body)))
 			call.milestones <- causalRouteStop{answer: answer}
 			call.done <- answer
 		}()
@@ -326,8 +386,8 @@ func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome caus
 			t.Fatalf("the lost-answer route = %d %s, want 502", stopped.answer.Code, stopped.answer.Body)
 		}
 	}
-	events := issueFactsOf(loggedEventsAfter(t, r.client, mnwChild, reading.LastSeq))
-	if call.remote.written.LastSeq <= reading.LastSeq {
+	events := issueFactsOf(loggedEventsAfter(t, r.client, mnwChild, seq))
+	if call.remote.written.LastSeq <= seq {
 		if len(events) != 0 || call.own != nil && call.remote.err != nil {
 			t.Fatalf("a request Dispatch committed nothing of produced the status events %+v or an own fact %+v", events, call.own)
 		}
@@ -409,7 +469,7 @@ func (causalEchoRetry) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Resul
 // caller's loop over pending explores every legal order once. It answers the requests and the
 // steps the schedule took.
 func (r *causalRig) runCausalSchedule(t *testing.T, askers [2]claim.Role, outcomes [2]causalWriteOutcome, prefix []causalRouteAction,
-	pending *[][]causalRouteAction) ([2]*causalRouteCall, []causalRouteAction) {
+	pending *[][]causalRouteAction, readPhase bool) ([2]*causalRouteCall, []causalRouteAction) {
 	t.Helper()
 	var calls [2]*causalRouteCall
 	var trace []causalRouteAction
@@ -434,7 +494,11 @@ func (r *causalRig) runCausalSchedule(t *testing.T, askers [2]claim.Role, outcom
 		call := calls[action.write]
 		switch action.kind {
 		case "write":
-			calls[action.write] = r.beginCausalRoute(t, askers[action.write], outcomes[action.write])
+			seq := int64(0)
+			if action.write == 0 {
+				seq = r.closedSeq
+			}
+			calls[action.write] = r.beginCausalRouteAt(t, askers[action.write], outcomes[action.write], seq, readPhase)
 		case "own":
 			call.releaseOnce.Do(func() { close(call.release) })
 			answer := testwait.Receive(t, "the status route's own fact and HTTP answer", call.done)
@@ -578,7 +642,7 @@ func TestAscendingStatusWritesKeepTheEarlierPersonsRequest(t *testing.T) {
 		cases++
 		t.Run(fmt.Sprintf("schedule-%d-%v", cases, prefix), func(t *testing.T) {
 			r.reset(t)
-			calls, trace := r.runCausalSchedule(t, askers, [2]causalWriteOutcome{causalLanded, causalLanded}, prefix, &pending)
+			calls, trace := r.runCausalSchedule(t, askers, [2]causalWriteOutcome{causalLanded, causalLanded}, prefix, &pending, true)
 			for i, call := range calls {
 				if call == nil || call.request == nil || call.own == nil || call.echo == nil || !call.closedAtCall {
 					t.Fatalf("trace %v: write %d did not commit from the closed record with its own fact held: %+v", trace, i+1, call)
@@ -595,13 +659,6 @@ func TestAscendingStatusWritesKeepTheEarlierPersonsRequest(t *testing.T) {
 	}
 }
 
-// causalStore is a store a matrix's schedules run on in turn: the tables a fresh migration leaves
-// empty, which each schedule's reset empties again, and every other table's rows, which no
-// schedule may change. held is one query that names (by its place in empty) each empty table a
-// schedule wrote: one that holds a row now, or whose own sequence (sequences, of the table at the
-// same place in owners) a row drew from, though the row may be gone. No schedule writes two empty
-// tables one of which names the other by a foreign key, so reset deletes in empty's order; one that
-// did would fail its reset on that key, by name.
 type causalStore struct {
 	pool      *store.Pool
 	empty     []string
@@ -609,6 +666,8 @@ type causalStore struct {
 	held      string
 	sequences []string
 	owners    []int32
+	restore   string
+	resetSeqs string
 }
 
 func newCausalStore(t *testing.T) *causalStore {
@@ -673,6 +732,15 @@ func newCausalStore(t *testing.T) *causalStore {
 	s.held = `select n from (values ` + strings.Join(held, ", ") + `) as held(n, wrote) where wrote
 		union select own.n from unnest($1::text[], $2::int[]) as own(seq, n)
 		join pg_sequences s on s.schemaname = current_schema() and s.sequencename = own.seq where s.last_value is not null`
+	if len(s.sequences) != 0 {
+		literals := make([]string, len(s.sequences))
+		for i, sequence := range s.sequences {
+			literals[i] = "'" + strings.ReplaceAll(sequence, "'", "''") + "'"
+		}
+		s.resetSeqs = `select setval(format('%I.%I', schemaname, sequencename)::regclass, start_value, false)
+			from pg_sequences where schemaname = current_schema() and last_value is not null
+			and sequencename in (` + strings.Join(literals, ", ") + ");\n"
+	}
 	return s
 }
 
@@ -685,17 +753,94 @@ func (s *causalStore) count(t *testing.T, table string) int64 {
 	return count
 }
 
-// reset empties every table the migration left empty, with its sequences, once the schedule before
-// has ended and its cleanups have run, and fails where a schedule changed a table the migration
-// filled. Only the empty tables the schedule wrote (held) hold a row or a drawn sequence: reset
-// deletes their rows, in empty's order and in one transaction, and restarts each drawn sequence at
-// its start. The restart is what lets held see only the tables the next schedule writes (a drawn
-// sequence marks its table as written until it restarts), and gives each schedule's rows the ids a
-// fresh store gives them; no assertion reads an id. Every other empty table holds no row and its
-// sequence stands where the migration left it. It truncates nothing: a truncate gives each table,
-// its indexes and every table whose foreign key names it new files, which every connection of the
-// pool then reads again, and that cost each schedule more than its own steps.
-func (s *causalStore) reset(t *testing.T) {
+func (s *causalStore) saveSeed(t *testing.T) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := s.pool.Exec(ctx, `create schema causal_seed`); err != nil {
+		t.Fatalf("create a schema for the fixture's starting rows: %v", err)
+	}
+	var restore strings.Builder
+	tables := s.writtenTables(t)
+	if len(tables) == 0 {
+		t.Fatal("the initial fixture wrote no rows")
+	}
+	for _, i := range s.seedOrder(t, tables) {
+		table := s.empty[i]
+		var columns string
+		if err := s.pool.QueryRow(ctx, `select string_agg(quote_ident(attname), ', ' order by attnum)
+			from pg_attribute where attrelid = to_regclass($1) and attnum > 0 and not attisdropped and attgenerated = ''`, table).Scan(&columns); err != nil {
+			t.Fatalf("find the writable columns of %s: %v", table, err)
+		}
+		if _, err := s.pool.Exec(ctx, fmt.Sprintf("create table causal_seed.%s as select %s from %s", table, columns, table)); err != nil {
+			t.Fatalf("save the starting rows of %s: %v", table, err)
+		}
+		fmt.Fprintf(&restore, "insert into %s (%s) overriding system value select %s from causal_seed.%s;\n", table, columns, columns, table)
+	}
+	rows, err := s.pool.Query(ctx, `select format('select setval(%L::regclass, %s, true);', format('%I.%I', schemaname, sequencename), last_value)
+		from pg_sequences where schemaname = current_schema() and sequencename = any($1) and last_value is not null`, s.sequences)
+	if err != nil {
+		t.Fatalf("read the fixture's starting sequence values: %v", err)
+	}
+	sequences, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the fixture's starting sequence values: %v", err)
+	}
+	for _, seq := range sequences {
+		restore.WriteString(seq)
+		restore.WriteByte('\n')
+	}
+	s.restore = restore.String()
+}
+
+func (s *causalStore) seedOrder(t *testing.T, tables []int32) []int32 {
+	t.Helper()
+	rows, err := s.pool.Query(t.Context(), `select child.relname, parent.relname
+		from pg_constraint fk join pg_class child on child.oid = fk.conrelid
+		join pg_class parent on parent.oid = fk.confrelid and parent.relnamespace = child.relnamespace
+		where fk.contype = 'f' and child.oid <> parent.oid and child.relnamespace = current_schema()::regnamespace`)
+	if err != nil {
+		t.Fatalf("read the fixture's foreign keys: %v", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Child, Parent string }])
+	if err != nil {
+		t.Fatalf("read the fixture's foreign keys: %v", err)
+	}
+	at := make(map[string]int32, len(tables))
+	for _, i := range tables {
+		at[s.empty[i]] = i
+	}
+	parents := make(map[int32][]int32)
+	for _, key := range keys {
+		child, hasChild := at[pgx.Identifier{key.Child}.Sanitize()]
+		parent, hasParent := at[pgx.Identifier{key.Parent}.Sanitize()]
+		if hasChild && hasParent {
+			parents[child] = append(parents[child], parent)
+		}
+	}
+	var ordered []int32
+	visited := make(map[int32]bool, len(tables))
+	var visit func(int32)
+	visit = func(i int32) {
+		if finished, entered := visited[i]; entered {
+			if !finished {
+				t.Fatalf("the fixture's foreign keys cycle through %s", s.empty[i])
+			}
+			return
+		}
+		visited[i] = false
+		for _, parent := range parents[i] {
+			visit(parent)
+		}
+		visited[i] = true
+		ordered = append(ordered, i)
+	}
+	for _, i := range tables {
+		visit(i)
+	}
+	return ordered
+}
+
+func (s *causalStore) writtenTables(t *testing.T) []int32 {
 	t.Helper()
 	rows, err := s.pool.Query(t.Context(), s.held, s.sequences, s.owners)
 	if err != nil {
@@ -705,20 +850,21 @@ func (s *causalStore) reset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("find the tables the schedule before wrote: %v", err)
 	}
-	if len(written) != 0 {
-		slices.Sort(written)
-		var deletes strings.Builder
-		for _, at := range written {
-			deletes.WriteString("delete from " + s.empty[at] + ";\n")
-		}
-		// With no arguments, Exec sends the deletes as one simple query, which runs in one transaction.
-		if _, err := s.pool.Exec(t.Context(), deletes.String()); err != nil {
-			t.Fatalf("empty the store's tables between schedules: %v", err)
-		}
-		if _, err := s.pool.Exec(t.Context(), `select setval(format('%I.%I', schemaname, sequencename)::regclass, start_value, false)
-			from pg_sequences where schemaname = current_schema() and sequencename = any($1) and last_value is not null`, s.sequences); err != nil {
-			t.Fatalf("restart the store's sequences between schedules: %v", err)
-		}
+	slices.Sort(written)
+	return written
+}
+
+func (s *causalStore) reset(t *testing.T, seq int64) {
+	t.Helper()
+	var restore strings.Builder
+	for _, at := range s.writtenTables(t) {
+		restore.WriteString("delete from " + s.empty[at] + ";\n")
+	}
+	restore.WriteString(s.resetSeqs)
+	restore.WriteString(s.restore)
+	fmt.Fprintf(&restore, "update issues set last_dispatch_seq = %d where key = '%s';", seq, mnwChild)
+	if tag, err := s.pool.Exec(t.Context(), restore.String()); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("restore the store's starting rows and sequences: updated %d child rows, %v", tag.RowsAffected(), err)
 	}
 	for table, want := range s.seeded {
 		if got := s.count(t, table); got != want {
@@ -756,6 +902,9 @@ func TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest(t *testing.T) {
 					if second == claim.RoleArchitect {
 						size = 1
 					}
+					if first == record.RequesterPerson {
+						size++
+					}
 					fixtures := make(chan *causalRig, size)
 					for range size {
 						fixtures <- newCausalFixture(t)
@@ -775,7 +924,7 @@ func TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest(t *testing.T) {
 										r := <-fixtures
 										t.Cleanup(func() { fixtures <- r })
 										r.reset(t)
-										calls, trace := r.runCausalSchedule(t, askers, outcomes, prefix, &pending)
+										calls, trace := r.runCausalSchedule(t, askers, outcomes, prefix, &pending, false)
 										t.Logf("trace %v", trace)
 										r.assertCausalRequests(t, calls, trace)
 									})
