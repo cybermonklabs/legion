@@ -31,7 +31,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"CHECK_STATES_UNSETTLED, the refusal of a release whose test handoff waits for them. No handoff stores "+
 			"or answers check_states_serial. Answers 201 "+
 			"and appends handoff.recorded, "+
-			"which never carries the body. 404 ISSUE_NOT_FOUND.", contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax),
+			"which never carries the body, only the body's waits_for where that is a non-empty list of texts. "+
+			"404 ISSUE_NOT_FOUND.", contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax),
 		Handler:  s.createIssueHandoffV2,
 		Resource: "handoffs", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: createHandoffV2Input{}},
