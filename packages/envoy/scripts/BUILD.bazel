@@ -43,6 +43,7 @@ _RECIPE_SHARDS = 4
             "//packages/envoy/internal/dispatch/causepaths:paths.json",
             "//packages/envoy/internal/dispatch/docs:testhooks.go",
             "//packages/envoy/internal/dispatch/longtx:testdata/cloud-logging-export.json",
+            "//packages/envoy/internal/dispatch/outbox:reads_envoy_scripts",
             "//packages/envoy/loadtest:reads_envoy_scripts",
             "//scripts/e2e/lib:reads_envoy_scripts",
         ],

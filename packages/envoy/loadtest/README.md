@@ -6745,34 +6745,42 @@ into the evidence directory and is removed with the work directory.
 
 The delivery sites register their own sessions and issue-topic interests at the real listener.
 They create a comment mentioning that session or a message targeting it through the auxiliary
-Dispatch, and wait for attempt 1 to settle. A Retry then reaches `claimCommentDeliveryAttempt`
-or `recordPendingMessageDelivery`; a reply from that session reaches `answerCommentDelivery`
-or `answerMessageDelivery`. Each holds `issue:<key>`. The settled Retry answer, or the event
-written by the replying session, proves completion.
+Dispatch, which boots with NATS, and wait for attempt 1 to settle. At the head no request sends:
+a write commits its attempt's delivery intent, and the relay of the server whose outbox holds the
+publisher hold sends and settles it. The auxiliary server's NATS keeps the intake server stopped,
+so its outbox holds the hold and its relay runs under its boot. A Retry then reaches
+`claimCommentDeliveryAttempt` or `recordPendingMessageDelivery`; a reply from that session reaches
+`answerCommentDelivery` or `answerMessageDelivery`. Each holds `issue:<key>`. A Retry's request
+answers its attempt as the relay left it within a second (`awaitRelayOutcome`), so its proof reads
+the attempt's row until the relay settled it; the event written by the replying session proves a
+reply.
 
-For `settleDeliveryAttempt` and `completeSubscriptionRemoval`, the request first commits an
-owner-locked write. The proxy pauses its subsequent `POST /v1/messages/send` or
-`POST /v1/interests/unsubscribe`. Once that call arrives, the holder takes the issue's owner
-lock and the proxy forwards the call to the real listener. The next transaction waits on the
-holder. The proof's event and tuple watermarks are read again at the pause, so the first
-transaction cannot satisfy that proof. The holder keeps the lock 8 s after the waiter appears,
-as for every other site. The proxy pauses only while the holder takes its lock, not for those
-8 s; it does not extend Dispatch's 5 s listener-call window.
+For the relay's settle (`settleRelayIntent`; at the base the Retry's own `settleDeliveryAttempt`)
+and `completeSubscriptionRemoval`, the work first commits an owner-locked write. The proxy pauses
+the subsequent `POST /v1/messages/send` or `POST /v1/interests/unsubscribe`. Once that call
+arrives, the holder takes the issue's owner lock and the proxy forwards the call to the real
+listener. The next transaction waits on the holder. The proof's event and tuple watermarks are
+read again at the pause, so the first transaction cannot satisfy that proof. The holder keeps the
+lock 8 s after the waiter appears, as for every other site. The proxy pauses only while the holder
+takes its lock, not for those 8 s; it does not extend Dispatch's 5 s listener-call window. A call
+the relay makes comes after the request committed, so it may come after the request answered
+(`SiteGate.detached`).
 
 Five more delivery sites drive the writers of a comment list's rows that took no owner lock and,
 at the base, waited at their commit for the list's watermark row (`comment_watermarks`, raised by
-the deferred watermark triggers) inside their transaction; the head takes the list owner's lock
-before `BEGIN` (`writeHoldingCommentOwners`). Each holder (`watermark-row`) holds, in one
-transaction, the issue's owner lock and then its watermark row `for update`, so the base's writer
-runs its update and waits on the row at its commit, and the head's queues on `owner_lock_hold`
-outside any transaction and writes after the release in another virtualtransaction. Other
-callers wait in that hold on the same statement, so at the head the writer is told by its name
-alone: under the server's test hooks every wait of its hold, and its transaction from its first
-statement, carry an application name of its own, `<writer>:<boot>:<seq>` (`store.TestHookName`).
-The writer is the server's prefix, spelled as `api/comment_delivery.go` spells it:
-`dispatch-comment-resolution`, `dispatch-comment-role-wait`, `dispatch-comment-refresh`,
-`dispatch-comment-release`, `dispatch-comment-claim-queued`, or `dispatch-comment-claim-hold` for
-`holdCommentDeliveryClaim`. The recipe lists every writer prefix it reads in one place
+the deferred watermark triggers) inside their transaction; the head's relay and outbox take the
+list owner's lock and the list's rows before `BEGIN` (`writeHoldingCommentOwners`,
+`store.Pool.RunHolding`). Each holder (`watermark-row`) holds, in one transaction, the issue's
+owner lock and then its watermark row `for update`, so the base's writer runs its update and waits
+on the row at its commit, and the head's queues on `owner_lock_hold` outside any transaction and
+writes after the release in another virtualtransaction. Other callers wait in that hold on the
+same statement, so at the head the writer is told by its name alone: under the server's test
+hooks every wait of its hold, and its transaction from its first statement, carry an application
+name of its own, `<writer>:<boot>:<seq>` (`store.TestHookName`). The writer is the server's
+prefix, spelled as `api/comment_delivery.go` and `outbox/intents_claims.go` spell it: the relay's
+`dispatch-relay-claim`, `dispatch-relay-prepare`, `dispatch-relay-resolution`,
+`dispatch-relay-undo` and `dispatch-relay-settle`, and the outbox's `dispatch-relay-renewal` and
+`dispatch-relay-adoption`. The recipe lists every writer prefix it reads in one place
 (`SERVER_WRITER_PREFIXES`, with the issue patch's and the settlement's), and a test refuses a
 name that is not there or that the server's Go source spells another way. The boot is the id the
 recipe gives each boot it makes under the hooks (`DISPATCH_TEST_BOOT_ID`). The seq is a number new
@@ -6784,106 +6792,88 @@ toward the moved wait's control (seen past 5 s, confirmed by R3) and takes its p
 waiter on the same hold, the same writer in another boot among them (the intake's beside the
 auxiliary server's), is listed apart (`other_waiting_transactions`), keeps the path its own
 statements give it and pairs with nothing. The base names no writer, so there it is told by what
-it runs while it waits (31c9b42d): each parked lane's writer by its own update (the three parked
-sites below), and
-`delivery-attempt-row`'s Retry by its resolution's update of the held attempt row. Every other
-Retry (`recordCommentDeliveryResolution`, `holdCommentDeliveryClaim`, `awaitMentionRoleHolder`)
-updates the attempt in a transaction of its own, whose COMMIT waits on the watermark row in its
-deferred upsert, and pg_stat_activity then shows `COMMIT`, as any committing transaction does; so
-on those four sites a waiter in a COMMIT is the writer only where its transaction wrote the
-site's delivery, by its backend and virtualtransaction, as the capture records once that commit
-lands. Each wait pairs by the backend that waited, never by the first later write of the issue
-nor by another backend's write, since each writer waits and writes on one session (at the base
-in its one transaction, at the head in `store.Pool.RunHolding`, whose owner wait and
-transaction run on the connection it acquired): a
-wait on the row with that backend's write of the row and, in the same transaction, of the site's
-own delivery attempt (its comment and target, from the row capture's `comment_deliveries` rows);
-a wait on the owner key with that backend's write of the delivery. At the head that write must
-carry the wait's whole name, so it is the same call's, in a later virtualtransaction of the
-backend. A later call of the same writer on a pooled session carries another seq, so a call that
-ended with nothing written pairs with no later call's write, whatever ran between them. A
-writer's request with no such write, none at all, another backend's write of the delivery before
-the waiting call's own, or a reach that is not the writer or has no pair leaves the drive without
-a verdict.
-`delivery-resolution` holds a mention's Retry at its lookup of the session
-(`GET /v1/registry/<session>`), after its claim, so `recordCommentDeliveryResolution` is the first
+it runs while it waits (31c9b42d): `delivery-attempt-row`'s Retry by its resolution's update of
+the held attempt row. Every other Retry (`recordCommentDeliveryResolution`,
+`holdCommentDeliveryClaim`) updates the attempt in a transaction of its own, whose COMMIT waits on
+the watermark row in its deferred upsert, and pg_stat_activity then shows `COMMIT`, as any
+committing transaction does; so on those three sites a waiter in a COMMIT is the writer only
+where its transaction wrote the site's delivery, by its backend and virtualtransaction, as the
+capture records once that commit lands. Each wait pairs by the backend that waited, never by the
+first later write of the issue nor by another backend's write, since each writer waits and writes
+on one session (at the base in its one transaction, at the head in `store.Pool.RunHolding`, whose
+owner wait and transaction run on the connection it acquired): a wait on the row with that
+backend's write of the row and, in the same transaction, of the site's own delivery attempt (its
+comment and target, from the row capture's `comment_deliveries` rows); a wait on the owner key
+with that backend's write of the delivery. At the head that write must carry the wait's whole
+name, so it is the same call's, in a later virtualtransaction of the backend. A later call of the
+same writer on a pooled session carries another seq, so a call that ended with nothing written
+pairs with no later call's write, whatever ran between them. A writer's request with no such
+write, none at all, another backend's write of the delivery before the waiting call's own, or a
+reach that is not the writer or has no pair leaves the drive without a verdict.
+`delivery-resolution` holds a mention's Retry at the relay's lookup of the session
+(`GET /v1/registry/<session>`), after its claim, so `recordCommentIntentResolution` is the first
 write to reach the hold; it completes once the Retry's attempt records its session.
-`mention-role-wait` holds the Retry's `POST /v1/messages/send` and answers it as the listener
-answers a marked send that kept nothing (404, `role_not_kept`), so `awaitMentionRoleHolder` gives
-the claim back; it completes once that attempt is pending and unclaimed. Three sites park a
-mention's send behind an earlier comment's event that nothing publishes. The copy rule waits only
-in a process whose outbox publishes (`Deps.OutboxPublishes`, on beside NATS), so the auxiliary
-server runs with NATS; the recipe holds the outbox's publisher hold (`dispatch-outbox`, a
-`duty_holds` row, taken while that server is stopped and renewed every second for 6 s, each one
-statement with no transaction open), so the server's outbox stands by, and the intake server is
-stopped and kept out of the site's wave. A renewal or the release that finds the row gone,
-another's or lapsed fails the site, and the record keeps the hold's span and renewals. Every boot
-the recipe makes with NATS can read the copy rule (the mention sender where its outbox publishes,
-and the outbox's fallback copies): the auxiliary server, the intake server, outbox-settle-abandoned's
-boot and the merge window's boots. The measured server is none of them: it boots with
-`BASELINE_NATS_URL` empty, a run that inherits one is refused, and the lock-wait phase admits no
-site unless the server's own `/healthz` reports `nats` null and `outbox_publisher` false, which
-`lock-waits.json` records. Each copy-rule boot's pool takes an `application_name` of its own
-from `PGAPPNAME` (`short-transactions-aux`, `-intake`, `-abandoned`, `-window`). A boot database
-URL that sets `application_name` wins over it, as libpq and pgx read the URL, so each such boot
-fails, and is stopped, unless its outbox's LISTEN connection, which every process with NATS holds
-for its life outside any pool, shows its own name once it listens; the recipe reads no DSN
-grammar of its own for this. Before the probe, setup stops the
-intake and the auxiliary server and waits up to 10 s for every one of those names' stopped
-backends to end, since a backend outlives its client until its statement ends and
-`pg_stat_statements` counts a copy-rule read only then. A backend in a writer's named wait or
-transaction, or in a settlement, shows a test-hook name for as long as it lasts, so the intake's
-and the auxiliary server's backends are also those whose test-hook name carries the boot's id,
-whether or not a read ever saw them under the boot's name, and those the recipe read under
-either, by pid and backend start, every second while it ran and once more as it stopped; a
-failed read of that record ends the setup. It
-terminates those left and waits 5 s more, and one still standing ends the setup at once, the
-record keeping each drain. A hold whose
-contention drive passed still answers for its drains and its witness. It then settles every
-pending mention attempt earlier sites left (failed, as a failed send settles one, in one statement
-whose time and attempts the record keeps), so the server boots with no lane to read the copy rule
-but the probe's. The send makes no try and writes nothing, so the attempt's only writers are the
-sender's
-refresh, its drain's release, a keyed repeat's claim and, once the attempt is owed, the delivery
-sweep's. The copy rule is the first thing each try of a send reads, at the base and the head, so
-setup takes the probe's send as parked once its attempt is pending and claimed and the copy rule
-(its pattern a PostgreSQL ARE, `\m` for a word's start) was read three times with no other
-pending attempt standing, read on both sides of each read of `pg_stat_statements`, which lives in
-a database of its own; another pending attempt fails setup, and one at the hold leaves the drive
-without a verdict. A gate fails the site on a send of the probe's own mention, told by its
-`target_session` and its idempotency key (`<comment>:session:<session>:<mode>` at both builds),
-until the publisher hold is given back, and forwards every other send, such as the sweep's of an
-earlier site's attempt. Only a backend blocked in the intended writer's own statement at the
-base, or carrying its name and the auxiliary server's boot at the head, first seen after the
-probe's send was seen parked, is the reach that starts the 8 s hold, so the probe's first try is
-never its reach. Before the
-witness, setup also waits for the issue's documents (`awaitQuietOwner`, up to 900 s) and then for
-both comments it wrote to be indexed and windowed with no forms owed (`awaitQuietComments`, up to
-900 s), whose background calls wait in the same owner's hold, and records when (`windowed_us`);
-a drive with no such time before the witness has no verdict.
-`mention-claim-refresh` waits for the sender's refresh of that claim, every 20 s
-(`refreshMentionClaims`), and completes once the claim was written after the hold.
-`mention-claim-release` stops the auxiliary server: a parked lane has no goroutine, so its drain
-gives back the claim at once (`releaseMentionClaims`) under a 5 s bound of its own
-(`mentionReleaseTimeout`), and its hold drive completes with the claim kept and its second drive,
-released 2 s after the wait is seen, with the claim given back. `mention-queued-claim` writes the
-parked comment under an `Idempotency-Key`, stops the auxiliary server so its drain leaves that
-attempt owed, boots it again, and sends the keyed repeat to the server serving when it is sent
-(`replayComment`, `claimQueuedMention`); it completes once the attempt is claimed after the hold.
-The delivery sweep claims and resolves an owed attempt as the repeat does once it is past the claim
-lapse (`created_at` plus `DeliveryClaimLapse`, 60 s, or the run's `dispatch.delivery_claim_lapse`)
-and unclaimed, so this site has a verdict only where its writer reached the site while the repeat
-was in flight, and that reach and every captured write of the delivery came at least 5 s before
-the attempt's lapse, on the database's clock; another backend's write never pairs with its wait.
-Until the diagnostic measures them, each takes the measured time of the drive most like it in the
-schedule (`timedLike`) and stays missing for a counted run.
+
+The relay's other writes of an attempt, and the outbox's renewal and adoption of their claims,
+have no code path at the base, whose sends go in their own request (`Site.baseAbsent`), and are
+driven at the head alone, each on the auxiliary server with NATS. Each holds the list (or a
+message's attempt row) before the write it drives comes, which a gated try or a pass of the
+outbox brings after the hold:
+
+- `mention-queued-claim` and `message-queued-claim` (`commentRelay.inspectAndClaim`,
+  `messageRelay.inspectAndClaim`): the gate holds the relay's first send of a mention's or a
+  message's Retry and answers it 503, the listener's outage, once the holder holds the list or,
+  for the message, the attempt's `message_deliveries` row `for no key update`
+  (`message-attempt-row`), as a sender of the release before holds it. The relay records that try
+  as one to make again and keeps its claim (`recordIntentRetry`), and claims the attempt again for
+  its next try a second later (`retry.Delay`), which waits for the holder. Each completes once the
+  Retry's attempt is settled.
+- `mention-claim-refresh` (`outbox.Outbox.renewHeldCommentList`): setup sends the mention's Retry
+  with that gate armed for its send, then puts the try's back-off 10 minutes out, as a relay leaves
+  an intent whose listener stays down. The outbox renews the claim of a pending intent once it is
+  older than a sixth of the claim lapse; its renewal of the lists nobody holds leaves the held list
+  (`store.TryLockOwners`), and renews it in a transaction of its own that waits for the list. It
+  completes once the attempt's claim and its intent's carry one time later than the hold.
+- `mention-claim-release` (`api.undoStoppedMentionResolution`): setup writes a second comment
+  mentioning the session, sends the first comment's Retry with the gate answering its send 503
+  and puts its back-off 15 s out, then sends the second comment's Retry, whose intent the outbox's
+  pass holds behind the first's back-off (`earlierUnreadIntentSQL`). Once it ends, one pass relays
+  the two side by side on one lane: the gate holds the first's send, the holder takes the list once
+  the second has recorded its resolution and waits for its turn (`Site.holdWhen`), and the gate
+  answers the first's send 503, so the second's turn stops and it puts back its resolution, the
+  next write of the list. It completes once a later try settles the second Retry's attempt.
+- `mention-adoption` (`outbox.Outbox.adoptAttempt`): setup stages an attempt of the mention as a
+  build before the delivery intents leaves one whose sender stopped: pending, with no intent,
+  opened longer ago than the claim lapse and claimed so that its claim lapses 10 s later, and
+  wakes the outbox's intent pass (a notice on `dispatch_delivery_intents`), which arms its
+  adoption for that moment. It completes once the attempt is adopted, relayed and settled.
+- `delivery-settle-fence` (`api.settleRelayIntent`): the gate holds the relay's send of a
+  mention's Retry, the holder takes the publisher hold's row (`publisher-hold-row`) and the send
+  goes on; the settle's last statement takes the row for share without waiting, is refused, rolls
+  back and waits for the row outside (`model.Fence.AwaitHold`, `waitForPublisherHoldRow`), so only
+  a backend in that read is its reach and it pairs with the write that settles its attempt. Its
+  contention drive lets go as `expiry-publisher-hold-row`'s does (below). It completes once the
+  Retry's attempt is settled.
+
+Every boot the recipe makes with NATS runs the outbox: the auxiliary server, the intake server,
+outbox-settle-abandoned's boot and the merge window's boots. The measured server is none of them:
+it boots with `BASELINE_NATS_URL` empty, a run that inherits one is refused, and the lock-wait
+phase admits no site unless the server's own `/healthz` reports `nats` null and
+`outbox_publisher` false, which `lock-waits.json` records. Each such boot's pool takes an
+`application_name` of its own from `PGAPPNAME` (`short-transactions-aux`, `-intake`,
+`-abandoned`, `-window`). A boot database URL that sets `application_name` wins over it, as libpq
+and pgx read the URL, so each such boot fails, and is stopped, unless its outbox's LISTEN
+connection, which every process with NATS holds for its life outside any pool, shows its own name
+once it listens; the recipe reads no DSN grammar of its own for this. Until the diagnostic
+measures them, each relay site takes the measured time of the drive most like it in the schedule
+(`timedLike`) and stays missing for a counted run.
 
 Three more sites drive the same Retry beside a mention sender of the release before that holds
 no owner lock (`delivery-attempt-row`, `delivery-watermark-unowned`, `delivery-watermark-made`).
 Such a sender holds the attempt's row from its update to its commit, and the list's watermark row
 at its commit, where it inserts that row uncommitted if the list had none. The base's Retry waits
-for each inside its transaction (in its update; in its commit's deferred upsert). The head's waits
-for each outside it, one row a statement, holding the owner (`writeHoldingCommentOwners`:
+for each inside its transaction (in its update; in its commit's deferred upsert). The head's relay
+waits for each outside it, one row a statement, holding the owner (`writeHoldingCommentOwners`:
 `commentAttemptWait`, `commentWatermarkMade`, `commentWatermarkWait`). Each holder holds its row
 alone, with no owner lock, during the Retry's lookup of the session, after its claim committed:
 the attempt's row (`comment-attempt-row`; the Retry writes attempt 2, since the mention's first
@@ -6936,15 +6926,17 @@ survives a stall of 2.75 s from any offset to its last renewal (`publisherHoldOp
 contention drive counts its 2.75 s from just before that take (`SiteContention.from`): it lets go
 2 s after the wait is seen, or two polls short of 2.75 s from the take if that comes first, and an
 attempt that held the row 2.75 s or more from its take is unusable and has no verdict. No two
-sites that need the publisher hold's row (these two and the parked lanes) share a wave
+sites that need the publisher hold's row (these two and `delivery-settle-fence`) share a wave
 (`outbox-publisher-hold`).
 
-Two of the comment-list fix's writers are covered by these drives rather than driven apart.
-`holdCommentDeliveryClaim`, the Retry's renewal of its claim after the copy rule, makes the same
-call of `writeHoldingCommentOwners`, with the same owners and attempt, on the same Retry, a moment
-after `recordCommentDeliveryResolution`; no listener call comes between them unless a publishing
-outbox owes an earlier event's role route, so `delivery-resolution`, `delivery-attempt-row` and the
-two watermark drives cover it. `settleKeptDelivery` has no writer at the base (`31c9b42d`
+Some of the relay's writers are covered by these drives rather than driven apart. Its claim,
+resolution, undo and settle of a mention's attempt make the same call of
+`writeHoldingCommentOwners`, with the same owners, attempt row and watermark row, so
+`delivery-attempt-row` and the two watermark drives, run on the resolution, cover the row waits of
+the others. The message relay's prepare (`prepareMessageIntentSend`, `renewMessageIntentClaim`),
+undo (`unpinStoppedMessageIntent`) and settle make the call of `writeHoldingMessageAttempt` its
+claim makes, with the same owner and attempt row, which `message-queued-claim` drives.
+`settleKeptDelivery` has no writer at the base (`31c9b42d`
 `outbox/role_expiry_notices.go:174-233`, `recordKeptExpiry`, records the expiry and the cursor
 only), and settles in the same holder transaction (`inHolderTransaction`, a post's owner held
 before it begins, the publisher hold's row last) as `recordCannotKeep`, which the two expiry sites

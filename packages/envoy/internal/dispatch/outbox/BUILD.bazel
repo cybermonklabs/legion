@@ -284,3 +284,12 @@ go_test_part(
     services = [],
     shared = True,
 )
+
+# The source the transaction recipe's Bun test (//packages/envoy/scripts:bun_test) reads by
+# relative path: the writer names it spells, which the names the recipe reads must match.
+# keep
+filegroup(
+    name = "reads_envoy_scripts",
+    srcs = ["intents_claims.go"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
