@@ -17,15 +17,19 @@ private def before (merge : OpaqueMerge.State) : RuleRunner.State := RuleRunner.
 
 private def fenced (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := before merge
-  { s with fleet := NativeDrain.reflect s.fleet 0 row .a2 1,
-    native := { s.native with drain := s.native.drain.setControl 0 { phase := .draining .a2 .a1, epoch := 1 } },
+  let control : NativeDrain.Control := { phase := .draining .a2 .a1, epoch := 1 }
+  { s with
+    fleet := NativeDrain.reflect s.fleet 0 row .a2 1
+    native := { s.native with drain := s.native.drain.setControl 0 control }
     gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 } }
 
 private def sent (merge : OpaqueMerge.State) : TimedFleet.State :=
   let s := fenced merge
   let w := world s
-  { s.fleet with fleet := { s.fleet.fleet with engine := { s.fleet.fleet.engine with world := {
-    w with daemon := { w.daemon with runtimeOutbox := put w.daemon.runtimeOutbox 3 (some key) } } } },
+  let daemon := { w.daemon with runtimeOutbox := put w.daemon.runtimeOutbox 3 (some key) }
+  let engine := { s.fleet.fleet.engine with world := { w with daemon } }
+  { s.fleet with
+    fleet := { s.fleet.fleet with engine }
     sent := put s.fleet.sent 3 (some ()) }
 
 private theorem fence (rules : Rules) (merge : OpaqueMerge.State) :
@@ -215,7 +219,10 @@ private theorem tailTick (merge : OpaqueMerge.State) (n : Nat) :
     · rintro _ ⟨kind, _⟩ _ no; cases kind <;> cases no
     · rintro _ ⟨kind, _⟩ no; cases kind <;> cases no
   have native : unchecked.permitsNativeFleet s .tick { s.fleet with now := s.fleet.now + 1 } := by
-    simp [RuleRunner.Rules.permitsNativeFleet, configured, RuleRunner.Rules.allowsNormal, empty]
+    unfold RuleRunner.Rules.permitsNativeFleet
+    rw [configured]
+    change unchecked.allowsNormal (tail merge n).native ∧ True
+    exact ⟨by unfold RuleRunner.Rules.allowsNormal; rw [empty]; trivial, trivial⟩
   exact .fleet s (.native (.tick _))
     (by intro i h; rw [unattached] at h; cases h) gap trivial (Or.inl rfl) native drain
 
@@ -250,17 +257,20 @@ private def badRun (merge : OpaqueMerge.State) : Runner unchecked where
   sender _ := {}
   senderEvent _ := none
   valid n := by
-    simp only [Nat.not_lt_zero, if_false, ComposedStep]
+    simp only [Nat.not_lt_zero, ite_false, ComposedStep]
     rcases n with _ | _ | _ | _ | _ | _ | _ | n
-    · exact ⟨uncheckedLaunch merge 0 (by decide), rfl, Or.inr (Or.inl trivial)⟩
-    · exact ⟨uncheckedLaunch merge 1 (by decide), rfl, Or.inr (Or.inl trivial)⟩
-    · exact ⟨uncheckedLaunch merge 2 (by decide), rfl, Or.inr (Or.inl trivial)⟩
-    · exact ⟨uncheckedLaunch merge 3 (by decide), rfl, Or.inr (Or.inl trivial)⟩
-    · exact ⟨uncheckedLaunch merge 4 (by decide), rfl, Or.inr (Or.inl trivial)⟩
-    · exact ⟨fence unchecked merge, rfl, Or.inr (Or.inl trivial)⟩
-    · exact ⟨uncheckedSend merge, rfl, Or.inr (Or.inl trivial)⟩
-    · have empty := (tailFrame merge n).2.1
-      exact ⟨tailTick merge n, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, empty]))⟩
+    · exact ⟨uncheckedLaunch merge 0 (by decide), trivial, Or.inr (Or.inl trivial)⟩
+    · exact ⟨uncheckedLaunch merge 1 (by decide), trivial, Or.inr (Or.inl trivial)⟩
+    · exact ⟨uncheckedLaunch merge 2 (by decide), trivial, Or.inr (Or.inl trivial)⟩
+    · exact ⟨uncheckedLaunch merge 3 (by decide), trivial, Or.inr (Or.inl trivial)⟩
+    · exact ⟨uncheckedLaunch merge 4 (by decide), trivial, Or.inr (Or.inl trivial)⟩
+    · exact ⟨fence unchecked merge, trivial, Or.inr (Or.inl trivial)⟩
+    · exact ⟨uncheckedSend merge, trivial, Or.inr (Or.inl trivial)⟩
+    · refine ⟨tailTick merge n, trivial, Or.inr (Or.inl ?_)⟩
+      change unchecked.allowsNormal (tail merge n).native
+      unfold RuleRunner.Rules.allowsNormal
+      rw [(tailFrame merge n).2.1]
+      trivial
 
 private def createInput : Input := .dispatch (.base (.engine (.engine (.create 0))))
 private def verdictInput : Input := .eligibility RuleRunner.grantLaunchVerdict
@@ -358,8 +368,8 @@ theorem bootedNativeStaleSendRefutesModeFence (merge : OpaqueMerge.State) :
     ∃ (r : Runner unchecked) (input : InputTrace), Boots r ∧ CausalInputs r input ∧ ¬ ModeFence r (project r input) := by
   let r := badRun merge
   refine ⟨r, badInputs, ?_, badCausalInputs merge, ?_⟩
-  · exact ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, fun _ h => by cases h,
-      fun _ h => by cases h, rfl, rfl⟩
+  · exact ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, (by intro c h; cases h),
+      (by intro c h; cases h), rfl, rfl⟩
   · have effect : (project r badInputs).effectAt 6 0 intent :=
       (projectedModeReceipt r badInputs 6 0 (.send 3) intent rfl rfl).mpr ⟨rfl, rfl⟩
     exact unstampedReceiptRefutesModeFence (row := fencedRow) rfl (Nat.lt_succ_self 0) rfl effect
