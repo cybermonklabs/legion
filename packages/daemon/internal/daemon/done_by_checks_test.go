@@ -554,13 +554,13 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	planner := r.worker(claim.RolePlanner)
 	prompt := r.taskOf(planner)
 	start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead)
-	if !strings.Contains(prompt.Message, start) {
-		t.Fatalf("the next change's first task of %s does not name `%s`, the start of its working copy at %s: %q", planner.token, start, branch, prompt.Message)
+	if strings.Contains(prompt.Message, "legion working-copy --branch ") {
+		t.Fatalf("the planner of the next change was offered branch preparation: %q", prompt.Message)
 	}
 	if !strings.Contains(prompt.Message, doneByChecksCheck) {
 		t.Fatalf("the next change's first task of %s names no check %s", planner.token, doneByChecksCheck)
 	}
-	t.Logf("generation 2 of %s started: %s's first task names `%s` and %s", first, planner.token, start, doneByChecksCheck)
+	t.Logf("generation 2 of %s started: %s's first task names %s without branch preparation", first, planner.token, doneByChecksCheck)
 	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned the change"}, phase.Implementing)
 	r.standIn.prepareRepairBranch(branch)
 	r.standIn.open(doneByChecksSecondPull, branch, doneByChecksSecondHead)
@@ -1408,10 +1408,9 @@ func requestTaken(r *doneByChecksRig, issue string, gates map[record.DesignStep]
 func changeStarted(r *doneByChecksRig, issue string, sent int) {
 	t := r.t
 	t.Helper()
-	branch := claim.IssueBranch(issue)
 	planner := r.worker(claim.RolePlanner)
-	if task := r.taskOf(planner); !strings.Contains(task.Message, fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead)) {
-		t.Fatalf("the first task of %s names no start of its working copy at %s with the merged head %s: %q", planner.token, branch, stepRecordsHead, task.Message)
+	if task := r.taskOf(planner); strings.Contains(task.Message, "legion working-copy --branch ") {
+		t.Fatalf("the first task of %s offers branch preparation: %q", planner.token, task.Message)
 	}
 	after, _ := r.standIn.requestsSince(sent)
 	read := fmt.Sprintf("daemon GET /repos/%s/pulls/%d", liveRepo, doneByChecksPull)
@@ -1420,7 +1419,7 @@ func changeStarted(r *doneByChecksRig, issue string, sent int) {
 			issue, row.NextChangeStart, after, doneByChecksPull, stepRecordsHead, read)
 	}
 	planner.endTurn()
-	t.Logf("the change of %s started: %s and the first task names the working-copy start at %s", issue, read, branch)
+	t.Logf("the change of %s started: %s confirmed the previous head, and the planner got no branch preparation", issue, read)
 }
 
 func endedOnTheOwnersWithdrawal(r *doneByChecksRig, issue string) {
@@ -1505,8 +1504,14 @@ func TestANextChangesStartLeavesLaterBranchCommitsAlone(t *testing.T) {
 
 	planner := r.worker(claim.RolePlanner)
 	prompt := r.taskOf(planner)
-	if start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead); !strings.Contains(prompt.Message, start) {
-		t.Fatalf("the planner's first task of the next change does not name `%s`: %q", start, prompt.Message)
+	if strings.Contains(prompt.Message, "legion working-copy --branch ") {
+		t.Fatalf("the planner's first task of the next change offers branch preparation: %q", prompt.Message)
+	}
+	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned the change"}, phase.Implementing)
+	implementer := r.worker(claim.RoleImplementer)
+	start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead)
+	if task := r.taskOf(implementer); !strings.Contains(task.Message, start) {
+		t.Fatalf("the implementer's first task of the next change does not name `%s`: %q", start, task.Message)
 	}
 	if head := r.standIn.head(branch); head != later {
 		t.Fatalf("%s on GitHub at the next change's first task stands at %s, want %s, the commit after its merged head", branch, head, later)

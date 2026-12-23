@@ -30,9 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-//	stopReleasedForPause), and a pause's catch-up of each live claim its
-//
-// issueStopFences, pendingTreeClaims) or a set keyed by token (projectPause.Paused)
 func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

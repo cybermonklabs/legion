@@ -1665,8 +1665,12 @@ func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
 				if r.outcome != roundStuck || r.cause != stuckApprovedOtherCode {
 					t.Fatalf("the round is %+v, want it stuck on an approval of other code", r)
 				}
-				if named := strings.Contains(r.reason, verdictEnds(headTwo)); named != comment {
-					t.Errorf("the stuck notice says the reviewer's verdict ends the round: %t, want %t: %q", named, comment, r.reason)
+				if !strings.Contains(r.reason, headOne) || !strings.Contains(r.reason, headTwo) {
+					t.Errorf("the stuck notice does not name both the earlier head and the current head: %q", r.reason)
+				}
+				wantVerdictInstruction := comment && decision.Person
+				if named := strings.Contains(r.reason, verdictEnds(headTwo)); named != wantVerdictInstruction {
+					t.Errorf("the stuck notice says the reviewer's verdict ends the round: %t, want %t: %q", named, wantVerdictInstruction, r.reason)
 				}
 			})
 		}
