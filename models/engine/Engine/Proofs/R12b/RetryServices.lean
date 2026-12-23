@@ -3,7 +3,7 @@ import Engine.Proofs.R12b.RetryCut
 
 namespace Engine.V7.Proofs.R12b.RetryTrace
 
-open Engine.V6
+open Engine.V6 Contracts
 
 /-- Only the three automatic request handlers are excluded here. Retained-reply
 replay is an outside input and needs a separate script check. -/

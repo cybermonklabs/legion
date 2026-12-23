@@ -253,6 +253,14 @@ private theorem liftBootEligibility (v : ParentCapacityControls.Variant)
   exact .eligibility _ _ (by assumption) (by assumption) (by assumption) (by assumption)
     (by assumption) (by assumption)
 
+private theorem liftBootReady (v : ParentCapacityControls.Variant)
+    {s t : RuleRunner.State} {id : SessionId}
+    (edge : RuleRunner.Step Original s .daemon (.acceptReady id) t) :
+    RuleRunner.Step (rules v) s .daemon (.acceptReady id) t := by
+  cases edge
+  exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
+    (by assumption) (by assumption) (by assumption) (by assumption)
+
 private def bootSample (merge : OpaqueMerge.State) : Nat → RuleRunner.State
   | 7 => configuredReady merge
   | 8 => configuredArchitect merge
@@ -308,10 +316,7 @@ private theorem bootStep (merge : OpaqueMerge.State) (v : ParentCapacityControls
   · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 5 (by decide))
       (keepsBootFleet v _ (fun h => h) (fun h => h) trivial)
   · exact .ingress _ _ rfl
-  · have move := (configuredArchitectStarts merge).2
-    cases move
-    exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
-      (by assumption) (by assumption) (by assumption) (by assumption)
+  · exact liftBootReady v (configuredArchitectStarts merge).2
   · exact createChild merge v
   · exact publishChild merge v
   · exact declareWait merge v
@@ -336,6 +341,24 @@ def configuredParentDuePrefix (merge : OpaqueMerge.State) (v : ParentCapacityCon
 
 theorem configuredParentDuePrefixEnds (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
     (configuredParentDuePrefix merge v).state 14 = due merge := rfl
+
+/-- The one-slot comparison's trigger at the actual end of the common history. -/
+theorem configuredParentCapacityTrigger {rules : Rules} (merge : OpaqueMerge.State)
+    (r : Runner rules) (b : Boundary) (index : Nat) (atCut : r.state index = due merge)
+    (admissionLimit : b.admissionLimit duty.child.issue = 1) :
+    AtCapacity r b index duty ∧
+      ∃ w, (world (r.state index)).daemon.acceptedWaits duty.parent.issue = some w ∧
+        w.key = duty.parent ∧ w.child = duty.child.issue := by
+  unfold AtCapacity
+  rw [atCut]
+  have native := (configuredOneSlotParentWait merge .original).2.2.2.2.2.1
+  refine ⟨⟨rfl, rfl, rfl, ⟨native.1, native.2.1, native.2.2.1, ?_⟩, rfl⟩, wait, rfl, rfl, rfl⟩
+  change ∃ t, (fleet (due merge)).engine.eligibleSince duty.child = some t ∧
+    t + b.admissionLimit duty.child.issue ≤ (timed (due merge)).now
+  rw [admissionLimit]
+  exact ⟨0, rfl, by decide⟩
+
+#print axioms configuredParentCapacityTrigger
 
 #print axioms configuredParentDuePrefix
 #print axioms configuredParentDuePrefixEnds
