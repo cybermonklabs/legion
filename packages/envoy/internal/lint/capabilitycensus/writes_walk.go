@@ -102,10 +102,10 @@ func (w *writesWalk) arrive(callee *node, site writeSite) {
 	}
 }
 
-// report is a finding of the walk at where in n, or, for the walk beneath a Drops stop or an entry
-// of Census.ValueMethods, nothing.
+// report is a finding of the walk at where in n; the walk beneath a Drops stop or an entry of
+// Census.ValueMethods makes none.
 func (w *writesWalk) report(n *node, where place, message string) {
-	if w.mode != routeWalk {
+	if w.mode == dropsWalk || w.mode == valueWalk {
 		return
 	}
 	w.findings = append(w.findings, finding{at: where.at, site: where.site, check: checkWrites, subject: n.function(), message: message})

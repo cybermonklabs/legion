@@ -46,6 +46,11 @@ func (s *server) handleForms(w http.ResponseWriter, r *http.Request) {
 		tablesSettleWrite(r.Context(), nil, &tablesMove{key: r.Method}),
 		tablesUnreadWrite(r.Context(), nil, &tablesMove{key: r.Method}),
 		tablesTwoWrite(r.Context(), nil, &tablesMove{key: r.Method}),
+		tablesDocsWrite(r.Context(), nil, nil, &tablesMove{key: r.Method}),
+		tablesPausedWrite(r.Context(), nil, &tablesMove{key: r.Method}),
+		tablesQuotedWrite(r.Context(), nil, &tablesMove{key: r.Method}),
+		tablesViewWrite(r.Context(), nil, &tablesMove{key: r.Method}),
+		tablesNeverWrite(r.Context(), nil, &tablesMove{key: r.Method}),
 	} {
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -158,6 +163,21 @@ func (s *server) judgeForms(input string) (*ruleAtCall, error) {
 		return nil, err
 	}
 	if atCall, err := tablesAtCallJudged(context.Background(), nil, input); err != nil || atCall != nil {
+		return atCall, err
+	}
+	if err := tablesDocsJudged(context.Background(), nil, input); err != nil {
+		return nil, err
+	}
+	if err := tablesPausedJudged(context.Background(), nil, input); err != nil {
+		return nil, err
+	}
+	if err := tablesQuotedJudged(context.Background(), nil, input); err != nil {
+		return nil, err
+	}
+	if err := tablesViewJudged(context.Background(), nil, input); err != nil {
+		return nil, err
+	}
+	if atCall, err := tablesNeverJudged(context.Background(), nil, input); err != nil || atCall != nil {
 		return atCall, err
 	}
 	if err := heldEarlyJudged(input); err != nil {

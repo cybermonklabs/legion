@@ -147,8 +147,9 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "api.probeEqualMove", Form: "err != nil || !plan.Equal", Ordinal: 1}: {Reason: "a plan the probe cannot make leaves its answer to planBoardMove, " +
 		"which answers that error (refuseBoardRank). The write plans after statements the census cannot read " +
 		"(laterAtCall names them), so the judge holds no answer of the plan's: right after the probe it calls closeMoveAtCall, which answers the plan " +
-		"at-call for a close that moves the issue, and returns that at-call where the write plans, after a close's p0 and close-rights refusals, as " +
-		"writeIssueAttempt plans after refuseP0BeforeSettlement and refuseUnauthorizedCloseBeforeSettlement; a close that moves nothing plans nothing. " +
+		"at-call wherever the write plans a move, a close whose call moves the issue, as Holds pins its code, and returns that at-call where the write " +
+		"plans, after a close's p0 and close-rights refusals, as writeIssueAttempt plans after refuseP0BeforeSettlement and " +
+		"refuseUnauthorizedCloseBeforeSettlement; a close that moves nothing plans nothing. " +
 		"That the write plans the move the probe read rests on the census's matching of calls by the variables their arguments name, and on no function " +
 		"the write hands, between the two, a value that can share memory with call writing through it, which Holds pins: a value whose type can hold a " +
 		"reference into a type call's can, or a func value or an interface; a string, a number, ctx and tx hold no reference a callee can write " +
@@ -161,6 +162,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.carriesLegion":                                  "9ad4d58550d6a550",
 			"api.checkLegionLabelRemoval":                        "b97145297af8a361",
 			"api.closeChecksRights":                              "f05020c8a7f93910",
+			"api.closeMoveAtCall":                                "4a57cebbfeabd133",
 			"api.controllerP0Role":                               "1ad52dc90c7ba94d",
 			"api.credentialProvesSession":                        "c8f5f9f6f193f003",
 			"api.decidePatchP0":                                  "495e63131b58c1ad",

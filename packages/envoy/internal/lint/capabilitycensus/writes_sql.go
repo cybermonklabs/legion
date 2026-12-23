@@ -125,12 +125,8 @@ func (w *writesWalk) readings(statement writeStatement) []reading {
 	return out
 }
 
-// judgeStatement judges one reading of statement; a walk of the tables reads its tables instead.
+// judgeStatement judges one reading of statement.
 func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
-	if w.mode == tablesWalk {
-		w.statementTables(statement, at)
-		return
-	}
 	switch statement.kind {
 	case sendsBatch:
 		return
@@ -175,17 +171,21 @@ func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
 	}
 }
 
-// judgeText judges text, one SQL a reading of statement sends.
+// judgeText judges text, one SQL a reading of statement sends. Beneath a stop, a write is an item
+// of each relation it writes where Postgres's scanner and parser both read it and the code that
+// sends it names its table, and otherwise one of a write the census cannot read.
 func (w *writesWalk) judgeText(statement writeStatement, at reading, text string) {
 	if w.mode != routeWalk {
+		read, relations := w.readSQL(text), w.relations(text)
 		switch {
-		case !keyedwrite.Writes(text):
-		case runtimeTable(at.fn, text):
+		case runtimeTable(at.fn, text), relations.unnamed:
 			w.items[at.fn.name+" writes unread"]++
-		default:
-			for _, table := range writtenTables(text) {
+		case read.unread == "" && relations.parsed:
+			for _, table := range relations.writes {
 				w.items[at.fn.name+" writes "+table]++
 			}
+		case keyedwrite.Writes(text) || scannedWrite(text):
+			w.items[at.fn.name+" writes unread"]++
 		}
 		return
 	}
@@ -228,8 +228,8 @@ func (w *writesWalk) judgeRead(statement writeStatement, at reading, what, text 
 				"the check on its connection: send only reads there"
 		}
 	case keyedwrite.Writes(text):
-		table, columns := writeColumns(text)
-		if runtimeTable(at.fn, text) || !w.admits(statement, at, table, columns) {
+		relations := w.relations(text)
+		if runtimeTable(at.fn, text) || relations.table == "" || !w.admits(statement, at, relations.table, relations.columns) {
 			fault = "it sends " + what + ", a write off the check's read-only transaction: the capability route writes nothing, so read on the check's " +
 				"transaction, or move the write out of the judge's path; only the caller resolution's writes Census.Resolution names pass, reached from the handler alone"
 		}
@@ -1042,70 +1042,4 @@ func commentEnd(text string) int {
 		}
 	}
 	return -1
-}
-
-// writeColumns is the table a single-table insert or update of text writes and the columns it
-// writes, sorted, as the trace test of package api reads them; none for any other write.
-func writeColumns(text string) (string, []string) {
-	var table string
-	var columns []string
-	if match := insertedColumns.FindStringSubmatch(text); match != nil {
-		table = match[1]
-		for column := range strings.SplitSeq(match[2], ",") {
-			columns = append(columns, strings.TrimSpace(column))
-		}
-		if conflict := conflictColumns.FindStringSubmatch(text); conflict != nil {
-			columns = append(columns, assignedColumns(conflict[1])...)
-		}
-	} else if match := updatedColumns.FindStringSubmatch(text); match != nil {
-		table, columns = match[1], assignedColumns(match[2])
-	} else {
-		return "", nil
-	}
-	slices.Sort(columns)
-	return table, slices.Compact(columns)
-}
-
-// assignedColumns is the column each assignment of a set list assigns, the list split at the
-// commas outside parentheses.
-func assignedColumns(list string) []string {
-	var columns []string
-	depth, start := 0, 0
-	assign := func(assignment string) {
-		column, _, _ := strings.Cut(strings.TrimSpace(assignment), "=")
-		columns = append(columns, strings.TrimSpace(column))
-	}
-	for index, r := range list {
-		switch r {
-		case '(':
-			depth++
-		case ')':
-			depth--
-		case ',':
-			if depth == 0 {
-				assign(list[start:index])
-				start = index + 1
-			}
-		}
-	}
-	assign(list[start:])
-	return columns
-}
-
-// writtenTables is each table a write of text writes, and each writing SQL function it calls.
-func writtenTables(text string) []string {
-	var tables []string
-	for _, match := range writtenTable.FindAllStringSubmatch(text, -1) {
-		table := match[1] + match[2]
-		table = strings.TrimPrefix(strings.ReplaceAll(table, `"`, ""), "public.")
-		if !slices.Contains(tables, table) {
-			tables = append(tables, table)
-		}
-	}
-	for _, match := range writingFunction.FindAllStringSubmatch(text, -1) {
-		if call := match[1] + "()"; !slices.Contains(tables, call) {
-			tables = append(tables, call)
-		}
-	}
-	return tables
 }
