@@ -75,7 +75,7 @@ func TestALaunchGivesUpTheBootTimeoutAfterItsPodStopsProvisioning(t *testing.T) 
 	spec := workerSpec(t)
 	boot := g.r.bootTimeout
 	l := g.launchOnFakeClock(fc, spec, boot)
-	g.provisions(l.name)
+	g.provisions(l.name, initializing)
 	provisionedUntil := boot + time.Second
 	g.stepTo(fc, l.began.Add(provisionedUntil), l.ended)
 	g.update(g.pod(l.name), func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
@@ -374,7 +374,7 @@ func TestALaunchThatGivesUpOnWorkspaceInitNamesTheRepositorysCache(t *testing.T)
 	spec := workerSpec(t)
 	fc := clocktest.New(rigNow)
 	l := g.launchOnFakeClock(fc, spec, g.r.bootTimeout)
-	g.provisions(l.name)
+	g.provisions(l.name, initializing)
 	g.stepTo(fc, l.began.Add(g.r.bootTimeout+g.r.provisionBound+recheckInterval), l.ended)
 	err := testwait.Receive(t, "the launch", l.result)
 	want := "; its workspace-init is still running; the repository cache of " + spec.Repository.String() + ", which workspace-init fills the clone from, is "
@@ -431,7 +431,7 @@ func (g *rig) launchProvisioningUntil(fc *clocktest.Fake, spec runtime.SpawnSpec
 	g.t.Helper()
 	l := g.launchOnFakeClock(fc, spec, start)
 	g.stepTo(fc, l.began.Add(provisionAt), l.ended)
-	g.provisions(l.name)
+	g.provisions(l.name, initializing)
 	g.stepTo(fc, l.began.Add(connectAt), l.ended)
 	if l.ended() {
 		g.t.Fatalf("Spawn ended %s into its wait for the launcher of a pod still provisioning, before its cap: %v", fc.Now().Sub(l.began), <-l.result)
@@ -467,9 +467,9 @@ func (g *rig) stepTo(fc *clocktest.Fake, at time.Time, ended func() bool) {
 
 // provisions moves the pod named name into workspace-init and waits until the runtime's store
 // holds it there, so the next check of the launch's wait sees it provisioning.
-func (g *rig) provisions(name string) {
+func (g *rig) provisions(name string, status func(*corev1.Pod)) {
 	g.t.Helper()
-	g.update(g.pod(name), initializing)
+	g.update(g.pod(name), status)
 	g.eventually("the store to hold the pod in workspace-init", func() bool {
 		pod := g.r.storedPod(name)
 		return pod != nil && provisioning(pod)
