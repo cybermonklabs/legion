@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -254,19 +256,18 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 	}
 }
 
-// The cursor of the boot's catch-up of check states of an issue the store records no row of is
-// kept all the same (check_state_cursors): a raise of it is answered by the read, a raise to a lower
-// sequence leaves it where it stands, and once the store records the issue the read still answers
-// the cursor raised before the issue's row, which a lower raise of the row does not lower either.
-// Control: with SetCheckStatesSeq writing nothing for a key with no issue row, the first read
-// answers 0.
-func TestTheCheckStatesCursorOfAnIssueWithNoRowIsKept(t *testing.T) {
+// The boot's catch-up of check states reads only the issues the store records, so the cursor is
+// kept on the issue's row alone: a raise of a key the store records no row of is no error and writes
+// nothing, the read names no cursor of that key, and once the store records the issue its cursor is
+// 0, so the next boot reads its log from the start. Control: with SetCheckStatesSeq refusing a key
+// it matches no row of, the first raise fails.
+func TestTheCheckStatesCursorOfAnIssueWithNoRowIsNotKept(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	var records Store = NewStore()
 	issue := issueFixture("LEGION-287")
-	cursor := func() int64 {
+	cursors := func() map[string]int64 {
 		t.Helper()
 		var cursors map[string]int64
 		inTx(t, st, func(tx pgx.Tx) {
@@ -274,38 +275,95 @@ func TestTheCheckStatesCursorOfAnIssueWithNoRowIsKept(t *testing.T) {
 			cursors, err = records.CheckStatesSeqs(ctx, tx, []string{issue.Key})
 			must(t, err)
 		})
-		return cursors[issue.Key]
+		return cursors
 	}
 	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 30)) })
-	if got := cursor(); got != 30 {
-		t.Fatalf("the cursor of an issue with no row raised to 30 = %d, want 30", got)
-	}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 12)) })
-	if got := cursor(); got != 30 {
-		t.Fatalf("the cursor of an issue with no row after a raise to 12 = %d, want 30: it is never lowered", got)
+	if got := cursors(); len(got) != 0 {
+		t.Fatalf("the cursors of %s, which the store records no row of, after a raise to 30 = %v, want none", issue.Key, got)
 	}
 	inTx(t, st, func(tx pgx.Tx) { must(t, writeIssue(ctx, tx, records, issue)) })
-	if got := cursor(); got != 30 {
-		t.Fatalf("the cursor once the store records the issue = %d, want 30, the one raised before its row", got)
-	}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 20)) })
-	if got := cursor(); got != 30 {
-		t.Fatalf("the cursor of the recorded issue after a raise to 20 = %d, want 30: it is never lowered", got)
-	}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 31)) })
-	if got := cursor(); got != 31 {
-		t.Fatalf("the cursor of the recorded issue after a raise to 31 = %d, want 31", got)
+	if got, ok := cursors()[issue.Key]; !ok || got != 0 {
+		t.Fatalf("the cursor once the store records the issue = %d (held %t), want 0: the raise before its row kept nothing", got, ok)
 	}
 }
 
+// heldSerials is what the store holds of issue's serials: through, the highest serial with every
+// serial from 1 to it held, and each serial held above it, in order.
+func heldSerials(t *testing.T, st *store.Store, issue string) (int64, []string) {
+	t.Helper()
+	var through int64
+	var above []string
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, tx.QueryRow(context.Background(), `select coalesce((select through from check_state_through where issue = $1), 0)`, issue).Scan(&through))
+		above = rowsText(t, tx, `select serial::text from check_state_serials where issue = $1 order by serial`, issue)
+	})
+	return through, above
+}
+
+// The store keeps an issue's serials as through, the highest serial with every serial from 1 to it
+// held, and a row for each serial held above it. Serials put in order leave no row, and a serial at
+// or below through writes nothing, not even a new version of the issue's row. A serial above a gap
+// waits as a row, and so does the next one above the same gap; the serial that fills the gap raises
+// through past every row then joined to it and deletes them, and one put can join a run. Control:
+// with the put taking every serial above through as the next one, without the gap check, through
+// passes the missing 4 at the put of 5, and the test fails at its read after 5 and 7.
+func TestInOrderSerialsLeaveNoRowAndAGapKeepsTheRowsAboveIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	var records Store = NewStore()
+	hold := func(serials ...int64) {
+		t.Helper()
+		for _, serial := range serials {
+			inTx(t, st, func(tx pgx.Tx) { must(t, records.PutCheckStateSerial(ctx, tx, "ACME-1", serial)) })
+		}
+	}
+	holds := func(when string, through int64, above ...string) {
+		t.Helper()
+		gotThrough, gotAbove := heldSerials(t, st, "ACME-1")
+		if gotThrough != through || !slices.Equal(gotAbove, above) {
+			t.Fatalf("%s, ACME-1 holds through %d and the rows %v, want through %d and the rows %v", when, gotThrough, gotAbove, through, above)
+		}
+	}
+	version := func() string {
+		t.Helper()
+		var xmin string
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, tx.QueryRow(ctx, `select xmin::text from check_state_through where issue = 'ACME-1'`).Scan(&xmin))
+		})
+		return xmin
+	}
+
+	hold(1, 2, 3)
+	holds("after 1, 2 and 3", 3)
+	before := version()
+	hold(3, 2, 1)
+	holds("after 3, 2 and 1 again", 3)
+	if after := version(); after != before {
+		t.Fatalf("a put at or below through wrote ACME-1's row of check_state_through (xmin %s, then %s), want it untouched", before, after)
+	}
+	hold(5, 7)
+	holds("after 5 and 7", 3, "5", "7")
+	hold(7, 6)
+	holds("after 7 again and 6", 3, "5", "6", "7")
+	hold(4)
+	holds("after 4 fills the gap", 7)
+	hold(9)
+	holds("after 9", 7, "9")
+	hold(8)
+	holds("after 8 fills the gap", 9)
+}
+
 // The fence of a tester's handoff at serial S passes only where the daemon holds every state event
-// of the issue from serial 1 through S. With 3 and 4 held, no fence above 0 passes, the fence of 4
-// among them: 1 and 2 are missing, as they are for an issue whose first events the daemon never
-// applied. With 1, 2, 3, 4 and 6 held, the fence of 4 passes and the fence of 6 waits for 5. A
-// fence of 0 is a handoff written while the issue had no state event, which passes at once. A
-// daemon that holds no serial of the issue waits for any fence above 0, and another issue's
+// of the issue from serial 1 through S, which is where S is at or below the issue's through. With 3
+// and 4 held, no fence above 0 passes, the fence of 4 among them: 1 and 2 are missing, as they are
+// for an issue whose first events the daemon never applied, and 4, held above them, is no fence of
+// its own. With 1, 2, 3, 4 and 6 held, the fence of 4 passes and the fence of 6 waits for 5, though
+// 6 is held. A fence of 0 is a handoff written while the issue had no state event, which passes at
+// once. A daemon that holds no serial of the issue waits for any fence above 0, and another issue's
 // serials count for nothing. A serial is held once however often it is put, and a serial below 1
-// is refused.
+// is refused. Control: with the fence comparing S to the highest serial held rather than to
+// through, the fence of 4 passes with 3 and 4 held, and the test fails there.
 func TestTheStatesFenceNeedsEverySerialThroughTheHandoffs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -366,6 +424,55 @@ func TestTheStatesFenceNeedsEverySerialThroughTheHandoffs(t *testing.T) {
 		return records.PutCheckStateSerial(ctx, tx, "ACME-1", 0)
 	}); err == nil || !strings.Contains(err.Error(), "serial 0") {
 		t.Fatalf("putting serial 0 answered %v, want an error naming it: a serial counts from 1", err)
+	}
+}
+
+// Two puts of one issue in transactions of their own hold every serial and leave through at the
+// end of the run they make between them, since the second waits on the first's lock of the issue's
+// row of check_state_through and reads what the first committed. In each case serial 1 is held
+// first; then one transaction puts one of 2 and 3 and stays open, a second puts the other, and the
+// first commits once the second waits on it. Where the first puts 3 above the gap and the second
+// fills it with 2, the second reads the row 3 after the first commits and raises through past it;
+// where the first puts 2 and the second 3, the second reads through at 2 and raises it to 3. Each
+// case ends at through 3 with no row. Control: with the put reading through without taking the
+// row's lock, the second put does not wait, reads past the first's uncommitted write, and each case
+// ends at through 2 with the row 3 above it.
+func TestParallelPutsOfOneIssueHoldEverySerial(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	st := migratedStore(t)
+	var records Store = NewStore()
+	for _, tc := range []struct {
+		issue         string
+		first, second int64
+	}{{"ACME-1", 3, 2}, {"ACME-2", 2, 3}} {
+		inTx(t, st, func(tx pgx.Tx) { must(t, records.PutCheckStateSerial(ctx, tx, tc.issue, 1)) })
+		first, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+		must(t, err)
+		t.Cleanup(func() { _ = first.Rollback(context.Background()) })
+		var holder int32
+		must(t, first.QueryRow(ctx, "select pg_backend_pid()").Scan(&holder))
+		must(t, records.PutCheckStateSerial(ctx, first, tc.issue, tc.first))
+		second := make(chan error, 1)
+		go func() {
+			second <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutCheckStateSerial(ctx, tx, tc.issue, tc.second)
+			})
+		}()
+		testwait.Eventually(t, "the second put to wait on the first, or to end", func() bool {
+			if len(second) == 1 {
+				return true
+			}
+			var waiting bool
+			err := st.Pool().QueryRow(ctx, `select exists (select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))`, holder).Scan(&waiting)
+			return err == nil && waiting
+		})
+		must(t, first.Commit(ctx))
+		must(t, testwait.Receive(t, "the second put", second))
+		if through, above := heldSerials(t, st, tc.issue); through != 3 || len(above) != 0 {
+			t.Errorf("after the put of %d and the put of %d beside it, %s holds through %d and the rows %v, want through 3 and no row",
+				tc.first, tc.second, tc.issue, through, above)
+		}
 	}
 }
 

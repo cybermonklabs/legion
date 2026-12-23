@@ -213,12 +213,16 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		// A nil set is no set told, which writes nothing; a serial counts from 1, and 0 is the fence of
-		// a record written while the issue had no state event, which reads nothing.
+		// a record written while the issue had no state event, which reads nothing. Serial 2 waits
+		// above the gap at 1 and serial 1 fills it, so the puts send each statement a put sends.
 		"record Postgres.PutCheckSet": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.PutCheckSet(ctx, tx, "A-1", "acme/widgets", "h", []string{"k1"}, 1)
 			return err
 		},
 		"record Postgres.PutCheckStateSerial": func(ctx context.Context, tx pgx.Tx) error {
+			if err := records.PutCheckStateSerial(ctx, tx, "A-1", 2); err != nil {
+				return err
+			}
 			return records.PutCheckStateSerial(ctx, tx, "A-1", 1)
 		},
 		"record Postgres.StatesFenceReached": func(ctx context.Context, tx pgx.Tx) error {

@@ -89,33 +89,71 @@ func (s *Postgres) HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head 
 }
 
 // PutCheckStateSerial records that the daemon applied the issue's state event of serial, even if
-// the payload supplied no readable set or state.
+// the payload supplied no readable set or state. The issue's row of check_state_through holds
+// through, the highest serial with every serial from 1 to it held, and check_state_serials holds
+// each serial held above it, so an issue whose events come in order keeps no serial row. A serial
+// at or below through writes nothing. The serial after through raises through past every held
+// serial that then joins it and deletes their rows. A higher serial waits as a row until the
+// serials below it are held.
+//
+// The first statement takes the lock of the issue's row of check_state_through, creating the row
+// where the issue has none, and only the statements after it read check_state_serials. A put of
+// the issue in another transaction waits on that lock until this transaction ends, and each of its
+// later statements, at read committed, reads with a snapshot taken after that end, so it reads
+// every row and the through this one committed. So where one put fills a gap and another holds the
+// serial just after it, the later of the two reads what the earlier wrote, the row after the gap
+// or through raised to fill it, and raises through past both.
 func (s *Postgres) PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue string, serial int64) error {
 	if serial < 1 {
 		return fmt.Errorf("put the check states serial %d of %s: a serial counts from 1", serial, issue)
 	}
-	if _, err := tx.Exec(ctx, `insert into check_state_serials (issue, serial) values ($1, $2) on conflict do nothing`,
-		issue, serial); err != nil {
+	// The update sets through to itself to take the row's lock. Where through already reaches
+	// serial it takes the lock without updating, and answers no row.
+	var through int64
+	err := tx.QueryRow(ctx, `insert into check_state_through (issue, through) values ($1, 0)
+		on conflict (issue) do update set through = check_state_through.through where check_state_through.through < $2
+		returning through`, issue, serial).Scan(&through)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("put the check states serial %d of %s: %w", serial, issue, err)
+	}
+	if serial > through+1 {
+		if _, err := tx.Exec(ctx, `insert into check_state_serials (issue, serial) values ($1, $2) on conflict do nothing`,
+			issue, serial); err != nil {
+			return fmt.Errorf("put the check states serial %d of %s above %d: %w", serial, issue, through, err)
+		}
+		return nil
+	}
+	// The serials held above serial are distinct, so in order the nth of them is serial + n only
+	// while none is missing between: those join through, and the first that is not ends the run.
+	if _, err := tx.Exec(ctx, `with raised as (
+			update check_state_through set through = $2 + coalesce((select max(above.n) from (
+				select s.serial, row_number() over (order by s.serial) as n from check_state_serials s
+				where s.issue = $1 and s.serial > $2) above where above.serial = $2 + above.n), 0)
+			where issue = $1 returning through)
+		delete from check_state_serials where issue = $1 and serial <= (select through from raised)`, issue, serial); err != nil {
+		return fmt.Errorf("raise the check states serials of %s through %d: %w", issue, serial, err)
 	}
 	return nil
 }
 
 // StatesFenceReached: true where serial is 0, or where the daemon holds every serial of the issue
-// from 1 through serial. A serial counts from 1 and is held once (the table's check and key), so
-// the count of those held at or below serial is serial only then. A serial is held once the
-// daemon applied its event, from the live consumer or from the catch-up's read of the issue's
-// event log (PutCheckStateSerial). An event with a readable identity counts even if its set or
-// state cannot be read. An otherwise readable event with an unknown state word does not count
-// until a release that reads the word applies it.
+// from 1 through serial, which is where serial is at or below the issue's through
+// (PutCheckStateSerial): the serial after through is never held, since the put of it raises
+// through. A serial is held once the daemon applied its event, from the live consumer or from the
+// catch-up's read of the issue's event log. An event with a readable identity counts even if its
+// set or state cannot be read. An otherwise readable event with an unknown state word does not
+// count until a release that reads the word applies it.
 func (s *Postgres) StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error) {
 	if serial <= 0 {
 		return true, nil
 	}
-	var held int64
-	if err := tx.QueryRow(ctx, `select count(*) from check_state_serials where issue = $1 and serial <= $2`,
-		issue, serial).Scan(&held); err != nil {
+	var through int64
+	if err := tx.QueryRow(ctx, `select coalesce((select through from check_state_through where issue = $1), 0)`,
+		issue).Scan(&through); err != nil {
 		return false, fmt.Errorf("read the check states serials of %s through %d: %w", issue, serial, err)
 	}
-	return held == serial, nil
+	return serial <= through, nil
 }

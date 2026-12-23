@@ -17,12 +17,12 @@ const checkStateSerialsVersion = 20261220145249
 const checkStateSerialsRelease = "the release that holds the serials of the check state events it applied"
 
 // 20261220145249 creates check_state_serials, empty, beside every issue the release before
-// recorded, and its check refuses a serial below 1. It creates check_state_cursors, empty, the
-// cursor of the boot's catch-up of check states of an issue with no issues row, and its check
-// refuses a negative sequence. The release before names neither table, and its insert of an issue
-// still lands. It sets every cursor of the boot's catch-up of check states back to 0, a cursor a
-// boot of the release before raised among them, so the first boot of this release reads each
-// issue's event log from the start and holds the serial of every state event an earlier boot read.
+// recorded, and its check refuses a serial below 1. It creates check_state_through, empty, the
+// serial through which the daemon holds every state event of an issue, and its check refuses a
+// negative one. The release before names neither table, and its insert of an issue still lands. It
+// sets every cursor of the boot's catch-up of check states back to 0, a cursor a boot of the
+// release before raised among them, so the first boot of this release reads each log the catch-up
+// reads from the start and holds the serial of every state event an earlier boot read.
 //
 // The way back in the header (migrations.WayBack), run as an operator runs it through psql (one
 // exec, the simple protocol), after that of 20261223131850_check_state_serials_fence, as a
@@ -55,20 +55,20 @@ func TestTheCheckStateSerialsMigrationAndItsWayBack(t *testing.T) {
 	if got, want := rowsAsText(t, store, cursors), []string{"(ACME-1,0)", "(ACME-2,0)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the catch-up cursors after the migration = %v, want %v: the release before's cursor set back to 0", got, want)
 	}
-	const tables = `select row(to_regclass('check_state_serials')::text, to_regclass('check_state_cursors')::text)::text`
-	if got, want := rowsAsText(t, store, tables), []string{"(check_state_serials,check_state_cursors)"}; !reflect.DeepEqual(got, want) {
+	const tables = `select row(to_regclass('check_state_serials')::text, to_regclass('check_state_through')::text)::text`
+	if got, want := rowsAsText(t, store, tables), []string{"(check_state_serials,check_state_through)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the tables after the migration = %v, want %v", got, want)
 	}
-	if got, want := rowsAsText(t, store, `select count(*)::text from check_state_cursors`), []string{"0"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("check_state_cursors after the migration holds %v rows, want none", got)
+	if got, want := rowsAsText(t, store, `select count(*)::text from check_state_through`), []string{"0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("check_state_through after the migration holds %v rows, want none", got)
 	}
 	exec(`insert into check_state_serials (issue, serial) values ('ACME-1', 1), ('ACME-1', 2)`)
 	if _, err := store.Pool().Exec(ctx, `insert into check_state_serials (issue, serial) values ('ACME-1', 0)`); err == nil {
 		t.Fatal("check_state_serials took serial 0, want the column's check to refuse a serial below 1")
 	}
-	exec(`insert into check_state_cursors (issue, seq) values ('ACME-3', 12)`)
-	if _, err := store.Pool().Exec(ctx, `insert into check_state_cursors (issue, seq) values ('ACME-4', -1)`); err == nil {
-		t.Fatal("check_state_cursors took sequence -1, want the column's check to refuse a negative sequence")
+	exec(`insert into check_state_through (issue, through) values ('ACME-1', 0), ('ACME-3', 12)`)
+	if _, err := store.Pool().Exec(ctx, `insert into check_state_through (issue, through) values ('ACME-4', -1)`); err == nil {
+		t.Fatal("check_state_through took through -1, want the column's check to refuse a negative serial")
 	}
 	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 		('notice', 'ACME-1', '{"kind":"task-stopped","role":"implementer"}', 0, now(), ''),
@@ -96,13 +96,13 @@ func TestTheCheckStateSerialsMigrationAndItsWayBack(t *testing.T) {
 		t.Fatalf("the roll-forward's migrate applied %d, %v; want the check state serials' migration and its fence's alone", applied, err)
 	}
 	const triggers = `select t.tgname::text from pg_trigger t
-		where t.tgrelid in ('check_state_serials'::regclass, 'check_state_cursors'::regclass) and not t.tgisinternal order by 1`
-	if got, want := rowsAsText(t, store, triggers), []string{"check_state_cursors_tree_fence", "check_state_cursors_truncate_fence",
-		"check_state_serials_tree_fence", "check_state_serials_truncate_fence"}; !reflect.DeepEqual(got, want) {
+		where t.tgrelid in ('check_state_serials'::regclass, 'check_state_through'::regclass) and not t.tgisinternal order by 1`
+	if got, want := rowsAsText(t, store, triggers), []string{"check_state_serials_tree_fence", "check_state_serials_truncate_fence",
+		"check_state_through_tree_fence", "check_state_through_truncate_fence"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the triggers of the two tables after the roll-forward = %v, want %v", got, want)
 	}
-	if got, want := rowsAsText(t, store, `select row((select count(*) from check_state_serials), (select count(*) from check_state_cursors))::text`), []string{"(0,0)"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("(check_state_serials, check_state_cursors) after the roll-forward hold %v rows, want none until the roll-forward's first boot", got)
+	if got, want := rowsAsText(t, store, `select row((select count(*) from check_state_serials), (select count(*) from check_state_through))::text`), []string{"(0,0)"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("(check_state_serials, check_state_through) after the roll-forward hold %v rows, want none until the roll-forward's first boot", got)
 	}
 	if got, want := rowsAsText(t, store, cursors), []string{"(ACME-1,0)", "(ACME-2,0)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the catch-up cursors after the roll-forward = %v, want %v: set back to 0 again", got, want)

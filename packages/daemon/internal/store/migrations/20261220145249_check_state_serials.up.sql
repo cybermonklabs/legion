@@ -12,10 +12,19 @@
 -- Dispatch counts each issue's check.state_changed events from 1, one counter across all its heads
 -- (intake.DispatchCheckState.Serial), and a test record carries the serial through which Dispatch
 -- had published the states the tester's results changed (phases.states_serial, migration
--- 20261220145250_phase_verdict_gone). check_state_serials holds one row for each issue and each
--- serial the daemon applied (record.Store.PutCheckStateSerial), and the testing move decides only
--- once it holds every serial from 1 through the record's (record.Store.StatesFenceReached), since
--- below that fence the states held may be the ones from before the tester's results.
+-- 20261220145250_phase_verdict_gone). The testing move decides only once the daemon holds every
+-- serial from 1 through the record's (record.Store.StatesFenceReached), since below that fence the
+-- states held may be the ones from before the tester's results.
+--
+-- check_state_through holds one row for each issue the daemon applied a state event of: through,
+-- the highest serial with every serial from 1 to it held. check_state_serials holds each serial
+-- the daemon applied above through, which waits there until every serial below it is held; the
+-- put that fills the gap raises through past it and deletes its row
+-- (record.Store.PutCheckStateSerial). So an issue whose events the daemon applies in order keeps
+-- its one row of check_state_through and none of check_state_serials, and the fence is reached
+-- where the record's serial is at or below through. A serial the daemon has not applied, such as
+-- that of an event whose state word it does not read, keeps a row for each later serial of the
+-- issue until it is applied.
 --
 -- The update sets every issue's cursor of the boot's catch-up of check states
 -- (issues.check_states_seq, migration 20261207134403_check_states_seq) back to 0. A boot of the
@@ -23,18 +32,15 @@
 -- without the update this release's catch-up would read only the events after it and hold no
 -- serial of an event an earlier boot read: a test record whose states came before the upgrade
 -- would then wait for serials that no read after the cursor finds. With it, this release's first
--- boot reads each issue's event log from the start and holds the serial of every state event in
--- it. It applies each state again, which takes no state back, since a state and a head's set are
--- kept only over a lower sequence (record.Store.PutCheckState, PutCheckSet), and it costs that boot
--- one fact transaction for each state event of each issue it reads. A null cursor already reads as
--- 0 (record.Postgres.CheckStatesSeqs).
---
--- check_state_cursors holds that cursor for each issue the store has no issues row of, whose state
--- events the daemon holds all the same, so the boot reads such an issue's log after its own cursor
--- too and passes over an issue whose cursor reached the last sequence Dispatch's listing names
--- (record.Store.CheckStatesSeqs, SetCheckStatesSeq: the greater of the issue's row and this
--- table's). Nothing prunes it: it keeps one row for each issue whose log the boot has read without
--- an issues row.
+-- boot reads from the start the event log of each issue the catch-up reads, and holds the serial
+-- of every state event in it. The catch-up reads only the issues the workflow records that are
+-- neither done nor lingering, before the durable consumers start, so the cursor is kept on the
+-- issues row alone (record.Store.CheckStatesSeqs, SetCheckStatesSeq); an issue the workflow
+-- records later starts at 0 and is read from the start at the boot after that. It applies each
+-- state again, which takes no state back, since a state and a head's set are kept only over a
+-- lower sequence (record.Store.PutCheckState, PutCheckSet), and it costs that boot one fact
+-- transaction for each state event of each issue it reads. A null cursor already reads as 0
+-- (record.Postgres.CheckStatesSeqs).
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
@@ -52,13 +58,13 @@
 --
 -- begin;
 -- drop table if exists check_state_serials;
--- drop table if exists check_state_cursors;
+-- drop table if exists check_state_through;
 -- delete from outbox where kind in ('testing_head_read', 'testing_wait_bound');
 -- delete from schema_version where version = 20261220145249;
 -- commit;
+create table check_state_through (issue text primary key, through bigint not null check (through >= 0));
 create table check_state_serials (
   issue text not null,
   serial bigint not null check (serial > 0),
   primary key (issue, serial));
-create table check_state_cursors (issue text primary key, seq bigint not null check (seq >= 0));
 update issues set check_states_seq = 0 where check_states_seq > 0;

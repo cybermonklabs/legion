@@ -52,8 +52,10 @@ func (e *Engine) QueueTestingWait(ctx context.Context, tx pgx.Tx, issue string, 
 //
 // So each issue of the project costs rows whether or not the workflow ever records it: one
 // check_state_sets row for each repository and head a set was told at, one check_states row for
-// each repository, head and check a state was told of, and one check_state_serials row for each
-// serial of its log. Nothing prunes any of these rows.
+// each repository, head and check a state was told of, and one check_state_through row, the serial
+// through which the daemon holds every serial of its log. A serial held above one the daemon has
+// not applied keeps a check_state_serials row until the gap fills, and the put that fills it
+// deletes the rows it joins. Nothing prunes the other rows.
 //
 // The workflow core decides the tester's move on what the record then holds: the event is the
 // core's testing event (workflow.CauseState) of a recorded issue with a task in testing, under a

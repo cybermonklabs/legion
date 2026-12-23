@@ -188,7 +188,8 @@ func Tested(t testing.TB, pool store.TxPool, issue, repo, head string, passes bo
 	var serial int64
 	pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, issue, claim.IssueBranch(issue))
 	if err == nil {
-		err = tx.QueryRow(ctx, `select coalesce(max(serial), 0) from check_state_serials where issue = $1`, issue).Scan(&serial)
+		err = tx.QueryRow(ctx, `select greatest((select through from check_state_through where issue = $1),
+			(select max(serial) from check_state_serials where issue = $1), 0)`, issue).Scan(&serial)
 	}
 	if err != nil {
 		t.Fatalf("read the pull request and the serials of %s: %v", issue, err)

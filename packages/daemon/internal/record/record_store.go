@@ -305,7 +305,9 @@ type Store interface {
 	// where none is held, and the newest state of each check it holds a state of.
 	HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error)
 	// PutCheckStateSerial records that the daemon applied the issue's state event of serial,
-	// whether or not it held a set or state from that event. It refuses a serial below 1.
+	// whether or not it held a set or state from that event. It refuses a serial below 1. It keeps
+	// the issue's through, the highest serial with every serial from 1 to it held, and a row for
+	// each serial held above it, so a serial that closes a gap deletes the rows it joins to through.
 	PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue string, serial int64) error
 	// StatesFenceReached says whether a tester's handoff at serial may be judged on the states the
 	// store holds: true where serial is 0, a handoff written while the issue had no state event, or
@@ -1465,15 +1467,14 @@ type Store interface {
 	// RestartCaughtUp sets issue's catch-up cursor back to 0, so its next catch-up reads from its
 	// last handout: a re-admission's new generation, whose old generation's events are not its own.
 	RestartCaughtUp(ctx context.Context, tx pgx.Tx, issue string) error
-	// CheckStatesSeqs is the cursor of the boot's catch-up of check states of each of issues, by
-	// key, whether or not the store records the issue: the sequence of the issue's Dispatch event
-	// log through which that catch-up has read its state events, the greater of the issue's row
-	// (issues.check_states_seq) and its row of check_state_cursors, and 0 for an issue it has never
-	// read.
+	// CheckStatesSeqs is the cursor of the boot's catch-up of check states of each of issues the
+	// store records, by key: the sequence of the issue's Dispatch event log through which that
+	// catch-up has read its state events, 0 for an issue it has never read. An issue the store
+	// does not record has no key in the map.
 	CheckStatesSeqs(ctx context.Context, tx pgx.Tx, issues []string) (map[string]int64, error)
-	// SetCheckStatesSeq raises issue's cursor of the catch-up of check states to seq: on the
-	// issue's row where the store records the issue, and on its row of check_state_cursors
-	// otherwise. It is never lowered.
+	// SetCheckStatesSeq raises issue's cursor of the catch-up of check states to seq; it is never
+	// lowered. For an issue the store does not record it writes nothing: the catch-up reads only
+	// issues the store records.
 	SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue string, seq int64) error
 	// PutAssignments records rows, the answers drawn for issue, and reports how many rows it
 	// wrote. Each is written once: an experiment issue already holds a row for keeps that row

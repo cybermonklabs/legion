@@ -36,7 +36,7 @@ const workerEventsFenceRelease = "the write fence on the worker events' tables"
 
 // checkStateSerialsFenceRelease names the release whose way back the header of
 // 20261223131850_check_state_serials_fence carries, as a failure to read that block names it.
-const checkStateSerialsFenceRelease = "the write fence on the check states' serials and cursors"
+const checkStateSerialsFenceRelease = "the write fence on the check states' serials and their through"
 
 // fenceWriterStore opens a database at the migration immediately before the tree fence. It
 // returns the unapplied fence and another session's transaction holding a row lock on

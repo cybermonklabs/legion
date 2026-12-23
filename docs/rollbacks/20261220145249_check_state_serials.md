@@ -13,7 +13,7 @@ So this is not a rolling upgrade: stop every daemon of the database before this 
 
 **Dispatch and the daemon deploy in either order.**
 Against a Dispatch that publishes no check states, the `test` records carry no serial and each tester's verdict moves its issue.
-`20261220145249_check_state_serials` sets every issue's catch-up cursor back to 0, so the first boot reads each issue's event log from the start and holds the serial of every state event an earlier boot read.
+`20261220145249_check_state_serials` sets every issue's catch-up cursor back to 0, so the first boot reads from the start the event log of each issue the daemon records that is neither done nor lingering, and holds the serial of every state event in it.
 If the daemon can read an event's issue and serial but cannot read the rest, it counts the serial without changing the held checks or states.
 If the rest reads but its state word is unknown, the daemon neither applies the event nor holds its serial, so a testing move whose wait includes it waits.
 The catch-up reads the event again at each boot, so deploy a daemon that reads a new state word before the Dispatch that publishes it.
