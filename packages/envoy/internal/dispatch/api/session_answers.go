@@ -21,6 +21,11 @@ const (
 	sessionAnswersMaxChars = 100_000
 )
 
+const (
+	sessionAnswersRoute   = http.MethodGet + " /api/v1/agents/{session_id}/answers"
+	sessionAnswersV2Route = http.MethodGet + " /api/v2/agents/{session_id}/answers"
+)
+
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
 	"Answers and declines on asks with no project, comments on conversation files, and messages with no issue do not use conversation access checks."
 
