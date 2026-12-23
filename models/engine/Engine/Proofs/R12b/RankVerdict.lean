@@ -417,7 +417,12 @@ private def offered := CloseMail.offered {} grantRef
 private def arrived := CloseMail.arrived {} grantRef
 private def received := CloseMail.received {} grantRef reply
 
-private theorem exchange (faulty : Bool) : _ :=
+private theorem exchange (faulty : Bool) :
+    let s := settled faulty
+    let rules := selectedRules faulty
+    ComposedStep rules s {} .dispatch (.sender (.offer grantRef)) (some (.offer grantRef)) s offered ∧
+    ComposedStep rules s offered .daemon (.sender (.arrive grantRef)) (some (.arrive grantRef)) s arrived ∧
+    ComposedStep rules s arrived .daemon (.sender (.receive grantRef)) (some (.receive grantRef)) s received :=
   CloseMail.exchange (rules := selectedRules faulty) (s := settled faulty)
     (before := {}) (req := grantRef) (reply := reply) (fun _ h => by cases h)
     (by cases faulty <;> intro h <;> cases h) (by cases faulty <;> rfl)

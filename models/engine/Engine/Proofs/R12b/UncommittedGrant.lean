@@ -426,13 +426,28 @@ private def stopReply : ReplyPayload := .terminal .committed
 private def grantReceived := CloseMail.received {} grantRef grantReply
 private def mailComplete := CloseMail.received grantReceived stopRef stopReply
 
-private theorem grantMailbox (merge : OpaqueMerge.State) (faulty : Bool) : _ :=
+private theorem grantMailbox (merge : OpaqueMerge.State) (faulty : Bool) :
+    let s := settled merge faulty
+    let rules := selected faulty
+    ComposedStep rules s {} .dispatch (.sender (.offer grantRef)) (some (.offer grantRef)) s (CloseMail.offered {} grantRef) ∧
+    ComposedStep rules s (CloseMail.offered {} grantRef) .daemon (.sender (.arrive grantRef))
+      (some (.arrive grantRef)) s (CloseMail.arrived {} grantRef) ∧
+    ComposedStep rules s (CloseMail.arrived {} grantRef) .daemon (.sender (.receive grantRef))
+      (some (.receive grantRef)) s grantReceived :=
   CloseMail.exchange (rules := selected faulty) (s := settled merge faulty)
     (before := {}) (req := grantRef) (reply := grantReply)
     (fun _ h => by cases h) (by cases faulty <;> intro h <;> cases h)
     (by cases faulty <;> rfl) (CloseMail.vacantEmpty grantRef) (by cases faulty <;> rfl)
 
-private theorem stopMailbox (merge : OpaqueMerge.State) (faulty : Bool) : _ :=
+private theorem stopMailbox (merge : OpaqueMerge.State) (faulty : Bool) :
+    let s := settled merge faulty
+    let rules := selected faulty
+    ComposedStep rules s grantReceived .dispatch (.sender (.offer stopRef)) (some (.offer stopRef))
+      s (CloseMail.offered grantReceived stopRef) ∧
+    ComposedStep rules s (CloseMail.offered grantReceived stopRef) .daemon (.sender (.arrive stopRef))
+      (some (.arrive stopRef)) s (CloseMail.arrived grantReceived stopRef) ∧
+    ComposedStep rules s (CloseMail.arrived grantReceived stopRef) .daemon (.sender (.receive stopRef))
+      (some (.receive stopRef)) s mailComplete :=
   CloseMail.exchange (rules := selected faulty) (s := settled merge faulty)
     (before := grantReceived) (req := stopRef) (reply := stopReply)
     (fun _ h => by cases h) (by cases faulty <;> intro h <;> cases h)

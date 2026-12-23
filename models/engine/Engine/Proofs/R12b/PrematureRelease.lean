@@ -50,13 +50,28 @@ private def stopReply : ReplyPayload := .terminal .committed
 private def grantReceived := CloseMail.received {} grantRef grantReply
 private def mailComplete := CloseMail.received grantReceived stopRef stopReply
 
-private theorem grantMailbox (faulty : Bool) : _ :=
+private theorem grantMailbox (faulty : Bool) :
+    let s := settled faulty
+    let rules := releaseRule faulty
+    ComposedStep rules s {} .dispatch (.sender (.offer grantRef)) (some (.offer grantRef)) s (CloseMail.offered {} grantRef) ∧
+    ComposedStep rules s (CloseMail.offered {} grantRef) .daemon (.sender (.arrive grantRef))
+      (some (.arrive grantRef)) s (CloseMail.arrived {} grantRef) ∧
+    ComposedStep rules s (CloseMail.arrived {} grantRef) .daemon (.sender (.receive grantRef))
+      (some (.receive grantRef)) s grantReceived :=
   CloseMail.exchange (rules := releaseRule faulty) (s := settled faulty)
     (before := {}) (req := grantRef) (reply := grantReply)
     (fun _ h => by cases h) (by cases faulty <;> intro h <;> cases h)
     (by cases faulty <;> rfl) (CloseMail.vacantEmpty grantRef) (by cases faulty <;> rfl)
 
-private theorem stopMailbox (faulty : Bool) : _ :=
+private theorem stopMailbox (faulty : Bool) :
+    let s := settled faulty
+    let rules := releaseRule faulty
+    ComposedStep rules s grantReceived .dispatch (.sender (.offer stopRef)) (some (.offer stopRef))
+      s (CloseMail.offered grantReceived stopRef) ∧
+    ComposedStep rules s (CloseMail.offered grantReceived stopRef) .daemon (.sender (.arrive stopRef))
+      (some (.arrive stopRef)) s (CloseMail.arrived grantReceived stopRef) ∧
+    ComposedStep rules s (CloseMail.arrived grantReceived stopRef) .daemon (.sender (.receive stopRef))
+      (some (.receive stopRef)) s mailComplete :=
   CloseMail.exchange (rules := releaseRule faulty) (s := settled faulty)
     (before := grantReceived) (req := stopRef) (reply := stopReply)
     (fun _ h => by cases h) (by cases faulty <;> intro h <;> cases h)
