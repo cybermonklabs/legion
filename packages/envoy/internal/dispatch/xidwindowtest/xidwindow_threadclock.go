@@ -8,11 +8,8 @@ import (
 	"testing"
 )
 
-// XidRequireGapsEnv names the environment variable that makes a run that cannot judge a window's
-// statement-free gaps fail instead of judging the window's shape alone (Measure). The plain CI
-// targets that judge gaps set it in their env (the api, delivery and docs packages' _alone_test
-// parts, and refs_test), so a runner whose kernel stops showing a thread's
-// clocks turns that target red with the reason rather than green on shape alone.
+// XidRequireGapsEnv makes Measure fail when it cannot judge statement-free gaps.
+// Without it, Measure can still report the window's shape.
 const XidRequireGapsEnv = "DISPATCH_XID_REQUIRE_GAP_JUDGMENT"
 
 // xidThreadClockAvailability is what this process can give the rig to judge gaps with: whether
