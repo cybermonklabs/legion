@@ -522,6 +522,7 @@ go_test(
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@org_golang_x_sync//semaphore",
     ],
 )

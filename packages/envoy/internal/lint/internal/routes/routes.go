@@ -182,7 +182,7 @@ type Declaration struct {
 	Handler string
 	// Scopes are the OAuthScopes the declaration names, in its order.
 	Scopes []string
-	// TestHook is a routeDecl that the server mounts only with Deps.TestHooksEnabled.
+	// TestHook is a routeDecl that only the testhooks build mounts, with Deps.TestHooks.Enabled.
 	TestHook bool
 	// OfINFRA979 marks a routeRow of the INFRA-979 tree, which neither path decodes.
 	OfINFRA979 bool
@@ -319,9 +319,9 @@ func (u Unread) Pos() token.Pos {
 }
 
 // Route is one route the server mounts with its test hooks in, as routes() builds the table of a
-// server whose Deps.TestHooksEnabled is true: a routeDecl at its pattern (v1Route), a test hook
-// at its /api/v1 pattern and at its /api/v2/_test pattern (testHookRoutes), a routeRow at
-// /api/v1, but where its Versions is onlyV2, and at /api/v2 (mountRow).
+// testhooks server whose Deps.TestHooks.Enabled is true: a routeDecl at its pattern (v1Route), a
+// test hook at its /api/v1 pattern and at its /api/v2/_test pattern (testHookRoutes), a routeRow
+// at /api/v1, but where its Versions is onlyV2, and at /api/v2 (mountRow).
 type Route struct {
 	// Method and Pattern are what the server mounts the route at, the whole pattern.
 	Method  string

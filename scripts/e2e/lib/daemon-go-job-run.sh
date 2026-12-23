@@ -292,7 +292,13 @@ daemon_go_main() {
     mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
     local module names pattern logged errors pg_names pg_pattern listing inventory import_path='' step_status count_skips=true check_mode=named
     module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
-    go_test=(go -C "$dir" test)
+    # Every test of the Envoy module builds with its base tag, testhooks, as Bazel's go_test does,
+    # so its inventory and its runs hold the tests and helpers only that build compiles. A step of
+    # another module keeps its own build: the daemon's links envoy packages, which the tag would
+    # change.
+    local -a module_tags=(-tags testhooks)
+    [ "$module" = github.com/sjawhar/envoy ] || module_tags=()
+    go_test=(go -C "$dir" test "${module_tags[@]}")
     logged=$out/step-$n.log errors=$out/step-$n.stderr.log
     : >"$logged"
     : >"$errors"

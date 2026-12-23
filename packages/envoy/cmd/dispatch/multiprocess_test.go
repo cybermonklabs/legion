@@ -8011,10 +8011,10 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 	})
 }
 
-// contextEndedLine is the line Dispatch writes under DISPATCH_TEST_HOOKS when a request's context
-// ends while its route's handler still runs (api's reportsContextEnd). It names each listener send
-// the handler had in flight as sends.<idempotency key>=live, =ended for one whose context was
-// cancelled, or its context's error for one whose context ended another way.
+// contextEndedLine is the line dispatchd-test writes when a request's context ends while its
+// route's handler still runs (api's reportsContextEnd). It names each listener send the handler had
+// in flight as sends.<idempotency key>=live, =ended for one whose context was cancelled, or its
+// context's error for one whose context ended another way.
 const contextEndedLine = `msg="dispatch: test hook: a request's context ended while its handler ran"`
 
 // cancelOnceHeld sends body to path on p with a request the test cancels as soon as the listener

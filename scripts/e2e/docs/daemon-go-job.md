@@ -69,7 +69,7 @@ To run a whole package, use a quoted step such as `--step 'packages/envoy:./inte
 This form names one package, not a package pattern.
 The Job reads the inventory of tests, fuzz seeds and examples that `go test -list` reports on the tested checkout.
 It does not run benchmarks.
-It uses the default Go build or the race build with `--race`; tests that need a target-specific build tag are not in that inventory.
+It uses the default Go build or the race build with `--race`, and in a step of the Envoy module (`github.com/sjawhar/envoy`) also `-tags testhooks`, the tag every test of that module builds with; tests that need another build tag are not in that inventory.
 It records those names in `run.json` even if one does not produce a result.
 The directory is relative to the repository root.
 The Job runs the checkout script and the runner (`lib/daemon-go-job-run.sh`) from the client's tree, not from the commit under test.

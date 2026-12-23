@@ -18,17 +18,16 @@ import (
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
-	"DISPATCH_BROKER_URL":          TestMergeBotBrokerSettings,
-	"DISPATCH_BROKER_PROXY_URL":    TestMergeBotBrokerSettings,
-	"DISPATCH_BROKER_CA_FILE":      TestMergeBotBrokerSettings,
-	"DISPATCH_TEST_BROKER_IAM_URL": TestMergeBotBrokerSettings,
+	"DISPATCH_BROKER_URL":       TestMergeBotBrokerSettings,
+	"DISPATCH_BROKER_PROXY_URL": TestMergeBotBrokerSettings,
+	"DISPATCH_BROKER_CA_FILE":   TestMergeBotBrokerSettings,
 })
 
 // The three broker settings are one group: all unset is no broker, all set is the broker the merge
 // bot's writes take their profiles from, and a partial set, a URL that is no http(s) URL or carries
 // a credential, or a certificate file that holds none, refuses the start naming the setting and
-// never its value. The test hook DISPATCH_TEST_BROKER_IAM_URL names where the broker's identity
-// token is minted, only under the hooks and only beside a broker.
+// never its value. dispatchd-test's stand-in of the identity token's mint beside them is
+// TestMergeBotBrokerStandInIAM's.
 func TestMergeBotBrokerSettings(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -40,12 +39,10 @@ func TestMergeBotBrokerSettings(t *testing.T) {
 	if err := os.WriteFile(empty, []byte("no certificate\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const brokerURL, proxyURL, iamURL = "https://secrets.internal.example", "http://secrets.internal.example:3128", "http://127.0.0.1:4242"
+	const brokerURL, proxyURL = "https://secrets.internal.example", "http://secrets.internal.example:3128"
 	for _, row := range []struct {
 		name              string
 		url, proxy, file  string
-		iam               string
-		hooks             bool
 		want              brokertokens.Config
 		refusal, withheld string
 	}{
@@ -72,22 +69,13 @@ func TestMergeBotBrokerSettings(t *testing.T) {
 			refusal: "DISPATCH_BROKER_CA_FILE holds no PEM certificate"},
 		{name: "a certificate file that is not there", url: brokerURL, proxy: proxyURL, file: filepath.Join(dir, "missing.crt"),
 			refusal: "DISPATCH_BROKER_CA_FILE cannot be read", withheld: "missing.crt"},
-		{name: "a stand-in IAM under the test hooks", url: brokerURL, proxy: proxyURL, file: ca, iam: iamURL, hooks: true,
-			want: brokertokens.Config{BrokerURL: brokerURL, ProxyURL: proxyURL, CAFile: ca, IAMCredentialsURL: iamURL}},
-		{name: "a stand-in IAM without the test hooks", url: brokerURL, proxy: proxyURL, file: ca, iam: iamURL,
-			refusal: "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_BROKER_IAM_URL"},
-		{name: "a stand-in IAM beside no broker", iam: iamURL, hooks: true,
-			refusal: "DISPATCH_TEST_BROKER_IAM_URL is read only beside DISPATCH_BROKER_URL"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{}
-			for name, value := range map[string]string{"DISPATCH_BROKER_URL": row.url, "DISPATCH_BROKER_PROXY_URL": row.proxy, "DISPATCH_BROKER_CA_FILE": row.file, "DISPATCH_TEST_BROKER_IAM_URL": row.iam} {
+			for name, value := range map[string]string{"DISPATCH_BROKER_URL": row.url, "DISPATCH_BROKER_PROXY_URL": row.proxy, "DISPATCH_BROKER_CA_FILE": row.file} {
 				if value != "" {
 					env[name] = value
 				}
-			}
-			if row.hooks {
-				env["DISPATCH_TEST_HOOKS"] = "1"
 			}
 			boot, err := resolveBootConfig(bootEnvironment(env))
 			if row.refusal != "" {

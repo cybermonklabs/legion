@@ -15,7 +15,8 @@
 # the array; a command that expands an array holding a go test reads as a call of it, and another
 # assignment of such an array is read where it is made; arrays that expand one another in a cycle
 # are solved once; the committed exception list parses; fixture copies of five fixes of the tree
-# pass with each fix and fail, named at the reverted line, without it; a coverage binary's gotags
+# pass with each fix and fail, named at the reverted line, without it; the daemon Go Job's runner
+# tags a step of the Envoy module and fails without the tag; a coverage binary's gotags
 # are its go test -c tags, a rule's doc string is not read, and the Envoy module's vets without
 # go_vet_linux_testhooks fail, naming it missing; and --base, over a fixture
 # git repository of a base commit and a head commit, fails on a command, of the Envoy module or of
@@ -402,6 +403,25 @@ check "the wrapper's body without its tags fails at its go line, and alone" \
 control control-call scripts/red-at-base.sh 'check_base_package "$dir" "${line_tags[@]}"' 'check_base_package "$dir"'
 check "the wrapper's call without its tags fails at the call, and alone" \
   "$(is "$(grep '^FAIL' <<<"$out")" 'FAIL scripts/red-at-base.sh:21: check_base_package "$dir": tags none: module unknown')"
+
+echo "case: the daemon Go Job's runner tags a step of the Envoy module, and without the tag fails at its line"
+root=$(tree runner)
+script "$root/scripts/e2e/lib/daemon-go-job-run.sh" <<'SH'
+run_step() {
+  local dir=$1 module=$2
+  local -a module_tags=(-tags testhooks)
+  [ "$module" = github.com/sjawhar/envoy ] || module_tags=()
+  go_test=(go -C "$dir" test "${module_tags[@]}")
+  "${go_test[@]}" -json -list . "${packages[@]}"
+}
+SH
+run_check "$root"
+check "the runner's tag array for an Envoy step passes" \
+  "$(contains "$out" '^envoy_test_tags: 1 commands read, 0 envoy commands, 0 of 0 exceptions used, 0 failures$')"
+revert "$root/scripts/e2e/lib/daemon-go-job-run.sh" 'module_tags=(-tags testhooks)' 'module_tags=()'
+run_check "$root"
+check "control: the runner's go test without the tag fails at its line, and alone" \
+  "$(is "$(grep '^FAIL' <<<"$out")" 'FAIL scripts/e2e/lib/daemon-go-job-run.sh:6: go -C "$dir" test "${module_tags[@]}": tags none: module unknown')"
 
 # git_in <root> <git argument>...: git in a fixture repository, with an identity of its own and none
 # of the machine's configuration.

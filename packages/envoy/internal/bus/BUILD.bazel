@@ -144,6 +144,7 @@ go_test(
         "conn_requester_loss_test.go",
         "conn_status_closed_test.go",
         "conn_status_record_test.go",
+        "conn_status_record_testhooks_test.go",
         "conn_status_test.go",
         "connect_background_test.go",
         "connect_deadline_test.go",

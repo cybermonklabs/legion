@@ -100,7 +100,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 // value, the boot resolves exactly what it resolves without it. config check and migrate refuse a
 // DISPATCH_ variable the table does not list, and take this one: config check passes, and migrate,
 // whose same check runs before it opens the database, refuses only a setting planted to stop it there.
-// A secret's value is printed by neither, with the test hooks off or on.
+// A secret's value is printed by neither.
 func requireUnreadRenderedSetting(t *testing.T, name string, secret bool, first string, more ...string) {
 	t.Helper()
 	without := resolveWith(t, nil)
@@ -109,23 +109,14 @@ func requireUnreadRenderedSetting(t *testing.T, name string, secret bool, first 
 			t.Errorf("%s=%s changed the boot configuration:\n%+v\nwant\n%+v", name, value, with, without)
 		}
 	}
-	hooks := []string{""}
-	if secret {
-		hooks = append(hooks, "1")
+	env := map[string]string{name: first}
+	out, errOut := requireConfigCheck(t, env, 0, "config check: OK")
+	env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-secret"
+	migrated := releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate")
+	if strings.Contains(migrated, name) {
+		t.Errorf("migrate refused %s:\n%s", name, migrated)
 	}
-	for _, hook := range hooks {
-		env := map[string]string{name: first}
-		if hook != "" {
-			env["DISPATCH_TEST_HOOKS"] = hook
-		}
-		out, errOut := requireConfigCheck(t, env, 0, "config check: OK")
-		env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-secret"
-		migrated := releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate")
-		if strings.Contains(migrated, name) {
-			t.Errorf("migrate refused %s:\n%s", name, migrated)
-		}
-		if secret && strings.Contains(out+errOut+migrated, first) {
-			t.Errorf("config check or migrate printed the value of %s (DISPATCH_TEST_HOOKS=%q):\n%s%s%s", name, hook, out, errOut, migrated)
-		}
+	if secret && strings.Contains(out+errOut+migrated, first) {
+		t.Errorf("config check or migrate printed the value of %s:\n%s%s%s", name, out, errOut, migrated)
 	}
 }

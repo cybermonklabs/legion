@@ -56,7 +56,7 @@ func openAPILiveBinary(t *testing.T, setting string) string {
 }
 
 // startOpenAPILive starts a real server on its own database and leaves the store open for setup.
-// The server is dispatchd-test, which mounts the test hooks whatever DISPATCH_TEST_HOOKS says.
+// The server is dispatchd-test, which mounts the test hooks.
 func startOpenAPILive(t *testing.T, settings map[string]string) (*dispatchProcess, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)

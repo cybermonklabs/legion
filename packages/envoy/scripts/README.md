@@ -2187,8 +2187,10 @@ where no model can be called, and production's embedder does not answer a develo
 - `ask` first checks that the frozen answers can seed every question as the server takes them: a
   line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
   question named twice, and a question with no answer are UNKNOWN before any server starts. It
-  then starts the server with `DISPATCH_TEST_HOOKS=1`, no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`)
-  and `DISPATCH_TEST_GOING_FROZEN_SEARCH` naming the corpus's frozen answers. A run's first search
+  then starts the server, this checkout's build with `-tags testhooks` or the `--binary` given
+  (also given `DISPATCH_TEST_HOOKS=1`, for a build from before that tag), with no embedder
+  (`DISPATCH_TEST_EMBEDDER_OFF=1`) and `DISPATCH_TEST_GOING_FROZEN_SEARCH` naming the corpus's
+  frozen answers. A run's first search
   with the question's words takes production's answer, held for that read's `took_ms`, and the
   server logs which read it served the run; the n-th such search of a question takes read
   ((n - 1) mod 3) + 1. Every other search of a run, a later one with the same words included, is

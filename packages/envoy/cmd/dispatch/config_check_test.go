@@ -149,7 +149,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_BROKER_URL":                        {"invalid-secret", map[string]string{"DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_PROXY_URL":                  {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_CA_FILE":                    {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example"}},
-	"DISPATCH_TEST_BROKER_IAM_URL":               {"https://user:secret@iam.example", nil},
 	"DISPATCH_MERGE_BOT_RETRY_RECORD":            {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":       {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":      {"invalid-secret", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}},
@@ -202,83 +201,24 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_DEV_SIGNIN":                        {"invalid-secret", nil},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY":             {"invalid-secret", nil},
 	"DISPATCH_DEV_EMBEDDER":                      {"invalid-secret", nil},
-	"DISPATCH_TEST_SETTLE_DELAY":                 {"invalid-secret", nil},
-	"DISPATCH_TEST_MARK_WAIT":                    {"invalid-secret", nil},
-	"DISPATCH_TEST_UNRECORDED_MARK_TTL":          {"invalid-secret", nil},
-	"DISPATCH_TEST_ROUTE_ROSTER_TTL":             {"invalid-secret", nil},
-	"DISPATCH_TEST_CREDENTIAL_CHECK":             {"invalid-secret", nil},
-	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW":     {"invalid-secret", nil},
-	"DISPATCH_TEST_DEFINE_BOUND":                 {"151s", nil},
-	"DISPATCH_TEST_HORIZON_STALL_AFTER":          {"invalid-secret", nil},
-	"DISPATCH_TEST_HORIZON_WARN_EVERY":           {"invalid-secret", nil},
-	"DISPATCH_TEST_EDIT_NOTICE_QUIET":            {"invalid-secret", nil},
-	"DISPATCH_TEST_ROSTER_UNCACHED":              {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_EMBEDDER_OFF":                 {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_CREATE_STAGED":                {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_RECONCILE_AT_START":           {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_HOLD_DECISIONS_STEP":          {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_CI_RECONCILE_AT_START":        {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_MERGE_BOT_FAST":               {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND":      {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":        {"invalid-secret", nil},
-	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE":   {"invalid-secret", nil},
-	"DISPATCH_TEST_ROOM_QUERY_DEADLINE":          {"invalid-secret", nil},
-	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE":         {"invalid-secret", nil},
-	"DISPATCH_TEST_ENVOY_CALL_DEADLINE":          {"invalid-secret", nil},
-	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL":      {"invalid-secret", nil},
-	"DISPATCH_TEST_REDELIVERY_INTERVAL":          {"invalid-secret", nil},
-	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":  {"invalid-secret", nil},
-	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": {"invalid-secret", nil},
-	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":   {"invalid-secret", nil},
-	"DISPATCH_TEST_PROCESS_HEARTBEAT":            {"invalid-secret", nil},
-	"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT":        {"invalid-secret", nil},
-	"DISPATCH_TEST_COVERAGE_FILL_BACKOFF":        {"invalid-secret", nil},
-	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT":   {"invalid-secret", nil},
-	"DISPATCH_TEST_COVERAGE_FILL_FAILURES":       {"invalid-secret", nil},
-	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT":     {"123us", nil},
-	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT":     {"321ms", nil},
-	"DISPATCH_TEST_BOOT_REPAIR_RETRY":            {"not-a-duration", nil},
-	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY":    {"11s", nil},
-	"DISPATCH_TEST_SEARCH_INDEX_RETRY":           {"62s", nil},
-	"DISPATCH_TEST_HTTP_DRAIN":                   {"543s", nil},
-	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT":       {"2345ms", nil},
-	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT":  {"5678ms", nil},
-	"DISPATCH_TEST_RATE_READING_BEFORE_RESET":    {"61s", nil},
-	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY":         {"2s", nil},
-	"DISPATCH_TEST_POOL_IDLE":                    {"invalid-secret", nil},
-	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL":         {"1h1ns", nil},
-	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD":        {"invalid-secret", nil},
-	"DISPATCH_TEST_GOING_FROZEN_SEARCH":          {"invalid-secret", nil},
-	"DISPATCH_TEST_RUM_INTAKE_ORIGIN":            {"http://invalid-secret.example", nil},
 	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},
 
-	// The rows of settings_writing.go and settings_command_bar.go and the test pool budget. Each
-	// case sets the group its row belongs to whole, except for the row it refuses.
-	"DISPATCH_TEST_POOL_BUDGET":                        {"invalid-secret", nil},
-	"DISPATCH_REVIEWER_RULES":                          {"invalid-secret", nil},
-	"DISPATCH_REWRITE_DEFINE_MODEL_KIND":               {"invalid-secret", nil},
-	"DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT":           {"http://outside.example", groupWithout(anthropicGroup(rewriteDefineModel, nil), rewriteDefineModel+"ENDPOINT")},
-	"DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT":         {"", groupWithout(anthropicGroup(rewriteDefineModel, nil), rewriteDefineModel+"DEPLOYMENT")},
-	"DISPATCH_REWRITE_DEFINE_MODEL_API_VERSION":        {"invalid-secret", anthropicGroup(rewriteDefineModel, nil)},
-	"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE":              {"invalid-secret", anthropicGroup(rewriteDefineModel, nil)},
-	"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE":           {"invalid-secret", azureGroup(rewriteDefineModel, nil)},
-	"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE":  {"invalid-secret", groupWithout(anthropicGroup(rewriteDefineModel, nil), rewriteDefineModel+"TOKENS_PER_MINUTE")},
-	"DISPATCH_COMMAND_BAR_MODEL_KIND":                  {"invalid-secret", nil},
-	"DISPATCH_COMMAND_BAR_MODEL_ENDPOINT":              {"http://outside.example", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"ENDPOINT")},
-	"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT":            {"", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"DEPLOYMENT")},
-	"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE":              {"", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"KEY_FILE")},
-	"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE":     {"invalid-secret", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"TOKENS_PER_MINUTE")},
-	"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":                 {"invalid-secret", nil},
-	"DISPATCH_TEST_MODEL_URL":                          {"invalid-secret", nil},
-	"DISPATCH_TEST_MODELS":                             {"invalid-secret", nil},
-	"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":              {"invalid-secret", withOverrides(azureFederated, map[string]string{"DISPATCH_TEST_MODELS": "grok-4.7=azure", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "60000"})},
-	"DISPATCH_TEST_MODELS_AZURE_API_VERSION":           {"invalid-secret", nil},
-	"DISPATCH_TEST_MODELS_AZURE_SCOPE":                 {"invalid-secret", nil},
-	"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE":     {"invalid-secret", withOverrides(azureFederated, map[string]string{"DISPATCH_TEST_MODELS": "grok-4.7=azure", "DISPATCH_TEST_MODELS_AZURE_ENDPOINT": "https://models.example/models"})},
-	"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT":          {"http://outside.example", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "/var/run/model-gateway-key/key", "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000"}},
-	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE":          {"", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000"}},
-	"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": {"invalid-secret", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "/var/run/model-gateway-key/key"}},
+	// The rows of settings_writing.go and settings_command_bar.go. Each case sets the group its row
+	// belongs to whole, except for the row it refuses.
+	"DISPATCH_REVIEWER_RULES":                         {"invalid-secret", nil},
+	"DISPATCH_REWRITE_DEFINE_MODEL_KIND":              {"invalid-secret", nil},
+	"DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT":          {"http://outside.example", groupWithout(anthropicGroup(rewriteDefineModel, nil), rewriteDefineModel+"ENDPOINT")},
+	"DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT":        {"", groupWithout(anthropicGroup(rewriteDefineModel, nil), rewriteDefineModel+"DEPLOYMENT")},
+	"DISPATCH_REWRITE_DEFINE_MODEL_API_VERSION":       {"invalid-secret", anthropicGroup(rewriteDefineModel, nil)},
+	"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE":             {"invalid-secret", anthropicGroup(rewriteDefineModel, nil)},
+	"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE":          {"invalid-secret", azureGroup(rewriteDefineModel, nil)},
+	"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE": {"invalid-secret", groupWithout(anthropicGroup(rewriteDefineModel, nil), rewriteDefineModel+"TOKENS_PER_MINUTE")},
+	"DISPATCH_COMMAND_BAR_MODEL_KIND":                 {"invalid-secret", nil},
+	"DISPATCH_COMMAND_BAR_MODEL_ENDPOINT":             {"http://outside.example", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"ENDPOINT")},
+	"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT":           {"", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"DEPLOYMENT")},
+	"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE":             {"", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"KEY_FILE")},
+	"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE":    {"invalid-secret", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"TOKENS_PER_MINUTE")},
+	"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":                {"invalid-secret", nil},
 }
 
 // groupWithout is group with the setting name left out, for a case that sets that setting itself.
@@ -297,7 +237,7 @@ var configCheckFreeText = strings.Fields(`
 ENVOY_ALLOW_REMOTE_NATS
 DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_SESSION
 DISPATCH_APP_CLIENT_ID DISPATCH_REVIEWER_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_NAME
-DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
+DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST
 DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV
 DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD
 DISPATCH_CLICKHOUSE_READ_PASSWORD
@@ -328,7 +268,7 @@ func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 	t.Parallel()
 	for name, tc := range configCheckCases {
 		t.Run(name, func(t *testing.T) {
-			env := map[string]string{"DISPATCH_TEST_HOOKS": "1", name: tc.value}
+			env := map[string]string{name: tc.value}
 			maps.Copy(env, tc.also)
 			out, errOut := requireConfigCheck(t, env, 1, name+":")
 			if tc.value != "" && strings.Contains(out+errOut, tc.value) {
@@ -390,8 +330,6 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"the issuer its entry names is judged against DISPATCH_OIDC_ISSUER's issuers alone, so a list naming that issuer takes it"},
 	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": {[]string{"DISPATCH_AGENT_SECRETS_URL"}, map[string]string{"DISPATCH_AGENT_SECRETS_URL": ""},
 		"unset, it is needed only beside a broker URL"},
-	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": {[]string{"DISPATCH_TEST_MODELS", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_TEST_MODELS": ""},
-		"unset, it is needed only by an anthropic model the list names beside no stand-in model"},
 	"DISPATCH_CLICKHOUSE_SCHEMA_USER": {[]string{"DISPATCH_CLICKHOUSE_URL"}, map[string]string{"DISPATCH_CLICKHOUSE_URL": "https://clickhouse.example"},
 		"refused only without a URL, which the URL's own case sets in the run, and taken as any user beside one"},
 	"DISPATCH_CLICKHOUSE_READ_USER": {[]string{"DISPATCH_CLICKHOUSE_URL"}, map[string]string{"DISPATCH_CLICKHOUSE_URL": "https://clickhouse.example"},
@@ -407,18 +345,6 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 var configCheckSignInGoverning = []string{
 	"DISPATCH_DEV_EMBEDDER", "DISPATCH_EMBEDDER", "DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_TEST_MODELS",
 	"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_EMBED_KEY_FILE",
-}
-
-// configCheckTogetherWithHooksUnnamed are the cases only the all-at-once run with the test hooks
-// does not require named, proved as configCheckTogetherUnnamed's are. Without the hooks each is
-// named for want of them.
-var configCheckTogetherWithHooksUnnamed = map[string]configCheckException{
-	"DISPATCH_TEST_MODELS_AZURE_API_VERSION": {[]string{"DISPATCH_TEST_MODELS"}, map[string]string{"DISPATCH_TEST_MODELS": "grok-4.7=azure"},
-		"read by a listed azure kind, which takes any api-version, and refused as set by a list that leaves the kind out"},
-	"DISPATCH_TEST_MODELS_AZURE_SCOPE": {[]string{"DISPATCH_TEST_MODELS", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_TEST_MODELS": "grok-4.7=azure", "DISPATCH_TEST_MODEL_URL": ""},
-		"read by a listed azure kind beside no stand-in model, which takes any scope, and refused as set by a list that leaves the kind out or beside a stand-in"},
-	"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE": {[]string{"DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"},
-		"unset, it is needed only beside no stand-in model, which a fix of a stand-in URL refused under the test hooks may set"},
 }
 
 // configCheckNames are the settings config check names in env, by their names alone. Every env
@@ -439,21 +365,16 @@ func configCheckNames(t *testing.T, env map[string]string) map[string]bool {
 	return named
 }
 
-// In each of two runs of config check, every case of configCheckCases is set at once, each to the
-// value its own case refuses, and every case but the exceptions is named, by its name and in
-// whatever class, and no value is printed. The runs do not show that each case is refused for its
-// own value, since beside the other cases one may be named in another class or for another
-// reason. A companion a case sets beside its value is set too where it is no case of its own; one
-// that is a case keeps that case's value. Without the test hooks, which the hook switches'
-// companion turns off, each test-only case is named for want of them. With the hooks, the hook
-// switches, whose values the hooks take, are left out, and each test-only case is judged by its
-// value. Each exception is proved: its own case names it and none of its governing settings, and
-// in each run its fix leaves it and each setting the fix sets unnamed.
+// In one run of config check, every case of configCheckCases is set at once, each to the value its
+// own case refuses, and every case but the exceptions is named, by its name and in whatever class,
+// and no value is printed. The run does not show that each case is refused for its own value, since
+// beside the other cases one may be named in another class or for another reason. A companion a
+// case sets beside its value is set too where it is no case of its own; one that is a case keeps
+// that case's value. Each exception is proved: its own case names it and none of its governing
+// settings, and in the run its fix leaves it and each setting the fix sets unnamed.
 func TestConfigCheckNamesEveryCaseInOneRun(t *testing.T) {
 	t.Parallel()
-	withHooks := maps.Clone(configCheckTogetherUnnamed)
-	maps.Copy(withHooks, configCheckTogetherWithHooksUnnamed)
-	for name, exception := range withHooks {
+	for name, exception := range configCheckTogetherUnnamed {
 		t.Run("the own case of "+name, func(t *testing.T) {
 			t.Parallel()
 			tc, isCase := configCheckCases[name]
@@ -465,7 +386,7 @@ func TestConfigCheckNamesEveryCaseInOneRun(t *testing.T) {
 					t.Errorf("%s's fix sets %s, which is none of its governing settings", name, setting)
 				}
 			}
-			own := map[string]string{"DISPATCH_TEST_HOOKS": "1", name: tc.value}
+			own := map[string]string{name: tc.value}
 			maps.Copy(own, tc.also)
 			named := configCheckNames(t, own)
 			if !named[name] {
@@ -478,92 +399,76 @@ func TestConfigCheckNamesEveryCaseInOneRun(t *testing.T) {
 			}
 		})
 	}
-	for _, run := range []struct {
-		name    string
-		hooks   string // DISPATCH_TEST_HOOKS in the run
-		unnamed map[string]configCheckException
-	}{
-		{"without the test hooks", "", configCheckTogetherUnnamed},
-		{"with the test hooks", "1", withHooks},
-	} {
-		t.Run(run.name, func(t *testing.T) {
-			t.Parallel()
-			env := map[string]string{"DISPATCH_TEST_HOOKS": "1"}
-			companions := map[string]string{}
-			for name, tc := range configCheckCases {
-				if _, hookSwitch := tc.also["DISPATCH_TEST_HOOKS"]; hookSwitch && run.hooks == "1" {
+	t.Run("every case at once", func(t *testing.T) {
+		t.Parallel()
+		env := map[string]string{}
+		companions := map[string]string{}
+		for name, tc := range configCheckCases {
+			env[name] = tc.value
+			for companion, value := range tc.also {
+				if _, isCase := configCheckCases[companion]; isCase {
 					continue
 				}
-				env[name] = tc.value
-				for companion, value := range tc.also {
-					if _, isCase := configCheckCases[companion]; isCase {
-						continue
-					}
-					if prior, set := companions[companion]; set && prior != value {
-						t.Fatalf("two cases set %s beside them, to %q and to %q", companion, prior, value)
-					}
-					companions[companion] = value
+				if prior, set := companions[companion]; set && prior != value {
+					t.Fatalf("two cases set %s beside them, to %q and to %q", companion, prior, value)
 				}
+				companions[companion] = value
 			}
-			maps.Copy(env, companions)
-			if env["DISPATCH_TEST_HOOKS"] != run.hooks {
-				t.Fatalf("DISPATCH_TEST_HOOKS is %q in the run, want %q", env["DISPATCH_TEST_HOOKS"], run.hooks)
+		}
+		maps.Copy(env, companions)
+		out, errOut := requireConfigCheck(t, env, 1)
+		named := map[string]bool{}
+		for _, line := range strings.Split(errOut, "\n") {
+			if name, _, found := strings.Cut(line, ": "); found {
+				named[name] = true
 			}
-			out, errOut := requireConfigCheck(t, env, 1)
-			named := map[string]bool{}
-			for _, line := range strings.Split(errOut, "\n") {
-				if name, _, found := strings.Cut(line, ": "); found {
-					named[name] = true
-				}
+		}
+		for name := range env {
+			tc, isCase := configCheckCases[name]
+			if !isCase {
+				continue
 			}
-			for name := range env {
-				tc, isCase := configCheckCases[name]
-				if !isCase {
-					continue
-				}
-				switch exception, excepted := run.unnamed[name]; {
-				case excepted && named[name]:
-					t.Errorf("%s is named beside every other case, so it is no exception (%s)", name, exception.why)
-				case !excepted && !named[name]:
-					t.Errorf("%s is not named beside every other case, where its own case names it", name)
-				}
-				if tc.value != "" && strings.Contains(out+errOut, tc.value) {
-					t.Errorf("config check printed %s's value", name)
-				}
+			switch exception, excepted := configCheckTogetherUnnamed[name]; {
+			case excepted && named[name]:
+				t.Errorf("%s is named beside every other case, so it is no exception (%s)", name, exception.why)
+			case !excepted && !named[name]:
+				t.Errorf("%s is not named beside every other case, where its own case names it", name)
 			}
-			if t.Failed() {
-				t.Logf("config check printed:\n%s%s", out, errOut)
+			if tc.value != "" && strings.Contains(out+errOut, tc.value) {
+				t.Errorf("config check printed %s's value", name)
 			}
-			for name, exception := range run.unnamed {
-				t.Run("the fix of "+name, func(t *testing.T) {
-					t.Parallel()
-					fixed := maps.Clone(env)
-					for setting, value := range exception.fix {
-						if value == "" {
-							delete(fixed, setting)
-						} else {
-							fixed[setting] = value
-						}
+		}
+		if t.Failed() {
+			t.Logf("config check printed:\n%s%s", out, errOut)
+		}
+		for name, exception := range configCheckTogetherUnnamed {
+			t.Run("the fix of "+name, func(t *testing.T) {
+				t.Parallel()
+				fixed := maps.Clone(env)
+				for setting, value := range exception.fix {
+					if value == "" {
+						delete(fixed, setting)
+					} else {
+						fixed[setting] = value
 					}
-					named := configCheckNames(t, fixed)
-					if named[name] {
-						t.Errorf("%s is named under its fix %v, so the fix does not show its value taken (%s)", name, exception.fix, exception.why)
+				}
+				named := configCheckNames(t, fixed)
+				if named[name] {
+					t.Errorf("%s is named under its fix %v, so the fix does not show its value taken (%s)", name, exception.fix, exception.why)
+				}
+				for setting := range exception.fix {
+					if named[setting] {
+						t.Errorf("%s's fix %v leaves %s named, so it is no fix of that setting (%s)", name, exception.fix, setting, exception.why)
 					}
-					for setting := range exception.fix {
-						if named[setting] {
-							t.Errorf("%s's fix %v leaves %s named, so it is no fix of that setting (%s)", name, exception.fix, setting, exception.why)
-						}
-					}
-				})
-			}
-		})
-	}
+				}
+			})
+		}
+	})
 }
 
 func TestConfigCheckCollectsWritingAndPoolBudgetProblems(t *testing.T) {
 	t.Parallel()
 	env := anthropicGroup(rewriteDefineModel, map[string]string{
-		"DISPATCH_TEST_HOOKS":                    "1",
 		"DISPATCH_TEST_POOL_BUDGET":              "not-a-budget",
 		"DISPATCH_REVIEWER_RULES":                "not-a-rule",
 		"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":       "not-a-quota",
@@ -667,7 +572,6 @@ func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing
 			[]string{rewriteDefineModel + "ENDPOINT: invalid", rewriteDefineModel + "KIND: required"}},
 		{"a refused test model group beside a setting outside the table", withOverrides(azureFederated, map[string]string{
 			"DATABASE_URL":                        database,
-			"DISPATCH_TEST_HOOKS":                 "1",
 			"DISPATCH_TEST_MODELS":                "grok-4.7=azure",
 			azureTestModels + "ENDPOINT":          outside,
 			azureTestModels + "KIND":              "azure",
@@ -683,42 +587,7 @@ func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing
 	}
 }
 
-// Without the test hooks no DISPATCH_TEST_MODELS is valid, so its one fix is unset, and beside its
-// refusal config check and migrate read on as if it were unset: a set setting of a kind is one no
-// listed model reads, nothing a listed kind would need is named, and no entry reads the shared
-// Azure sign-in, so a sign-in nothing else reads is named too.
-func TestConfigCheckReadsTestModelsWithoutTheHooksAsUnset(t *testing.T) {
-	t.Parallel()
-	var calls atomic.Int64
-	peer := releaseNetworkRecorder(t, &calls, true)
-	database := "postgres://" + strings.TrimPrefix(peer.URL, "https://") + "/dispatch"
-	for _, row := range []struct {
-		name string
-		env  map[string]string
-		want []string // the lines config check prints, in its order
-	}{
-		{"beside a ceiling of the kind it lists", map[string]string{
-			"DATABASE_URL":         database,
-			"DISPATCH_TEST_MODELS": "planted-model=azure",
-			"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "60000",
-		}, []string{"DISPATCH_TEST_MODELS: invalid", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE: conflict"}},
-		{"beside a sign-in neither the embedder nor a group reads", anthropicGroup(rewriteDefineModel, map[string]string{
-			"DATABASE_URL":                  database,
-			rewriteDefineModel + "ENDPOINT": peer.URL,
-			"DISPATCH_AZURE_TENANT_ID":      "tenant-id",
-			"DISPATCH_TEST_MODELS":          "planted-model=azure",
-		}), []string{"DISPATCH_AZURE_TENANT_ID: conflict", "DISPATCH_TEST_MODELS: invalid"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			requireReleaseCommandRefusal(t, row.env, strings.Join(row.want, "\n")+"\n")
-		})
-	}
-	if n := calls.Load(); n != 0 {
-		t.Errorf("commands with test models refused without the hooks made %d connections, want none", n)
-	}
-}
-
-// Under the test hooks a refused DISPATCH_TEST_MODELS may be fixed to any list, which may list a
+// In dispatchd-test a refused DISPATCH_TEST_MODELS may be fixed to any list, which may list a
 // kind or a model or leave it out. Beside it config check and migrate weigh each kind's ceiling
 // alone, since a list that names the kind weighs it against the least a call of the kind is
 // charged, whatever model it names: a ceiling at that least is named, and one a token over it is
@@ -734,9 +603,9 @@ func TestConfigCheckNamesBesideRefusedTestModelsOnlyWhatEveryListRefuses(t *test
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, true)
 	host := strings.TrimPrefix(peer.URL, "https://")
-	hooks := map[string]string{"DATABASE_URL": "postgres://" + host + "/dispatch", "DISPATCH_TEST_HOOKS": "1"}
+	database := map[string]string{"DATABASE_URL": "postgres://" + host + "/dispatch"}
 	listed := func(ceiling int) map[string]string {
-		return withOverrides(azureFederated, withOverrides(hooks, map[string]string{
+		return withOverrides(azureFederated, withOverrides(database, map[string]string{
 			"DISPATCH_TEST_MODELS":                         "grok-4.7=azure,planted",
 			"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":          peer.URL,
 			"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": strconv.Itoa(ceiling),
@@ -747,7 +616,7 @@ func TestConfigCheckNamesBesideRefusedTestModelsOnlyWhatEveryListRefuses(t *test
 		env  map[string]string
 		want []string // the lines config check prints, in its order
 	}{
-		{"each kind's settings beside the stand-in", withOverrides(hooks, map[string]string{
+		{"each kind's settings beside the stand-in", withOverrides(database, map[string]string{
 			"DISPATCH_TEST_MODEL_URL":                          "http://" + host,
 			"DISPATCH_TEST_MODELS":                             "planted-models",
 			"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":              peer.URL,
@@ -763,26 +632,26 @@ func TestConfigCheckNamesBesideRefusedTestModelsOnlyWhatEveryListRefuses(t *test
 			"DISPATCH_TEST_MODELS_AZURE_ENDPOINT: conflict",
 			"DISPATCH_TEST_MODELS_AZURE_SCOPE: conflict",
 		}},
-		{"a listed kind's malformed ceiling and a quota for its model", withOverrides(azureFederated, withOverrides(hooks, map[string]string{
+		{"a listed kind's malformed ceiling and a quota for its model", withOverrides(azureFederated, withOverrides(database, map[string]string{
 			"DISPATCH_TEST_MODELS":                         "grok-4.7=azure,planted",
 			"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":          peer.URL,
 			"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "not-a-number",
 			"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":             "grok-4.7=100",
 		})), []string{"DISPATCH_TEST_MODELS: invalid", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE: invalid"}},
-		{"an endpoint the listed kind refuses and an api-version it takes", withOverrides(azureFederated, withOverrides(hooks, map[string]string{
+		{"an endpoint the listed kind refuses and an api-version it takes", withOverrides(azureFederated, withOverrides(database, map[string]string{
 			"DISPATCH_TEST_MODELS":                         "grok-4.7=azure,planted",
 			"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":          "http://" + host,
 			"DISPATCH_TEST_MODELS_AZURE_API_VERSION":       "2024-10-21",
 			"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "60000",
 		})), []string{"DISPATCH_TEST_MODELS: invalid", "DISPATCH_TEST_MODELS_AZURE_ENDPOINT: invalid"}},
-		{"the shared sign-in, which nothing else reads", withOverrides(azureFederated, withOverrides(hooks, map[string]string{
+		{"the shared sign-in, which nothing else reads", withOverrides(azureFederated, withOverrides(database, map[string]string{
 			"DISPATCH_TEST_MODELS": "planted-models",
 		})), []string{"DISPATCH_TEST_MODELS: invalid"}},
 		{"a listed kind's ceiling at the least a call of the kind is charged", listed(least),
 			[]string{"DISPATCH_TEST_MODELS: invalid", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE: invalid"}},
 		{"a listed kind's ceiling a token over the least a call of the kind is charged", listed(least + 1),
 			[]string{"DISPATCH_TEST_MODELS: invalid"}},
-		{"a ceiling alone of a kind the list leaves out, at the least a call of the kind is charged", withOverrides(hooks, map[string]string{
+		{"a ceiling alone of a kind the list leaves out, at the least a call of the kind is charged", withOverrides(database, map[string]string{
 			"DISPATCH_TEST_MODELS":                             "planted-models",
 			"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": strconv.Itoa(least),
 		}), []string{"DISPATCH_TEST_MODELS: invalid", "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE: invalid"}},
@@ -796,7 +665,7 @@ func TestConfigCheckNamesBesideRefusedTestModelsOnlyWhatEveryListRefuses(t *test
 	}
 }
 
-// Under the test hooks a refused DISPATCH_TEST_MODEL_URL may be fixed to unset, where each group
+// In dispatchd-test a refused DISPATCH_TEST_MODEL_URL may be fixed to unset, where each group
 // needs its own endpoint, key file and sign-in, or to a stand-in, which takes their place and
 // beside which each is refused. Beside it config check and migrate name none of them as missing or
 // as set beside the stand-in and read no sign-in, and still name what both fixes refuse: an
@@ -865,8 +734,7 @@ func TestConfigCheckWeighsBesideRefusedRulesAgainstTheLeastChargeUnderAnyRuleSet
 }
 
 // A partial set of the broker settings names each unset one and, in the same run, each set one
-// that is wrong, and a refused DISPATCH_TEST_BROKER_IAM_URL beside them, so one run of config check
-// finds every setting to fix; the commands refuse it before they connect to anything.
+// that is wrong, so one run of config check finds every setting to fix; the commands refuse it before they connect to anything.
 func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -891,9 +759,6 @@ func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 		{"a certificate file with no certificate beside a proxy and no broker",
 			map[string]string{"DISPATCH_BROKER_PROXY_URL": proxy, "DISPATCH_BROKER_CA_FILE": empty},
 			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_URL: invalid"}},
-		{"a stand-in IAM without the test hooks beside a broker alone",
-			map[string]string{"DISPATCH_BROKER_URL": "https://secrets.internal.example", "DISPATCH_TEST_BROKER_IAM_URL": "http://127.0.0.1:4242"},
-			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_PROXY_URL: invalid", "DISPATCH_TEST_BROKER_IAM_URL: invalid"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
@@ -1001,10 +866,10 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 			map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key"},
 			[]string{"DISPATCH_EMBEDDER: invalid"}},
 		{"a lock timeout below the floor beside a read timeout no lock timeout's statement timeout is under",
-			map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "123us", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "321ms"},
+			map[string]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "123us", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "321ms"},
 			[]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT: invalid", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT: invalid"}},
 		{"a lock timeout below the floor beside a read timeout past the floor's statement timeout",
-			map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "123us", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "2s"},
+			map[string]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "123us", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "2s"},
 			[]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT: invalid"}},
 		{"a descriptor that is no socket beside a port of no form",
 			map[string]string{"DISPATCH_LISTEN_FD": "not-a-descriptor", "DISPATCH_PORT": "http", "DISPATCH_LISTEN_HOST": "0.0.0.0"},
@@ -1123,7 +988,6 @@ func TestConfigCheckNamesTheCommandBarsKeyFileBesideItsMissingKind(t *testing.T)
 		commandBarModel + "TOKENS_PER_MINUTE": "40000",
 	}
 	standIn := map[string]string{
-		"DISPATCH_TEST_HOOKS":                 "1",
 		"DISPATCH_TEST_MODEL_URL":             "http://127.0.0.1:9040",
 		commandBarModel + "DEPLOYMENT":        "claude-haiku-4-5-20251001",
 		commandBarModel + "TOKENS_PER_MINUTE": "40000",
@@ -1252,7 +1116,6 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		broker   = "DISPATCH_BROKER_URL"
 		proxy    = "DISPATCH_BROKER_PROXY_URL"
 		caFile   = "DISPATCH_BROKER_CA_FILE"
-		iam      = "DISPATCH_TEST_BROKER_IAM_URL"
 	)
 	ca := filepath.Join(t.TempDir(), "ca.crt")
 	if err := os.WriteFile(ca, testAuthorityPEM(t), 0o600); err != nil {
@@ -1270,7 +1133,6 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		{"a reader with no subject beside a refused issuer", map[string]string{issuer: configCheckCases[issuer].value, audience: "agents", readers: "=cipher"}, []string{issuer, readers}},
 		{"a reader naming an issuer beside a refused issuer", map[string]string{issuer: configCheckCases[issuer].value, audience: "agents", readers: "reader=cipher"}, []string{issuer}},
 		{"a broker URL, a proxy URL and a CA file", map[string]string{broker: configCheckCases[broker].value, proxy: configCheckCases[proxy].value, caFile: configCheckCases[caFile].value}, []string{caFile, proxy, broker}},
-		{"a broker URL beside a stand-in IAM without the test hooks", map[string]string{broker: configCheckCases[broker].value, proxy: "https://proxy.example", caFile: ca, iam: "http://127.0.0.1:4242"}, []string{broker, iam}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}

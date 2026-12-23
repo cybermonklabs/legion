@@ -331,7 +331,7 @@ CARD_PROBE=1 DATABASE_URL=postgres://card-questions.invalid/none bash "$HARNESS"
   >"$WORK/environment/stdout" 2>&1 || status=$?
 judge "$([ "$status" = 2 ] && [ -s "$WORK/environment/env" ] && ! grep -q '^CARD_PROBE=' "$WORK/environment/env" &&
   grep -q '^DISPATCH_TEST_HOOKS=1$' "$WORK/environment/env" && echo 0 || echo 1)" \
-  "the server is given the test hooks and none of the caller's own variables" \
+  "a --binary, which may predate the testhooks tag, is given DISPATCH_TEST_HOOKS=1 and none of the caller's own variables" \
   "exit $status, env: $(tr '\n' ' ' <"$WORK/environment/env" 2>/dev/null | cut -c1-300)"
 
 # 6. A question the frozen search cannot seed.
