@@ -124,6 +124,41 @@ private theorem nativeFinishMarks {s t : RuleRunner.State} {p e limits id episod
       cases ‹GapControls.Step _ _ _ _ _›
       simpa only [RuleRunner.NativeState.captureGap, cfg] using mark (by assumption) pending
 
+theorem finishReleaseReopens (r : Runner Original) (n episode : Nat)
+    (seen : Seen r n (.finishRelease episode)) :
+    (fleet (r.state n)).release = .active episode ∧ (fleet (r.state (n+1))).release = .ready episode := by
+  have original := r.nativeStepAt n (r.event n) rfl (by
+    intro action wrong
+    change timedEvent (r.event n) = _ at seen
+    rw [wrong] at seen
+    cases seen)
+  have move : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n+1)) :=
+    by simpa only [Runner.policy, ite_self] using original
+  have phases {s t : TimedFleet.State} {p} (finish : TimedFleet.Step s p (.finishRelease episode) t) :
+      s.fleet.release = .active episode ∧ t.fleet.release = .ready episode := by
+    cases finish
+    cases ‹Fleet.Step _ _ _ _›
+    exact ⟨by assumption, rfl⟩
+  rcases finishLabel seen with direct | gap
+  · rw [direct] at move
+    cases move with
+    | fleet => exact phases (Audit.originalStep (by assumption))
+    | admission =>
+      cases ‹AdmissionControls.MoveWith _ _ _ _ _› with
+      | native step => exact phases step
+      | observed => cases ‹AdmissionControls.DispatchObservation _ _ _›
+      | _ => contradiction
+    | parent =>
+      rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with step | ⟨_, step⟩
+      · exact phases step
+      · cases step
+  · rw [gap] at move
+    cases move
+    cases ‹GapControls.Step _ _ _ _ _›
+    exact phases (by assumption)
+
+#print axioms finishReleaseReopens
+
 /-- The finish edge marks the exact ticket that remains unsent on reopening. -/
 theorem reopenedPendingHasReleaseMark (r : Runner Original) {limits : Limits}
     (cfg : (r.state 0).native.limits = some limits) (n episode id : Nat) (ticket : StartClock)
