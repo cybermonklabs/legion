@@ -3069,6 +3069,9 @@ test("a message whose answer is too long for a post is answered with a failure t
       { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId },
       async (e) => ({ text: e.answer }),
     )
+    // The row's append crosses in pieces, one post each. The mod posts in queue order, so its
+    // turn's end reaching the server means every piece has, and the next row's posts are its own.
+    await eventsThrough((event) => event.kind === "turn-complete" && event.turnId === turnId)
   }
 })
 
