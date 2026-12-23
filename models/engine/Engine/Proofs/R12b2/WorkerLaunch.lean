@@ -64,14 +64,16 @@ private theorem workerIntent (merge : OpaqueMerge.State) :
           have same : startStamp = effect := Option.some.inj authored
           subst effect
           exact ⟨rfl, rfl, row, rfl, (by decide : OpaqueModeDrain.Process.running ≠ .crashed), rfl, rfl, rfl, rfl⟩
-        · change (if decide ((0 : IssueId) = i) then _ else none) = some effect at authored
-          simp [Ne.symm atIssue] at authored
+        · have blocked : decide (7 = 7 ∧ key.issue = i ∧ s.fleet.starts 7 = none) = false :=
+            decide_eq_false (fun claim => atIssue claim.2.1.symm)
+          rw [blocked] at authored
+          cases authored
       · simp [Ne.symm atId] at authored
     · rintro _ ⟨kind, _⟩ consumed; cases kind <;> cases consumed
   exact .fleet _ (.native actual) (by intro i h; cases h) rfl trivial (Or.inl rfl)
     ⟨trivial, trivial, RuleRunner.Rules.permitsEpochZero Original _ _ rfl,
       Or.inl ⟨row, rfl, rfl, rfl, rfl, rfl⟩,
-      Or.inl ⟨workKey, workRequest, rfl, rfl, rfl, row, 9, _, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ drain
+      Or.inl ⟨workKey, workRequest, rfl, rfl, rfl, row, 9, _, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩ drain
 
 private theorem sendWorker (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (pending merge) .daemon (.fleet (.send 7)) (sent merge) := by
@@ -164,8 +166,8 @@ theorem runningWorkerFromBoot (merge : OpaqueMerge.State) :
     (world (runningState merge)).daemon.runtimeOutbox 7 = some key ∧
     (world (runningState merge)).daemon.attempts 7 = some ⟨key, .worker, .running⟩ ∧
     (world (runningState merge)).daemon.clocks 7 = some 0 := by
-  obtain ⟨prefix, _, _⟩ := committedWorkFromBoot merge
-  exact ⟨.next (.next (.next (.next prefix (workerIntent merge)) (sendWorker merge)) (.ingress _ _ rfl))
+  obtain ⟨fromBoot, _, _⟩ := committedWorkFromBoot merge
+  exact ⟨.next (.next (.next (.next fromBoot (workerIntent merge)) (sendWorker merge)) (.ingress _ _ rfl))
     (accepts merge), rfl, rfl, rfl, rfl⟩
 
 theorem firstWorkerDispatchFromBoot (merge : OpaqueMerge.State) :
@@ -173,8 +175,8 @@ theorem firstWorkerDispatchFromBoot (merge : OpaqueMerge.State) :
       RuleRunner.Step Original before .daemon (.acceptReady 7) (runningState merge) ∧
       (world before).daemon.workerTickets 7 = some turn ∧
       (world before).workerDispatchAt (world (runningState merge)) 0 workKey := by
-  obtain ⟨prefix, _, _⟩ := committedWorkFromBoot merge
-  exact ⟨buffered merge, .next (.next (.next prefix (workerIntent merge)) (sendWorker merge)) (.ingress _ _ rfl),
+  obtain ⟨fromBoot, _, _⟩ := committedWorkFromBoot merge
+  exact ⟨buffered merge, .next (.next (.next fromBoot (workerIntent merge)) (sendWorker merge)) (.ingress _ _ rfl),
     accepts merge, rfl, turn, rfl, rfl, rfl⟩
 
 #print axioms firstWorkerDispatchFromBoot
@@ -191,8 +193,8 @@ private def replayDiscarded (merge : OpaqueMerge.State) : RuleRunner.State :=
 
 private def replayApplied (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := replayBuffered merge
-  { s with fleet := NativeTiming.mapDaemon s.fleet fun d => { d with workerOutbox := turn :: d.workerOutbox }
-    native := { s.native with pendingInput := none } }
+  let f := NativeTiming.mapDaemon s.fleet fun d => { d with workerOutbox := turn :: d.workerOutbox }
+  { s with fleet := f, native := { s.native with pendingInput := none } }
 
 private theorem discardsDuplicate (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (replayBuffered merge) .daemon (.discardReady 7) (replayDiscarded merge) := by
@@ -232,8 +234,8 @@ theorem bootedRepeatDispatchFork (merge : OpaqueMerge.State) :
   refine ⟨buffered merge, runningState merge, replayBuffered merge, replayDiscarded merge, replayApplied merge,
     ?_, rfl, accepts merge, .ingress _ _ rfl, .ingress _ _ rfl, discardsDuplicate merge, repeatsDuplicate merge,
     ⟨turn, rfl, rfl, rfl⟩, ?_, ⟨turn, rfl, rfl, rfl⟩⟩
-  · obtain ⟨prefix, _, _⟩ := committedWorkFromBoot merge
-    exact .next (.next (.next prefix (workerIntent merge)) (sendWorker merge)) (.ingress _ _ rfl)
+  · obtain ⟨fromBoot, _, _⟩ := committedWorkFromBoot merge
+    exact .next (.next (.next fromBoot (workerIntent merge)) (sendWorker merge)) (.ingress _ _ rfl)
   · rintro ⟨_, _, _, double⟩
     have impossible : (1 : Nat) = 2 := congrArg List.length double
     cases impossible

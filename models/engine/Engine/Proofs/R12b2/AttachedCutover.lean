@@ -276,7 +276,7 @@ private theorem cancelNativeStep (merge : OpaqueMerge.State) :
       ⟨(by decide : Process.recovered ≠ .crashed), .a2, .a1, rfl⟩
       ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ (by intro no; cases no) (by intro gen no; cases no)
   exact .drain s rfl underlying (by intro i h; have same := Option.some.inj h; subst i; exact ⟨_, rfl, rfl, rfl⟩)
-    (Or.inr (Or.inr (by intro impossible; cases impossible)))
+    (Or.inr (Or.inl rfl))
 
 private theorem noneHeld {f : TimedFleet.State} (empty : f.fleet.occupied = []) :
     ∀ id, ¬ NativeDrain.HeldPendingGrant f 0 id := by
@@ -298,11 +298,10 @@ private theorem nativeCleanFinish (merge : OpaqueMerge.State) :
     by_cases one : id = 6
     · subst id
       exact ⟨.cancelled, rfl⟩
-    · simp [s, cancelledNative, nativeRecovered, reboot, crash, nativeFence, attach,
-        nativeQueued, RuleRunner.NativeState.afterAttachedMode, RuleRunner.NativeState.captureFleet,
-        NativeDrain.State.switchAttachedGrants, NativeDrain.State.followAttached, NativeDrain.State.setControl,
-        NativeDrain.State.setRows, NativeDrain.Rows.dispose, NativeDrain.State.afterFleet, NativeDrain.captureQueue,
-        submitNative, nativeAddress, put, Ne.symm one] at found
+    · change (NativeDrain.captureQueue (created merge).native.drain (created merge).fleet
+          (nativeQueued merge).fleet submitNative 0 (.terminalRequest, id)).orElse
+          (fun _ => none) = some e at found
+      simp [NativeDrain.captureQueue, submitNative, Ne.symm one] at found
   exact .mode _ (.finishSwitch _ .a2 .a1 1 (available (by decide : Process.recovered ≠ .crashed)) rfl rfl
     (Or.inl (by intro _ _ absent; cases absent))) rfl ⟨_, rfl, rfl, rfl⟩
     ⟨Or.inl cover, fun _ => ⟨rfl, rfl, rfl⟩⟩
@@ -332,8 +331,8 @@ theorem bootedNativeRecoveryDrain (merge : OpaqueMerge.State) :
   refine ⟨nativeRecovered merge, _, _, _, nativeEffect, nativeRecoveryPrefix .original merge,
     nativeRecoveryPrefix .uncheckedRecoveryDrain merge, rfl, rfl, by decide, rfl, rfl,
     cancelNativeStep merge, nativeCleanFinish merge, skipsNativeFinish merge, rfl, ?_⟩
-  change (((nativeRecovered merge).native.drain.handoverGrants (nativeRecovered merge).fleet 0 .a1 1).rows 0)
-    .dispositions nativeAddress = none
+  change (((nativeRecovered merge).native.drain.handoverGrants (nativeRecovered merge).fleet 0 .a1 1).rows 0).dispositions
+    nativeAddress = none
   rw [NativeDrain.State.handoverGrantsNoneHeld _ _ _ _ (noneHeld rfl)]
   rfl
 

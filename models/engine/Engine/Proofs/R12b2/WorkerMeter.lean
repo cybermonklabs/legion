@@ -27,8 +27,12 @@ private theorem captureGapSpent (s : RuleRunner.NativeState) (before after : Tim
 
 private theorem stepSpent {rules : Rules} {s t : RuleRunner.State} {p e}
     (step : RuleRunner.Step rules s p e t) (id : SessionId) : s.native.spent id ≤ t.native.spent id := by
-  cases step <;> first | exact Nat.le_refl _ | exact captureFleetSpent _ _ _ _ id |
-    exact captureGapSpent _ _ _ _ id | exact afterFleetSpent _ _ _ id
+  cases step <;> try (first | exact Nat.le_refl _ | exact captureFleetSpent _ _ _ _ id |
+    exact captureGapSpent _ _ _ _ id | exact afterFleetSpent _ _ _ id)
+  case ingress => cases ‹RuleRunner.Ingress› <;> exact Nat.le_refl _
+  case releaseEndInput =>
+    unfold RuleRunner.NativeState.recordReleaseEnd
+    split <;> exact Nat.le_refl _
 
 /-- The meter changes only by adding elapsed worker time. Sender steps also
 leave the meter unchanged. The guarantee includes the worker clock faults. -/
