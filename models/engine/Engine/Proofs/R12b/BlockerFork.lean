@@ -6,13 +6,63 @@ open Engine.V6 Contracts
 
 private def todo : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
 private def config : NativeTiming.Limits := {}
-private def before : RuleRunner.State := {
-  fleet := { fleet := { Fleet.AdmissionFixture.created with engine := {
-    Fleet.AdmissionFixture.created.engine with world := {
-      dispatch := Fleet.AdmissionFixture.created.engine.world.dispatch.createIssue 1 none todo.row } } } }
+private def boot : RuleRunner.State := {
+  fleet := { fleet := Fleet.AdmissionFixture.empty }
   merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
   mode := OpaqueModeDrain.initial .a2
   native := { limits := some config } }
+
+private def birth (i : IssueId) : TimedFleet.Event := .base (.engine (.engine (.create i)))
+
+private def birthFleet (s : RuleRunner.State) (i : IssueId) : TimedFleet.State := {
+  s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with world := {
+    (world s) with dispatch := (world s).dispatch.createIssue i none todo.row } } } }
+
+private def created (s : RuleRunner.State) (i : IssueId) : RuleRunner.State := {
+  s with
+  fleet := birthFleet s i
+  native := s.native.captureFleet s.fleet (birth i) (birthFleet s i) }
+
+private def before := created (created boot 0) 1
+
+private theorem birthStep {s : RuleRunner.State} (i : IssueId)
+    (fresh : (world s).dispatch.issues i = none) (unattached : s.modeIssue = none)
+    (ungapped : s.gap = none) (noInput : s.native.pendingInput = none)
+    (configured : s.native.limits = some config) :
+    RuleRunner.Step Original s .dispatch (.fleet (birth i)) (created s i) := by
+  have native : TimedFleet.Step s.fleet .dispatch (birth i) (birthFleet s i) :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.create _ i none todo.row fresh rfl) rfl)
+      trivial trivial) trivial trivial
+  have drain : Original.permitsDrainFleet s (birth i) (birthFleet s i) := by
+    unfold RuleRunner.Rules.permitsDrainFleet
+    rw [configured]
+    refine ⟨?_, ?_, ?_⟩
+    · intro j x found
+      by_cases same : j = i
+      · subst j
+        rw [fresh] at found
+        cases found
+      · refine ⟨x, ?_, rfl, rfl⟩
+        change put (world s).dispatch.issues i (some todo) j = some x
+        simpa [put, same] using found
+    · rintro j ⟨kind, id⟩ e h
+      cases kind <;> cases h
+    · rintro j ⟨kind, id⟩ h
+      cases kind <;> cases h
+  have authorized : Original.permitsNativeFleet s (birth i) (birthFleet s i) := by
+    simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, configured, noInput, birth]
+  exact .fleet _ (.native native) (by intro j h; rw [unattached] at h; cases h) ungapped trivial
+    (Or.inl rfl) authorized drain
+
+/-- Both issues in the blocker probe have real Dispatch creation edges. -/
+theorem blockerProbeCreatedAtBoot :
+    RuleRunner.Path Original boot before ∧
+      (world boot).dispatch.issues 0 = none ∧ (world boot).dispatch.issues 1 = none ∧
+      (world before).dispatch.issues 0 = some todo ∧ (world before).dispatch.issues 1 = some todo := by
+  exact ⟨.next (.next .initial (birthStep 0 rfl rfl rfl rfl rfl)) (birthStep 1 rfl rfl rfl rfl rfl),
+    rfl, rfl, rfl, rfl⟩
+
+#print axioms blockerProbeCreatedAtBoot
 
 private def eligible : RuleRunner.EligibilityVerdict := {
   issue := 0, eligibility := ⟨todo.row.basis, true⟩, source := .other, ordinal := 1 }
