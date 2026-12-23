@@ -26,22 +26,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// wireListener is the listener's publish route as the daemon's own publisher reaches it over HTTP
-// (notify.HTTPPublisher). It keeps each envelope it is sent by the fields the listener names a
-// daemon's stored message by: the topic, and the dedupe key with a digest of the payload_summary
-// and the payload (packages/envoy/internal/bus, MsgIDKey). It answers its first maybeStored
-// publishes 503 maybe_stored, the route's answer to a forward whose acknowledgement it did not
-// read, a later one at receiptTimeoutAt 504 receipt_timeout, and every other one 200.
 type wireListener struct {
-	mu          sync.Mutex
-	maybeStored int
-	// receiptTimeoutAt is the publish, counted from 1, answered 504 receipt_timeout: the answer of a
-	// listener before the confirmed route's change for a forward its holder did not confirm.
+	mu               sync.Mutex
+	maybeStored      int
 	receiptTimeoutAt int
 	sent             []wireEnvelope
 }
 
-// wireEnvelope is one publish as the listener read it off the wire.
 type wireEnvelope struct {
 	topic, message, payload, key string
 }
@@ -81,8 +72,6 @@ func (l *wireListener) envelopes() []wireEnvelope {
 	return append([]wireEnvelope(nil), l.sent...)
 }
 
-// sameEnvelopeAgain fails the test unless the listener was sent two publishes and the second is the
-// first byte for byte, every field the listener names a stored message by.
 func sameEnvelopeAgain(t *testing.T, what string, sent []wireEnvelope) {
 	t.Helper()
 	if len(sent) != 2 {
@@ -234,7 +223,6 @@ func TestAnOwnerStepRunAgainAfterItsFinishWasLostSendsItsFirstBytesAgain(t *test
 	sameEnvelopeAgain(t, "the owner-step", sent)
 }
 
-// giveOwnerStepPlan gives version of c's plan, whose running task "default" has text.
 func giveOwnerStepPlan(t *testing.T, c *endCase, version int, text string) {
 	t.Helper()
 	if err := store.Transact(c.ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
