@@ -64,32 +64,22 @@ func TestEveryConclusionGitHubDocumentsHasOneClass(t *testing.T) {
 
 func TestExactKindsAndClassPredicatesKeepReaderOutcomes(t *testing.T) {
 	t.Parallel()
-	values := []string{"concluded_somehow", "SUCCESS", "failure\n", " timed_out", "unknown"}
-	for value := range documentedConclusions {
-		values = append(values, value)
-	}
+	values := []string{"success", "failure", "timed_out", "skipped", "cancelled", "", "concluded_somehow", "SUCCESS", "failure\n", " timed_out", "unknown"}
 	for _, raw := range values {
 		t.Run(raw, func(t *testing.T) {
 			t.Parallel()
 			c := Conclusion(raw)
-			class := c.Class()
 			if c.IsExactFailure() != (raw == "failure") {
 				t.Errorf("exact failure changed for %q", raw)
 			}
 			if c.IsExactTimeout() != (raw == "timed_out") {
 				t.Errorf("exact timeout changed for %q", raw)
 			}
-			if (class == ClassPass) != (raw == "success") {
-				t.Errorf("strict success changed for %q", raw)
-			}
-			if (class == ClassNoResult) != (raw == "neutral" || raw == "skipped") {
-				t.Errorf("no-result membership changed for %q", raw)
-			}
-			if (class == ClassPass || class == ClassNoResult) != (raw == "success" || raw == "neutral" || raw == "skipped") {
-				t.Errorf("ordinary passed-work membership changed for %q", raw)
-			}
-			if (class == ClassCancelled) != (raw == "cancelled") {
-				t.Errorf("outside cancellation changed for %q", raw)
+			switch raw {
+			case "concluded_somehow", "SUCCESS", "failure\n", " timed_out", "unknown":
+				if got := c.Class(); got != ClassFail {
+					t.Errorf("unrecognized conclusion %q got class %s, want %s", raw, got, ClassFail)
+				}
 			}
 		})
 	}

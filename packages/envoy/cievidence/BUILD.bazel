@@ -36,11 +36,7 @@ go_test(
         "-test.skip",
         anchored(CONCLUSION_TABLE),
     ],  # keep
-    data = [
-        # TestTheNamesAreTheSpecs reads internal/bus's name of the CI store.
-        "//packages/envoy/internal/bus:go_files",  # keep
-        "testdata/github-conclusions.json",
-    ],
+    data = ["testdata/github-conclusions.json"],
     embed = [":cievidence"],
 )
 

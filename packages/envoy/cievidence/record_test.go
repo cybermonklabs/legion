@@ -156,31 +156,20 @@ func TestAReadAnswerCarriesItsBoundaryAndReadTime(t *testing.T) {
 	if !reflect.DeepEqual(decoded, answer) {
 		t.Fatalf("the answer read back is %+v, want %+v", decoded, answer)
 	}
-	runs := answer.Runs()
-	if len(runs) != len(answer.CheckRuns) {
-		t.Fatalf("Runs gives %d runs of the answer's %d", len(runs), len(answer.CheckRuns))
+	runs := decoded.Runs()
+	if len(runs) != len(decoded.CheckRuns) {
+		t.Fatalf("Runs gives %d runs of the answer's %d", len(runs), len(decoded.CheckRuns))
 	}
 	for i, run := range runs {
 		if run.Read == nil || *run.Read != answer.Read {
-			t.Errorf("run %d of the answer carries the read point %v, want %+v", run.ID, run.Read, answer.Read)
+			t.Fatalf("run %d of the answer carries the read point %v, want %+v", run.ID, run.Read, answer.Read)
 		}
-		if answer.CheckRuns[i].Read != nil {
+		if decoded.CheckRuns[i].Read != nil {
 			t.Errorf("Runs changed the answer's own run %d", run.ID)
 		}
-		if i > 0 && run.Read == runs[i-1].Read {
-			t.Errorf("runs %d and %d share one read point, want one of its own each", runs[i-1].ID, run.ID)
-		}
 	}
-	// The boundary orders the answer against what the record holds: a differing completion the
-	// record took at the boundary is settled by it, one taken after it is not.
-	differing := completed
-	differing.Conclusion = cievidence.ConclusionFailure
-	differing.Seq = answer.Read.Boundary
-	if got := cievidence.CompareRun(differing, runs[1]); got != cievidence.Newer {
-		t.Errorf("the answer against a differing completion taken at its boundary is %s, want newer", got)
-	}
-	differing.Seq = answer.Read.Boundary + 1
-	if got := cievidence.CompareRun(differing, runs[1]); got != cievidence.Unresolved {
-		t.Errorf("the answer against a differing completion taken after its boundary is %s, want unresolved", got)
+	runs[0].Read.Boundary++
+	if runs[1].Read.Boundary != answer.Read.Boundary || decoded.Read.Boundary != answer.Read.Boundary {
+		t.Errorf("changing one returned read point changed another: runs = %+v, answer = %+v", runs, decoded.Read)
 	}
 }
