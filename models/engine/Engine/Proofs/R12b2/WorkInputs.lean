@@ -1,5 +1,6 @@
 import Engine.Proofs.R12b2.WorkTail
 import Engine.Proofs.R12b2.WorkerActionOrigin
+import Engine.Proofs.R12b2.Heartbeat
 
 namespace Engine.V7.Proofs.R12b2.WorkTail
 
@@ -62,12 +63,17 @@ private def exitSender : Nat → Option RuleRunner.SenderAction
 def Case.exitAt : Case → Nat
   | .duplicate => 18
   | .report => 20
+  | .heartbeat => 18
 
 private def branchEvent (kind : Case) (fault : Bool) : Nat → RuleRunner.Event
-  | 16 => match kind with | .duplicate => .ingress (.ready 7) | .report => .fleet report
+  | 16 => match kind with
+    | .duplicate => .ingress (.ready 7)
+    | .report => .fleet report
+    | .heartbeat => .fleet .tick
   | 17 => match kind with
     | .duplicate => if fault then .redeliverReady 7 else .discardReady 7
     | .report => .fleet (.base (.work (.enqueue 12 (.deliver 5))))
+    | .heartbeat => .workerClock (.heartbeat 7)
   | 18 => .fleet (.base (.engine (.engine (.attemptEnded 7))))
   | _ => .fleet (.base (.work (.answer 12)))
 
@@ -76,7 +82,7 @@ def workEvent (kind : Case) (fault : Bool) (n : Nat) : RuleRunner.Event :=
 
 def workOwner (kind : Case) (n : Nat) : Part :=
   if n < 16 then bootOwner n else if n < kind.exitAt then
-    match kind, n with | .report, 16 => .agent | .report, 19 => .dispatch | _, _ => .daemon
+    match kind, n with | .report, 16 | .heartbeat, 17 => .agent | .report, 19 => .dispatch | _, _ => .daemon
   else exitOwner (n - kind.exitAt)
 
 def workSender (kind : Case) (n : Nat) : Option RuleRunner.SenderAction :=
@@ -95,7 +101,7 @@ private def preExitEntries (kind : Case) : Nat → Option Input
   | 6 => some (.ready 3)
   | 9 => some (.agent decision)
   | 14 => some (.ready 7)
-  | 16 => match kind with | .duplicate => some (.ready 7) | .report => some (.agent report)
+  | 16 => match kind with | .duplicate => some (.ready 7) | .report => some (.agent report) | .heartbeat => none
   | _ => none
 
 private def entries (kind : Case) (n : Nat) : Option Input :=
@@ -304,6 +310,7 @@ private def dispatchTurn : WorkerTurn := ⟨key, WorkCommit.workKey, WorkCommit.
 def Case.triggerAt : Case → Nat
   | .duplicate => 15
   | .report => 19
+  | .heartbeat => 17
 
 /-- Both runs agree before the selected observation and share all inputs. -/
 theorem WorkPair.controlFrame {kind : Case} {merge : OpaqueMerge.State} (pair : WorkPair kind merge) (temporal : Bool) :
@@ -400,6 +407,35 @@ theorem matchedLateReportEffects (merge : OpaqueMerge.State) :
     rw [(pair.states 20 (by decide)).2.1]; rfl
   exact ⟨pair, good, bad, rejected, accepted,
     Engine.V7.Proofs.R12b2.unapprovedEndedReportRefutesWorkRecord bad.2.1 accepted bad.2.2.1 bad.2.2.2⟩
+
+/-- Both fair runs take the same live worker heartbeat at the same clock
+sample. Only the selected fault resets its recorded progress clock. -/
+theorem matchedHeartbeatClock (merge : OpaqueMerge.State) :
+    ∃ pair : WorkPair .heartbeat merge,
+      (world (pair.good.state 17)).daemon.attempts 7 = some ⟨key, .worker, .running⟩ ∧
+      (world (pair.bad.state 17)).daemon.attempts 7 = some ⟨key, .worker, .running⟩ ∧
+      (project pair.good (workScript .heartbeat)).stillWorking 17 7 ∧
+      (project pair.bad (workScript .heartbeat)).stillWorking 17 7 ∧
+      (world (pair.good.state 17)).daemon.clocks 7 = some 0 ∧
+      (world (pair.bad.state 17)).daemon.clocks 7 = some 0 ∧
+      (world (pair.good.state 18)).daemon.clocks 7 = some 0 ∧
+      (world (pair.bad.state 18)).daemon.clocks 7 = some 1 ∧
+      ¬ Deadlines pair.bad (project pair.bad (workScript .heartbeat)) := by
+  obtain ⟨pair⟩ := matchedWorkPair .heartbeat merge
+  have running : (world (pair.bad.state 17)).daemon.attempts 7 = some ⟨key, .worker, .running⟩ := by
+    rw [(pair.states 17 (by decide)).2.1]; rfl
+  have beat : (project pair.bad (workScript .heartbeat)).stillWorking 17 7 := (pair.labels 17).2.1
+  have changed : (world (pair.bad.state 18)).daemon.clocks 7 ≠ (world (pair.bad.state 17)).daemon.clocks 7 := by
+    rw [(pair.states 18 (by decide)).2.1, (pair.states 17 (by decide)).2.1]
+    intro same
+    cases same
+  exact ⟨pair, (by rw [(pair.states 17 (by decide)).1]; rfl), running,
+    (pair.labels 17).1, beat, (by rw [(pair.states 17 (by decide)).1]; rfl),
+    (by rw [(pair.states 17 (by decide)).2.1]; rfl), (by rw [(pair.states 18 (by decide)).1]; rfl),
+    (by rw [(pair.states 18 (by decide)).2.1]; rfl),
+    Engine.V7.Proofs.R12b2.changedHeartbeatRefutesDeadlines running beat changed⟩
+
+#print axioms matchedHeartbeatClock
 
 #print axioms matchedDuplicateReceipts
 #print axioms matchedLateReportEffects

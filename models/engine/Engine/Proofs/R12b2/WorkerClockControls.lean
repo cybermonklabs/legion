@@ -2,7 +2,8 @@ import Engine.Proofs.R12b2.WorkerLaunch
 
 namespace Engine.V7.Proofs.R12b2.WorkerClockControls
 
-open Engine.V6 Contracts TimedFleet
+open Engine.V6 Contracts TimedFleet FairContinuation
+open Contracts.Proofs.R12b2 (appendNative)
 
 private def key : EscalationKey := ⟨0, 0⟩
 private def heartbeatFault : Rules := { fleet := .restartsWorkerProgressOnHeartbeat }
@@ -134,5 +135,59 @@ theorem naturalEndClassifiesSpentWorker (merge : OpaqueMerge.State) :
 
 #print axioms bootedHeartbeatFork
 #print axioms bootedBudgetFork
+
+private def meteredOriginal (merge : OpaqueMerge.State) : Prefix Original 17 :=
+  appendNative (WorkerLaunch.runningPrefix merge) .daemon (.fleet .tick) (dueSample merge)
+    (clockStep Original rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
+
+def heartbeatOriginalPrefix (merge : OpaqueMerge.State) : Prefix Original 18 :=
+  appendNative (meteredOriginal merge) .agent (.workerClock (.heartbeat 7)) (dueSample merge)
+    (heartbeat (limits := {}) rfl rfl rfl).1 (Or.inr (Or.inl trivial))
+
+def heartbeatFaultPrefix (merge : OpaqueMerge.State) : Prefix heartbeatFault 18 :=
+  let atBudget := appendNative (WorkerLaunch.replayRunningPrefix .heartbeat merge) .daemon (.fleet .tick)
+    (dueSample merge) (clockStep heartbeatFault rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
+  let s := dueSample merge
+  appendNative atBudget .agent (.workerClock (.heartbeat 7))
+    { s with fleet := heartbeatFault.afterWorkerClock s.fleet (.heartbeat 7) }
+    (heartbeat (limits := {}) rfl rfl rfl).2 (Or.inr (Or.inl trivial))
+
+def heartbeatEnd (fault : Bool) (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := dueSample merge
+  if fault then { s with fleet := heartbeatFault.afterWorkerClock s.fleet (.heartbeat 7) } else s
+
+private theorem heartbeatCanStop (fault : Bool) (merge : OpaqueMerge.State) :
+    WorkStop.CanSubmit (heartbeatEnd fault merge) := by
+  cases fault <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+
+private theorem heartbeatCanAnswer (fault : Bool) (merge : OpaqueMerge.State) :
+    WorkStop.CanAnswer (WorkStop.submitted (heartbeatEnd fault merge)) := by
+  cases fault <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+
+noncomputable def heartbeatOriginalRetiredPrefix (merge : OpaqueMerge.State) : Prefix Original 22 :=
+  WorkStop.appendStop .original (heartbeatOriginalPrefix merge)
+    (heartbeatCanStop false merge) (heartbeatCanAnswer false merge)
+
+noncomputable def heartbeatFaultRetiredPrefix (merge : OpaqueMerge.State) : Prefix heartbeatFault 22 :=
+  WorkStop.appendStop .restartsWorkerProgressOnHeartbeat (heartbeatFaultPrefix merge)
+    (heartbeatCanStop true merge) (heartbeatCanAnswer true merge)
+
+noncomputable def heartbeatOriginalSettledPrefix (merge : OpaqueMerge.State) : Prefix Original 29 :=
+  WorkStop.appendExit .original (heartbeatOriginalRetiredPrefix merge) 21
+    ⟨rfl, rfl, rfl, rfl, List.mem_cons_self .., ⟨_, rfl, rfl⟩⟩
+    ⟨(by intro h; cases h), rfl, (by intro h; cases h), rfl⟩ rfl
+
+noncomputable def heartbeatFaultSettledPrefix (merge : OpaqueMerge.State) : Prefix heartbeatFault 29 :=
+  WorkStop.appendExit .restartsWorkerProgressOnHeartbeat (heartbeatFaultRetiredPrefix merge) 21
+    ⟨rfl, rfl, rfl, rfl, List.mem_cons_self .., ⟨_, rfl, rfl⟩⟩
+    ⟨(by intro h; cases h), rfl, (by intro h; cases h), rfl⟩ rfl
+
+#print axioms heartbeatOriginalPrefix
+#print axioms heartbeatFaultPrefix
+#print axioms heartbeatOriginalRetiredPrefix
+#print axioms heartbeatFaultRetiredPrefix
+#print axioms heartbeatOriginalSettledPrefix
+#print axioms heartbeatFaultSettledPrefix
 
 end Engine.V7.Proofs.R12b2.WorkerClockControls

@@ -1,6 +1,7 @@
 import Engine.Proofs.R12b2.LateReport
 import Engine.Proofs.R12b2.EmptyFleetServices
 import Engine.Proofs.R12b2.ModeDutyFrame
+import Engine.Proofs.R12b2.WorkerClockControls
 
 namespace Engine.V7.Proofs.R12b2.WorkTail
 
@@ -8,18 +9,20 @@ open Engine.V6 Contracts TimedFleet FairContinuation
 open Contracts.Proofs.R12b2
 
 inductive Case where
-  | duplicate | report
+  | duplicate | report | heartbeat
 
 def Case.variant : Case → Bool → Audit.Variant
   | _, false => .original
   | .duplicate, true => .redeliversWorkerFirstTurn
   | .report, true => .acceptsUnapprovedLateReport
+  | .heartbeat, true => .restartsWorkerProgressOnHeartbeat
 
 def Case.rules (kind : Case) (fault : Bool) : Rules := { fleet := kind.variant fault }
 
 def Case.cut : Case → Nat
   | .duplicate => 29
   | .report => 31
+  | .heartbeat => 29
 
 noncomputable def tracePrefix (kind : Case) (fault : Bool) (merge : OpaqueMerge.State) : Prefix (kind.rules fault) kind.cut :=
   match kind, fault with
@@ -27,6 +30,8 @@ noncomputable def tracePrefix (kind : Case) (fault : Bool) (merge : OpaqueMerge.
   | .duplicate, true => WorkerLaunch.duplicateMutantSettledPrefix merge
   | .report, false => LateReport.reportOriginalSettledPrefix merge
   | .report, true => LateReport.reportMutantSettledPrefix merge
+  | .heartbeat, false => WorkerClockControls.heartbeatOriginalSettledPrefix merge
+  | .heartbeat, true => WorkerClockControls.heartbeatFaultSettledPrefix merge
 
 private noncomputable def final (kind : Case) (fault : Bool) (merge : OpaqueMerge.State) : Cut :=
   let p := tracePrefix kind fault merge
@@ -57,7 +62,7 @@ private theorem attempts (kind : Case) (fault : Bool) (merge : OpaqueMerge.State
     · let first := put (put (fun _ => none) 3 (some (⟨key, .architect, .pending⟩ : Attempt))) 3
         (some ⟨key, .architect, .running⟩)
       let ready := put (put first 7 (some ⟨key, .worker, .pending⟩)) 7 (some ⟨key, .worker, .running⟩)
-      let beforeStop := match kind with | .duplicate => ready | .report => put ready 7 (some worker)
+      let beforeStop := match kind with | .report => put ready 7 (some worker) | _ => ready
       have blank : beforeStop id = none := by cases kind <;> simp [beforeStop, ready, first, put, atArch, atWorker]
       cases kind <;> cases fault <;>
         change (beforeStop id).map (fun a =>
@@ -68,7 +73,8 @@ private theorem issues (kind : Case) (fault : Bool) (merge : OpaqueMerge.State) 
     (world (view kind fault merge n).state).dispatch.issues i = put (fun _ => none) 0 (some stoppedRoot) i := by
   let source := WorkStop.submitted (match kind with
     | .duplicate => WorkerLaunch.duplicateEnd fault merge
-    | .report => LateReport.reportEnd fault merge)
+    | .report => LateReport.reportEnd fault merge
+    | .heartbeat => WorkerClockControls.heartbeatEnd fault merge)
   have same : (world (view kind fault merge n).state).dispatch.issues =
       (world (WorkStop.stopped source)).dispatch.issues := by cases kind <;> cases fault <;> rfl
   rw [same]
@@ -95,6 +101,7 @@ private theorem noWorkerDecisions (kind : Case) (fault : Bool) (merge : OpaqueMe
     rintro ⟨record, x, authored, found, epoch, _⟩
     cases kind with
     | duplicate => cases fault <;> cases authored
+    | heartbeat => cases fault <;> cases authored
     | report =>
       have saved : w.agents.reports id = put (fun _ => none) 5 (some exitReport) id := by cases fault <;> rfl
       change w.agents.reports id = some record at authored
@@ -128,6 +135,8 @@ private noncomputable def releasedFrom (kind : Case) (fault : Bool) (merge : Opa
   | .duplicate, true => (WorkerLaunch.duplicateMutantRetiredPrefix merge).state 22
   | .report, false => (LateReport.reportOriginalRetiredPrefix merge).state 24
   | .report, true => (LateReport.reportMutantRetiredPrefix merge).state 24
+  | .heartbeat, false => (WorkerClockControls.heartbeatOriginalRetiredPrefix merge).state 22
+  | .heartbeat, true => (WorkerClockControls.heartbeatFaultRetiredPrefix merge).state 22
 
 private theorem noChoice (kind : Case) (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (k : EscalationKey)
     (since : Nat) : ¬ (view kind fault merge n).state.native.choice.candidate k since := by
@@ -203,9 +212,10 @@ private theorem noNativeWork (kind : Case) (fault : Bool) (merge : OpaqueMerge.S
           cases kind
           · cases fault <;> cases sent
           · cases fault <;> cases blank
+          · cases fault <;> cases sent
         · let common := put (fun _ => none) 11 (some WorkCommit.queuedDuty)
           let report := put common 12 (some (DispatchDuty.deliver 5))
-          have row : (fleet s).workRequests id = (match kind with | .duplicate => common | .report => report) id := by
+          have row : (fleet s).workRequests id = (match kind with | .report => report | _ => common) id := by
             cases kind <;> cases fault <;> rfl
           change (fleet s).workRequests id = some req at sent
           rw [row] at sent
@@ -263,7 +273,8 @@ theorem workSettledTail (kind : Case) (fault : Bool) (merge : OpaqueMerge.State)
     have profile : SettledProfile (kind.rules fault) := by
       cases kind <;> cases fault <;>
         first | exact ⟨Or.inl rfl, rfl, rfl⟩ | exact ⟨Or.inr (Or.inl rfl), rfl, rfl⟩ |
-          exact ⟨Or.inr (Or.inr (Or.inl rfl)), rfl, rfl⟩
+          exact ⟨Or.inr (Or.inr (Or.inl rfl)), rfl, rfl⟩ |
+          exact ⟨Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))), rfl, rfl⟩
     exact noNeededNativeWithProfile profile _ frame
       (noSettledLaunchWithNoSlot profile frame.toNoQueuedFleetWork empty)
       (by intro id; cases kind <;> cases fault <;> rfl) need _
