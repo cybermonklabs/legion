@@ -9,11 +9,6 @@ import (
 	"testing"
 )
 
-// bootNameRow is one name the boot refuses in `provider_keys`, in `runtime.tmux.pane_env` or in
-// `runtime.kubernetes.pod.env`, and the refusal boot prints for it. extra is the legion.yaml text
-// the row adds, environ the daemon environment it runs under, and says the refusal `legion config
-// check` must print after its own `legion config check: ` prefix. A kubernetes row carries a
-// Kubernetes file instead of a tmux one. passes is a row that is no refusal at all.
 type bootNameRow struct {
 	name       string
 	extra      string
@@ -23,46 +18,23 @@ type bootNameRow struct {
 	passes     bool
 }
 
-// providerKeyPath is where a row names the real file of its own directory before it knows that
-// directory, and providerKeyFile the file it is replaced by, in the row's `extra`, in a value of
-// its `environ` and in what it `says`: a `provider_keys` entry reads it, so a row's refusal is
-// the name's and never a missing path's, and the LEGION_TMUX_PATH row names it as the file that
-// is no executable (mode 0600).
 const (
 	providerKeyPath = "<the provider key's file>"
 	providerKeyFile = "provider-key"
 )
 
-// providerKey is a `provider_keys` block naming one variable, read from a file of the row's own.
 func providerKey(name string) string {
 	return "provider_keys:\n  " + name + ": file:" + providerKeyPath + "\n"
 }
 
-// paneEnv is a `runtime.tmux` block whose pane_env sets the one name and value given.
 func paneEnv(name, value string) string {
 	return "runtime:\n  tmux:\n    pane_env:\n      " + name + ": " + value + "\n"
 }
 
-// plantedUserinfo is the word the URL row writes where a password stands in the configuration;
-// no refusal may print it. plantedPaneEnvURL is that row's value, a URL carrying it.
 const plantedUserinfo = "hunter2-pane-env"
 
 var plantedPaneEnvURL = "postgres://acme:" + plantedUserinfo + "@db.internal.example/widgets"
 
-// bootNameRows is one row for each class of name the tmux boot refuses in `provider_keys` or in
-// `runtime.tmux.pane_env` (the one rule `legion config check` and boot both run), and one for the
-// `pod.env` name the Kubernetes boot refuses: a credential-shaped name, a value holding a URL with
-// a password, a name that is no environment variable's, a name the daemon's own environment
-// carries, a collision with the operator's own provider key, a gh name the daemon sets, a name
-// that places a resumed session, a launch secret's pointer, a name the runtime sets on every pane,
-// the git identity a launch sets and a name every launch sets. Which names each list of the
-// runtime holds is the runtime's to test.
-//
-// The texts are the boot's own: a name the configuration's own read refuses is printed by that
-// read, in the loader's words, and every other one by the rule in runtime/tmux.
-//
-// `PATH` and the `XDG_*` names are in no row: the runtime composes neither any more, so pane_env
-// may set them.
 func bootNameRows() []bootNameRow {
 	rows := []bootNameRow{
 		{
@@ -170,8 +142,6 @@ func bootNameRows() []bootNameRow {
 	return rows
 }
 
-// credentialShapedPaneVariable is the loader's refusal of a pane variable whose name is shaped
-// like a credential's, which it reads before every other rule of a `pane_env` entry.
 const credentialShapedPaneVariable = "runtime.tmux.pane_env entry 1 names a credential-shaped variable: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line\n"
 
 // `legion config check` refuses every name the boot refuses, under either runtime, in the boot's
@@ -187,7 +157,6 @@ const credentialShapedPaneVariable = "runtime.tmux.pane_env entry 1 names a cred
 // collision and is not refused.
 func TestConfigCheckRefusesWhatTheBootRefuses(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState, and each
-	// row's own daemon environment).
 	legionState(t)
 	for _, tc := range bootNameRows() {
 		t.Run(tc.name, func(t *testing.T) {

@@ -78,9 +78,15 @@ func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *test
 	dispatch := dispatchConsumerName(spec.Project)
 	given := waitGivenUp(t, pool, dispatch, sent.Sequence)
 	assertAcknowledgedThrough(t, stream, dispatch, sent)
+	info := consumerInfo(t, stream, dispatch)
 
 	mu.Lock()
 	defer mu.Unlock()
+	// The durable acknowledged through the message with nothing pending, so the server delivers it
+	// no more; it delivered it exactly as often as the handler ran, none after the give-up.
+	if info.Delivered.Consumer != uint64(len(calls)) {
+		t.Fatalf("JetStream delivered the message %d times, want the %d the handler ran", info.Delivered.Consumer, len(calls))
+	}
 	if readErr != nil || givenUpWhileHandled {
 		t.Fatalf("a give-up record was there while the handler ran: %t (%v), want none before the last failure", givenUpWhileHandled, readErr)
 	}

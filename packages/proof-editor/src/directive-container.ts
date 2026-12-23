@@ -1,42 +1,3 @@
-/**
- * The `:::name[label]{attributes}` container directive as a micromark document construct: a
- * container, as micromark's block quote and list item are (INFRA-581).
- *
- * micromark-extension-directive's own container is a flow construct whose content is a
- * sub-document, so the content of a block nested D deep was tokenized D + 1 times, and a body
- * nesting `:::` a few thousand deep froze a reader's tab for about a minute. Here the document
- * tokenizer holds each open block on its container stack and runs its continuation once per line,
- * outermost block first, so the content is tokenized once. The continuation is a closing fence when
- * the line holds, after at most three columns of indentation, a run of at least the opening count
- * of colons and nothing but whitespace: it consumes the fence and closes the block and everything
- * inside it, so a `:::` line closes the outermost block it can close. Any other line keeps the
- * block open, less up to the opener's own indentation.
- *
- * The opening fence is tokenized as the package's container tokenizes it, into the same token
- * types (`directiveContainer` and its fence, sequence, name, label and attribute tokens), so
- * `mdast-util-directive` builds the same `containerDirective` nodes from them.
- *
- * Each open block still costs one continuation on every line inside it, and micromark copies its
- * token stack in every attempt, so a line D blocks deep costs O(D²). Blocks nest at most
- * `maxDirectiveNesting` deep: an opener standing inside that many open directive containers does
- * not open, and its line is read as the text it is.
- *
- * A document reads as it did under the flow construct: `resolveDirectiveContainers` puts back the
- * line endings and container exits the flow construct emitted differently, `lazyContentEnd` ends a
- * block at a lazy line as it did and a closed block at the line after its fence, and a closing
- * fence over an open block quote, or an opener on a line some container did not reach, marks its
- * line lazy.
- * Three readings differ, all of them micromark's order of work rather than the block's grammar: a
- * document construct cannot open after an unclosed front matter opener, which micromark tries to
- * the end of the document while it opens no container; a footnote definition inside a block now
- * defines its footnote for a call in the text before the block; and a link reference definition
- * inside a block now defines its reference for a reference in the text before the block. The flow
- * construct, by tokenizing the block's content after that text, did neither: `[r]`, a blank line,
- * then `:::callout{}`, `[r]: https://u.example` and `:::` read `[r]` as text there and as a link
- * here. The document service refuses a link reference definition, so no document it stores reads
- * differently; a body that is only displayed can.
- */
-
 import { factorySpace } from "micromark-factory-space";
 import { markdownLineEnding, markdownSpace } from "micromark-util-character";
 import type {
@@ -97,24 +58,12 @@ interface DirectiveBlock {
   fenceSize: number;
   indent: number;
   depth: number;
-  /**
-   * How many blocks the document service counts around its content, itself included: quotes,
-   * lists, list items, typed blocks and footnote definitions (`maxBlockNesting`,
-   * ./block-nesting.ts).
-   */
   blocks: number;
   line: number;
   closed: boolean;
   contentStarts: number[];
 }
 
-/**
- * Per parse, what this module follows across the lines of one document. Only this module reads or
- * writes it: the depths the lines of a parse stand inside, which the two modules count
- * differently over the same lines, are ./block-nesting.ts's record, written once per line through
- * `recordDirectivesAround` and `recordContinued` and read through `directivesAround` and
- * `blocksAround` (sjawhar/legion#2519).
- */
 interface DirectiveParse {
   openDirectives: number;
   reachedClosedDirective: number;
@@ -131,11 +80,6 @@ function directiveParse(context: TokenizeContext): DirectiveParse {
   return parse;
 }
 
-/**
- * How many directive containers may stand inside one another. An opener standing inside this many
- * open directive containers does not open; the document service refuses a typed block nested that
- * deep.
- */
 export const maxDirectiveNesting = 32;
 
 const directiveContainer: Construct = {
@@ -146,35 +90,11 @@ const directiveContainer: Construct = {
   resolveAll: resolveDirectiveContainers,
 };
 
-/**
- * Ends the directive containers a line does not reach, the way the flow construct ended at a lazy
- * line: its content was a document of its own, never continued lazily, so a paragraph in it does
- * not take the line.
- *
- * The document tokenizer tries it as a container start on a line where some container did not go
- * on, inside `effects.check`. It succeeds when the innermost open directive container is deeper
- * than the innermost one the line reached, so the document tokenizer closes the flow and exits the
- * containers the line did not reach; tried again for real after those exits, it fails, so it opens
- * nothing. It marks the line lazy, as it was for the flow construct: a fenced code block then ends
- * before the last line ending, and `resolveContentExits` puts the exits where a lazy line's go. A
- * blank line cannot be taken lazily, so it is left to micromark, which also keeps this from
- * matching the end of a line on which a directive container just opened.
- *
- * A closed directive container stays on the container stack until the next line, whose
- * continuation fails on it. When every container around it went on there, the line is no lazy
- * line: the flow construct's block had ended with its fence, so this succeeds without marking it,
- * and the document tokenizer exits the closed block before it reads the line, as the line after a
- * block that has ended.
- */
 const lazyContentEnd: Construct = {
   name: "directiveLazyContentEnd",
   tokenize: tokenizeLazyContentEnd,
 };
 
-/**
- * `:::name[label]{attributes}` container blocks, as a micromark extension. `lazyContentEnd` applies
- * to a line whatever it starts with, so it is registered for every code.
- */
 export const directiveContainerSyntax: Extension = {
   document: { 58: [directiveContainer], null: [lazyContentEnd] },
 };
@@ -198,28 +118,12 @@ function tokenizeLazyContentEnd(
   }
 }
 
-/**
- * Puts back what micromark-extension-directive's flow construct read where a document construct
- * reads differently. It runs once the document is tokenized: every flow tokenizer has finished,
- * and its events are not yet merged into the document's (`subtokenize` does that after).
- */
 function resolveDirectiveContainers(events: Event[], context: TokenizeContext): Event[] {
   resolveFenceLineEndings(events);
   resolveContentExits(events, context);
   return events;
 }
 
-/**
- * The line ending of a fence's line is a `lineEnding`, as the flow construct read it, not a
- * `lineEndingBlank`.
- *
- * A fence is document syntax here, so what is left of its line, only its line ending, reaches the
- * flow tokenizer as a line of its own, which flow reads as a blank line. The flow construct
- * consumed that line ending as part of the block, and `mdast-util-from-markdown` counts a blank
- * line inside a list item toward the list's `spread`, so a fence in a list item, or a block that
- * holds a list, would make a tight list loose. Each flow's first `chunkFlow` (the one with no
- * `previous`) names the tokenizer that read all of that flow's lines.
- */
 function resolveFenceLineEndings(events: Event[]): void {
   const fenceEnds = new Set<number>();
   for (const [kind, token] of events) {
@@ -241,30 +145,9 @@ function resolveFenceLineEndings(events: Event[]): void {
   }
 }
 
-/**
- * Puts container exits where the flow construct put them, so that the line endings between them
- * fall inside the same containers they did.
- *
- * That decides how a document reads: `subtokenize` moves a container's exit back over the line
- * endings, `linePrefix` and `listItemIndent` before it, but over nothing else (a
- * `blockQuotePrefix` stops it), and `mdast-util-from-markdown` counts a blank line inside a list
- * toward its `spread`, while a fenced code block takes the line endings inside it as code. The
- * flow construct's content was a document of its own, made of the rest of each line after the
- * prefixes of the containers around the block and its own indentation, and `subtokenize` put what
- * that document emitted between one line's content and the next after the next line's prefixes.
- * Here every container is on one stack, so this walks the events once, and at each run of exits
- * one rule below says where each of them goes: `exitsOfAClosedDirectiveContainer`,
- * `exitsOfAnUnclosedDirectiveContainer`, `exitsOfAContainerEndedByALine` or `exitsOfALazyLine`,
- * each carrying the end it reads as its own doc comment. `placeExits` then moves them, and leaves
- * a directive container's own exit where it is put.
- *
- * An exit moves over prefixes and content only, within a line or two, and never past another
- * container's event, so this stays linear in the events.
- */
 function resolveContentExits(events: Event[], context: TokenizeContext): void {
   const open: Token[] = [];
   const owners: number[] = [];
-  // The index of the last `chunkFlow` exit: the end of the last line's content.
   let lastChunk = -1;
   let index = 0;
   while (index < events.length) {
@@ -282,14 +165,12 @@ function resolveContentExits(events: Event[], context: TokenizeContext): void {
       continue;
     }
 
-    // A run of exits, innermost first. Where each goes is a gap: before the event at that index.
     let end = index;
     while (end < events.length && events[end][0] === "exit" && events[end][1]._container === true) {
       end++;
     }
     const remaining = open.length - (end - index);
     const chunk = lastChunk === -1 ? undefined : events[lastChunk][1];
-    // The line after the last content, when that content ends in a line ending.
     const nextLine =
       chunk !== undefined && chunk.end.line !== chunk.start.line ? chunk.end.line : -1;
     const run: ExitRun = {
@@ -299,9 +180,6 @@ function resolveContentExits(events: Event[], context: TokenizeContext): void {
       end,
       lastChunk,
       chunk,
-      // Whether the last content is only a line ending. The stream is read here, once for the
-      // run: the rule that reads it runs once per exit of the run, and a run ending several
-      // nested containers would otherwise slice the same chunk again for each of them.
       bareChunk:
         chunk !== undefined &&
         chunk.end.offset - chunk.start.offset <= 2 &&
@@ -310,18 +188,13 @@ function resolveContentExits(events: Event[], context: TokenizeContext): void {
       lazyLine: aLazyLine(events, context, end, nextLine),
     };
     const gaps: number[] = new Array(end - index);
-    // The directive containers whose exit goes exactly where it is put: `subtokenize` must not move
-    // it back over line endings, as nothing moved the flow construct's own exit.
     const settled: Token[] = [];
-    // Outermost first, so an inner exit never goes after an outer one.
     for (let at = end - 1; at >= index; at--) {
       const position = open.length - 1 - (at - index);
       const exiting = open[position];
       const own = exiting._directive;
       const owner = owners[position];
       const block = own ?? (owner === -1 ? undefined : open[owner]._directive);
-      // Whether the exit is a directive container's own, or one inside a directive container that
-      // exits in this run too.
       const blockEnds = block !== undefined && (own !== undefined || owner >= remaining);
       let placement: ExitPlacement = { gap: end, settled: false };
       if (blockEnds && block.closed) {
@@ -369,12 +242,7 @@ interface ExitPlacement {
   settled: boolean;
 }
 
-/**
- * - A closed directive container ends right after its closing fence, where micromark only exits it
- *   on the next line.
- */
 function exitsOfAClosedDirectiveContainer({ events, index }: ExitRun): ExitPlacement {
-  // The fence is a line or less back.
   let gap = index - 1;
   while (
     gap > 0 &&
@@ -385,18 +253,6 @@ function exitsOfAClosedDirectiveContainer({ events, index }: ExitRun): ExitPlace
   return { gap: gap + 1, settled: true };
 }
 
-/**
- * - An unclosed directive container ends, with the containers inside it, right after its last
- *   content, before any prefixes of the containers around it that follow: its content document
- *   ended there. When the line after was lazy for it (no container of the line reached it), the
- *   flow construct left that last line ending out of its content, so a last line that held nothing
- *   else was no line of it at all, and its own exit goes before that last line ending.
- *
- * A last line held nothing else when it held nothing past the prefixes of the containers around
- * the block. It was no line of the block either when a flow token, such as a fenced code block
- * that took the line ending before it, ends in it, but an exit before it would fall inside that
- * token, so the exits go where they go after a line of content.
- */
 function exitsOfAnUnclosedDirectiveContainer(
   run: ExitRun,
   block: DirectiveBlock,
@@ -416,12 +272,6 @@ function exitsOfAnUnclosedDirectiveContainer(
   return { gap, settled: own !== undefined && (bare || !lazy) };
 }
 
-/**
- * - A container inside a directive container that goes on, ended by a line (lazily, or by a
- *   `_closeFlow` such as a new list item's), ends where the directive's content starts on that
- *   line, after the prefixes of the containers around the directive; micromark puts it before
- *   them, right after the line before.
- */
 function exitsOfAContainerEndedByALine(
   { events, index, end, lastChunk, nextLine }: ExitRun,
   block: DirectiveBlock
@@ -440,12 +290,6 @@ function exitsOfAContainerEndedByALine(
   return { gap, settled: false };
 }
 
-/**
- * - A line that opens a directive container first, where some container did not go on, was lazy
- *   for the flow construct, which opened no container there, and micromark puts a lazy line's
- *   exits right after the line before; so do the lines `lazyContentEnd` ends a block at. That is
- *   where the exits of a container in no directive container go.
- */
 function exitsOfALazyLine({ lastChunk }: ExitRun): ExitPlacement {
   return { gap: lastChunk + 1, settled: false };
 }
@@ -475,15 +319,11 @@ function placeExits(
 ): { lastChunk: number; windowEnd: number } {
   const { events, index, end } = run;
   let lastChunk = run.lastChunk;
-  // An exit moves back over prefixes and content only, never over another container's event.
   let valid = true;
   for (let at = Math.min(gaps[0], index); at < index && valid; at++) {
     valid = events[at][1]._container !== true && events[at][1]._directive === undefined;
   }
   let windowEnd = end;
-  // A directive container's own exit is the flow construct's, which `subtokenize` never moved, so
-  // it is no longer marked `_container` once placed, except where it goes before a last line
-  // ending: `subtokenize` puts it there.
   if (valid) for (const token of settled) token._container = false;
   if (valid && (gaps[0] !== end || gaps[gaps.length - 1] !== end)) {
     const windowStart = Math.min(index, gaps[0]);
@@ -509,11 +349,6 @@ function placeExits(
   return { lastChunk, windowEnd };
 }
 
-/**
- * The gap right after the last event of `block`'s content before `from`: back over the prefixes
- * of the containers around it, the events that start before its content does on their line, and
- * over whole lines its continuation did not reach, never past its opening fence.
- */
 function contentEnd(events: Event[], block: DirectiveBlock, from: number): number {
   let gap = from;
   while (gap > 0) {
@@ -533,13 +368,6 @@ function contentEnd(events: Event[], block: DirectiveBlock, from: number): numbe
   return gap;
 }
 
-/**
- * Whether a flow token that opens before `chunk`, the last chunk of its flow, closes in it.
- * `subtokenize` gives a chunk the flow's events after the line ending that ends the chunk before
- * it, so such a token's exit falls in `chunk`, whatever offset it ends at. A directive container
- * ends where micromark closes the flow, so the last chunk of its content is the last of its flow,
- * and only that chunk's events and the line ending before it are read.
- */
 function flowTokenEndsIn(chunk: Token): boolean {
   const flowEvents = chunk._tokenizer?.events ?? [];
   for (let index = flowEvents.length - 1; index >= 0; index--) {
@@ -629,26 +457,11 @@ function tokenizeDirectiveContainerStart(
     opener._directive = block;
     opener._nestDepth = blocks;
     if (someContainerEnded(self, opener)) self.parser.lazy[block.line] = true;
-    // A start that micromark ran inside `effects.check` runs again at once, after any exits.
     directiveParse(self).openDirectives = depth;
     return ok(code);
   }
 }
 
-/**
- * Whether the line a directive container opens on is one where some open container did not go on
- * and no other container opened first: a lazy line for the flow construct, which opened no
- * container there. Marked lazy before micromark closes the flow, as it was then, so that the
- * flow's last fenced code, HTML or indented code block ends before the last line ending rather
- * than taking it.
- *
- * The document tokenizer tries containers on such a line from its check for new containers, and
- * there leaves `interrupt` unset: where every container went on, it sets it first, or the line goes
- * to the flow untried. A list item's continuation also unsets it when the line starts a new item
- * of its list, which ends the item but is no lazy line. So a container entered, or a list item
- * prefix, after the last line's content means the line is not one: a container opened on it first,
- * or a list went on with a new item.
- */
 function someContainerEnded(context: TokenizeContext, opener: Token): boolean {
   if (context.interrupt !== undefined) return false;
   for (let index = context.events.length - 1; index >= 0; index--) {
@@ -682,9 +495,6 @@ function tokenizeDirectiveContainerContinuation(
     return effects.attempt(closingFence, closed, unclosed)(code);
   }
 
-  // A block quote inside the block goes on at no end of a document, so where the flow construct's
-  // content document ended, its document tokenizer marked the line lazy, and a fenced code block
-  // inside ends before the last line ending rather than taking it as a line of code.
   function closed(code: Code): State | undefined {
     block.closed = true;
     recordDirectivesAround(self, block.depth - 1);
@@ -695,11 +505,6 @@ function tokenizeDirectiveContainerContinuation(
     return ok(code);
   }
 
-  // The indentation is stripped as `listItemIndent`, the type micromark's list item gives the
-  // indentation its own continuation strips: a list opening on the line reads a `linePrefix` just
-  // before it as its own indentation, which would count this block's twice, and micromark and
-  // mdast-util-from-markdown step over a `listItemIndent` where they step over a `linePrefix`
-  // when they settle where a container or a list item ends.
   function unclosed(code: Code): State | undefined {
     const indent = block.indent;
     return indent > 0
@@ -761,7 +566,6 @@ function exitDirectiveContainer(this: TokenizeContext, effects: Effects): undefi
   effects.exit("directiveContainer");
 }
 
-/** Whether a block quote is open inside `block`, at the end of the document's events so far. */
 function blockQuoteOpenInside(events: Event[], block: DirectiveBlock): boolean {
   let closed = 0;
   for (let index = events.length - 1; index >= 0; index--) {
@@ -779,23 +583,15 @@ interface DirectiveState extends ContainerState {
   directive: DirectiveBlock;
 }
 
-/**
- * The state of the directive container whose continuation, closing fence or exit `context` runs.
- * micromark sets a container's state before it runs any of them, and `openAfter` puts the block
- * on that state when the container opens, so a state without one is a broken invariant rather
- * than a line to read some other way: a fence size of 0, say, would let a blank line close it.
- */
 function directiveState(context: TokenizeContext): DirectiveState {
   const state = context.containerState;
   if (state?.directive === undefined) {
     throw new Error("micromark ran a directive container whose state holds no block");
   }
-  // Checked just above: TypeScript narrows the property, not the state that holds it.
   return state as DirectiveState;
 }
 
 function tokenizeLabel(this: TokenizeContext, effects: Effects, ok: State, nok: State): State {
-  // Always a `[`.
   return factoryLabel(
     effects,
     ok,
@@ -808,7 +604,6 @@ function tokenizeLabel(this: TokenizeContext, effects: Effects, ok: State, nok: 
 }
 
 function tokenizeAttributes(this: TokenizeContext, effects: Effects, ok: State, nok: State): State {
-  // Always a `{`.
   return factoryAttributes(
     effects,
     ok,

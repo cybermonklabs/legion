@@ -22,14 +22,11 @@ const UntaggedLimitMsg = "github_call_untagged_limit"
 // UntaggedPathLimit is how many untagged paths a Counter logs, which bounds what it holds of them.
 const UntaggedPathLimit = 64
 
-// untaggedDepth is how many frames of a call's stack identify its path, and untaggedShown how many
-// of the caller's frames its line names.
 const (
 	untaggedDepth = 48
 	untaggedShown = 16
 )
 
-// untaggedPaths is a Counter's record of the untagged paths it logged, by their stacks.
 type untaggedPaths struct {
 	mu      sync.Mutex
 	log     *slog.Logger
@@ -44,12 +41,6 @@ func (c *Counter) SetUntaggedLog(log *slog.Logger) {
 	c.untagged.log = log
 }
 
-// reportUntagged logs request, a call whose context carries no caller kind, counted under
-// installation (Counter.count), when its stack is a path the Counter has not logged: one WARN line
-// of UntaggedMsg with the request's method and URL path, the installation and the caller's frames
-// below the transport, from the innermost out. The first UntaggedPathLimit paths are logged, then
-// one UntaggedLimitMsg line, then nothing. The transport runs on its caller's goroutine
-// (http.Client.Do), so the stack holds the code that made the call.
 func (c *Counter) reportUntagged(request *http.Request, installation string) {
 	u := &c.untagged
 	u.mu.Lock()
@@ -89,8 +80,6 @@ func logOf(log *slog.Logger) *slog.Logger {
 	return log
 }
 
-// callerPath uses the same non-transport frames for the key and the warning. A transport can
-// report an error and an answer from different instructions without creating a second caller.
 func callerPath(stack []uintptr, key *[untaggedDepth]uintptr, shown *[untaggedShown]runtime.Frame) int {
 	n := 0
 	frames := runtime.CallersFrames(stack)
@@ -98,7 +87,6 @@ func callerPath(stack []uintptr, key *[untaggedDepth]uintptr, shown *[untaggedSh
 		var frame runtime.Frame
 		frame, more = frames.Next()
 		if strings.HasSuffix(frame.Function, ".RoundTrip") {
-			// Even frames from a caller-defined wrapper belong to the transport.
 			n = 0
 			continue
 		}
@@ -126,8 +114,6 @@ func formatCallerFrames(frames []runtime.Frame) []string {
 	return shown
 }
 
-// transportFrame says whether function runs a call rather than makes it, above the outermost
-// RoundTrip: net/http's client and the runtime's.
 func transportFrame(function string) bool {
 	return strings.HasPrefix(function, "runtime.") || strings.HasPrefix(function, "net/http.")
 }

@@ -1453,6 +1453,9 @@ func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	const giveUp = "intake: a message was given up"
 	testwait.Eventually(t, "two give-up lines", func() bool { return strings.Count(logs.String(), giveUp) == 2 })
 	assertAcknowledgedThrough(t, stream, dispatchConsumerName(spec.Project), last)
+	if info := consumerInfo(t, stream, dispatchConsumerName(spec.Project)); info.Delivered.Consumer != 2 || info.NumRedelivered != 0 {
+		t.Fatalf("the dispatch durable delivered %d times with %d redelivered, want each of the two messages delivered once", info.Delivered.Consumer, info.NumRedelivered)
+	}
 	if got := strings.Count(logs.String(), giveUp); got != 2 {
 		t.Fatalf("give-up lines once the durable acknowledged through the last message = %d, want 2", got)
 	}
@@ -1485,6 +1488,9 @@ func TestConsumeTermsAGitHubEnvelopeWithNoPayloadAndAppliesTheNext(t *testing.T)
 	poison := publish(t, js, "notifications.github.sjawhar.legion.comment", capturedGitHubEnvelope(t, "status-no-payload.json"))
 	last := publish(t, js, "notifications.github.sjawhar.legion.push.branch.main", capturedGitHubEnvelope(t, "push-base.json"))
 	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), last)
+	if info := consumerInfo(t, stream, githubConsumerName(spec.Project)); info.Delivered.Consumer != 2 || info.NumRedelivered != 0 {
+		t.Fatalf("the GitHub durable delivered %d times with %d redelivered, want the poison and the push delivered once each", info.Delivered.Consumer, info.NumRedelivered)
+	}
 	if got := writeHandlers(t, pool); !slices.Equal(got, []string{"push"}) {
 		t.Fatalf("handler writes = %q, want the push after the poison applied", got)
 	}

@@ -21,21 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// The owner migration can leave a plan of several tasks with one provable owner of an existing
-// child wait and unrelated tasks still running. No register_plan now reaches that state from a
-// running plan of one task. These tests seed the migrated plan through seedTasks, then use the
-// stored task identity to seed its owned wait through cwOwnedWait and check its derived standing.
-
-// cwOwnedTask is the task text the seeded wait holds for its owner: the task its held start gives
-// the owner's worker, which no other task's text or block names.
 const cwOwnedTask = "Continue the owner's held work. Issue: LEGION-208."
 
-// cwOwnedReason is the reason the seeded wait keeps.
 const cwOwnedReason = "the owner's own transition held its start, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"
 
-// cwOwnedWait seeds key's wait on its open child cwChild, holding the start of start for owner, a
-// task of the plan the test wrote standing at that start's place, with the issue's status status,
-// and seeds the issue at at, where its tasks then put it (seedAt), and answers the wait as written.
 func cwOwnedWait(t *testing.T, pool *pgxpool.Pool, key, owner string, start, at phase.Phase, status string) record.ChildrenWait {
 	t.Helper()
 	var issue record.Issue
@@ -64,15 +53,10 @@ func cwOwnedWait(t *testing.T, pool *pgxpool.Pool, key, owner string, start, at 
 	return *wait
 }
 
-// sameOwnedWait says whether a and b are one wait: its owner, its start, its task, its reason and
-// its moment.
 func sameOwnedWait(a, b *record.ChildrenWait) bool {
 	return a != nil && b != nil && a.Owner == b.Owner && a.Start == b.Start && a.Task == b.Task && a.Reason == b.Reason && a.Since.Equal(b.Since)
 }
 
-// returnRefused runs ReturnFromChildren on key in a fact's transaction, settled as a fact's
-// application settles it (Engine.SettleFact: the starts it hands the workflow core are decided
-// there), and answers its error, which the transaction rolls back with everything it wrote.
 func returnRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) error {
 	t.Helper()
 	return store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -162,11 +146,6 @@ func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 	})
 }
 
-// ownerAndSibling seeds a parent running task a, `implementer:a`, at its step 1 on agent impl-a,
-// task b, `implementer:b`, the owner of the wait on its open child, at its step 1 on agent impl-b,
-// holding its start of implementing, the very phase a works at, and c, which needs both: an
-// unrelated task at the same phase as the wait's start, on a distinct agent. The parent stands in
-// implementing, where a's work puts it.
 func ownerAndSibling(t *testing.T, pool *pgxpool.Pool) (record.Issue, record.ChildrenWait) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Implementing)
@@ -493,8 +472,6 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 		if starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "b"); len(starts) != 0 {
 			t.Fatalf("b's reviewer's starts after a's tester passed = %+v, want none: the child is still open", starts)
 		}
-		// a is done: the return starts none of its steps again, so its starts stay as a's last move
-		// left them.
 		implementerStarts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")
 		testerStarts := startsOfTask(t, pool, root.Key, claim.RoleTester, "a")
 		statuses := len(queuedStatuses(t, pool))
@@ -524,8 +501,6 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 	})
 }
 
-// ownedStandings seeds key's plan rows of tasks and answers its plan and the stored identity of
-// each task, by id.
 func ownedStandings(t *testing.T, pool *pgxpool.Pool, key string, tasks ...planTask) *record.StoredPlan {
 	t.Helper()
 	stepRootOf(t, pool, key, phase.Implementing)
@@ -538,8 +513,6 @@ func ownedStandings(t *testing.T, pool *pgxpool.Pool, key string, tasks ...planT
 	return stored
 }
 
-// ownedIssue is key at generation 1 holding a wait on its children of task owner of stored at
-// start.
 func ownedIssue(t *testing.T, key string, stored *record.StoredPlan, owner string, start phase.Phase) record.Issue {
 	t.Helper()
 	row, ok := stored.TaskOf(owner)
@@ -635,8 +608,6 @@ func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 	}
 }
 
-// sinkOf is task z, `implementer:z`, waiting and needing needs: the one task that no task needs of a
-// plan whose other tasks it needs, as intake requires (record.HoldPlanSinks).
 func sinkOf(needs ...string) planTask {
 	return planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"impl-z"}, needs: needs, state: record.TaskWaiting}
 }
@@ -866,7 +837,6 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 	}
 }
 
-// mustBegin is a read-only transaction on pool that the test's cleanup rolls back.
 func mustBegin(t *testing.T, pool *pgxpool.Pool) pgx.Tx {
 	t.Helper()
 	tx, err := pool.Begin(t.Context())

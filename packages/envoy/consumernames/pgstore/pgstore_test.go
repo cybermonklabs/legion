@@ -126,7 +126,6 @@ func TestStoresOfSeveralFamiliesShareOneDatabase(t *testing.T) {
 			t.Fatalf("write %s in the %s store = %v", logical, store.family, err)
 		}
 	}
-	// p's convert marks p's store converted.
 	if _, err := p.WriteSentinel(ctx, consumernames.StoreState{Family: daemonFamily(t, "p"), Cutover: consumernames.CutoverDone}, 1); err != nil {
 		t.Fatalf("p's convert writing done to p's sentinel = %v", err)
 	}
@@ -151,7 +150,6 @@ func TestStoresOfSeveralFamiliesShareOneDatabase(t *testing.T) {
 			}
 		}
 	}
-	// q's record copied whole into p's place for the same name.
 	db.rows[daemonFamily(t, "p")+"/legion-go-q-github"] = db.rows[daemonFamily(t, "q")+"/legion-go-q-github"]
 	if _, _, err := p.Read(ctx, "legion-go-q-github"); !errors.Is(err, consumernames.ErrMalformedRecord) {
 		t.Fatalf("p reading q's record copied into p's place = %v; want ErrMalformedRecord", err)

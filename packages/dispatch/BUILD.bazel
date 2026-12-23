@@ -298,6 +298,17 @@ bun_build(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
+# keep
+bun_build(
+    name = "envoy_image_web_dist",
+    srcs = _BUILD_DATA,
+    env = {"DISPATCH_BUILD": "bazel"},
+    memory = 5600,
+    out_dir = "web/dist",
+    script = "build:web",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
 filegroup(
     name = "build_inputs",
     srcs = _BUILD_DATA,
