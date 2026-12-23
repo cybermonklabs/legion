@@ -44,9 +44,10 @@ type Keep struct {
 	Since time.Time
 	// Receipts says the send's sender asked to be told when a session takes its message: the
 	// listener sets it only for a publish a Legion daemon's own broker token made under its own
-	// session (cmd/listener's daemonCaller), which the daemon's notice core reads. It travels on
-	// the kept copy, on each frame forwarded to a holder and on a takeover's copy of such a frame
-	// (KeptReceiptsHeader), so every later forward of the message owes a receipt too.
+	// session (cmd/listener's daemonSendsAsItself), and stores each receipt on the report subject
+	// of that daemon's project (LegionReportSubject). It travels on the kept copy, on each frame
+	// forwarded to a holder and on a takeover's copy of such a frame (KeptReceiptsHeader), so every
+	// later forward of the message owes a receipt too.
 	Receipts bool
 	// Receipt is the receipt a forwarded frame owes, which the session relay that sends the frame
 	// to the holder's session sends once that session answers the frame done (cmd/listener's

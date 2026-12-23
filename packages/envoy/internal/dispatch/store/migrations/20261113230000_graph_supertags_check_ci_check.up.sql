@@ -24,11 +24,18 @@
 -- triggers of 20261109051232 announce the change once, at that commit, however many rows it
 -- writes, and every running server installs the schema the nodes then build.
 --
--- Running this file again writes the same rows, as running the seed again does: the node upsert
--- moves every column but `made_at` and `made_by`, each tuple insert appends only a fact the node
--- does not already carry, and the version is set to the value it already holds. The migration
--- records no event, so every row it writes carries the `source_event` sentinel 0, and its rows
--- carry a writer of their own, so a reader of the store can tell them from the seed's.
+-- Run again right after its first run, this file writes the same rows, as running the seed again
+-- does: the node upsert moves every column but `made_at` and `made_by` to the value it already
+-- holds, each tuple insert appends only a fact the node does not already carry, and the version is
+-- set to the 4 each block type already holds. Run after 20261115130000, the upsert sets the node's
+-- attributes back to this file's, without the `since` and `creatable_since` that migration adds;
+-- run after a later type migration, the update also sets every block type's version back to 4.
+-- TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes runs the seed, this file and 20261115130000
+-- again, in that order, over the store as they left it (openAtTheBackfill), and holds every node
+-- and tuple to what their first run left. The migration records no event, so the node and every
+-- tuple it inserts carry the `source_event` sentinel 0 and a writer of their own, so a reader of
+-- the store can tell them from the seed's. A type node whose version it updates keeps the
+-- `made_at`, `made_by` and `source_event` it had.
 --
 -- This is the first type change after the seed (`20261109051232`), which must be applied first.
 

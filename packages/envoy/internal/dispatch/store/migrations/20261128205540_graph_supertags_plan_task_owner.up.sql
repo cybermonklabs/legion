@@ -10,12 +10,13 @@
 -- role of its task's sub-owner in `owner`. A build of this release reads a plan that holds it and
 -- refuses to put it into a plan that holds none (pmdoc's refuseUncreatable); the next release
 -- creates it. Version 7 is 20261127114415's, so this one takes 8. At 8 a build also creates
--- `plan_task`'s `parent`, which 20261127114415 declared read from 7 and created from 8; its node
--- stays as that migration wrote it. A type is a node of the store, and the server installs the
--- schema it builds from those nodes, not the file, so the change reaches a store only as a
--- migration: a type changes by a migration, in the release of the binary that handles its version
--- (20261109051232). Without this one a binary built for version 8 installs version 7, whose
--- `plan_task` declares no `owner`, so a plan that holds one is a document this build cannot read.
+-- `plan_task`'s `parent`, which 20261127114415 declared read from 7 and created from 8; this file
+-- leaves its node as that migration wrote it, and 20261222135642 later moves it from position 3 to
+-- 4. A type is a node of the store, and the server installs the schema it builds from those nodes,
+-- not the file, so the change reaches a store only as a migration: a type changes by a migration,
+-- in the release of the binary that handles its version (20261109051232). Without this one a
+-- binary built for version 8 installs version 7, whose `plan_task` declares no `owner`, so a plan
+-- that holds one is a document this build cannot read.
 --
 -- It is written after the store's backfill, as 20261123080000 is, and writes the node and its
 -- tuples as literal rows, with no `on conflict`, and each block type's supertag node by an update
@@ -47,21 +48,23 @@
 -- stands at version 8. TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the store that
 -- every migration leaves to the file as it stands now: the attribute nodes field by field, and
 -- every block type's node to the file's version (requireEveryBlockTypeCarriesTheFilesVersion).
--- That check still covers the `plan_task/owner` node as this file writes it, since no later
--- migration changes that node and the file still declares `owner` so. It does not cover the type
--- nodes this file moves to version 8: each later type migration writes them again, and no test
--- holds them to the version-8 file. So the body's comment above the updates of graph_nodes, that
--- requireEveryBlockTypeCarriesTheFilesVersion "fails naming a type that does not", no longer holds
--- for a type this file would leave out: 20261129030553 moves every block type again.
+-- That check still covers the `plan_task/owner` node as this file writes it in every field but its
+-- position, since the file still declares `owner` so. 20261222135642 places `attests` at 2 and
+-- moves this node from position 4 to 5, and the check holds it to 5, its place in the file now. It
+-- does not cover the type nodes this file moves to version 8: each later type migration that moves
+-- the version writes them again, and no test holds them to the version-8 file. So the body's
+-- comment above the updates of graph_nodes, that requireEveryBlockTypeCarriesTheFilesVersion
+-- "fails naming a type that does not", no longer holds for a type this file would leave out:
+-- 20261129030553 moves every block type again.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attribute and the new version together, or neither. The
 -- triggers of 20261109051232 announce the change once, at that commit, however many rows it
 -- writes, and every running server installs the schema the nodes then build. now() is the
--- transaction's start, so every row below carries one time. The migration records no event, so
--- every row it writes carries the `source_event` sentinel 0, and its rows carry a writer of their
--- own, so a reader of the store can tell them from the seed's and from the earlier type
--- migrations'.
+-- transaction's start, so every row this file inserts carries one time. The migration records no
+-- event, so every row it inserts carries the `source_event` sentinel 0 and a writer of its own, so
+-- a reader of the store can tell those rows from the seed's and from the earlier type migrations'.
+-- A type node it updates keeps the `made_at`, `made_by` and `source_event` it had.
 --
 -- Apply `20261127114415` first; this file advances the schema it leaves at version 7.
 --
@@ -76,8 +79,9 @@
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "string", "since": 8,
 -- "creatable_since": 9}`, with its name, its store name and its position beside it. `owner` is
 -- the name of no base attribute, so its store name is its own name
--- (pmdoc/schemanodes.StoreName). The position is its place among the type's
--- attributes, counted from 0: serves, needs, steps and parent hold 0 to 3, so owner holds 4.
+-- (pmdoc/schemanodes.StoreName). The position is its place among the type's attributes when this
+-- file was written, counted from 0: serves, needs, steps and parent held 0 to 3, so owner took 4.
+-- 20261222135642 later placed `attests` at 2 and moved owner to 5.
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/owner', 'attribute', 'project', 'live',
         '{"kind": "string", "since": 8, "creatable_since": 9, "name": "owner", "store_name": "owner", "position": 4}'::jsonb,

@@ -3,11 +3,11 @@
 -- replaces: 20261110224508_post_corrections.up.sql sha256:a0f71501f8495c035d5d06d153d962afe066c92cf93454c0bba165cc47b59b99
 --
 -- The author of a comment or of an issue message replaces its body, or deletes it, and every
--- body a replacement took the place of is kept. Six things the schema has no room for today:
--- a comment carries edited_at (0011) but no record of who withdrew it, a message carries
--- neither, no table holds a body a write replaced, no version records the comment whose accepted
--- suggestion named it, no version records that a delete renamed it, and nothing records which
--- posts an answer run gave its model the text of.
+-- body a replacement took the place of is kept. Six things the schema had no room for before
+-- this migration: a comment carried edited_at (0011) but no record of who withdrew it, a message
+-- carried neither, no table held a body a write replaced, no version recorded the comment whose
+-- accepted suggestion named it, no version recorded that a delete renamed it, and nothing
+-- recorded which posts an answer run gave its model the text of.
 --
 -- comments.deleted_at and comments.deleted_by, and messages.edited_at, messages.deleted_at and
 -- messages.deleted_by, are plain nullable adds with no default: a catalog change that reads and

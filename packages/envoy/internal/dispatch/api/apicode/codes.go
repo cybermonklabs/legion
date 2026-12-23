@@ -1057,6 +1057,14 @@ var (
 	// readsProjectRepositories (project_repositories.go).
 	ProjectRepositoryReaderRequired = v2Only("PROJECT_REPOSITORY_READER_REQUIRED", http.StatusForbidden)
 
+	RunNeedsPersonCredential = v2Only("RUN_NEEDS_PERSON_CREDENTIAL", http.StatusForbidden)
+	RunModeUnknown           = v2Only("RUN_MODE_UNKNOWN", http.StatusBadRequest)
+	GoingRunNotEnded         = v2Only("GOING_RUN_NOT_ENDED", http.StatusConflict)
+	GoingRunNotFound         = v2Only("GOING_RUN_NOT_FOUND", http.StatusNotFound)
+	GoingRunNotLatest        = v2Only("GOING_RUN_NOT_LATEST", http.StatusConflict)
+	GoingRunQueueFull        = v2Only("GOING_RUN_QUEUE_FULL", http.StatusTooManyRequests)
+	GoingRunReadersFull      = v2Only("GOING_RUN_READERS_FULL", http.StatusTooManyRequests)
+
 	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
 	// the 404 of a path whose object does not exist. The broker's
 	// ids answer the broker's own 404 as one of these. AskNotFound also answers an ask its caller
@@ -1206,11 +1214,12 @@ var (
 	// code, and those edits may be the only copy of what a person typed.
 	ArtifactTextNotFound = v1Only("ARTIFACT_TEXT_NOT_FOUND", http.StatusNotFound)
 
-	// The refusals of a read at a past time that answers as_of, which only a /api/v1 route is: no
-	// /api/v2 route answers as_of (asOfGate). InvalidAsOf is an as_of the gate cannot read, one
-	// sent more than once, or a cut later than the database's present time (asOfGate); AsOfSearchNotFilled
-	// is a search at a cut that the keyword table's fill has not reached (writeSearchNotFilled).
-	InvalidAsOf         = v1Only(contracts.DispatchInvalidAsOf, http.StatusBadRequest)
+	// The refusals of a read at a past time that answers as_of: every such /api/v1 route, and
+	// GET /api/v2/me/inbox, the one /api/v2 route that answers it (v2AsOf). InvalidAsOf is an as_of
+	// the gate cannot read, one sent more than once, or a cut later than the database's present time
+	// (asOfGate); AsOfSearchNotFilled is a search at a cut that the keyword table's fill has not
+	// reached (writeSearchNotFilled).
+	InvalidAsOf         = both(contracts.DispatchInvalidAsOf, http.StatusBadRequest)
 	AsOfSearchNotFilled = v1Only(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict)
 
 	// The refusals of POST /api/v1/projects/{key}/results, a CI job's write of the result of a

@@ -13,11 +13,10 @@ import (
 // role message its holder did not read before another session took the role - keeps the time its
 // message was first kept, which the frame's kept_at names for a forward from a kept lane, and its
 // keep window counts from that time, not from the copy's own store time. So a message that moves
-// from holder to holder ends, with its dead letter, one window after its publish, and a Legion
-// daemon's notice core, which waits Envoy's keep plus its longest lag from the publish, hears of it
-// within that bound. Each row copies a frame first kept long enough ago that its hour ends before
-// the walk, or does not; the walk runs a quarter of an hour after the copies were stored. The
-// control is the frame first kept 30 minutes before, whose hour has not ended: its copy stays.
+// from holder to holder ends, with its dead letter, one window after its publish. Each row copies
+// a frame first kept long enough ago that its hour ends before the walk, or does not; the walk
+// runs a quarter of an hour after the copies were stored. The control is the frame first kept 30
+// minutes before, whose hour has not ended: its copy stays.
 func TestATakeoverCopyEndsOneWindowAfterItsMessageWasFirstKept(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -74,8 +73,7 @@ func TestATakeoverCopyEndsOneWindowAfterItsMessageWasFirstKept(t *testing.T) {
 // later holder takes ends one window after the message was first kept with one dead letter on the
 // daemon's report subject (bus.LegionReportSubject), none on its agent subject, and no receipt: no
 // session answered it done. The dead letter carries the key the daemon gave the message in
-// source_dedupe_key, since the daemon asked for receipts (bus.Keep.Receipts), and the daemon's
-// notice core moves the notice on from it.
+// source_dedupe_key, since the daemon asked for receipts (bus.Keep.Receipts).
 func TestATakeoverCopyOfADaemonsMessageNobodyTakesEndsWithOneDeadLetter(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)

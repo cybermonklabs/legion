@@ -46,7 +46,7 @@ func TestIsLegionReportSubjectNamesEveryReportSubjectAndNoOther(t *testing.T) {
 	}
 	for _, subject := range []string{"notifications.legion.EXAMPLE.reports", "notifications.legion.acme.reports", "notifications.legion.*.reports"} {
 		if !bus.IsLegionReportSubject(subject) {
-			t.Errorf("IsLegionReportSubject(%q) = false, want true: a Legion daemon acts on a report it reads there", subject)
+			t.Errorf("IsLegionReportSubject(%q) = false, want true: the listener stores the receipts and dead letters of a daemon's role messages there", subject)
 		}
 	}
 	for _, subject := range []string{"notifications.legion.reports", "notifications.legion..reports", "notifications.legion.a.b.reports",
@@ -58,10 +58,11 @@ func TestIsLegionReportSubjectNamesEveryReportSubjectAndNoOther(t *testing.T) {
 }
 
 // Security[untrusted-input]: the publish route refuses each project's report subject to every
-// caller, under source envoy or none, and with a space after it: a Legion daemon's notice core ends
-// a notice at a receipt it reads there and moves one on at a dead letter, and a caller of this
-// route chooses every field of the envelope, source envoy included. The stream then holds nothing
-// on the subject. The control is the daemon's state lane, which the route takes.
+// caller, under source envoy or none, and with a space after it: the listener stores there the
+// receipts and dead letters of the role messages that project's daemon publishes under its own
+// session, and a caller of this route chooses every field of the envelope, source envoy included.
+// The stream then holds nothing on the subject. The control is the daemon's state lane, which the
+// route takes.
 func TestThePublishRouteRefusesEveryReportSubject(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)

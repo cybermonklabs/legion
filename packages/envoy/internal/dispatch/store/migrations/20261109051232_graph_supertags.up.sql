@@ -24,13 +24,23 @@
 -- is the order a typed block's opening line writes its attributes in. `json` keeps the text as
 -- written, so `json_each ... with ordinality` reads that order back.
 --
--- Running this file again writes the same rows: the node upsert moves every column but `made_at`
--- and `made_by`, as the store's own writer does, and each tuple insert appends only a fact the
--- node does not already carry. The seed records no event, so every tuple it writes carries the
--- `source_event` sentinel 0, whose rows the two repeat keys of 20261109013400 leave alone.
+-- Run again right after its first run, this file writes the same rows: the node upsert moves
+-- every column but `made_at` and `made_by`, as the store's own writer does, to the value the node
+-- already holds, and each tuple insert appends only a fact the node does not already carry. Run
+-- after a later type migration, the upsert puts the seed's values back on every node it writes:
+-- callout, ask, requirement, plan_task and check go back to version 3 and lose what later
+-- migrations added to them, such as 20261115130000's `since` and `creatable_since`; decision and
+-- reading, which 20261129151022 made block types, go back to supertags that declare none; and each
+-- of the seed's attribute nodes loses what later migrations changed on it, such as the
+-- `issue_tree_creatable_since` that 20261222135742 sets on plan_task/needs.
+-- TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes runs this file, 20261113230000 and
+-- 20261115130000 again, in that order, over the store as they left it (openAtTheBackfill), where
+-- the two later files write back what this one's second run takes off. The seed records no event,
+-- so every tuple it writes carries the `source_event` sentinel 0, whose rows the two repeat keys
+-- of 20261109013400 leave alone.
 --
--- Each later change to a type is a migration of its own. The store applies pending migrations
--- in version order, and each type migration names the earlier type migration it requires.
+-- Each later change to a type is a migration of its own, which the store applies after this one,
+-- in version order (Store.Migrate).
 --
 -- The body's comment above the seed's insert into graph_nodes (`with seed as`) is out of date in
 -- two places. It cites "pmdoc/schemanodes/schemanodestest.StoreName": the function is

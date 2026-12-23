@@ -385,8 +385,9 @@ export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededS
     asPlanner
   );
   await answerAsk(answered.id, { expected_edited_at: null, selected: [], text: "All of them." });
-  // The planner's decisions, each a `decision` block of the spec's `## Decisions` part: Dispatch
-  // refuses a document of decisions (409 `DECISIONS_ARE_NODES`).
+  // The planner's decisions, as `decision` blocks of the spec's `## Decisions` part rather than a
+  // decisions document: Dispatch refuses a new issue document named `decisions.md` (409
+  // `DECISIONS_ARE_NODES`).
   await editArtifact(
     specArtifactId,
     {

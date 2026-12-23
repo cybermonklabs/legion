@@ -33,11 +33,12 @@ import (
 // withdrawal finds (withdrawLateForward says the rule) on the kept lane of the frame's own role
 // (frameRole), by which the session relay and a takeover pass copy it. A withdrawn forward answers
 // nothing yet: the send forwards the frame past the withdrawal to the role's holder as it resolves
-// it now (sendToRole, pastWithdrawn), in a window of its own, and answers that forward, so the
-// message reaches the role's one holder and the send never answers the 504 that would tell its
-// sender nothing was stored. The frame stays on the former holder's subject. A shared listener's
-// relay of that holder sends it nothing more: it sends a role frame only while its session holds
-// the role, and copies or drops one it does not (takeOverFrame). An edge relay reads no claim and
+// it now (sendToRole, pastWithdrawn), in a window of its own, and answers that forward, whose
+// window's end can answer the 504 (windowEnded); a forward past an earlier withdrawal that is
+// withdrawn too is the 503 maybe_stored (errLateFrameUnsettled). The frame stays on the former
+// holder's subject. A shared listener's relay of that holder sends it nothing more: it sends a
+// role frame only while its session holds the role, and copies or drops one it does not
+// (takeOverFrame). An edge relay reads no claim and
 // sends every frame, so a former holder on an edge may receive the withdrawn frame too, under the
 // message's one event id: at least once (docs/architecture.md). A forward that could be neither withdrawn nor left standing is the 503
 // maybe_stored, since a takeover may still copy it or no pass may ever copy it; and a forward the

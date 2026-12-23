@@ -106,6 +106,28 @@ func (e takeoverUnrecordedError) Is(target error) bool { return target == errTak
 
 func (e takeoverUnrecordedError) Unwrap() error { return e.err }
 
+// takeoverRefusalText is the error the claim route's 503 carries for err, a claim that wrote
+// nothing (store.ErrRoleClaimContended, errTakeoverUnrecorded): err's own text where named, and
+// for a takeover record that did not store, where its holder may not be named - the claim's 409
+// would not name it (holderNamed): the edge does not show it, the private rule hides it from the
+// caller's broker token, or the check did not answer - errTakeoverUnrecorded's text alone, since
+// err's names that holder and the record's failure may name its subject. A record write nothing
+// answered (takeoverRecordUnanswered) opens with busUnansweredPrefix either way. The listener's
+// warning (warnTakeoverUnrecorded) logs err whole.
+func takeoverRefusalText(err error, named bool) string {
+	message := err.Error()
+	if !errors.Is(err, errTakeoverUnrecorded) {
+		return message
+	}
+	if !named {
+		message = errTakeoverUnrecorded.Error()
+	}
+	if takeoverRecordUnanswered(err) {
+		message = fmt.Sprintf("%s: %s", busUnansweredPrefix, message)
+	}
+	return message
+}
+
 // takeoverUnrecordedWarnings holds back the claim route's warning for a role whose takeover claim
 // was refused within the last minute, counting what it held back, so a stream that refuses every
 // write for an hour logs one line a minute for each role and not one for each claim's backoff.
@@ -1068,8 +1090,9 @@ func isWithdrawnFrame(dedupeKey, msgID, role string) bool {
 // sendToRole a late-stored forward is answered 200 when the role's claim, read from the leader,
 // still names holder (not withdrawn, and no mark published); 503 maybe_stored when that claim
 // cannot be read, or no mark can be published at all (err); 200 when a takeover's copy landed
-// first (not withdrawn); and, when its withdrawal mark lands first (withdrawn), by the forward the
-// send makes past the withdrawal to the role's holder resolved again (pastWithdrawn), not a 504.
+// first (not withdrawn); and, when its withdrawal mark lands first (withdrawn), as the forward the
+// send makes past the withdrawal to the role's holder resolved again (pastWithdrawn) is answered,
+// in a window of its own (publishDeliveryWindow) whose end can answer the 504 (windowEnded).
 //
 // It publishes the frame's withdrawal mark (withdrawnFrame) with its keep headers on role's lane
 // for the frame's keep time, under the message id that a takeover pass's copy and the session

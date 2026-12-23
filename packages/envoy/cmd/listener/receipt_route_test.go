@@ -54,17 +54,16 @@ func TestADaemonsRolePublishUnderItsOwnSessionAsksForReceipts(t *testing.T) {
 	}
 }
 
-// TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward: a Legion daemon's notice core ends
-// a notice at the receipt its recipient's session sends once it takes the message, so the publish
-// route's forward to a live holder must carry the receipt it owes in its headers: the relay that
-// hands the frame to the holder's session reads it there (bus.KeepOf, sessionRelays) and stores it
-// on the daemon's report subject at the session's done, which the relay receipt tests show for a
-// frame that carries one. The receipt is named for the role and the forward's own Nats-Msg-Id, so
-// the stream holds one per message and holder, and it carries the key the daemon gave the message,
-// which the notice core maps it back by. The controls owe none: the shared bearer naming the
-// daemon's session and an agent's token naming its own session ask for no receipts
-// (daemonSendsAsItself), and the daemon's publish with keep false is one the route never keeps for
-// the role's next holder, so no dead letter or receipt is owed for it.
+// TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward: a Legion daemon's role publish
+// under its own session asks for receipts, so the publish route's forward to a live holder must
+// carry the receipt it owes in its headers: the relay that hands the frame to the holder's session
+// reads it there (bus.KeepOf, sessionRelays) and stores it on the daemon's report subject at the
+// session's done, which the relay receipt tests show for a frame that carries one. The receipt is
+// named for the role and the forward's own Nats-Msg-Id, so the stream holds one per message and
+// holder, and it carries the key the daemon gave the message. The controls owe none: the shared
+// bearer naming the daemon's session and an agent's token naming its own session ask for no
+// receipts (daemonSendsAsItself), and the daemon's publish with keep false is one the route never
+// keeps for the role's next holder, so no dead letter or receipt is owed for it.
 func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)

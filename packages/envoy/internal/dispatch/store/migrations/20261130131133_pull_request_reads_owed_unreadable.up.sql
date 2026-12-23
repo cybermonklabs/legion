@@ -13,8 +13,9 @@
 -- A row whose unreadable_revision is its revision would be one GitHub refused at that revision.
 -- Any later owe gives the row a new revision (20261130131123), and a value of a sequence never
 -- comes back, so after it the two columns differ. A reader that records a row unreadable is meant
--- to keep the row, as the record of which pull request was owed a read. No statement deletes a
--- row of the table.
+-- to keep the row, as the record of which pull request was owed a read. No statement of Dispatch's
+-- server deletes a row of the table; the e2e reset (packages/dispatch/e2e/reset.ts) empties it
+-- between scenarios.
 --
 -- No stored row can fail the statement: the column is nullable with no default, so the statement
 -- writes the catalog alone. The release before this migration names

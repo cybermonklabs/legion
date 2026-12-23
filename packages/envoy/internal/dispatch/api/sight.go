@@ -32,9 +32,9 @@ const (
 	// holds (seenTargetOf: an ask by its {id}, and a comment's create by its issue) is held there
 	// alone, for every caller, and the gate reads no second check of that row.
 	sightPath
-	// sightFiltered is a route whose handler's statements bind the caller's viewer themselves
-	// (access.ProjectClause and the clauses over thread rows): search, the search records, the
-	// search coverage and the answerer.
+	// sightFiltered is a route whose handler holds each row it reads or writes to its caller
+	// itself: the gate reads the caller's viewer, refuses a caller whose viewer it cannot read,
+	// and carries that viewer to the handler (carryViewer).
 	sightFiltered
 	// sightUntilPrivate is a route whose rows no statement holds to the caller's viewer yet: the
 	// gate admits every full member, whatever is private, and refuses a restricted member 403
@@ -109,11 +109,19 @@ func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 
 // holdListedProject makes, once, the viewer a project-scoped credential's write's holds read
 // (viewerFrom) on the request's own read of what the token's person reads (ctx's lazyViewer):
-// viewer, that read, seeing listed, the project the token names, as well. A viewer that sees every
-// row, or sees listed already, needs none, and the holds read viewer itself.
+// viewer, that read, seeing listed, the project the token names, as well (holdListed).
 func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) {
-	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if !carried || viewerSeesEveryRow(viewer) {
+	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
+		holdListed(lazy, viewer, listed)
+	}
+}
+
+// holdListed records listed on lazy, so a later read of the same caller's grants in a snapshot
+// holds it again (snapshotViewerOf), and holds viewer, lazy's read, seeing listed as well. A viewer
+// that sees every row, or sees listed already, needs no hold, and the holds read viewer itself.
+func holdListed(lazy *lazyViewer, viewer model.Viewer, listed string) {
+	lazy.listed.Store(&listed)
+	if viewerSeesEveryRow(viewer) {
 		return
 	}
 	at, seen := slices.BinarySearch(viewer.Sees, listed)

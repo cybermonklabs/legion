@@ -46,19 +46,20 @@
 -- change when the file does. What it leaves is what the seed would build from the file as it
 -- stands at version 5. TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the store that
 -- every migration leaves to the file as it stands now, field by field. That check still covers the
--- `plan_task/steps` node as this file writes it, since no later migration changes that node and
--- the file still declares `steps` so. It does not cover the type nodes this file moves to version
--- 5: each later type migration that moves the version writes them again, and no test holds them
--- to the version-5 file.
+-- `plan_task/steps` node as this file writes it in every field but its position, since the file
+-- still declares `steps` so. 20261222135642 places `attests` at 2 and moves this node from position
+-- 2 to 3, and the check holds it to 3, its place in the file now. It does not cover the type nodes
+-- this file moves to version 5: each later type migration that moves the version writes them
+-- again, and no test holds them to the version-5 file.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attribute and the new version together, or neither. The
 -- triggers of 20261109051232 announce the change once, at that commit, however many rows it
 -- writes, and every running server installs the schema the nodes then build. now() is the
--- transaction's start, so every row below carries one time, as the seed's rows carry its one
--- time. The migration records no event, so every row it writes carries the `source_event`
--- sentinel 0, and its rows carry a writer of their own, so a reader of the store can tell them
--- from the seed's.
+-- transaction's start, so every row this file inserts carries one time, as the seed's rows carry
+-- its one time. The migration records no event, so every row it inserts carries the
+-- `source_event` sentinel 0 and a writer of its own, so a reader of the store can tell those rows
+-- from the seed's. A type node it updates keeps the `made_at`, `made_by` and `source_event` it had.
 --
 -- Apply `20261115130000` first. Each update sets its type node's whole `attributes` to the
 -- earlier type migrations' values with the version moved to 5.
@@ -77,8 +78,9 @@
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "string", "since": 5,
 -- "creatable_since": 5}`, with its name, its store name and its position beside it. `steps` is the
 -- name of no base attribute, so its store name is its own name
--- (pmdoc/schemanodes.StoreName). The position is its place among the type's
--- attributes, counted from 0: serves and needs hold 0 and 1, so steps holds 2.
+-- (pmdoc/schemanodes.StoreName). The position is its place among the type's attributes when this
+-- file was written, counted from 0: serves and needs held 0 and 1, so steps took 2.
+-- 20261222135642 later placed `attests` at 2 and moved steps to 3.
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/steps', 'attribute', 'project', 'live',
         '{"kind": "string", "since": 5, "creatable_since": 5, "name": "steps", "store_name": "steps", "position": 2}'::jsonb,

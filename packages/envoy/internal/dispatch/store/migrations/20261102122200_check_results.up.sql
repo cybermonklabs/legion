@@ -14,18 +14,27 @@
 --                      recorded: the document version whose words the result proves.
 --   check_sha256       document_blocks.text_sha256 of that block at the same moment. A read of
 --                      the results compares it and check_version with the block's digest and
---                      changed version now: where both differ, the check's words moved since,
---                      and the read answers check_words_moved true on each result recorded
---                      against the older words (api/results_comparison.go checkWordsMoved). A
---                      read at a cut leaves check_words_moved out.
---   role               who recorded it (implementer, tester, reviewer). This migration's check
---                      takes at most 32 characters of [a-z-]; later migrations changed the check
---                      (below). The pull-request body line prints a stored role as written.
+--                      changed version now: where either matches, check_words_moved is false.
+--                      Where both differ, the read compares the block's text recorded at its
+--                      changed version with its text recorded at check_version, leaving out the
+--                      check's branches attribute, and answers check_words_moved true where they
+--                      differ or either is not recorded (api/results_check_words.go
+--                      checkWordsMoved). A read at a cut leaves check_words_moved out.
+--   role               the role the recording session holds on the recording issue, one that
+--                      legionclaim.IsRole takes (such as implementer, tester or reviewer), or ''
+--                      for a session that holds none, for a person, and for a session whose
+--                      credential does not prove it where the recording issue's project records
+--                      proven sessions. This migration's check takes at most 32 characters of
+--                      [a-z-]; later migrations changed the check (below). The pull-request body
+--                      line prints a stored role as written.
 --   surface, run       where a person reaches the change and the command that proved it.
 --   observed           what the command printed.
 --   commit_sha         the commit the check ran at: 40 hex digits as this migration checks it;
 --                      20261221052955 also admits a SHA-256 repository's 64 (commitid.Valid).
---   negative_control   the deliberately broken input and the refusal seen.
+--   negative_control   how the recorder broke the behaviour the result proves: by removing its
+--                      rule or property, or by giving an input that rule must refuse. The record
+--                      route refuses a pass of a before_merge check that states none
+--                      (refuseMissingNegativeControl).
 --   failed, skipped, excluded
 --                      how many cases the run failed, skipped and excluded; a pass counting any
 --                      of them contradicts itself and is refused by the route.

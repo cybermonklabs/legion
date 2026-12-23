@@ -437,8 +437,8 @@ and in an agent pod, where the probe came early, the whole run took 2.5 minutes.
 
 ## dev-postgres.sh
 
-`dev-postgres.sh` refuses to start a stopped container created without `pg_textsearch.compress_segments=off`, and refuses a running one whose server reports that setting as anything but `off`;
-it prints the commands to preserve its databases and move them to a container with the setting.
+`dev-postgres.sh` starts PostgreSQL for local Dispatch and broker development.
+See [Local Postgres](../../../docs/site/src/content/docs/dispatch/server/local-postgres.md) for the reuse checks and the database move commands.
 
 ## dev-broker.sh
 
@@ -1164,11 +1164,9 @@ An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
 `forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
 The refusal harness and the two server targets can run concurrently; none is exclusive.
-The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./internal/forcedorder/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
+The linked-server target prebuilds the tests for `internal/bus`, `consumernames`, `cmd/listener` and `internal/dispatch/legion` against the version the workspace links. Each test runs in its own process.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
 They run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`, which the target's own Postgres service gives them (`services = ["postgres"]`).
-The topology rows, each `TestForcedOrder` test of `internal/topology`, run on the linked server alone, and each holds `meta.apply`.
-They need no Postgres service.
 One listener row of the linked target, `TestForcedOrderARepeatIsStoredThoughThePurgeRanAtTheCut`, holds `dedupe.reset`.
 Each row of `internal/bus` and `consumernames` runs either on each of `forcedorder.Topologies` (one copy, an R1 cluster and R3) or on one of them; most rows of `internal/bus` run on all three.
 The `consumernames` row whose held candidate reads absent holds `vote.request` on each copy of the
@@ -1176,10 +1174,9 @@ candidate's group but the candidate's, so the candidate answers its info with no
 deletes the candidate only once its votes are released and it is led: no member answers a
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
-`forced_order_intake_test`, in the `test-x86_64` legs, runs the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
-It runs `./internal/intake/`, whose four rows (`durable_names_forced_order_test.go` and `durable_names_reader_close_test.go`) each clone a database and need `LEGION_TEST_PG_DSN`, which the target's own Postgres service gives them.
+`forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
-Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
+All forced-order tests keep the 10-minute Go timeout and the 900-second Bazel deadline. Compilation is outside the test deadline for the linked and intake targets.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
@@ -1925,6 +1922,9 @@ message the reading found as its `seq`, so an old-form message published after t
 stays) and reads the subjects back. It prints a `PURGED` line per subject and `PURGED` (exit 0)
 when the read-back holds no old-form subject, or `UNKNOWN` (exit 3). Its Job is created, deleted
 and read back as the gate's are, labelled `created-by: legacy-subjects-purge`.
+An old-form subject is none of Dispatch's CI intake's (`dispatch-ci`), so this purge writes no CI
+gap row; a purge that may remove CI copies is `envoy-dispatch ci-purge`, which records the gap
+first (`packages/envoy/infra/docs/nats-hub.md`).
 `legacy-subjects-purge.test.sh` proves each verdict against a fake `nats` that keeps the stream's
 messages, so each case reads what the stream holds after the driver ran; CI runs it beside the
 gate's test.
@@ -2264,14 +2264,13 @@ on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
 worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
-explicit `gen:go` and `build`, `bun run build:web`, the commit's own
+explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
 the web app take the steps of that commit's own image build. The server does not: the image builds
-it untagged, as production runs it, and a two-build test starts the testhooks build, as every
-launcher of a server for a test does.
+it untagged, as production runs it, and a two-build test starts the testhooks build.
 The install runs no lifecycle hook; the later commands generate and build their own inputs.
-`bun run build:web` is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
+`bun --bun run build:web` runs Vite on Bun, as the image does, whatever the commit's script says, and is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous" [--receipt <file>]
@@ -2391,8 +2390,9 @@ resolve`) read the file itself, so the fill keys each entry by the commit the ta
 
 The held builds are Bazel outputs. Each pinned commit is fetched first: `dispatch_release_source`
 (`defs.bzl`) is a tar of that commit's tree (`git archive`), a tar of its install (`bun install
---frozen-lockfile --ignore-scripts`, every `node_modules` directory) and its Go modules as a
-`GOPROXY=file://` tree, each zip pinned by the commit's sums; it is the one action of a release
+--frozen-lockfile --ignore-scripts`, every `node_modules` directory, with each cyclic bin link Bun
+skipped added by `bazel/bun/finalize-cyclic-bins.mjs`: `release-install-tar.sh`) and its Go modules
+as a `GOPROXY=file://` tree, each zip pinned by the commit's sums; it is the one action of a release
 that reads the network. `dispatch_release_build` then runs `build-dispatch-build.sh --commit <pin>
 --archive <fetched tar> --node-modules <fetched tar>` with `GOPROXY=file://<fetched modules>`, with
 no network, so the remote cache keeps both and a run fetches or builds only when the pin, the
@@ -2400,8 +2400,8 @@ script or the tools change. The fetch is an action, not a repository rule, for t
 `go_module_proxy` is one: a repository is fetched again in every output base that analyzes a target
 holding it (measured: 2.7 GB and 247 s for one release), while an action's output is served from
 the cache. `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
-`:dispatch_retry_rollback_release`, `:dispatch_rank_first_release` and `:dispatch_base_release` are
-the releases.
+`:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`, `:dispatch_rollback_floor_release`
+and `:dispatch_base_release` are the releases.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
@@ -2421,10 +2421,11 @@ the target starts its own servers first (`bazel/go/services.bzl`).
 
 `//packages/envoy/cmd/dispatch` holds four. `dispatch_twobuild_previous_test` pairs this tree with
 the pinned previous release and includes the protocol-0 refusal rows against the pinned
-first-rollout build. It, `dispatch_twobuild_same_test` (this tree beside its own build) and
-`dispatch_basebuild_test` (`TestNoReadReachesTheDecisionsDocument` beside the pinned base release,
-which `--base-build` links as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with
-a Postgres server of their own, and are cacheable.
+first-rollout build and the step rows against the pinned rollback floor. It,
+`dispatch_twobuild_same_test` (this tree beside its own build) and `dispatch_basebuild_test`
+(`TestNoReadReachesTheDecisionsDocument` beside the pinned base release, which `--base-build` links
+as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres server of their
+own, and are cacheable.
 `dispatch_twobuild_newest_release_test` pairs this tree with the newest release in its history (or
 the one a release dispatch names) and runs in the schedule and the release route. The two builders
 (`dispatch_previous_build`, `dispatch_first_rollout_build`) prepare a build no merge-group target

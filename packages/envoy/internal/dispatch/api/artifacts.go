@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -3586,36 +3587,22 @@ func isSpecDocument(artifact model.Artifact) bool {
 	return artifact.Primary && artifact.IssueKey != nil
 }
 
-// documentRolePredicate holds the artifacts row of the table aliased `alias` to the issue's
-// document of one role: the role itself, or, for an issue's row a rolling deploy left with no
-// role, the slug a document of that name carries, unless the document is retired, whose slug
-// plays no role (documentPlays). A project document never plays a role, whatever its slug.
-// `alias` is empty where the query names no alias.
-func documentRolePredicate(alias, role string) string {
-	table := "artifacts"
-	if alias != "" {
-		table = alias
-		alias += "."
-	}
-	return `(` + alias + `role = '` + role + `' or (` + alias + `role is null and not exists (select 1 from artifact_retirements r where r.artifact_id = ` + table + `.id) and ` +
-		alias + `issue_key is not null and ` + alias + `slug = '` + model.RoleDocumentSlugs[role] + `'))`
-}
-
 // verificationRolePredicate is documentRolePredicate for the Verification document of a query
 // that names no alias, since the queries that hold a row to it are written as string literals.
-var verificationRolePredicate = documentRolePredicate("", model.ArtifactRoleVerification)
+var verificationRolePredicate = inboxsql.DocumentRolePredicate("", model.ArtifactRoleVerification)
 
-// aliasedVerificationRole and aliasedPlanRole are the same predicate for a query whose artifacts
-// table is aliased `a`: the issue read, the coverage read and the check resolver all join it that
-// way.
-var aliasedVerificationRole = documentRolePredicate("a", model.ArtifactRoleVerification)
-var aliasedPlanRole = documentRolePredicate("a", model.ArtifactRolePlan)
+// aliasedPlanRole is that predicate for the plan of a query whose artifacts table is aliased `a`:
+// the issue read and the coverage read join it that way.
+var aliasedPlanRole = inboxsql.DocumentRolePredicate("a", model.ArtifactRolePlan)
 
-// decisionsAreNodes is the 409 refusing an upload or a create named name, on an issue, whose slug
-// is the slug of a decisions document, and any write of new text to an issue's decisions document
-// once it is retired (retiredDocumentRefusal): a decision is a
-// `decision` block of the spec, and a document of that name would be stored where nothing reads
-// it. The refusal stays: a route keeps a thing it stops taking declared and refuses it by name.
+// decisionsAreNodes is the 409 refusing, on an issue, a new document or file (an upload or a
+// create) or a rename of another document to name, where name's slug is the slug of a decisions
+// document, and any write of new text to an issue's decisions document once it is retired
+// (retiredDocumentRefusal). A decision is a node of the store - an agent's a `decision` block of
+// any of the issue's documents, a person's the answered ask's own node - and no read answers a
+// decision from a decisions document's text (decisions.go), so the refusal sends its caller to
+// write `decision` blocks instead. The refusal stays: a route keeps a thing it stops taking
+// declared and refuses it by name.
 // It reads the name and not the issue, so a document of any other name is taken. An upload that
 // finds an issue's decisions document that still stands is that document's next version, which
 // the decisions step converts, and is never refused.

@@ -59,7 +59,7 @@
 -- and migrated, with a Kubernetes Deployment's `strategy: Recreate`.
 --
 -- Boot has no check that refuses a schema newer than the binary knows. The runner applies the
--- migrations the build knows whose versions are not recorded (`Store.Migrate` and `migrateSet` in
+-- migrations the build knows whose versions are not recorded (`Store.Migrate` in
 -- `internal/dispatch/store/store.go`, and `internal/pgmigrate`); it can read recorded versions it
 -- does not apply. A chain beyond the cap can fail reads of affected issues with `500`, including a
 -- project list containing them.

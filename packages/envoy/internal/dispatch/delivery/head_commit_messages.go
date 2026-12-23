@@ -10,7 +10,7 @@ import (
 // headCommitMemoBytes bounds the commit messages headCommitMessages holds in all, each read counted
 // at its messages' bytes and headCommitReadBytes beside them, so it holds at most 16,384 pull
 // requests however short their messages. headCommitMemoReadBytes bounds one read: a pull request
-// whose messages pass it is read from GitHub at each envelope, as before. A pull request's commit
+// whose messages pass it is read from GitHub at each envelope. A pull request's commit
 // messages are a few kilobytes as a rule, and GitHub cuts one message at 65,536 characters.
 const (
 	headCommitMemoBytes     = 16 << 20
