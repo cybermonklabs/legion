@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A read of a document whose room stands behind the stored head now holds a browser's edit that
+  the room parked and an agent's committed edit then released, while the append that stores the
+  parked edit is still in flight. Such a read answered the stored document merged with the room's
+  unstored updates, which did not list parked bytes, so it answered without text the room already
+  held and had sent to its browsers.
+time: 2026-12-23T10:40:00Z
+custom:
+  Issue: INFRA-7430

@@ -173,7 +173,20 @@ func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout,
 		return "", nil, nil, err
 	}
 	r.layout.emptyRootAttrs = len(writtenAttrs(doc)) == 0
-	return r.b.String(), r.blockOffsets, r.layout, nil
+	return r.b.String(), exactOffsets(r.blockOffsets), r.layout, nil
+}
+
+// exactOffsets is offsets in a slice of exactly their length. A room keeps a whole render's
+// offsets beside its rendering for as long as it holds it, and the render grows them by append
+// (renderer.block), whose spare capacity would stay with them: one copy of the offsets per whole
+// render frees it. A splice keeps its own bounded spare room (Layout.splice) and is not copied.
+func exactOffsets(offsets []BlockOffset) []BlockOffset {
+	if cap(offsets) == len(offsets) {
+		return offsets
+	}
+	exact := make([]BlockOffset, len(offsets))
+	copy(exact, offsets)
+	return exact
 }
 
 // newLayout is a layout about to record blocks top-level blocks, incremental until a check fails.

@@ -93,3 +93,25 @@ func manifestAheadForTest(t *testing.T, change func(value *BlockSchema, ahead in
 	}
 	return encoded
 }
+
+// A typed block's attribute values are held, on its block offset, for as long as a room holds the
+// rendering, so the slice holds the values the block writes and no slot for each of the others its
+// type declares. issueTask's plan_task block writes two of its type's attributes.
+func TestTypedAttributeValuesHoldNoSlotForAnAttributeNotWritten(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse(issueTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	typ, _ := typedBlock("plan_task")
+	values, err := typedAttributeValues(doc.Children[0], typ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(values) != 2 || len(typ.Attributes) <= len(values) {
+		t.Fatalf("plan_task writes %d of its %d attributes, want 2 of more", len(values), len(typ.Attributes))
+	}
+	if cap(values) != len(values) {
+		t.Fatalf("the values hold capacity %d for the %d written", cap(values), len(values))
+	}
+}

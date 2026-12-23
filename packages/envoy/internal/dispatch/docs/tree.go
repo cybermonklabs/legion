@@ -430,18 +430,17 @@ func treeOf(doc *crdt.Doc) (*pmdoc.Node, error) {
 }
 
 // treeOfUnshared is treeOf for a document nothing else reads or writes while the call runs - a
-// write transaction's fork, read on the request goroutine that holds it (readForkTree, startTree) -
-// which it reads through pmdoc.ReadUnshared, without ygo's ToDelta, and hands back validated once
-// (pmdoc.ValidDocument), so the renders and reads that follow do not validate it again.
-func treeOfUnshared(doc *crdt.Doc) (pmdoc.ValidDocument, error) {
+// write transaction's fork, read on the request goroutine that holds it (loadRendering) - read in a
+// transaction of its own that changes nothing (treeInTransaction): by pmdoc.ReadUnshared's rules,
+// without ygo's ToDelta and with no attribute map for an element holding only its block id, and
+// handed back validated once (pmdoc.ValidDocument), so the renders and reads that follow do not
+// validate it again.
+func treeOfUnshared(doc *crdt.Doc) (valid pmdoc.ValidDocument, err error) {
 	if doc == nil {
 		return pmdoc.ValidDocument{}, errDocUnloaded
 	}
-	valid, err := pmdoc.ReadUnshared(doc.GetXmlFragment(fragmentName))
-	if err != nil {
-		return pmdoc.ValidDocument{}, documentSchemaError(err)
-	}
-	return valid, nil
+	doc.Transact(func(txn *crdt.Transaction) { valid, err = treeInTransaction(txn) })
+	return valid, err
 }
 
 func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (*pmdoc.Node, error) {

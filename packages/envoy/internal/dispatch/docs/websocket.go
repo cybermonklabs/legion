@@ -1169,6 +1169,7 @@ func (s *Service) storeParked(room string) {
 		// The early read of the mark: the append below drops the bytes of a marked instance in
 		// the gate (AppendParkedUpdate), and this skips its connection and lock.
 		if s.roomFailed(room) || next.instance.cursor.droppedRefusal() {
+			next.instance.unlistUnstored(next.listed)
 			continue
 		}
 		if s.beforeParkedAppend != nil {
@@ -1181,6 +1182,7 @@ func (s *Service) storeParked(room string) {
 		} else {
 			_, err = s.persistence.AppendParkedUpdate(ctx, room, next.update)
 		}
+		next.instance.unlistUnstored(next.listed)
 		if err != nil {
 			s.appendFailed(room, next.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
 		}
@@ -1249,7 +1251,9 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	if !published && !remote && held {
 		state := s.lockState(room)
 		if len(logged.Parked) > 0 {
-			state.parked = append(state.parked, parkedBytes{update: logged.Parked, instance: instance})
+			listed := &queuedClass{documentUpdateClass: documentUpdateClass{update: logged.Parked, instance: instance}}
+			instance.listUnstored(listed)
+			state.parked = append(state.parked, parkedBytes{update: logged.Parked, instance: instance, listed: listed})
 		}
 		if len(logged.Guarded) > 0 {
 			state.parked = append(state.parked, parkedBytes{update: logged.Guarded, instance: instance, guarded: true})

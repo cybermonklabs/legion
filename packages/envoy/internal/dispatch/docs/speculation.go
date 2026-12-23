@@ -678,15 +678,17 @@ func (s *Service) readWriteState(ctx context.Context, write *liveWrite) (pmdoc.V
 }
 
 // treeInTransaction is the document's whole tree as the transaction has left it, validated once
-// (pmdoc.ValidDocument) so the renders and reads that follow do not validate it again. ReadUnshared
-// is lock-free under the transaction's lock and keeps the document reader's own treatment of
-// embeds and its refusals, rather than the updater's stricter text-delta reader.
+// (pmdoc.ValidDocument) so the renders and reads that follow do not validate it again. It is read
+// by ReadUnshared's rules (pmdoc.ReadUnsharedInTransaction), lock-free under the transaction's
+// lock, which keeps the document reader's own treatment of embeds and its refusals rather than the
+// updater's stricter text-delta reader, and takes each element's attributes from the transaction's
+// walk of them, which builds no map for an element holding only its block id.
 func treeInTransaction(txn *crdt.Transaction) (pmdoc.ValidDocument, error) {
 	fragment := txn.GetXmlFragment(fragmentName)
 	if fragment == nil {
 		return pmdoc.ValidDocument{}, errDocUnloaded
 	}
-	valid, err := pmdoc.ReadUnshared(fragment)
+	valid, err := pmdoc.ReadUnsharedInTransaction(txn, fragment)
 	return valid, documentSchemaError(err)
 }
 

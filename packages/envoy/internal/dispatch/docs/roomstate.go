@@ -429,10 +429,17 @@ func (s *Service) unusedLocked(state *roomState) bool {
 }
 
 // parkedBytes is one commit's parked bytes and the room instance that took them (storeParked).
+// listed is their entry on that instance's unstored updates (roomInstance.unstored), from the
+// drain that queued them until their append returns: a publish can release them into the room
+// before that append lands, and a read of a room behind the head takes what the room holds and
+// the store does not from that list (unstoredShare). Guarded bytes are not listed: a load cuts
+// them out and guards them again (onRoomReady), where a merge into that read would apply them,
+// and the commit that lands them in the room lists its own update (classifyDrained).
 type parkedBytes struct {
 	update   []byte
 	instance *roomInstance
 	guarded  bool
+	listed   *queuedClass
 }
 
 // queueUpdateClass records what the room's update observer read off one update, for the
