@@ -1,9 +1,6 @@
 """The module's code-rule analyzers for //bazel/go:nogo, beside go vet's own.
 
-CODE_RULES names each analyzer of lint.Analyzers (lint.go), in its order: each is the Analyzer of
-the package of its name under internal/lint, and that analyzer's name. lint_test.go's
-TestNogoRunsEveryAnalyzer holds this list to lint.Analyzers, so an analyzer added there and not
-here fails that test, not the rule it holds silently.
+Each name is the Analyzer exported by the package of that name under internal/lint.
 """
 
 CODE_RULES = [
