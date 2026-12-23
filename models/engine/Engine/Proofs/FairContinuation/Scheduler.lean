@@ -90,7 +90,7 @@ private noncomputable def stepAt (sched : Schedule State Label) (initial : State
 private theorem rankBounds (sched : Schedule State Label) (initial : State) (n j : Nat) :
     j ≤ (config sched initial n).rank j ∧ (config sched initial n).rank j ≤ n + j := by
   induction n with
-  | zero => exact ⟨Nat.le_refl _, Nat.le_refl _⟩
+  | zero => exact ⟨Nat.le_refl _, by simp [config]⟩
   | succ n prior =>
     change j ≤ (if (stepAt sched initial n).selected = some j then n + 1 + j else
       (config sched initial n).rank j) ∧
@@ -146,7 +146,7 @@ private theorem latePicksExceed (sched : Schedule State Label) (initial : State)
   · obtain ⟨n, later, seen⟩ := picked
     refine ⟨n + 1, fun k after _ => ?_⟩
     have grows : (config sched initial (n + 1)).rank j ≤ (config sched initial k).rank j :=
-      rankMonotone sched initial j after
+      rankMonotone sched initial j (n + 1) k after
     have refreshed : (config sched initial (n + 1)).rank j = n + 1 + j := by
       change (if (stepAt sched initial n).selected = some j then n + 1 + j else
         (config sched initial n).rank j) = n + 1 + j
