@@ -154,8 +154,12 @@ func (p *dispatchPair) startProcess(t *testing.T, env map[string]string) *dispat
 func (p *dispatchPair) startProcessSettling(t *testing.T, env map[string]string, settle time.Duration) *dispatchProcess {
 	t.Helper()
 	proxy := testnats.StartProxy(t, p.nats)
+	// Eight shards can start 64 server processes on one worker. Let each server
+	// run goroutines on two CPU threads without sizing itself for the whole worker.
+	limited := map[string]string{"GOMAXPROCS": "2"}
+	maps.Copy(limited, env)
 	process := startDispatchProcessWith(t, p.databaseURL(t),
-		dispatchOptions{NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env, SettleDelay: settle})
+		dispatchOptions{NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, Env: limited, SettleDelay: settle})
 	p.proxies[process] = proxy
 	return process
 }
