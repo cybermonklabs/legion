@@ -25,11 +25,6 @@ func evidenceOf(evidence []record.Attestation, task, attester string, position i
 	return record.Attestation{}, false
 }
 
-// attesterCovered checks all inputs of all the attester's attesting steps. In particular, B is not
-// final while a later re-read of the same joined work can still return it alongside A. An input
-// other than task, the task the cover is read for, whose work is already on main (onMain names
-// those) is covered by a fail too, since such a fail sends no task back (R7; the workflow core's
-// attesterCovered). A fail never lets on the task it fails.
 func attesterCovered(stored *record.StoredPlan, attester, task string, evidence []record.Attestation, onMain map[string]bool) bool {
 	for _, step := range stored.Steps[attester] {
 		for _, id := range stored.AttestedInputs(attester, step.Position) {
@@ -45,9 +40,6 @@ func attesterCovered(stored *record.StoredPlan, attester, task string, evidence 
 	return true
 }
 
-// A co-read input remains returnable until every attester of that read's inputs has covered it
-// (attesterCovered). Otherwise B could become done while another attester returns A, after which C
-// must re-read A and B and can still discover a failure in B.
 func taskAttested(stored *record.StoredPlan, task string, evidence []record.Attestation, onMain map[string]bool) bool {
 	required := map[string]bool{task: true}
 	for grew := true; grew; {
@@ -76,7 +68,6 @@ func taskAttested(stored *record.StoredPlan, task string, evidence []record.Atte
 	return true
 }
 
-// onMainTasks reads each task's recorded own pull request for the attestation cover.
 func (e *Engine) onMainTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) (map[string]bool, error) {
 	on := make(map[string]bool, len(stored.Tasks))
 	for _, task := range stored.Tasks {
@@ -527,9 +518,6 @@ func (e *Engine) returnable(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return back, nil
 }
 
-// failureOnMain reports whether failed names at least one task and none can go back (returnable).
-// The engine uses it when a pull request review requests changes in a round
-// (rejectionReturnsWork).
 func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed []string) (bool, error) {
 	if len(failed) == 0 {
 		return false, nil
@@ -539,12 +527,12 @@ func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // rejectedAttestation is whether a pull request review that requests changes of task's step is
-// applied, on a plan that attests or for a task whose own work is on main. own is the round's own
-// pull request; rejected the pull request the issue links that the review rejected, nil for the
-// task's own. A task whose own work is on main returns nothing, whatever the review rejected: the
-// failure is main's, and its reviewer is told once (tellOwnWorkOnMain). A task that implements is
-// failed by its own review, and a rejection of a linked pull request is of other work: both are
-// applied. A task that implements nothing fails its inputs; where each is on main, main's.
+// applied, on a plan that attests or for a task whose own pull request merged. own is the round's
+// own pull request; rejected the pull request the issue links that the review rejected, nil for
+// the task's own. A task whose own pull request merged returns nothing, whatever the review
+// rejected: the failure is main's, and its reviewer is told once (tellOwnWorkOnMain). A task that
+// implements is failed by its own review, and a rejection of a linked pull request is of other
+// work: both are applied. A task that implements nothing fails its inputs; where each is merged, main's.
 func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, own, rejected *record.PullRequest) (bool, error) {
 	task, _ := s.plan.TaskOf(s.walk.Task)
 	// The core's branch (core/workflow's rejectedAttestation and rejectionTell): no step changes a task
@@ -552,8 +540,9 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 	// inputs, and no wait follows it. own is the round's own pull request, the one settleReview's guard
 	// reads, not a second read of the task's (scopePullRequestRow): that read answers none for a run
 	// that names no pull request, where the round takes the reviewed one in its place (roundPullsAt).
-	// The plan read below is set: settleReview asks this only in an open round, which a run with no
-	// plan rows never has (it stands where derivedStanding puts it).
+	// No record holds whether the task's passed head is on main (the core's PassedHeadOnMain), so its
+	// own merge alone is read, on any plan. The plan read below is set: settleReview asks this only in
+	// an open round, which a run with no plan rows never has (it stands where derivedStanding puts it).
 	if record.IssueMerged(own) {
 		return false, e.tellOwnWorkOnMain(ctx, tx, s, row, rejected)
 	}
@@ -645,14 +634,13 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 
-// tellOwnWorkOnMain tells the reviewer of the task s walks, whose own work is on main, once that
-// the rejection of its round is main's failure, as the core tells it (core/workflow's
+// tellOwnWorkOnMain tells the reviewer of the task s walks, whose own pull request merged, once
+// that the rejection of its round is main's failure, as the core tells it (core/workflow's
 // tellRejection, rejectionTell and tellReviewerOnce): its told record of kind
 // attestation-failure-on-main is keyed on the issue, its generation, the task, its reviewer run's
 // entry, its join attempt, the rejected pull request and the head of the decision that rejected it
 // (core/workflow's rejectedPull), and its words are the core's failureOnMainWords, the failure
-// naming the task: the reviewer completes the step with its failure, which stands and records a
-// defect of the task (R7).
+// naming the task.
 func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, rejected *record.PullRequest) error {
 	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
 	if err != nil {

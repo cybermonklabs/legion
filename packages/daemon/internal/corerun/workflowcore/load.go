@@ -252,10 +252,6 @@ func loadMergedFailures(ctx context.Context, tx pgx.Tx, s *workflow.State) error
 	return nil
 }
 
-// completionFindings reads the committed completion at the runner time stored in the phase row.
-// The run and any handoff record distinguish completions at that time. A late report emits
-// report_step, not the end_step receipt read here.
-// The runner stores JSON null for a spent event that emitted no effects.
 func completionFindings(ctx context.Context, tx pgx.Tx, issue string, row workflow.Row) (map[int64][]string, error) {
 	rows, err := tx.Query(ctx, `select (ended.effect #>> '{Workflow,Step,Entry}')::bigint,
 			finding.effect #>> '{Workflow,Defect,Task}'

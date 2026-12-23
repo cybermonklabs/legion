@@ -50,8 +50,6 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
 	}
-	// An ended run can receive a late report, not a new attestation. Its successor's wait
-	// and input heads cannot tell what that run read.
 	if run := p.run; run.Mark == record.RunEnded && run.Role == role && run.Entry.Entry == entry {
 		if at := run.Ref.Place(); at.Kind == record.PlaceStep && at.Task == p.task {
 			return nil, true

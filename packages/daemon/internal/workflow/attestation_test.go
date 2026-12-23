@@ -447,8 +447,6 @@ func attestationMessages(t *testing.T, pool *pgxpool.Pool, issue string) []recor
 	return messages
 }
 
-// mergedDefect is a defect of an issue as these tests compare it: its kind, the role and head it was
-// reported for, and its text.
 type mergedDefect struct {
 	kind record.DefectKind
 	role claim.Role
@@ -456,8 +454,6 @@ type mergedDefect struct {
 	text string
 }
 
-// wantDefects fails unless the defects of key, oldest first, are want, each of generation 1 and
-// open, and the owning architect was told of each in its turn (defect-reported, naming its text).
 func wantDefects(t *testing.T, pool *pgxpool.Pool, key string, want ...mergedDefect) {
 	t.Helper()
 	var stored []record.Defect
@@ -1529,7 +1525,6 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		failed []string
-		// defect is the text of A's defect: the record names the completion's report.
 		defect string
 	}{
 		{name: "it names only merged work", failed: []string{"a"},
@@ -1618,8 +1613,6 @@ func TestARejectedReviewOfMergedWorkStandsAndRecordsADefect(t *testing.T) {
 	told := func(when string) {
 		t.Helper()
 		messages := attestationMessages(t, f.pool, f.issue.Key)
-		// The reviewer is told to complete with the failure, which R7 takes and records as a defect,
-		// not to approve and pass, which would drop the failure from the step's report.
 		if len(messages) != 1 || messages[0].Claim != agentClaim(t, f.issue.Key, "rev-c") || !strings.Contains(messages[0].Body, "failure is main's") ||
 			!strings.Contains(messages[0].Body, "Complete this step with its failure, naming those tasks") ||
 			strings.Contains(messages[0].Body, "then pass this step") {

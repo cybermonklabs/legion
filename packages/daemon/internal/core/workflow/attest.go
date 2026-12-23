@@ -257,21 +257,14 @@ func aTaskVerifies(tasks []Task) bool {
 	return slices.ContainsFunc(tasks, func(t Task) bool { return t.State == TaskVerifying })
 }
 
-// onMainByOwnPullRequest reports whether t's own pull request merged into its base as the task's
-// work. A merge into another issue's branch or a join branch does not count. The move into merging
-// uses this narrower check because it takes the task's own pull request's merge.
 func onMainByOwnPullRequest(t Task) bool {
 	return t.PullState == PullRequestMerged && !t.PullMergedIntoIssueBase
 }
 
-// onMain uses the task's own recorded merge or an on-main fact in the supplied state.
 func onMain(t Task) bool {
 	return onMainByOwnPullRequest(t) || t.PassedHeadOnMain
 }
 
-// onMainHead is the head of t's work on main as the state records it: its own pull request's head
-// where that pull request merged as the issue's work (onMainByOwnPullRequest), else its passed head
-// where the base of its branch holds it (PassedHeadOnMain), and "" where its work is not on main.
 func onMainHead(t Task) string {
 	switch {
 	case onMainByOwnPullRequest(t):
@@ -282,10 +275,6 @@ func onMainHead(t Task) string {
 	return ""
 }
 
-// defectHead is the head a defect of the work on main of failed records (recordDefect): the commit
-// the failing completion reported, or, where it reported none, the head of failed's work on main the
-// record holds (onMainHead). The contract lets a tester's and a reviewer's completion name no
-// commit. The fallback is the recorded head of the failed task's work on main.
 func defectHead(reported string, failed Task) string {
 	if reported != "" {
 		return reported
@@ -315,10 +304,6 @@ func inputDone(need Task) bool {
 	return isDone(need) || standsOnMain(need)
 }
 
-// onMainFailure says whether a failure names at least one task (failed) and every task it names is
-// on main (onMain), an implementing task failed by its own tester or reviewer included. Such a
-// failure holds no task (R7): no change of that work can answer it, so the defect the issue records
-// of it carries it to the next change (recordMergedDefects).
 func onMainFailure(s State, failed []string) bool {
 	return len(failed) > 0 && !slices.ContainsFunc(failed, func(id string) bool {
 		input, _ := taskOf(s.Tasks, id)
@@ -326,20 +311,12 @@ func onMainFailure(s State, failed []string) bool {
 	})
 }
 
-// rowSendsBack says whether row, the completion of t's step at its place, would send t back: a test
-// or step that failed, or, where t stands at its review, the reviewer's row requests changes on t's
-// own pull request, which rejects the round (pullRound).
 func rowSendsBack(t Task, row Row) bool {
 	at := standing(t)
 	return (at == Testing || at == StepPhase) && row.Verdict == VerdictFail ||
 		at == Reviewing && row.Decision.State == DecisionChangesRequested
 }
 
-// namedFailed is each task the completion row of t's step at its place fails (R24: "its report names
-// each task that it attests and that failed"): at a step place of a plan that attests, whose step
-// attests inputs, the inputs row names, or its one input where it names none and fails, as
-// attestationOf settles them (attestationReport); at a step that attests nothing, t itself where
-// row would send it back (rowSendsBack).
 func namedFailed(s State, t Task, row Row) []string {
 	inputs := attestedInputs(s, t, t.At)
 	if !isStepPlace(t, t.At) || len(inputs) == 0 {
@@ -356,15 +333,6 @@ func namedFailed(s State, t Task, row Row) []string {
 	return failed
 }
 
-// mergedFailure identifies a recorded on-main failure of this step's current run and join attempt
-// that still holds no task: every task other than t that it names (namedFailed) is still on main. A
-// later merge does not turn an older returned failure into a recorded defect, and an input that
-// leaves main again (its base's ancestry cleared) makes the failure one of work not on main, which
-// the settle judges as any other. A failure of t's own work keeps its mark: t's move on, as after a
-// pass, writes its passed head, which can clear t's own ancestry fact in the same step, and that
-// must not send back a task the pass would let go on. A failure recorded with no run of its step
-// (MainFailureNoRun, a held claim's completion) stands only while the step still has no run: a run
-// started there is no longer that failure's run.
 func mergedFailure(s State, t Task, row Row) bool {
 	entry, ok := entryRun(s.Runs, t.ID, row.Place, row.Role)
 	if !row.MainFailureRecorded || row.MainFailureNoRun != !ok || row.MainFailureEntry != entry.Entry ||
@@ -377,16 +345,10 @@ func mergedFailure(s State, t Task, row Row) bool {
 	})
 }
 
-// mayRejoinAttester says whether the failure of t's own step, where it stood and was recorded as a
-// defect (mergedFailure), does not hold the rejoin the settle is about to make: that failure sends
-// no task back, so it is no reason to read t's inputs again, and its report stays (R7). It holds
-// only the rejoin its own row's failure would drive, at t's place: a join no longer current reads
-// the inputs again whatever the row says, and that rejoin's new attempt retires the mark.
 func mayRejoinAttester(s State, t Task) bool {
 	return !mergedFailure(s, t, rowAt(s.Rows, t.ID, t.At, stepRole(t)))
 }
 
-// stepRole is the role of the step t stands at, "" where t stands at no step.
 func stepRole(t Task) string {
 	step, ok := stepAt(t, t.At)
 	if !ok {
@@ -395,7 +357,6 @@ func stepRole(t Task) string {
 	return step.Role
 }
 
-// recordMergedDefects records each named task on main and marks a failure that holds no task.
 func (st *stepping) recordMergedDefects(t Task, row Row) bool {
 	return st.recordNamedMergedDefects(t, row, namedFailed(st.s, t, row))
 }
@@ -405,7 +366,6 @@ func (st *stepping) recordNamedMergedDefects(t Task, row Row, named []string) bo
 	if !onMainFailure(st.s, named) {
 		return false
 	}
-	// Keep the reviewed head written earlier in this report.
 	row = rowAt(st.s.Rows, row.Task, row.Place, row.Role)
 	entry, ok := entryRun(st.s.Runs, t.ID, row.Place, row.Role)
 	row.MainFailureRecorded, row.MainFailureNoRun = true, !ok
@@ -834,11 +794,6 @@ func lastRunOfRole(runs []Run, task, role string) (Run, bool) {
 	return found, ran
 }
 
-// attestationOf judges the inputs a report r of t attests (rules 14b and 14c): the evidence its
-// taking keeps, and the code and words of its refusal, "" where none. Before every other clause, a
-// current completion of an implementation whose own pull request is closed without merging, or
-// merged at another head, is refused (implementsOnSettledPullRequest). A failure that names work
-// already on main is taken as any other: it stands (recordMergedDefects).
 func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late bool) ([]Attestation, string, string) {
 	if current && implementsOnSettledPullRequest(s, t, r) {
 		return nil, "HANDOFF_NO_PULL_REQUEST", settledPullRequestWords(t.ID, r.Commit, s.PullRequest)
@@ -963,8 +918,6 @@ func attestationReport(task string, inputs, failed []string, fails bool) ([]stri
 	return failed, "", ""
 }
 
-// lateFailureOfMain reads the inputs of the ended step, not the step the task now stands at.
-// Nothing from the old run can replace the task's current attestation evidence.
 func lateFailureOfMain(s State, t Task, row Row, entry Run, r Report) []string {
 	if entry.Task != t.ID || entry.Place != row.Place || entry.Claim != r.Claim ||
 		entry.Entry == 0 || r.Entry != entry.Entry || !isStepPlace(t, entry.Place) || !ranUnreported(row, entry, r.Claim) {
@@ -1231,13 +1184,10 @@ func (st *stepping) waitAttestation(ti int) {
 	}
 }
 
-// returnAttested holds the attester until its failed inputs are ready again. If there is no failed
-// input for this run and join attempt, it returns false so the step returns as any other does.
-// Inputs already on main stay where they are; completion records their defects instead of sending
-// them back. If every named input is on main, the completion goes on as after a pass without
-// taking this return path.
+// returnAttested returns true when the failure makes the attester wait for its inputs.
+// With no failed input for the step's entry, it returns false so the step returns as any other does.
+//
 // A verifying task holds new returns, not delivery of reports for rework already under way.
-// An input still at work holds the wait until its own pass.
 func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 	t := st.s.Tasks[ti]
 	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
@@ -1458,8 +1408,6 @@ func (st *stepping) settlePass() {
 			}
 			continue
 		}
-		// A failure that names only work on main holds no task (mergedFailure, R7): the step went on as
-		// after a pass, so it is neither a rejection nor a review the wait is held for.
 		merged := mergedFailure(st.s, t, row)
 		rejected := (row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested) && !merged
 		// A reviewer's row that holds only the completion a rejoin kept (unreported) holds no report on
@@ -1471,8 +1419,6 @@ func (st *stepping) settlePass() {
 			st.rejoinAttester(ti, false)
 			continue
 		}
-		// A current failure of merged work can waive review approval. A late failure
-		// must not start the next step. A person's approval still needs a report.
 		if step.Phase == Reviewing && !onMain(t) && !(merged && failedThisReview(st.s, t, row)) &&
 			!(row.Decision.State == DecisionApproved && carriedTo(t, row.Decision.Head) &&
 				(!row.Decision.Person || row.Commit != "" || row.Record != "")) {
@@ -1485,7 +1431,6 @@ func (st *stepping) settlePass() {
 		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		ended, worked := endingOf(st.s, t, step.Phase, row, entry)
 		if merged {
-			// The fail stands (R7): the run the gate held ends failed, returning nowhere.
 			worked.Result = ResultFailed
 		}
 		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
@@ -1493,9 +1438,7 @@ func (st *stepping) settlePass() {
 	}
 }
 
-// failedThisReview distinguishes current failure evidence from a late report that did not attest.
 func failedThisReview(s State, t Task, row Row) bool {
-	// A late input review is only possible on a task that does not implement.
 	return implements(t) || row.Record != "" && slices.ContainsFunc(s.Evidence, func(a Attestation) bool {
 		return a.Attester == t.ID && a.Position == t.At && a.Entry == row.MainFailureEntry &&
 			a.Attempt == row.MainFailureAttempt && a.Verdict == VerdictFail && a.Report == row.Record
@@ -1702,11 +1645,6 @@ func ownHeadCovered(t Task) bool {
 	return t.JoinedHead != "" && headOf(t.JoinedInputs, "head:"+t.ID) == t.JoinedHead
 }
 
-// attesterCovered says whether every input every attesting step of t reads is covered at its input's
-// passed head, read at a head of t's: passed there, or, for an input other than task whose work is
-// already on main (onMain), failed there, since such a fail holds no task but the one it fails (R7).
-// task is the task the cover is read for: t at its own gate and finish, the attested task at its
-// finish (taskAttested), so a fail never lets on the task it fails.
 func attesterCovered(s State, t Task, task string) bool {
 	for p := int64(1); p <= int64(len(t.Line)); p++ {
 		if !isStepPlace(t, p) {
@@ -1725,9 +1663,6 @@ func attesterCovered(s State, t Task, task string) bool {
 	return true
 }
 
-// taskAttested says whether every attester that reads task, and every attester of each input such
-// an attester co-reads with it, covered its inputs for task (attesterCovered): a co-read input stays
-// returnable until each of those attesters passed it, or failed it where its work is on main.
 func taskAttested(s State, task string) bool {
 	required := []string{task}
 	for grew := true; grew; {

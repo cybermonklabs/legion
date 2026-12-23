@@ -170,8 +170,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuseSpent(r, "HANDOFF_HEAD_MERGED_FORWARD", words)
 	}
 	lateReview := current && lateReviewReport(s, t, row, entry, r)
-	// A rejoin can put the task back at this same place. Its preceding run is still
-	// ended, so only a failure attributed to that exact run can use the late path.
 	endedHere := current && !lateReview && entry.Ended
 	var lateFailed []string
 	if !current || lateReview || endedHere {
@@ -243,12 +241,9 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		run, _ := reportedRun(s, r)
 		st.tellLateReview(ti, run.Entry, carried, row)
 		st.reportEndedStep(entry, row)
-		// The late report's defect is not a current attestation. Give the ended review's
-		// task the usual chance to rejoin rather than waiting for an approval nobody owes.
 		st.settleAttestations()
 		return st.s, st.effects
 	}
-	// A later current report supersedes the earlier run's rejoin guard, not its report or defect.
 	for i := range st.s.Rows {
 		prior := &st.s.Rows[i]
 		if prior.Task == t.ID && prior.Place < t.At && prior.MainFailureRecorded {
@@ -287,8 +282,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		case st.recordMergedDefects(t, row):
 			st.goesOnFailed(ti, carried, ended, worked)
 		case onMain(t) && len(namedFailed(st.s, t, row)) > 0:
-			// No round can send back work on main (rejectedAttestation): the failure returns the
-			// inputs it names that are not on main, as at a test.
 			st.returnWork(ti, 0, carried, "", ended, worked)
 		default:
 			st.settleRound(ti, row, before, at, carried, ended, worked)
@@ -363,23 +356,11 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
-// goesOnFailed moves the task at index ti on as a pass would (moveOn), its run ending failed,
-// returning nowhere: a failure that names only work already on main holds no task, its defects
-// recorded (recordMergedDefects, R7).
 func (st *stepping) goesOnFailed(ti int, carried Handoff, ended Notice, worked StepRecord) {
 	worked.Result = ResultFailed
 	st.moveOn(ti, carried, ended, worked)
 }
 
-// returnWork sends the work of the task at index ti back to the place returnPlace names, with
-// reason for its task, telling the owner the step it left finished (ended), and ends that step's run
-// failed, returning to that place (worked). A task that attests inputs returns the inputs its
-// failure failed instead (returnAttested), its run ending failed, returning nowhere, where it was not
-// already waiting for attestation. That comes before returnPlace. A task whose work is already on
-// main never returns (R7): where its failure returns none of its inputs, the defect of its own work
-// is recorded and it goes on as after a pass. The core counts no review round: the record's counts
-// are the engine's.
-//
 // returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
 // task stands at; returnWork keeps target != 0 as a precondition it does not reach. A return to
 // another place than the task's leaves its place: each start still owed to it there is mooted, no

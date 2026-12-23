@@ -49,10 +49,8 @@ func TestRowSevenTakesACurrentReportOfMergedWorkWithItsDefectAndALateOneWithout(
 	for _, tc := range []struct {
 		name               string
 		completed, aMerged bool
-		// step is the effect that records the report's step where it is taken; defect says a's
-		// defect is recorded.
-		step   EffectKind
-		defect bool
+		step               EffectKind
+		defect             bool
 	}{
 		{name: "late, a merged after its return", aMerged: true, step: EffectReportStep},
 		{name: "control: current, a merged", completed: true, aMerged: true, step: EffectEndStep, defect: true},

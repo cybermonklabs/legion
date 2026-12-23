@@ -755,21 +755,6 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // In verifying, where the merger's completion is what holds the change, the checks are read again
 // when the hour after the merge falls due, so the change starts then with no other event.
 //
-// Of the issue's runs, the change waits for every open one and for no other: every
-// run the record holds open, of any generation (record.Store.OpenRuns), the run of an earlier
-// generation whose task the plan in force no longer holds among them, as the workflow core reads
-// them. No task holds the change: a task that waits on its inputs, or on a declared wait, has no
-// open run. The fact's settle asks this function again when it ends a run of the issue
-// (changeAfterRunEnds), so in verifying the change starts at the end of the last open run with no
-// other event. An issue that does not stand in verifying starts no change: no change is due before
-// the merge of the reviewed work (changeDue, D7), and in a plan of several tasks a task whose step
-// waits for the join of its needs has no open run, so a change started outside verifying would
-// replace the plan in force in the middle of its work (a defect the workflow core records of a
-// failure of work on main, its record_defect, waits for that change and starts none). An issue out
-// of the workflow starts no change either (InWorkflow: a status a person or the controller parks or
-// closes with, or the phase done), even while it still stands in verifying. The guard is the
-// engine's alone: the workflow core holds no rule of it.
-//
 // In a tree that lingers the reason is recorded and no change starts (D10). A root the workflow
 // closed or parked lingers until a re-admission or a request on it clears the linger
 // (record.Issue.Lingers, true past the linger's deadline too; a request that waits for its merge

@@ -303,7 +303,6 @@ func TestALateTesterFailureOfMergedWorkReachesTheEndedStepAndDefect(t *testing.T
 					return err
 				}
 				if tc.inputMoved {
-					// Keep C's recorded join intact. B passed again after C read source-b.
 					return records.SetPassedHead(ctx, tx, key, 1, "b", comparedHead)
 				}
 				return nil
@@ -422,8 +421,6 @@ func TestMergedAttesterFallbackRecordsItsOwnFailure(t *testing.T) {
 			t.Fatalf("the fallback returned input %s: before %+v, after %+v", id, before[id], after[id])
 		}
 	}
-	// A join can refresh an attester's inputs without returning work. The step receipt, not
-	// the join counter, says whether the failure returned C to a step.
 	var endsWithoutReturn int
 	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox
 		where issue=$1 and kind='step_record' and payload->>'task'='c'

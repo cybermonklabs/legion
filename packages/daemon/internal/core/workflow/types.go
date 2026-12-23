@@ -192,8 +192,6 @@ type Task struct {
 	// its mark retro-held-moved-back of the run (workflow/retro_hold.go:100-124).
 	RetroHeldMovedBack bool
 
-	// PassedHeadOnMain is a fact about the task's last passed head, separate from its pull
-	// request's recorded merge.
 	PassedHeadOnMain bool
 	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
 	// loader can name them (ReadComparedKnown). The engine writes beside a read's answer the key
@@ -253,25 +251,24 @@ type Run struct {
 }
 
 type Row struct {
-	Task         string
-	Place        int64
-	Role         string
-	Claim        string
-	Commit       string
-	Verdict      string
-	Summary      string
-	Record       string
-	Version      int64
-	Report       string
-	Session      string
-	Completed    core.Time
-	FailedTasks  []string
-	Decision     ReviewDecision
-	Rating       int64
-	Reason       string
-	ReviewedHead string
-	Reviews      []ReviewRead
-	// Main-failure provenance is derived from existing records, not saved on the phase row.
+	Task                string
+	Place               int64
+	Role                string
+	Claim               string
+	Commit              string
+	Verdict             string
+	Summary             string
+	Record              string
+	Version             int64
+	Report              string
+	Session             string
+	Completed           core.Time
+	FailedTasks         []string
+	Decision            ReviewDecision
+	Rating              int64
+	Reason              string
+	ReviewedHead        string
+	Reviews             []ReviewRead
 	MainFailureRecorded bool
 	MainFailureEntry    int64
 	MainFailureAttempt  int64

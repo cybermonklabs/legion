@@ -13,17 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A's own pull request merged, or it remains open for the control.
 const (
 	aMergedByItsPullRequest = "a's own pull request merged"
 	aNotOnMain              = "control: a not on main"
 )
 
-// mergedFailCover seeds A and B, which implement and passed at head-a and head-b, and C, which
-// tests both and then waits at the merge's gate at head-c, at its owner's acceptance. C's evidence
-// holds a fail of A at head-a and a pass of B at head-b, both read at head-c. The reads of B's and
-// C's own heads stand, so only the evidence and the inputs decide B's finish and C's gate. onMain
-// puts A's work on main, or leaves it off for the control; cMerged merges C's own pull request.
 func mergedFailCover(t *testing.T, onMain string, cMerged bool) (*attestationFixture, record.PullRequest) {
 	t.Helper()
 	f := newAttestationFixture(t,
@@ -65,7 +59,6 @@ func mergedFailCover(t *testing.T, onMain string, cMerged bool) (*attestationFix
 		if err != nil {
 			return err
 		}
-		// A standing read of a task's own head is what its ancestry read writes (attestationJoined).
 		for _, id := range []string{"b", "c"} {
 			inputs, ready := stored.ReadInputs(id, evidence)
 			if !ready {
@@ -94,8 +87,6 @@ func mergedFailCover(t *testing.T, onMain string, cMerged bool) (*attestationFix
 	return f, pr
 }
 
-// signOffC gives C's owner's acceptance, the move of C into its merge, which asks the engine's
-// merge gate (mergeAttested) and, before it, the engine's finish of attested tasks (finishAttested).
 func signOffC(t *testing.T, f *attestationFixture, pr record.PullRequest) {
 	t.Helper()
 	onTask(t, f.pool, f.engine, f.issue.Key, "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {

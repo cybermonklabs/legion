@@ -122,7 +122,6 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 		if !asked {
 			t.Fatal("the merge's gate holds C with no read of its head asked")
 		}
-		// The ancestry reply reloads C's report and attestation in a new transaction.
 		f.answerRead(read, mergedFailureHead, map[string]string{"a": "head-a"},
 			map[string]string{"a": "head-a", "head:c": mergedFailureHead})
 		if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.Place == stepPlace(1) ||

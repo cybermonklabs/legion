@@ -89,9 +89,6 @@ func oldHeadWords(head, task, source string) string {
 	return fmt.Sprintf("read head %s has no proof that it contains task %s at %s; nothing was recorded", head, task, source)
 }
 
-// mergedDefectWords is the text of the defect recordMergedDefects records where step place (role) of
-// task failed failed, whose work is already on main: it names that task and holds the step's report,
-// its record and summary.
 func mergedDefectWords(issue, task string, place int64, role, failed, summary, record string, noRun bool) string {
 	source := "record " + record
 	if noRun {
@@ -103,7 +100,7 @@ func mergedDefectWords(issue, task string, place int64, role, failed, summary, r
 
 // failureOnMainWords is the words told the reviewer of task where a review of the pull request pull
 // at head requested changes and every task the review fails, failed, is on main by its own pull
-// request: the review is not applied, and the reviewer's completion with that failure stands (R7).
+// request.
 func failureOnMainWords(pull, head, task string, failed []string) string {
 	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
 		"Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass.", pull, head, task, failed)

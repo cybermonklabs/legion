@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// noSourceRunProbe sits where the route's completion runner sits and loads the core's state in the
-// route's own fact transaction before the real runner applies, so the state the core judged the
-// report against is read, not inferred.
 type noSourceRunProbe struct {
 	runner    workflowcore.CompletionRunner
 	core      workflowcore.Core

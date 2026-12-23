@@ -6,14 +6,6 @@ import (
 	"testing"
 )
 
-// A failed attestation is revoked on the implementation task it attested, and that task goes back
-// to its implementer by the ordinary path. A tester's or reviewer's failure returns each input it
-// names whose steps passed, done or not, to its last implementation step, and the attester waits
-// for attestation. An input whose work is already on main (its own pull request merged) stays,
-// since no return of it can carry a fix: the issue records a defect of it, which its next change
-// carries, and a failure that names only such inputs holds no task, so the attester goes on as
-// after a pass.
-
 // doneInput is task id, done at head after its one implementation step.
 func doneInput(id, claim, head string) Task {
 	return Task{ID: id, Line: implementing(claim), At: 1, State: TaskDone, PassedHead: head,
@@ -330,9 +322,6 @@ func effectKinds(effects []Effect) []EffectKind {
 	return kinds
 }
 
-// recordedDefects is each record_defect among effects, in order, as R7 states it: the task it names,
-// the failed step's role, the head its report names and the words that hold the report. The source
-// fields the runner ties the mark by are checked by the runner's tests.
 func recordedDefects(effects []Effect) []Defect {
 	var defects []Defect
 	for _, f := range effects {

@@ -52,28 +52,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// mainFailureScript is the entry script that builds and runs this driver.
 const mainFailureScript = "scripts/e2e/failure-on-main-stands.sh"
 
-// mainFailureHead is the head the implementer completes at, the tester tests and, in the cases on
-// main, the pull request merges at: a full commit ID, as GitHub spells a head, since a defect
-// names one (the defects table's check) and the reviewer's launch reads no other spelling.
 const mainFailureHead = "f3a0000000000000000000000000000000000000"
 
-// mainFailureSummary is the summary of the tester's failing completion, which the defect's text
-// holds.
 const mainFailureSummary = "the tests fail on the merged change"
 
-// mainFailureCase is one case: whether the pull request merges before the failure, and the commit
-// the failure names ("" for none).
 type mainFailureCase struct {
 	name   string
 	merged bool
 	commit string
 }
 
-// mainFailureLive is one case's run: the booted daemon, the one issue it drives, and the roles the
-// driver acts as.
 type mainFailureLive struct {
 	liveIssueProof
 	c         mainFailureCase
@@ -87,8 +77,6 @@ type mainFailureLive struct {
 // found.
 func TestATesterFailureOfWorkOnMainStandsThroughTheCompletionRouteLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names, which each case
-	// empties before it creates ENVOY_NOTIFICATIONS there again, and the file LEGION_E2E_DAEMON_LOG
-	// names, which each case moves to a directory of its own (t.Setenv).
 	broker := os.Getenv(liveNATSURLEnv)
 	if broker == "" {
 		t.Skipf("%s is unset, so there is no broker to drive the daemon's intake through; %s starts a nats-server and sets it", liveNATSURLEnv, mainFailureScript)
@@ -128,9 +116,6 @@ func TestATesterFailureOfWorkOnMainStandsThroughTheCompletionRouteLive(t *testin
 	}
 }
 
-// newMainFailureLive boots a daemon for c with the issue recorded as seedImplementing records it:
-// one root implementing on an open pull request at mainFailureHead, its implementer's claim a
-// launch a previous daemon began, which this boot relaunches.
 func newMainFailureLive(t *testing.T, c mainFailureCase) *mainFailureLive {
 	t.Helper()
 	r := &mainFailureLive{c: c, liveIssueProof: newLiveIssueProof(t, mainFailureScript, "main", "the issue whose tester fails work on main")}
@@ -141,8 +126,6 @@ func newMainFailureLive(t *testing.T, c mainFailureCase) *mainFailureLive {
 	return r
 }
 
-// testerWorksItsTask: the implementer completes implementing at the head, which hands testing to
-// the tester, and the tester registers and takes its testing task.
 func (r *mainFailureLive) testerWorksItsTask() {
 	t := r.t
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
@@ -160,9 +143,6 @@ func (r *mainFailureLive) testerWorksItsTask() {
 		r.key, got.Phase, got.PullRequest.Head, firstLine(prompt.Message))
 }
 
-// pullRequestMerges publishes GitHub's merge of the issue's own pull request at the head into the
-// repository's default branch, waits for the daemon to apply it, and reads the row it wrote: the
-// pull request merged as the task's own, at that head, with the issue still in testing.
 func (r *mainFailureLive) pullRequestMerges() {
 	t := r.t
 	r.waitProcessed(r.publishMergeOf(r.number, r.key, mainFailureHead, r.base))
@@ -181,8 +161,6 @@ func (r *mainFailureLive) pullRequestMerges() {
 	r.note("read back: pull request #%d is %s at %s as the task's own (pull_requests.merged_as_own), and %s is still in testing", r.number, state, head, r.key)
 }
 
-// testerFails sends the tester's failing completion from its turn, naming the case's commit, and
-// holds that it is taken: 200.
 func (r *mainFailureLive) testerFails() {
 	t := r.t
 	status, failure := r.test.complete(mainFailureSummary, r.c.commit, "fail", r.test.report("test"))
@@ -192,10 +170,6 @@ func (r *mainFailureLive) testerFails() {
 	r.note("drove POST /legion/v1/handoff/complete for the tester, verdict fail, commit %q: %d", r.c.commit, status)
 }
 
-// failureStands reads what the taken failure recorded: one defect of kind defect at the tester, at
-// the head the completion named or, naming none, at the merged pull request's head; its text
-// naming the task and holding the report's record and summary; the tester's run ended and its
-// step record failed; and the architect told.
 func (r *mainFailureLive) failureStands() {
 	t := r.t
 	row := rolePhaseRow(t, r.st.Pool(), r.key, claim.RoleTester)
@@ -224,8 +198,6 @@ func (r *mainFailureLive) failureStands() {
 	r.note("read back: the architect of %s was told defect-reported: %q", r.key, told)
 }
 
-// goesOnToReview ends the tester's turn and holds that the task went on as after a pass: the
-// issue in reviewing, and the reviewer launched and sent its review task.
 func (r *mainFailureLive) goesOnToReview() {
 	moved := r.waitFor("the issue past testing", func(got api.Issue) bool { return got.Phase != phase.Testing })
 	if moved.Phase != phase.Reviewing {
@@ -237,7 +209,6 @@ func (r *mainFailureLive) goesOnToReview() {
 	r.note("read back: %s is in %s, and the reviewer was launched and sent its review task (%s)", r.key, moved.Phase, firstLine(prompt.Message))
 }
 
-// failureApplied reads the control's outcome: no defect, an ended run, and a failed step record.
 func (r *mainFailureLive) failureApplied() {
 	t := r.t
 	if defects := r.defects(); len(defects) != 0 {
@@ -247,8 +218,6 @@ func (r *mainFailureLive) failureApplied() {
 	r.testerStepFailed()
 }
 
-// goesBackToImplementing holds that the control's work went back: the issue in implementing, and,
-// once the tester's turn ends, the implementer sent its implementing task again.
 func (r *mainFailureLive) goesBackToImplementing() {
 	back := r.waitFor("the issue back in implementing", func(got api.Issue) bool { return got.Phase == phase.Implementing })
 	r.test.endTurn()
@@ -256,8 +225,6 @@ func (r *mainFailureLive) goesBackToImplementing() {
 	r.note("read back: %s is in %s, and the implementer was sent its implementing task again (%s)", r.key, back.Phase, firstLine(prompt.Message))
 }
 
-// testerStepFailed holds that the tester's step ended failed: the run whose start raised the
-// tester's entry is ended, and the step record the daemon writes to Dispatch for it says failed.
 func (r *mainFailureLive) testerStepFailed() {
 	t := r.t
 	run := roleEntryRun(t, r.st.Pool(), r.key, claim.RoleTester)
@@ -272,8 +239,6 @@ func (r *mainFailureLive) testerStepFailed() {
 	r.note("read back: the tester's run (step_starts) is %s, and its step record on the board is %s", run.Mark, result)
 }
 
-// testerStepResult is the result the board holds on the tester's step record of the issue, "" for
-// none yet.
 func (r *mainFailureLive) testerStepResult() string {
 	r.board.mu.Lock()
 	defer r.board.mu.Unlock()
@@ -287,13 +252,11 @@ func (r *mainFailureLive) testerStepResult() string {
 	return ""
 }
 
-// mainFailureDefect is one defects row of the issue.
 type mainFailureDefect struct {
 	id                     int64
 	kind, role, head, text string
 }
 
-// defects is every defect the daemon's store holds of the issue, oldest first.
 func (r *mainFailureLive) defects() []mainFailureDefect {
 	t := r.t
 	rows, err := r.st.Pool().Query(context.Background(), `select id, kind, role, head, text from defects where issue = $1 order by id`, r.key)

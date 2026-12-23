@@ -8,7 +8,7 @@ import (
 )
 
 // "On main" is one per-task fact, R7's two ways at once (onMain). A task whose own pull request is
-// open, whose last passed head the loader found on its base (PassedHeadOnMain), stands
+// open, whose last passed head the loader found on the issue's base branch (PassedHeadOnMain), stands
 // as every rule of merged work reads it. Each case runs with the fact and again without it, the
 // control: the case and its control differ in that field alone.
 
@@ -36,8 +36,6 @@ func TestOnMainTable(t *testing.T) {
 		want    []string
 		control []string
 	}{
-		// Row 7: an attester fails done inputs whose work a person merged to main. The failure stands
-		// (R7): a defect of each is recorded, and t goes on past its one step, its own head's read asked.
 		{name: "a_failure_naming_only_work_on_main_stands",
 			start: msNoFailed(PullRequestOpen, PullRequestOpen), on: []string{"a", "c"},
 			event: NewReport(200, msTReport()),
@@ -53,8 +51,6 @@ func TestOnMainTable(t *testing.T) {
 				"evidence a<-t pass", "evidence c<-t pass",
 				"effect owe_task task=t place=1", "effect open", "effect notice",
 				"effect end_step task=t result=failed returnedTo=1"}},
-		// Sites 2a and 3: a task's own tester fails it where its work is on main. The failure stands
-		// (R7): m's defect is recorded, and m goes past its tester.
 		{name: "an_own_testers_failure_of_work_on_main_stands",
 			start: msImplementing(PullRequestOpen, implTest, 2, Tester, "t", ReviewDecision{}, nil, true), on: []string{"m"},
 			event: NewReport(200, msTesterReport("m", "m1", nil)),

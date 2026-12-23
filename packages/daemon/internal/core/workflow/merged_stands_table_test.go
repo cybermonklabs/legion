@@ -8,12 +8,6 @@ import (
 	"testing"
 )
 
-// A current failure of merged work records a defect. When the failure names only merged work,
-// the step goes on as after a pass (row 7). A rejection that returns nothing tells the reviewer
-// once (row 8). A task's merged pull request limits what subsequent steps can do (sites 1–5).
-// An implementer's completion is refused if its pull request does not let it move (site (i)).
-// Each case checks the resulting state and effects in mergedStandsDump's form.
-
 func msImplStep(claim string) LineStep {
 	return LineStep{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true, Type: TypeImplementation}
 }
@@ -269,7 +263,6 @@ func msRefusedUnchanged(words string) func(t *testing.T, start, got State, effec
 	}
 }
 
-// msDefects checks that the step recorded the defects want, in order (recordedDefects).
 func msDefects(want ...Defect) func(t *testing.T, start, got State, effects []Effect) {
 	return func(t *testing.T, _, _ State, effects []Effect) {
 		t.Helper()
@@ -305,8 +298,6 @@ func TestMergedStandsTable(t *testing.T) {
 		want  []string
 		also  func(t *testing.T, start, got State, effects []Effect)
 	}{
-		// Row 7 (c1), R7: m's own tester fails m, whose own pull request merged. The failure stands: m's
-		// defect is recorded, and m goes past its tester, passed, as its own tester's fail keeps it from done.
 		{name: "row7_c1_own_tester_merged",
 			start: msImplementing(PullRequestMerged, implTest, 2, Tester, "t", ReviewDecision{}, nil, true),
 			event: NewReport(200, msTesterReport("m", "m1", nil)),
@@ -318,8 +309,6 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "row7_c1_control_issue_base", start: issueBase, event: NewReport(200, msTesterReport("m", "m1", nil)),
 			want: []string{"task m: at=1 state=running wait= pass=1 pull=merged joinAttempt=0", "evidence m<-m fail",
 				"effect owe_task task=m place=1", "effect open", "effect notice", "effect end_step task=m result=failed returnedTo=1"}},
-		// Row 7 (c2), R7: m's own reviewer requests changes on m, whose own pull request merged. The
-		// request stands: m's defect is recorded, holding the review's report, and m goes past its review.
 		{name: "row7_c2_own_reviewer_merged",
 			start: msImplementing(PullRequestMerged, implReview, 2, Reviewer, "v", msDecision(DecisionChangesRequested, "m1"), nil, true),
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1")),
@@ -327,9 +316,6 @@ func TestMergedStandsTable(t *testing.T) {
 				"effect record_defect", "effect notice", "effect end_step task=m result=failed returnedTo=0"},
 			also: msDefects(Defect{Task: "m", Role: Reviewer, Head: "m1", Why: "Step 2 (reviewer) of task m of L-7 failed task m, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-rev): review"})},
-		// Row 8 (a), R7: c's own rejection fails a, whose own pull request merged. The rejection stands:
-		// a's defect is recorded and c goes on as after a pass, waiting at its merge's gate for the read
-		// of its own head.
 		{name: "row8_a_own_rejection_a_merged",
 			start: msIntegration(PullRequestMerged, msDecision(DecisionChangesRequested, "c1"), nil),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
@@ -338,7 +324,6 @@ func TestMergedStandsTable(t *testing.T) {
 				"effect record_defect", "effect read_attestations", "effect end_step task=c result=failed returnedTo=0"},
 			also: msDefects(Defect{Task: "a", Role: Reviewer, Head: "c1", Why: "Step 1 (reviewer) of task c of L-7 failed task a, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-rev): review"})},
-		// The rejection returned a before it merged: that earlier failure still requires a rejoin.
 		{name: "row8_a_late_path", start: msCaseALate(), event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=running wait=join pass=1 pull=open joinAttempt=2", "evidence a<-c fail",
@@ -383,8 +368,6 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "site1_control_passed_open", start: msStaleJoin(TaskPassed, PullRequestOpen), event: NewSettle(300),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
 				"task i: at=1 state=running wait=join pass=1 pull=open joinAttempt=2", "effect join task=i attempt=2"}},
-		// The held failure has no recorded defect. A later merge does not turn it into one:
-		// x joins again and its pull request stays merged.
 		{name: "site1_go_only_waiting_rejoin_merged",
 			start: msWaitingAt("x", []LineStep{msTestStep}, 1, "x1",
 				Row{Task: "x", Place: 1, Role: Tester, Claim: "t", Commit: "x1", Verdict: VerdictFail, Completed: 250}),
@@ -414,9 +397,6 @@ func TestMergedStandsTable(t *testing.T) {
 			event: NewSettle(300),
 			want: []string{"task x: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0",
 				"effect notice", "effect take_merge", "effect end_step task=x result=passed returnedTo=0"}},
-		// Site 2a, R7: t's failure records no failed input, and t's own pull request merged. No input
-		// goes back, and t, whose work is on main, never does: its own defect is recorded and it goes on
-		// past its one step.
 		{name: "site2a_t_merged", start: msNoFailed(PullRequestMerged, ""), event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task c: at=1 state=done wait= pass=0 pull= joinAttempt=0",
@@ -424,8 +404,6 @@ func TestMergedStandsTable(t *testing.T) {
 				"effect record_defect", "effect notice", "effect end_step task=t result=failed returnedTo=0", "effect read_attestations"},
 			also: msDefects(Defect{Task: "t", Role: Tester, Head: "t1", Why: "Step 1 (tester) of task t of L-7 failed task t, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-test): tests fail"})},
-		// Site 2b, R7: the failure names a and c, both merged. It stands: a defect of each is recorded,
-		// and t goes on past its one step.
 		{name: "site2b_inputs_merged", start: msNoFailed(PullRequestOpen, PullRequestMerged), event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=done wait= pass=0 pull=merged joinAttempt=0",
@@ -442,8 +420,6 @@ func TestMergedStandsTable(t *testing.T) {
 				"task c: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task t: at=1 state=running wait= pass=1 pull=open joinAttempt=1", "evidence a<-t pass", "evidence c<-t pass",
 				"effect owe_task task=t place=1", "effect open", "effect notice", "effect end_step task=t result=failed returnedTo=1"}},
-		// Site 3, R7: a plan that does not attest. m's own tester's failure stands: m's defect is
-		// recorded, and m goes past its tester, done.
 		{name: "site3_attests_false_merged",
 			start: msImplementing(PullRequestMerged, implTest, 2, Tester, "t", ReviewDecision{}, nil, false),
 			event: NewReport(200, msTesterReport("m", "m1", nil)),
@@ -451,10 +427,6 @@ func TestMergedStandsTable(t *testing.T) {
 				"effect record_defect", "effect notice", "effect end_step task=m result=failed returnedTo=0"},
 			also: msDefects(Defect{Task: "m", Role: Tester, Head: "m1", Why: "Step 2 (tester) of task m of L-7 failed task m, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-test): tests fail"})},
-		// Site 3 with no commit: the contract lets a tester's completion name none. The failure
-		// stands as above, and its defect holds the head of m's work on main the state records, its
-		// merged pull request's head, m1: a defect names a full commit ID (the defects table's check),
-		// which the empty commit is not.
 		{name: "site3_attests_false_merged_no_commit",
 			start: msImplementing(PullRequestMerged, implTest, 2, Tester, "t", ReviewDecision{}, nil, false),
 			event: NewReport(200, msTesterReport("m", "", nil)),
@@ -462,8 +434,6 @@ func TestMergedStandsTable(t *testing.T) {
 				"effect record_defect", "effect notice", "effect end_step task=m result=failed returnedTo=0"},
 			also: msDefects(Defect{Task: "m", Role: Tester, Head: "m1", Why: "Step 2 (tester) of task m of L-7 failed task m, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-test): tests fail"})},
-		// The control: a completion that names a commit, m2, other than the merged head, gives the
-		// defect that commit.
 		{name: "site3_attests_false_merged_named_commit_control",
 			start: msImplementing(PullRequestMerged, implTest, 2, Tester, "t", ReviewDecision{}, nil, false),
 			event: NewReport(200, msTesterReport("m", "m2", nil)),
@@ -501,8 +471,6 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "site5_go_only_passed_at_end_merged", start: msPassedAt(PullRequestMerged, []LineStep{msImplStep("i")}),
 			event: msPullEvent(msPassedAt(PullRequestMerged, nil)),
 			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0"}},
-		// a's work is on main and gets a defect, but no late review message. b already went back
-		// and still gets the review report. The report itself sends no work back.
 		{name: "late_review_go_only_skips_merged_input", start: msLateTwo(),
 			event: NewReport(200, func() Report {
 				r := msReviewerReport("c", "c1", "rev-1")

@@ -54,8 +54,6 @@ type Engine interface {
 	// TellCloseHolds tells the architect of each link of the issue's set that holds the close of a
 	// merge already made, once each.
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
-	// RecordDefect records a failed step's finding about work already on main so the issue's next
-	// change carries it.
 	RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string) error
 	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry;
 	// fresh, a retry's Fresh, starts the claim in a session of its own (workflow.Owe.Fresh), and
