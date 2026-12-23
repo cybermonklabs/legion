@@ -30,10 +30,29 @@ type Fixture struct {
 // backend's private locator fields. The factory owns setup and cleanup.
 func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture) {
 	t.Helper()
+	fault := *suiteFault
+	switch fault {
+	case "":
+		checkSuiteControl(t, unfencedFault, "observe reported the wrong live incarnation")
+		checkSuiteControl(t, staleStopFault, "a stop of the replaced incarnation ended")
+	case unfencedFault, staleStopFault:
+	default:
+		t.Fatalf("unknown runtime suite control fault %q", fault)
+	}
 	for _, backend := range []runtime.Backend{runtime.BackendOmp, runtime.BackendClaude} {
 		t.Run(string(backend), func(t *testing.T) {
 			t.Parallel()
 			f := factory(t, backend)
+			freezer, canFreeze := f.Runtime.(runtime.Freezer)
+			if !canFreeze && f.CheckFrozen != nil {
+				t.Fatal("fixture supplies CheckFrozen but its runtime does not implement Freezer")
+			}
+			switch fault {
+			case unfencedFault:
+				f.Runtime = &unfencedRuntime{trackedRuntime: trackedRuntime{Runtime: f.Runtime}}
+			case staleStopFault:
+				f.Runtime = &staleStopRuntime{trackedRuntime: trackedRuntime{Runtime: f.Runtime}}
+			}
 			ctx := testwait.Context(t)
 			first := spawn(t, ctx, f, backend, claim.RoleTester, 1)
 			peer := spawn(t, ctx, f, backend, claim.RoleImplementer, 1)
@@ -49,10 +68,11 @@ func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture) {
 			// A delayed stop for the old process must leave its replacement and the other role alive.
 			stop(t, ctx, f.Runtime, first)
 			holdAlive(t, ctx, f.Runtime, f.StopGrace, next, peer)
-			if freezer, ok := f.Runtime.(runtime.Freezer); ok {
-				freezeAndThaw(t, ctx, f, freezer, next)
-			}
 			observeLive(t, ctx, f.Runtime, next, peer)
+			if canFreeze {
+				freezeAndThaw(t, ctx, f, freezer, next)
+				observeLive(t, ctx, f.Runtime, next, peer)
+			}
 		})
 	}
 }
@@ -193,6 +213,7 @@ func holdAlive(t *testing.T, ctx context.Context, rt runtime.Runtime, grace time
 	}
 	probe()
 	if grace <= 0 {
+		probe()
 		return
 	}
 	deadline := time.NewTimer(grace)
