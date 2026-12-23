@@ -1,5 +1,6 @@
 import Engine.Proofs.Ownership.Train
 import Engine.NativeDrainControls
+import Engine.Proofs.Ownership.Authority
 
 namespace Engine.V7.Contracts.Ownership
 
@@ -163,7 +164,7 @@ private def approvedIssue : Issue := { createdIssue with
     results := put createdIssue.closeBasis.results ⟨13, 11⟩ (some .holds) } }
 private def selected : NativeFinalization.State :=
   { approved with selected := put approved.selected (0, 7) (some 11) }
-private def selectedFleet : TimedFleet.State := withDelivery approvedFleet delivery approvedIssue none
+private def selectedFleet : TimedFleet.State := selectFleet approved approvedFleet delivery approvedIssue
 private def selectedIssue : Issue := { approvedIssue with
   closeBasis := { approvedIssue.closeBasis with deliveryResults := put approvedIssue.closeBasis.deliveryResults 7 none } }
 private def landed : NativeFinalization.State :=
@@ -217,7 +218,7 @@ private def configureTrainRun : Runner Original := by
   have saveMove : NativeFinalization.Step landed selectedFleet .dispatch (.record delivery .landedProtected)
       recorded recordedFleet := .record _ _ _ _ selectedIssue rfl rfl rfl
   let recording := consRun (frame selectedFleet landed) .dispatch (.duties (.finalized delivery .landedProtected 24))
-    publication (.duties _ trivial (.finalized _ _ _ _ _ _ selectedIssue rfl saveMove ⟨rfl, rfl⟩)
+    publication (.duties _ trivial (.finalized _ _ _ _ _ _ selectedIssue _ _ rfl saveMove ⟨rfl, rfl⟩)
       (frameKeeps _ _ _ _)) (Or.inr (Or.inl trivial)) rfl
   let result := trainPrefix (.outcome delivery .landedProtected) (.outcome _ _ _ _ rfl) trivial recording rfl rfl
   let selection := trainPrefix (.select delivery)
@@ -308,16 +309,30 @@ private theorem causalTrainInput : CausalInputs configureTrainRun configuredInpu
 /-- A protected result enters via the external train, is atomically recorded
 with its obligation, and is published by a later Dispatch step. -/
 theorem configuredTrainWitness :
-    ∃ r : Runner Original, ∃ input : InputTrace, Boots r ∧ CausalInputs r input ∧
+    ∃ r : Runner Original, ∃ input : InputTrace, Boots r ∧ CausalInputs r input ∧ TrainAvailable (project r input) ∧
       (project r input).trainApproved 4 0 7 11 ∧
       (project r input).trainOutcome 6 0 7 11 = some .landedProtected ∧
       (project r input).finalizedRecorded 7 0 7 11 .landedProtected ∧
       (project r input).finalizedPublished 8 0 7 11 .landedProtected ∧
       (∃ x, (world (r.state 8)).dispatch.issues 0 = some x ∧
         x.closeBasis.deliveryResults 7 = some .mergedIntoProtectedBase) := by
-  refine ⟨configureTrainRun, configuredInput, ?_, causalTrainInput, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨configureTrainRun, configuredInput, ?_, causalTrainInput, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
     all_goals intro _ found; cases found
+  · intro n issue pr rev approved
+    obtain ⟨check, label, _⟩ :=
+      (projectedTrainApproval configureTrainRun configuredInput n ⟨issue, pr, rev⟩).mp approved
+    rw [configuredTrainEvents] at label
+    match n with
+    | 0 | 1 | 2 | 3 | 5 | 6 | 7 | 8 | n+9 => cases label
+    | 4 =>
+      have eq : delivery = (⟨issue, pr, rev⟩ : DeliveryKey) := by
+        exact (NativeFinalization.Event.approve.inj (RuleRunner.Event.finalization.inj label)).1
+      have hi : 0 = issue := congrArg DeliveryKey.issue eq
+      have hp : 7 = pr := congrArg DeliveryKey.pr eq
+      have hr : 11 = rev := congrArg DeliveryKey.revision eq
+      subst issue; subst pr; subst rev
+      exact ⟨6, by decide, .landedProtected, rfl⟩
   · exact ⟨13, rfl, rfl, rfl⟩
   · rfl
   · exact ⟨24, rfl, rfl, rfl⟩
@@ -327,6 +342,81 @@ theorem configuredTrainWitness :
 #print axioms configuredTrainWitness
 
 end ConfiguredTrain
+
+section ConfiguredAuthority
+
+private def grantLaunchRun : Runner Original := by
+  let tail := tickRun (RuleRunner.grantLaunchState merge 6) rfl rfl (by intro i impossible; cases impossible)
+  let prepend (n : Nat) (within : n < 6) (rest : Runner Original)
+      (first : rest.state 0 = RuleRunner.grantLaunchState merge (n+1)) (sender : rest.sender 0 = {}) :=
+    consRun (RuleRunner.grantLaunchState merge n) (RuleRunner.grantLaunchOwner n)
+      (RuleRunner.grantLaunchEvent n) rest (first.symm ▸ RuleRunner.grantLaunchStep merge n within)
+      (.inr (.inl trivial)) sender
+  let r5 := prepend 5 (by decide) tail rfl rfl
+  let r4 := prepend 4 (by decide) r5 rfl rfl
+  let r3 := prepend 3 (by decide) r4 rfl rfl
+  let r2 := prepend 2 (by decide) r3 rfl rfl
+  let r1 := prepend 1 (by decide) r2 rfl rfl
+  exact prepend 0 (by decide) r1 rfl rfl
+
+private def grantLaunchScript : Nat → Option Input
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | 1 => nativeInputAt (RuleRunner.grantLaunchEvent 1)
+  | _ => none
+
+private def grantLaunchInput : InputTrace :=
+  ⟨grantLaunchScript, fun n => (grantLaunchScript n).map (fun _ => n), {}⟩
+
+private theorem grantInputAt (n : Nat) : grantLaunchInput.at n = grantLaunchScript n := by
+  unfold grantLaunchInput InputTrace.at
+  cases grantLaunchScript n <;> rfl
+
+private theorem grantArrival (n index : Nat) :
+    grantLaunchInput.arrival n = some index ↔ grantLaunchScript n ≠ none ∧ n = index := by
+  unfold grantLaunchInput
+  cases grantLaunchScript n <;> simp
+
+private theorem grantLaunchCausal : CausalInputs grantLaunchRun grantLaunchInput := by
+  unfold CausalInputs FitsInputs NativeInputsFit
+  refine ⟨⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    ?entries, ?defined, ?order, rfl⟩, ?_, ?_, ?_⟩
+  case entries =>
+    intro index item present _
+    exact ⟨index, (grantArrival _ _).mpr ⟨by rw [present]; simp, rfl⟩⟩
+  case defined =>
+    intro n index present
+    exact ((grantArrival _ _).mp present).1
+  case order =>
+    intro n m i j earlier left right
+    have first := ((grantArrival _ _).mp left).2
+    have second := ((grantArrival _ _).mp right).2
+    omega
+  all_goals intro n
+  all_goals
+    match n with
+    | 0 | 1 | 2 | 3 | 4 | 5 | n+6 =>
+      simp [grantInputAt, grantLaunchRun, consRun, tickRun, RuleRunner.grantLaunchEvent,
+        RuleRunner.grantLaunchOwner, grantLaunchScript, nativeInputAt, Input.isNativeIntake,
+        Seen, timedEvent, DispatchCommand, RuleRunner.Event.capturedFleet]
+
+/-- The same configured run observes a Dispatch grant receipt, a daemon
+reservation, and the daemon's different same-numbered outbox send. -/
+theorem configuredOwnershipWitness :
+    ∃ r : Runner Original, ∃ input : InputTrace, Boots r ∧ CausalInputs r input ∧ singleOwnership r ∧
+      r.owner 2 = .daemon ∧ (fleet (r.state 2)).grants 3 = none ∧
+      (∃ grant, (fleet (r.state 3)).grants 3 = some grant) ∧
+      r.owner 3 = .dispatch ∧ (fleet (r.state 3)).grantReplies 3 = none ∧
+      (∃ receipt, (fleet (r.state 4)).grantReplies 3 = some (.committed receipt)) ∧
+      r.owner 5 = .daemon ∧ StartSent r 5 3 ⟨0, 0⟩ := by
+  refine ⟨grantLaunchRun, grantLaunchInput, ?_, grantLaunchCausal, singleOwner _, rfl, rfl, ⟨_, rfl⟩,
+    rfl, rfl, ⟨_, rfl⟩, rfl, ?_⟩
+  · refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+    all_goals intro _ found; cases found
+  · exact ⟨rfl, rfl, rfl, rfl⟩
+
+#print axioms configuredOwnershipWitness
+
+end ConfiguredAuthority
 
 #print axioms configuredBootWitness
 

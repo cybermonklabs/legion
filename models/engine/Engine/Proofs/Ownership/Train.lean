@@ -53,7 +53,10 @@ private theorem finalizationFrame (r : Runner Original) (n : Nat) :
   | none =>
     have move := r.valid n
     rw [tag] at move
-    exact nativeFinalizationFrame move.1
+    exact nativeFinalizationFrame (by simpa only [Runner.policy, ite_self] using move.1)
+
+private theorem policyOriginal (r : Runner Original) (n : Nat) : r.policy n = Original := by
+  simp [Runner.policy]
 
 private theorem neverLosesImplementer {s t : NativeFinalization.State} {f next p e}
     (step : NativeFinalization.Step s f p e t next) (key : DeliveryKey) (task who : Nat)
@@ -122,7 +125,9 @@ theorem implementerAtApproval (r : Runner Original) (key : DeliveryKey) (check n
 theorem independentPass (r : Runner Original) (input : InputTrace) : IndependentPass (project r input) := by
   intro n issue pr rev approved
   let key : DeliveryKey := ⟨issue, pr, rev⟩
-  obtain ⟨check, _, move⟩ := (projectedTrainApproval r input n key).mp approved
+  obtain ⟨check, _, observed⟩ := (projectedTrainApproval r input n key).mp approved
+  have move : NativeFinalization.Step _ _ _ (.approve key check) _ _ := by
+    simpa only [policyOriginal] using observed
   have approval := (move.approvalAt_iff key check).mpr rfl
   have sealed : (r.state (n+1)).native.finalization.approvals key = some check := approval.2
   have evidence := move.approvedEvidenceAt approval
@@ -287,7 +292,8 @@ private theorem publicationHistory (r : Runner Original) (input : InputTrace) (b
     subst e
     have step := r.nativeStepAt p _ rfl (by intro action eq; rw [eq] at label; cases label)
     have event := publishHasLabel step label
-    have actual := (r.nativeStepAt p _ event (by intro action eq; cases eq)).finalizationEffect
+    have actual : NativeFinalization.Step _ _ _ (.publish key result) _ _ := by
+      simpa only [policyOriginal] using (r.nativeStepAt p _ event (by intro action eq; cases eq)).finalizationEffect
     have round : (TrainResult.ofNative result).native = result := by cases result <;> rfl
     obtain ⟨m, before, recorded, _⟩ := finalizationHistory r input boot p key result actual.publishEffects.2.1
     refine ⟨p, earlier, (projectedFinalizationPublication r input p key _).mpr ?_, m, before, recorded⟩
@@ -303,29 +309,21 @@ private theorem observedOutcome (r : Runner Original) (input : InputTrace) (n : 
     cases label : r.event n <;> simp [project, label] at observed
     case trainInput event =>
       cases event <;> simp at observed
-      split at observed
-      · rename_i checked
-        obtain ⟨same, absent⟩ := checked
-        subst_vars
-        refine ⟨absent, ?_⟩
-        cases found : (r.state (n+1)).native.finalization.outcomes ⟨issue, pr, rev⟩ with
-        | none => simp [found] at observed
-        | some value =>
-          have exactValue : TrainResult.ofNative value = result := by simpa [found] using observed
-          cases result <;> cases value <;> cases exactValue <;> exact found
-      · cases observed
+      obtain ⟨⟨same, absent⟩, value, found, rfl⟩ := observed
+      cases same
+      cases value <;> exact ⟨absent, found⟩
 
 private theorem forwardRow {α : Type} (read : Nat → Option α)
     (stable : ∀ n v, read n = some v → read (n+1) = some v)
-    (from to : Nat) (order : from ≤ to) (v : α) (found : read from = some v) : read to = some v := by
-  induction to with
+    (lo hi : Nat) (order : lo ≤ hi) (v : α) (found : read lo = some v) : read hi = some v := by
+  induction hi with
   | zero =>
-    have eq : from = 0 := by omega
+    have eq : lo = 0 := by omega
     simpa [eq] using found
   | succ k ih =>
-    by_cases earlier : from ≤ k
+    by_cases earlier : lo ≤ k
     · exact stable k v (ih earlier)
-    · have eq : from = k+1 := by omega
+    · have eq : lo = k+1 := by omega
       simpa [eq] using found
 
 private theorem outcomeStable (r : Runner Original) (key : DeliveryKey) (n : Nat)
@@ -347,7 +345,8 @@ private theorem uniqueWrite {α : Type} (read : Nat → Option α)
     (left : read i = none ∧ read (i+1) = some x) (right : read j = none ∧ read (j+1) = some y) :
     i = j ∧ x = y := by
   have equal : i = j := by
-    by_contra different
+    apply Classical.byContradiction
+    intro different
     rcases Nat.lt_or_gt_of_ne different with first | second
     · have remains := forwardRow read stable (i+1) j (by omega) x left.2
       rw [right.1] at remains
@@ -395,18 +394,18 @@ private theorem recordEnabled (s : RuleRunner.State) (key : DeliveryKey) (result
   obtain ⟨id, unused⟩ := fresh
   obtain ⟨x, found⟩ := row
   exact ⟨id, _, .duties s trivial
-    (.finalized _ _ _ key result id x found (.record _ _ key result x found outcome unrecorded) unused)
+    (.finalized _ _ _ key result id x _ _ found (.record _ _ key result x found outcome unrecorded) unused)
     (recordAtMode s key x result found tracks)⟩
 
-private theorem logicalModeSince (r : Runner Original) (from to : Nat) (order : from ≤ to)
-    (known : (r.state from).keepsMode (timed (r.state from))) :
-    (r.state to).keepsMode (timed (r.state to)) := by
-  induction to with
+private theorem logicalModeSince (r : Runner Original) (lo hi : Nat) (order : lo ≤ hi)
+    (known : (r.state lo).keepsMode (timed (r.state lo))) :
+    (r.state hi).keepsMode (timed (r.state hi)) := by
+  induction hi with
   | zero =>
-    have eq : from = 0 := by omega
+    have eq : lo = 0 := by omega
     simpa [eq] using known
   | succ k ih =>
-    by_cases earlier : from ≤ k
+    by_cases earlier : lo ≤ k
     · cases tag : r.senderEvent k with
       | some action => rw [((r.senderMoveAt k action).mp tag).2.1]; exact ih earlier
       | none =>
@@ -414,7 +413,7 @@ private theorem logicalModeSince (r : Runner Original) (from to : Nat) (order : 
         rw [tag] at edge
         have move : RuleRunner.Step (r.policy k) (r.state k) (r.owner k) (r.event k) (r.state (k+1)) := edge.1
         exact move.preservesModeAttachment.2 (ih earlier)
-    · have eq : from = k+1 := by omega
+    · have eq : lo = k+1 := by omega
       simpa [eq] using known
 
 private def QuietAfter (r : Runner Original) (n : Nat) : Prop :=
@@ -467,7 +466,9 @@ private theorem eventuallyRecord (r : Runner Original) (input : InputTrace) (boo
       refine ⟨m, after, _, t, ⟨id, rfl⟩, ?_, quietUrgent r m _ free⟩
       rw [policy]
       exact enabled)
-    have actual := (r.nativeStepAt m _ taken (by intro a bad; cases bad)).dutyEffect
+    have step := r.nativeStepAt m _ taken (by intro a bad; cases bad)
+    rw [policyOriginal] at step
+    have actual := step.dutyEffect
     obtain ⟨_, _, _, _, move, _⟩ := actual.finalizationExactly
     have written := (move.recordedAt_iff _ _).mpr rfl
     exact never ⟨m+1, by omega, written.2⟩
@@ -512,7 +513,9 @@ private theorem eventuallyPublish (r : Runner Original) (input : InputTrace) (bo
       have atLeast := Nat.le_trans lower after
       have durable := forwardRow cells stable (n+1) m atLeast result.native entry.2
       obtain ⟨next, publish⟩ := NativeFinalization.Step.publishEnabled _ _ key result.native durable (absent m atLeast)
-      exact ⟨m, after, _, _, rfl, .finalization _ trivial publish (tracks m atLeast), quietUrgent r m _ free⟩)
+      refine ⟨m, after, _, _, rfl, ?_, quietUrgent r m _ free⟩
+      rw [policyOriginal]
+      exact .finalization _ trivial publish (tracks m atLeast))
     have actual := (r.nativeStepAt m _ taken (by intro a bad; cases bad)).finalizationEffect
     have wrote := (actual.publishedAt_iff _ _).mpr rfl
     exact never ⟨m+1, by omega, wrote.2⟩
@@ -534,7 +537,9 @@ private theorem trainProgress (r : Runner Original) (input : InputTrace) (boot :
       (∃ k, n ≤ k ∧ k ≤ m ∧ (project r input).trainOutcome k issue pr rev = some result) ∧
       ∃ published ≥ m, (project r input).finalizedPublished published issue pr rev result := by
   let key : DeliveryKey := ⟨issue, pr, rev⟩
-  obtain ⟨check, approvedLabel, approval⟩ := (projectedTrainApproval r input n key).mp approved
+  obtain ⟨check, approvedLabel, observed⟩ := (projectedTrainApproval r input n key).mp approved
+  have approval : NativeFinalization.Step _ _ _ (.approve key check) _ _ := by
+    simpa only [policyOriginal] using observed
   obtain ⟨_, _, _, _, row, _, arrives, _, _⟩ := approval.approveEffects
   have attached : (r.state (n+1)).keepsMode (timed (r.state (n+1))) := by
     have after {s t : RuleRunner.State} {rules : Rules} {p event}
