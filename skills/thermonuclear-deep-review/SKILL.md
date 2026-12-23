@@ -46,13 +46,14 @@ Report defects still present at the reviewed head from earlier commits of this P
 
 4. **Feature leaks.** Trace each feature flag or internal-only check through its callers. Report any path that exposes a feature to users its gate excludes.
 
-5. **Intended breakage.** Check what the change breaks even when the PR body describes it. Do not block on a documented intended effect unless it violates a requirement or breaks an existing safeguard or feature gate.
+5. **Intended breakage.** A high-risk effect is not itself a defect when the PR body names it, says who it affects and explains how to undo it.
+   Report the effect if the PR body omits any of these details. Also report an effect that removes a safeguard or feature gate.
 
-6. **PR body claims.** Verify each safety or correctness claim against what the head actually does. Start with these cases:
+6. **PR body claims.** Test each safety or correctness claim in the PR body. Do not take the diff alone as proof. Start with these cases:
 
-   - **Order, not coverage.** Check whether a later step recreates input an earlier step made safe.
+   - **Order, not coverage.** After a sanitizer runs, can a later step in the pipeline create or recreate what it neutralized?
 
-   - **Escaping by another program.** Trace the actual call and check whether its guarantee holds where the input needs it.
+   - **Escaping by another program.** If a safety claim relies on another program escaping an input, rate the finding without crediting that escaping.
 
 ## Security Guidelines
 
@@ -71,9 +72,9 @@ Answer each row the change affects, even if it leaves the affected control uncha
 
 - Cite an OWASP ASVS v5.0.0 identifier where one applies (`v5.0.0-1.2.5` style).
 
-- For a blocking security finding, show the reachable path at this head. A proposed defense without a demonstrated defect or missed requirement is a hardening note.
+- A security concern with no stated exploit path is Minor hardening, not a traced security defect. For a stated exploit path, use the severity the evidence supports.
 
-- Rank at most two hardening notes. Summarize the rest in one paragraph.
+- Report at most two ranked hardening items; put the rest in one paragraph.
 
 - Start each security finding with its row's tag, `Security[<tag>]:`.
 
@@ -94,16 +95,19 @@ Read the discussion for the PR under review only after your own audit and only i
 
 - Before reporting a finding, resolve any question you can answer by reading code. For each unresolved question, say what you searched and where.
 
-- For a defect the change causes, give a failing test or command with its inputs, or trace a reachable path from a concrete trigger to the wrong result at this head. Name the consumer it breaks and what the failure depends on.
-- For a missed requirement, quote it and show what the head lacks.
-- Rate blockers Medium or High by demonstrated impact. Rate other findings Minor. The review lead decides what to do with each finding (act on, consider, noted or dismissed).
-- Separate fixes for blockers from notes. A guard, switch, check or version record that would prevent only an unseen failure is a note for the requester, not work for the implementer.
+- Trace and rate each finding in that order. Give the failure trace, what the failure depends on and the consumer it breaks.
+
+- If you include an unrelated improvement, rate it Minor.
+  For a traced defect the change causes, use Minor only if the defect changes no behavior, hides no error and breaks no gate.
+  Rate other defects Medium unless the evidence supports High impact.
+
+- Put only fixes for Medium or High findings on the must-fix list. The review lead decides what to do with each finding (act on, consider, noted or dismissed).
 
 ## Verdict
 
 Start the report with exactly one verdict line below, using the reviewed commit's short SHA or the brief's SHA if you have no shell.
 The PR gate reads only the first line.
 
-- `Verdict: CHANGES at <sha>` when the change causes a reproducible defect or misses a requirement due in this change.
+- `Verdict: CHANGES at <sha>` when the report has a Medium or High finding.
 
-- `Verdict: APPROVE at <sha>` when no such finding stands.
+- `Verdict: APPROVE at <sha>` when it has none. Minor findings do not block.
