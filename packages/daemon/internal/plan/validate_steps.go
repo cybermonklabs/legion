@@ -179,25 +179,47 @@ func UnattestedSince(given, inForce Plan, d Deployment, held, kept StepTypes) (r
 	return refusing.refusals(), warning.refusals()
 }
 
-// readsPullRequest is each role whose step reads the pull request of its task: the tester and the
-// reviewer judge its head, and the owner's acceptance reads the evidence of it. In a task with an
-// implementer, that is the pull request the implementer's step opens, and the implementer's move on
-// waits for it (the workflow's guard hasOpenOrMergedPR), so such a step before the implementer's
-// has no pull request to read, and this release refuses it. A task that needs other tasks and has
-// no step of the type implementation gets its pull request from Legion (the daemon's
-// openTaskPullRequest), and its steps read that one: their work attests the work of the tasks it
-// needs. A task that needs no task and has no implementer attests nothing, and this release
-// refuses it (noImplementer), as it refuses a task with no implementer whose step of a role of the
-// deployment has the type implementation, for which Legion opens no pull request. A role of
-// the deployment reports pass or fail and reads no pull request, so it needs no implementer before
-// it. The role decides, never the step's type.
+// readsPullRequest names the built-in roles that read the pull request their task's
+// implementer opens. A custom pass/fail role does not require a pull request.
 var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
 
-// stepReasons checks acceptance keys, repeated roles
-// within a task, at its first two; a missing implementer; each pull-request reader that comes
-// before its implementer; each implementation-type step after its implementer; and public
-// joins. A dependent task that has no implementation step can omit the implementer only if
-// none of its steps requires a pull request. A repeat registration keeps earlier plans readable.
+// MissingPreparation identifies the first reader without an earlier implementer.
+func MissingPreparation[S any](task string, steps []S, stepOf func(S) Step) Refusal {
+	for i, item := range steps {
+		step := stepOf(item)
+		if step.Role == "implementer" {
+			break
+		}
+		if readsPullRequest[step.Role] {
+			return Refusal{Task: task, Reason: fmt.Sprintf("task %s needs an implementer before step %d, %s, to prepare its branch and open its pull request.", task, i+1, quoted(step.String())) + notYet}
+		}
+	}
+	return Refusal{}
+}
+
+// PreparationRefusals checks all tasks when changed is nil, or the tasks named by changed,
+// which is sorted by task id. A version need not rewrite older tasks whose steps are kept.
+func PreparationRefusals(p Plan, changed []string) []Refusal {
+	var found reasons
+	for _, task := range p.Tasks {
+		if changed != nil {
+			if _, ok := slices.BinarySearch(changed, task.ID); !ok {
+				continue
+			}
+		}
+		requirePreparation(task, &found)
+	}
+	return found.refusals()
+}
+
+func requirePreparation(t Task, found *reasons) {
+	if refusal := MissingPreparation(t.ID, t.Steps, func(s Step) Step { return s }); refusal.Reason != "" {
+		found.add(readsBeforeImplementer, t.ID, func() string { return refusal.Reason })
+	}
+}
+
+// stepReasons checks acceptance keys, repeated roles, the implementer's presence and order,
+// and public joins. For registration, the workflow checks preparation on the tasks it writes.
 func stepReasons(t Task, defs map[string]RoleDef, recorded bool, found *reasons) {
 	firstAt := map[string]int{}
 	var roles []string // each role once, in the order of its first step
@@ -245,14 +267,7 @@ func stepReasons(t Task, defs map[string]RoleDef, recorded bool, found *reasons)
 					t.ID, quoted(t.Steps[implementsAt-1].Role), implementsAt)
 			})
 		case !recorded:
-			for i, step := range t.Steps {
-				if readsPullRequest[step.Role] {
-					found.yet(readsBeforeImplementer, t.ID, func() string {
-						return fmt.Sprintf("task %s needs an implementer before step %d, %s, to prepare its branch and open its pull request.", t.ID, i+1, quoted(step.String()))
-					})
-					break
-				}
-			}
+			requirePreparation(t, found)
 		}
 	}
 	for i, step := range t.Steps {

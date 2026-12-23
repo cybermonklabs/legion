@@ -4,8 +4,9 @@
 -- untouched. The heads checkpoint lived in the deleted writer rows, not in a separate table.
 -- Keep the 'join' wait and its attempt legal so the workflow can recover tasks that were waiting.
 -- An unstarted owner-plan task with a pull-request reader and no earlier implementer cannot
--- start on this release. Check task_preparation_precheck.sql before upgrading. Re-plan on the
--- earlier release as described in docs/rollbacks/20261223034533_task_preparation_removed.md.
+-- start on this release. A reader waiting to restart after branch preparation also needs an
+-- open pull request. Check task_preparation_precheck.sql and clear affected plans on the earlier
+-- release as described in docs/rollbacks/20261223034533_task_preparation_removed.md.
 --
 -- Run the way back with every daemon sharing this database stopped. It restores the previous
 -- due index. It does not requeue deleted writes or retag the ancestry reads: the preceding release
@@ -38,10 +39,15 @@ begin
       select 1 from plan_steps w
       where (w.issue, w.generation, w.task) = (r.issue, r.generation, r.task)
         and w.role = 'implementer' and w.position < r.position)
-    and not exists (
+    and (not exists (
       select 1 from step_starts s
       where (s.issue, s.generation, s.task) = (t.issue, t.generation, t.task)
         and s.kind = 'step' and s.started_at is not null)
+      or (t.step_wait = 'join' and not exists (
+        select 1 from pull_requests pr
+        where (pr.issue, pr.generation, pr.branch) = (t.issue, t.generation, t.branch)
+          and pr.state = 'open' and pr.head_sha ~* '^[0-9a-f]{40}$'
+          and (not t.start_pull_known or (lower(pr.repo), pr.number) = (lower(t.start_pull_repo), t.start_pull_number)))))
   order by t.issue, t.generation, t.task, r.position
   limit 1;
   if found then

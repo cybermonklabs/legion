@@ -268,10 +268,10 @@ steps. The implementation brief lists the input commits. The implementer merges 
 task's branch, pushes the result, and opens the pull request. Use the repository's default branch
 unless the task text names another base.
 When a task needs its own pull request but makes no repository change of its own, the architect puts
-the built-in `implementer` step (type `implementation`) before all its original steps. For example,
+the built-in `implementer` step (type `implementation`) before the first step that needs that pull request. For example,
 a review-only task uses `steps="implementer reviewer"`. The implementer follows the workflow brief's
 exact branch and input commands, pushes the prepared branch, opens the pull request as the Implement App,
-and reports it before the original steps start. The reviewer keeps the Review App and submits through
+and reports it before the steps that read the pull request start. The reviewer keeps the Review App and submits through
 [`submit_review`](#review-signalling).
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,

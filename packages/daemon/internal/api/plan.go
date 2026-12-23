@@ -216,15 +216,11 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if s.repositoryRoles == nil {
 		unread = nil
 	}
-	judge := plan.Refusals
-	if held.ArtifactID == given.ArtifactID && held.Version == given.Version {
-		judge = plan.RefusalsForRecordedPlan
-	}
 	// A refusal independent of the repository should not be masked by a failed file read.
 	// Until the files are read, their roles' types and models are unknown.
 	unreadJudged := s.deployment
 	unreadJudged.Unread = unread
-	if refusals := judge(given, unreadJudged); len(refusals) > 0 {
+	if refusals := plan.RefusalsBeforePlanComparison(given, unreadJudged); len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
@@ -237,7 +233,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		}
 		readJudged := s.deployment
 		readJudged.Unread = unresolved
-		if refusals := judge(given, readJudged, roleFiles...); len(refusals) > 0 {
+		if refusals := plan.RefusalsBeforePlanComparison(given, readJudged, roleFiles...); len(refusals) > 0 {
 			s.writeRefusal(w, r, intake.PlanRefused(refusals))
 			return
 		}

@@ -386,8 +386,8 @@ legion() {
 	if want := strings.Join([]string{"working-copy", "--branch", at.Bookmark, "--base", at.Base, "--merged-head", at.MergedHead}, "\n") + "\n"; err != nil || string(read) != want {
 		t.Fatalf("sh read the start line's command %q as %q (%v), want the words %q", command, read, err, want)
 	}
-	if fallback := startFallbackOf(t, at); !strings.Contains(fallback, " --branch 'release$channel' ") {
-		t.Fatalf("the start line's plain jj %q does not name the base as the one word 'release$channel'", fallback)
+	if fallback := startFallbackOf(t, at); !strings.Contains(fallback, ` --branch 'exact:"release$channel"' `) {
+		t.Fatalf("the start line's plain jj %q does not name the base as one literal pattern", fallback)
 	}
 }
 

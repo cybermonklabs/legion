@@ -189,8 +189,42 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err := e.store.CarryPlan(ctx, tx, issue.Key, stored.Version.Generation, issue.Generation, false); err != nil {
 			return err
 		}
+		if err := e.stopFreshUnpreparedReaders(ctx, tx, issue, stored); err != nil {
+			return err
+		}
 	}
 	return e.tellPassedOver(ctx, tx, issue, earlier, stored.Version)
+}
+
+// A fresh copy can reuse a legacy plan, but not a reader's preparation from the previous run.
+func (e *Engine) stopFreshUnpreparedReaders(ctx context.Context, tx pgx.Tx, issue record.Issue, earlier *record.StoredPlan) error {
+	var copied *record.StoredPlan
+	for _, task := range earlier.Tasks {
+		refusal := plan.MissingPreparation(task.Task, earlier.Steps[task.Task], func(s record.PlanStep) plan.Step {
+			return plan.Step{Role: s.Role, Key: s.AgentKey, Together: s.Together}
+		})
+		if refusal.Reason == "" {
+			continue
+		}
+		if copied == nil {
+			var err error
+			copied, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+			if err != nil {
+				return err
+			}
+		}
+		taskCopy, ok := copied.TaskOf(task.Task)
+		if !ok {
+			return fmt.Errorf("stop task %s of %s: the new generation holds no copy", task.Task, issue.Key)
+		}
+		if err := e.store.StopTask(ctx, tx, taskCopy.ID, refusal.Reason); err != nil {
+			return err
+		}
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.RoleArchitect, Phase: phase.Admitted, Reason: refusal.Reason}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // defaultRows is the plan of issue's run whose owner gave none, or whose experiment's group takes

@@ -14,7 +14,12 @@ where p.source = 'owner'
         select 1 from plan_steps w
         where (w.issue, w.generation, w.task) = (r.issue, r.generation, r.task)
           and w.role = 'implementer' and w.position < r.position))
-  and not exists (
+  and (not exists (
     select 1 from step_starts s
     where (s.issue, s.generation, s.task) = (t.issue, t.generation, t.task)
-      and s.kind = 'step' and s.started_at is not null);
+      and s.kind = 'step' and s.started_at is not null)
+    or (t.step_wait = 'join' and not exists (
+      select 1 from pull_requests pr
+      where (pr.issue, pr.generation, pr.branch) = (t.issue, t.generation, t.branch)
+        and pr.state = 'open' and pr.head_sha ~* '^[0-9a-f]{40}$'
+        and (not t.start_pull_known or (lower(pr.repo), pr.number) = (lower(t.start_pull_repo), t.start_pull_number)))));

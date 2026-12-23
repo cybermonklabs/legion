@@ -40,9 +40,9 @@ func specifiedRefusals(p Plan, d Deployment, recorded bool, roleFiles []Refusal)
 	return slices.Concat(supported(p, d, recorded), Validate(p, d), files.refusals())
 }
 
-// RefusalsForRecordedPlan checks a repeat registration of the same plan version. It does not
-// require a preparation step for work the earlier release already registered.
-func RefusalsForRecordedPlan(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
+// RefusalsBeforePlanComparison checks the requirements that do not depend on the plan in force.
+// The workflow judges preparation under the fact lock, where it knows which tasks still run.
+func RefusalsBeforePlanComparison(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
 	return specifiedRefusals(p, d, true, roleFiles)
 }
 

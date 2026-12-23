@@ -1114,7 +1114,7 @@ export function createLegionTool(deps: {
         "Create a role block from the Dispatch block schema version that Dispatch's manifest names as `plan_role`'s `creatable_since`. " +
         "An earlier version that reads the block only reads a stored one. " +
         "Each `tester`, `reviewer` or `acceptance:owner` step follows the built-in `implementer`, which opens its pull request. " +
-        "If a task has no implementation step but needs a pull request, add `implementer` before its original steps and assign only preparation. " +
+        "If a task has no implementation step but needs a pull request, add `implementer` before the first step that needs it and assign only preparation. " +
         "A task with no needs or with any implementation step includes an `implementer`. Other implementation roles come before it. " +
         "A dependent task that does not need a pull request can use a custom pass/fail step without an `implementer`. " +
         "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
