@@ -1,14 +1,40 @@
 #!/usr/bin/env bash
-# collect-inputs.sh [path...]: copies files the tools read from the issue's scratch tree
+# collect-inputs.sh [path...] | --check: copies files the tools read from the issue's scratch tree
 # (INPUTS_SOURCE, default /legion/scratch/tmp/i7290, the path relative to it) into inputs/<path>, so
 # that a commit of this directory runs the frozen set with nothing else of that tree; with no path,
 # every path inputs/SOURCES names, again. inputs/SOURCES keeps one line a file, "<path> <sha256 of the
 # source when collected> <sha256 of the copy>". The two differ only for make-clag.sh, whose one
 # scratch path, the legion-remote-test.sh it runs, is made the copy beside it in inputs/.
+# An input with a committed source of record (record below, a blob of REPO_GIT) must be that file
+# byte for byte: a source that is not stops the run before anything is copied. --check copies
+# nothing and holds the inputs/ copies of those inputs to their records.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 src=${INPUTS_SOURCE:-/legion/scratch/tmp/i7290}
+repo=${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}
 list=$here/inputs/SOURCES
+declare -A record=(
+  [step2-m9/page/analyze_v29.py]=c11e6d41d419559ac4d89a9fe7386765567ae8cc:measure/c-page/analyze_v29.py
+  [step1-m9/gate-record.py]=886985ed09a43f1e7eb6687097589b39a703c658:packages/envoy/loadtest/frozen/step1/gate-record.py
+  [step1-m9/shard-of.py]=886985ed09a43f1e7eb6687097589b39a703c658:packages/envoy/loadtest/frozen/step1/shard-of.py
+)
+# of_record <file> <path>: fails, with both sha256s, where <path> has a record that <file> is not.
+of_record() {
+  local want got
+  [ -n "${record[$2]:-}" ] || return 0
+  if ! /usr/bin/git --git-dir="$repo" cat-file -e "${record[$2]}" 2> /dev/null; then
+    echo "collect-inputs.sh: $2's source of record ${record[$2]} is not in $repo" >&2
+    return 1
+  fi
+  want=$(/usr/bin/git --git-dir="$repo" cat-file blob "${record[$2]}" | sha256sum | cut -c1-64)
+  got=$(sha256sum < "$1" | cut -c1-64)
+  [ "$got" = "$want" ] || { echo "collect-inputs.sh: $1 (sha256 $got) is not $2's source of record ${record[$2]} (sha256 $want)" >&2; return 1; }
+}
+if [ "${1:-}" = --check ]; then
+  bad=0
+  for p in "${!record[@]}"; do of_record "$here/inputs/$p" "$p" || bad=1; done
+  exit "$bad"
+fi
 declare -A line=()
 if [ -f "$list" ]; then
   while read -r p rest; do line[$p]="$p $rest"; done < "$list"
@@ -19,6 +45,9 @@ paths=("$@")
 for p in "${paths[@]}"; do
   case $p in /* | *..*) echo "collect-inputs.sh: $p is not a path inside $src" >&2; exit 1 ;; esac
   [ -f "$src/$p" ] || { echo "collect-inputs.sh: no file $src/$p" >&2; exit 1; }
+  of_record "$src/$p" "$p" || exit 1
+done
+for p in "${paths[@]}"; do
   mkdir -p "$here/inputs/$(dirname "$p")"
   cp -p "$src/$p" "$here/inputs/$p.tmp"
   if [ "$p" = step2-m9/write-lag/clag/make-clag.sh ]; then

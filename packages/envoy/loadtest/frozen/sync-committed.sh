@@ -7,7 +7,8 @@
 # the tools (*.out, *.log, *.txt but in inputs/). Before it copies, it checks inputs/: each file that
 # inputs/SOURCES names has the sha256 SOURCES gives its copy, and where its source is on this pod,
 # the source still has the sha256 it had when collect-inputs.sh copied it (a changed source stops
-# the sync: run collect-inputs.sh <path> to take the change, or restore the source).
+# the sync: run collect-inputs.sh <path> to take the change, or restore the source), and each input
+# with a committed source of record is that file (collect-inputs.sh --check).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 dest=$(cd "${1:?usage: sync-committed.sh <committed dir>}" && pwd)
@@ -29,6 +30,7 @@ while read -r p was copy; do
 done < "$here/inputs/SOURCES"
 [ "$(tools "$here" | grep '^inputs/' | grep -vx 'inputs/SOURCES' | sed 's|^inputs/||')" = "$(awk '{ print $1 }' "$here/inputs/SOURCES" | LC_ALL=C sort)" ] ||
   { echo "SYNC inputs/ holds other files than SOURCES names"; bad=1; }
+bash "$here/collect-inputs.sh" --check || { echo "SYNC inputs/: an input is not its source of record"; bad=1; }
 [ "$bad" = 0 ] || { echo "sync-committed.sh: inputs/ is not as collected; nothing copied" >&2; exit 1; }
 
 tools "$here" > "$dest/.live-tools"

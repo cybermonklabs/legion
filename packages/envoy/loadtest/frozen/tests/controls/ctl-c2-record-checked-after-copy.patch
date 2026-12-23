@@ -1,0 +1,18 @@
+--- a/collect-inputs.sh
++++ b/collect-inputs.sh
+@@ -45,7 +45,6 @@
+ for p in "${paths[@]}"; do
+   case $p in /* | *..*) echo "collect-inputs.sh: $p is not a path inside $src" >&2; exit 1 ;; esac
+   [ -f "$src/$p" ] || { echo "collect-inputs.sh: no file $src/$p" >&2; exit 1; }
+-  of_record "$src/$p" "$p" || exit 1
+ done
+ for p in "${paths[@]}"; do
+   mkdir -p "$here/inputs/$(dirname "$p")"
+@@ -59,6 +58,7 @@
+     exit 1
+   fi
+   mv "$here/inputs/$p.tmp" "$here/inputs/$p"
++  of_record "$here/inputs/$p" "$p" || exit 1
+   line[$p]="$p $(sha256sum < "$src/$p" | cut -c1-64) $(sha256sum < "$here/inputs/$p" | cut -c1-64)"
+   echo "collected $p"
+ done
