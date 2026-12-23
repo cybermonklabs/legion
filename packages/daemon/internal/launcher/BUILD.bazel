@@ -160,6 +160,7 @@ go_test(
     env = {"LEGION_TEST_LAUNCHER_SHORT_SCRATCH": "1"},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
+    shards = 8,  # keep
     tags = [
         "requires-userns",
         "x86_64",
