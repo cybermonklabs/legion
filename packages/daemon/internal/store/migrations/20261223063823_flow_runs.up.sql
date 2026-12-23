@@ -2,6 +2,7 @@
 -- Way back, with all daemons sharing the database stopped, discards the recorded run history:
 --
 -- begin;
+-- drop table if exists flow_repo_renames;
 -- drop table if exists flow_pre_record_ended;
 -- drop table if exists flow_unseeded;
 -- drop table if exists flow_legacy_repos;
@@ -91,4 +92,15 @@ create trigger flow_boots_truncate_fence before truncate on flow_boots
 create trigger flow_legacy_repos_tree_fence after insert or update or delete on flow_legacy_repos
     for each row execute function legion_tree_fence('exclusive');
 create trigger flow_legacy_repos_truncate_fence before truncate on flow_legacy_repos
+    for each statement execute function legion_tree_fence();
+
+create table flow_repo_renames (
+    project text not null,
+    old_repo text not null,
+    current_repo text not null,
+    primary key (project, old_repo)
+);
+create trigger flow_repo_renames_tree_fence after insert or update or delete on flow_repo_renames
+    for each row execute function legion_tree_fence('exclusive');
+create trigger flow_repo_renames_truncate_fence before truncate on flow_repo_renames
     for each statement execute function legion_tree_fence();

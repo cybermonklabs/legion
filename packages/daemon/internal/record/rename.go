@@ -362,6 +362,12 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 // RenameFlowRepository moves project history that need not have a current issue.
 func RenameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to string) (RenameWrite, error) {
 	written := RenameWrite{Rows: make(map[RenameTable]int)}
+	// The transfer has been verified, even if a workspace keeps every candidate on the old name.
+	if _, err := tx.Exec(ctx, `insert into flow_repo_renames (project, old_repo, current_repo)
+		values ($1, lower($2), $3) on conflict (project, old_repo) do update
+		set current_repo = excluded.current_repo where flow_repo_renames.current_repo <> excluded.current_repo`, project, from, to); err != nil {
+		return RenameWrite{}, fmt.Errorf("record confirmed flow repository name for %s: %w", project, err)
+	}
 	err := renameFlowRepository(ctx, tx, project, from, to, written.Rows)
 	return written, err
 }
@@ -392,5 +398,14 @@ func renameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to stri
 		return fmt.Errorf("rename legacy flow repositories of %s: %w", project, err)
 	}
 	rows[RenameTableFlowLegacyRepos] = legacy
+	if _, err := tx.Exec(ctx, `delete from flow_repo_renames a where a.project=$1 and a.old_repo=lower($2)
+		  and not exists (select 1 from issues i where i.project=a.project
+		    and (lower(i.repo)=a.old_repo or lower(i.github_repo)=a.old_repo))
+		  and not exists (select 1 from flow_runs r where r.project=a.project
+		    and (lower(r.delivery_repo)=a.old_repo or lower(r.delivery_pr_repo)=a.old_repo))
+		  and not exists (select 1 from flow_merge_observations o where o.project=a.project and o.repo=a.old_repo)
+		  and not exists (select 1 from flow_legacy_repos l where l.project=a.project and lower(l.repo)=a.old_repo)`, project, from); err != nil {
+		return fmt.Errorf("clear unused flow repository name for %s: %w", project, err)
+	}
 	return nil
 }

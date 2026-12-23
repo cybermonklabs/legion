@@ -3,6 +3,9 @@ package record
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -45,20 +48,37 @@ func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string
 	if err != nil {
 		return nil, err
 	}
+	names, err := flowRepoNamesTx(ctx, tx, project)
+	if err != nil {
+		return nil, err
+	}
+	current := func(repo string) string {
+		if len(names) != 0 {
+			if name, ok := names[strings.ToLower(repo)]; ok {
+				return name
+			}
+		}
+		return repo
+	}
 	counts := make(map[string]FlowReading, len(repos))
 	for _, repo := range repos {
-		counts[repo] = FlowReading{Repo: repo, Reasons: unknown[repo]}
+		name := current(repo)
+		reading := counts[name]
+		reading.Repo = name
+		reading.Reasons = append(reading.Reasons, unknown[repo]...)
+		counts[name] = reading
 	}
 	for _, run := range runs {
 		if run.Repo != "" && !run.BeganAt.After(at) && (run.EndedAt == nil || run.EndedAt.After(at)) {
-			reading := counts[run.Repo]
-			reading.Repo = run.Repo
+			repo := current(run.Repo)
+			reading := counts[repo]
+			reading.Repo = repo
 			reading.InFlight++
-			counts[run.Repo] = reading
+			counts[repo] = reading
 		}
 		if run.DeliveryRepo != nil && *run.DeliveryRepo != "" && run.DeliveredAt != nil &&
 			run.DeliveredAt.After(at.Add(-FlowDeliveryWindow)) && !run.DeliveredAt.After(at) {
-			repo := *run.DeliveryRepo
+			repo := current(*run.DeliveryRepo)
 			reading := counts[repo]
 			reading.Repo = repo
 			reading.Delivered++
@@ -66,14 +86,37 @@ func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string
 		}
 	}
 	readings := make([]FlowReading, 0, len(counts))
-	for _, repo := range repos {
+	for _, repo := range slices.Sorted(maps.Keys(counts)) {
 		reading := counts[repo]
 		if reading.Reasons == nil {
 			reading.Reasons = []string{}
 		}
+		slices.Sort(reading.Reasons)
+		reading.Reasons = slices.Compact(reading.Reasons)
 		readings = append(readings, reading)
 	}
 	return readings, nil
+}
+
+func flowRepoNamesTx(ctx context.Context, tx pgx.Tx, project string) (map[string]string, error) {
+	rows, err := tx.Query(ctx, `select old_repo, current_repo from flow_repo_renames where project=$1`, project)
+	if err != nil {
+		return nil, fmt.Errorf("read confirmed flow repository names of %s: %w", project, err)
+	}
+	defer rows.Close()
+	var names map[string]string
+	for rows.Next() {
+		var old, current string
+		if err := rows.Scan(&old, &current); err != nil {
+			return nil, err
+		}
+		if names == nil {
+			names = make(map[string]string)
+		}
+		names[old] = current
+		names[strings.ToLower(current)] = current
+	}
+	return names, rows.Err()
 }
 
 func FlowRepositoriesTx(ctx context.Context, tx pgx.Tx, project string, at time.Time) ([]string, error) {

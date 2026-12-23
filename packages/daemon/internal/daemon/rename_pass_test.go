@@ -1230,7 +1230,8 @@ func TestFlowRenameKeepsHistoryWhileALiveWorkspaceKeepsTheOldName(t *testing.T) 
 			var oldRows int
 			if err := r.pool.QueryRow(t.Context(), `select
 				(select count(*) from flow_merge_observations where project=$1 and repo=$2) +
-				(select count(*) from flow_legacy_repos where project=$1 and repo=$2)`,
+				(select count(*) from flow_legacy_repos where project=$1 and repo=$2) +
+				(select count(*) from flow_repo_renames where project=$1 and old_repo=$2)`,
 				r.issue.Project, renameFrom).Scan(&oldRows); err != nil || oldRows != 0 {
 				t.Fatalf("old-spelling history after release: got %d (%v), want zero", oldRows, err)
 			}
@@ -1268,13 +1269,16 @@ func TestFlowReadingCountsKeptRunsUnderConfirmedRepositoryName(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			readings, err = r.records.FlowReadingsTx(ctx, tx, r.issue.Project, r.now, runs, nil)
+			readings, err = r.records.FlowReadingsTx(ctx, tx, r.issue.Project, r.now, runs, map[string][]string{
+				renameFrom: {"merges-before-record", "reconcile-owed"},
+				renameTo:   {"reconcile-owed", "repository-change-pending"},
+			})
 			return err
 		})
 		return readings
 	}
-	wantOld := record.FlowReading{Repo: renameFrom, InFlight: 1, Delivered: 1, Reasons: []string{}}
-	wantCurrent := record.FlowReading{Repo: renameTo, Reasons: []string{}}
+	wantOld := record.FlowReading{Repo: renameFrom, InFlight: 1, Delivered: 1, Reasons: []string{"merges-before-record", "reconcile-owed"}}
+	wantCurrent := record.FlowReading{Repo: renameTo, Reasons: []string{"reconcile-owed", "repository-change-pending"}}
 	if got := read(); !reflect.DeepEqual(got, []record.FlowReading{wantCurrent, wantOld}) {
 		t.Fatalf("before confirmation: got readings %+v, want separate readings on both spellings", got)
 	}
@@ -1286,6 +1290,7 @@ func TestFlowReadingCountsKeptRunsUnderConfirmedRepositoryName(t *testing.T) {
 		t.Fatalf("live workspace: got stored names %v, want names on %s", names, renameFrom)
 	}
 	wantCurrent.InFlight, wantCurrent.Delivered = 1, 1
+	wantCurrent.Reasons = []string{"merges-before-record", "reconcile-owed", "repository-change-pending"}
 	if got := read(); !reflect.DeepEqual(got, []record.FlowReading{wantCurrent}) {
 		t.Fatalf("after confirmation: got readings %+v, want %+v only", got, wantCurrent)
 	}
