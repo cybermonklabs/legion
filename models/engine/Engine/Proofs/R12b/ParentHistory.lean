@@ -1583,4 +1583,75 @@ private theorem parentDispatchBase {merge faulty n action next}
 
 #print axioms parentDispatchBase
 
+private theorem parentTailActiveLedger (merge : OpaqueMerge.State) (faulty : Bool) (n i : Nat) :
+    ∃ mode, ((parentTailPoint merge faulty n).native.drain.ledger
+      (parentTailPoint merge faulty n).fleet i).phase = .active mode := by
+  let s := parentTailPoint merge faulty n
+  change ∃ mode, (s.native.drain.ledger s.fleet i).phase = .active mode
+  have noControl : s.native.drain.control i = none := by cases faulty <;> rfl
+  unfold NativeDrain.State.ledger
+  rw [noControl]
+  cases (NativeDrain.world s.fleet).dispatch.issues i <;> exact ⟨_, rfl⟩
+
+private theorem parentTailNoDrain {merge faulty n i from into}
+    (draining : ((parentTailPoint merge faulty n).native.drain.ledger
+      (parentTailPoint merge faulty n).fleet i).phase = .draining from into) : False := by
+  obtain ⟨mode, active⟩ := parentTailActiveLedger merge faulty n i
+  cases active.symm.trans draining
+
+private theorem parentTailScopedQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) (e : RuleRunner.Event) :
+    ¬ scopedDispatchSelected (parentTailPoint merge faulty n) e := by
+  rintro (⟨i, epoch, addr, source, ⟨a, b, phase⟩, _⟩ | ⟨i, epoch, source, attached, _⟩ |
+    ⟨i, epoch, dutyId, disp, _, record⟩ | ⟨id, decision, rejected, _⟩ |
+    ⟨i, attempt, source, successor, _, cancellation⟩)
+  · exact parentTailNoDrain phase
+  · cases faulty <;> cases attached
+  · obtain ⟨_, _, _, _, target, phase, _⟩ := record
+    exact parentTailNoDrain phase
+  · obtain ⟨_, _, known, _⟩ := rejected.1
+    cases faulty <;> cases known
+  · obtain ⟨_, ⟨a, b, phase⟩⟩ := cancellation.1
+    exact parentTailNoDrain phase
+
+private theorem parentTailRecordedReply {merge faulty n req}
+    (nonWork : ∀ id, req ≠ .work id)
+    (recorded : RuleRunner.RequestRecorded (parentTailPoint merge faulty n) req) :
+    (parentTailMail faulty).reply req ≠ none := by
+  cases req with
+  | work id => exact (nonWork id rfl).elim
+  | grant id =>
+    by_cases same : id = 3
+    · subst id; cases faulty <;> intro missing <;> cases missing
+    · have noRecord : (fleet (parentTailPoint merge faulty n)).grants id = none := by
+        cases faulty <;> change put (fun _ => (none : Option Admission.Reservation)) 3 (some _) id = none <;>
+          simp [put, same]
+      exact (recorded noRecord).elim
+  | terminal id => cases faulty <;> exact (recorded rfl).elim
+  | parent childDuty =>
+    cases faulty
+    · by_cases same : childDuty = duty
+      · subst childDuty; intro missing; cases missing
+      · have noRecord : (fleet (parentTailPoint merge false n)).engine.pending childDuty = none := by
+          change put (fun _ => (none : Option ParentDuty)) duty (some ⟨1, 2⟩) childDuty = none
+          simp [put, same]
+        exact (recorded noRecord).elim
+    · exact (recorded rfl).elim
+
+private theorem parentTailSenderQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat)
+    {p action next} (step : RuleRunner.SenderStep (parentTailPoint merge faulty n) (parentTailMail faulty) p action next) :
+    ¬ senderSelected action := by
+  intro selected
+  cases step <;> try cases selected
+  case offer => exact parentTailRecordedReply (by assumption) (by assumption) (by assumption)
+  case receive => exact parentTailRecordedReply (by assumption) (by assumption) (by assumption)
+  case retry => exact parentTailRecordedReply (by assumption) (by assumption) (by assumption)
+  case arrive =>
+    expose_names
+    have empty : (parentTailMail faulty).offered req = none := by
+      cases faulty <;> simp [parentTailMail, parentReceived, CloseMail.received, put, CloseMail.arrived, CloseMail.offered]
+    cases empty.symm.trans offered
+
+#print axioms parentTailScopedQuiet
+#print axioms parentTailSenderQuiet
+
 end Engine.V7.Proofs.R12b.ParentTrace

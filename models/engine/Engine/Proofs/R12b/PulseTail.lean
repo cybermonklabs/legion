@@ -31,7 +31,11 @@ def pulseTailWithOwner {rules : Rules} (s : RuleRunner.State) (sender : RuleRunn
       exact ticks (n / 2)
 
 abbrev pulseTail {rules : Rules} (s : RuleRunner.State) (sender : RuleRunner.SenderState)
-    (begin : Nat) (pulse : RuleRunner.Event) (takes ticks) : Runner rules :=
+    (begin : Nat) (pulse : RuleRunner.Event)
+    (takes : ∀ n, ComposedStep rules (atClock s (begin + n)) sender .daemon pulse none
+      (atClock s (begin + n)) sender)
+    (ticks : ∀ n, ComposedStep rules (atClock s (begin + n)) sender .daemon (.fleet .tick) none
+      (atClock s (begin + n + 1)) sender) : Runner rules :=
   pulseTailWithOwner s sender begin .daemon pulse takes ticks
 
 theorem pulseTailWithOwnerScheduled {rules : Rules} (s : RuleRunner.State) (sender : RuleRunner.SenderState)
