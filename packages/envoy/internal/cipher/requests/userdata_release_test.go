@@ -34,7 +34,6 @@ func TestAUserDataReleaseMintsForTheSessionsPerson(t *testing.T) {
 		return secrets.Minted{Value: "token-of-" + req.Person}, nil
 	}}
 
-	// The other person's machine login carries their address as they signed in, in mixed case.
 	otherSession, otherKey := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new("Alice@Example.com"), nil)
 	for _, who := range []struct {
 		name, enrollment, person string

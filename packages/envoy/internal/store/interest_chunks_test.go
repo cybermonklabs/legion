@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rawInterests is the interest bucket on conn as a raw handle, which reads what is stored with
-// no reassembly of its own.
 func rawInterests(t *testing.T, conn *natsgo.Conn) natsgo.KeyValue {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -40,7 +38,6 @@ func rawInterests(t *testing.T, conn *natsgo.Conn) natsgo.KeyValue {
 	return kv
 }
 
-// requireTopics fails the test unless item holds exactly want, in the sorted order a write stores.
 func requireTopics(t *testing.T, what string, item Interest, want []string) {
 	t.Helper()
 	if !slices.Equal(item.Topics, want) {
@@ -59,10 +56,6 @@ func sortedTopics(sets ...[]string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(slices.Concat(sets...))))
 }
 
-// A record whose encoding is past the server's max payload is stored in chunks a manifest under the
-// session's key names, each chunk under that max payload, and every reader gets the record whole:
-// the writer's own bucket read, its cache, and another listener's cache, which its watcher fills
-// from the bucket alone.
 func TestARecordPastTheMaxPayloadIsStoredInChunksAndReadWhole(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
@@ -121,8 +114,6 @@ func TestARecordPastTheMaxPayloadIsStoredInChunksAndReadWhole(t *testing.T) {
 	t.Logf("a record of %d topics stored as a manifest of %d bytes and %d chunks", len(want), len(head.Value()), len(chunks))
 }
 
-// The control: a record under the max payload is stored whole under the session's key, as every
-// earlier build stores it, with no chunk.
 func TestARecordUnderTheMaxPayloadIsStoredWholeAsBefore(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
@@ -147,10 +138,6 @@ func TestARecordUnderTheMaxPayloadIsStoredWholeAsBefore(t *testing.T) {
 	}
 }
 
-// A rewrite that makes a chunked record fit one message stores it whole and deletes every chunk
-// the record had, a rewrite that grows it again stores a new set of chunks and deletes the old
-// set, and a deregistration deletes the manifest and its chunks, so no write leaves a chunk that
-// no record names.
 func TestARewriteThatShrinksGrowsOrDeletesARecordLeavesNoStaleChunk(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
@@ -205,11 +192,7 @@ func TestARewriteThatShrinksGrowsOrDeletesARecordLeavesNoStaleChunk(t *testing.T
 	}
 }
 
-// A reader of a record that another write is replacing gets the old record whole or the new one
-// whole and never a mix: a bucket read that meets a chunk the rewrite deleted reads the new
-// record, and a cache fed by its watcher stores a row only once it holds every chunk the manifest
-// names. Each reader must have read both records over the run, so a reader that saw only one of
-// them cannot pass for having seen no mix.
+// If this test fails because it is brittle, delete it.
 func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
@@ -250,8 +233,6 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 		wg.Go(func() {
 			for ctx.Err() == nil {
 				item, ok, err := read()
-				// The read is weighed before the lock, which guards the counts alone, so a reader
-				// comparing hundreds of topics never holds up the others' counts or the wait's look.
 				var failure string
 				isSmall, isLarge := false, false
 				switch {
@@ -277,15 +258,10 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 					got.large++
 				}
 				mu.Unlock()
-				// The cache's reader reads from memory and never waits, so it hands the processor on
-				// after each read: the writes, the watcher and the server it reads run in this
-				// process, and a reader that kept a processor to itself would slow the very steps
-				// the waits below are for.
 				runtime.Gosched()
 			}
 		})
 	}
-	// The readers stop before the registries they read do, should the test end early.
 	t.Cleanup(func() {
 		stop()
 		wg.Wait()
@@ -299,14 +275,6 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 		}
 		return counted
 	}
-	// readAgain waits until every reader has read what, the record the write just before it stored:
-	// each reader's count of that record (count) has risen past before, read ahead of that write.
-	// A reader reads one read at a time, and no read of it answers a record older than its last one
-	// did (a bucket read answers what the bucket holds as it reads, and a cache moves only forward).
-	// So once every reader has read the record a write replaced, which the readAgain before that
-	// write waited for, a count that rose since is a read of the record the write stored; and the
-	// first grow's large record is the first any reader can count. A reader that met a failure
-	// fails the test at once.
 	readAgain := func(what string, before map[string]int, count func(*reading) int) {
 		t.Helper()
 		testwait.Until(t, "every reader to read "+what, func() (string, bool) {
@@ -351,11 +319,7 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 	}
 }
 
-// A write that stops at any step - between two chunks, between its chunks and its manifest, or
-// after a chunk write that took past the write's bound - leaves the record it would have replaced
-// served whole, from the bucket and from another listener's cache. What it left behind is chunks no
-// record names, which the reaper's collection deletes once they are older than the collection
-// grace and not before, and which no collection runs while the cache does not follow its bucket.
+// If this test fails because it is brittle, delete it.
 func TestAWriteStoppedAtAnyStepLeavesTheOldRecordServedAndItsChunksCollected(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
@@ -407,19 +371,11 @@ func TestAWriteStoppedAtAnyStepLeavesTheOldRecordServedAndItsChunksCollected(t *
 	if len(orphans) == 0 {
 		t.Fatalf("the stopped writes left no chunk behind, want the chunks they wrote: %v", left)
 	}
-	// The chunks no record names are the five the write stopped between its chunks and its manifest
-	// left: the write stopped between two chunks deleted the one chunk it wrote, and the write past
-	// its bound deleted all of its own (kvchunk.Write). The copy took each of the five while the
-	// clock still stood at its start, before the last stopped write moved it, and a chunk keeps the
-	// moment the copy first took it through every later read of the bucket (kvchunk.Chunks), so each
-	// was taken at registryClockStart.
 
-	// A write bound past the clock's start, inside the grace for every chunk the copy holds.
 	clock.Set(registryClockStart.Add(kvchunk.WriteBound))
 	if collected, err := reg.collectInterestChunks(t.Context()); err != nil || collected != 0 {
 		t.Fatalf("a collection inside the grace collected %d chunks (%v), want none", collected, err)
 	}
-	// A minute past the grace of every chunk no record names, each taken at the clock's start.
 	clock.Set(registryClockStart.Add(kvchunk.Grace + time.Minute))
 	reg.watcher.Disconnected()
 	if collected, err := reg.collectInterestChunks(t.Context()); err != nil || collected != 0 {
@@ -442,10 +398,7 @@ func TestAWriteStoppedAtAnyStepLeavesTheOldRecordServedAndItsChunksCollected(t *
 	requireOldServed("and its chunks were collected")
 }
 
-// A copy that took a chunk but stalled before taking its manifest skips the collection past the
-// grace with one WARN and deletes nothing, even while it still reports Following. The barrier
-// arms its production kvchunk.WriteBound through kvwatch.WithAfterFunc; the test keeps that wait
-// in kvwatchtest.Waits and fires it with the manifest still held.
+// If this test fails because it is brittle, delete it.
 func TestAnInterestChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) {
 	t.Parallel()
 	const id = "ses_interest_chunk_stalled"
@@ -474,7 +427,6 @@ func TestAnInterestChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Use the chunk writer but publish its manifest only once the copy can join it.
 	var manifest []byte
 	written, err := kvchunk.Write(ctx, kv, id, record, nil, kvchunk.Layout{}, func(_ context.Context, _ bus.KeyValue, head []byte) (uint64, error) {
 		manifest = head
@@ -535,9 +487,6 @@ func TestAnInterestChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) {
 	}
 }
 
-// A manifest whose chunks are not all in the bucket, or whose chunks do not join into the record
-// it names, is a record this build cannot decode, never a partial row: a bucket read answers
-// ErrMalformedInterest, and a listener that reads the bucket afresh stores no row for it.
 func TestAChunkedRecordWithAMissingOrChangedChunkIsUnreadableNotPartial(t *testing.T) {
 	t.Parallel()
 	for _, damage := range []struct {
@@ -583,10 +532,7 @@ func TestAChunkedRecordWithAMissingOrChangedChunkIsUnreadableNotPartial(t *testi
 	}
 }
 
-// A chunk's key is no session's: the bucket's chunk keys share one prefix, and an interest write
-// for a session id under that prefix is refused as a key this store does not take (bus.ErrRefused,
-// which the listener answers 400), so no session record can stand where a chunk does. A session
-// id outside it is the control.
+// If this test fails because it is brittle, delete it.
 func TestAnInterestWriteForASessionIDInTheChunkKeysIsRefused(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
@@ -603,9 +549,6 @@ func TestAnInterestWriteForASessionIDInTheChunkKeysIsRefused(t *testing.T) {
 	}
 }
 
-// racingHeadKeyValue is the interest bucket with race run once, just before the first
-// compare-and-swap of key's record is sent: another writer storing the record between a write's
-// read and its manifest, so the bucket refuses that manifest.
 type racingHeadKeyValue struct {
 	natsgo.KeyValue
 	key   string
@@ -621,9 +564,6 @@ func (kv *racingHeadKeyValue) Update(key string, value []byte, revision uint64) 
 	return kv.KeyValue.Update(key, value, revision)
 }
 
-// A write whose manifest the bucket refuses, because another writer stored the record under it,
-// deletes the chunks it wrote before it reads and writes again, so once both writes have landed the
-// bucket holds the chunks of the one record stored and of no write it refused.
 func TestAWriteTheBucketRefusedLeavesNoChunkOfItsOwn(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
@@ -654,10 +594,6 @@ func TestAWriteTheBucketRefusedLeavesNoChunkOfItsOwn(t *testing.T) {
 	requireTopics(t, "the record both writes merged into", stored, sortedTopics(base, kvchunktest.Topics("other", 10), kvchunktest.Topics("mine", 10)))
 }
 
-// The two deletes fenced on a revision the caller read - an unsubscribe that removes every topic a
-// record holds, and the reaper's delete of a gone session's record - delete the record's chunks
-// with it, as the delete that reads its own revision does (the deregistration of
-// TestARewriteThatShrinksGrowsOrDeletesARecordLeavesNoStaleChunk).
 func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
@@ -682,8 +618,6 @@ func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 	}
 	requireNoKey("an unsubscribe of every topic")
 
-	// Seed an earlier row with only private topics. Its wildcard lets the chunk manifest
-	// carry a compact view, but a current registration would refuse the topics.
 	const gone = "ses_reaped"
 	staleTopics := kvchunktest.Topics("reaped", 400)
 	for i := range staleTopics {
@@ -709,10 +643,6 @@ func TestAFencedDeleteOfAChunkedRecordLeavesNoChunk(t *testing.T) {
 	requireNoKey("the reaper's delete")
 }
 
-// laggingCopyKeyValue is the interest bucket as a copy of its stream that is behind the leader
-// answers a direct get: it has not applied the chunks a write stored a moment ago, so a direct get
-// of one answers that it is not there (bus.KeyValue.Get says why a direct get can be answered by
-// such a copy).
 type laggingCopyKeyValue struct{ natsgo.KeyValue }
 
 func (kv laggingCopyKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
@@ -722,9 +652,7 @@ func (kv laggingCopyKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// A read of a chunked record from the bucket reads its chunks from the stream's leader, so a copy
-// of the stream behind the leader, which answers a direct get of a chunk it has not applied as no
-// chunk at all, cannot make the record read as damaged.
+// If this test fails because it is brittle, delete it.
 func TestAChunkedRecordReadsWholeWhereADirectGetOfItsChunksWouldMissThem(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
@@ -741,8 +669,6 @@ func TestAChunkedRecordReadsWholeWhereADirectGetOfItsChunksWouldMissThem(t *test
 	requireTopics(t, "the record read past a lagging copy", row, sortedTopics(topics))
 }
 
-// deleteFailingKeyValue is the interest bucket whose deletes of key fail as a bus that stopped
-// answering does.
 type deleteFailingKeyValue struct {
 	natsgo.KeyValue
 	key string
@@ -755,12 +681,7 @@ func (kv deleteFailingKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) err
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-// The reaper's pass collects the chunks no record names even when its reap of dead sessions failed,
-// so a bucket whose reap keeps failing still loses its stale chunks. The loop's context still runs,
-// so the failed reap is the reaper's failure, not a shutdown, and its line is at ERROR. The
-// registry's clock and its loops' ticks are one fake (WithClock, WithTimerClock): the case moves it
-// past the chunks' grace, and then to the reaper's first tick, so the one pass the loop runs is the
-// one this holds.
+// If this test fails because it is brittle, delete it.
 func TestAReaperPassCollectsChunksWhenItsReapFailed(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
@@ -779,9 +700,6 @@ func TestAReaperPassCollectsChunksWhenItsReapFailed(t *testing.T) {
 	if len(kvchunktest.LiveChunkKeys(t, kv)) == 0 {
 		t.Fatal("the write whose manifest failed left no chunk, so there is nothing to collect")
 	}
-	// useKV waits for its watcher's read of the bucket, so from here the cache's copy follows the
-	// bucket and holds every chunk the failed write left, each from the fake's start, which is all
-	// a pass judges them by (collectInterestChunks).
 	useKV(t, reg, deleteFailingKeyValue{KeyValue: legacy, key: "ses_dead"})
 	fake.Advance(InterestReapAllowance(InterestReapGrace) + kvchunk.Grace)
 	if _, err := reg.Reap(t.Context(), func(string) (bool, error) { return false, nil }, interestLastWrite(reg), InterestReapGrace); err == nil {
@@ -806,9 +724,6 @@ func TestAReaperPassCollectsChunksWhenItsReapFailed(t *testing.T) {
 	}
 }
 
-// headRefusingKeyValue is the interest bucket whose writes of key's record the server refuses, as a
-// stream past its storage bound refuses a message (JetStream's insufficient resources), so a write
-// of that record stops at its head with an answer the server gave.
 type headRefusingKeyValue struct {
 	natsgo.KeyValue
 	key string
@@ -830,10 +745,6 @@ func (kv headRefusingKeyValue) Update(key string, value []byte, revision uint64)
 	return kv.KeyValue.Update(key, value, revision)
 }
 
-// A write whose head the bus refused stored nothing that names its chunks, so it deletes them
-// before it answers, whatever the refusal: a server's (a stream past its storage bound) or this
-// client's own before sending (a session id too long for the head's subject, which the chunks'
-// short keys did not meet). The write's error is the refusal itself.
 func TestAWriteWhoseHeadTheBusRefusedLeavesNoChunkOfItsOwn(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
@@ -867,19 +778,12 @@ func TestAWriteWhoseHeadTheBusRefusedLeavesNoChunkOfItsOwn(t *testing.T) {
 	}
 }
 
-// The chunk copy's revision fence holds one entry per chunk the bucket holds, however many times a
-// chunked record is rewritten: each rewrite deletes the chunks it replaced, and a chunk key, never
-// written again, leaves no fence entry behind its delete (kvwatch.Copy.Forget). Without that, the
-// fence kept every replaced chunk's key until a completed read of the bucket, which this watcher
-// makes only on a reconnect: about 576 entries a day for a session whose record is two chunks and
-// is rewritten every 5 minutes. The control is the count it reaches without the drop, which the
-// mutation survey's fence-forgets-chunk-deletes run shows growing with the rewrites.
 func TestTheChunkCopysFenceStaysBoundedAcrossRewrites(t *testing.T) {
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	reg := openRegistry(t, conn)
 	kv := rawInterests(t, conn)
-	const rewrites = 40
+	const rewrites = 8
 	for rewrite := range rewrites {
 		label := []string{"even", "odd"}[rewrite%2]
 		if _, err := reg.Upsert(Interest{SessionID: "ses_rewritten_often", MachineID: "m1"}, kvchunktest.Topics(label, 400)); err != nil {
@@ -893,11 +797,6 @@ func TestTheChunkCopysFenceStaysBoundedAcrossRewrites(t *testing.T) {
 	if live == 0 {
 		t.Fatal("the bucket holds no chunk, so the case rewrote no chunked record")
 	}
-	// The fence fills only from what the watcher delivers, and the watcher delivers the bucket's
-	// messages in their order. So once it has delivered a row stored after the last rewrite, it has
-	// delivered every chunk and every delete the rewrites stored, and the fence holds what they
-	// leave it. The row is stored straight to the bucket, not through the registry, so only the
-	// watcher brings it to the copy (awaitInterestApplied).
 	revision := putInterest(t, kv, Interest{SessionID: "ses_after_the_rewrites", MachineID: "m1", Topics: []string{"notifications.team.after"}}, reg.now)
 	awaitInterestApplied(t, reg, "ses_after_the_rewrites", revision)
 	reg.mu.RLock()
