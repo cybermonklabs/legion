@@ -99,3 +99,23 @@ func EngineLaunchWasRetired(ctx context.Context, tx pgx.Tx, token, session strin
 		  and a.run_epoch < i.run_epoch)`, token, generation, session).Scan(&ended)
 	return ended, err
 }
+
+func SaveA1BacklogCursor(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
+	_, err := tx.Exec(ctx, `update plan_tasks p set backlog_cursor = jsonb_build_object(
+			'state', state, 'stopped_reason', stopped_reason, 'hold_reason', hold_reason,
+			'hold_origin_unknown', hold_origin_unknown)
+		where p.issue = $1 and p.generation = $2 and p.backlog_cursor is null
+		  and exists (select 1 from engine_issues e where e.issue_key = p.issue and e.mode = 'a1')`, issue, generation)
+	return err
+}
+
+func RestoreA1BacklogCursor(ctx context.Context, tx pgx.Tx, issue string, oldGeneration, generation uint64) error {
+	_, err := tx.Exec(ctx, `update plan_tasks next set state = previous.backlog_cursor->>'state',
+			stopped_reason = previous.backlog_cursor->>'stopped_reason', hold_reason = previous.backlog_cursor->>'hold_reason',
+			hold_origin_unknown = (previous.backlog_cursor->>'hold_origin_unknown')::boolean
+		from plan_tasks previous
+		where next.issue = $1 and next.generation = $3
+		  and previous.issue = next.issue and previous.generation = $2 and previous.task = next.task
+		  and previous.backlog_cursor is not null`, issue, oldGeneration, generation)
+	return err
+}

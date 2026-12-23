@@ -543,6 +543,11 @@ func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.
 // of which task moves last. The last move reads that state from every task as the moves leave
 // them (moveTask): to's own once each task is done or left.
 func (e *Engine) endTasks(ctx context.Context, tx pgx.Tx, issue *record.Issue, to phase.Phase, status string) error {
+	if status == "backlog" && to == phase.Done && claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if err := record.SaveA1BacklogCursor(ctx, tx, issue.Key, issue.Generation); err != nil {
+			return fmt.Errorf("save the open A1 steps of %s: %w", issue.Key, err)
+		}
+	}
 	scopes, err := e.scopes(ctx, tx, *issue)
 	if err != nil {
 		return err

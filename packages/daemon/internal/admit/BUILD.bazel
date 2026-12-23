@@ -98,6 +98,7 @@ go_test(
         "design_gate_review_test.go",
         "dispatch_shape_test.go",
         "entry_run_test.go",
+        "epoch_return_test.go",
         "every_claim_walk_test.go",
         "experiment_test.go",
         "fact_pass_test.go",
