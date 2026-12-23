@@ -298,7 +298,7 @@ private theorem startCutPhase (merge : OpaqueMerge.State) (bad : Bool) :
         · simp [same] at author
       subst id; subst i
       cases bad <;> cases Option.some.inj queued <;>
-        exact ⟨rfl, rfl, grantedRow, rowAt, ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩⟩
+        exact ⟨rfl, rfl, grantedRow, rowAt, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
     · rintro _ ⟨kind, _⟩ impossible
       cases kind <;> cases impossible
   have native : (policy bad).permitsNativeFleet s (.start nextKey 4) t.fleet := by

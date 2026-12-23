@@ -258,7 +258,7 @@ private theorem workerIntentStep (merge : OpaqueMerge.State) :
         · simp [same] at authorized
       subst id; subst i
       cases Option.some.inj queued
-      exact ⟨rfl, rfl, row, rfl, ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩⟩
+      exact ⟨rfl, rfl, row, rfl, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
     · rintro _ ⟨kind, _⟩ impossible
       cases kind <;> cases impossible
   exact .fleet s (.native worker) (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl)
@@ -281,7 +281,7 @@ private theorem workerSendStep (merge : OpaqueMerge.State) :
         by_cases atIssue : i = 0
         · subst i
           cases Option.some.inj queued
-          exact ⟨rfl, rfl, row, rfl, ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩⟩
+          exact ⟨rfl, rfl, row, rfl, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
         · change (match (s.native.drain.rows i).effects (.start, 4) with
             | none => none
             | some intent => if 0 = i ∧ t.fleet.sent 4 = some () then
@@ -302,7 +302,7 @@ private theorem workerSendStep (merge : OpaqueMerge.State) :
       refine ⟨?_, fun _ => rfl⟩
       intro effect found
       cases Option.some.inj found
-      exact ⟨row, rfl, Or.inl ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+      exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
   have native : Original.permitsNativeFleet s (.send 4) t.fleet := by
     refine ⟨trivial, trivial, fun attempt found => ?_⟩
     cases Option.some.inj found
@@ -360,7 +360,7 @@ theorem configuredFirstWorkerReady (merge : OpaqueMerge.State) :
       refine ⟨?_, fun _ => rfl⟩
       intro effect queued
       cases Option.some.inj queued
-      exact ⟨row, rfl, Or.inl ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+      exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
   refine ⟨.ingress _ _ rfl, ?_, rfl⟩
   exact .acceptReady s 4 workerClock (workerReadyWorld s) rfl ⟨rfl, rfl, rfl⟩ rfl
     ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, Or.inr (RuleRunner.Rules.permitsEpochZero _ _ _ rfl)⟩
@@ -420,7 +420,7 @@ private theorem workerReportAuthored (merge : OpaqueMerge.State) :
         exact (of_decide_eq_true guard).symm
       subst i
       cases Option.some.inj queued
-      exact ⟨rfl, rfl, row, rfl, ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩⟩
+      exact ⟨rfl, rfl, row, rfl, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
     · rintro _ ⟨kind, _⟩ impossible
       cases kind <;> cases impossible
   exact .fleet s (.native (.base _ _ _ _ step trivial trivial))
@@ -554,7 +554,7 @@ private theorem acceptUnauthorizedReport (merge : OpaqueMerge.State) :
       refine ⟨?_, fun _ => rfl⟩
       intro effect queued
       cases Option.some.inj queued
-      exact ⟨row, rfl, Or.inl ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+      exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
   exact .fleet s faulty (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
 
 /-- The same request is queued while its author can still report. The
