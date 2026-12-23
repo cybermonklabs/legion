@@ -1105,11 +1105,13 @@ func (c *actorRowCase) seedCallBearer(method, path string, body any, token strin
 
 // mintNoScopeToken mints a personal agent token that holds no scope: a credential that acts for
 // the person and proves no session, yet holds no person scope, as the no-person-credential branch
-// of a node write takes it. A node such a token writes has that person as its author.
+// of a node write takes it. A node such a token writes has that person as its author. Its expiry is
+// noted as a fixture token's (noteTokenExpiry), since each answer to a request it carries names it.
 func (c *actorRowCase) mintNoScopeToken() string {
 	c.t.Helper()
+	name := "actor row " + c.tag
 	ans := c.seedCall(http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
-		"name":   "actor row " + c.tag,
+		"name":   name,
 		"scopes": []string{},
 	}, credPersonCookie, http.StatusOK, http.StatusCreated)
 	var out struct {
@@ -1118,6 +1120,7 @@ func (c *actorRowCase) mintNoScopeToken() string {
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.Token == "" {
 		c.t.Fatalf("decode minted token on %s: err=%v", c.stack.Role, err)
 	}
+	c.stack.noteTokenExpiry(c.t, name, out.Token)
 	return out.Token
 }
 
