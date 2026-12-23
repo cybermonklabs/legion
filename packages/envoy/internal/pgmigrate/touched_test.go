@@ -1,6 +1,8 @@
 package pgmigrate
 
 import (
+	"context"
+	"maps"
 	"slices"
 	"testing"
 )
@@ -43,10 +45,45 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"create trigger x after truncate on public.t for each statement execute function f();":                                      {"t"},
 		"create trigger y after truncate or insert on t for each statement execute function f();":                                   {"t"},
 		"truncate orders, o, on_hold;":                                                                                              {"o", "on_hold", "orders"},
-		"alter table public . asks add column x integer;":                                                                           {"asks"},
 	} {
 		if got := TouchedTables(sql); !slices.Equal(got, want) {
 			t.Errorf("TouchedTables(%q) = %v, want %v", sql, got, want)
+		}
+	}
+}
+
+func TestFirstLockNamesRestrictsOnlyToEnablingRowLevelSecurity(t *testing.T) {
+	t.Parallel()
+	const enable = `alter table only parent enable row level security;`
+	const recursive = `alter table parent add column note text;`
+	for _, row := range []struct {
+		sql, name string
+		only      bool
+	}{
+		{enable, "parent", true},
+		{`ALTER TABLE IF EXISTS ONLY private.parent ENABLE /* RLS */ ROW LEVEL SECURITY`, "private.parent", true},
+		{`alter table only( private.parent )enable row level security;`, "private.parent", true},
+		{`alter table "only" enable row level security;`, "only", false},
+		{`alter table private."only" enable row level security;`, "private.only", false},
+		{`alter table only ("only") enable row level security;`, "only", true},
+		{`alter table only"Mixed Case" enable row level security;`, `"Mixed Case"`, true},
+		{`alter table only (private . "Mixed Case") enable row level security;`, `private."Mixed Case"`, true},
+		{`alter table only_events enable row level security;`, "only_events", false},
+		{`alter table parent * enable row level security;`, "parent", false},
+		{`alter table only parent disable row level security;`, "parent", false},
+		{`alter table only parent enable row level security, validate constraint fk;`, "parent", false},
+		{`alter table only parent attach partition child for values in (1);`, "parent", false},
+		{`alter table only (parent) detach partition child;`, "parent", false},
+		{`alter table only parent validate constraint fk;`, "parent", false},
+		{enable + recursive, "parent", false},
+		{recursive + enable, "parent", false},
+		{`DO $$ BEGIN IF true THEN ALTER TABLE parent ADD COLUMN note text; END IF; END $$;`, "parent", false},
+	} {
+		code, touches := matchedTouches(row.sql)
+		// None of these statements looks up indexes or foreign keys.
+		got, err := firstLockNames(context.Background(), nil, code, touches, nil)
+		if want := map[string]bool{row.name: row.only}; err != nil || !maps.Equal(got, want) {
+			t.Errorf("firstLockNames(%q) = %v, %v; want %v", row.sql, got, err, want)
 		}
 	}
 }

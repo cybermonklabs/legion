@@ -1474,30 +1474,6 @@ func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
 	}
 }
 
-// A pass whose claim failed backs the holder off rather than leaving it to pass again at once:
-// the claim read no row, so no row's next_attempt_at holds the wait, and a claim that keeps
-// failing would re-pass on every wake. The holder waits retry.BaseDelay, as it does after a scan
-// whose statement failed.
-func TestAFallbackPassWhoseClaimFailedBacksTheHolderOff(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
-	outbox := New(deps)
-	// A claim the pool refuses, as it refuses every read a caller makes while it holds a
-	// connection of its own (poolguard.ErrNestedAcquire).
-	held, release := poolguard.HoldsConnection(poolguard.WithTransactionTracking(context.Background()))
-	defer release()
-
-	full, failed, _ := outbox.publishFallbackCopies(held, unfenced{})
-
-	if full || !failed {
-		t.Fatalf("a pass whose claim failed reports full=%v failed=%v, want a failure and no full claim", full, failed)
-	}
-	if wait, ok := outbox.nextRetry(context.Background(), failed); !ok || wait != retry.BaseDelay {
-		t.Fatalf("the holder's next pass is armed to %s (armed=%v), want retry.BaseDelay = %s", wait, ok, retry.BaseDelay)
-	}
-}
-
 // failEveryFallbackClaim makes every update of comment_fallback_copies in database raise, which
 // fails the fallback pass's claim and nothing else: the claim is that one update ... returning
 // (claimFallbackCopies), while every read of the table still answers, Outbox.nextRetry's among

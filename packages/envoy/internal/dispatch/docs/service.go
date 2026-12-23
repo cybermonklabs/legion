@@ -252,7 +252,6 @@ type Service struct {
 	preloads                    sync.Map
 	schemaAdmissions            schemaAdmissions
 	schemaRechecks              schemaRecheckCounts
-	schemaRecheckWindow         time.Duration
 	renderings                  sync.Map
 	renderPaths                 renderPathCounts
 	commitHooks                 commitHooks

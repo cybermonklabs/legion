@@ -16,7 +16,6 @@ packages/daemon/cmd/legion/gh_relay_fixture_test.go 1 pending
 packages/daemon/cmd/legion/gh_relay_keys_test.go 2 pending
 packages/daemon/cmd/legion/merge_history_report_candidates_test.go 1 pending
 packages/daemon/cmd/legion/state_read_budget_test.go 1 pending
-packages/daemon/internal/admit/owed_pass_test.go 1 pending
 packages/daemon/internal/answer/peer_test.go 3 pending
 packages/daemon/internal/answer/restart_test.go 1 pending
 packages/daemon/internal/appauth/tokencommand_test.go 1 pending
