@@ -140,13 +140,17 @@ private theorem uncheckedDrain (merge : OpaqueMerge.State) :
           Option.some.inj queued
         subst effect
         exact ⟨rfl, rfl, fencedRow, rfl, Or.inr ⟨intent, rfl, rfl, stale⟩⟩
-      · change (match (s.native.drain.rows i).effects (.start, 3) with
-          | some entry => if (0 : IssueId) = i ∧ (sent merge).sent 3 = some () then
-              some { entry with kind := .executionGrant } else none
-          | none => none) = some effect at queued
-        split at queued
-        · simp [Ne.symm atIssue] at queued
-        · cases queued
+      · unfold NativeDrain.captureQueue at queued
+        rw [ite_eq_left (rfl : (3 : Nat) = 3)] at queued
+        have found : (NativeDrain.world (fenced merge).fleet).daemon.attempts 3 = some attempt := rfl
+        rw [found] at queued
+        generalize entry : ((fenced merge).native.drain.rows i).effects (.start, 3) = stored at queued
+        cases stored with
+        | none => cases queued
+        | some record =>
+          change (if (0 : IssueId) = i ∧ (sent merge).sent 3 = some () then
+            some { record with kind := .executionGrant } else none) = some effect at queued
+          simp [Ne.symm atIssue] at queued
     · simp [NativeDrain.captureQueue, atId] at queued
   · rintro i ⟨kind, id⟩ committed
     cases kind <;> try cases committed
