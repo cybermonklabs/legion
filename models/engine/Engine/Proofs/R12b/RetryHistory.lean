@@ -341,6 +341,100 @@ theorem prefixNativeInputs (merge : OpaqueMerge.State) (v : RequestTransport.Var
     rw [atPrefix] at arrived
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;> cases arrived
 
+private def retryRules (faulty : Bool) : Rules :=
+  rules (if faulty then .dropsTimedOutRetry else .original)
+
+private def rebootLabel : TimedFleet.Event := .base (.engine (.engine .reboot))
+
+private def reboots : Nat → RuleRunner.State → RuleRunner.State
+  | 0, s => s
+  | n + 1, s =>
+    let before := reboots n s
+    capture before rebootLabel before.fleet
+
+private theorem canReboot {s : RuleRunner.State} (attached : s.modeIssue = none)
+    (ungapped : s.gap = none) (quiet : s.native.pendingInput = none) (config : s.native.limits = some {}) :
+    RuleRunner.Step (retryRules true) s .daemon (.fleet rebootLabel) (capture s rebootLabel s.fleet) := by
+  have actual : TimedFleet.Step s.fleet .daemon rebootLabel s.fleet :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
+  have native : (retryRules true).permitsNativeFleet s rebootLabel s.fleet := by
+    simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, config, quiet, rebootLabel]
+  have drain : (retryRules true).permitsDrainFleet s rebootLabel s.fleet := by
+    simp only [RuleRunner.Rules.permitsDrainFleet, config]
+    refine ⟨fun _ x seen => ⟨x, seen, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ queued; cases kind <;> cases queued
+    · rintro _ ⟨kind, _⟩ queued; cases kind <;> cases queued
+  exact .fleet _ (.native actual) (by intro i h; rw [attached] at h; cases h)
+    ungapped trivial (Or.inl rfl) native drain
+
+private def afterFork (merge : OpaqueMerge.State) (faulty : Bool) : Nat → RuleRunner.State
+  | 17 => lost merge
+  | 18 => if faulty then reboots 1 (lost merge) else retried merge
+  | 19 => if faulty then reboots 2 (lost merge) else resent merge
+  | _ => if faulty then reboots 3 (lost merge) else recovered merge
+
+private def retryState (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) : RuleRunner.State :=
+  if n < 17 then sample merge n else afterFork merge faulty n
+
+private def retryEvent (faulty : Bool) (n : Nat) : RuleRunner.Event :=
+  if n < 17 then event n else
+    if faulty then .fleet rebootLabel else
+      match n with
+      | 17 => .request (.retry 5)
+      | 18 => .request (.publish 5)
+      | _ => .request (.receive 5)
+
+private def retryOwner (faulty : Bool) (n : Nat) : Part :=
+  if n < 17 then owner n else if faulty then .daemon else if n = 18 then .dispatch else .daemon
+
+private theorem retryStateBefore (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) (early : n ≤ 17) :
+    retryState merge faulty n = sample merge n := by
+  by_cases pre : n < 17
+  · simp only [retryState, ite_eq_left pre]
+  · have same : n = 17 := by omega
+    subst n
+    rfl
+
+private theorem retryHistoryValid (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) (inside : n < 20) :
+    ComposedStep (retryRules faulty) (retryState merge faulty n) {} (retryOwner faulty n)
+      (retryEvent faulty n) none (retryState merge faulty (n + 1)) {} := by
+  by_cases early : n < 17
+  · rw [retryStateBefore merge faulty n (by omega), retryStateBefore merge faulty (n + 1) (by omega)]
+    simp only [retryEvent, retryOwner, ite_eq_left early]
+    exact (lostPrefix merge (if faulty then .dropsTimedOutRetry else .original)).valid n early
+  · have point : n = 17 ∨ n = 18 ∨ n = 19 := by omega
+    rcases point with rfl | rfl | rfl
+    · cases faulty
+      · exact ⟨(receivesRetriedAuthoredReply merge).1, rfl, Or.inr (Or.inl trivial)⟩
+      · exact ⟨canReboot rfl rfl rfl rfl, rfl, Or.inr (Or.inl trivial)⟩
+    · cases faulty
+      · exact ⟨(receivesRetriedAuthoredReply merge).2.1, rfl, Or.inr (Or.inl trivial)⟩
+      · exact ⟨canReboot rfl rfl rfl rfl, rfl, Or.inr (Or.inl trivial)⟩
+    · cases faulty
+      · exact ⟨(receivesRetriedAuthoredReply merge).2.2.1, rfl, Or.inr (Or.inl trivial)⟩
+      · exact ⟨canReboot rfl rfl rfl rfl, rfl, Or.inr (Or.inl trivial)⟩
+
+/-- The original consumes the same durable reply. The mutant keeps the
+unanswered lost cursor and takes no replay or extra environmental input. -/
+def retryComparisonPrefix (merge : OpaqueMerge.State) (faulty : Bool) : FairContinuation.Prefix (retryRules faulty) 20 :=
+  ⟨retryState merge faulty, fun _ => {}, retryOwner faulty, retryEvent faulty, fun _ => none,
+    retryHistoryValid merge faulty⟩
+
+theorem retryComparisonPrefixWitness (merge : OpaqueMerge.State) :
+    (∀ n ≤ 17, (retryComparisonPrefix merge false).state n = (retryComparisonPrefix merge true).state n) ∧
+      (∀ n < 17, (retryComparisonPrefix merge false).event n = (retryComparisonPrefix merge true).event n) ∧
+      ((retryComparisonPrefix merge false).state 20).request = some { id := 5, receipt := some .committed } ∧
+      ((retryComparisonPrefix merge true).state 20).request = some { id := 5, timedOut := true, retained := some .committed } := by
+  refine ⟨?_, ?_, rfl, rfl⟩
+  · intro n early
+    exact (retryStateBefore merge false n early).trans (retryStateBefore merge true n early).symm
+  · intro n early
+    change retryEvent false n = retryEvent true n
+    simp only [retryEvent, ite_eq_left early]
+
+#print axioms retryComparisonPrefix
+#print axioms retryComparisonPrefixWitness
+
 #print axioms prefixMatches
 #print axioms prefixNativeInputs
 
