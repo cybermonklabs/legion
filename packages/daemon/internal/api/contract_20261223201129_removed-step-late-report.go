@@ -1,6 +1,6 @@
 package api
 
-// 20261222072910 removed-step-late-report: `POST /legion/v1/handoff/complete` changes its answer in
+// 20261223201129 removed-step-late-report: `POST /legion/v1/handoff/complete` changes its answer in
 // three cases of a late completion of the run of a step a later plan version took off its task's
 // line, of a phase other than the one the task stands in.
 //   - By a role other than the architect, where the entry the claim serves and the role's newest
@@ -22,7 +22,7 @@ package api
 // Why: the plan no longer holds the step and the role works another run, so the completion is of a
 // phase the role no longer works and belongs to no other task's row. The refusal codes and the
 // request and response shapes exist already.
-const removedStepLateReportContract = 20261222072910
+const removedStepLateReportContract = 20261223201129
 
 func init() {
 	registerEntry(contractEntry{id: removedStepLateReportContract, slug: "removed-step-late-report"})
