@@ -46,8 +46,6 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 
-	// The legacy context reads the claim's stored message once (requireTaskValue), so it waits to
-	// the test's deadline.
 	writer, writerLegacy, writerErrs := connectGrantedWith(t, uri, writerSeed, testnats.MaxWait(t))
 	writerJS, err := jetstream.New(writer)
 	require.NoError(t, err)
@@ -74,9 +72,6 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, err)
 	requireTaskUpdate(t, writerWatch, jetstream.KeyValuePut, value, second)
 
-	// A refused call draws no answer: the server reports the refusal on the connection, where
-	// requirePublishRefused reads it, so the call ends when its context's second does, and that end
-	// is the error required here.
 	refused := func(call func(ctx context.Context) error) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)

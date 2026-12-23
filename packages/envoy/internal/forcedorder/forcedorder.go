@@ -333,8 +333,6 @@ func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 	return conn
 }
 
-// awaitStreamInterest waits for every running member to hold the interest of each of stream's
-// subject filters; testnats.Cluster.AwaitStream's doc says why a publish needs that interest.
 func (s *Servers) awaitStreamInterest(t *testing.T, conn *natsgo.Conn, stream string) {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -350,9 +348,6 @@ func (s *Servers) awaitStreamInterest(t *testing.T, conn *natsgo.Conn, stream st
 	}
 }
 
-// filterSubject is a literal subject that filter matches, each wildcard token made a plain one: an
-// account's interest is read for a literal subject (SubscriptionInterest), and a member that holds
-// the leader's subscription to filter holds interest in it.
 func filterSubject(filter string) string {
 	tokens := strings.Split(filter, ".")
 	for i, token := range tokens {

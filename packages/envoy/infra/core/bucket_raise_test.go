@@ -42,11 +42,6 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	bucket := func(replicas int) *natsgo.KeyValueConfig {
 		return &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: replicas}
 	}
-	// The listener's context serves its start alone, the raise below (bus.EnsureKeyValue), so it
-	// waits the ten seconds every production caller opens its context with (bus.RequestTimeout), a
-	// bound of one send: on the cluster the start sends again its lookup, its read of the bucket's
-	// stream, its raise and its reads of the raised copies when the members leave one unanswered
-	// (sentAgain, updateStream, awaitStream), which never draws an answer later.
 	listener, listenerJS, listenerErrs := connectGrantedWith(t, cluster.URL(), listenerSeed, natsgo.MaxWait(bus.RequestTimeout))
 	cluster.CreateKeyValue(t, listener, bucket(1))
 	testnats.AwaitStreamCopies(t, adminJS, bucketStream, 1)
@@ -54,8 +49,6 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	refused, err := bus.Connect(cluster.URLs(), bus.WithEnvironment(testnats.SeedOnly(refusedSeed)))
 	require.NoError(t, err)
 	t.Cleanup(refused.Close)
-	// This context serves the refused client's start alone (bus.EnsureKeyValue), and each of its
-	// sends waits 2 s: on the cluster the start sends again a request the members leave unanswered.
 	refusedJS, err := refused.Conn.JetStream(natsgo.MaxWait(2 * time.Second))
 	require.NoError(t, err)
 	_, err = bus.EnsureKeyValue(t.Context(), refused.Conn, refusedJS, bucket(3))

@@ -1009,22 +1009,14 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 
 	const r3, messages = "LIVE_R3", 1000
 	operator := connectHub(t, urls, r.keys.operatorSeed)
-	// Each create and read of the polls below (within) waits 2 s and is sent again: on the cluster
-	// whose stream leader this phase kills, a request the killed member held draws no answer. The
-	// polls' creates and reads are all this context serves.
 	js, err := operator.JetStream(natsgo.MaxWait(2 * time.Second))
 	require.NoError(t, err)
-	// The phase's other requests of the streams are each sent once (a read, a message get, a
-	// publish), so they go through a context that waits to the test's deadline.
 	checks, err := operator.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	within(t, "the R3 stream is created", func() error {
 		_, err := js.AddStream(&natsgo.StreamConfig{Name: r3, Subjects: []string{"live.r3"}, Replicas: 3, Storage: natsgo.FileStorage})
 		return err
 	})
-	// The polls of the leader (within) read it with a short wait and read it again, so a request
-	// left unanswered while the stream has no leader delays the election's measure by at most
-	// 500 ms. Those polls are all poll serves: a read of the leader made once goes through checks.
 	poll, err := operator.JetStream(natsgo.MaxWait(500 * time.Millisecond))
 	require.NoError(t, err)
 	streamLeaderOn := func(on natsgo.JetStreamContext) (string, error) {

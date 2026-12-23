@@ -327,9 +327,6 @@ func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 	}
 }
 
-// guardMember is a connection to member 0 of cluster alone, which the guard's api sends over, and
-// a JetStream context of it that waits to the test's deadline: every request a row sends through
-// that context is sent once.
 func guardMember(t *testing.T, cluster *testnats.Cluster) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, cluster.Servers[0].URL())

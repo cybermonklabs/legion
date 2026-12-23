@@ -241,10 +241,6 @@ func (r *durableForcedRig) requireCreatedAgainNew(t *testing.T, physical string,
 		t.Fatalf("%s is named %s, the removed durable's name: want a name of its own", what, again)
 	}
 	js := r.js(t)
-	// On a cluster, a member that is not the replacement's leader answers nothing for its info
-	// while it counts a leader or the election runs (nats-server, jsConsumerInfoRequest), and this
-	// wait sends the read again, so each read waits one send's bound (bus.RequestTimeout), not the
-	// context's, which waits to the test's deadline.
 	info := testwait.Until(t, fmt.Sprintf("%s, %s, to be led", what, again), func() (*natsgo.ConsumerInfo, bool) {
 		info, err := js.ConsumerInfo(bus.Stream, again, natsgo.MaxWait(bus.RequestTimeout))
 		return info, err == nil && r.durableLed(info)

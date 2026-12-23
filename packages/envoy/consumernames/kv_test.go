@@ -487,10 +487,6 @@ func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(conn.Close)
-	// The reduced grant denies $JS.API.DIRECT.GET, so the server drops the Create's fallback read
-	// below with no reply, and nats.go fails no pending request on a permissions violation: that
-	// Create ends only by this context's timeout, which the row expects. So the wait is fixed at
-	// nats.go's own default, 5 s, not the test's deadline. The other requests on it are answered.
 	js, err := jetstream.New(conn, jetstream.WithDefaultTimeout(5*time.Second))
 	if err != nil {
 		t.Fatal(err)

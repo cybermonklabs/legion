@@ -29,23 +29,11 @@ func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn
 	return conn, js
 }
 
-// deadlineHandleJetStream is js, the context a row hands a start whose handle it then reads or
-// writes through, with the start's bucket lookups (KeyValue) sent through deadline, one context of
-// js's connection that waits to the test's deadline (testnats.MaxWait). nats.go's legacy handle
-// keeps the context it was looked up on and sends each of its reads and writes with that context's
-// wait, so the handle the start answers with waits to the test's deadline for the Get or Put a row
-// sends once through it. The start still makes the one lookup it makes, each send of it ended at
-// the start's read limit (readAgain), and every other request of the start keeps js's wait. A
-// lookup the start abandons waits to the test's deadline, and the row's conn.Close cleanup ends it.
-// A context that scripts a start's misses wraps this one (missingOnceJetStream), so a scripted miss
-// is answered before any lookup is sent.
 type deadlineHandleJetStream struct {
 	nats.JetStreamContext
 	deadline nats.JetStreamContext
 }
 
-// deadlineHandles is js, a context on conn, with its bucket lookups sent through a context of conn
-// that waits to the test's deadline, made once here (deadlineHandleJetStream).
 func deadlineHandles(t *testing.T, conn *nats.Conn, js nats.JetStreamContext) deadlineHandleJetStream {
 	t.Helper()
 	deadline, err := conn.JetStream(testnats.MaxWait(t))

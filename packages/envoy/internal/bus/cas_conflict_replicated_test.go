@@ -20,10 +20,6 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_conflict_test"
-	// The update, delete and purge rows' raced writes go through kv, the handle the start answers
-	// with, and each is sent once, so the start looks up kv's legacy part on a context that waits
-	// to the test's deadline (deadlineHandles). A put that draws no answer is sent again only by
-	// testnats.PutFixture.
 	kv, err := EnsureKeyValue(t.Context(), conn, deadlineHandles(t, conn, js), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)

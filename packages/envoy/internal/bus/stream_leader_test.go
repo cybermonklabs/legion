@@ -27,9 +27,6 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.Servers[0].URL())
 	t.Cleanup(conn.Close)
-	// The context serves the start alone, but for its bucket lookups (deadlineHandles): each of its
-	// sends waits createdBucketSendWait, the span this row is about, and the start sends again each
-	// one the server leaves unanswered (sentAgain, awaitStream).
 	js, err := conn.JetStream(nats.MaxWait(createdBucketSendWait))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -39,8 +36,6 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 	if err != nil {
 		t.Fatalf("ensure a three-copy bucket: %v", err)
 	}
-	// The put goes through the handle the start answered with, whose legacy part the start looked
-	// up on a context that waits to the test's deadline, so the put, sent once, waits that long.
 	if _, err := kv.Put("key", []byte("value")); err != nil {
 		t.Fatalf("put into the bucket the start created: %v", err)
 	}
