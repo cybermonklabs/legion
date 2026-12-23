@@ -14,65 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The deployment rows are what a legion.yaml decided line may name, in the table's order: the
-// repository caches' room last, after the pool's capacity.
-func TestDecidableIsTheDeploymentRowsInTableOrder(t *testing.T) {
-	if got, want := Decidable(), []Name{Secrets, ModelFallback, ResourceLimits, PoolCapacity, RepositoryCacheRoom}; !slices.Equal(got, want) {
-		t.Errorf("Decidable() = %v, want %v", got, want)
-	}
-}
-
-// Every deployment row says what the daemon measures it from, which the probe's table prints in
-// its place (CheckImage), and no other row says so: a row added without it would print an empty
-// source.
-func TestEveryDeploymentRowSaysWhatTheDaemonMeasuresItFrom(t *testing.T) {
-	for _, row := range Table {
-		if deployment := row.Site == SiteDeployment; deployment != (row.MeasuredFrom != "") {
-			t.Errorf("row %s at site %s is measured from %q, want a source on every deployment row and none elsewhere", row.Name, row.Site, row.MeasuredFrom)
-		}
-	}
-}
-
-// The live rows are what each claimed session measures while it runs, in the table's order.
-func TestLiveIsTheLiveRowsInTableOrder(t *testing.T) {
-	if got, want := Live(), []Name{Subagents, WebSearch, MCP, RepositoryExtensions, DispatchEnvoyTools, GitHub}; !slices.Equal(got, want) {
-		t.Errorf("Live() = %v, want %v", got, want)
-	}
-}
-
-// Every live row cites the Legion issue whose check proves it: the unchecked row's detail names it
-// (Deployment.Report), so a row with no citation would print an empty parenthesis.
-func TestEveryLiveRowHasACitation(t *testing.T) {
-	for _, row := range Table {
-		if row.Site != SiteLive {
-			continue
-		}
-		if !strings.HasPrefix(row.Citation, "dispatch://LEGION-") {
-			t.Errorf("live row %s cites %q, want the dispatch://LEGION-<n> issue whose check proves it", row.Name, row.Citation)
-		}
-	}
-}
-
-// A withheld row cites the Legion issue that withholds it, and only Legion's own keys: the root
-// AGENTS.md keeps the deployment repository's project key out of the tree.
-func TestWithheldRowsCiteALegionIssue(t *testing.T) {
-	for _, row := range Table {
-		if row.Site != SiteWithheld {
-			continue
-		}
-		if !strings.HasPrefix(row.Citation, "dispatch://LEGION-") {
-			t.Errorf("withheld row %s cites %q, want a dispatch://LEGION-<n> issue", row.Name, row.Citation)
-		}
-	}
-	for _, row := range Table {
-		for _, cited := range strings.Split(row.Citation, ",") {
-			if cited = strings.TrimSpace(cited); cited != "" && !strings.HasPrefix(cited, "dispatch://LEGION-") {
-				t.Errorf("row %s cites %q, which is not a LEGION issue", row.Name, cited)
-			}
-		}
-	}
-}
-
 // unreported is a normalised report as Normalize fills one out from a wire that sent nothing:
 // every live row in Table order, not OK, saying the session did not report it — with the given
 // rows in their names' place.

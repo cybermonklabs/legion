@@ -149,7 +149,8 @@ go_library(
 
 go_test(
     name = "workflow_test",
-    timeout = "eternal",  # keep
+    size = "medium",  # keep
+    timeout = "moderate",  # keep
     srcs = [
         "accepted_child_handover_test.go",
         "accepted_parent_test.go",
@@ -630,7 +631,7 @@ go_test(
         "//packages/daemon/internal/corerun/workflowcore:sources_for_close_census",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":workflow"],
     env_inherit = [],
     # Its tests use a Postgres server and a pool of JetStream nats-servers of the target's own
@@ -642,15 +643,10 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
-    # cpu:4: its Postgres server and its four parallel tests keep four CPUs busy, so it reserves all
-    # four of a leg's runner. Alone on a native arm64 pod of 4 CPUs (build-arm-spot), uncached at
-    # e8e1d26bdf25, it passed in 200.6, 213.2 and 205.3 s (runs 20261220T194737Z-e8e1d26bdf25-48b1,
-    # 20261220T194736Z-e8e1d26bdf25-5d8e and 20261220T194737Z-e8e1d26bdf25-3cd1), and its Postgres
-    # server and test binary used 646 and 147 CPU-seconds of the first: 3.95 of the 4 CPUs.
-    # Scheduled as one CPU, it ran 753 s of its 900 s deadline in group run 50656501393's
-    # test-arm64 (1) (job 156310041952): beside other builds at a load of 8.8 to 13.3 on the
-    # runner's 4 CPUs, its 1,287 CPU-seconds came to 1.7 cores. On the pod with its CPUs shared
-    # with two stress-ng workers (--load 2) it ran 855.6 s (run 20261220T194736Z-e8e1d26bdf25-4242).
+    # Each shard gets its own PostgreSQL server. The Go tests share one compiled binary.
+    shards = 10,  # keep
+    # Reserve four CPUs per shard for its four parallel Go tests and PostgreSQL server.
+    # The uncached arm64 batches ran one shard at a time on four CPUs, in 19.7–28.9 s.
     tags = ["cpu:4"],  # keep
     deps = [
         "//packages/daemon/internal/api",

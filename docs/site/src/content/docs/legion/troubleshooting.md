@@ -2379,9 +2379,8 @@ These arrive as messages on the Dispatch issue:
   that handed the phase out again moved the issue back, which asks for this phase's work to be
   done again whatever head the completion names. When the task of that entry already waits on
   the claim, the refusal says the turn began before it reached the session. It then tells the
-  worker what to do in the same words the `legion` tool's description gives for the code
-  (`packages/contracts/fixtures/daemon-api/stale-entry.json` holds the two equal): end the turn
-  without completing; the daemon has queued the task of the entry the phase is on to the claim,
+  worker what to do in the same words the `legion` tool's description gives for the code: end
+  the turn without completing; the daemon has queued the task of the entry the phase is on to the claim,
   in the same request as the refusal, and that task comes as the worker's next prompt; and that
   task is work of its own, done at the head it names and completed with a report of its own,
   never the refused completion's report, commit or verdict. A testing entry after such a move is
@@ -2417,9 +2416,8 @@ These arrive as messages on the Dispatch issue:
   needs for them, and adds one task that needs every task. A later version can change only the
   text of a task that has started, so a version that gives one of them needs is refused. Each
   completion the issue's agents send is refused unspent, and the refusal tells the worker, in the
-  words the `legion` tool's description gives for the code
-  (`packages/contracts/fixtures/daemon-api/plan-sinks-held.json` holds the two equal), not to give
-  up: keep the work, end the turn, and send the same completion again once the architect has
+  words the `legion` tool's description gives for the code, not to give up: keep the work, end
+  the turn, and send the same completion again once the architect has
   registered the new version. An issue in verifying or at done is not held, and neither is an
   issue at its merge where one task stands at its merge and every other is done: that task's
   merged pull request is the issue's merge. Where two tasks stand at their merges, or one there
@@ -2451,9 +2449,8 @@ These arrive as messages on the Dispatch issue:
   whatever another task runs at that role. No task moves, no completion fact is recorded, no pass
   is counted and the completion's key stays unspent. The refusal names the role, the task, the issue and the
   step the task stands at, and tells the worker to end the turn without completing, in the same
-  words the `legion` tool's description gives for the code
-  (`packages/contracts/fixtures/daemon-api/not-current-step.json` holds the two equal); the daemon
-  sends any next task itself. The owed answer tells the claim of a plan's task it owes nothing, so
+  words the `legion` tool's description gives for the code; the daemon sends any next task
+  itself. The owed answer tells the claim of a plan's task it owes nothing, so
   no reminder asks for the completion again.
 
 The per-issue read, merge-state ladder, base's batch and conflict confirm follow a newer open

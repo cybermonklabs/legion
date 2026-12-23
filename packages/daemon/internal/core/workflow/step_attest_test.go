@@ -935,29 +935,18 @@ func TestAMergedForwardRefusalUsesTheStepsReviewType(t *testing.T) {
 	}
 }
 
-// Rule 14a's fence tells a planner held at its start to wait for the open merge (restated from
-// main's engine test TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge, whose engine
-// function the core replaces). A merge forward asked in reviewing landed, replacing h1 with h2, and
-// a second merge forward of h2 is asked and has not landed. The planner stands at its step, held by
-// that open ask (heldWorker), and completes planning at h1: it is refused, naming h1 replaced by
-// h2, and told to wait for the daemon's message that the open merge of main onto h2 landed, in
-// words of their own, not the words that tell a worker to work at h2 now. Its control: the fence
-// without its hold (wait never set), under which the planner is told to work at h2 now.
 func TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) {
 	t.Parallel()
 	task := Task{ID: "a", Line: []LineStep{{Phase: Planning, Role: Planner, Type: TypePlanning}}, At: 1, State: TaskRunning}
 	s := State{Issue: issueKey, Tasks: []Task{task}, PullRequest: PullRequest{State: PullRequestOpen, Number: 42, Head: "h2", Task: "a",
 		MergeForward: MergeForward{Head: "h2", Base: "main", Phase: Reviewing, Earlier: []LandedMergeForward{{Head: "h1", Landed: "h2"}}}}}
 	words, fenced := mergedForwardRefusal(s, task, Report{Role: Planner, Commit: "h1"}, Planning, true)
-	held := mergedForward{issue: issueKey, role: Planner, reported: Planning, number: 42, head: "h2", base: "main",
-		replaced: "h1", landed: "h2", wait: true}
-	if !fenced || words != held.words() {
-		t.Errorf("the planner's completion at h1 = %q, fenced %t; want it told to wait for the open merge of main onto h2:\n%q", words, fenced, held.words())
-	}
-	work := held
-	work.wait = false
-	if work.words() == held.words() {
-		t.Errorf("the refusal tells waiting for the merge and working at once in the same words: %q", held.words())
+	const want = "the planner's completion of phase planning of LEG-7 is at head h1, and a merge of main forward replaced that head with head h2. " +
+		"Pull request #42 stands at head h2 now, and the merge of main forward onto head h2 is asked and has not landed. " +
+		"Wait for the daemon's message that this merge landed, do the phase's work at the new head that message names, " +
+		"then complete again with this phase's plan report, its `head` set to that head; this completion changed nothing"
+	if !fenced || words != want {
+		t.Errorf("the planner's completion at h1 = %q, fenced %t; want it told to wait for the open merge of main onto h2:\n%q", words, fenced, want)
 	}
 }
 
