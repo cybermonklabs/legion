@@ -123,6 +123,46 @@ architect_a2_check_still_pending`;
   }
 });
 
+test("the A2 setup sends the protected-bases request envelope", () => {
+  const runDir = mkdtempSync(join(dir, "a2-protected-bases-"));
+  const source = join(import.meta.dir, "lib/architect-a2.sh");
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      `set -euo pipefail
+. "$source"
+evidence=$work project=RIG repo=scratch/widgets dispatch_base=http://fixture
+dispatch_human() { printf '%s\\n' '{"token":"fixture-operator"}'; }
+architect_a2_operator() { :; }
+bun() { :; }
+curl() {
+  while (( $# > 0 )); do
+    case "$1" in
+      -o) printf '%s\\n' '{"base_refs":["main"]}' >"$2"; shift ;;
+      --data) printf '%s\\n' "$2" >"$work/request.json"; shift ;;
+      http://*) test "$1" = "http://fixture/api/v2/repositories/scratch/widgets/protected-bases" ;;
+    esac
+    shift
+  done
+  printf '%s' 200
+}
+architect_a2_setup`,
+    ],
+    { env: { ...process.env, source, work: runDir, root: "/fixture" } }
+  );
+  expect(result.exitCode).toBe(0);
+  const body = JSON.parse(readFileSync(join(runDir, "request.json"), "utf8"));
+  expect(body).toEqual({
+    request_id: expect.stringMatching(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i),
+    run_epoch: 0,
+    mode_epoch: 0,
+    expected_revision: 0,
+    authority_epoch: null,
+    base_refs: ["main"],
+  });
+});
+
 function teardownPart(call: string, settings: Record<string, string>) {
   const records = mkdtempSync(join(dir, "records-"));
   const assigned = Object.entries(settings)
