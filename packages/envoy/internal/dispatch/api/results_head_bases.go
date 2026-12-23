@@ -31,7 +31,7 @@ type gateOpenHeads struct {
 func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {
 	var broadOpen []int
 	for _, h := range broad {
-		if h.Open && strings.EqualFold(h.Repo, g.repo) {
+		if h.Open && strings.EqualFold(h.RowRepo(), g.repo) {
 			broadOpen = append(broadOpen, h.Number)
 		}
 	}
@@ -47,7 +47,7 @@ func (g *gateOpenHeads) heads(ctx context.Context, s *server, issue string, broa
 		return nil, err
 	}
 	broad = slices.DeleteFunc(broad, func(h delivery.AttributedHead) bool {
-		return h.Open && strings.EqualFold(h.Repo, g.repo)
+		return h.Open && strings.EqualFold(h.RowRepo(), g.repo)
 	})
 	return append(broad, claimed...), nil
 }
