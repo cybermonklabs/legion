@@ -76,17 +76,6 @@ func IsBaselineText(sql string) bool {
 	return strings.TrimSuffix(line, "\r") == baselineMarker
 }
 
-// ReadBaseline reads the header of the baseline text sql, named name, as Load reads it, and judges
-// nothing else of its set. It is for a reader that needs only what a baseline covers without paying
-// a load of the whole set; a runner that applies the set still loads it whole.
-func ReadBaseline(name, sql string) (*Baseline, error) {
-	if !IsBaselineText(sql) {
-		return nil, fmt.Errorf("%s is no baseline: its first line is not %s", name, baselineMarker)
-	}
-	baseline, _, err := readBaseline(name, sql)
-	return baseline, err
-}
-
 func readBaseline(name, sql string) (*Baseline, int, error) {
 	lines := strings.SplitN(sql, "\n", coversFirstLine)
 	line := func(n int) string {
