@@ -51,21 +51,6 @@ func runGitCredentialHere(t *testing.T, stdin string, args ...string) (code int,
 	return code, out.String(), errb.String()
 }
 
-// `legion git-credential get` answers git's credential protocol from the hosts.yml of the
-// owner the path names (credential.useHttpPath), lowercased. It uses that owner's directory for
-// any second path segment, including one that is not a repository name, unless a configured
-// rename routes that repository elsewhere (tested by
-// TestThePairsRepositoryTakesTheDirectoryOfTheOwnerHoldingItAndItsSiblingsTheirOwn).
-// The owner's token reaches its installation's repositories, not just the claim's.
-// It answers nothing and exits 1, naming why, for any host but github.com over https, a request
-// with no path, a path whose owner is no GitHub login, an unset LEGION_GH_OWNERS_DIR, and a
-// hosts.yml with no token.
-// A repository of an owner the bundle holds no directory for is read from GitHub with
-// GH_CONFIG_DIR's token, the issue owner's write token, which is never the answer for it: here
-// GitHub answers that read 404, so the helper answers nothing, exit 1, naming the directory the
-// bundle lacks and GitHub's answer (TestGitCredentialAnswersAForksParentToken reads a fork it
-// answers for). Every other row makes no read, and none reaches GitHub: the read's curl is a fake
-// GitHub that counts its runs. store and erase write nothing and exit 0.
 func TestGitCredentialAnswersFromTheOwnersDirectory(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	root, defaultDir := gitCredentialBundle(t)
@@ -242,9 +227,6 @@ func TestGitCredentialAnswersFromTheOwnersDirectory(t *testing.T) {
 	}
 }
 
-// Each operation the usage line names answers --help, exit 0, with its own usage, and reads no
-// request: git-credential reads its own arguments (passThrough), so a help request is its own.
-//
 //nolint:paralleltest // it sets the package variable gitCredentialStdin (runGitCredentialHere).
 func TestGitCredentialOperationsAnswerHelp(t *testing.T) {
 	for _, op := range []string{"get", "store", "erase"} {
@@ -265,10 +247,6 @@ func (namedTokens) ReadToken(_ context.Context, role appauth.AppRole, owner stri
 	return appauth.Lease{Token: "ghs_" + string(role) + "_read_" + owner, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-// namedTokens also answers which owners the App is installed on (appauth.OwnerInstallations),
-// which a bundle reads at every build: cybermonklabs alone, the account this
-// deployment's App is installed on, so sjawhar's directory is the configured rename's and
-// holds the token of the installation its repository moved to.
 func (namedTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return []string{"cybermonklabs"}, nil
 }
@@ -287,9 +265,6 @@ func renamedCredentialBundle(t *testing.T, source appauth.Source, served []ghrep
 	return root, ghconfig.Dir(root, bundle.Default)
 }
 
-// A tree recorded on the old repository name needs the moved-to owner's token when a pair is
-// configured, whether or not the project serves another repository of the old owner. Without the
-// pair, an App installed on both owners routes the old name to the old owner's own token.
 func TestGitCredentialAnswersARenamedRepositoryWithTheOwnerItMovedTo(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variable gitCredentialStdin (runGitCredentialHere).
 	pair := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
@@ -485,18 +460,6 @@ func answersNothingForTheFork(t *testing.T, code int, stdout, stderr, root, slug
 	}
 }
 
-// R2: a repository whose owner the bundle holds no directory for, which is a fork, is read from
-// GitHub (GET /repos/<owner>/<name> through the curl leakguardCurl names), and `legion
-// git-credential get` answers the token it would answer for the fork's parent where the bundle
-// holds a directory for the parent's owner. A push to an outside author's fork of a served
-// repository, the head of a pull request to it, then carries the token the role holds for the
-// served repository, and not nothing, which git ended every such push on. The owner and the name
-// are asked in another case and with `.git`, as git may send them, and the answer is the same;
-// the parent is routed as every request is (ghroute.DirFor), so a parent that a configured rename
-// moved is answered from the directory of the owner it moved to; and `legion gh auth
-// git-credential get`, which gh's own git asks, answers the same through the same function. Each
-// answer comes from one read.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGhGitCredentialHere) and leakguardCurl (useForkRead).
 func TestGitCredentialAnswersAForksParentToken(t *testing.T) {
 	root, acme := gitCredentialBundle(t)
@@ -554,11 +517,6 @@ func TestGitCredentialAnswersAForksParentToken(t *testing.T) {
 	}
 }
 
-// R2: a fork whose parent's owner the bundle holds no directory for is answered with the token
-// of its source, the repository at the root of its fork network, where the bundle holds the
-// source owner's directory. fork-of-a-fork.http is such a fork: its parent is
-// outside-org/sample-project, itself a fork, and its source acme/sample-project.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 func TestGitCredentialAnswersAForksSourceTokenWhenItsParentIsNotServed(t *testing.T) {
 	root, acme := gitCredentialBundle(t)
@@ -574,11 +532,6 @@ func TestGitCredentialAnswersAForksSourceTokenWhenItsParentIsNotServed(t *testin
 	}
 }
 
-// R3: a fork whose parent's and source's owners the bundle both holds a directory for is
-// answered with the parent's token, not the source's: the parent is the repository the fork was
-// made from, and so the nearer of the two. GH_CONFIG_DIR is a third owner's directory, so the
-// token the read carries is neither answer.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 func TestGitCredentialPrefersTheParentWhenBothOwnersAreServed(t *testing.T) {
 	root, sjawhar := forkBundle(t, "sjawhar", "sjawhar", "outside-org", "acme")
@@ -594,19 +547,6 @@ func TestGitCredentialPrefersTheParentWhenBothOwnersAreServed(t *testing.T) {
 	}
 }
 
-// R2: the fork read carries the token of GH_CONFIG_DIR's directory, whichever directory of the
-// bundle that is, and no other credential. The token goes to curl on its standard input, as the
-// one header line `Authorization: Bearer <token>`, and never in its argv, which any process of
-// the machine can read; and curl is handed none of the caller's token variables, trust stores or
-// TLS key log (forkReadSecrets), which the test sets in its own environment to see whether they
-// reach it. The fake GitHub answers 401 to any other header, so the answer, acme's token from
-// either directory, proves which token went. curl's last argument is the repository git named at
-// https://api.github.com, and the value after its --max-time is seconds of one decimal inside the
-// read's bound (programbound.Of of forkReadBound: the product's 10 s, and in this binary
-// testwait.DefaultSpan or what is left of its deadline where that comes first, read here before the
-// read so it is no less than the read's), and no less than that bound less the time the call took,
-// curlMargin and the tenth the guard rounds down to; leakguard's own tests read the guard's other
-// curl options (Guard.CurlGet).
 func TestGitCredentialReadsTheForkWithGHConfigDirsToken(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	root, acme := gitCredentialBundle(t)
@@ -665,11 +605,6 @@ func TestGitCredentialReadsTheForkWithGHConfigDirsToken(t *testing.T) {
 	}
 }
 
-// Inside `agent-secrets NAME -- git push`, both HTTPS_PROXY and https_proxy name the secrets
-// broker's airlock proxy, whose URL's user is cipheraddr.AirlockProxyUser. The fork read carries
-// GH_CONFIG_DIR's directory's token (leakguard.DirectoryToken), so curl keeps neither of them and
-// no ALL_PROXY or all_proxy, and connects to GitHub directly; it keeps the caller's NO_PROXY and
-// no_proxy as they are.
 func TestGitCredentialsForkReadLeavesTheAirlocksProxyOut(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	root, acme := gitCredentialBundle(t)
@@ -701,14 +636,6 @@ func TestGitCredentialsForkReadLeavesTheAirlocksProxyOut(t *testing.T) {
 	}
 }
 
-// A daemon run inside `agent-secrets NAME -- command` hands its roles gh directories whose token is
-// the airlock's placeholder, which only the airlock swaps for the real token. Under HTTPS_PROXY and
-// https_proxy that name the airlock, where GH_CONFIG_DIR's token is such a placeholder, the fork
-// read (leakguard.DirectoryToken) sends it to curl, which keeps both proxies, the caller's
-// ALL_PROXY and all_proxy, and SSL_CERT_FILE, the airlock's bundle, by which curl verifies the
-// airlock; it keeps no TLS key log. Where that token is no placeholder, curl keeps neither the
-// airlock's proxy, nor ALL_PROXY, nor SSL_CERT_FILE. Both keep NO_PROXY and no_proxy as they are,
-// and the helper answers the fork's parent's token, acme's, here GH_CONFIG_DIR's own directory.
 func TestGitCredentialsForkReadKeepsTheAirlockAndItsBundleForAPlaceholderToken(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"
@@ -769,14 +696,6 @@ func TestGitCredentialsForkReadKeepsTheAirlockAndItsBundleForAPlaceholderToken(t
 
 const forkCurlMargin = 500 * time.Millisecond
 
-// R2: a repository of an owner the bundle holds no directory for that GitHub answers, but that
-// is no fork of a repository the bundle serves, gets nothing, exit 1, after one read: a
-// repository that is no fork, named as no fork (not-a-fork.http, whose full_name differs from
-// the name asked in case alone, which is the same repository); a fork whose parent's and
-// source's owners both lack a directory, named with the parent and the source tried; and an
-// answer for another repository than the one asked, named with both names, since no token for
-// the repository asked can be read from it.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 func TestGitCredentialAnswersNothingForAnOutsideRepositoryThatIsNoServedFork(t *testing.T) {
 	root, acme := gitCredentialBundle(t)
@@ -818,20 +737,6 @@ func TestGitCredentialAnswersNothingForAnOutsideRepositoryThatIsNoServedFork(t *
 	}
 }
 
-// R2: every other answer of the fork read, and every read that cannot be made, is nothing, exit
-// 1, naming the repository and the cause, with no second read: GitHub's 404, 401 and 301 (a
-// fork that moved, whose redirect curl does not follow), each named by its status and the 301 by
-// where it points; a spent core limit, named with its reset in UTC, and a secondary limit, named
-// with the wait its Retry-After asks for; a curl that could not reach GitHub; a body that is not
-// JSON; a 200 with no fork field; a fork whose parent is a repository of an owner the bundle
-// holds a directory for, which a configured rename moved to an owner it holds none for, so that a
-// request for the parent answers nothing (ghroute.DirFor) and so does the fork, naming the parent
-// and the pair, with its source, acme/sample-project, not tried though the bundle holds acme's
-// directory; and no curl at the path. No read is made without a token: where GH_CONFIG_DIR is
-// unset, is no directory of the bundle, holds a hosts.yml with no token, or a token with a line
-// break, which would put a header of its own on curl's request, the helper names which and the
-// fake GitHub never runs. No stderr holds a token.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 func TestGitCredentialAnswersNothingWhenTheForkReadFails(t *testing.T) {
 	root, acme := gitCredentialBundle(t)
@@ -958,13 +863,6 @@ func TestGitCredentialAnswersNothingWhenTheForkReadFails(t *testing.T) {
 	}
 }
 
-// R2: where the directory the fork read routed to holds a hosts.yml that names no token, the
-// helper answers nothing, exit 1, on a line that names the fork, that directory and the parent
-// that routed there: the token read's own error names the directory alone, which tells a person
-// reading git's refusal neither which fork was read nor why that directory was asked. The bundle
-// holds sjawhar's directory, which GH_CONFIG_DIR names and whose token the read carries, and
-// acme's, the parent's owner's, with an empty hosts.yml. No stderr holds a token.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 func TestGitCredentialNamesTheForksRouteWhenItsParentHoldsNoToken(t *testing.T) {
 	root, sjawhar := forkBundle(t, "sjawhar", "sjawhar")
@@ -998,23 +896,6 @@ func TestGitCredentialNamesTheForksRouteWhenItsParentHoldsNoToken(t *testing.T) 
 	}
 }
 
-// R2: a fork read that GitHub never answers is stopped, and with it what the curl started: curl
-// runs in a process group of its own (leakguard's Guard.run), and the read's end stops that whole
-// group. A stop that killed curl alone would leave what curl started running, reparented and
-// waited for by nobody.
-//
-// The row reads that in two reads, as ghroute's TestAHelpReadThatTimesOutStopsWhatGhStarted does,
-// so that no verdict of it is a race with the clock. In the first, the read's bound is 2 s and the
-// fake GitHub never answers: the helper answers nothing, exit 1, naming the bound. In the second,
-// the fake GitHub starts a sleep of its own, detached from its output so nothing holds the read's
-// pipes, records that sleep's PID and never answers, and the helper's context ends once the sleep
-// is recorded: the helper answers nothing, naming the cancel, and the sleep is gone too. Guard.run
-// gives curl the one stop procgroup makes whichever end of the read's context comes, its bound's or
-// this one. In one read under the bound of 2 s, a loaded machine could let the bound stop curl
-// before curl had recorded its sleep. Each wait ends within testwait.DefaultSpan (testwait.Receive,
-// testwait.Eventually, testwait.Remaining), and each stand-in sleeps about a day, so a stop that
-// never comes fails the row by name and no sleep ends by itself before it.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (startGitCredentialGet) and leakguardCurl (useForkRead).
 func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 	if _, err := os.ReadFile("/proc/self/cmdline"); err != nil {
@@ -1103,17 +984,6 @@ func startGitCredentialGet(t *testing.T, stdin string) (<-chan gitCredentialAnsw
 	return answered, cancel
 }
 
-// R2: a request for a repository of an owner the bundle holds a directory for is answered as it
-// was before the fork read, and no read is made: a served owner's repository gets that owner's
-// token; one a configured rename moved to an owner with no directory keeps ghroute.DirFor's
-// refusal naming the pair, since the path's own owner is served; and a path naming only an
-// outside owner, or an outside owner and a name GitHub serves no repository under (ghrepo.Parse
-// refuses `..`), answers nothing, as before, with no repository to read. So does an outside
-// owner's repository in a bundle whose pairs file ghconfig.ReadPairs refuses, naming that file's
-// error, with no read: neither the fork's parent nor its source could be routed by that file. The
-// fake GitHub answers any read with a fork of acme's repository, so a read would hand out acme's
-// token.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 func TestGitCredentialMakesNoReadForAServedOwner(t *testing.T) {
 	root, _ := gitCredentialBundle(t)

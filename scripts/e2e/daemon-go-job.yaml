@@ -233,7 +233,7 @@ spec:
               if [ "$PATCH_GENERATION" != none ]; then
                 gcloud storage cp "$INPUT/change.patch#$PATCH_GENERATION" /scratch/change.patch
                 echo "$PATCH_SHA256  /scratch/change.patch" | sha256sum --check
-                git apply /scratch/change.patch
+                git apply --index /scratch/change.patch
               fi
               gcloud storage cp "$INPUT/config.json#$CONFIG_GENERATION" /scratch/run.json
               echo "$CONFIG_SHA256  /scratch/run.json" | sha256sum --check

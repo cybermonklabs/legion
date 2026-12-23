@@ -19,14 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The pass lists GitHub before it applies what it found, and the record can change in between, so
-// the workflow tells the architect a pull request is missing only while the issue still waits for
-// one at the completion the pass named: in implementing, its implementer's handoff at that commit,
-// and no open or merged pull request recorded. A pull request recorded closed is not an open one;
-// one recorded merged told the architect (pr-merged), and a completion moves the issue on it. One
-// recorded merged into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge
-// of the issue, which no completion moves on (record.LetsImplementationMove), so the issue still
-// waits for a pull request of its own and is told.
 func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -68,8 +60,6 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 	}
 }
 
-// A linked pull request can share the task's branch name without being its own pull request.
-// Suppressing the missing-pull-request notice on that linked row would strand the completion.
 func TestAMissingPullRequestIsToldBesideALinkedOneOfAnotherRepositoryOnItsBranch(t *testing.T) {
 	t.Parallel()
 	const key, repo = "LEGION-208", "acme/widgets"
@@ -97,15 +87,6 @@ func TestAMissingPullRequestIsToldBesideALinkedOneOfAnotherRepositoryOnItsBranch
 	}
 }
 
-// An implementer's completion the workflow holds for a pull request at its own commit is told to
-// the architect as a missing pull request is (pull-request-missing) when the pull request it waits
-// on stands at another head: one recorded there after the completion, by its opened or by a push,
-// and one the record held there when a completion the route applied with GitHub unread arrived.
-// The reason names both heads and what moves the issue on in a way the `legion` tool takes: where
-// the pull request's head holds the completion's commit, the implementer stands on that head and
-// completes there; where the commit is newer, it carries the pull request with an empty commit,
-// pushes it and completes there. A synchronize that moves no head tells nothing
-// again, and the push of the completion's commit moves the issue on and tells nothing.
 func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T) {
 	t.Parallel()
 	const handoff, pushed, later = "handoff", "pushed", "later"
@@ -181,13 +162,6 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 	})
 }
 
-// A pull request event of a task that has left implementing moves nothing and tells nothing: only
-// a task that stands in implementing on its implementer's held completion moves on its own pull
-// request at that completion's commit, and only there is a pull request at another head told. The
-// workflow core's pull_request rule decides both from where the task stands, for every phase the
-// event comes in, so a synchronize to another head, one back to the completion's commit and a reopen
-// at that commit, each while the task stands in testing, leave it in testing and tell the architect
-// nothing.
 func TestAPullRequestEventPastImplementingMovesAndTellsNothing(t *testing.T) {
 	t.Parallel()
 	const handoff, later = "handoff", "later"
@@ -227,13 +201,6 @@ func TestAPullRequestEventPastImplementingMovesAndTellsNothing(t *testing.T) {
 	}
 }
 
-// A pull request opened under the name a transfer moved the issue's repository to is the task's own:
-// the issue's record keeps sjawhar/legion, the record stores the pull request's row in that spelling
-// (issueSpelling), and the opened fact names cybermonklabs/legion, the other name of a configured pair.
-// The event carries the row the record holds, found under the pair's other name (workflowcore's
-// storedPullRequest), and the loader reads the same row, so both name the repository as the record
-// does and the core's identity holds; at the completion's commit the held implementation then moves
-// on to testing.
 func TestAPullRequestOpenedUnderTheRenamedRepositoryMovesTheHeldCompletionOn(t *testing.T) {
 	t.Parallel()
 	const handoff = "handoff"
@@ -265,13 +232,6 @@ func waitTreeNotices(t *testing.T, rig *waitRig, kind string) []string {
 		"and payload->>'kind' = '"+kind+"' and issue like $1 order by id", "LEGION-20%")
 }
 
-// A task whose steps passed holds no completion, so its own pull request's event moves and tells
-// nothing, wherever its head goes: a synchronize to another head tells the architect no
-// pull-request-missing, and a reopen at the passed head, or a merge there into another issue's
-// branch, tells no phase-finished again and leaves the task passed. On main the engine raised the
-// core's pull_request event only where TaskScope.at reads implementing, and it reads a passed task
-// as done (record.PhaseAt). The workflow core now raises it in every phase and judges a passed task
-// itself (State's stepsPassed guard in pullRequestEvent).
 func TestAPassedTasksOwnPullRequestMovesAndTellsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -302,11 +262,6 @@ func TestAPassedTasksOwnPullRequestMovesAndTellsNothing(t *testing.T) {
 	}
 }
 
-// The notice names the topic of the implementer to tell: the claim that works the implementer's
-// step, here `…-checker`, which the open run of the implementer's step names, and not a topic
-// spelled from the role, which reaches the implementer's own claim. An implementer whose step's
-// open run is its own claim's, as the seed at implementing opens it (seedAt), is told on its own
-// claim's topic, whatever claim its phases row names.
 func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.T) {
 	t.Parallel()
 	const keyed = "legion-legion-legion-208-checker"

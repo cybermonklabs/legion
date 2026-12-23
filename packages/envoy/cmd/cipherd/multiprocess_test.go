@@ -995,6 +995,7 @@ func TestTwoBrokers(t *testing.T) {
 		const drain = 30 * time.Second
 		stopping := startBrokerFleet(t, binary, []time.Duration{0, drain})
 		draining := stopping.Processes[1]
+		requireHealthy(t, draining.Addr)
 
 		signalled := draining.Terminate(t)
 		testwait.Until(t, fmt.Sprintf("GET /healthz at the signalled process %s to answer 503 SHUTTING_DOWN", draining.Addr),

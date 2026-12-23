@@ -191,9 +191,6 @@ func latestVersion(t testing.TB, database *store.Store, artifactID string) model
 	return version
 }
 
-// A version records each block GET …/blocks lists as a node with its text, and a mention written
-// inside a block as an edge out of the innermost block holding it, dated by the version that wrote
-// it and the event that recorded that version.
 func TestAVersionIndexesItsBlocksAndTheMentionsInThem(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -263,10 +260,6 @@ func TestAVersionIndexesItsBlocksAndTheMentionsInThem(t *testing.T) {
 	requireIndexedAt(t, database, spec, version.Number)
 }
 
-// A5: a block's changed version moves only when its own text (its markdown, children included)
-// changes. Editing the paragraph inside the callout moves the paragraph and the callout; editing
-// another paragraph moves only that one. Deleting the callout records both texts as gone, and
-// restoring the callout's id records it anew.
 func TestABlocksChangedVersionMovesOnlyWithItsText(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -325,10 +318,6 @@ func TestABlocksChangedVersionMovesOnlyWithItsText(t *testing.T) {
 	requireIndexedAt(t, database, spec, restored.Number)
 }
 
-// A node one document cites from two blocks is cited twice, so a version that moves a citation
-// from one citing block to two, or back, moves the node's count even though the document cites it
-// throughout: each such version's event names it, and the count reads one per citing block plus
-// the target's own spec, attached_to it: 2, 3, 2.
 func TestAVersionWriteNamesATargetWhoseBlockCountChanged(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -363,10 +352,6 @@ func TestAVersionWriteNamesATargetWhoseBlockCountChanged(t *testing.T) {
 	requireCitations("one citing block again", 1, 2)
 }
 
-// Migration 0122's trigger marks a document owed on every version insert; each path a block-aware
-// build writes a version through indexes that version's blocks in the same transaction, so none
-// leaves its document owed: issue creation, the edit route, the upload route (a new document and
-// a replacement) and an accepted suggestion.
 func TestEveryVersionWriteLeavesItsDocumentIndexed(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -439,10 +424,6 @@ func requireReferenceNotFound(t *testing.T, handler http.Handler, query url.Valu
 	}
 }
 
-// A1: a comment that cites a block is listed on the block alone, and on its document as a link
-// at that block; read from the comment, its one link is the block. Each is listed from the
-// comment's block holding the link (R7). The document's blocks are part_of it, an edge its read
-// lists only when asked for.
 func TestReferencesToABlockListOnlyLinksNamingIt(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -502,7 +483,6 @@ func TestReferencesToABlockListOnlyLinksNamingIt(t *testing.T) {
 	}
 }
 
-// R7: a document's own links are listed once each, from the block holding it.
 func TestReferencesFromADocumentNameTheBlockHoldingEachLink(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -521,8 +501,6 @@ func TestReferencesFromADocumentNameTheBlockHoldingEachLink(t *testing.T) {
 	}
 }
 
-// R7: a mention a document's block holds is listed from that block, with the block's text as its
-// excerpt: the excerpt the document's own row showed before.
 func TestAMentionABlockHoldsIsListedFromTheBlock(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -541,8 +519,6 @@ func TestAMentionABlockHoldsIsListedFromTheBlock(t *testing.T) {
 	}
 }
 
-// A node one document cites from two blocks is cited twice: its count and its list each hold
-// both blocks' mentions, beside the target's own spec, attached_to it.
 func TestBacklinkCountsCountEachCitingBlock(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -564,9 +540,6 @@ func TestBacklinkCountsCountEachCitingBlock(t *testing.T) {
 	}
 }
 
-// Contract item 11: the older references route loses no source. A document that cites only a
-// block of the spec, and a comment that cites the block and the spec, each reference the spec
-// once; the citing document's outgoing link is the block, carrying the spec as its document.
 func TestArtifactReferencesKeepADocumentThatCitesOnlyABlock(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -590,7 +563,6 @@ func TestArtifactReferencesKeepADocumentThatCitesOnlyABlock(t *testing.T) {
 	}
 }
 
-// R6, A10: every block GET …/blocks lists is a node part_of its document, and no other is.
 func TestEveryBlockIsPartOfItsDocument(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -614,8 +586,6 @@ func TestEveryBlockIsPartOfItsDocument(t *testing.T) {
 	}
 }
 
-// R7, contract item 2: list items and table cells are not nodes, so a link in a list item starts
-// at the item's paragraph and one in a table cell starts at the table.
 func TestALinkInAListItemStartsAtTheItemsParagraph(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -645,10 +615,6 @@ func TestALinkInAListItemStartsAtTheItemsParagraph(t *testing.T) {
 	}
 }
 
-// A2, design 4: a link to a block counts only while a current version holds the block. Deleting it
-// takes the link out of the document's list, the block's own read, the citing document's links
-// and outgoing list, the citing issue's closure and the block links between the two documents;
-// restoring the block with its id brings every one back.
 func TestADeletedBlockLeavesEveryListAndReturnsWithItsID(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -734,9 +700,6 @@ func pinnedParagraph(middle string) string {
 	return strings.Repeat("abcé ", 100) + middle + strings.Repeat(" tail", 16)
 }
 
-// A15: a reference pinned to a version shows the block's whole text at that version and says it
-// changed since; the unpinned reference shows the whole current text. An edge's end at the block
-// carries only the excerpt.
 func TestAPinnedReferenceShowsItsVersionsText(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -778,17 +741,6 @@ func TestAPinnedReferenceShowsItsVersionsText(t *testing.T) {
 	}
 }
 
-// The reference graph's read answers a document block's `[^label]` as the document reads it, for
-// a caller that asked for trees, as the batched reference read does: a footnote reference where
-// the document defines the label outside the block, right after the words before it, in the
-// tree of the node's own text and in the tree of an edge's excerpt of the block. The block's
-// stored text, which each of them is read from, holds no definition the document writes outside
-// it, so that text read alone reads every call as text. An excerpt is a cut, and a fenced code
-// block's past the runes an excerpt holds stops before its closing fence, so the stand-in
-// definitions read after it would stand inside the code: that excerpt carries the tree of its text
-// alone, as every excerpt with a text carries one. A pin reads its calls as the version it pins
-// reads them: after a version that drops the definition, the text the pin recorded of the version
-// that held it still holds the reference.
 func TestTheReferencesReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -842,40 +794,6 @@ func TestTheReferencesReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testin
 		reference, around...)
 }
 
-// The reference graph's read answers the node of a document block that stands in a list item or a
-// quote the tree that its document draws for it, as the batched reference read answers its member
-// (TestTheReferenceTargetsReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes): the tree it
-// answers for the node of the same block written with no prefix at the top level of a document of
-// its own. The node's text is the block's stored text, each of whose lines after the first carries
-// the prefix that the block's containers write, and read alone that prefix changes the block: a
-// code block's closing fence four columns in, or after a `>`, closes nothing, and a paragraph's
-// line in a quote that starts with `>` opens a quote of its own. So the read takes the
-// containers' prefix off each line after the first, outermost first, and reads the block as its
-// document does; the requirement in a quote answers the tree that the node of the same
-// requirement written at the top level answers. A list nested in a list item and a list in a
-// quote answer one list of their two items, which are siblings, as the batched read answers them:
-// the read learns the block's containers from the block index and the texts it stores for them,
-// since a list's own text cannot tell its containers' prefix from the indentation of a list it
-// holds. A pin draws the text its version recorded the same way: the pin of the code block in a
-// list item to its first version, after a second version that changes only the paragraph at the
-// top level, answers the tree of that code block written with no prefix, and the pin of the list
-// nested in a list item to that version answers one list of its two items. Its containers at that
-// version are the ones the graph store's parent tuples, which the block index writes with each
-// version, held as of the version's time. A version older than the parent tuples' history, whose
-// blocks' texts are on record while no parent tuple of them is dated at or before its time, has
-// its containers read from the parse of its own markdown: the pin of the list nested in a list
-// item to such a version answers one list of its two items too. So does that pin where such a
-// version is its document's latest and a read of the block as it stands comes before it: that
-// read parses the document's markdown, the latest version's, for the notes the block calls, so
-// when the pin is read the process already keeps what that read parsed of the markdown
-// (footnoteParses). A block whose stored bytes stand earlier in its outermost container at a
-// start that a lead allows, after a lead that writes another prefix (requireAmbiguousBlocks), a
-// fenced code block in a quote whose one line of code starts with `> `, after a code block of the
-// same quote whose code holds the block's bytes after a `> ` of its own, answers the tree of the
-// code block written with no prefix, whose code starts with `> `, and not the tree of its text
-// with the prefix `> > ` taken off, which the lead of that first start writes: its node does, and
-// so does its pin to the first version, after the second version that changes only the paragraph
-// at the top level.
 func TestTheReferencesReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -1059,16 +977,6 @@ func requireLatestVersionOneWithNoParents(t *testing.T, database *store.Store, a
 	}
 }
 
-// The reference graph's read reads the notes of at most 16 documents in one request, as the
-// batched reference read does, and takes them in the order in which the read draws their texts:
-// the queried node's document, then the document of each edge's excerpt in the order of the
-// answer, then, last, the version that a pin names, which takes a place of its own though it is a
-// version of the node's document. A read of a document's block pinned to its first version, with
-// an edge whose excerpt is cut from each of 15 other documents, gives the node and the 15 excerpts
-// the first 16 places, so each of their trees reads the call its text holds as the footnote
-// reference its document holds outside the block. The pin's text is the seventeenth document's,
-// which has no place left: it keeps the tree of its text alone, as a text whose document cannot
-// be read does, and reads its call as text, though the version it pins defines the note.
 func TestTheReferencesReadReadsTheNotesOfAtMostSixteenDocuments(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -1133,25 +1041,6 @@ func TestTheReferencesReadReadsTheNotesOfAtMostSixteenDocuments(t *testing.T) {
 	requireFootnotedTree(t, "the pin's text_tree, the seventeenth document's", json.RawMessage(pin.TextTree), nil, paragraph)
 }
 
-// The reference graph's read parses no seventeenth document for the containers of a pin, as it
-// reads no seventeenth document's notes: the parse of the version that a pin names, which gives
-// the pin its containers where the graph store's parent tuples state none, is the pin's document
-// in the request's bound of 16 documents, taken last in the request's order (R7). A read of a
-// document's block pinned to its first version, with an edge whose excerpt is cut from each of 15
-// other documents, each of whose texts calls a note its document defines, gives the node and the
-// 15 excerpts the 16 places. The block is a fenced code block of two lines of code in a list item,
-// whose stored text carries the item's two columns before each of its lines after the first. Its
-// first version is older than the parent tuples' history, seeded as row 10 of check c-open-fence
-// seeds it (putBlocksBeforeTheStore), so no tuple states the pin's containers and only a parse of
-// that version's markdown could read them. The second version writes a call into the block's
-// first line of code under the block's id, so the node's text, which reads it as code, holds `[^`
-// and its document takes the first place, while the pin's text, version 1's, holds no call. With
-// no place left for the pin's document, the pin reads as a block whose containers the block index
-// does not record, a fenced code block that is no typed block (fencePrefix): it answers the tree
-// of its stored text alone, one code block whose two lines of code keep the item's two leading
-// spaces, and the request reads and parses 16 documents and no seventeenth. A seventeenth parse,
-// of version 1's markdown, would give the pin the item's prefix and take it off the pin's lines,
-// so its code would lose those spaces.
 func TestTheReferencesReadParsesNoSeventeenthDocumentForAPinsContainers(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -1247,8 +1136,6 @@ func TestTheReferencesReadParsesNoSeventeenthDocumentForAPinsContainers(t *testi
 	}
 }
 
-// "Changed" compares the current text with the pinned version's, not the history between: a text
-// that changed and went back reads unchanged.
 func TestAPinnedReferenceWhoseTextReturnedIsUnchanged(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -1271,10 +1158,6 @@ func TestAPinnedReferenceWhoseTextReturnedIsUnchanged(t *testing.T) {
 	}
 }
 
-// A2, pinned: a reference pinned to a version that held a block deleted since still shows that
-// version's text and says which version removed it, with no link, since the graph lists none to a
-// deleted block; the unpinned reference answers 404. Restored with its id, the block reads as its
-// text compares again.
 func TestAPinnedReferenceToADeletedBlockSaysItWasRemoved(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -1316,8 +1199,6 @@ func TestAPinnedReferenceToADeletedBlockSaysItWasRemoved(t *testing.T) {
 	}
 }
 
-// A pin the index cannot read answers 404 saying why: a version the document lacks, a version an
-// older build wrote and no block-aware build indexed, and a version that did not hold the block.
 func TestAPinnedReferenceAnswers404ForAVersionItCannotRead(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -1343,9 +1224,6 @@ func TestAPinnedReferenceAnswers404ForAVersionItCannotRead(t *testing.T) {
 	requireReferenceNotFound(t, handler, url.Values{"to": {blockRef + "@v1"}}, `no block "ship_it" in `+specRef+` at version 1`)
 }
 
-// A pin whose number no document version can reach - past the largest version number Postgres
-// stores, or past what fits in 64 bits but still a well-formed `@v<N>` - names a version the
-// document lacks: 404 saying so, as for any other missing version, never a server error.
 func TestAPinPastEveryVersionNumberAnswers404(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -1359,11 +1237,6 @@ func TestAPinPastEveryVersionNumberAnswers404(t *testing.T) {
 	}
 }
 
-// A block reference whose target id, `<KEY>/<slug>#<block id>`, is exactly text.MaxTargetBytes
-// long is a reference the graph holds: a comment citing it and a document citing it are written,
-// and the block lists both. The name is incompressible, so no index holds it by compressing it.
-// One byte more names no indexed target in text, but a route reads the block it names whatever
-// its length: the document holds no block `xy`, so that is 404 NOT_FOUND.
 func TestABlockReferenceAtTheTargetBoundIsWrittenAndRead(t *testing.T) {
 	t.Parallel()
 	_, handler, _ := browserDocumentService(t)

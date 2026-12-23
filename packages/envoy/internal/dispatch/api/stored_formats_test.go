@@ -1,15 +1,3 @@
-// stored_formats_test.go holds the stored-format test: each format a stored document version
-// holds, one fixture for each, captured from the release that wrote it
-// (testdata/stored-formats/README.md), is admitted and reads back as at the base commit, and a
-// version that declares a newer schema version is admitted by that declaration before any parse.
-//
-// The test reaches each read only through a seam the base commit has - a route and a database
-// write - and runs the version pass through its test hook route, which the base answers 404, so
-// there every row fails on that status. Under -update-stored-formats it runs no pass, so the same
-// file runs at the base and records the answers each fixture is held to. It calls no function of
-// the package beside the routes. It makes the table of the versions' forms itself
-// (addVersionFormTable), which changes nothing at the head and at the base gives the declaration a
-// table to stand in.
 package api
 
 import (
@@ -458,27 +446,6 @@ func storedFormatDifference(recorded, answered []byte) string {
 		strings.Join(want[from:min(at+4, len(want))], "\n\t"), strings.Join(got[from:min(at+4, len(got))], "\n\t"))
 }
 
-// TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase writes each storedFormatFixtures document
-// into a database of its own (writeStoredFormat), its three versions each the row a release of
-// that format captured, and runs the version pass over them to its end (runVersionPass), which
-// stores each older version as a delta. It reads them through the raw download, the version JSON
-// without and with its blocks and its tree, the text at a cut between two versions, the changes,
-// the issue's decisions read, the spec-form read and an upload that restores the approved text
-// (answers). Each fixture's answers, each id and time the server makes placed and every other
-// member held whole (stableStoredFormatAnswers), equal its answers.json, which this file wrote at
-// that fixture's base commit under -update-stored-formats: so each format is admitted and reads
-// back as at its base, once the pass rewrote it. No captured row records a schema version, as no
-// row before the record does, so each is admitted by its parse, as at its base.
-//
-// Beside them, the last fixture, the newest stored format, with its version 1 respelled in its
-// lists, as a build of another renderer version could store it,
-// stamped with that renderer version, and declaring the schema version after this build's
-// (pmdoc.SchemaVersion()+1) over text this build reads, which the declaration alone refuses. The
-// pass runs once that row is stored, since the row's own write is an update that marks nothing
-// owed: version 1 then holds the delta form (text_form 2) and keeps its declared schema version,
-// its blocks and the changes from it answer 409 DOC_NEWER_CONTENT, and the raw download and the
-// version JSON without blocks give its stored bytes. The base has no pass and answers its hook
-// route 404, so there every row fails on that status.
 func TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase(t *testing.T) {
 	t.Parallel()
 	for _, fixture := range storedFormatFixtures {

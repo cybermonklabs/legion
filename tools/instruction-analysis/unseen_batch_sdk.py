@@ -38,8 +38,8 @@ def open_batches(base_url, token, routes, scope):
     """
     _checked(token, _BEARER, 'invalid_credential')
     _url(base_url)
-    # The SDK merges the ambient headers even when given explicit credentials.
-    # Its debug logs include the body and URL before the request hook runs.
+
+
     if (os.environ.get('ANTHROPIC_CUSTOM_HEADERS') or os.environ.get('ANTHROPIC_LOG') == 'debug'
             or logging.getLogger('anthropic._base_client').isEnabledFor(logging.DEBUG)):
         raise GatewayStop('invalid_batch_sdk_environment')
@@ -60,7 +60,7 @@ def open_batches(base_url, token, routes, scope):
         pass
 
     def guard_url(request, call_next):
-        # SDK URL joining can discard a relative URL's authority or fragment.
+
         url = request.options.url
         if ('?' in url or '#' in url or url.startswith('//')
                 or not url.startswith(('/', 'http://', 'https://'))):
@@ -107,15 +107,15 @@ def open_batches(base_url, token, routes, scope):
     except (json.JSONDecodeError, UnicodeError, RecursionError):
         reason = 'invalid_json'
     except (httpx2.InvalidURL, KeyError, ValueError):
-        # The SDK expands the results URL before the request hooks can see it.
+
         reason = ('invalid_batch_results_url' if pending and pending <= results_routes
                   else 'invalid_response')
     except (anthropic.AnthropicError, TypeError, AttributeError):
         reason = 'invalid_response'
     else:
         return
-    # contextmanager throws the SDK error into this generator. Do not expose its
-    # response or request via implicit exception chaining.
+
+
     try:
         raise GatewayStop(reason, http_status=scope.get('http_status'), error_code=code) from None
     except GatewayStop as stop:

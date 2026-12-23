@@ -42,8 +42,8 @@ from quality_set import item_key
 
 SCRATCH = Path("/scratch")
 PG_BIN = Path("/usr/lib/postgresql/18/bin")
-# The Debian packages whose versions the run record names. The worker image installs them; the
-# Job installs nothing. installed_versions reads them.
+
+
 COPY_RUN_PACKAGES = ("postgresql-18", "postgresql-18-pgvector")
 CGROUP = Path("/sys/fs/cgroup")
 TOOL_TREE = Path(__file__).resolve().parents[2]
@@ -62,7 +62,7 @@ SCRIPT_ENV_ROWS = frozenset((*INHERITED_JOB_ENV, *"""
 """.split()))
 PLACEHOLDER = re.compile(
     r"\{(url|database_url|token_file|binary|tree|main_tree|out|gateway_token_file|cache_endpoint|azure_token_file)\}")
-# Every submitter in builds can read these frames. Only frame the runner's query ID and failure label.
+
 RUN_REFUSAL = re.compile(
     rb"query [A-Za-z0-9._-]{1,64}: last try "
     rb"(?:[A-Za-z_][A-Za-z0-9_]*(?: [0-9]{3})?|HTTP status [0-9]{3})")
@@ -88,7 +88,7 @@ SELECT definition FROM copy_hnsw
 \gexec
 COMMIT;
 """
-# Issue text may have changed between the exports of issues and embeddings.
+
 RESTORED_COVERAGE_SQL = """
 WITH items AS (
   SELECT e.embedding IS NOT NULL AND e.model = a.identity
@@ -153,7 +153,7 @@ def bun_pin(tool_tree):
     except (OSError, UnicodeError):
         raise JobError(f"{row}: cannot read .github/ci-tools.yaml") from None
 
-    # The tools list uses flat rows. Read only this row, not the manifest as general YAML.
+
     fields = None
     tools = selected = False
     for line in manifest.splitlines():
@@ -192,7 +192,7 @@ def bun_pin(tool_tree):
 def extract_bun(row, archive, member, candidate, digest):
     sha256 = hashlib.sha256()
     try:
-        # Stream only the selected regular file; tar member names never become output paths.
+
         with tarfile.open(archive, "r|gz") as package:
             for entry in package:
                 if entry.name != member:
@@ -281,7 +281,7 @@ def probe_env():
 
 
 def jwt_shape(body):
-    # Report member names and types. Never frame a value, the signature, or a parse error.
+
     if len(body) > 16_384:
         raise JobError("Metadata returned an invalid identity token")
     try:
@@ -293,7 +293,7 @@ def jwt_shape(body):
 
 
 def probe_metadata():
-    # Connect directly. Do not send this request through a proxy or follow redirects.
+
     path = "/computeMetadata/v1/instance/service-accounts/default/identity?audience=example.invalid&format=full"
     with closing(HTTPConnection("metadata.google.internal", timeout=5)) as connection:
         connection.request("GET", path, headers={"Metadata-Flavor": "Google"})
@@ -311,7 +311,7 @@ def allocate_past_limit(limit):
         raise JobError("The OOM probe needs probe.memory_limit in Mi or Gi")
     limit_bytes = int(match[1]) << (20 if match[2] == "M" else 30)
     chunk = 8 << 20
-    # Writing nonzero bytes commits memory. Keep each allocation until the cgroup kills the process.
+
     blocks = []
     for _ in range(limit_bytes // chunk + 1):
         blocks.append(b"x" * chunk)
@@ -346,7 +346,7 @@ def local_database(port, name):
 
 
 def job_elapsed():
-    # Entry uses exec, so PID 1's start includes package install and the tool checkout.
+
     if os.getpid() == 1:
         try:
             stats = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()
@@ -680,8 +680,8 @@ class CopyJob:
             target = self.work / "bin" / commit / (filename or program)
             target.parent.mkdir(parents=True, exist_ok=True)
             with self.stage("build", commit=commit, program=program):
-                # A Dispatch server names the commit it serves on /healthz, as the image build stamps
-                # it (packages/envoy/cmd/dispatch/main.go, buildCommit); checkout holds commit to a SHA.
+
+
                 stamp = ["-ldflags", f"-X main.buildCommit={commit}"] if program == "dispatch" else []
                 self.command(["go", "build", *stamp, "-o", target, f"./cmd/{program}"], cwd=tree / "packages/envoy")
             self.binaries[key] = target
@@ -693,7 +693,7 @@ class CopyJob:
                              self.database, *flags], sql=sql, capture=True)[1].strip()
 
     def table_counts(self):
-        # Every table of the public schema, the rows migrations write included.
+
         rows = self.psql(TABLE_COUNTS_SQL)
         return {name: int(count) for name, count in (line.split("|") for line in rows.splitlines())}
 
@@ -711,7 +711,7 @@ class CopyJob:
             self.command([PG_BIN / "createdb", f"--maintenance-db={local_database(PG_PORT, 'postgres')}", "dispatch_seed"])
         scale = str(self.source["scale"])
         if self.source.get("plan_check"):
-            # cp-seed-plan: --plan beside an empty migrated database writes nothing to it.
+
             with self.stage("seed-plan"):
                 self.command([migrate, "--database-url", self.database])
                 before = self.table_counts()
@@ -881,7 +881,7 @@ class CopyJob:
             if not isinstance(body, dict):
                 body = {}
             claimed = body.get("commit")
-            # Keep only a commit SHA and a migration number from the response.
+
             answered_commit = claimed if isinstance(claimed, str) and re.fullmatch(r"[0-9a-fA-F]{40}", claimed) else None
             schema_version = body.get("schema_version")
             self.emit("healthz", build=name, commit=commit, status=status, answered_commit=answered_commit,
@@ -945,7 +945,7 @@ class CopyJob:
                 with script_log.open("wb") as stream:
                     status, _ = self.command(args, cwd=tree, env=env | inputs, output=stream, check=False)
             finally:
-                # If the Job stopped the script, report a null exit status and the output so far.
+
                 self.emit("script", build=build["name"], commit=build["commit"], path=script["path"],
                           exit_status=status, output=script_log.read_text(encoding="utf-8", errors="replace"))
 
@@ -991,7 +991,7 @@ class CopyJob:
                 url = self.boot(build, directory, tree, binary, log)
             self.coverage(build, url, "before")
             seconds = time.monotonic() - boot_at
-            # Boot returns when the port file exists. Coverage waits until Dispatch serves.
+
             self.healthz(build, url)
             with self.stage("embedding-timestamp", build=name):
                 newest = self.psql("SELECT max(embedded_at) FROM public.embeddings;") or None
@@ -1143,7 +1143,7 @@ def interrupt(_signal, _frame):
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupt)
-    # Save stdout for FrameWriter. Send other Python and child output to the bootstrap log.
+
     with os.fdopen(os.dup(1), "w", encoding="utf-8") as frames:
         os.dup2(2, 1)
         sys.exit(main(out=frames))

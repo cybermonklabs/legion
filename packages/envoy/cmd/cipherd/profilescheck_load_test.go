@@ -1,8 +1,3 @@
-// profilescheck_load_test.go holds `profiles check --secrets-json` to the policy load itself: for
-// each refusal the load makes of a name behind Cipher's proxy, a store and a profiles file where
-// the load makes it, run once through the load and once through the check with the store's tags
-// as gcloud lists them, and the check must refuse with the load's reason and detail. So the check
-// cannot pass a file the load refuses for a fault of its kinds, its profiles or its proxy tags.
 package main
 
 import (

@@ -12,10 +12,6 @@ import (
 	"testing"
 )
 
-// declaredLayout writes the files bazel/tools/defs.bzl's model_tools names: Quint, the three row
-// files, and under QUINT_HOME and JAVA_HOME the evaluator, Apalache's jar and java, at the versions
-// the rows give; it sets each variable and returns QUINT_HOME. An installer that ran would fail:
-// the tools directory names a file, which ToolsDir refuses.
 func declaredLayout(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -44,8 +40,6 @@ func declaredLayout(t *testing.T) string {
 	return home
 }
 
-// A target that declares the model tools gets their settings with no installer run, each version
-// from its row, and with Java the runtime and Apalache's version too.
 func TestDeclaredToolsAreReadFromTheTargetsVariablesAndRows(t *testing.T) {
 	home := declaredLayout(t)
 	values, err := Tools(context.Background(), t.TempDir(), true, io.Discard)
@@ -61,8 +55,6 @@ func TestDeclaredToolsAreReadFromTheTargetsVariablesAndRows(t *testing.T) {
 	}
 }
 
-// A declared layout that lacks a file the settings lead to, or a variable, is refused naming it,
-// rather than leaving Quint to fetch what it cannot find.
 func TestDeclaredToolsRefuseAMissingFileOrVariable(t *testing.T) {
 	for _, row := range []struct{ name, remove, unset, want string }{
 		{name: "evaluator", remove: "rust-evaluator-v0.8.0/quint_evaluator", want: "quint_evaluator"},
@@ -86,7 +78,6 @@ func TestDeclaredToolsRefuseAMissingFileOrVariable(t *testing.T) {
 			}
 		})
 	}
-	// Without Java, neither the runtime nor Apalache is read.
 	home := declaredLayout(t)
 	t.Setenv("JAVA_HOME", "")
 	if err := os.Remove(filepath.Join(home, "apalache-dist-0.62.4/apalache/lib/apalache.jar")); err != nil {

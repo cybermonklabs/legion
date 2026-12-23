@@ -11,36 +11,6 @@ import (
 	"time"
 )
 
-// An operator reading plain `legion state` is told which roles have not been given the work their
-// phase entry names, each by issue and role with the two numbers (api.Issue.PhaseEntry and
-// GivenEntry), on one line however many there are; with none the line says so. The daemon sends
-// such a role that entry's work on every admission pass and on a sweep of its own each minute, so
-// the line is what an operator reads to see a difference the passes are not closing.
-//
-// A root is held to another rule, because every root reads as behind for the moments between a
-// transition and its delivery, whatever role works the phase it stands in: the line names a root
-// only where the state names an arm of the daemon's architect-stalled reading for it
-// (api.Issue.ArchitectStalls), and prints each arm's words (record.ArchitectStallArm.Words), the
-// words the daemon's wake begins with. The daemon reads the arms by the predicates its own wake
-// uses, so the line reads none of its own: a root whose fields would have read as an arm to a
-// reader of the times, the claim and the gate is named by nothing while the state names no arm.
-//
-// The numbers are the architect's where the root stands in a phase its architect works, and past
-// it they are that phase's worker's, so the architect of such a root is named with its arm and no
-// numbers, and its worker is not named for the numbers at all. An issue that is not its tree's
-// root is named for its numbers where they differ, as every role a phase worker works is.
-//
-// The role is the one the state serves the two numbers with, which the daemon reads from the step
-// whose run raised the entry: the architect at admitted, at step the role of the running step, and
-// at accepting the role of the acceptance step, which need not be the architect's. An issue with
-// no plan rows carries its numbers and their role on the issue (api.Issue.PhaseEntryRole); an
-// issue whose plan serves its tasks carries them on each task with a running step
-// (api.TaskView.PhaseEntry, GivenEntry and PhaseEntryRole), and the line names each such task
-// behind its entry by its id, since several tasks of one issue stand at several steps. Such an
-// issue's own two numbers, the first task's, which a caller before that contract reads, name no
-// role and are named for nothing. An issue whose phase no role works carries neither number nor
-// role, so the line never names one, and neither does an issue held from step, which names its
-// step's role and carries no number.
 func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	now := time.Now().UTC()

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Invoked from the runfiles copy by bazel/sh/harness.sh, once per part.
 set -euo pipefail
 
 case ${1-} in

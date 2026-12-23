@@ -27,38 +27,6 @@ const (
 
 const bmBranch = "legion/" + bmY
 
-// The merge of a pull request tells the architect of each open pull request the record holds on
-// the merged pull request's branch, whose issue it records on that repository, that its base
-// merged, once for that merge, in whatever phase the merged issue stands (merged, tellBaseMerged,
-// ownPullRequest). Each case records a root Y with its open pull request #12 on branch
-// legion/LEGION-300 (base main); X, the root of another tree, whose open pull request #34 is based
-// on legion/LEGION-300; and W, the root of a third tree, whose open pull request #56 is based on
-// main. The merge of #12 is applied twice, under two delivery ids, as GitHub's redelivery of a
-// webhook does:
-//
-//   - Y in merging with no other issue of its tree in the workflow: the merge moves Y to verifying,
-//     where its close waits for the checks of its goal.
-//   - Y in merging with its child Z still in the workflow, Z's architect claim working and Z's open
-//     pull request #13 based on legion/LEGION-300: the merge moves Y to verifying, where its close
-//     waits for Z and for the checks of its goal. No pr-merged notice follows the awaitsMerge path.
-//   - the same tree with Y in reviewing: the merge leaves Y in reviewing with its pr-merged notice.
-//
-// After the first merge the outbox holds exactly one base-merged notice on X's issue, and in the
-// two cases with Z exactly one on Z's issue, each to the architect and naming both pull requests;
-// W's pull request sits on another branch and Y's is the one that merged, so neither has one.
-// The redelivery writes no base-merged notice anywhere, since the merge's guard finds the pull
-// request recorded merged. The notice moves nothing: X, Z and W keep the phase, the hold and the
-// admission slot they were seeded with. Y's own outcome is what merged gives it in each case: it
-// waits in verifying with no pr-merged notice where the merge takes the awaitsMerge path, or it
-// stays in reviewing with its pr-merged notice, which names its pull request.
-//
-// The notice goes to the architect the walk of every notice of its issue reaches: the walk of a
-// base-merged notice starts at the issue itself, not at its parent
-// (record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect) is false). The walk
-// read from the record (record.ReadOwnerWalk) over the tree the issue's stored record names gives
-// X's notice to X, since every walk from a tree root ends at the root, and Z's to Z: with Z's own
-// architect claim working, the walk from Z (not from its parent Y, the tree root, where it would
-// end at Y) stops at Z (record.OwningIssue).
 func TestBaseMergedNotice(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

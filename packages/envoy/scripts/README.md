@@ -1906,17 +1906,6 @@ read in `dispatch`), plus `jq`, `curl` and `base64`; at a second reading, `gh` (
 cybermonklabs/legion), read of the hub StatefulSet and of the ConfigMaps its pods mount in `envoy`,
 with `--broker` read of that Deployment in its namespace, and what `daemon-release-gate.sh` needs.
 
-`legacy-subjects-gate.test.sh` proves every verdict behind a fake `kubectl`, a fake `curl`, a fake
-`gh` and a fake `daemon-release-gate.sh`, with each Job's log written in its own format, runs the
-Job's own script under `sh` behind a fake `nats`, and holds the old-form rule row by row. Each run
-of the test runs one group of its cases, `readings`, `facts`, `publishers` or `rules`, with the same
-command shape as `daemon-release-gate.test.sh` (`<group>`, `--groups`, exit 2 for none or an unknown
-one, and for any run while a `group_<name>` function of the file is one the list does not name),
-and the loop that runs every group, each alone, is
-`failed=0; for g in $(bash scripts/legacy-subjects-gate.test.sh --groups); do bash scripts/legacy-subjects-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
-CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in a `test-x86_64` leg of
-`.github/workflows/ci.yaml`, with one shard for each group.
-
 ## Measuring search on a copy of the corpus
 
 Measure search against a copy of the production corpus in a `builds` Job as the evaluation account.
@@ -2131,7 +2120,7 @@ Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 `--repo <git-dir>` needs `--web-only`: it reads `--commit` from that repository instead of this
 checkout, and makes neither check that reads this checkout's history (an ancestor of `HEAD`, the
 floor release), for a caller that pins the commit and fetches it alone into a scratch repository
-first (`packages/dispatch/web_build.bzl`). A full build from `--repo` would skip the floor-release
+first (`packages/dispatch/scripts/build-legacy-web-dist.sh`). A full build from `--repo` would skip the floor-release
 check, so the script refuses it as a usage error. `--archive <tar>` reads the commit's tree from
 that tar (`git archive`'s output) instead of a repository, for a build with no git at all:
 `--commit` then gives the sha `COMMIT` records, and the history checks are skipped as with `--repo`.
@@ -2177,7 +2166,6 @@ another and none shares a directory with another. The prepared builds come from
 ```bash
 packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
 packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
-packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 ```
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
@@ -2244,8 +2232,8 @@ one named test, which `require-one-go-test-pass.sh` (the target `:require_one_go
 holds the Go SDK's `test2json`, `//bazel/go:test2json`) then requires to have passed alone, from the
 test2json events it writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`,
 the target starts its own servers first (`bazel/go/services.bzl`). With `tools`, names of
-`bazel/tools/defs.bzl`'s tools, the target holds each tool's files and the runner puts each one's
-directory first on the inner test's `PATH` (`--tool-dir`), as `postgresql` gives the read-back test
+`bazel/tools/defs.bzl`'s tools, `with-tools.sh` readies each tool before the runner and puts its
+directory first on `PATH`, as `postgresql` gives the read-back test
 the `pg_dump` and `pg_restore` of the test server's PostgreSQL.
 
 `//packages/envoy/cmd/dispatch` holds six. `dispatch_twobuild_previous_test` pairs this tree with

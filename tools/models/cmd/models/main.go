@@ -1,4 +1,3 @@
-// Command models checks the repository's formal models with pinned tools.
 package main
 
 import (

@@ -24,13 +24,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// TestRigWorld is the label's own code for the skill-scenario rig's worlds
-// (packages/pi-legion/scripts/skill-scenarios/label-texts.sh world): it walks a world through
-// this label's engine, as the steps tests walk a task, and writes every start row and every
-// notice row the engine queued for the world's subject, oldest first. So each text an agent of
-// the rig starts from is one this label's engine wrote. With RIG_TEXTS_REQUEST and
-// RIG_TEXTS_ANSWER it reads the world request (scored-runs-contracts.ts, WorldRequest) and writes
-// the world answer; with neither it runs its own cases.
 func TestRigWorld(t *testing.T) {
 	t.Parallel()
 	request, answer := rigWorldFiles(t)

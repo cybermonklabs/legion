@@ -14,15 +14,6 @@ type uploadRefusal struct {
 	} `json:"current"`
 }
 
-// An upload route has two refusals that one write can meet: a write with no content over a
-// document that exists (400 ARTIFACT_INPUT, blankWriteToADocumentThatExists) and a replacement
-// naming a token the document has moved past (409 PRECONDITION_FAILED). A blank write over a held
-// name is refused whatever token it names, so telling its writer to name one would send them into
-// a second refusal. A precondition that is not well formed is answered as malformed first; past
-// that, the blank refusal stands ahead of every check of the token against the document, and each
-// refusal names only a remedy this route then takes. A replacement with content that names no
-// token is taken, as it was before #3000, until every deployed client sends one (INFRA-4980).
-// Each case drives its refusal, and then the remedy the refusal names, to its answer.
 // If this test fails because it is brittle, delete it.
 func TestUploadRefusalsNameOnlyARemedyTheRouteTakes(t *testing.T) {
 	t.Parallel()
