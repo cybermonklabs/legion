@@ -57,7 +57,7 @@ private theorem nativeDrainAuth {s t : NativeDrain.State} {f g p e} (move : Nati
     expose_names
     apply Or.inl
     by_cases same : i = i_1 <;>
-      simp [auth, NativeDrain.State.setRows, NativeDrain.State.setControl, NativeDrain.State.handoverGrants, same]
+      simp [auth, NativeDrain.State.setRows, NativeDrain.State.setControl, NativeDrain.State.handoverGrants, same] <;> rfl
 
 private def AuthStep (s t : RuleRunner.State) (e : RuleRunner.Event) (i id : Nat) : Prop :=
   auth t.native.drain i id = auth s.native.drain i id ∨

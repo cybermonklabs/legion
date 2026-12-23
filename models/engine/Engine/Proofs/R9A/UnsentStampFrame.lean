@@ -132,8 +132,12 @@ private theorem drainClean {s t : NativeDrain.State} {f g p e i id}
   case transfer =>
     expose_names
     have elsewhere := startAddressCannotUseGenericDispose prior noEffect openRow.1 noLiveStart
-    have unchanged := otherDisposeClean (disposition := .transferred effect.kind.deadline) elsewhere before
-    exact unchanged
+    by_cases same : i = i_1
+    · subst i
+      have other := elsewhere.resolve_left (fun unequal => unequal rfl)
+      exact ⟨by simpa [Clean, NativeDrain.State.setRows, NativeDrain.Rows.dispose] using before.1,
+        by simpa [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put, Ne.symm other] using before.2⟩
+    · exact cleanIfSame (by simp [NativeDrain.State.setRows, same]) before
   case finishSwitch => exact grantHandoverClean _ _ _ _ _ _ _ before
   case abortSwitch => exact grantHandoverClean _ _ _ _ _ _ _ before
 
