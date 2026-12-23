@@ -24,3 +24,7 @@ import Engine.Proofs.R12b.ReportWorker
 import Engine.Proofs.R12b.EarlyWakePrefix
 import Engine.Proofs.R12b.RetrySettlement
 import Engine.Proofs.R12b.ReportSettlement
+import Engine.Proofs.R9.R9C
+import Engine.Proofs.R12b.AdmissionReserve
+import Engine.Proofs.R12b.AdmissionRetention
+import Engine.Proofs.R12b.AdmissionTurnOrigin
