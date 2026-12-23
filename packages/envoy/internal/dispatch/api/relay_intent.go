@@ -218,6 +218,11 @@ type relayedAttempt interface {
 	settleRow(ctx context.Context, tx pgx.Tx, in relaySettle) (settledAttempt, error)
 	// readRow reads the attempt row in tx as it stands, and mine: whether it carries claim.
 	readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (row settledAttempt, mine bool, err error)
+	// holding runs write in a transaction of its own that holds, from before it begins, the
+	// post's owner and the attempt's rows every other writer of the attempt holds through its
+	// commit (writeHoldingCommentOwners, writeHoldingMessageAttempt), its waits and its
+	// transaction named by prefix under the test hooks. It commits where write answers commit.
+	holding(ctx context.Context, prefix string, write func(pgx.Tx) (commit bool, err error)) error
 }
 
 // relayedAttemptOf is the attempt intent settles, of its post's kind.
@@ -338,37 +343,54 @@ type settledAttempt struct {
 // the batch marks delivery_intents settled with intentState and notifies, and the fence and the
 // commit follow as they do for every other settle.
 //
-// A settle that writes the attempt holds the post's owner from before it begins
-// (beginHolding), as every other writer of the post's attempts holds it through its commit, so
-// its LockOwners is granted at once and it waits for another process's write of the post with
-// no transaction open.
+// A settle that writes the attempt holds, from before it begins, the post's owner and the
+// attempt's rows every other writer of the attempt holds through its commit
+// (relayedAttempt.holding): its LockOwners and its writes are granted at once, and it waits for
+// another process's write of the post or of its rows with no transaction open.
 //
 // A store-writer call site (store/storetest/lockstep/sites.go): LockOwners runs before the
 // attempt update, and the receipt append and QueueReached run in one WriteBatch.
 func (s *server) settleRelayIntent(
 	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, in relaySettle, fence model.Fence,
 ) (model.IntentOutcome, error) {
-	hold := store.HoldOwners()
-	if in.updateAttempt {
-		event := attempt.ownerEvent()
-		hold = owner{IssueKey: event.IssueKey, ArtifactID: event.ArtifactID, ProjectKey: event.ProjectKey}.hold()
+	var outcome model.IntentOutcome
+	var published *model.Event
+	write := func(tx pgx.Tx) (bool, error) {
+		var commit bool
+		var err error
+		outcome, published, commit, err = s.settleRelayIntentTx(ctx, tx, intent, attempt, in, fence)
+		return commit, err
 	}
-	tx, err := s.beginHolding(ctx, hold)
+	var err error
+	if in.updateAttempt {
+		err = attempt.holding(ctx, RelaySettleApplicationName, write)
+	} else {
+		err = s.writeUnheld(ctx, write)
+	}
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	if published != nil {
+		s.publish(ctx, *published)
+	}
+	return outcome, nil
+}
 
+// settleRelayIntentTx is settleRelayIntent's writes in tx: the outcome it settles on, the receipt
+// it appended for the caller to publish once tx commits, and whether tx commits.
+func (s *server) settleRelayIntentTx(
+	ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent, attempt relayedAttempt, in relaySettle, fence model.Fence,
+) (model.IntentOutcome, *model.Event, bool, error) {
 	var receipt *settledAttempt
 	var wrote bool
 	intentState, lastError := in.intentState, in.failure
 	if in.updateAttempt {
 		if err := s.deps.Events.LockOwners(ctx, tx, attempt.ownerEvent()); err != nil {
-			return model.IntentOutcome{}, err
+			return model.IntentOutcome{}, nil, false, err
 		}
 		state, failure, envelopeID, err := keptDeliveryExpired(ctx, tx, attempt.post(), intent.Target, in.attemptState, in.failure, in.envelopeID)
 		if err != nil {
-			return model.IntentOutcome{}, err
+			return model.IntentOutcome{}, nil, false, err
 		}
 		if state != in.attemptState {
 			in.attemptState, in.failure, in.envelopeID = state, failure, envelopeID
@@ -386,17 +408,17 @@ func (s *server) settleRelayIntent(
 		case errors.Is(err, pgx.ErrNoRows):
 			existing, mine, readErr := attempt.readRow(ctx, tx, in.claim)
 			if readErr != nil {
-				return model.IntentOutcome{}, readErr
+				return model.IntentOutcome{}, nil, false, readErr
 			}
 			if existing.state == model.DeliveryStatePending {
-				return model.IntentOutcome{}, nil
+				return model.IntentOutcome{}, nil, false, nil
 			}
 			intentState, lastError = attemptStateToIntentState(existing.state), existing.error
 			if mine && existing.replied {
 				receipt = &existing
 			}
 		default:
-			return model.IntentOutcome{}, err
+			return model.IntentOutcome{}, nil, false, err
 		}
 	}
 
@@ -413,7 +435,7 @@ func (s *server) settleRelayIntent(
 			}
 			return nil
 		}); err != nil {
-			return model.IntentOutcome{}, err
+			return model.IntentOutcome{}, nil, false, err
 		}
 	}
 	// The intent's settle names the receipt the batch above appended (receipt_event_id), whose id
@@ -421,8 +443,9 @@ func (s *server) settleRelayIntent(
 	// names that receipt among the events its write reached its audience through
 	// (awaitRelayOutcome).
 	var receiptID *int64
+	var published *model.Event
 	if receipt != nil {
-		receiptID = &event.ID
+		receiptID, published = &event.ID, &event
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue("settle delivery intent", settleIntentSQL, intent.ID, intentState, lastError, receiptID)
@@ -430,18 +453,28 @@ func (s *server) settleRelayIntent(
 			model.DeliverySettledChannel, intent.ID)
 		return nil
 	}); err != nil {
-		return model.IntentOutcome{}, err
+		return model.IntentOutcome{}, nil, false, err
 	}
 	if err := fence.Lock(ctx, tx); err != nil {
-		return model.IntentOutcome{}, err
+		return model.IntentOutcome{}, nil, false, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.IntentOutcome{}, err
+	return model.IntentOutcome{Settled: true, State: intentState}, published, true, nil
+}
+
+// writeUnheld runs write in a transaction of its own that holds nothing before it begins, for a
+// relay's write of its intent alone, which writes no attempt row and locks no owner. It commits
+// where write answers commit.
+func (s *server) writeUnheld(ctx context.Context, write func(pgx.Tx) (bool, error)) error {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
 	}
-	if receipt != nil {
-		s.publish(ctx, event)
+	defer func() { _ = tx.Rollback(ctx) }()
+	commit, err := write(tx)
+	if err != nil || !commit {
+		return err
 	}
-	return model.IntentOutcome{Settled: true, State: intentState}, nil
+	return tx.Commit(ctx)
 }
 
 // keptDeliveryExpired is the state, error and envelope an attempt of post records, given the ones

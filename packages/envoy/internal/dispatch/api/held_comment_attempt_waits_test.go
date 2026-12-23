@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"net/http"
 	"regexp"
 	"strings"
 	"testing"
@@ -34,69 +33,182 @@ func heldCommentList(issue, statement string) storetest.HeldWaitLock {
 	}
 }
 
-// commentAttemptRig is a comment on an issue with one delivery attempt to session:s1, its claim
-// as the row holds it (claimed, nil for an unclaimed attempt), and the server that wrote them.
-type commentAttemptRig struct {
-	handler  http.Handler
-	database *store.Store
-	deps     Deps
-	issue    string
-	comment  model.Comment
-	claimed  *time.Time
+// relayWriter is one transaction of the relay over a rig's attempt. ready brings the relay on
+// served to the point where it makes that transaction, as relayIntent does, and answers the call
+// that makes it, which answers whether it wrote; wrote checks the attempt it left, given the
+// attempt's claim before the call.
+type relayWriter struct {
+	name  string
+	ready func(t *testing.T, served *server, rig relayRig) func() bool
+	wrote func(t *testing.T, rig relayRig, claimedBefore *time.Time)
 }
 
-// newCommentAttemptRig writes a comment on a fresh issue of project and its attempt 1 to
-// session:s1, pending, claimed now where claimed says so and unclaimed otherwise.
-func newCommentAttemptRig(t *testing.T, project string, claimed bool) commentAttemptRig {
-	t.Helper()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
-	issue := createInteractionIssue(t, handler, project, "A comment's attempt behind its list", "A spec.\n")
-	rig := commentAttemptRig{handler: handler, database: database, deps: deps, issue: issue.Key,
-		comment: createThreadComment(t, handler, issue.Key, map[string]any{"body": "A comment a send waits on."}, "alice")}
-	rig.claimed = rig.seedAttempt(t, rig.comment.ID, claimed)
-	return rig
-}
-
-func (r commentAttemptRig) seedAttempt(t *testing.T, comment string, claimed bool) *time.Time {
-	t.Helper()
-	var at *time.Time
-	if err := r.database.Pool.QueryRow(context.Background(), `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at)
-		values ($1, 'session:s1', 1, 'steer', 'pending', case when $2 then now() end)
-		returning claimed_at
-	`, comment, claimed).Scan(&at); err != nil {
-		t.Fatalf("seed the attempt of comment %s: %v", comment, err)
+// claimWriter, settleWriter and their checks are the two transactions every relay makes, of
+// either post kind.
+var (
+	claimWriter = relayWriter{
+		name: "inspectAndClaim",
+		ready: func(t *testing.T, served *server, rig relayRig) func() bool {
+			attempt := rig.loaded(t, served)
+			return func() bool {
+				state, err := attempt.inspectAndClaim(context.Background())
+				if err != nil {
+					t.Errorf("claim the attempt: %v", err)
+				}
+				return !state.claim.claimedAt.IsZero()
+			}
+		},
+		wrote: requireClaimRenewed,
 	}
-	return at
-}
-
-func (r commentAttemptRig) claim() attemptClaim {
-	return attemptClaim{attempt: 1, claimedAt: *r.claimed}
-}
-
-func (r commentAttemptRig) key() mentionKey {
-	return mentionKey{comment: r.comment.ID, target: "session:s1", attempt: 1}
-}
-
-func (r commentAttemptRig) attempt(t *testing.T, comment string) (claimed *time.Time, session *string) {
-	t.Helper()
-	if err := r.database.Pool.QueryRow(context.Background(), `
-		select claimed_at, session_id from comment_deliveries where comment_id = $1 and target = 'session:s1' and attempt = 1
-	`, comment).Scan(&claimed, &session); err != nil {
-		t.Fatalf("read the attempt of comment %s: %v", comment, err)
+	settleWriter = relayWriter{
+		name: "settleRelayIntent",
+		ready: func(t *testing.T, served *server, rig relayRig) func() bool {
+			attempt, claim := rig.claimed(t, served)
+			return func() bool {
+				outcome, err := served.settleRelayIntent(context.Background(), rig.intent, attempt, relaySettle{
+					claim: claim, intentState: model.IntentSent, attemptState: model.DeliveryStateSent, updateAttempt: true,
+				}, model.Fence{})
+				if err != nil {
+					t.Errorf("settle the attempt: %v", err)
+				}
+				return outcome.Settled
+			}
+		},
+		wrote: func(t *testing.T, rig relayRig, _ *time.Time) {
+			if state, _, _ := rig.row(t); state != model.DeliveryStateSent {
+				t.Fatalf("the attempt is %s after the settle, want %s", state, model.DeliveryStateSent)
+			}
+		},
 	}
-	return claimed, session
+)
+
+func requireClaimRenewed(t *testing.T, rig relayRig, before *time.Time) {
+	t.Helper()
+	if _, claimed, _ := rig.row(t); claimed == nil || before == nil || !claimed.After(*before) {
+		t.Fatalf("the attempt is claimed at %v after the write, want after %v", claimed, before)
+	}
 }
 
-// commentAttemptWriterNames is the prefix of the application_name each comment attempt writer
-// shows under the test hooks.
-var commentAttemptWriterNames = map[string]string{
-	"recordCommentDeliveryResolution": CommentResolutionApplicationName,
-	"holdCommentDeliveryClaim":        CommentClaimHoldApplicationName,
-	"awaitMentionRoleHolder":          CommentRoleWaitApplicationName,
-	"claimQueuedMention":              CommentClaimQueuedApplicationName,
-	"releaseMentionClaims":            CommentClaimReleaseApplicationName,
-	"refreshMentionClaims":            CommentClaimRefreshApplicationName,
+func requireSession(want string) func(t *testing.T, rig relayRig, _ *time.Time) {
+	return func(t *testing.T, rig relayRig, _ *time.Time) {
+		t.Helper()
+		if _, _, session := rig.row(t); session != want {
+			t.Fatalf("the attempt names session %q after the write, want %q", session, want)
+		}
+	}
+}
+
+// commentRelayWriters are the comment relay's four transactions over a mention's attempt, each
+// called as relayIntent calls it.
+var commentRelayWriters = []relayWriter{
+	claimWriter,
+	{
+		name: "recordCommentIntentResolution",
+		ready: func(t *testing.T, served *server, rig relayRig) func() bool {
+			attempt, claim := rig.claimed(t, served)
+			comment := attempt.(*commentRelay).comment
+			return func() bool {
+				_, _, held, err := served.recordCommentIntentResolution(context.Background(), rig.intent, comment,
+					resolvedToS1(rig.intent), claim, nil)
+				if err != nil {
+					t.Errorf("record the resolution: %v", err)
+				}
+				return held
+			}
+		},
+		wrote: requireSession("s1"),
+	},
+	{
+		name: "undoStoppedMentionResolution",
+		ready: func(t *testing.T, served *server, rig relayRig) func() bool {
+			attempt, claim := rig.claimed(t, served)
+			relay := attempt.(*commentRelay)
+			recorded, _, held, err := served.recordCommentIntentResolution(context.Background(), rig.intent, relay.comment,
+				resolvedToS1(rig.intent), claim, nil)
+			if err != nil || !held {
+				t.Fatalf("record the resolution the undo puts back: held %t, %v", held, err)
+			}
+			return func() bool {
+				err := served.undoStoppedMentionResolution(context.Background(), rig.intent, relay.comment, relay.read, recorded)
+				if err != nil {
+					t.Errorf("put the resolution back: %v", err)
+				}
+				return err == nil
+			}
+		},
+		wrote: requireSession(""),
+	},
+	settleWriter,
+}
+
+// resolvedToS1 is the listener's resolution of the intent's target to the live session s1.
+func resolvedToS1(intent model.DeliveryIntent) ResolvedMention {
+	s1 := "s1"
+	return ResolvedMention{Target: intent.Target, Delivery: intent.Delivery, SessionID: &s1, attemptSessionID: s1}
+}
+
+// claimBefore is the rig's attempt's claim as the database holds it before a writer runs.
+func claimBefore(t *testing.T, rig relayRig) *time.Time {
+	t.Helper()
+	_, claimed, _ := rig.row(t)
+	return claimed
+}
+
+// Each transaction of the comment relay over a mention's attempt (commentRelayWriters) runs on a
+// backend of its own while another transaction holds, past storetest.HeldWaitSpan, what a writer
+// of the attempt holds through its commit: the list's owner and its watermark row, as every writer
+// of this build holds them (heldCommentList); the attempt row alone, as an earlier build's sender
+// holds it with no owner; and the watermark row alone, as the same sender's commit holds it. Each
+// waits for it outside its transaction, on the hold's statement for it (store.OwnerHoldStatement,
+// commentAttemptWait, store.CommentWatermarkWait), with no transaction of its own older than
+// storetest.HeldWaitTransactionBound, and once it is let go writes the attempt, holding the list's
+// owner, in another virtualtransaction than its waits.
+//
+//nolint:paralleltest // each row holds a wall-clock bound (storetest.HeldWaitTransactionBound) over a hold past 5 s.
+func TestTheCommentRelaysTransactionsWaitForTheirAttemptsWritersOutsideThem(t *testing.T) {
+	for _, held := range []struct {
+		name string
+		lock func(t *testing.T, rig relayRig) storetest.HeldWaitLock
+	}{
+		{"owner and watermark row", func(_ *testing.T, rig relayRig) storetest.HeldWaitLock {
+			return heldCommentList(rig.issue, store.OwnerHoldStatement)
+		}},
+		{"attempt row", func(t *testing.T, rig relayRig) storetest.HeldWaitLock {
+			return storetest.HeldWaitLock{Take: func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `select 1 from comment_deliveries where `+rig.attemptWhere()+` for no key update`, rig.post)
+				return err
+			}, Statement: commentAttemptWait}.Under(storetest.OwnerWitnessKey(t, rig.database, store.IssueOwner(rig.issue)))
+		}},
+		{"watermark row", func(t *testing.T, rig relayRig) storetest.HeldWaitLock {
+			return storetest.HeldWaitLock{Take: func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `select 1 from comment_watermarks where issue_key = $1 for update`, rig.issue)
+				return err
+			}, Statement: store.CommentWatermarkWait}.Under(storetest.OwnerWitnessKey(t, rig.database, store.IssueOwner(rig.issue)))
+		}},
+	} {
+		for _, row := range commentRelayWriters {
+			t.Run(held.name+"/"+row.name, func(t *testing.T) {
+				rig := newRelayRig(t, "LIST", relayMention)
+				call, pid := oneConnectionServer(t, rig.deps)
+				write := row.ready(t, call, rig)
+				before := claimBefore(t, rig)
+				lock := held.lock(t, rig).Writing("comment_deliveries")
+				wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, write)
+				samples.RequireOutside(t, lock.Statement)
+				if !wrote {
+					t.Fatal("the relay's transaction answered that it wrote nothing once the lock was let go")
+				}
+				row.wrote(t, rig, before)
+			})
+		}
+	}
+}
+
+// relayWriterNames is the prefix of the application_name each relay transaction that holds its
+// attempt shows under the test hooks.
+var relayWriterNames = []string{
+	RelayClaimApplicationName, RelayPrepareApplicationName, RelayResolutionApplicationName,
+	RelayUndoApplicationName, RelaySettleApplicationName,
 }
 
 const namedBoot = "boot-7a"
@@ -109,10 +221,7 @@ func invocationName(prefix, boot string) *regexp.Regexp {
 // bytes of an application_name Postgres keeps.
 func TestEveryTestHookNameFitsAnApplicationName(t *testing.T) {
 	t.Parallel()
-	prefixes := []string{IssuePatchApplicationName, docs.SettlementApplicationName}
-	for _, prefix := range commentAttemptWriterNames {
-		prefixes = append(prefixes, prefix)
-	}
+	prefixes := append([]string{IssuePatchApplicationName, docs.SettlementApplicationName}, relayWriterNames...)
 	for _, prefix := range prefixes {
 		longest := prefix + ":" + strings.Repeat("b", store.TestHookBootMax) + ":18446744073709551615"
 		if len(prefix) > store.TestHookPrefixMax || len(longest) > 63 {

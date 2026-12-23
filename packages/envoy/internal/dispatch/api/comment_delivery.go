@@ -808,19 +808,19 @@ const (
 		for no key update of d nowait`
 )
 
-// The prefix of the application_name each writer of writeHoldingCommentOwners shows under the test
-// hooks, on every wait of its hold (store.WithHoldApplicationName) and on its transaction, so a
-// reader of pg_stat_activity tells that writer's wait from another caller's wait on the same owner
-// hold on a pooled connection. Each invocation shows <prefix>:<boot>:<seq> (store.TestHookName),
-// so the prefixes keep within store.TestHookPrefixMax. The connection's own name returns when each
-// wait and the transaction end.
+// The prefix of the application_name each relay transaction that holds its post's owner or its
+// attempt's rows (writeHolding) shows under the test hooks, on every wait of its hold
+// (store.WithHoldApplicationName) and on its transaction, so a reader of pg_stat_activity tells
+// that transaction's wait from another caller's wait on the same owner hold on a pooled
+// connection. Each invocation shows <prefix>:<boot>:<seq> (store.TestHookName), so the prefixes
+// keep within store.TestHookPrefixMax. The connection's own name returns when each wait and the
+// transaction end.
 const (
-	CommentResolutionApplicationName   = "dispatch-comment-resolution"   // recordCommentDeliveryResolution
-	CommentClaimHoldApplicationName    = "dispatch-comment-claim-hold"   // holdCommentDeliveryClaim
-	CommentRoleWaitApplicationName     = "dispatch-comment-role-wait"    // awaitMentionRoleHolder
-	CommentClaimRefreshApplicationName = "dispatch-comment-refresh"      // refreshMentionClaims
-	CommentClaimReleaseApplicationName = "dispatch-comment-release"      // releaseMentionClaims
-	CommentClaimQueuedApplicationName  = "dispatch-comment-claim-queued" // claimQueuedMention
+	RelayClaimApplicationName      = "dispatch-relay-claim"      // commentRelay.inspectAndClaim, messageRelay.inspectAndClaim
+	RelayPrepareApplicationName    = "dispatch-relay-prepare"    // prepareMessageIntentSend, renewMessageIntentClaim
+	RelayResolutionApplicationName = "dispatch-relay-resolution" // recordCommentIntentResolution
+	RelayUndoApplicationName       = "dispatch-relay-undo"       // undoStoppedMentionResolution, unpinStoppedMessageIntent
+	RelaySettleApplicationName     = "dispatch-relay-settle"     // settleRelayIntent
 )
 
 type mentionKey struct {
@@ -838,15 +838,7 @@ type mentionKey struct {
 // each list's watermark row (commentAttemptWait, store.HoldStep.AwaitingCommentWatermarks) before
 // it begins, keeping the owners, and takes them without waiting in its first round trip, and a row
 // such a sender took between the two rolls the attempt back to wait again (store.Pool.RunHolding).
-// ctx bounds every wait. Under the test hooks the call is one invocation of the writer prefix
-// names: every wait, retry and transaction of it shows the one name store.TestHookName gives it;
-// production sends no statement for it.
 func writeHoldingCommentOwners[T any](ctx context.Context, s *server, prefix string, owners []store.Owner, attempts []mentionKey, write func(pgx.Tx) (T, bool, error)) (T, error) {
-	var zero T
-	pool, err := s.readyPool()
-	if err != nil {
-		return zero, err
-	}
 	comments, targets, numbers := make([]string, len(attempts)), make([]string, len(attempts)), make([]int32, len(attempts))
 	attemptRows := make([][]any, len(attempts))
 	for index, attempt := range attempts {
@@ -856,6 +848,20 @@ func writeHoldingCommentOwners[T any](ctx context.Context, s *server, prefix str
 	hold := store.HoldOwners(owners...).
 		AwaitingEachRow(commentAttemptWait, attemptRows, commentAttemptRows, comments, targets, numbers).
 		AwaitingCommentWatermarks(owners...)
+	return writeHolding(ctx, s, prefix, owners, hold, write)
+}
+
+// writeHolding runs write in a transaction of its own that holds hold from before it begins and
+// takes owners' locks first, as hold's first step names them (store.Pool.RunHolding), and commits
+// where write answers commit. ctx bounds every wait. Under the test hooks the call is one
+// invocation of the writer prefix names: every wait, retry and transaction of it shows the one name
+// store.TestHookName gives it; production sends no statement for it.
+func writeHolding[T any](ctx context.Context, s *server, prefix string, owners []store.Owner, hold store.HoldStep, write func(pgx.Tx) (T, bool, error)) (T, error) {
+	var zero T
+	pool, err := s.readyPool()
+	if err != nil {
+		return zero, err
+	}
 	holdCtx, name := ctx, ""
 	if s.deps.TestHooksEnabled {
 		name = store.TestHookName(prefix, s.deps.TestBootID)
