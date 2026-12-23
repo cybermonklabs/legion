@@ -549,11 +549,12 @@ func (r *reader) handedParamFuncs(n, callee *node, handed, param int, seen map[a
 // hold, every function the key holds is free, every one any store of it names: a walk, a judge's
 // and a pin walk among them, follows each by its name (shapeOf); but a map's only where a parameter
 // writes it, since a read of an element finds the one a key names, which the census does not read
-// (program.Store.Map). A key no non-test file writes, and one only a setter no call of the program
-// runs writes (its function's parameter), is a test seam: one Census.Seams names calls nothing,
-// and one it does not name is reported (funcs.seams). A key
-// Census.Seams names that a non-test file writes anything else, or that a setter a call of the
-// program runs writes, is reported too (seamStored, seamSetters). A key Census.DepsFields names, a
+// (program.Store.Map). A key no non-test file writes, and one only a setter no call of the
+// production closure runs writes (its function's parameter), is a test seam: a call from a package
+// only tests import, as a test helper is, runs on no route (inProduction). One Census.Seams names
+// calls nothing, and one it does not name is reported (funcs.seams). A key Census.Seams names that
+// a non-test file writes anything else, or that a setter a call of the production closure runs
+// writes, is reported too (seamStored, seamSetters). A key Census.DepsFields names, a
 // field main wires in, calls nothing where no non-test file of the closure writes it, and
 // otherwise holds what the closure writes there (mainMet either way): main's own writes are pinned
 // (Census.MainHashes), so a closure write of a value the census cannot follow still reports. A
@@ -615,7 +616,8 @@ func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 	}
 	for _, each := range params {
 		holder := r.nodes[each.Func]
-		testOnly := holder != nil && !r.takenAsValue(holder) && len(r.callersOf(holder)) == 0
+		testOnly := holder != nil && !r.takenAsValue(holder) &&
+			!slices.ContainsFunc(r.callersOf(holder), func(c caller) bool { return r.inProduction(c.fn) })
 		if seam && holder != nil && !testOnly {
 			if r.seamSetters[name] == nil {
 				r.seamSetters[name] = map[*node]bool{}

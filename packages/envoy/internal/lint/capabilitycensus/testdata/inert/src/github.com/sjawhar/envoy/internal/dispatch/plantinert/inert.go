@@ -112,8 +112,8 @@ func Relayed(ctx context.Context) error {
 // sets.
 type options struct{ hook func() }
 
-// Client holds the options' hook, copied, and other, a test seam only a setter no non-test code
-// calls sets.
+// Client holds the options' hook, copied, and other, a test seam whose setter only plantrig, a
+// package only api's tests import, calls.
 type Client struct {
 	hook  func()
 	other func()

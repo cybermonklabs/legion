@@ -189,6 +189,7 @@ var testSeams = map[string]string{
 	"modelpace.Config.Now":                         "only tests set it; main leaves it nil, which New reads as time.Now",
 	"modelpace.Config.Sleep":                       "only tests set it; main leaves it nil, which New reads as the real clock's Sleep",
 	"oidc.Keys.Now":                                "only test files of internal/oidc set it; keysWithArm leaves it nil, which Keys.now reads as time.Now",
+	"oidc.lazyOptions.arm":                         "only WithWaitArm sets it, and no package of api's non-test import closure calls that: tests, the helpers ciphertest and identitytest and the broker's identity/kubernetes do; the fields copied from it are read through their writes",
 	"pglisten.Hub.backoff":                         "only test files of internal/pglisten set it",
 	"pglisten.Hub.disconnected":                    "only OnDisconnected sets it, and only tests call that",
 	"pmdoc.blockIDGenerator.mint":                  "only SetBlockIDGenerator sets it, and only tests call that",

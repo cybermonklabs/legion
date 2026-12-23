@@ -72,6 +72,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.closureBudget.spend":                                 "7128463373402055",
 			"api.conflictIssueProject":                                "5584d420a42da51c",
 			"api.credentialProvesSession":                             "c8f5f9f6f193f003",
+			"api.foreignChildProject":                                 "9dd0fab8a7798aa8",
 			"api.issueWritePlanOfPatch":                               "5421dd0f2ca4c461",
 			"api.issueWriteStep.changesParent":                        "d2295fe2f4b1064d",
 			"api.issueWriteStep.changesStatus":                        "cff37935fc35c21b",
@@ -99,6 +100,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.unreadTargetQueryer.Query":                           "a60c9b1019b3125d",
 			"api.unreadTargetQueryer.QueryRow":                        "86c9225a9389683b",
 			"api.viewerSeesEveryRow":                                  "2e1fd5ae3d957693",
+			"api.writeRowProject":                                     "c29f658b877091d4",
 			"asof.Bind":                                               "4fc79d4865d1e764",
 			"asof.CutFrom":                                            "c3018bcd21e8e227",
 			"asof.artifactRetirementsShadow":                          "7355cb3f4a1a03b0",
@@ -446,8 +448,6 @@ var carryRewrites = map[SiteKey]CarryEntry{
 		"to the zero document and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives", Code: "5b8cdff34c92c402"},
 	{Function: "pmdoc.findDecisionCard", Form: "(func() literal)", Ordinal: 1}: {Reason: "the deferred literal sets the results only where the read panicked, to " +
 		"the zero card and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives", Code: "34b42ca6c7b945d5"},
-	{Function: "pmdoc.displayDocument", Form: "(func() literal)", Ordinal: 1}: {Reason: "only a recovered panic replaces doc with literalDocument and marks the visit " +
-		"literal, preserving the display reader's no-refusal policy; a normal return is untouched, and neither the node result nor the visit carries an error", Code: "9888f952c821bd4a"},
 }
 
 // carryContexts are the functions on the judges' walks that return a context.Context they derive

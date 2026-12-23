@@ -629,12 +629,14 @@ func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 // an interface Census.Implementers names (Pinged). What a call through a test seam answers calls
 // nothing either (relayHooks.read's ended), and what a method of a generic type answers is read
 // from its returns (subscribeOnce's cancel). A test seam the table names whose setter a function
-// of the program calls (Gate.open, which Wire sets) is reported. A literal held in a field a
-// parameter stored has its parameter read at the call through the field that runs it, though the
-// walk met the literal first with the function that declares it (Pager.Page, pageRetry). A
-// captured slice's elements are read where the function that declares it gives them (AllOf's
-// variadic parameter, RunSteps' made and appended local, runEach), and a local slice the body
-// writes an element of by its index is unread (RunIndexed). The result of a call through a
+// of the server's production closure calls (Gate.open, which Wire sets) is reported; one whose
+// setter is called only from a package that only api's tests import stays a seam (Client.other,
+// which plantrig.Rig sets). A literal held in a field a parameter stored has its parameter read at
+// the call through the field that runs it, though the walk met the literal first with the function
+// that declares it (Pager.Page, pageRetry). A captured slice's elements are read where the function
+// that declares it gives them (AllOf's variadic parameter, RunSteps' made and appended local,
+// runEach), and a local slice the body writes an element of by its index is unread (RunIndexed).
+// The result of a call through a
 // parameter is read through what each call of the function passes there (sendQueued). A route's
 // walk enters a function a field's setter is passed only where it walks that function itself: the
 // forms route's queue runs no step the late route queues (refuseLateClosed). A parameter of a
@@ -713,7 +715,7 @@ func inertCensus(t *testing.T) Census {
 	frame := corpusTable{statusAnswerers: frameStatusAnswerers, resultOnlyFuncs: frameResultOnlyFuncs, resultOnly: frameResultOnly,
 		seams: map[string]string{
 			"plantinert.options.hook":   "only the test file of internal/dispatch/plantinert sets it",
-			"plantinert.Client.other":   "only SetOtherForTest sets it, which no function of the program calls",
+			"plantinert.Client.other":   "only SetOtherForTest sets it, which only plantrig, a package only api's tests import, calls",
 			"plantinert.Gate.open":      "the census reports it: Wire, no test, calls its setter",
 			"plantinert.armOptions.arm": "only WithArm sets it, which no function of the program calls",
 			"api.relayHooks.around":     "no file of internal/dispatch/api sets it",
