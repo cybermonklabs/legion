@@ -296,8 +296,10 @@ func TestTheRootRequiredRefusalNamesTheStatusWrite(t *testing.T) {
 			if !strings.Contains(text, "dispatch issue-update") || !strings.Contains(text, "--status done") {
 				t.Errorf("ROOT_REQUIRED from %s says %q, want it to name the architect's status write (dispatch issue-update … --status done)", tc.name, text)
 			}
-			if strings.Contains(strings.ToLower(text), "park") {
-				t.Errorf("ROOT_REQUIRED from %s says %q, which names a removed operation or the old word for the move", tc.name, text)
+			for _, retired := range []string{"park_child", "release_children", "rerun_child", "set_status", "/children/park", "legion issue status"} {
+				if strings.Contains(text, retired) {
+					t.Errorf("ROOT_REQUIRED from %s names the retired route or operation %q: %s", tc.name, retired, text)
+				}
 			}
 		})
 	}
