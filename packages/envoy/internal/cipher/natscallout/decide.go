@@ -130,7 +130,7 @@ type Decision struct {
 	// session or the operator no later than ten minutes after the decision (sessionLife,
 	// operatorLife).
 	Expires             time.Time
-	serviceKind         config.NATSServiceKind
+	daemon              bool
 	fixedDaemonProjects []string
 	scopedDaemonDeletes []string
 }
@@ -548,7 +548,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		return decideOperator(ctx, deps, *entry, caller.Expiry)
 	}
 	var grant natsgrant.Permissions
-	decision := Decision{serviceKind: entry.Kind}
+	decision := Decision{daemon: entry.Kind == config.NATSDaemon}
 	if entry.Kind == config.NATSDaemon && !entry.AllProjects && deps.DaemonProjects != nil {
 		projects, ok := deps.DaemonProjects(caller.Account.Address)
 		if !ok || len(projects) == 0 {
