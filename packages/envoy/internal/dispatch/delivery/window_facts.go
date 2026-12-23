@@ -619,7 +619,8 @@ func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 func decodeWindowSettlement(fields map[string]json.RawMessage) (cistore.Summary, error) {
 	var s cistore.Summary
 	for name, into := range map[string]any{"check_runs": &s.CheckRuns, "generation": &s.Generation, "snapshot": &s.Snapshot,
-		"failed": &s.Failed, "cancelled": &s.Cancelled, "statuses": &s.Statuses, "check_runs_by_app": &s.CheckRunsByApp} {
+		"failed": &s.Failed, "cancelled": &s.Cancelled, "statuses": &s.Statuses, "check_runs_by_app": &s.CheckRunsByApp,
+		"verification_updates": &s.VerificationUpdates} {
 		if raw, ok := fields[name]; ok {
 			if err := json.Unmarshal(raw, into); err != nil {
 				return cistore.Summary{}, fmt.Errorf("window checks settlement's %s: %w", name, err)

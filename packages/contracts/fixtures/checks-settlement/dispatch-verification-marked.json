@@ -22,6 +22,7 @@
     "queued": { "count": 0, "checks": [] },
     "cancelled": { "count": 0, "checks": [] },
     "skipped": { "count": 0, "checks": [] },
-    "failing_checks": []
+    "failing_checks": [],
+    "verification_updates": { "2": 1788750000000000 }
   }
 }

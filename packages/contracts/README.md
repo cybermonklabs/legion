@@ -291,6 +291,10 @@ In that case, a consumer reads `check_runs` as each App's newest run.
 `fixtures/checks-settlement/runs-of-two-apps.json` holds a settlement with it.
 Older consumers ignore the field; older listeners send none and drop the extra App runs when they next write the record.
 
+The optional `verification_updates` object maps a marked verification run's ID to the recorder's Unix time in microseconds for its current status or conclusion.
+The merge window uses it to order results for that run when a different App's newer run is first in `check_runs`.
+It is not part of the CI snapshot or any CI group.
+
 The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status.
 The field is left out when the record holds no status.
 A commit status is no check run: `check_runs`, the status groups and the failing names hold check runs alone, and a status and a check run of one name are two entries.

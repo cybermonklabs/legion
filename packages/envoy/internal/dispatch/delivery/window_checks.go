@@ -89,8 +89,11 @@ func windowCheckRuns(s cistore.Summary) map[string]windowRun {
 //     higher id, and at the same id the newer observation's copy stands.
 func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summary {
 	if held == nil {
-		return windowView(in.CheckRuns, mergeWindowAppRuns(nil, windowAppRuns(in), true), in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks,
+		appRuns, updates := mergeWindowAppRuns(cistore.Summary{}, in, true)
+		view := windowView(in.CheckRuns, appRuns, in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks,
 			mergeWindowStatuses(nil, in.Statuses, false))
+		view.VerificationUpdates = updates
+		return view
 	}
 	known := windowCheckRuns(*held)
 	var higher, lower bool
@@ -106,9 +109,10 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 	if higher || (!lower && in.Generation > held.Generation) {
 		return applyWindowChecks(*held, known, in)
 	}
-	appRuns := windowViewAppRuns(held.CheckRuns, mergeWindowAppRuns(windowAppRuns(*held), windowAppRuns(in), false))
+	appRuns, updates := mergeWindowAppRuns(*held, in, false)
+	appRuns = windowViewAppRuns(held.CheckRuns, appRuns)
 	statusNews := windowStatusNews(held.Statuses, in.Statuses)
-	if !statusNews && slices.Equal(appRuns, held.CheckRunsByApp) {
+	if !statusNews && slices.Equal(appRuns, held.CheckRunsByApp) && maps.Equal(updates, held.VerificationUpdates) {
 		return *held
 	}
 	view := *held
@@ -116,6 +120,7 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 		view.Statuses = mergeWindowStatuses(held.Statuses, in.Statuses, true)
 	}
 	view.CheckRunsByApp = appRuns
+	view.VerificationUpdates = updates
 	return view
 }
 
@@ -269,19 +274,21 @@ func windowAppRuns(s cistore.Summary) []cistore.CheckRunRef {
 }
 
 // mergeWindowAppRuns is held's runs by App with incoming's, the highest id of each name and App
-// kept, in the order of name and then App. At the same id the newer view's copy stands: incoming's
-// where incomingNewer says incoming is the newer view, held's otherwise. A run one report names
-// with no App (AppID 0) and another with its App is one run: each copy of it is taken as its App's,
-// so it is kept once, under its App, by the newer view's copy, also where that copy names no App.
-func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool) []cistore.CheckRunRef {
+// kept, in the order of name and then App. At the same ID a marked verification result uses
+// its own update time: the primary run for its name can be another App's newer run. Other
+// results use the aggregate order. A run named with no App and also with an App is one run.
+func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]cistore.CheckRunRef, map[uint64]int64) {
+	heldRuns, incomingRuns := windowAppRuns(held), windowAppRuns(incoming)
 	type run struct {
 		name string
 		id   uint64
 	}
-	apps := make(map[run]uint64, len(held)+len(incoming))
-	for _, ref := range slices.Concat(held, incoming) {
-		if ref.AppID != 0 {
-			apps[run{ref.Name, ref.ID}] = ref.AppID
+	apps := make(map[run]uint64, len(heldRuns)+len(incomingRuns))
+	for _, refs := range [][]cistore.CheckRunRef{heldRuns, incomingRuns} {
+		for _, ref := range refs {
+			if ref.AppID != 0 {
+				apps[run{ref.Name, ref.ID}] = ref.AppID
+			}
 		}
 	}
 	type key struct {
@@ -294,27 +301,67 @@ func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool
 		}
 		return key{ref.Name, ref.AppID}, ref
 	}
-	runs := make(map[key]cistore.CheckRunRef, len(held)+len(incoming))
-	for _, ref := range held {
+	type result struct {
+		ref     cistore.CheckRunRef
+		updated int64
+	}
+	const verification = checknames.DispatchVerificationCheck
+	primary := func(summary cistore.Summary) uint64 {
+		for _, ref := range summary.CheckRuns {
+			if ref.Name == verification {
+				return ref.ID
+			}
+		}
+		return 0
+	}
+	var heldPrimary, incomingPrimary uint64
+	if len(held.VerificationUpdates)+len(incoming.VerificationUpdates) != 0 {
+		heldPrimary, incomingPrimary = primary(held), primary(incoming)
+	}
+	runs := make(map[key]result, len(heldRuns)+len(incomingRuns))
+	for _, ref := range heldRuns {
 		k, ref := keyOf(ref)
-		if kept, found := runs[k]; !found || ref.ID > kept.ID {
-			runs[k] = ref
+		if kept, found := runs[k]; !found || ref.ID > kept.ref.ID {
+			runs[k] = result{ref, held.VerificationUpdates[ref.ID]}
 		}
 	}
-	for _, ref := range incoming {
+	for _, ref := range incomingRuns {
 		k, ref := keyOf(ref)
-		if kept, found := runs[k]; !found || ref.ID > kept.ID || ref.ID == kept.ID && incomingNewer {
-			runs[k] = ref
+		next := result{ref, incoming.VerificationUpdates[ref.ID]}
+		kept, found := runs[k]
+		newer := incomingNewer
+		if found && ref.ID == kept.ref.ID && ref.Name == verification && (next.updated > 0 || kept.updated > 0) {
+			// For the one primary run the generation still fences an expired, recreated record.
+			// A secondary run's later update need not advance the primary run's generation.
+			mayReplace := incomingNewer || ref.ID != heldPrimary || ref.ID != incomingPrimary
+			newer = mayReplace && next.updated > kept.updated
+			if mayReplace && next.updated == kept.updated {
+				// Equal timestamps can come from separate records. Do not turn a non-pass into a pass.
+				newer = ref.Conclusion != "success" && kept.ref.Conclusion == "success"
+			}
+		}
+		if !found || ref.ID > kept.ref.ID || ref.ID == kept.ref.ID && newer {
+			runs[k] = next
 		}
 	}
 	if len(runs) == 0 {
-		return nil
+		return nil, nil
 	}
-	merged := slices.Collect(maps.Values(runs))
+	merged := make([]cistore.CheckRunRef, 0, len(runs))
+	var updates map[uint64]int64
+	for _, run := range runs {
+		merged = append(merged, run.ref)
+		if run.updated > 0 {
+			if updates == nil {
+				updates = make(map[uint64]int64)
+			}
+			updates[run.ref.ID] = run.updated
+		}
+	}
 	slices.SortFunc(merged, func(a, b cistore.CheckRunRef) int {
 		return cmp.Or(strings.Compare(a.Name, b.Name), cmp.Compare(a.AppID, b.AppID))
 	})
-	return merged
+	return merged, updates
 }
 
 // windowViewAppRuns is appRuns, a view's runs by App in the order of name and then App, as the
@@ -379,10 +426,13 @@ func applyWindowChecks(held cistore.Summary, known map[string]windowRun, in cist
 	for _, run := range fence {
 		refs = append(refs, run.ref)
 	}
-	return windowView(refs, mergeWindowAppRuns(windowAppRuns(held), windowAppRuns(in), true), in.Generation, in.Snapshot,
+	appRuns, updates := mergeWindowAppRuns(held, in, true)
+	view := windowView(refs, appRuns, in.Generation, in.Snapshot,
 		decided(kept(in.Failed.Checks, held.Failed.Checks), windowRunFailed),
 		decided(kept(in.Cancelled.Checks, held.Cancelled.Checks), windowRunCancelled),
 		mergeWindowStatuses(held.Statuses, in.Statuses, false))
+	view.VerificationUpdates = updates
+	return view
 }
 
 // windowView is a reduced view: runs sorted by name, each group sorted and each name once, and

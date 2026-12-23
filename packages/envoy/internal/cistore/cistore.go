@@ -132,6 +132,9 @@ type Check struct {
 	// letting the check's own output become CI evidence that it can wait on.
 	// Like MergeBot, the mark follows the CheckRunID across writes.
 	Verification bool `json:"verification,omitempty"`
+	// VerificationUpdatedAt orders this marked run's results across records of the same head.
+	// It is the recorder's Unix time in microseconds, advanced on status or conclusion changes.
+	VerificationUpdatedAt int64 `json:"verification_updated_at,omitempty"`
 	// Concluded is the newest run of this name below CheckRunID that concluded (concludes), kept
 	// while the check's own run has not: with graph-only CI a pull_request workflow run skips a job
 	// that a workflow_dispatch run of the same head runs, and the skipped job's check run can have
@@ -176,16 +179,18 @@ type CIOKRun struct {
 // when the record observed it, which order two observations of one run as they order a check's
 // (observationMayReplace). It is a value, so two records' runs compare whole (keepAppRuns).
 type AppRun struct {
-	CheckRunID   checkRunID `json:"check_run_id"`
-	Status       string     `json:"status"`
-	Conclusion   string     `json:"conclusion"`
-	Verification bool       `json:"verification,omitempty"`
-	ObservedAt   string     `json:"observed_at"`
+	CheckRunID            checkRunID `json:"check_run_id"`
+	Status                string     `json:"status"`
+	Conclusion            string     `json:"conclusion"`
+	Verification          bool       `json:"verification,omitempty"`
+	ObservedAt            string     `json:"observed_at"`
+	VerificationUpdatedAt int64      `json:"verification_updated_at,omitempty"`
 }
 
 // appRun is c as the newest run of its name by its App (State.ChecksByApp).
 func (c Check) appRun() AppRun {
-	return AppRun{CheckRunID: c.CheckRunID, Status: c.Status, Conclusion: c.Conclusion, ObservedAt: c.ObservedAt, Verification: c.Verification}
+	return AppRun{CheckRunID: c.CheckRunID, Status: c.Status, Conclusion: c.Conclusion, ObservedAt: c.ObservedAt,
+		Verification: c.Verification, VerificationUpdatedAt: c.VerificationUpdatedAt}
 }
 
 // UnmarshalJSON reads records written by deployed listeners: their checks
@@ -2102,6 +2107,9 @@ func (s *Store) applyVerificationRun(st *State, observation contracts.CIObservat
 	name, app := observation.CheckName, observation.AppID
 	id := checkRunID(observation.CheckRunID)
 	if len(st.ChecksByApp[name]) == 0 && (current.CheckRunID == 0 || current.AppID == app) {
+		if id < current.CheckRunID {
+			return false
+		}
 		return s.applyNamedRun(st, observation, marked)
 	}
 	runs := appRunsOf(st, name, "")
@@ -2109,9 +2117,12 @@ func (s *Store) applyVerificationRun(st *State, observation contracts.CIObservat
 	if id >= current.CheckRunID {
 		changed = s.applyNamedRun(st, observation, marked)
 	}
-	next := AppRun{CheckRunID: id, Status: observation.Status, Conclusion: observation.Conclusion,
-		ObservedAt: observation.ObservedAt, Verification: marked}
-	runs = foldAppRun(runs, app, next, appRunMayReplace)
+	if named := st.Checks[name]; id != named.CheckRunID && app != named.AppID {
+		next := AppRun{CheckRunID: id, Status: observation.Status, Conclusion: observation.Conclusion,
+			ObservedAt: observation.ObservedAt, Verification: marked}
+		next.VerificationUpdatedAt = s.verificationUpdateTime(next, previous)
+		runs = foldAppRun(runs, app, next, appRunMayReplace)
+	}
 	if !keepAppRuns(st, name, runs) {
 		return changed
 	}
@@ -2205,6 +2216,9 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation, ve
 		next.BeforeCIOKEnd = CIOKRun{}
 		foldBeforeCIOKEnd(key, &next, current)
 		foldBeforeCIOKEnd(key, &next, incoming)
+	}
+	next.VerificationUpdatedAt = s.verificationUpdateTime(next.appRun(), current.appRun())
+	if held {
 		if current == next {
 			return false
 		}
@@ -2433,6 +2447,17 @@ func verificationWakes(next, previous AppRun) bool {
 	return next.Verification && next.Status == "completed" &&
 		classify(Check{Status: next.Status, Conclusion: next.Conclusion}) != catRunning &&
 		(next.CheckRunID != previous.CheckRunID || next.Status != previous.Status || next.Conclusion != previous.Conclusion)
+}
+
+func (s *Store) verificationUpdateTime(next, previous AppRun) int64 {
+	if !next.Verification {
+		return 0
+	}
+	if next.CheckRunID == previous.CheckRunID && previous.VerificationUpdatedAt != 0 &&
+		next.Status == previous.Status && next.Conclusion == previous.Conclusion {
+		return previous.VerificationUpdatedAt
+	}
+	return max(s.clock.Now().UnixMicro(), previous.VerificationUpdatedAt+1)
 }
 
 func (s *Store) wakeForVerificationRun(st *State, next, previous AppRun) {
@@ -2764,6 +2789,7 @@ func appRunOrder(a, b AppRun) int {
 	return cmp.Or(
 		cmp.Compare(a.CheckRunID, b.CheckRunID),
 		observedOrder(a.ObservedAt, b.ObservedAt),
+		cmp.Compare(a.VerificationUpdatedAt, b.VerificationUpdatedAt),
 		cmp.Compare(progressRank(a.Status), progressRank(b.Status)),
 		concludedOrder(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Conclusion, b.Conclusion),

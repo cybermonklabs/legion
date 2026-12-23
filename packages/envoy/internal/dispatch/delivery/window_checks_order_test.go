@@ -43,8 +43,12 @@ func TestTheWindowKeepsTheLatestVerificationResultOfEachApp(t *testing.T) {
 		t.Helper()
 		raw := fmt.Sprintf(`{"repo":%q,"generation":%d,"check_runs":[{"name":"Dispatch verification","id":%d,"app_id":%d,"conclusion":%q}],"verification_updates":{"%d":%d}}`,
 			repo, generation, id, app, conclusion, id, updated)
-		var summary cistore.Summary
-		if err := json.Unmarshal([]byte(raw), &summary); err != nil {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+			t.Fatal(err)
+		}
+		summary, err := decodeWindowSettlement(fields)
+		if err != nil {
 			t.Fatal(err)
 		}
 		return summary
@@ -66,6 +70,13 @@ func TestTheWindowKeepsTheLatestVerificationResultOfEachApp(t *testing.T) {
 	view = reduceWindowChecks(&view, first)
 	if !slices.Contains(windowAppRuns(view), want) {
 		t.Fatalf("delayed success overwrote the pinned failure: %+v", view)
+	}
+	// For a single current run, a recreated record still cannot displace its older generation fence.
+	recreated := report("o/R", "success", 200, 5341305, 0, 400)
+	view = reduceWindowChecks(nil, failed)
+	view = reduceWindowChecks(&view, recreated)
+	if !slices.Contains(windowAppRuns(view), want) {
+		t.Fatalf("a recreated record displaced the current result: %+v", view)
 	}
 }
 

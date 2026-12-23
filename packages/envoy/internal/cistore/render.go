@@ -144,6 +144,9 @@ type Summary struct {
 	// each App's newest runs. check_runs, the groups and failing_checks are as without it, each
 	// name once, so a consumer of the release before, which ignores the field, decides as it did.
 	CheckRunsByApp []CheckRunRef `json:"check_runs_by_app,omitempty"`
+	// VerificationUpdates orders marked verification results that can arrive in settlements
+	// with different primary runs. Keys are run IDs, values are recorder Unix microseconds.
+	VerificationUpdates map[uint64]int64 `json:"verification_updates,omitempty"`
 }
 
 // ConcludedRunRef names a check's concluded run (Check.Concluded): the check's name, the run's id,
@@ -315,6 +318,18 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 		ConcludedRuns:     concludedRuns,
 	}
 	sum.CheckRunsByApp = checkRunsByApp(s, checkRuns)
+	const verification = checknames.DispatchVerificationCheck
+	if run := s.Checks[verification]; run.VerificationUpdatedAt > 0 {
+		sum.VerificationUpdates = map[uint64]int64{uint64(run.CheckRunID): run.VerificationUpdatedAt}
+	}
+	for _, run := range s.ChecksByApp[verification] {
+		if run.VerificationUpdatedAt > 0 {
+			if sum.VerificationUpdates == nil {
+				sum.VerificationUpdates = make(map[uint64]int64)
+			}
+			sum.VerificationUpdates[uint64(run.CheckRunID)] = run.VerificationUpdatedAt
+		}
+	}
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))
 		for i, name := range contexts {
