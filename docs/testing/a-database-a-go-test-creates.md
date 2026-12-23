@@ -32,8 +32,6 @@ The broker harness owns one admin pool of up to four connections per test binary
 Calls to `testdb.DatabaseOn` always use direct connections so they cannot keep a temporary login or admin database open after its test.
 CI gives each job a server of its own; on a server that outlives runs, as a dev box's does, each login and set of migrations leaves one broker template, and a change to how `Migrate` applies the files that leaves them as they are reuses the template the earlier code built.
 `drop database broker_template_<digest>_<login key>` makes the next run build it again, and the `broker_test_<hex>` copies a killed test binary left are dropped the same way when no run is going.
-A target whose `services` names `postgres_broker_template` starts on a server that already holds that template, made by a build step from the same tree's migrations ([Optional servers for a target](bazel-test-services.md)), so its tests find it and none builds it.
-On any other server the first test that asks for it builds it, as above.
 `testdb.Database` is still there for a test that wants an empty database:
 `internal/record`'s own tests apply part of the migration set by hand and assert what `Migrate` then returns, which a migrated clone would not let them do.
 `internal/store` cannot import `internal/testpg`, which imports it.

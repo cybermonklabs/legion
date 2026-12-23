@@ -628,7 +628,7 @@ go_test_part(
         anchored(POSTGRES),
     ],
     race = "on",
-    services = ["postgres_broker_template"],
+    services = ["postgres"],
 )
 
 # keep
