@@ -8,12 +8,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -434,6 +436,7 @@ type forwardStore struct {
 	answers   []error
 	stored    map[string]record.Notice
 	publishes []record.Notice
+	keys      []string
 }
 
 func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key string) (string, error) {
@@ -441,6 +444,7 @@ func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key 
 	defer l.mu.Unlock()
 	notice := unmarked(payload).(record.Notice)
 	l.publishes = append(l.publishes, notice)
+	l.keys = append(l.keys, key)
 	if _, repeat := l.stored[key]; !repeat {
 		if l.stored == nil {
 			l.stored = map[string]record.Notice{}
@@ -471,6 +475,12 @@ func (l *forwardStore) sent() []record.Notice {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.publishes)
+}
+
+func (l *forwardStore) sentKeys() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.keys)
 }
 
 func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithheld(t *testing.T) {
@@ -528,4 +538,132 @@ func TestACatchUpWhoseDigestSettlesDuringItsPublishKeepsTheKeptApprovalItWithhel
 	mustNotName(t, "the catch-up published while its digest settled", published[0].CatchUp.Decided, fillWindowSentence)
 	mustName(t, "the catch-up published while its digest settled", published[0].CatchUp.Decided, fillWindowAsk)
 	w.keptUnclaimed(t, "the text delivered, read before the digest, did not name it")
+}
+
+type pinFailsOnce struct {
+	record.Store
+	failed atomic.Bool
+}
+
+func (s *pinFailsOnce) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first record.FirstPublish,
+	withholding *record.Withholding) (record.FirstPublish, error) {
+	if s.failed.CompareAndSwap(false, true) {
+		return record.FirstPublish{}, errors.New("the pin's transaction did not commit")
+	}
+	return s.Store.KeepFirstPublish(ctx, tx, id, leaseToken, first, withholding)
+}
+
+func TestACatchUpComposedAgainSettlesTheKeptApprovalByTheTextDelivered(t *testing.T) {
+	t.Parallel()
+	refused := fmt.Errorf("publish notice to the architect: listener returned 404 Not Found: %w", notify.ErrPublishRefused)
+	timedOut := notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout}
+	for _, tc := range []struct {
+		name     string
+		answers  []error
+		pinFails bool
+		reheld   bool
+		later    int
+	}{
+		{name: "refused in its fill window", answers: []error{refused}},
+		{name: "refused in its fill window and again after the digest, delivered after a later version", answers: []error{refused, refused}, later: 10},
+		{name: "its pin failed in its fill window", pinFails: true},
+		{name: "re-held in its fill window, its copy composed after the digest", answers: []error{timedOut}, reheld: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			w := newFillWindow(t)
+			listener := &forwardStore{answers: tc.answers}
+			w.runner.notices = listener
+			if tc.pinFails {
+				w.runner.records = &pinFailsOnce{Store: w.records}
+			}
+
+			leased, queued := leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
+			err := w.runner.notice(ctx, leased, queued)
+			switch {
+			case tc.reheld && err != nil:
+				t.Fatalf("the attempt whose receipt timed out = %v, want it re-held as a copy", err)
+			case tc.reheld:
+				w.write(t, "finish the row whose copy is queued", func(ctx context.Context, tx pgx.Tx) error {
+					return w.records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken)
+				})
+			case err == nil:
+				t.Fatal("the first attempt finished, want it to fail so that the row retries")
+			default:
+				w.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
+					return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, err.Error(), nil)
+				})
+			}
+			if err := w.digest(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for attempt := 2; ; attempt++ {
+				leased, queued = leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now.Add(time.Minute))
+				err := w.runner.notice(ctx, leased, queued)
+				if err == nil {
+					break
+				}
+				if attempt == 3 {
+					t.Fatalf("attempt %d after the digest = %v, want it delivered", attempt, err)
+				}
+				w.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
+					return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, err.Error(), nil)
+				})
+				if tc.later != 0 {
+					told := record.ToldStanding(w.gate)
+					w.gate.LatestVersion = tc.later
+					w.gate.ToldOpen = record.ToldOpenAfter(told, w.gate)
+					if _, err := w.put(ctx, w.gate); err != nil {
+						t.Fatalf("register version %d: %v", tc.later, err)
+					}
+				}
+			}
+			sent := listener.sent()
+			if want := len(tc.answers) + 1; len(sent) != want {
+				t.Fatalf("the listener was sent %d publishes, want %d", len(sent), want)
+			}
+			if !tc.pinFails {
+				mustNotName(t, "the attempt composed in the fill window", sent[0].CatchUp.Decided, fillWindowSentence)
+			}
+			asked := 9
+			if tc.later != 0 {
+				asked = tc.later
+			}
+			mustName(t, "the delivered attempt, composed after the digest", sent[len(sent)-1].CatchUp.Decided, fillWindowSentence, fillWindowAsks(asked))
+			refusals := 0
+			for _, answer := range tc.answers {
+				if errors.Is(answer, notify.ErrPublishRefused) {
+					refusals++
+				}
+			}
+			keys := listener.sentKeys()
+			if want := record.AfterRefusals(queued.PublishKey(leased), refusals); keys[len(keys)-1] != want {
+				t.Fatalf("the delivered attempt went out under %s, want %s", keys[len(keys)-1], want)
+			}
+			if row, standing := readKeptApproval(t, w.pool, "LEGION-1"); standing {
+				t.Fatalf("the delivered text named %q, and the kept approval still stands as %+v: a later catch-up asks for it again",
+					fillWindowSentence, row)
+			}
+			if left := keptDecisions(t, w.pool, w.records, "LEGION-1"); len(left) != 0 {
+				t.Fatalf("kept after the delivery = %s, want nothing: the delivered text named it", keptRefs(left))
+			}
+
+			const later = "dispatch://LEGION-1/ask/later"
+			keepDecision(t, w.pool, w.records, "LEGION-1", later, time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+			w.write(t, "keep a later approval", func(ctx context.Context, tx pgx.Tx) error {
+				return w.records.KeepReadmittedApproval(ctx, tx, "LEGION-1", record.KeptApproval{Step: record.DesignStepSpec,
+					Artifact: w.pair.Artifact, Approved: 9, Latest: 10})
+			})
+			if err := w.runner.settleTold(ctx, leased, queued); err != nil {
+				t.Fatalf("settle the delivered catch-up again: %v", err)
+			}
+			if row, standing := readKeptApproval(t, w.pool, "LEGION-1"); !standing || row.approved != 9 || row.latest != 10 {
+				t.Fatalf("after the settle ran again the kept approval = %+v (kept %t), want the later approval of 9 standing", row, standing)
+			}
+			if left := keptDecisions(t, w.pool, w.records, "LEGION-1"); len(left) != 1 || left[0].Ref != later {
+				t.Fatalf("after the settle ran again kept = %s, want %s alone", keptRefs(left), later)
+			}
+		})
+	}
 }

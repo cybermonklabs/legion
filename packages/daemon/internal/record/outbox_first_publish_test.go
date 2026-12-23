@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {
@@ -41,7 +44,7 @@ func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {
 		t.Helper()
 		var kept FirstPublish
 		var err error
-		inTx(t, st, func(tx pgx.Tx) { kept, err = records.KeepFirstPublish(ctx, tx, id, lease, first) })
+		inTx(t, st, func(tx pgx.Tx) { kept, err = records.KeepFirstPublish(ctx, tx, id, lease, first, nil) })
 		return kept, err
 	}
 	read := func() OutboxRow {
@@ -106,6 +109,110 @@ func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {
 	}
 }
 
+func TestAFreshFirstPublishKeepsWhetherItWithholdsTheKeptApproval(t *testing.T) {
+	t.Parallel()
+	const failMark = `create function fail_withheld_mark() returns trigger language plpgsql as $$
+		begin raise exception 'the withheld mark is not written'; end $$;
+		create trigger fail_withheld_mark before insert on processed_events for each row
+		when (new.source = 'kept-approval-withheld') execute function fail_withheld_mark()`
+	candidate := FirstPublish{Message: "a catch-up that names the approval", Payload: `{"decided":"version 9"}`, DedupeKey: "legion-outbox:1:r1"}
+	earlier := FirstPublish{Message: "a catch-up that withholds the approval", Payload: `{"decided":"the ask"}`, DedupeKey: "legion-outbox:1"}
+	for _, tc := range []struct {
+		name     string
+		marks    []string
+		pinned   *FirstPublish
+		stale    bool
+		failMark bool
+		withheld bool
+		wantErr  bool
+		wantPin  *FirstPublish
+		wantMark bool
+	}{
+		{name: "a fresh pin that withholds marks it", withheld: true, wantPin: &candidate, wantMark: true},
+		{name: "a fresh pin that names the approval forgets the mark of an earlier composition",
+			marks: []string{KeptApprovalWithheldSource}, wantPin: &candidate},
+		{name: "a fresh pin of a told catch-up keeps the mark its telling read",
+			marks: []string{KeptToldSource, KeptApprovalWithheldSource}, wantPin: &candidate, wantMark: true},
+		{name: "a fresh pin of a told catch-up marks nothing", marks: []string{KeptToldSource}, withheld: true, wantPin: &candidate},
+		{name: "a standing pin wins and keeps its mark", marks: []string{KeptApprovalWithheldSource}, pinned: &earlier,
+			wantPin: &earlier, wantMark: true},
+		{name: "a standing pin of equal bytes wins and keeps its mark", pinned: &candidate, withheld: true, wantPin: &candidate},
+		{name: "a stale lease pins nothing and keeps the mark", marks: []string{KeptApprovalWithheldSource}, stale: true,
+			wantErr: true, wantMark: true},
+		{name: "a failed mark write keeps no pin", failMark: true, withheld: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st := migratedStore(t)
+			records := NewStore()
+			now := time.Date(2026, 12, 23, 8, 0, 0, 0, time.UTC)
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.EnqueueDesignGates(ctx, tx, DesignGatesPublish{Issue: "LEGION-303",
+					Gates: []DesignGateDocument{{Step: DesignStepSpec, ArtifactID: "artifact-spec-1"}}}, now))
+			})
+			var id int64
+			must(t, st.Pool().QueryRow(ctx, `select id from outbox where issue = $1`, "LEGION-303").Scan(&id))
+			var run OutboxRow
+			inTx(t, st, func(tx pgx.Tx) {
+				var err error
+				run, _, err = records.ClaimRow(ctx, tx, id, now, time.Minute)
+				must(t, err)
+			})
+			key := OutboxKey(id)
+			inTx(t, st, func(tx pgx.Tx) {
+				for _, source := range tc.marks {
+					_, err := records.MarkProcessed(ctx, tx, source, key)
+					must(t, err)
+				}
+				if tc.pinned != nil {
+					_, err := records.KeepFirstPublish(ctx, tx, id, run.LeaseToken, *tc.pinned, nil)
+					must(t, err)
+				}
+			})
+			if tc.failMark {
+				_, err := st.Pool().Exec(ctx, failMark)
+				must(t, err)
+			}
+			if tc.stale {
+				inTx(t, st, func(tx pgx.Tx) {
+					_, claimed, err := records.ClaimRow(ctx, tx, id, now.Add(2*time.Minute), time.Minute)
+					must(t, err)
+					if !claimed {
+						t.Fatal("UNKNOWN: the row was not claimed again after its lease lapsed")
+					}
+				})
+			}
+			var kept FirstPublish
+			err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				kept, err = records.KeepFirstPublish(ctx, tx, id, run.LeaseToken, candidate, &Withholding{Key: key, Withheld: tc.withheld})
+				return err
+			})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("the keep answered %v, want an error: %t", err, tc.wantErr)
+			}
+			if err == nil && kept != *tc.wantPin {
+				t.Fatalf("the keep answered %+v, want %+v", kept, *tc.wantPin)
+			}
+			row, err := scanOutbox(st.Pool().QueryRow(ctx, `select `+outboxColumns+` from outbox where id = $1`, id))
+			must(t, err)
+			if (row.FirstPublish == nil) != (tc.wantPin == nil) || row.FirstPublish != nil && *row.FirstPublish != *tc.wantPin {
+				t.Fatalf("the row keeps the first publish %+v, want %+v", row.FirstPublish, tc.wantPin)
+			}
+			var withheld bool
+			inTx(t, st, func(tx pgx.Tx) {
+				var err error
+				withheld, err = records.Processed(ctx, tx, KeptApprovalWithheldSource, key)
+				must(t, err)
+			})
+			if withheld != tc.wantMark {
+				t.Fatalf("the withheld mark of %s stands: %t, want %t", key, withheld, tc.wantMark)
+			}
+		})
+	}
+}
+
 // The count of a refused or taken attempt is fenced on the run's lease, as every write of a run is:
 // a run whose lease lapsed, after another run claimed the row, counts nothing and leaves the first
 // publish the row keeps, since its count would move the next attempt's key and drop the bytes
@@ -145,7 +252,7 @@ func TestACountUnderALeaseThatNoLongerHoldsTheRowCountsNothing(t *testing.T) {
 	stale := claim(now)
 	first := FirstPublish{Message: "design gates of LEGION-302", Payload: `{"reason":"spec"}`, DedupeKey: OutboxPublishKey(id, stale.CreatedAt)}
 	inTx(t, st, func(tx pgx.Tx) {
-		_, err := records.KeepFirstPublish(ctx, tx, id, stale.LeaseToken, first)
+		_, err := records.KeepFirstPublish(ctx, tx, id, stale.LeaseToken, first, nil)
 		must(t, err)
 	})
 	holding := claim(now.Add(2 * time.Minute))

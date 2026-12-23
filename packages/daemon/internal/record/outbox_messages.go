@@ -66,20 +66,13 @@ func SendKey(row OutboxRow, payload OutboxPayload, project string) (string, erro
 }
 
 func ParseOutboxKey(key string) (id int64, createdAt time.Time, refusals int, ok bool) {
-	base, refusals := cutRefusals(key)
-	rest, found := strings.CutPrefix(base, outboxKeyPrefix)
+	rest, found := strings.CutPrefix(key, outboxKeyPrefix)
 	if !found {
 		return 0, time.Time{}, 0, false
 	}
-	id, createdAt, ok = parseRowAt(rest)
-	if !ok || (refusals > 0 && createdAt.IsZero()) {
-		return 0, time.Time{}, 0, false
-	}
-	return id, createdAt, refusals, true
+	return parseRowAt(rest)
 }
 
-// refusalsMark parts the key of a message from the count of the listener's refusals of it that
-// AfterRefusals puts after that key.
 const refusalsMark = ":r"
 
 // AfterRefusals is the dedupe key an attempt to send a message goes out under once the listener
@@ -97,9 +90,6 @@ func AfterRefusals(key string, refusals int) string {
 	return key + refusalsMark + strconv.Itoa(refusals)
 }
 
-// cutRefusals is key without the count of refusals AfterRefusals put after it, and that count:
-// key itself and 0 where it carries none, the count read only in the one form strconv.Itoa writes
-// a positive int.
 func cutRefusals(key string) (string, int) {
 	at := strings.LastIndex(key, refusalsMark)
 	if at < 0 {
@@ -116,19 +106,23 @@ func rowAt(row int64, createdAt time.Time) string {
 	return strconv.FormatInt(row, 10) + ":" + strconv.FormatInt(createdAt.UnixMicro(), 10)
 }
 
-func parseRowAt(part string) (row int64, createdAt time.Time, ok bool) {
+func parseRowAt(part string) (row int64, createdAt time.Time, refusals int, ok bool) {
+	part, refusals = cutRefusals(part)
 	digits, micros, timed := strings.Cut(part, ":")
 	if row, ok = keyNumber(digits); !ok {
-		return 0, time.Time{}, false
+		return 0, time.Time{}, 0, false
+	}
+	if !timed && refusals > 0 {
+		return 0, time.Time{}, 0, false
 	}
 	if !timed {
-		return row, time.Time{}, true
+		return row, time.Time{}, 0, true
 	}
 	at, ok := keyNumber(micros)
 	if !ok {
-		return 0, time.Time{}, false
+		return 0, time.Time{}, 0, false
 	}
-	return row, time.UnixMicro(at).UTC(), true
+	return row, time.UnixMicro(at).UTC(), refusals, true
 }
 
 func keyNumber(digits string) (int64, bool) {

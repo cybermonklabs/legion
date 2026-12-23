@@ -182,7 +182,6 @@ func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 	return err
 }
 
-// typedPublishError is refusal with the publisher's typed error for failure where it has one.
 func typedPublishError(failure fault.EnvoyDelivery, status int, refusal error) error {
 	switch failure.Class {
 	case fault.Gone:

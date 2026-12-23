@@ -231,6 +231,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A held role message for a launch's session goes out only while the listener's holder read names no other session, so a take needs a holder change between that read and the publish.
   The outbox's one publish path makes every attempt's key (`record.SendKey`) and counts each refusal on the row under its lease before the executor decides on it, and the executor of a held role message counts a take the same way, so no executor makes a key of its own.
   Every attempt under one key sends the bytes the first attempt under it kept, and a counted refusal or take drops them, so the first attempt under the next key keeps what its executor composes then.
+  A catch-up's decision to withhold the approval it keeps is written in the transaction that keeps those bytes, under the same lease, so the settlement after a delivery reads the decision of the text delivered, not of an earlier composition.
   The state lane's message, a direct message to a session and an alert are no role sends, and keep their keys.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.

@@ -199,7 +199,6 @@ func (s *roleService) forwardFailed(key string) {
 	delete(s.outcome, key)
 }
 
-// answer has the service answer each send next from now on.
 func (s *roleService) answer(next listenerAnswer) {
 	s.listener.mu.Lock()
 	defer s.listener.mu.Unlock()
@@ -222,21 +221,18 @@ func (s *roleService) otherHolds(role, session string) {
 	s.script, s.live, s.other = nil, false, session
 }
 
-// takenKeys is each key the target took, in order.
 func (s *roleService) takenKeys() []string {
 	s.listener.mu.Lock()
 	defer s.listener.mu.Unlock()
 	return slices.Clone(s.taken)
 }
 
-// intercept has before run on each publish before its answer, from now on.
 func (s *roleService) intercept(before func(listenerwire.PublishRequest) (listenerAnswer, bool)) {
 	s.listener.mu.Lock()
 	defer s.listener.mu.Unlock()
 	s.before = before
 }
 
-// read runs read under the lock every answer runs under, so it reads what an answer wrote.
 func (s *roleService) read(read func()) {
 	s.listener.mu.Lock()
 	defer s.listener.mu.Unlock()
@@ -398,7 +394,6 @@ func relaunchedOn(t *testing.T, runner *outbox, role, session string) {
 	}
 }
 
-// publishedKeys is the dedupe key of each publish the listener was asked for, in order.
 func publishedKeys(listener *listenerStandIn) []string {
 	var keys []string
 	for _, published := range listener.publishes() {
@@ -407,7 +402,6 @@ func publishedKeys(listener *listenerStandIn) []string {
 	return keys
 }
 
-// refusalsOf is outbox row id's count of the listener's refusals, as the store holds it.
 func refusalsOf(t *testing.T, pool *store.Pool, id int64) int {
 	t.Helper()
 	var refusals int

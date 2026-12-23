@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// refusalKeysVersion is 20261222215111_refusal_keys.up.sql, the counts of the Envoy listener's
-// refusals of a row's publish and of a question's forward.
 const refusalKeysVersion = 20261222215111
 
 // The way back of 20261222215111_refusal_keys (migrations.WayBack) goes up, back and up again: on a

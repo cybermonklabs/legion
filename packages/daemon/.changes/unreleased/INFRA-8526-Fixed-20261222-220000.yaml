@@ -26,7 +26,10 @@ body: |-
   copy, and refuses a key it cannot read with an error naming it, writing nothing. Every attempt
   under one key sends the bytes the first attempt under that key kept (`outbox.first_publish`); a
   counted refusal or take drops them, so the first attempt under the next key sends what its
-  executor composes then, a controller notice naming that key.
+  executor composes then, a controller notice naming that key. A catch-up's decision to withhold
+  the approval it keeps is kept with its first publish, in one transaction under the row's lease,
+  so a catch-up composed again after a refusal, after an attempt that kept no first publish, or as
+  a re-held copy settles that approval by the text delivered, not by an earlier composition.
   The readers of the daemon's keys take the new form: the listener's exception reports of a failed
   forward, the controller's notice read-back, which reads a row's notice under any count of
   refusals (daemon API entry 20261222215651, controller-notice-refusal-key), the wait route's

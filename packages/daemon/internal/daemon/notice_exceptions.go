@@ -101,7 +101,7 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 }
 
 func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, payload record.Notice,
-	tree treeSnapshot, architect claim.Token, sent string, published error,
+	tree treeSnapshot, architect claim.Token, sentKey string, published error,
 ) error {
 
 	notice, key := payload.Published(row.ID)
@@ -128,7 +128,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	case errors.As(published, &notDelivered) && notDelivered.Reason == notify.ReasonReceiptTimeout:
 
 		notice = notice.WithPacingOf(payload)
-		reported := reportedNotice{issue: row.Issue, notice: notice, key: sent, architect: architect, claims: row.ID}
+		reported := reportedNotice{issue: row.Issue, notice: notice, key: sentKey, architect: architect, claims: row.ID}
 		if err := r.reholdNotice(ctx, reported, notDelivered.Reason, notDelivered.Holder); err != nil {
 			return fmt.Errorf("re-hold the notice for %s that its architect %s did not take: %w", row.Issue, architect, err)
 		}
@@ -178,11 +178,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 }
 
 func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
-	observed, ok := noReaderNoticeRow(row.ID, notice)
-	if !ok {
-		return nil
-	}
-	return r.noReaderRecordEnded(ctx, row.Issue, observed, notice, recipient, "", outcome)
+	return r.noReaderRecordEnded(ctx, row.Issue, cmp.Or(notice.ResendOf, row.ID), notice, recipient, "", outcome)
 }
 
 func noReaderNoticeRow(row int64, notice record.Notice) (int64, bool) {

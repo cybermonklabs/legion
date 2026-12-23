@@ -187,7 +187,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
 		if err := r.countAttempt(ctx, row); err != nil {
-			return fmt.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d, and the take is not counted, so its next attempt sends the same key: %w",
+			return fmt.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d, and counting the take did not confirm its commit: %w",
 				m.what, holder, launch.Session, m.role, launch.Generation, err)
 		}
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",

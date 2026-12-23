@@ -17,11 +17,10 @@ func IsUpdateAskKey(token claim.Token, key string) bool {
 	if token == "" {
 		return false
 	}
-	base, refusals := cutRefusals(key)
-	_, rest, found := strings.Cut(base, updateAskKeyPrefix+string(token)+":")
+	_, rest, found := strings.Cut(key, updateAskKeyPrefix+string(token)+":")
 	if !found {
 		return false
 	}
-	_, createdAt, ok := parseRowAt(rest)
-	return ok && (refusals == 0 || !createdAt.IsZero())
+	_, _, _, ok := parseRowAt(rest)
+	return ok
 }

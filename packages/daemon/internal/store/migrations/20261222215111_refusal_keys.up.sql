@@ -22,8 +22,7 @@
 -- publish of each row with a count: under the release before such a row composes its message again
 -- and goes out under its key with no count, the key it sent before its first refusal. One such
 -- row goes out twice: an attempt under its counted key that the listener took, whose finish did
--- not commit, goes out once more under the key with no count, and records its role notice once
--- more, since that notice's mark is kept with the first publish.
+-- not commit, goes out once more under the key with no count.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
