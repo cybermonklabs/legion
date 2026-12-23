@@ -43,7 +43,7 @@ fetch_part() {
   fi
   [ "$code" = 200 ] || { rm -f "$out"; die "$1 (HTTP $code)"; }
   [ -s "$out" ] || { rm -f "$out"; die "$1 (HTTP 200, empty body)"; }
-  cat "$out"
+  cat "$out" || { rm -f "$out"; die "$1 (could not read response body)"; }
   rm -f "$out"
 }
 

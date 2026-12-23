@@ -36,7 +36,7 @@ Write the plan in the issue (its Dispatch plan document, or the GitHub issue bod
 
 Load `using-subagents` before you brief if your session lists it.
 
-- **Every agent is a `task` subagent** under this session. A plan step gets no new session, tmux pane or pod. Set `task.maxRecursionDepth` to at least 3 before the session starts so a lead's tester and reviewer can spawn their own checks. Use the general-purpose task agent for reviews.
+- **Every agent is a `task` subagent** under this session. A plan step gets no new session, tmux pane or pod. Set `task.maxRecursionDepth` to at least 3 before the session starts so a lead's tester and reviewer can spawn their own checks. Leads use the general-purpose task agent for their reviewer.
 - **One lead per task.** Use the `deep` agent when listed; otherwise omit `agent` to use the general-purpose task agent. The brief is the output of `bash "$SKILL/scripts/brief-parts.sh" implement`, verbatim, then `assets/task-block.md` filled in with the script's absolute path. `SKILL` is this skill's directory. A non-zero exit stops the dispatch.
 - **Research** that changes nothing: use the same agent selection, briefed with `brief-parts.sh research`.
 - **Workspaces.** Each lead makes its own tree of the repository outside `/tmp`: use `agent-workspace` where installed, or `jj workspace add` in a Legion pod. You make none.

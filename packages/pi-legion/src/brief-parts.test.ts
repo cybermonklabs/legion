@@ -35,9 +35,9 @@ function whole(above: string) {
   return `# Reviewer\n\n## Principles\n\n${above}\n## Working with Legion\n\n- daemon step\n`;
 }
 
-function serve(layout: "core" | "whole", fragment: string | null, failedProbe = false) {
+function serve(layout: "core" | "whole", fragment: string | null, fault?: "http" | "read") {
   const tmp = mkdtempSync(path.join(scratch, "case-"));
-  // Keep the real script and replace only the HTTP reads. A wrong URL or commit is a 404.
+  // Keep the real script and replace the HTTP boundary. A wrong URL or commit is a 404.
   writeFileSync(
     path.join(tmp, "curl"),
     `#!/usr/bin/env bash
@@ -45,7 +45,10 @@ fixture="\${0%/*}/\${6#https://}"
 if [[ -f "$fixture.http" ]]; then
   cat "$fixture.http"
 elif [[ -f "$fixture" ]]; then
-  cat "$fixture" > "$3"
+  command -p cat "$fixture" > "$3"
+  if [[ -f "$fixture.read-error" ]]; then
+    : > "$3.read-error"
+  fi
   printf 200
 else
   printf 404
@@ -61,9 +64,23 @@ fi
     path.join(roleDir, "implementer.md"),
     layout === "core" ? "# Implementer\n" : "# Implementer\n\n## Working with Legion\n\n- daemon step\n",
   );
-  if (failedProbe) {
+  if (fault === "http") {
     mkdirSync(path.join(raw, "core"), { recursive: true });
     writeFileSync(path.join(raw, "core/common.md.http"), "503");
+  }
+  if (fault === "read") {
+    writeFileSync(path.join(raw, "core/common.md.read-error"), "");
+    writeFileSync(
+      path.join(tmp, "cat"),
+      `#!/usr/bin/env bash
+if [[ -f "$1.read-error" ]]; then
+  printf '# Partial common instructions\\n'
+  exit 1
+fi
+command -p cat "$@"
+`,
+      { mode: 0o755 },
+    );
   }
   if (fragment !== null) {
     mkdirSync(path.join(raw, "mechanics"));
@@ -73,10 +90,17 @@ fi
 }
 
 test("a raw split-layout probe failure does not silently use the whole-file layout", () => {
-  const result = serve("whole", mechanics, true);
+  const result = serve("whole", mechanics, "http");
   expect(result.code).toBe(1);
   expect(result.stdout).toBe("");
   expect(result.stderr).toContain("core/common.md (HTTP 503)");
+});
+
+test("HTTP 200 with a partial local read prints no brief", () => {
+  const result = serve("core", mechanics, "read");
+  expect(result.code).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain("core/common.md (could not read response body)");
 });
 
 test("cuts the daemon section and keeps only the approving variant", () => {
