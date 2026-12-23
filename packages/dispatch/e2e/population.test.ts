@@ -38,6 +38,7 @@ type Population = {
 const stepRunners: Record<string, string> = {
   "//packages/dispatch:e2e_cross_build_previous": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_embedder": "script:e2e:embedder:run",
+  "//packages/dispatch:e2e_lists_rollback_previous": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_multiprocess": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_multiprocess_witness": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_verified_github": "file:e2e/verified-github-run.sh",
@@ -67,6 +68,11 @@ const gatedSpecs: readonly {
     admits: ["DISPATCH_E2E_SIGNIN=oidc"],
     gate: 'testMatch: harnessSignIn === "oidc" ? [signInSpecs, verifiedGithubSpecs]',
     matches: (spec) => verifiedGithubSpecs.test(`/${spec}`),
+  },
+  {
+    admits: ["DISPATCH_E2E_BINARY_B="],
+    gate: "...(binaryB === undefined ? [previousReleaseServerSpecs] : [])",
+    matches: (spec) => spec === "e2e/lists-rollback.multiprocess.e2e.ts",
   },
 ];
 

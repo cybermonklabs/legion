@@ -63,6 +63,21 @@ export function frontLiveView(page: Page): Locator {
   return page.locator(FRONT_LIVE_VIEW);
 }
 
+/**
+ * The bytes the page's JavaScript heap holds once its garbage is collected, by Chromium's own
+ * count over CDP (`HeapProfiler.collectGarbage`, then `Runtime.getHeapUsage`), so one read is the
+ * heap the page keeps rather than what no collection has reached yet. It needs no launch switch.
+ */
+export async function liveHeapBytes(page: Page): Promise<number> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("HeapProfiler.collectGarbage");
+    const { usedSize } = await cdp.send("Runtime.getHeapUsage");
+    return usedSize;
+  } finally {
+    await cdp.detach();
+  }
+}
 /** What a live view's coming back cost, in the page's own milliseconds, and where that time
  *  went. The parts are `null` where the page's socket did not say: a row asserts on `totalMs`,
  *  which is the whole of it, and reports the rest. */
