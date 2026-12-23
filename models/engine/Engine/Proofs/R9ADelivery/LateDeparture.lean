@@ -709,9 +709,11 @@ theorem stableStaleIncumbentEventuallyLeaves (r : Runner Original) (n id : Nat) 
     have stale := stableWhileRunning m (Nat.le_trans after moved) stored
     obtain ⟨x, issue, _⟩ := stale.2.2.1
     have uniform : r.policy m = Original := by simp [Runner.policy]
-    rw [uniform]
-    exact ⟨m, moved, _, .retireOlder _ id attempt x stored issue (Or.inr stale)
-      (by rw [stale.2.1]; decide), Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, clear]))⟩)
+    refine ⟨m, moved, _, ?_, ?_⟩
+    · rw [uniform]
+      exact .retireOlder _ id attempt x stored issue (Or.inr stale) (by rw [stale.2.1]; decide)
+    · rw [uniform]
+      exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, clear])))
   have same := Option.some.inj (found.symm.trans (stays m later))
   subst other
   have phase := (stableWhileRunning m later found).2.1
@@ -722,6 +724,213 @@ theorem stableStaleIncumbentEventuallyLeaves (r : Runner Original) (n id : Nat) 
 
 #print axioms retireOldModeAfterActualAbort
 #print axioms currentNativeAttemptIsNotRetired
+
+private def completedEmptyCut (merge : OpaqueMerge.State) : RuleRunner.State :=
+  complete (complete (complete (fenced merge) grant) start) exec
+
+private theorem completeEmptyCut (merge : OpaqueMerge.State) :
+    let s := fenced merge
+    let t := complete s grant
+    let u := complete t start
+    RuleRunner.Step Original s .dispatch (.drain (.complete 0 grant)) t ∧
+    RuleRunner.Step Original t .dispatch (.drain (.complete 0 start)) u ∧
+    RuleRunner.Step Original u .dispatch (.drain (.complete 0 exec)) (completedEmptyCut merge) := by
+  let s := fenced merge
+  let t := complete s grant
+  let u := complete t start
+  have g := completes s grant ⟨3, .admissionGrant 0, .a2, 0⟩ rfl rfl
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (by change 0 < 1; decide)
+    ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl
+  have a := completes t start ⟨3, .start, .a2, 0⟩ rfl rfl
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (by change 0 < 1; decide)
+    ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl
+  have e := completes u exec ⟨3, .executionGrant, .a2, 0⟩ rfl rfl
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (by change 0 < 1; decide)
+    ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl
+  exact ⟨g, a, e⟩
+
+private theorem noEmptyCutPendingGrant (merge : OpaqueMerge.State) (id : Nat) :
+    ¬ NativeDrain.HeldPendingGrant (completedEmptyCut merge).fleet 0 id := by
+  rintro ⟨res, held, exactId, _, _, _, unanswered, _⟩
+  change res ∈ [slot] at held
+  have same := List.mem_singleton.mp held
+  subst res
+  change 3 = id at exactId
+  subst id
+  cases unanswered
+
+private theorem emptyCutCovered (merge : OpaqueMerge.State) :
+    (completedEmptyCut merge).native.drain.coveredAtSwitch (completedEmptyCut merge).fleet 0 1 := by
+  apply NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ _ _ (noEmptyCutPendingGrant merge)
+  intro addr effect found
+  have seen : ((settled merge).native.drain.rows 0).effects addr = some effect := by
+    obtain ⟨kind, id⟩ := addr
+    cases kind <;> exact found
+  rcases effectsOnlyThree merge addr effect seen with rfl | rfl | rfl <;> exact ⟨.completed, rfl⟩
+
+private def legacyInstalled (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := completedEmptyCut merge
+  let f := NativeDrain.reflect s.fleet 0 fencedRow .a1 1
+  let d := (s.native.drain.handoverGrants s.fleet 0 .a1 1).setControl 0 {phase := .active .a1, epoch := 1}
+  let debts := Original.afterNativeDutyDrain s 0 f (.finishSwitch 0 1 .a1)
+  {s with fleet := f, native := {s.native with drain := d, dutyDrain := debts}}
+
+private theorem legacyInstallEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (completedEmptyCut merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) (legacyInstalled merge) := by
+  let s := completedEmptyCut merge
+  have frozen : s.native.dutyDrain.covered s.fleet 0 .a2 0 := by
+    constructor
+    · intro selected debt stored
+      rw [NativeDutyDrain.State.frozenCut rfl] at stored
+      cases selected <;> cases stored
+    · intro selected record stored
+      cases stored
+  exact .drain _ rfl (.finishSwitch _ _ 0 fencedRow .a2 .a1 1 rfl (by intro h; cases h) rfl rfl rfl
+    (emptyCutCovered merge)) (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
+    (Or.inr (Or.inr frozen))
+
+private def legacyRow : Issue := {fencedRow with stepless := false}
+private abbrev legacyWork : DutyId := .work 7
+private abbrev legacyCheck : RuleRunner.Event := .duties (.check key subject (some .holds) 7)
+
+private def afterLegacyCheck (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := legacyInstalled merge
+  let f := NativeDuties.recordCheck s.fleet key legacyRow subject (some .holds) 7
+  let d := s.native.duties.markSource (.check subject) key 7
+  {s with fleet := f, native := {s.native with duties := d, choice := s.native.captureChoice s.fleet f}}
+
+private theorem legacyCheckEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (legacyInstalled merge) .dispatch legacyCheck (afterLegacyCheck merge) :=
+  .duties _ trivial (.check _ _ _ key subject (some .holds) 7 legacyRow rfl rfl rfl
+    (by intro h; cases h) ⟨rfl, rfl⟩) (by intro i h; cases h)
+
+private def legacyClockTail (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => afterLegacyCheck merge
+  | n + 1 => tick (legacyClockTail merge n)
+
+private theorem legacyClockConditions (merge : OpaqueMerge.State) (n : Nat) :
+    (legacyClockTail merge n).native.limits = some {} ∧ (legacyClockTail merge n).native.pendingInput = none ∧
+    (legacyClockTail merge n).gap = none ∧ (legacyClockTail merge n).modeIssue = none := by
+  induction n with
+  | zero => exact ⟨rfl, rfl, rfl, rfl⟩
+  | succ n same => exact same
+
+private def legacyTape (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n < 15 then match n with
+    | 11 => complete (fenced merge) grant
+    | 12 => complete (complete (fenced merge) grant) start
+    | 13 => completedEmptyCut merge
+    | 14 => legacyInstalled merge
+    | _ => tape merge n
+  else legacyClockTail merge (n - 15)
+
+private def legacyTapeEvent (n : Nat) : RuleRunner.Event :=
+  if n < 15 then match n with
+    | 10 => .drain (.complete 0 grant)
+    | 11 => .drain (.complete 0 start)
+    | 12 => .drain (.complete 0 exec)
+    | 13 => .drain (.finishSwitch 0 1 .a1)
+    | 14 => legacyCheck
+    | _ => tapeEvent n
+  else .fleet .tick
+
+private def legacyTapeOwner (n : Nat) : Part :=
+  if n < 9 then tapeOwner n else if n < 15 then .dispatch else .daemon
+
+private theorem legacyBeforeTick (merge : OpaqueMerge.State) (n : Nat) (early : n < 15) :
+    ComposedStep Original (legacyTape merge n) {} (legacyTapeOwner n) (legacyTapeEvent n) none
+      (legacyTape merge (n + 1)) {} := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  · exact initialEdges merge 0 (by decide)
+  · exact initialEdges merge 1 (by decide)
+  · exact initialEdges merge 2 (by decide)
+  · exact initialEdges merge 3 (by decide)
+  · exact initialEdges merge 4 (by decide)
+  · exact initialEdges merge 5 (by decide)
+  · exact initialEdges merge 6 (by decide)
+  · exact initialEdges merge 7 (by decide)
+  · exact initialEdges merge 8 (by decide)
+  · exact initialEdges merge 9 (by decide)
+  · exact ⟨(completeEmptyCut merge).1, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨(completeEmptyCut merge).2.1, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨(completeEmptyCut merge).2.2, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨legacyInstallEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨legacyCheckEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · omega
+
+private theorem legacyTailTicks (merge : OpaqueMerge.State) (n : Nat) (later : 15 ≤ n) :
+    ComposedStep Original (legacyTape merge n) {} (legacyTapeOwner n) (legacyTapeEvent n) none
+      (legacyTape merge (n + 1)) {} := by
+  have atN : ¬ n < 15 := by omega
+  have atNext : ¬ n + 1 < 15 := by omega
+  have notEarly : ¬ n < 9 := by omega
+  have next : n + 1 - 15 = (n - 15) + 1 := by omega
+  have ⟨config, quiet, gap, unattached⟩ := legacyClockConditions merge (n - 15)
+  have valid : ComposedStep Original (legacyClockTail merge (n - 15)) {} .daemon (.fleet .tick) none
+      (legacyClockTail merge (n - 15 + 1)) {} :=
+    ⟨clockEdge _ config quiet gap unattached, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))⟩
+  simpa only [legacyTape, legacyTapeOwner, legacyTapeEvent, atN, atNext, notEarly, ite_false, next] using valid
+
+private def legacyRun (merge : OpaqueMerge.State) : Runner Original where
+  state := legacyTape merge
+  event := legacyTapeEvent
+  owner := legacyTapeOwner
+  sender := fun _ => {}
+  senderEvent := fun _ => none
+  valid n := by
+    simp only [Nat.not_lt_zero, ite_false]
+    by_cases before : n < 15
+    · exact legacyBeforeTick merge n before
+    · exact legacyTailTicks merge n (Nat.le_of_not_gt before)
+
+private theorem exactInstalledLegacy (merge : OpaqueMerge.State) :
+    LegacyDeciderOwns (legacyRun merge) 15 key (some 14) := by
+  let r := legacyRun merge
+  have concluded : CutoverConclusion r 13 0 1 .a2 .a1 false :=
+    ⟨rfl, Or.inl rfl, rfl, rfl, emptyCutCovered merge, rfl, rfl, rfl, rfl, rfl,
+      fun id held => (noEmptyCutPendingGrant merge id held).elim⟩
+  refine ⟨_, slot, rfl, rfl, rfl, List.mem_cons_self .., rfl, rfl, rfl, 13, by decide,
+    1, .a2, .a1, false, ⟨concluded, rfl, rfl⟩, by decide, by decide, ?_⟩
+  intro k installed known
+  have point : k = 14 ∨ k = 15 := by omega
+  rcases point with rfl | rfl <;> exact ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl, rfl, rfl⟩
+
+/-- The same actual A2 start and covered A1 cutover precede the exact work-7
+source. The old reader makes the original delivery trigger executable, but
+the new trigger excludes the duty that Dispatch opened under A1. -/
+theorem postCASWorkSevenIsLegacy (merge : OpaqueMerge.State) :
+    ∃ r : Runner Original, r.event 13 = .drain (.finishSwitch 0 1 .a1) ∧ r.event 14 = legacyCheck ∧
+      FirstExecutable r 15 key legacyWork ∧ (world (r.state 15)).currentArchitect key 3 ∧
+      LegacyDutySource r 15 key legacyWork := by
+  let r := legacyRun merge
+  refine ⟨r, rfl, rfl, ?_, ⟨rfl, rfl⟩,
+    ⟨14, by decide, ⟨key, 0, 1, none⟩, rfl, rfl, rfl, rfl, ⟨_, rfl, rfl, rfl⟩, rfl, exactInstalledLegacy merge⟩⟩
+  refine ⟨⟨⟨_, rfl, rfl, rfl⟩, ⟨_, rfl, rfl, Or.inl rfl⟩,
+    ⟨slot, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ?_, Or.inl ⟨3, rfl, rfl⟩⟩, ?_⟩
+  · rintro ⟨_, _, unregistered, _⟩
+    cases unregistered
+  · intro m before present
+    obtain ⟨_, missing, _⟩ := present.1
+    rcases m with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | m <;>
+      first | cases missing | omega
+
+/-- A proper legacy installation does not retroactively own a source
+opened before its CAS. The original late-before-install trace is excluded
+from this new source classification, not from native responsibility. -/
+theorem preCASWorkDoesNotUseLegacySource (merge : OpaqueMerge.State) :
+    ¬ LegacyDutySource (execution merge) 16 key duty := by
+  rintro ⟨source, before, debt, _, _, absent, stored, _, _, owns⟩
+  have exactSource : source = 10 := by
+    rcases source with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+      first | rfl | (cases stored <;> contradiction) | (cases absent <;> contradiction) | omega
+  subst source
+  obtain ⟨row, res, _, _, _, _, _, _, _, m, _, epoch, old, target, abort, installed, beforeSource, _⟩ := owns
+  obtain ⟨_, label, _⟩ := installed.1
+  rcases label with label | ⟨_, label⟩ <;> cases abort <;>
+    rcases m with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | m <;> first | cases label | omega
+
+#print axioms postCASWorkSevenIsLegacy
+#print axioms preCASWorkDoesNotUseLegacySource
 
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
