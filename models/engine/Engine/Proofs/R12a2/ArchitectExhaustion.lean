@@ -623,7 +623,8 @@ private theorem exhaustionFits (merge : OpaqueMerge.State) (bad : Bool) :
     FairContinuation.sampleScriptDelivers (fun _ _ _ _ => rfl), FairContinuation.sampleScriptListed,
     FairContinuation.sampleScriptOrdered, ?_⟩
   · intro n entry; exhaustion_samples n, merge, bad
-  · intro n entry; exhaustion_samples n, merge, bad <;> (intro native same; subst entry; exact native)
+  · intro n entry native seen
+    exhaustion_samples n, merge, bad <;> (cases seen <;> cases native)
   · intro n id; exhaustion_samples n, merge, bad
   · intro n stop; exhaustion_samples n, merge, bad
   · intro n id; exhaustion_samples n, merge, bad
@@ -637,7 +638,8 @@ private theorem exhaustionFits (merge : OpaqueMerge.State) (bad : Bool) :
   · intro n req; exhaustion_samples n, merge, bad
   · intro n req; exhaustion_samples n, merge, bad
   · intro n e; exhaustion_samples n, merge, bad
-  · intro n e; exhaustion_samples n, merge, bad <;> (intro seen command; subst e; exact command)
+  · intro n e owner seen command
+    exhaustion_samples n, merge, bad <;> (cases seen <;> cases command)
   · rw [((exhaustionBefore merge bad).1 0 (by decide)).1]
     rfl
 
