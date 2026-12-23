@@ -1,0 +1,17 @@
+["TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive"]	120
+["TestARepairTickDuringASignOffWritesNothingOverItsAcceptance"]	120
+["TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention"]	120
+["TestAResumeStartGivesAClaimHoldingThePhasesTaskThatTaskOnce"]	120
+["TestAStopEndsTheOwedStartOfAWaitingIssue"]	120
+["TestControllerAgentActionsMatchBeforeAndAfterEviction"]	120
+["TestControllerTickReadsChildrenOfAnotherProject"]	120
+["TestNonbreakingRoundKeepsFallbackUnpushedWork"]	120
+["TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDispatch"]	120
+["TestParentWaitsHoldsEveryPhaseStart"]	120
+["TestProjectReleaseHoldsAnAnsweredPodWhileARoleReportsBackgroundWork"]	120
+["TestTheBootsNewTaskOfALookOfAnIssueThatRunsAgainFinishesAtItsFence"]	120
+["TestTheImplementersTaskIsNoneWhereItWorksTwoTasks"]	120
+["TestTheReadTakesNoPullRequestOfAFork"]	120
+["TestTheReleaseOfAPodNoClaimOwnsReadsItsDiskFirst"]	120
+["TestTheStallBackstopEndsAStalledTurnAndTellsTheOwnerOnce"]	120
+["TestTheUnownedReleaseReadsEveryHeadOfAPodAPauseStoppedARoleInAfterItsHoldEnded"]	120

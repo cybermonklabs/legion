@@ -2438,7 +2438,7 @@ scenario("own-process", async () => {
 
 describe("the Envoy plugin on the real Codex binary", () => {
   if (enabled) {
-    beforeAll(setup, setupBound)
+    beforeAll(setup, 480_000)
     afterAll(async () => {
       for (const socket of sockets) socket.close()
       for (const { server } of controls.values()) server.close()

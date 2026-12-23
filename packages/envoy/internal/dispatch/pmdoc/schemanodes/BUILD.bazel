@@ -28,6 +28,7 @@ go_test(
         "store_names_test.go",
         "typed_attributes_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/schemanodes/schemanodes_test.tsv",
     embed = [":schemanodes"],
     services = ["postgres"],
     deps = [

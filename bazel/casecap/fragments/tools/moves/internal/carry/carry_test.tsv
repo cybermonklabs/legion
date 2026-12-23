@@ -1,0 +1,6 @@
+["TestCarryExplainsMoveBaseRefusal"]	300
+["TestCarryLeavesReusedSplitDestinationInConflict"]	300
+["TestCarryRefusesTwoSidedConflictJJNoPushableMarkers"]	300
+["TestCarrySplitWholePatchMergesOverTheMergeBaseNotPatchesBase"]	300
+["TestTransformedBaseCarryDeclarationAudit"]	300
+["TestTransformedBaseCarryJJWorkspace"]	300

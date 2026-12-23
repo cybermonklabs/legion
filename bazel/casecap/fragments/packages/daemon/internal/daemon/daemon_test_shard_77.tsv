@@ -1,0 +1,16 @@
+["TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite"]	120
+["TestADecisionThatFailedOnTheReleasesWaitAloneIsLoggedBelowError"]	120
+["TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent"]	120
+["TestAHeadReadThatLagsAPushGitHubTwiceKnewNoCommitOfIsNotLearned"]	120
+["TestAReadmissionsStartAttemptedThreeTimesLaunchesItsClaimOnce"]	120
+["TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain"]	120
+["TestAStatusRowWaitsForAnAcceptanceOfItsIssue"]	120
+["TestAnEntryZeroResumeForAnotherAgentStartsTheClaimInANewSession"]	120
+["TestAnObsoleteJoinRowOpensNoPullRequest"]	120
+["TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim"]	120
+["TestCatchUpAppliesADeletedReplysTurnAndPassesOverTheCorrections"]	120
+["TestConflictNoticeWaitsForThePhaseOwner"]	120
+["TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound"]	120
+["TestProjectReleaseSettlesTheRecordOfARoundCallThatRanOut"]	120
+["TestTheCheckStatesCatchUpAtTheLargestProjectsScale"]	120
+["TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve"]	120

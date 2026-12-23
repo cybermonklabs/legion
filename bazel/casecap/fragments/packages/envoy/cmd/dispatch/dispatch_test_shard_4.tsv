@@ -1,0 +1,17 @@
+["TestABootOverTheTextTreesARevertLeftPlainRefusesToStart"]	120
+["TestAProcessTheRegistryRefusesWritesNoKeywordVersion"]	120
+["TestARateReadingPassWithNoInstallationToReadLogsOneErrorLine"]	120
+["TestAStepOffServerAnswersReadyzOnceItListens"]	120
+["TestBrowserPrincipalAHeaderIdentityNamesNoPrincipal"]	120
+["TestConfigCheckIgnoresVariablesOutsideTheTable"]	120
+["TestDispatchCIVerifyWatchEndPreservesCloseReserve"]	120
+["TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone"]	120
+["TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer"]	120
+["TestGitHubAPIBaseRefusesAValueThatIsNoHTTPURL"]	120
+["TestIssueRecordsRefusesToRunWithoutDATABASE_URL"]	120
+["TestMaxConnAgeKeepsAYoungConnection"]	120
+["TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero"]	120
+["TestRunSubcommandRefusesAnUnknownSubcommand"]	120
+["TestStreamPresenceFollowsEachRead"]	120
+["TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent"]	120
+["TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot"]	120

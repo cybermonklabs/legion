@@ -1,0 +1,15 @@
+["TestACheckerWakeQueuedBeforeAStopOrAFailureLeavesTheClaimAsItEnded"]	120
+["TestADeliveryRankDecisionOrdersTheLine"]	120
+["TestAPauseStopCommittedBetweenTheTeardownsViewsAndItsCommitCancelsTheRelease"]	120
+["TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository"]	120
+["TestARepositorysRoleFileIsReadAtItsBranchsHeadCommit"]	120
+["TestAStartsWaitKeepsItsDateAcrossARestart"]	120
+["TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTheUpgrade"]	120
+["TestAnAskDeliveredWhileTheListenerNamesNoHolderIsToldItsLaunchOnce"]	120
+["TestBootQueuesEveryRecentIssue"]	120
+["TestCheckoutsAreBoundedByTheirConcurrency"]	120
+["TestEachReadByBranchTakesEveryOpenPullRequestOnIt"]	120
+["TestHostReviewerPreparesObjectsInTheExistingWorkspace"]	120
+["TestProjectReleaseReadsNoPodThroughTheReviewersShim"]	120
+["TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers"]	120
+["TestTheCopyHoldsLabelsAndRank"]	120

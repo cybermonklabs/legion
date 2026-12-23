@@ -294,6 +294,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_test.tsv",
 )
 
 # keep
@@ -307,6 +308,7 @@ go_test_part(
     ],
     services = [],
     tags = [],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_table_pins_test.tsv",
 )
 
 # keep

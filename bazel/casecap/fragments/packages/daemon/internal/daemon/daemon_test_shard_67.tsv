@@ -1,0 +1,17 @@
+["TestABaseReadWhoseMintFailsStillTellsAPersistentNull"]	120
+["TestABootAndTheCheckPassWhatAPaneLeftWhereTheBootMakesItsStateDir"]	120
+["TestABootReplaysALiveClaimsLaunchWhoseFactNeverApplied"]	120
+["TestACancelledReleaseResumesEachClaimByItsToken"]	120
+["TestAHeadReadAPushOvertakesIsAskedAgain"]	120
+["TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered"]	120
+["TestAMergeReadWhoseAnswerDoesNotApplyFails"]	120
+["TestANeedHeadThatIsNoCommitIDKeepsNoJoinHead"]	120
+["TestAPodWorkspaceReadIsBoundedByItsRoundBudget"]	120
+["TestAReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest"]	120
+["TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds"]	120
+["TestAnUnownedPassCountsOnlyTheReleasesItsTransactionsAnswered"]	120
+["TestNoReaderConfirmationDoesNotRetryAPauseStoppedRound"]	120
+["TestPodUpdateBoundEveryAnswerEndsTheRoundBeforeTheBound"]	120
+["TestPodUpdateEndsOnlyTheDeadRoundOfATwoRoundGroup"]	120
+["TestProjectReleaseTakesTheSandboxesItsFirstListDidNotHold"]	120
+["TestTheGenerationBoundsUpgradeLetsTheSettleEndAStaleRun"]	120

@@ -1,0 +1,5 @@
+["TestCarryLeavesUnsplitDestinationInConflict"]	300
+["TestCarryRefusesGroupedDeclaration"]	300
+["TestCarryRefusesTwoSidedConflictStagesIndex"]	300
+["TestCarrySplitWholePatchConflict"]	300
+["TestTransformedBaseCarryTwoMoveComposition"]	300

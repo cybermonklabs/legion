@@ -91,6 +91,7 @@ go_test(
         "user_agent_test.go",
         "user_scopes_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githubapp/githubapp_test.tsv",
     embed = [":githubapp"],
     services = ["postgres"],
     deps = [

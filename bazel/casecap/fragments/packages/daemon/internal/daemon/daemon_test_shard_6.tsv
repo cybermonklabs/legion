@@ -1,0 +1,16 @@
+["TestABackstopOfAOneTaskPlanReadsItsOwnStepsRow"]	120
+["TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast"]	120
+["TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain"]	120
+["TestASettlementOfANewerHeadMovesTheRecord"]	120
+["TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops"]	120
+["TestAWorkspaceRemovalRemovesTheReviewCloneWithIt"]	120
+["TestAnExperimentReachesOnlyTheRolesItNames"]	120
+["TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser"]	120
+["TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection"]	120
+["TestLiveTaskUsesKeptPodWorkspace"]	120
+["TestProvisioningReusesTheInstallationReadingLeaseAcrossRepositories"]	120
+["TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther"]	120
+["TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive"]	120
+["TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries"]	120
+["TestTheGateSeedResetsAGateAboveTheVersionDispatchHolds"]	120
+["TestTheReadAfterACompletionJudgesTheCompletingTasksPullRequest"]	120

@@ -25,6 +25,7 @@ go_test(
         "attributes_test.go",
         "prioritystore_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/prioritystore/prioritystore_test.tsv",
     embed = [":prioritystore"],
     services = ["postgres"],
     deps = [

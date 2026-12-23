@@ -1,0 +1,14 @@
+["TestAProjectFindingAloneRefusesTheStoreCensus"]	300
+["TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk"]	300
+["TestConcurrentWritesLeaveIssueResolvedEqualToTheWalk"]	300
+["TestEveryBackfillBatchTakesTheStoreLockOrder"]	300
+["TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore"]	300
+["TestTheBackfillAnalyzesTheColumnsItsWalksReadBy"]	300
+["TestTheBackfillCausesACommentByTheEventThatStoredIt"]	300
+["TestTheBackfillGivesEveryRowItsNodeAndProject"]	300
+["TestTheCensusCountsATieEdgePastTheBoundApart"]	300
+["TestTheCensusNamesARowWhoseFieldsAreNotItsIssues"]	300
+["TestTheCensusNamesAnAuthorAsTheWriterDoes"]	300
+["TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares"]	300
+["TestTheSizingReportsTheOwedDocumentsAndTheAgeOfTheOldest"]	300
+["TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt"]	300

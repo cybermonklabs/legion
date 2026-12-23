@@ -1,0 +1,6 @@
+["TestCarryIgnoresTheCallersGitConfig"]	300
+["TestCarryRefusesDirtyOrRebase"]	300
+["TestCarryScopesSymbolsToTheMovesModule"]	300
+["TestCarryTypeScript"]	300
+["TestTransformedBaseCarryGoExtract"]	300
+["TestTransformedBaseCarrySplit"]	300

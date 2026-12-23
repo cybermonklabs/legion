@@ -970,6 +970,7 @@ go_test(
         "@com_github_pires_go_proxyproto//:go-proxyproto",
         "@org_golang_x_oauth2//:oauth2",
     ],
+    case_caps = {"listener_test": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv", "listener_test_shard_10": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_10.tsv", "listener_test_shard_11": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_11.tsv", "listener_test_shard_12": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_12.tsv", "listener_test_shard_13": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_13.tsv", "listener_test_shard_14": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_14.tsv", "listener_test_shard_15": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_15.tsv", "listener_test_shard_16": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_16.tsv", "listener_test_shard_17": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_17.tsv", "listener_test_shard_18": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_18.tsv", "listener_test_shard_19": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_19.tsv", "listener_test_shard_2": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_2.tsv", "listener_test_shard_20": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_20.tsv", "listener_test_shard_21": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_21.tsv", "listener_test_shard_22": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_22.tsv", "listener_test_shard_23": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_23.tsv", "listener_test_shard_24": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_24.tsv", "listener_test_shard_3": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_3.tsv", "listener_test_shard_4": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_4.tsv", "listener_test_shard_5": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_5.tsv", "listener_test_shard_6": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_6.tsv", "listener_test_shard_7": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_7.tsv", "listener_test_shard_8": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_8.tsv", "listener_test_shard_9": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test_shard_9.tsv"},
 )
 
 _NATSLIVE_BINARIES = json.encode({
@@ -997,6 +998,7 @@ go_tagged_test(
     tag = "natslive",
     tags = [],
     tools = ["nats_servers"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
 )
 
 # keep
@@ -1008,6 +1010,7 @@ go_tagged_test(
     services = [],
     tag = "serverchange",
     tags = [],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_serverchange_test.tsv",
 )
 
 # keep
@@ -1015,6 +1018,10 @@ listener_test_parts(
     name = "listener_group1_test",
     cases = GROUPS[0],
     parts = 8,
+    case_caps = {
+        label: "//bazel/casecap/fragments:packages/envoy/cmd/listener/%s.tsv" % label
+        for label in ["listener_group1_test"] + ["listener_group1_test_shard_%d" % i for i in range(2, 9)]
+    },
 )
 
 # keep
@@ -1034,6 +1041,7 @@ go_test_part(
         anchored(GROUPS[2]),
     ],
     shared = True,
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group3_test.tsv",
 )
 
 # keep
@@ -1041,6 +1049,10 @@ listener_test_parts(
     name = "listener_group4_test",
     cases = GROUPS[3],
     parts = 6,
+    case_caps = {
+        label: "//bazel/casecap/fragments:packages/envoy/cmd/listener/%s.tsv" % label
+        for label in ["listener_group4_test"] + ["listener_group4_test_shard_%d" % i for i in range(2, 7)]
+    },
 )
 
 # keep
@@ -1074,6 +1086,7 @@ go_test_part(
         "clickhouse",
         "nats_event_store",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/event_store_containers_test.tsv",
 )
 
 # keep

@@ -1,0 +1,12 @@
+["TestACrashBeforeSettlementKeepsOneMerge"]	120
+["TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart"]	120
+["TestAMissingBranchIsMadeAtTheBase"]	120
+["TestARestartKeepsTheDeathRelaunchInTheFirstQueue"]	120
+["TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere"]	120
+["TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch"]	120
+["TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAndAtMostItsBound"]	120
+["TestProductionLookRetryRestartsItsRetiredTester"]	120
+["TestProjectVisibilityDoesNotAcceptInvalidAnswers"]	120
+["TestTheBackfillUnderAPaneUserPassesWhatAPaneLeftBelowTheClones"]	120
+["TestTheKeeperRelaunchesAControllerLaunchedOnAnotherProfileAfterItsTurn"]	120
+["TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile"]	120

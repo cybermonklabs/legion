@@ -24,4 +24,5 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",  # keep
     ],
     embed = [":genviews_lib"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/genviews/genviews_test.tsv",
 )

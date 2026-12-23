@@ -1,0 +1,12 @@
+["TestAChildThatHandlesSIGTERMEndsTheGraceWhenItsHeldReapComes"]	300
+["TestAChildThatHandlesSIGTERMRemovesItsLockBeforeTheRunEnds"]	300
+["TestAChildThatIgnoresSIGTERMIsKilledAfterTheGrace"]	300
+["TestAForkedHelperOfAStoppedCommandIsStoppedToo"]	300
+["TestAStoppedCommandGetsSIGTERMThenSIGKILLOverItsGroup"]	300
+["TestConfigureCancelMapsESRCHToErrProcessDone"]	300
+["TestEndedTellsAnExitOfTheCommandsOwnFromASignalsDeath"]	300
+["TestErrRecognizesAnOrdinaryExitAndErrWaitDelayButNothingElse"]	300
+["TestKilledCountsACancelWhoseSignalFailed"]	300
+["TestKilledIsWhetherTheContextsEndSignaledTheGroup"]	300
+["TestRunStartsThroughTheStarterAndIsDoneOnceTheExitIsRead"]	300
+["TestSaidPutsWhatACommandASignalEndedPrintedBeneathTheSignal"]	300

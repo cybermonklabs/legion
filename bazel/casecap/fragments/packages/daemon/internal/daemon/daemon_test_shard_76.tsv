@@ -1,0 +1,15 @@
+["TestABootListingEditDoesNotReuseAPersonsAlreadyAppliedStatusChange"]	120
+["TestAFailedReadOfTheMergedHeadsKeepsThePodAsAnUnreadDecline"]	120
+["TestAPullRequestReadCarriesTheBaseCommitGitHubNames"]	120
+["TestAReviewerWokenInAProductionCheckGenerationFailsAsOnMain"]	120
+["TestASetBackDroppedWhileItWaitsOnTheLockRunsNothing"]	120
+["TestAStaleStartRecordsNoAgentOnARunningClaimThatRecordsNone"]	120
+["TestAnOutboxWriteFencesAnUnsettledWriteAtItsReading"]	120
+["TestLinkedMergeTakesTheMergeOfATaskWithoutItsOwnPullRequest"]	120
+["TestOneStartRowDoesTheWholeStart"]	120
+["TestProjectReleaseSettlesTheRecordOfALaunchRefusedAfterRoundPodEnds"]	120
+["TestRepositoryCorrectionOpensAnUpdateRoundNamingBothRepositories"]	120
+["TestRepositoryCorrectionWaitsWhileARoleAppIsNotInstalledAndTheNextEventAppliesIt"]	120
+["TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHolds"]	120
+["TestTheSecondSignOffAtTheSameHeadAfterAReturnReachesMerging"]	120
+["TestTwoRolesWithNoFileReadNothingAtTheirSecondLaunchesAfterAPush"]	120

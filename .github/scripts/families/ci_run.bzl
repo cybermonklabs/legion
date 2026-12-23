@@ -259,8 +259,11 @@ def ci_run_targets():
             "bun_test_run.py",
             "test-lib.sh",
             "//:.bun-version",
+            "//bazel/bun:case-timeout.sh",
+            "//bazel/casecap:check",
         ],
         tools = ["bun"],
+        env = {"LEGION_WORKFLOW_CASE_CHECKER_RUNFILE": "$(rlocationpath //bazel/casecap:check)"},
     )
 
     # Job test-arm64: the machine watch. It starts the watch in a user, mount and PID namespace of

@@ -1,0 +1,14 @@
+["TestABootWaitsForTheDaemonBeforeItToLetGo"]	120
+["TestAChildARecoveryFoundNewerThanItsListingIsRecordedByTheNextPass"]	120
+["TestAConflictConfirmMergeApplyFailureIsContextualAndRetried"]	120
+["TestAFloorKindOpensAPacedRoundAtOnce"]	120
+["TestALimitThatHoldsBackTheRoundAStartWaitsOnIsToldOnce"]	120
+["TestAPaneUserBootHoldsThePaneVariablesToThatUsersAccount"]	120
+["TestAPlanRolesLaunchesUnderAPaneUserLeaveTheSecretsDirectoryToTheGroup"]	120
+["TestAResumeAndTheCatchUpOfItsLaunchStateOneGateVersion"]	120
+["TestAnEarlierOpenReadDoesNotHideTheMergersLaterReport"]	120
+["TestOutboxRoleMessageToAReleasedRoleReadsItsResumeFirst"]	120
+["TestPodReplacementRefusalsNameTheClaim"]	120
+["TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance"]	120
+["TestTheLookBoundRowOfEachOfTwoChecksEndsThatChecksLook"]	120
+["TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt"]	120

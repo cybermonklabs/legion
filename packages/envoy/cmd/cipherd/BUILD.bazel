@@ -443,4 +443,5 @@ go_tagged_test(
     deadline = 300,
     shards = 2,
     tag = "multiprocess",
+    case_caps = {"cipherd_multiprocess_test": "//bazel/casecap/fragments:packages/envoy/cmd/cipherd/cipherd_multiprocess_test.tsv", "cipherd_multiprocess_test_shard_2": "//bazel/casecap/fragments:packages/envoy/cmd/cipherd/cipherd_multiprocess_test_shard_2.tsv"},
 )

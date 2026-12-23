@@ -52,6 +52,7 @@ go_test(
         "-test.skip",
         anchored(ALONE),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/duty/duty_test.tsv",
     embed = [":duty"],
     services = ["postgres"],
     deps = [
@@ -79,6 +80,7 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/duty/duty_alone_test.tsv",
     deadline = 600,
     tags = [
         "cpu:16",

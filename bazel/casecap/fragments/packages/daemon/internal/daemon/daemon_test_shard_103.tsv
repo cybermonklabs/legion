@@ -1,0 +1,9 @@
+["TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterTheReset"]	120
+["TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft"]	120
+["TestABranchAtTheMergedHeadMovesToTheBase"]	120
+["TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotRun"]	120
+["TestAPlanRecordThatDispatchRefusesEndsWithAWarning"]	120
+["TestAStepRecordSendsItsVariantAfterItsRecord"]	120
+["TestAWaitForTheStoreLockEndsAtTheActsContext"]	120
+["TestAnImpossibleControllerReservationLeavesTheImageProbeItsOwn"]	120
+["TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0"]	120

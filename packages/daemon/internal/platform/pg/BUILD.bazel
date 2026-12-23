@@ -94,6 +94,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@org_golang_x_tools//go/packages",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/platform/pg/pg_test.tsv",
 )
 
 # keep

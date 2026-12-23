@@ -1,0 +1,15 @@
+["TestAGoneBaseFallsBackToTheDefaultBranch"]	120
+["TestAHelperThatFloodsItsLogIsRelayedWithinTheBound"]	120
+["TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksHoldsNothingAfterTheResume"]	120
+["TestAReadDoesNotUndoAHeadRecordedWhileItRan"]	120
+["TestARetroWakeLeavesAStepSuspendedArchitectSuspended"]	120
+["TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic"]	120
+["TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"]	120
+["TestEvictedHeldTopicDoesNotPublishWhenClaimReadFails"]	120
+["TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake"]	120
+["TestProductionLookHoldsWhenNothingCanReplaceItsPod"]	120
+["TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches"]	120
+["TestTheClaimIndexBuildsWhileTheDaemonServes"]	120
+["TestTheMigrationLeavesAGateThatNeverOpenedUnopened"]	120
+["TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts"]	120
+["TestTheTwoReadsHoldEachStepAndEachGivenRating"]	120

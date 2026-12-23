@@ -160,7 +160,7 @@ afterAll(async () => {
   for (const directory of [pluginScratch, pluginCopy]) {
     if (directory !== undefined) await rm(directory, { recursive: true, force: true })
   }
-})
+}, 150_000)
 
 const QUIET_LIMITS: Record<string, string> = {
   LEGION_STALL_REMINDER_MS: "600000",
@@ -171,7 +171,7 @@ const QUIET_LIMITS: Record<string, string> = {
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
-})
+}, 150_000)
 
 function backgroundCommand() {
   const finished = Promise.withResolvers<void>()

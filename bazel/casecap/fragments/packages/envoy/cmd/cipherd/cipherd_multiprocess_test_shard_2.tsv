@@ -1,0 +1,7 @@
+["TestAFixedSessionNameAcrossARollout"]	300
+["TestTheBrokerFleetFencesStaleProfiles"]	300
+["TestTheBrokerFleetRecordsEachPolicyChangeOnce"]	300
+["TestTheBrokerFleetRetainsTheHeldValueBoundary"]	300
+["TestTheBrokerFleetTreatsARetryAsANewRelease"]	300
+["TestTheBrokerFleetUsesSharedFullValidation"]	300
+["TestTwoBrokers"]	300

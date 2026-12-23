@@ -98,4 +98,5 @@ go_test_part(
         "go",
         "pulumi",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/host/host_pulumilive_test.tsv",
 )

@@ -1,0 +1,16 @@
+["TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange"]	120
+["TestAJoinHoldsOnlyItsOwnTask"]	120
+["TestAMergeReadJudgesTheKnownMergesPullRequest"]	120
+["TestAPostPauseReleaseRetellsAWakeTakenAfterThePodWentButBeforeTheRecord"]	120
+["TestASecond404AtAPushedCommitKeepsTheLastCopyAndTheNextLaunchReadsTheHead"]	120
+["TestAStatusWriteReadsTheIssuesRowWhenItsDetailCannotBeRead"]	120
+["TestAStopEndsBootWhileTheCatchUpDocumentReadIsHeld"]	120
+["TestAnAttestationOfNoRunEndsWithoutAWrite"]	120
+["TestAnExpiredKeysFreshRefusalKeepsTheOriginalRequestAgainstScratchDispatch"]	120
+["TestPodUpdateSuspensionHoldsThePodPastTheBoundUntilTheOperatorResumes"]	120
+["TestProjectReleaseLeavesAPodWhoseAskLandedAtTheBound"]	120
+["TestRateReadingRejectsConflictingWindows"]	120
+["TestReviewerWaitsForPullRequestAndReceivesHeldMessage"]	120
+["TestRunStopsWithTheErrorWhenItsIntakeEnds"]	120
+["TestTheBootsRenamePassCountsUnderItsOwnKind"]	120
+["TestTheSummaryAnswersTheAcceptanceOfATaskAheadOfAnother"]	120

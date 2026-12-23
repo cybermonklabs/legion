@@ -192,6 +192,7 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/intake/intake_test.tsv",
     data = _INTAKE_TEST_DATA,  # keep
     embed = [":intake"],
     env = {
@@ -268,6 +269,7 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/intake/intake_check_states_test.tsv",
     data = _INTAKE_TEST_DATA + ["//packages/contracts:check_state_contract"],
     race = "on",
 )

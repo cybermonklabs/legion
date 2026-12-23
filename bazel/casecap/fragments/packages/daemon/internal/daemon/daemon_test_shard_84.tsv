@@ -1,0 +1,17 @@
+["TestADueWorkPointTellsTheOwnerInARunningDaemon"]	120
+["TestAFailedReadOfAnEvictedClaimsStepAgentLeavesTheFactUsable"]	120
+["TestAForcePushBackFromTheNewestPushIsNewestWhereAHeadReadLagsIt"]	120
+["TestALinkReadCloseFollowedByItsWebhookQueuesOneBranchRead"]	120
+["TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart"]	120
+["TestARenamedAwayRowStillFindsItsMerge"]	120
+["TestARoundForAWaitingStartKeepsAPodThatHoldsWorkUntilAClaimTurns"]	120
+["TestAStaleStepSuspensionIsUndoneByTheNextStepsStart"]	120
+["TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt"]	120
+["TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce"]	120
+["TestAnAsksEndDoesNotWaitOnACreateWaitingForItsFactLock"]	120
+["TestCatchUpAwaitingBoundsEachRootAndResumesAfterTheRootsItFinished"]	120
+["TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance"]	120
+["TestRepositoryCorrectionFollowsAHandOverTheOutboxCompletes"]	120
+["TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing"]	120
+["TestTheOwnersAcceptanceUpgradeGoesOn"]	120
+["TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject"]	120

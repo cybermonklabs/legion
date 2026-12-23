@@ -1,0 +1,14 @@
+["TestABackfillKilledAfterOneBatchLeavesThatBatchsDocumentsOwed"]	300
+["TestAChildMadeUnderAMemberAndACommentOfOneSessionCommitAtOnce"]	300
+["TestAStaleCommentBatchDoesNotRestoreARemovedComment"]	300
+["TestDelegatedCommentOwnerCensusAndSizing"]	300
+["TestTheAskBatchReadsEachAsksEventsByOneProbe"]	300
+["TestTheBackfillGivesEverySessionTheCensusNamesItsNode"]	300
+["TestTheBackfillRunsEveryPassPastARowWhoseNodeStandsInAnotherProject"]	300
+["TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest"]	300
+["TestTheBackfillStatesNoMentionAVersionDeletedWhileItWaited"]	300
+["TestTheCensusReadsTheStoresLogThroughItsIndexes"]	300
+["TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead"]	300
+["TestTheOrphanSweepTakesTheStoreLockOrder"]	300
+["TestTheSizingCountsEveryTupleTheWritersAppend"]	300
+["TestTheStoreCensusReadsOneSnapshot"]	300

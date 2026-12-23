@@ -65,6 +65,7 @@ go_test(
         "server_template_rows_test.go",
         "storetest_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/storetest/storetest_test.tsv",
     data = glob(["testdata/**"]),
     deadline = 1800,  # keep
     embed = [":storetest"],

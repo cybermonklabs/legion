@@ -159,6 +159,7 @@ def release_targets():
         # The default import path is this package's, .github/scripts, and Go's linker panics on a
         # generic instance's type named under a path that starts with a dot.
         importpath = "github.com/sjawhar/legion/releaseconcurrency",
+        case_caps = "//bazel/casecap/fragments:.github/scripts/release_concurrency_test.tsv",
     )
 
     # Job test-arm64: the changelog fragment warnings, which read each fragment with the declared

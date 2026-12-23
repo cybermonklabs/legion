@@ -1,0 +1,14 @@
+["TestADocumentAtAnOrphanedNodesAddressIsNamedGoneWhateverItsTime"]	300
+["TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt"]	300
+["TestCensusCountsEveryNodeThatIsNotGone"]	300
+["TestObjectRowStandsReadsTheRowsOfAnAskAndAMessage"]	300
+["TestPriorityMembersEqualsTheWalkAfterEveryWriteKind"]	300
+["TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind"]	300
+["TestTheBackfillRefusesToRunOverAnInvalidIndex"]	300
+["TestTheBackfillRetractsThePreventedByOfChecksNobodyRuns"]	300
+["TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot"]	300
+["TestTheCensusNamesAnIssueResolvedRowThatDiffersFromTheWalk"]	300
+["TestTheCensusReadsAReadingInACopyAsTheCopysChildOnlyWhereTheCopyNamesItsAsk"]	300
+["TestTheHeldBlockRefReadProbesEachRowsBlockNode"]	300
+["TestTheObjectPassStopsAtItsBatchBound"]	300
+["TestTheSizingReadsADatabaseBeforeTheVersionForm"]	300

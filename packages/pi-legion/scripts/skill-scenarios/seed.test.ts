@@ -28,7 +28,7 @@ import { fileRowLimit } from "./test-limit";
 repositoryParser();
 
 const FILE_LIMIT_MS = fileRowLimit();
-setDefaultTimeout(FILE_LIMIT_MS);
+setDefaultTimeout(60_000);
 
 restoreEnvironment(["DISPATCH_E2E_PORT", "PLAYWRIGHT_BASE_URL"]);
 let forwardSeed: typeof forwardSeedModule;
@@ -54,7 +54,7 @@ beforeAll(async () => {
     "owner-walk-seed.ts and the modules it imports to load",
     import("./owner-walk-seed")
   );
-});
+}, 65_000);
 let dirs = 0;
 function freshDir(name: string): string {
   const dir = path.join(work, `${name}-${++dirs}`);
@@ -571,11 +571,11 @@ beforeEach(() => {
   dispatch = new FakeDispatch();
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(dispatch.fetch as typeof fetch);
   logSpy = spyOn(console, "log").mockImplementation(() => {});
-});
+}, 65_000);
 afterEach(() => {
   fetchSpy.mockRestore();
   logSpy.mockRestore();
-});
+}, 65_000);
 
 const runSession = { kind: "session", id: "ses-run", origin: { session_title: "Run" } } as const;
 function runDir(): string {

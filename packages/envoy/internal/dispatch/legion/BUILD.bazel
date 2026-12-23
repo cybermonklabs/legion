@@ -70,6 +70,7 @@ go_test(
         "waiting_line_test.go",
         "whole_read_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/legion_test.tsv",
     data = [
         "//packages/contracts:fixtures/daemon-api/observed-state.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep

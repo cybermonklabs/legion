@@ -31,6 +31,7 @@ go_test(
         "listener_contract_test.go",
         "mirror_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/agenthistory/agenthistory_test.tsv",
     data = [
         "//packages/envoy/cmd/listener:testdata/legion-daemon-writes.json",  # keep
     ],

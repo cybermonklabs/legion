@@ -1,0 +1,17 @@
+["TestABootTakesItsHoldBeforeItChecksItsClaims"]	120
+["TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne"]	120
+["TestALateFinalCountsAnEndThatCommitsAfterTheFinal"]	120
+["TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot"]	120
+["TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays"]	120
+["TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored"]	120
+["TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry"]	120
+["TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan"]	120
+["TestAWorkspaceRemovalUnderAPaneUserRemovesTheReviewCloneInThisProcessUnderTheIssuesTurn"]	120
+["TestAdmissionRefillsFreedSlotsFromItsDecisionWhenDispatchStopsAnswering"]	120
+["TestOutboxWorkspaceRemovalUsesDeterministicLocationAndReturnsFailure"]	120
+["TestTheDaemonRefusesThePaneUserItsOwnKeys"]	120
+["TestTheImageProbeHoldsThePluginToTheContractItIsGiven"]	120
+["TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause"]	120
+["TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff"]	120
+["TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted"]	120
+["TestWorkspaceReaderLifecycleInventory"]	120

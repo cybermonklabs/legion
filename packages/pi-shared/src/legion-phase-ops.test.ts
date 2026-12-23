@@ -183,40 +183,44 @@ test("a look's report names its check and its look and is posted as it is, with 
   }
 });
 
-test.each([40, 64])("a merger reports %i-character GitHub commits", async (length) => {
-  const { ops, routes, posted, lookups } = runtime(
-    { ...implementer, role: "merger" },
-    stateAtPhase("merging")
-  );
-  const head = "1".repeat(length);
-  const mergeCommit = "2".repeat(length);
-  await expect(
-    executePhaseOp(ops, {
-      op: "handoff_complete",
+test.each([40, 64])(
+  "a merger reports %i-character GitHub commits",
+  async (length) => {
+    const { ops, routes, posted, lookups } = runtime(
+      { ...implementer, role: "merger" },
+      stateAtPhase("merging")
+    );
+    const head = "1".repeat(length);
+    const mergeCommit = "2".repeat(length);
+    await expect(
+      executePhaseOp(ops, {
+        op: "handoff_complete",
+        summary: "Merged",
+        merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
+      })
+    ).resolves.toEqual({});
+    expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/handoff/complete"]);
+    expect(lookups).toEqual([]);
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
       summary: "Merged",
-      merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
-    })
-  ).resolves.toEqual({});
-  expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/handoff/complete"]);
-  expect(lookups).toEqual([]);
-  expect(posted.at(-1)).toEqual({
-    grantId: "grant-for-one-command",
-    summary: "Merged",
-    verdict: "",
-    commit: head,
-    mergedPullRequest: { repo: "acme/widgets", number: 41, mergeCommit },
-  });
+      verdict: "",
+      commit: head,
+      mergedPullRequest: { repo: "acme/widgets", number: 41, mergeCommit },
+    });
 
-  const control = runtime({ ...implementer, role: "tester" }, stateAtPhase("merging"));
-  await expect(
-    executePhaseOp(control.ops, {
-      op: "handoff_complete",
-      summary: "Merged",
-      merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
-    })
-  ).rejects.toThrow("Only the merger");
-  expect(control.routes).toEqual([]);
-});
+    const control = runtime({ ...implementer, role: "tester" }, stateAtPhase("merging"));
+    await expect(
+      executePhaseOp(control.ops, {
+        op: "handoff_complete",
+        summary: "Merged",
+        merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
+      })
+    ).rejects.toThrow("Only the merger");
+    expect(control.routes).toEqual([]);
+  },
+  210_000
+);
 
 test.each(["done", "verifying"] as const)(
   "the tool prepares a phase completion without check_opened_at in %s",
@@ -245,7 +249,8 @@ test.each(["done", "verifying"] as const)(
       ).rejects.toThrow("check_opened_at");
       expect(fresh.routes).toEqual([]);
     }
-  }
+  },
+  210_000
 );
 
 test("a look's report refuses here only what no state decides", async () => {
@@ -1213,7 +1218,8 @@ test.each([
         ? { planRating: rating.plan_rating, planReason: rating.plan_reason }
         : {}),
     });
-  }
+  },
+  210_000
 );
 
 test("a root architect's handoff_complete with a field problem is refused for that field before any request", async () => {

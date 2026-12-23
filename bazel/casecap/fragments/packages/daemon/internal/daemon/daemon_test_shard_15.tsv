@@ -1,0 +1,17 @@
+["TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase"]	120
+["TestADaemonThatBootsAgainWritesNoSecondLineOfACaseStillOpen"]	120
+["TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow"]	120
+["TestAPauseStopAfterTheIdleReleasesCheckCancelsItsTeardown"]	120
+["TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask"]	120
+["TestAResendAfterALostAnswerTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRead"]	120
+["TestASecondDaemonDuringAReleaseLeavesItUnended"]	120
+["TestASpecDecisionNobodyInItsTreeHearsGoesToTheController"]	120
+["TestAnAcceptanceWritesNothingOverAPersonsMoveTheConsumerHasNotApplied"]	120
+["TestEachLaneKeepsItsOrderUnderTheBound"]	120
+["TestNoReaderLeftPodCloseNotifiesBothOnce"]	120
+["TestPodUpdateEarlyReleaseAnAnswerReleasesTheRoundAndSilenceDelaysNothingPastTheBound"]	120
+["TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass"]	120
+["TestRetiredWorkerGrantIsRevokedWhetherMachineIsEvicted"]	120
+["TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch"]	120
+["TestThePodWentMessageStatesTheRestatedTerms"]	120
+["TestTwoLaunchesThatDeleteOneKeptVolumeTellTheArchitectOnce"]	120

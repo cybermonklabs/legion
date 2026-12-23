@@ -1,0 +1,14 @@
+["TestARowMadeAgainAtAnAddressTakesNoVisibilityOfTheRowBefore"]	300
+["TestARowWhoseNodeStandsInAnotherProjectHoldsBackNoOtherRow"]	300
+["TestAStatusPatchAndACommentOfOneSessionCommitAtOnce"]	300
+["TestSizingKeepsSizesAndProjectionsWithoutAMigrationGate"]	300
+["TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode"]	300
+["TestTheBackfillHoldsTheOwnerRowWhileItWaitsForTheOwedRow"]	300
+["TestTheCensusHoldsNoAuthorOfACommentPastTheBound"]	300
+["TestTheCensusResolvesAMovedToIntoAnAskOnlyToAnAskNodeNotGone"]	300
+["TestTheDanglingCounterReadsBothSetsAroundAMove"]	300
+["TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime"]	300
+["TestTheObjectBatchWaitsForARemovalOnTheIssueRowAndWritesNoNode"]	300
+["TestTheOrphanSweepLosesNothingOfACreateItRacesWith"]	300
+["TestThePointerGuardRefusesAPairWhoseBlockNodeIsGone"]	300
+["TestTheStoreCensusRefusesAKindThatCheckedNoRow"]	300

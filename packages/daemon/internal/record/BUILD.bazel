@@ -416,6 +416,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_test.tsv",
 )
 
 # keep
@@ -428,6 +429,7 @@ go_test_part(
     ],
     data = [],
     package_test_files = False,
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_check_states_test.tsv",
 )
 
 # keep
@@ -441,4 +443,5 @@ go_test_part(
     data = [],
     package_test_files = False,
     services = ["postgres"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_fence_reads_test.tsv",
 )

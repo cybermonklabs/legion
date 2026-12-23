@@ -1,0 +1,16 @@
+["TestACloseRetriesWhenDispatchCannotReadItsChecks"]	120
+["TestADeploymentWithNoPlanGuidanceGivesItsOwnerNone"]	120
+["TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries"]	120
+["TestALateFirstDeliveryOfAnAdmissionEventIsPreparedAsDispatchNowShowsIt"]	120
+["TestALaunchsKeepOfAPodAPauseStoppedARoleInStandsUntilSomethingCanChangeItsRead"]	120
+["TestALeftPodWithALiveRoleIsReadBeforeItsClose"]	120
+["TestANewFormReportOnAnotherProjectsLaneChangesNothing"]	120
+["TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsRuns"]	120
+["TestARowTheProjectReleaseHoldsSpendsNoAttempt"]	120
+["TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain"]	120
+["TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement"]	120
+["TestEvictedConflictNoticeMatchesRetained"]	120
+["TestNoReaderConfirmationOfAnAlreadyPauseStoppedReleaseStaysUnused"]	120
+["TestTheStallBackstopTellsTheOwnerOfAnEndTheStoreWouldNotWrite"]	120
+["TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis"]	120
+["TestUnserializedBootRecorderDoesNotDeadlockWithSerializedFact"]	120

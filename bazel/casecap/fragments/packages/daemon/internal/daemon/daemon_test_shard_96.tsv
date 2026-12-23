@@ -1,0 +1,12 @@
+["TestABootRefusesADaemonOnTheSharedBearer"]	120
+["TestAFollowedTopicWakeGoesAheadOfTheRuleResumesItFindsQueued"]	120
+["TestALaunchWhilePausedKeepsThePodForASiblingInADecision"]	120
+["TestAPauseStopAtStepArmsTheBackstopOfTheRoleOfTheStep"]	120
+["TestAReadyThatComesWhileAnAsksRowEndsAtAFailedClaimSendsTheAsk"]	120
+["TestAReviewHoldEndsWithItsDeliveryAndANewHoldDatesItsOwnWait"]	120
+["TestAnOpenIssueThatIsWorkingHasNoClaimStopped"]	120
+["TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask"]	120
+["TestHeldClaimReadsAnEvictedRetiredClaim"]	120
+["TestProjectReleaseArmsAgainTheBackstopOfATakenOverReleaseAfterAnArmThatFailed"]	120
+["TestReviewerUsesTheBaseFromTheMatchingPullRequest"]	120
+["TestTheDaemonsClientStatesItsContractOnEveryRequest"]	120

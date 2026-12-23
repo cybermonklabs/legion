@@ -1,3 +1,9 @@
+import { caseHookTimeout } from "../../../bazel/bun/case-hook"
+
+const stallHookTimeout = caseHookTimeout({
+  "//packages/claude-envoy:bun_test_stall": 300_000,
+})
+
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
@@ -176,16 +182,16 @@ describe.skipIf(!envoyStackEnabled)(
       const start = startStoppableEnvoyStack({ work: stackDirectory })
       stopStack = start.stop
       stack = await settled("the Envoy stack's start", start.started)
-    })
+    }, stallHookTimeout)
     afterAll(async () => {
       if (stopStack !== undefined) await settled("the Envoy stack's stop", stopStack())
-    })
+    }, stallHookTimeout)
     afterEach(async () => {
       for (const stop of [...openHosts]) {
         openHosts.delete(stop)
         await settled("the stop of a host its row left open", stop())
       }
-    })
+    }, stallHookTimeout)
 
     async function recoversDelivery(stack: EnvoyStack): Promise<void> {
       const { envoyUrl } = stack

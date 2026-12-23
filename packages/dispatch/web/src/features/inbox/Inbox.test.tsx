@@ -1826,7 +1826,7 @@ test.each(["Answer", "Reply"] as const)(
 );
 
 test.each([false, true])(
-  "a later refused Decline keeps its row, dialog, note and focus when the earlier Answer's read drops the ask (pane=%s)",
+  "a later refused Decline keeps its row, dialog, note and focus when the earlier Answer's read drops the ask (pane=%j)",
   async (pane) => {
     const width = movableReadingPaneWidth(1440);
     const user = userEvent.setup();
@@ -7329,7 +7329,7 @@ test.each(["Space", "Enter"] as const)(
 );
 
 test.each([false, true])(
-  "Back then Forward keeps its address (interrupted step: %s)",
+  "Back then Forward keeps its address (interrupted step: %j)",
   async (step) => {
     const narrow = widenToReadingPane();
     const rows = [
@@ -7390,7 +7390,7 @@ test.each([
   ["9", false],
   ["n", true],
   ["n", false],
-] as const)("pane key %s reaches the selected ask (pane settled: %s)", async (key, settled) => {
+] as const)("pane key %s reaches the selected ask (pane settled: %j)", async (key, settled) => {
   const width = widenToReadingPane();
   const rows = ["a", "b"].map((row, index) =>
     inboxIssue(`ask-${row}`, `ACME-${index + 1}`, `Question ${row}?`, {

@@ -189,8 +189,8 @@
   "scripts": {
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
     "test": "bun run test:main && bun run test:jj",
-    "test:main": "bun test --timeout 210000 --preload @legion/test-fixtures/row-deadline --path-ignore-patterns src/jj-attribution.test.ts",
-    "test:jj": "bun test --timeout 520000 --preload @legion/test-fixtures/row-deadline src/jj-attribution.test.ts",
+    "test:main": "bun test --timeout 60000 --preload @legion/test-fixtures/row-deadline --path-ignore-patterns src/jj-attribution.test.ts",
+    "test:jj": "bun test --timeout 60000 --preload @legion/test-fixtures/row-deadline src/jj-attribution.test.ts",
     "lint": "bunx biome check src/ test/"
   },
   "devDependencies": {

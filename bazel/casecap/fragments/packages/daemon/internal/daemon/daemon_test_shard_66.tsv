@@ -1,0 +1,17 @@
+["TestABootOverARecordWhoseInstallationReadFailsAnswersItsState"]	120
+["TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay"]	120
+["TestAJoinHeadKeptBeforeAnInputPassesAgainIsReadAgain"]	120
+["TestALaunchReadsTheBranchsHeadAfterAPushThatDoesNotFollowItsCommitOrAnHour"]	120
+["TestAMarkWrittenMidTurnEndsNoTurn"]	120
+["TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectIsInATurn"]	120
+["TestARefreshAskedWhileTheLinksAreReadIsKept"]	120
+["TestAReleasesResumeLeavesTheTaskOfAnEntryTheClaimHolds"]	120
+["TestASubArchitectsStartIsQueuedForItsAcceptingChild"]	120
+["TestAnIssueTheListingLeftOutIsOwedAgain"]	120
+["TestHeldLandedMessagesWaitForCustomReviewCommitsCapability"]	120
+["TestNoNoticeWaitsOnASuspendedSubArchitect"]	120
+["TestNoReaderConfirmationCannotReplaceAPauseStoppedPod"]	120
+["TestProjectReleaseNamesARoundItCouldNotEnd"]	120
+["TestRepositoryCorrectionFollowsAChangeOfTheProjectsDefaultRepositoryForEveryIssueThatInheritsIt"]	120
+["TestRoundWaitsForASlowWorkspaceReadAndKeepsUncommittedWork"]	120
+["TestTheDaemonServesItsStateToTheReadOnlyBearerItBootedWith"]	120

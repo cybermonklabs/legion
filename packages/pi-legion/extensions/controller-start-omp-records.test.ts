@@ -45,7 +45,7 @@ const { dispatchListener, startCaseDispatch } = createRecordsFixture({
 });
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 const recordsDirectories = useDispatchCliDirectories();
 const dispatchServer = useControllerDispatchServer();
 
@@ -359,5 +359,5 @@ test.skipIf(skip || !dispatchStackEnabled)(
       return JSON.stringify(read).includes(commentReply) || undefined;
     });
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );

@@ -17,7 +17,7 @@ export function hostToolsBin(
   beforeAll(() => {
     for (const [name, tool] of Object.entries(tools))
       if (tool !== null) symlinkSync(tool, path.join(bin, name));
-  });
+  }, 300_000);
   return bin;
 }
 

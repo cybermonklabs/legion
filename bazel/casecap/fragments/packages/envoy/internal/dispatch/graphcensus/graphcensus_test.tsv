@@ -1,0 +1,14 @@
+["TestAFailingKindHoldsBackNoOtherKind"]	300
+["TestARowWhoseNodeIsGoneIsNamedAndTheBackfillMakesItLive"]	300
+["TestASecondBackfillWritesNothingOverMarkedRows"]	300
+["TestAnOrphanedDocumentNodeIsStatedGoneUnderItsRemoval"]	300
+["TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode"]	300
+["TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound"]	300
+["TestTheBackfillMendsWhatAnOlderPodWroteOfARun"]	300
+["TestTheBackfillWritesNoNodeForABlockAVersionDeletedWhileItWaited"]	300
+["TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples"]	300
+["TestTheCensusResolvesADocumentsMoveToItsLens"]	300
+["TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers"]	300
+["TestTheProjectCensusCountsADocumentPastTheBoundAsAClassOfItsOwn"]	300
+["TestTheRoleCensusReadsEveryRoleTheLogEverAddressed"]	300
+["TestTheSizingReadsTheBacklogInEachStateOfTheMarkAndTheRetirements"]	300

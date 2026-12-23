@@ -96,7 +96,7 @@ function codexTests(group: "exec" | "terminal"): void {
   afterEach(async () => {
     respond = undefined
     for (const step of cleanup.splice(0).reverse()) await step()
-  })
+  }, 150_000)
   let published: Promise<void> | undefined
   const answer = (body: ModelRequest): Record<string, unknown>[] => {
     const input = body.input ?? []
@@ -246,7 +246,7 @@ function codexTests(group: "exec" | "terminal"): void {
 
   afterAll(() => {
     model?.stop(true)
-  })
+  }, 150_000)
 
   function environment(): Record<string, string> {
     return {

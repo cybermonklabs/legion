@@ -1,6 +1,6 @@
 load("@rules_go//go:def.bzl", "nogo", _go_test = "go_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 load("//packages/envoy/internal/lint:analyzers.bzl", "CODE_RULES")
@@ -124,33 +124,41 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-_go_test(
+# Check runtime shard assignment through the public wrapper. The shell harness
+# reads the underlying test binary's native listings without executing cases.
+go_test(
     name = "shard_fixture_test",
     size = "small",
     srcs = ["testdata/shard_fixture_test.go"],
     shard_count = 3,
+    shared_inner = True,
 )
 
 sh_test(
     name = "shard_partition_check_test",
     size = "small",
     srcs = ["shard-partition-check.test.sh"],
-    args = ["$(rootpath :shard_fixture_test)"],
+    args = ["$(rootpath :shard_fixture_test_inner)"],
     data = [
         "shard-partition-check.sh",
-        ":shard_fixture_test",
+        ":shard_fixture_test_inner",
+        ":test_files",
     ],
 )
 
-_go_test(
+go_test(
     name = "wrapper_shard_test",
     size = "small",
     srcs = ["testdata/shard_partition_test.go"],
     data = [
         "wrapper.sh",
-        ":shard_fixture_test",
+        ":shard_fixture_test_inner",
+        "//bazel/casecap:check",
     ],
-    env = {"SHARD_FIXTURE": "$(rlocationpath :shard_fixture_test)"},
+    env = {
+        "SHARD_CASE_CHECKER": "$(rlocationpath //bazel/casecap:check)",
+        "SHARD_FIXTURE": "$(rlocationpath :shard_fixture_test_inner)",
+    },
 )
 
 go_sdk_command(

@@ -94,7 +94,7 @@ _OMP_MEDIUM = ["extensions/live-stop-long-session-omp.test.ts"]
 
 _MEDIUM_TIMEOUT = [
     "--timeout",
-    "266000",
+    "60000",
 ]
 
 bun_test(
@@ -247,6 +247,7 @@ bun_test(
     overlay = API_GENERATED,
     script = None,
     tools = ["envoy_stack"],
+    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_stall.tsv",
 )
 
 bun_test(

@@ -1,0 +1,13 @@
+["TestALaunchsGateRefusalCarriesABoundedPartOfWhatThePanesHelperWrote"]	120
+["TestAPauseStopMadeAgainWritesItsRecordsOnce"]	120
+["TestAPlanRecordIsWrittenUnderItsIssueAndItsID"]	120
+["TestAPromptThatRanNoTurnKeepsItsPhaseTask"]	120
+["TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo"]	120
+["TestARoleOfAPlanLaunchesWithThePlansPromptAndModel"]	120
+["TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld"]	120
+["TestAWokenReleasedRoleSuspendedBeforeAnyPodIsNamedWhereThePodWent"]	120
+["TestGateApprovalReachesDispatchHTTP"]	120
+["TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff"]	120
+["TestProjectReleaseKeepsAFarSidesErrorTextAsTheStoreKeepsIt"]	120
+["TestResolveClaudeNamesEveryGap"]	120
+["TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession"]	120

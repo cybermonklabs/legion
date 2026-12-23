@@ -625,6 +625,7 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/cipher/cipher_test.tsv",
 )
 
 # If this test fails because it is brittle, delete it.

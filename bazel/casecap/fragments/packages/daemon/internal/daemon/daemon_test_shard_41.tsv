@@ -1,0 +1,14 @@
+["TestALaterVersionChangesTheTextOfAHeldParentTestingTask"]	120
+["TestANextChangeStartWithNoHeadAnywhereWaitsAndTellsTheArchitectOnce"]	120
+["TestAParallelRetroWaitsOnItsOwnRun"]	120
+["TestAPostPauseRoundKeepsAnUnusedDiskBelowTheMergedHeadsEntryWhoseReadFindsWork"]	120
+["TestASessionTheDaemonLeavesBehindHasItsClaimReleased"]	120
+["TestAnAnsweredCloseReadMakesDueTheReadsThatBeganFailingSinceThePreviousAnswer"]	120
+["TestBlockerMergeConfirmsProvisionalSlotAfterReopenLive"]	120
+["TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently"]	120
+["TestPodUpdateNamesNoWaitingMemberThatAnsweredWhileItsMachineDecides"]	120
+["TestProjectReleaseHeldByNamesKeyedAgents"]	120
+["TestTheAncestryReadReadsTheHeadOfThePassPastAMergeOfMain"]	120
+["TestTheOutboxCarriesTheMarkOfAClearsReadOntoItsRead"]	120
+["TestThePerIssueReadTellsTheArchitectOfAMissingPullRequest"]	120
+["TestTokenModeFailedInstallationListWritesARateError"]	120

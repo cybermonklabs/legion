@@ -20,7 +20,7 @@ beforeAll(() => {
   legion = stageSkills("@sjawhar/pi-legion");
   envoySkills.push(...readdirSync(envoy).sort());
   legionSkills.push(...readdirSync(legion).sort());
-});
+}, 210_000);
 
 test("shared Oh My Pi sessions receive sdd with its worker brief script and task template", () => {
   expect(envoySkills).toContain("using-dispatch");

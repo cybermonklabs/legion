@@ -59,4 +59,5 @@ go_test(
         "//tools/moves/internal/transform",
         "//tools/moves/internal/vcs",
     ],
+    case_caps = {"carry_test": "//bazel/casecap/fragments:tools/moves/internal/carry/carry_test.tsv", "carry_test_shard_2": "//bazel/casecap/fragments:tools/moves/internal/carry/carry_test_shard_2.tsv", "carry_test_shard_3": "//bazel/casecap/fragments:tools/moves/internal/carry/carry_test_shard_3.tsv", "carry_test_shard_4": "//bazel/casecap/fragments:tools/moves/internal/carry/carry_test_shard_4.tsv", "carry_test_shard_5": "//bazel/casecap/fragments:tools/moves/internal/carry/carry_test_shard_5.tsv", "carry_test_shard_6": "//bazel/casecap/fragments:tools/moves/internal/carry/carry_test_shard_6.tsv"},
 )

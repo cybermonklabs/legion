@@ -1,0 +1,14 @@
+["TestABootWhoseBootEventIsRefusedRollsBackItsResetAndItsMarker"]	120
+["TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent"]	120
+["TestAMarkTheLaunchCouldNotWriteStaysDue"]	120
+["TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued"]	120
+["TestAReadOfTheMachinesMadeBeforeAStopWasOwedForgetsNoStopALaterReadLogged"]	120
+["TestARecoveryWhoseNoticeFailsPastItsBoundWaitsItsBackoff"]	120
+["TestARestartPlacesTheRelaunchAfterAnEndFromOutsideThePodInTheSecondQueue"]	120
+["TestATaskBranchRowThatServesNoStartingTaskFinishesWithoutActing"]	120
+["TestLinkedWebhookRecoveryKeepsEarlierRunMergeExcluded"]	120
+["TestOneAppForBothRolesReadsARepositorysInstallationOnce"]	120
+["TestPodUpdateBackgroundNoneLetsTheAnswersEndTheRound"]	120
+["TestProjectReleaseStopsAClaimWhoseStartHasNoPodYet"]	120
+["TestRunServesTheStateOfItsOwnBoot"]	120
+["TestTheRootArchitectsSummaryReachesItAtTheEntryItsRowNames"]	120

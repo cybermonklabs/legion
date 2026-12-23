@@ -1,0 +1,15 @@
+["TestABootWithNoPaneUserStopsWhereItsGateRefuses"]	120
+["TestABreakingDriftOpensARoundAtOnce"]	120
+["TestAClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound"]	120
+["TestAMergeStepEndPublishesItsPullRequest"]	120
+["TestANameGivenToANewSessionStartsAsAFreshAgent"]	120
+["TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused"]	120
+["TestAResumeWaitsForAStopTransactionUnderWay"]	120
+["TestAStepStopSuspendsTheAgentThatRanTheStoppedStep"]	120
+["TestProductionLookRetryHoldsAfterTreeCleanup"]	120
+["TestProjectVisibilityCompletesAfterCallerCancels"]	120
+["TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected"]	120
+["TestRetiredControllerRegistrationMatchesBeforeAndAfterEviction"]	120
+["TestTheBaseBatchFollowsANewerHead"]	120
+["TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm"]	120
+["TestTheResumeOfACancelledReleaseBringsARootArchitectBackOnTheTreesRunAfterItsRootsNextChange"]	120

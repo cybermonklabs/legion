@@ -1,0 +1,16 @@
+["TestAClosedIssueIsNotReopenedByItsLinks"]	120
+["TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot"]	120
+["TestANextChangesTaskStartsAtItsBasesHeadNow"]	120
+["TestAPauseOwesItsLaunchToTheClaimItStopped"]	120
+["TestARecoveryRecordsAnIssueOnTheNameAnotherReadsRedirectRecorded"]	120
+["TestAReplayWaitsForTheReleaseOfAHeldRow"]	120
+["TestASuspensionsNoticeAndItsStreakAreWrittenTogether"]	120
+["TestAnOrdinaryCatchUpAndAHandOversAreNotDelayed"]	120
+["TestBlockerMergePullOpenThroughReopenPreventsWindowLive"]	120
+["TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms"]	120
+["TestPodUpdateResumesAnOpenRoundAfterARestart"]	120
+["TestProjectReleaseRefusesTheShimReadWhenMergedHeadsAreUnreadable"]	120
+["TestTheLastSentenceOfEachTaskTheReviewerIsSentIsTheDaemons"]	120
+["TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText"]	120
+["TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches"]	120
+["TestTheStartReadWaitsForTheGitHubBacklog"]	120

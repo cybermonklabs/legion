@@ -1,0 +1,15 @@
+["TestAFollowerIsReadNoSoonerThanItIsDue"]	120
+["TestALaunchsKeepOfAStoppedPodKeepsTheReadsMomentOverATurnThatStartedAfterTheRead"]	120
+["TestALeftPodCloseHoldsOnATurnThatEndedDuringItsRead"]	120
+["TestANoticeTheListenerCouldNotForwardIsQueuedAgain"]	120
+["TestAPairWhoseReadsDoNotAnswerIsLeft"]	120
+["TestARootMovedUnderAParentOfAnotherProjectKeepsWhatAMoveToNoParentKeeps"]	120
+["TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateRound"]	120
+["TestNoReaderConfirmationAllowsLeftPodClose"]	120
+["TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure"]	120
+["TestPodUpdateMaxOpenRoundsChargesNoSecondSlotForAnOpeningStillInFlight"]	120
+["TestProjectReleaseHoldsEveryLaunchCheck"]	120
+["TestRunReadoptsEveryClaimWithALiveLocatorOnRestart"]	120
+["TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack"]	120
+["TestTheRootArchitectsSummarySaysItAnswersAMemberInAcceptingItOwns"]	120
+["TestWriteOutcomeUnknown"]	120

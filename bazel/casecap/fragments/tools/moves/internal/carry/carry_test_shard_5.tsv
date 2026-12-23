@@ -1,0 +1,5 @@
+["TestCarryLeavesModeChangesInConflict"]	300
+["TestCarryRefusesOccupiedDestination"]	300
+["TestCarryRefusesPrivateOrTestMethod"]	300
+["TestCarrySplitWholePatchRecovery"]	300
+["TestTransformedBaseCarryRename"]	300

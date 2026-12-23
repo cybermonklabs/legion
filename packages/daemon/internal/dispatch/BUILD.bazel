@@ -59,6 +59,7 @@ go_test(
         "status_kept_test.go",
         "unreachable_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/dispatch/dispatch_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep

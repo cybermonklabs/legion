@@ -1,0 +1,8 @@
+["TestARecordedIssuesEventCarriesWhatGitHubAnsweredForItsNewRepository"]	120
+["TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk"]	120
+["TestControllerPublicationSendsTheSessionOnlyUnderControllerP0"]	120
+["TestOutboxNoticeReturnsPublisherFailure"]	120
+["TestOutboxStartWaitingOnThePendingDeliveryIsNotAFailure"]	120
+["TestProjectVisibilityCountsUnderItsOwnKind"]	120
+["TestReadyzIsFalseUntilTheDaemonServes"]	120
+["TestTheProjectsRecordsReadNoRecordOfAnotherProjectsIssue"]	120

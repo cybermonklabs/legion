@@ -1,0 +1,7 @@
+["TestABrokerFleetDerivesItsRereadRate"]	300
+["TestAPendingRequestFollowsItsSessionToTheNewBroker"]	300
+["TestTheBrokerFleetDecidesARequestOnce"]	300
+["TestTheBrokerFleetExportsPolicyGauges"]	300
+["TestTheBrokerFleetFencesStaleStorePolicy"]	300
+["TestTheBrokerFleetLogsTheExportedConfigurationDigest"]	300
+["TestTheBrokerFleetReusesACoveringGrant"]	300

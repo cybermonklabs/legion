@@ -49,4 +49,5 @@ go_test(
         "//packages/envoy/ciphertest",
         "@com_github_go_jose_go_jose_v4//:go-jose",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/cipher/cipher_test.tsv",
 )

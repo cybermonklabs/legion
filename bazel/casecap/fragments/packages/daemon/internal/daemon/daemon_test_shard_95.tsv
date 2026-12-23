@@ -1,0 +1,12 @@
+["TestABootRelaunchRefusedAtEverySweepTakesOneTurn"]	120
+["TestAHeldDeliveryToALiveReviewRoleOutdatesAnOlderDecline"]	120
+["TestAMergersAskOwedAgainBeforeItsRowEndsReachesItsNewLaunch"]	120
+["TestANewerPhaseEntryIsDeliveredAfterACompletedTask"]	120
+["TestAReviewerPastItsStepReadsTheIssuesPullRequestHead"]	120
+["TestASwitchedBackDaemonLeavesAnOperatorsUnregisteredCapability"]	120
+["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]	120
+["TestAWakeAfterAReleaseThatGaveUpClosesTheResumeItLeftOpenAndTakesItsOwn"]	120
+["TestPodUpdateTellsTheControllerWhenABusyMachineHoldsTheRoundPastItsBound"]	120
+["TestProjectReleaseReadsTheClaimsAgainAfterAReadThatFailed"]	120
+["TestTheOrphanSweepPassesOverTheRepositoryCachesBesideTheClaims"]	120
+["TestTheRecordOfALaunchsOwnReplacementRefusesAPodAPauseStopCovers"]	120

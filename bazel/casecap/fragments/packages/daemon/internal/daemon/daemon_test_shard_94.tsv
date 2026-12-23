@@ -1,0 +1,14 @@
+["TestABootRelaunchRefusedAcrossPassingTurnsKeepsTheOwedOrder"]	120
+["TestACommitsRefusalForGoodStillSendsTheVariant"]	120
+["TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText"]	120
+["TestAP0IssueStartsAtAFullCapAndTheBoundChangesLive"]	120
+["TestAPlanReviewRoleReadsItsStepsTaskPullRequestHead"]	120
+["TestAProviderErrorKeepsAndRedeliversThePhaseTask"]	120
+["TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHoldsTheRole"]	120
+["TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait"]	120
+["TestARoundsRecordOfAReplacementByIssueReadsAStopThatCommittedAfterItsLastReading"]	120
+["TestMessageKeyAnswersSettleOnlyWhenTheySaySo"]	120
+["TestPodUpdateRefusesABusyMemberWhoseTaskArrivedAfterTheRead"]	120
+["TestProjectReleaseListsTheProjectAgainAfterAFirstListThatFailed"]	120
+["TestProjectReleaseWaitsForTheInitialRepositoryCachePass"]	120
+["TestRoleHoldersExecutorRetriesARefusal"]	120

@@ -1304,7 +1304,7 @@ describe("cleanup of ended shared registrations", () => {
   const stops: (() => void)[] = []
   afterEach(() => {
     for (const stop of stops.splice(0).reverse()) stop()
-  })
+  }, 150_000)
 
   async function cleanupFixture(name: string) {
     const directory = join(root, name)

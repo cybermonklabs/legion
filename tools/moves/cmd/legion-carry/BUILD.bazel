@@ -61,4 +61,5 @@ go_test(
         "@org_golang_x_mod//module",
         "@org_golang_x_mod//zip",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/cmd/legion-carry/legion-carry_test.tsv",
 )

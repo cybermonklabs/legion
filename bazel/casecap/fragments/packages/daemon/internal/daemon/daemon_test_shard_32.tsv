@@ -1,0 +1,12 @@
+["TestABootWaitsOutARateLimitOnTheAppKeyProofAndServesAfterTheReset"]	120
+["TestABranchRowGitHubRefusesForGoodEndsAndTellsItsArchitect"]	120
+["TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace"]	120
+["TestALaunchsKeepOfAStoppedPodStandsOverATurnThatEndedBeforeItsRead"]	120
+["TestARoundPodEndsAtLaunchRefusedByProjectReleaseForgetsItsRecord"]	120
+["TestGitHubQuotaMetricsObservesBootAndWorkflowResponses"]	120
+["TestNoReaderConfirmationAllowsNonbreakingReplacement"]	120
+["TestPodUpdateAskWakesNoReleasedPod"]	120
+["TestProjectReleaseRuntimeRefusalChargesNoLaunchFailure"]	120
+["TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted"]	120
+["TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry"]	120
+["TestTheMergeClosesEachOtherPullRequestOfTheIssue"]	120

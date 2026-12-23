@@ -1,0 +1,15 @@
+["TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait"]	120
+["TestABootRelaunchWhoseReleaseIsRefusedKeepsItsTurnForTheRetry"]	120
+["TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead"]	120
+["TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision"]	120
+["TestAPostPauseHoldAHeldDeliveryStillNeedsIsRefusedNoPod"]	120
+["TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure"]	120
+["TestARecordWithCommitsWritesThemAfterTheRecord"]	120
+["TestAReplacementWithAMissingSessionReceivesThePhaseTask"]	120
+["TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast"]	120
+["TestARoleFilesModeIsReadAtLoadAndAnUnknownOneIsRefused"]	120
+["TestARootWaitingOnItsGateAtDeployKeepsItsRow"]	120
+["TestATeardownRowThatBindsNoPodFencesThePodTheRuntimeHolds"]	120
+["TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer"]	120
+["TestPodUpdateHoldOfAFailedReplacementFollowsWhatItsActTook"]	120
+["TestProjectReleaseAsksNothingOnceItFinished"]	120

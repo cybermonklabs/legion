@@ -1,0 +1,16 @@
+["TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne"]	120
+["TestABasePushDuringAClimbsFirstReadKeepsItsRead"]	120
+["TestABusyRecordedClaimIsNotReleasedAsIdle"]	120
+["TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow"]	120
+["TestAMoveToBacklogReleasesTheClaimOfTheArchitectSessionAFreshSessionReplaced"]	120
+["TestANextChangeStartWithNoHeadOnItsRowTakesTheStartMergesHead"]	120
+["TestAWorkspaceTakenNoticeTheStoreRefusedGoesOutOnceTheStoreTakesIt"]	120
+["TestAnEventMakesAReadBackedOffForAnHourRunNow"]	120
+["TestBlockerMergeOpenLinkedPullWithoutHeadHoldsLive"]	120
+["TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait"]	120
+["TestNoMergedHeadsKindForAPodAtTheEntryOrARecordThatNamesNoMergedHead"]	120
+["TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion"]	120
+["TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed"]	120
+["TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations"]	120
+["TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges"]	120
+["TestTokenModeAppOperationRefusalStopsBoot"]	120

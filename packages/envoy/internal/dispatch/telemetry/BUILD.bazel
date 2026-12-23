@@ -399,6 +399,7 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_test.tsv",
 )
 
 # The cases' recorded events, for the tests of the routes that publish them (cmd/dispatch's boot
@@ -413,6 +414,16 @@ filegroup(
         "//packages/envoy/infra/eventstore:__pkg__",
     ],
 )
+
+_PART_CASE_CAPS = {
+    "telemetry_containers_%s_test" % part: "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_%s_test.tsv" % part
+    for part in [
+        "1", "2", "3", "4", "5", "7", "49",
+        "acceptance_edges", "issue_prs", "no_loss_controls", "no_loss",
+        "one_record", "project_deploys", "timeline_refresh", "timeline_volume",
+        "two_replicas", "versions_blockers",
+    ]
+}
 
 # Each part runs a ClickHouse and a JetStream service. Tests run the pinned reader
 # binary after their migrations, and stop or restart it where the case requires it.
@@ -432,6 +443,7 @@ filegroup(
 [
     go_test_part(
         name = name,
+        case_caps = _PART_CASE_CAPS.get(name),
         size = budget[0],
         timeout = _TIMEOUT_FOR_SIZE[budget[0]],
         of = "telemetry_test",
@@ -477,6 +489,7 @@ filegroup(
 [
     go_test_part(
         name = name,
+        case_caps = _PART_CASE_CAPS.get(name),
         size = "large",
         timeout = "long",
         of = "telemetry_test",

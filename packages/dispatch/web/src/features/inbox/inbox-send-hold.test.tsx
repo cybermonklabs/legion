@@ -723,7 +723,7 @@ function renderInboxReply(
 }
 
 test.each([false, true])(
-  "an answered ask's Reply in an Inbox stays held until the Inbox is read again (recovered: %s)",
+  "an answered ask's Reply in an Inbox stays held until the Inbox is read again (recovered: %j)",
   async (recovered) => {
     const user = userEvent.setup();
     const sent: CreateCommentInput[] = [];

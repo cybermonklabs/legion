@@ -1,0 +1,13 @@
+["TestACheckWakeRowAppliesItsWakeAndARequeuedRowAppliesAfresh"]	120
+["TestADeliveryForAClaimThatHeldItsRoleSinceTheReleaseEndsAfterARestart"]	120
+["TestAFactNakedBehindItsOpenedIsKeptAndApplied"]	120
+["TestANoReaderHoldAndItsNoticesSayWhetherAShimRefused"]	120
+["TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus"]	120
+["TestASweepOpensTheRoundOverALaunchsSilentKeepOfAStoppedPodWhileALaunchWaitsForIt"]	120
+["TestOwedStartRetryDoesNotAttributeWaitOrLaterFailure"]	120
+["TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt"]	120
+["TestTheControllerReadsTodoHistoryOnlyForANewerClosedMember"]	120
+["TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase"]	120
+["TestTheNoticeOfOneActTellsAnOlderReadThatFoundWorkOverANewerOneThatFailed"]	120
+["TestThePerIssueReadLooksUpARepositoryOnlyARecordNames"]	120
+["TestThePlansSlotDriftOpensARoundThroughTheSweep"]	120

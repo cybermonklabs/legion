@@ -1,0 +1,15 @@
+["TestACatchUpPublishesAndSettlesTheKeptDecisionsItNamedWhenItWasQueued"]	120
+["TestACloseWaitNoResultNoticeIsDroppedOnlyOutOfTheWorkflow"]	120
+["TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept"]	120
+["TestAMergeReadLogsEachReadOfItsIssueResults"]	120
+["TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead"]	120
+["TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinishedLaunch"]	120
+["TestBootBudgetEachClaimStepCallEndsAtItsOwnBound"]	120
+["TestOneBrokerTokenServesDispatchAndTheListener"]	120
+["TestProjectReleaseTakesEachPodOfTheProject"]	120
+["TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry"]	120
+["TestTheGatewayClassLaneTakesNoRowOnceItsStopReturns"]	120
+["TestTheOutboxFencesEachTaskAgainstItsOwnStepEntry"]	120
+["TestTheRemovalOfAnIssuesWorkspaceRemovesEachTasksWorkingCopy"]	120
+["TestTheResumesPassIsAFactOfItsOwnAppliedOnce"]	120
+["TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds"]	120

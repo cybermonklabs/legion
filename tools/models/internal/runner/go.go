@@ -226,12 +226,22 @@ func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*decla
 }
 
 func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test manifest.GoTest, depth manifest.Depth, row report.Row, declared *declaredGoTest) (report.Row, error) {
-	argv := []string{declared.Test2JSON, "-t", "-p", declared.ImportPath, declared.Binary,
-		"-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.run=" + test.Run}
+	env := s.goEnv(m, s.Root, "", depth)
+	argv := []string{declared.Test2JSON, "-t", "-p", declared.ImportPath}
+	if runner := env["LEGION_MODELS_GO_EXEC"]; runner != "" {
+		root := env["TEST_SRCDIR"]
+		if !filepath.IsAbs(root) || !filepath.IsLocal(runner) {
+			row.Verdict = noResult("Go case wrapper must be relative to the absolute Bazel runfiles root")
+			return row, nil
+		}
+		delete(env, "LEGION_MODELS_GO_EXEC")
+		// test2json observes the wrapper's exit as well as the binary's frames.
+		argv = append(argv, filepath.Join(root, runner))
+	}
+	argv = append(argv, declared.Binary, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.run="+test.Run)
 	if test.Parallel > 0 {
 		argv = append(argv, "-test.parallel="+strconv.Itoa(test.Parallel))
 	}
-	env := s.goEnv(m, s.Root, "", depth)
 	// This process reports to the model runner, not to the outer Bazel test.
 	env["GO_TEST_WRAP"] = "0"
 	delete(env, "GO_TEST_RUN_FROM_BAZEL")
@@ -263,6 +273,8 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	mod := filepath.Join(tree, test.Module)
 	pkg := selection.GoPackage(test.Package)
 	env := s.goEnv(m, tree, exe, depth)
+	runner := env["LEGION_MODELS_GO_EXEC"]
+	delete(env, "LEGION_MODELS_GO_EXEC")
 	var outputs []checker.Output
 	capture := func(args []string, timeout time.Duration, split bool) checker.Output {
 		out := s.capture(ctx, checker.Command{Args: args, Dir: mod, Env: env, Timeout: timeout, SplitStderr: split})
@@ -300,6 +312,17 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 	}
 	argv := goTestCommand(test, "-json", "-run", pattern)
+	// On the Bazel Go leg, go test keeps its JSON report and runs its native test
+	// binary through the declared live case clock. Fault and fuzz runs are controls,
+	// not acceptance cases; a cap violation must not be mistaken for a caught fault.
+	if runner != "" && fuzz == "" && row.Fault == "" {
+		root := env["TEST_SRCDIR"]
+		if !filepath.IsAbs(root) {
+			row.Verdict = noResult("Go case wrapper has no absolute Bazel runfiles root")
+			return row, nil
+		}
+		argv = append(argv, "-exec", strconv.Quote(filepath.Join(root, runner)))
+	}
 	if fuzz == "" && test.Parallel > 0 {
 		argv = append(argv, "-parallel", strconv.Itoa(test.Parallel))
 	}

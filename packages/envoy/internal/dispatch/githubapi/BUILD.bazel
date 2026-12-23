@@ -31,6 +31,7 @@ go_test(
         "proxy_upstream_test.go",
         "sha256_commits_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githubapi/githubapi_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/refs:testdata/github-repository-names.json",  # keep

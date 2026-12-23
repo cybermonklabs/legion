@@ -25,6 +25,7 @@ go_test(
         "head_test.go",
         "replacements_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/internal/check/check_test.tsv",
     data = ["//tools/moves/internal/splittest:programs"],  # keep
     deadline = 900,  # keep
     env = {"SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)"},  # keep

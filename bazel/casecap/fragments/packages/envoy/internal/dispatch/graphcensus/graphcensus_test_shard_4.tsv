@@ -1,0 +1,14 @@
+["TestABackfillOfALowerMarkingRuleLeavesAHigherRulesHorizon"]	300
+["TestATransactionThatTakesTheLockSharedAndThenExclusiveTakesItExclusiveFirst"]	300
+["TestAnIssueCommentWithNoAnchorIsCountedAmongTheRows"]	300
+["TestIssueResolvedEqualsTheWalkAfterEveryWriteKind"]	300
+["TestTheBackfillHorizonPollKeepsItsSchedule"]	300
+["TestTheBackfillRefusesToRunWithoutItsIndexes"]	300
+["TestTheBackfillsWalksReadOnlyTheirBatch"]	300
+["TestTheCensusOwesTheRowsOfADecisionADeferredVersionRemoved"]	300
+["TestTheCommentBatchLeavesTheCallersBatch"]	300
+["TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead"]	300
+["TestTheSizingRunsOnADatabaseWithNoStore"]	300
+["TestTheStaleLensSweepTakesTheStoreLockOrder"]	300
+["TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot"]	300
+["TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy"]	300

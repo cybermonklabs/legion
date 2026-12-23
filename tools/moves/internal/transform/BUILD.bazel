@@ -44,6 +44,7 @@ go_test(
         "typescript_internal_test.go",
         "typescript_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/internal/transform/transform_test.tsv",
     data = glob(["testdata/**"]) + ["//tools/moves/internal/splittest:programs"],  # keep
     deadline = 300,  # keep
     embed = [":transform"],

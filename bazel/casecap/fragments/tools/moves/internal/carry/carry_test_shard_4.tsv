@@ -1,0 +1,5 @@
+["TestCarryIgnoresTheCallersGlobalAttributes"]	300
+["TestCarryRefusesMalformedSplit"]	300
+["TestCarryRefusesMultipleMergeBases"]	300
+["TestCarryRefusesUnmovedDependency"]	300
+["TestTransformedBaseCarrySettleRules"]	300

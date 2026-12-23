@@ -1477,7 +1477,8 @@ test.each([
     expect(proxied.attempts()).toBe(2);
     expect(refused).toMatchObject({ status: 409, code: "GATE_UNAPPROVED" });
     expect(refused.message.includes("may have been applied")).toBe(reading === "dropped");
-  }
+  },
+  210_000
 );
 
 test.each([408, 429, 500, 502, 503, 504])(
@@ -1515,7 +1516,8 @@ test.each([408, 429, 500, 502, 503, 504])(
     expect(attempts).toBe(1);
     expect(waits).toEqual([]);
     expect(told).toEqual([]);
-  }
+  },
+  210_000
 );
 
 test("a coded refusal of an outage's status and a 4xx with no code are the daemon's answer, and a page whose status is no outage is not retried", () => {
@@ -1584,7 +1586,8 @@ test.each([
     );
     expect(attempts).toBe(3);
     expect(waits).toEqual([...waited]);
-  }
+  },
+  210_000
 );
 
 function stating(body: unknown, contract: number | undefined, status = 200): typeof fetch {
@@ -1943,5 +1946,6 @@ test.each([
       async () => undefined
     );
     expect(attempts).toBe(2);
-  }
+  },
+  210_000
 );

@@ -1,0 +1,13 @@
+["TestAContextReadStopKeepsBatchAnswersAndLeavesLaterQueriesOwed"]	120
+["TestADeliveryHeldThroughAProjectReleaseWaitsForTheRoleAfterTheClaimIsReady"]	120
+["TestAKeptPodIsReadAgainAfterARoleOfItRanAgain"]	120
+["TestARoundReplacesAPodAPauseStoppedARoleInOnlyOverACleanReadOfEveryHead"]	120
+["TestASpecDecisionThatNamesNoPersonIsNotRelayed"]	120
+["TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing"]	120
+["TestAStartOfAnAgentWhosePodLacksItsSlotWaits"]	120
+["TestNoReaderNoticeWaitsForItsRecipient"]	120
+["TestRetiredTurnOutcomeMatchesBeforeAndAfterEviction"]	120
+["TestRunReturnsWhileLanesWaitForAPermit"]	120
+["TestRunStopsInsideAPodGraceWhileItRelaunchesAnUnfinishedLaunch"]	120
+["TestTheLoadProbeQuotesNoWordOfTheLaunchPrefix"]	120
+["TestTheReadRebuildsAPushLostWhateverTheActivityCallsIt"]	120

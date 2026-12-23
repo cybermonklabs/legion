@@ -11,6 +11,7 @@ go_library(
 go_test(
     name = "draftstream_test",
     srcs = ["draftstream_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/draftstream/draftstream_test.tsv",
     deps = [
         ":draftstream",
         "//packages/envoy/internal/clock/clocktest",

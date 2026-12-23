@@ -20,6 +20,7 @@ go_binary(
 go_test(
     name = "runtime-inputs_test",
     srcs = ["main_test.go"],
+    case_caps = "//bazel/casecap/fragments:tools/bazelci/cmd/runtime-inputs/runtime-inputs_test.tsv",
     embed = [":runtime-inputs_lib"],
     deps = [
         "//tools/bazelci/inputidentity",

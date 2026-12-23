@@ -7,13 +7,33 @@ load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_at
 
 _SERVICE_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
+_GO_WRAPPER = "//bazel/go:wrapper.sh"
+_CASE_CHECKER = "//bazel/casecap:check"
+_CASE_ENV = ["LEGION_CASE_CAPS", "LEGION_CASE_CAP_TARGET", "LEGION_CASE_CAP_CHECK"]
 
-def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None):
-    """The public tests that run the go_test `inner` with inner_args: one, `name`, or with shards
-    one a shard, `name` the first and `<name>_shard_<n>` the n-th. A tag, a check or shards runs
-    the inner through wrapper.sh; public holds the run attributes (env, env_inherit, size, ...)."""
-    for index in range(shards or 1):
-        public_name = name if index == 0 else "%s_shard_%d" % (name, index + 1)
+def go_case_cap(name, env, data, case_caps, mixed = False):
+    """Declare the checker and target-local cap for a public Go action."""
+    prefix = "LEGION_GO_RIG_CASE_" if mixed else "LEGION_CASE_"
+    return struct(
+        env = env | {
+            prefix + "CAPS": "$(rlocationpath %s)" % case_caps if case_caps else "default",
+            prefix + "CAP_TARGET": "//%s:%s" % (native.package_name(), name),
+            prefix + "CAP_CHECK": "$(rlocationpath %s)" % _CASE_CHECKER,
+        },
+        data = merge_data(data, [_CASE_CHECKER] + ([case_caps] if case_caps else [])),
+    )
+
+def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None):
+    """Run each public leg through wrapper.sh with its own declared case caps."""
+    tags = list(tags) if "go-case-cap" in tags else list(tags) + ["go-case-cap"]
+    names = [name] + ["%s_shard_%d" % (name, n) for n in range(2, (shards or 1) + 1)]
+    if type(case_caps) == "dict":
+        if not shards or [key for key in case_caps if key not in names]:
+            fail("%s: case_caps map must name only this test's public shards: %s" % (name, ", ".join(names)))
+        caps = case_caps
+    else:
+        caps = {name: case_caps}
+    for index, public_name in enumerate(names):
         runner_args = []
         runner_data = []
         if tagged:
@@ -24,26 +44,23 @@ def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, s
         if check:
             runner_args += ["--check", "$(rootpath %s)" % check]
             runner_data.append(check)
-        if runner_args:
-            src = "//bazel/go:wrapper.sh"
-            run_data = merge_data([":" + inner], merge_data(runner_data, data))
-            args = runner_args + ["$(rootpath :%s)" % inner] + inner_args
-        else:
-            src = ":" + inner
-            run_data = data
-            args = inner_args
+        src = _GO_WRAPPER
+        run_data = merge_data([":" + inner], merge_data(runner_data, data))
+        args = runner_args + ["$(rootpath :%s)" % inner] + inner_args
+        declared = go_case_cap(public_name, public.get("env") or {}, run_data, caps.get(public_name))
+        run_attrs = dict(public, env = declared.env, env_inherit = [key for key in public.get("env_inherit") or [] if key not in _CASE_ENV])
         if services:
-            _service_go_test(public_name, inner, src, args, run_data, tags, tools, cacheable, deadline, services, images, public, target_compatible_with, race_memory_limit_kb)
+            _service_go_test(public_name, inner, src, args, declared.data, tags, tools, cacheable, deadline, services, images, run_attrs, target_compatible_with, race_memory_limit_kb)
             continue
         run = dict(
             name = public_name,
             deadline = deadline,
-            data = run_data,
+            data = declared.data,
             args = args,
             tags = tags,
             cacheable = cacheable,
             target_compatible_with = target_compatible_with,
-            **public
+            **run_attrs
         )
         if tools or images or race_memory_limit_kb != None:
             with_tools_test(test = src, tools = tools, images = images, race_memory_limit_kb = race_memory_limit_kb, **run)

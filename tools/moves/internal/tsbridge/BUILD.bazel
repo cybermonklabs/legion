@@ -26,6 +26,7 @@ go_test(
         "resolve_test.go",
         "tsbridge_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/internal/tsbridge/tsbridge_test.tsv",
     deadline = 900,  # keep
     embed = [":tsbridge"],
     tags = ["requires-network"],  # keep

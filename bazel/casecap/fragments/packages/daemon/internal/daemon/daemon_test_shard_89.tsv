@@ -1,0 +1,13 @@
+["TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession"]	120
+["TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderRelease"]	120
+["TestADoneWriteWithAReasonPostsItFirstAndOnce"]	120
+["TestALostMessageReplyPostsOnce"]	120
+["TestAPauseStopCommittedBeforeTheCommitLetsAReleaseOverACleanReadOfEveryHeadGo"]	120
+["TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason"]	120
+["TestAPlanReviewRoleLaunchesWithTheCommitsItReviews"]	120
+["TestAStartWaitingOnReviewCommitsOpensItsPodsUpdateRound"]	120
+["TestATeardownTheRuntimeFindsUnauthorizedCancelsTheRelease"]	120
+["TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade"]	120
+["TestPodUpdateReplacementReadsAgainOverAnAnsweredRoleWhoseMachineDecides"]	120
+["TestProjectReleaseReadsAPodWhereOnlyTheReviewerRunsThroughItsLauncherOnce"]	120
+["TestTheObservedViewIsTheFullStatesObservedPart"]	120

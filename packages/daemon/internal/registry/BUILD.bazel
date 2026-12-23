@@ -17,4 +17,5 @@ go_test(
     embed = [":registry"],
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testwait"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/registry/registry_test.tsv",
 )

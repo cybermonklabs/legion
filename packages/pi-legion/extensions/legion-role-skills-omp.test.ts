@@ -22,7 +22,7 @@ const COLD_PANE_GUARD_MS = 600_000;
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 600_000);
 
 const SUPERPOWERS_START_MARKER = "superpowers:using-superpowers bootstrap for pi";
 
@@ -200,5 +200,5 @@ test.skipIf(guard.skip)(
       expect(taskAgents(turn), role).toEqual(catalog);
     }
   },
-  COLD_PANE_GUARD_MS
+  600_000
 );

@@ -86,6 +86,7 @@ go_test(
         "unreadable_key_set_test.go",
         "whoami_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/routes/routes_test.tsv",
     embed = [":routes"],
     services = ["postgres"],
     deps = [

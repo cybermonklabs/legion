@@ -1,0 +1,17 @@
+["TestADecisionAStaleStartReleasesReachesTheRunningArchitect"]	120
+["TestADeliveryForAClaimNoReleaseStoppedEndsWhenNobodyHoldsItsRole"]	120
+["TestAHelloTheBootHoldsWhenTheStopComesClosesUnrefused"]	120
+["TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue"]	120
+["TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess"]	120
+["TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive"]	120
+["TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead"]	120
+["TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled"]	120
+["TestARecordingReadsOnlyItsOwnProjectsKeptReviews"]	120
+["TestARoundsFailedReadAfterALaunchsSilentFailedReadTellsTheControllerOfIt"]	120
+["TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds"]	120
+["TestControllerTickOfABootedWorkflowNamesTheSilentWorker"]	120
+["TestEvictedArchitectNoticesMatchRetained"]	120
+["TestNoReaderConfirmationAllowsIdleRelease"]	120
+["TestRunBuildsTheRuntimeOverTheWorkerStream"]	120
+["TestTheGateIsToldTheOperatorsSpendAttributesAlone"]	120
+["TestTheStateCountsWhatADegradedDaemonCannotRefresh"]	120
