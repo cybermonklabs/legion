@@ -1498,7 +1498,34 @@ func TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes(t *testing.T) {
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
-	shapeGate(t)
+	records := recordsByKey(shapeRecordsOfBuild(t))
+	for _, caller := range callerKinds {
+		t.Run(caller.name, func(t *testing.T) {
+			served := servedShapes(t, caller)
+			for _, contract := range SupportedContracts() {
+				if !caller.reaches(contract) {
+					// servedShapes reads no shape for a contract no caller of this kind can
+					// be at (callerKind.reaches): every build from shapedAnswersContract on
+					// states its contract in the header.
+					continue
+				}
+				for _, answer := range Answers() {
+					if answer.Since > contract {
+						continue
+					}
+					key := shapeKey{contract: contract, answer: answer.ID}
+					record, recorded := records[key]
+					if !recorded {
+						t.Errorf("contract %d: the %s answer has no record", contract, answer.ID)
+						continue
+					}
+					for _, problem := range shapeProblems(key, served[key], record) {
+						t.Error(problem)
+					}
+				}
+			}
+		})
+	}
 }
 
 // A worker's last turn start arrived with contract 86. Both the served state and its frozen
@@ -1553,40 +1580,6 @@ func TestWorkerLastTurnStartArrivesAtContract86(t *testing.T) {
 				if !servedOK || !recorded || !slices.Contains(actual.paths, recordPath) || !slices.Contains(record.KeyPaths, recordPath) {
 					t.Errorf("contract 193, issue-record: served=%t recorded=%t, paths=%v, record=%v; want %q in both",
 						servedOK, recorded, actual.paths, record.KeyPaths, recordPath)
-				}
-			}
-		})
-	}
-}
-
-// shapeGate is the case above over the registry in use and the fixtures of the entries this
-// package registers.
-func shapeGate(t *testing.T) {
-	t.Helper()
-	records := recordsByKey(shapeRecordsOfBuild(t))
-	for _, caller := range callerKinds {
-		t.Run(caller.name, func(t *testing.T) {
-			served := servedShapes(t, caller)
-			for _, contract := range SupportedContracts() {
-				if !caller.reaches(contract) {
-					// servedShapes reads no shape for a contract no caller of this kind can
-					// be at (callerKind.reaches): every build from shapedAnswersContract on
-					// states its contract in the header.
-					continue
-				}
-				for _, answer := range Answers() {
-					if answer.Since > contract {
-						continue
-					}
-					key := shapeKey{contract: contract, answer: answer.ID}
-					record, recorded := records[key]
-					if !recorded {
-						t.Errorf("contract %d: the %s answer has no record", contract, answer.ID)
-						continue
-					}
-					for _, problem := range shapeProblems(key, served[key], record) {
-						t.Error(problem)
-					}
 				}
 			}
 		})
@@ -1731,7 +1724,7 @@ func allShapeProblems(records map[shapeKey]contractShape, served map[shapeKey]an
 // One record for each answer the table names, at each contract of SupportedContracts from the
 // later of the floor and that answer's arrival up to this daemon's own, and no record for any
 // other pair. The records are this build's: the frozen ones and those the entry fixtures compose
-// (shapeRecordsOfBuild), each held to its own contract's rows (recordSetProblems), since an entry
+// (shapeRecordsOfBuild), each held to its own contract's rows, since an entry
 // may undo an earlier one. An answer nobody recorded fails here rather than passing unseen, and an
 // answer no plugin parses — the operator's claim answers, the controller's secret and credential —
 // is no row of the table and has no record to keep.
@@ -1747,24 +1740,7 @@ func TestTheRecordSetIsOneRecordPerAnswerPerContract(t *testing.T) {
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
-	for _, problem := range recordSetProblems(t) {
-		t.Error(problem)
-	}
-}
-
-// recordSetProblems is every problem of the record set of this build against the case above.
-// Each contract is held to its own tables: a numbered entry's to the
-// rows the composition starts from (lastNumberedRecords), and an entry's number to the rows the
-// composition gives it. A record of a numbered entry is frozen, so the frozen rows say all of it:
-// every answer from its arrival up, with the row's noBody, and each domain the values that arrived
-// at or below its contract. An entry may undo an earlier one, taking an answer, a value or a body
-// out again while the rows only ever gain, so the record of an entry's number is what the
-// composition gives it (composeEntries): each answer it holds is a row of that contract's
-// answers, and each value a value of that contract's rows arrived at or below it.
-func recordSetProblems(t *testing.T) []string {
-	t.Helper()
-	problems := []string{}
-	errorf := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	errorf := t.Errorf
 	onFile := shapeRecordsOfBuild(t)
 	base := lastNumberedRecords(t)
 	tables := map[int]contractRecords{}
@@ -1874,7 +1850,6 @@ func recordSetProblems(t *testing.T) []string {
 				key.answer, key.contract)
 		}
 	}
-	return problems
 }
 
 // Every record of the state holds `settings` and, below it, exactly the top-level keys
