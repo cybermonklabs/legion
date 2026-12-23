@@ -3,6 +3,7 @@ package legionbench
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -48,9 +49,16 @@ func versionBeforeIssueSessions(t *testing.T) int {
 	return before
 }
 
+// eventRecipientsMigration adds event_recipients_written, in which this tree's broker marks each
+// event it appends, in the event's own insert (events.Broker.QueueAppend), and event_recipients.
+const eventRecipientsMigration = "20261223090100_event_recipients"
+
 // openBeforeIssueSessions opens a test store this tree's runner migrated through the version before
 // firstIssueSessionsMigration and no further: `main`'s schema, which Load must load as it loads
-// this head's.
+// this head's. Load appends with this tree's broker, which writes tables a later migration adds, so
+// the store then takes that migration's text from the embedded set (eventRecipientsMigration); its
+// tables hold no trigger and change no table of that schema, and the statement that writes an
+// event's static recipients (recipients.Statement) reads only tables that schema holds.
 func openBeforeIssueSessions(t *testing.T) *store.Store {
 	t.Helper()
 	before := versionBeforeIssueSessions(t)
@@ -61,7 +69,17 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 			return fmt.Errorf("open the database: %w", err)
 		}
 		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, before)
+		if err := database.MigrateThrough(ctx, before); err != nil {
+			return err
+		}
+		recipientTables, err := fs.ReadFile(store.Migrations(), "migrations/"+eventRecipientsMigration+".up.sql")
+		if err != nil {
+			return fmt.Errorf("read %s: %w", eventRecipientsMigration, err)
+		}
+		if _, err := database.Pool.Exec(ctx, string(recipientTables)); err != nil {
+			return fmt.Errorf("apply %s: %w", eventRecipientsMigration, err)
+		}
+		return nil
 	})
 }
 
