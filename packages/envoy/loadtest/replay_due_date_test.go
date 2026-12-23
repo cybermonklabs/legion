@@ -18,8 +18,18 @@ func TestTheReplayResendsAMovedDueDate(t *testing.T) {
 	}
 	action := plan.Actions[1]
 	wantRoutes(t, action, []string{"GET /api/v1/issues/{key} [fields]"}, []string{"PATCH /api/v1/issues/{key} [fields]"})
-	if got := lastBody(action)["due_date"]; got != dueDate {
-		t.Fatalf("replayed due date = %v, want %s", got, dueDate)
+	body, err := json.Marshal(lastBody(action))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var update struct {
+		DueDate string `json:"due_date"`
+	}
+	if err := json.Unmarshal(body, &update); err != nil {
+		t.Fatal(err)
+	}
+	if update.DueDate != dueDate {
+		t.Fatalf("replayed due date = %q, want %q", update.DueDate, dueDate)
 	}
 }
 
