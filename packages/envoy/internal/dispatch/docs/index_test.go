@@ -48,6 +48,85 @@ func TestAnEditsIndexWritesWhatTheWholeIndexWrites(t *testing.T) {
 	}
 }
 
+// An unchanged paragraph whose `#id` and issue key named nothing when it was written holds both
+// mentions once both exist, in the index an edit's own versions write as in the whole pass's.
+// Version 1's paragraph writes `#q-rollout` and CORE-120 while neither names anything; CORE-120 is
+// created between the versions; version 2 makes q-rollout an ask and changes nothing else; its
+// settlement opens the ask's row, the one writer of the row `#q-rollout` resolves through
+// (refs.documentQuestions); version 3 changes another block alone. The paragraph is unchanged at
+// versions 2 and 3, so a pass that read again only the blocks a version changed and those holding
+// a stored link would never read it: the derived pass reads it because it writes a reference, and
+// holds both its mention of the ask and of the issue, as the whole pass does. Each copy has a
+// database of its own, since an ask whose block id another document's ask already holds is
+// settled as that ask's copy.
+func TestAnUntouchedParagraphHoldsTheAskAndTheIssueItNamesOnceBothExist(t *testing.T) {
+	t.Parallel()
+	const markdown = "Alpha paragraph stands first.\n\nSee #q-rollout and CORE-120.\n\n:::callout{#q-rollout kind=\"note\" title=\"\"}\nWhich rollout?\n:::\n"
+	var pairs, edges [2][]string
+	for copy, whole := range []bool{false, true} {
+		f := newEditIndexFixture(t)
+		artifactID := f.document(t, markdown)
+		editIndexCreateIssue(t, f, "CORE-120")
+		f.indexing(t, whole, func() {
+			if _, err := editCostApply(f.service, artifactID, []model.EditOp{{Op: "retype", Block: "q-rollout", Type: "ask"}}, nil); err != nil {
+				t.Fatalf("version 2's edit of %s: %v", artifactID, err)
+			}
+		})
+		f.indexing(t, whole, func() { settleCurrentGeneration(t, f.service, artifactID) })
+		f.indexing(t, whole, func() {
+			if _, err := editCostApply(f.service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha paragraph stands first.", With: "Alpha paragraph stands first again."}}, nil); err != nil {
+				t.Fatalf("version 3's edit of %s: %v", artifactID, err)
+			}
+		})
+		editIndexRequireMentions(t, f, artifactID, "See #q-rollout and CORE-120.", "ask", "issue CORE-120")
+		pairs[copy], edges[copy] = editIndexPairsAndEdges(t, f.database, artifactID)
+	}
+	// The whole copy's reconciliation indexes version 2 again once its settlement opens the ask,
+	// where the edited copy's next version does, so the two copies state the same pairs at
+	// another version and time: they are compared by what each pair and edge names.
+	if !slices.Equal(pairs[0], pairs[1]) {
+		t.Errorf("the edited copy's block_refs pairs are %v; the whole pass's are %v", pairs[0], pairs[1])
+	}
+	if !slices.Equal(edges[0], edges[1]) {
+		t.Errorf("the edited copy's document edges are %v; the whole pass's are %v", edges[0], edges[1])
+	}
+}
+
+// editIndexPairsAndEdges is the block_refs pairs of artifactID, each its block, kind and target,
+// and the document's own edges, each its target, in order, an ask named by its kind alone since
+// each copy minted its own.
+func editIndexPairsAndEdges(t *testing.T, database *store.Store, artifactID string) (pairs, edges []string) {
+	t.Helper()
+	target := func(kind, id string) string {
+		if kind == "ask" {
+			return kind
+		}
+		return kind + " " + id
+	}
+	for _, row := range pointerRowsOf(t, database, artifactID) {
+		pairs = append(pairs, row.BlockID+" "+row.Kind+" "+target(row.ToKind, row.ToID))
+	}
+	rows, err := database.Pool.Query(context.Background(),
+		`select to_kind, to_id from refs where from_kind = 'artifact' and from_id = $1`, artifactID)
+	if err != nil {
+		t.Fatalf("read the document's edges: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, id string
+		if err := rows.Scan(&kind, &id); err != nil {
+			t.Fatalf("read the document's edges: %v", err)
+		}
+		edges = append(edges, target(kind, id))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the document's edges: %v", err)
+	}
+	slices.Sort(pairs)
+	slices.Sort(edges)
+	return pairs, edges
+}
+
 // editIndexRow is one comparison: the document both copies hold, what happens to each before the
 // edit, and the edit itself, built from the document the service holds so it names that copy's
 // own block ids.
@@ -522,16 +601,16 @@ func editIndexRows() []editIndexRow {
 			},
 		},
 		{
-			// R10775 M3 (dispatch://INFRA-7430/comment/1522889c-4185-47b2-8926-59fb1e2b792b):
-			// version 1's paragraph writes `#q-rollout` and CORE-120 while neither names anything,
+			// Version 1's paragraph writes `#q-rollout` and CORE-120 while neither names anything,
 			// CORE-120 is created between the versions, and the edit makes q-rollout an ask and
 			// changes nothing else (retyped from a callout, as the rows above do: a whole insert
 			// would mint the ask's children ids of their own in each copy, which the comparison
 			// cannot pair). CORE-120 resolves only at the new version, and neither the paragraph's
 			// text nor a link the index holds says so: the derived pass reads the paragraph again
 			// because it writes a reference at all, and holds the mention the whole pass holds.
-			// `#q-rollout` names an ask only once settlement opens one, after this version, so
-			// neither pass resolves it here, and the two passes are held to agreeing on that too.
+			// `#q-rollout` names an ask only once the settlement opens its row, after this version
+			// (TestAnUntouchedParagraphHoldsTheAskAndTheIssueItNamesOnceBothExist), so neither pass
+			// resolves it here.
 			name:     "an untouched paragraph whose mentions resolve only at the new version",
 			markdown: "Alpha paragraph stands first.\n\nSee #q-rollout and CORE-120.\n\n:::callout{#q-rollout kind=\"note\" title=\"\"}\nWhich rollout?\n:::\n",
 			before: func(t *testing.T, f *editIndexFixture, artifactID string) {
