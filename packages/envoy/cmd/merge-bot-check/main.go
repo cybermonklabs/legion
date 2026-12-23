@@ -38,6 +38,7 @@ type options struct {
 	githubTokenCommand                                                   string
 	jobMinutesFile                                                       string
 	mainRef                                                              string
+	sourceManifest                                                       string
 }
 
 type result struct{ failures, unknown, summary []string }
@@ -112,7 +113,7 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 			collectPrivateNames, checkPrivateNames)),
 	newSubcommand("untouched", "Checks, from ci-ok on a merge group or the merge bot's staging run, that every failed job is a test leg whose failed-target file explains it and that the group's change reaches none of its failed targets (mergebot.FindCause), so ci-ok may pass the run.\nEvidence: the run's attempt-1 jobs and steps, leaving out ci-ok's own job, the run's artifacts, each failed leg's failed-target file and the group's change, git diff from the comparison base to the tested commit.",
 		collectUntouched, checkUntouched),
-	newSubcommand("verdict-time", "Checks that Dispatch decides each event that can change a verdict within 30s at the 95th percentile: every event, read from its own source, has a decided row in the merge window's journal; a Dispatch row carries Dispatch's time, not GitHub's; while the CI gate writes labels, each changed verdict that the held label does not match gets Dispatch's label write.\nEvidence: the journal (GET /api/v2/merge-window/decisions) and the day's label writes; GitHub's repository activity, each pull request's issue events, reviews, and the runs at its heads of the checks main's rulesets required then (each ruleset as it stands where unchanged since the day began, else from its history); Dispatch's event log, plan and acceptance writes (GET /api/v2/workflow-changes), design-gate changes, stagings by start and by end day, and the pull request GET /api/v1/issues/{key} names for each issue those name.",
+	newSubcommand("verdict-time", "Checks that Dispatch decides each event that can change a verdict within 30s at the 95th percentile: every event, read from its own source, has a decided row in the merge window's journal; a Dispatch row carries Dispatch's time, not GitHub's; while the CI gate writes labels, each changed verdict that the held label does not match gets Dispatch's label write.\nEvidence: an independent source manifest for the full UTC day; the journal (GET /api/v2/merge-window/decisions) and the day's label writes; GitHub's repository activity, each pull request's issue events, reviews, and the runs at its heads of the checks main's rulesets required then; Dispatch's event log, plan and acceptance writes, design-gate changes, stagings by start and by end day, and all pull requests credited to the issues named by those sources.",
 		collectVerdictTime, checkVerdictTime),
 }
 
@@ -175,7 +176,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "writer":
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 		fs.StringVar(&o.mainRef, "main-ref", "origin/main", "git ref of main in the checkout, fetched after the day's end")
-	case "private-names", "verdict-time":
+	case "verdict-time":
+		fs.StringVar(&o.sourceManifest, "source-manifest", "", "JSON file with repo, day and every independently captured source event for that UTC day; required for a live verdict")
+		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
+	case "private-names":
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 	case "goal":
 		fs.StringVar(&o.from, "from", "", "the cutover's time, RFC 3339 (2026-12-09T05:00:00Z); the window starts there")
@@ -214,6 +218,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if o.fault != "" && o.fromFile != "" {
 		_, _ = fmt.Fprintln(stderr, "a fault applies to a live run, not to --from-file: the record names its own fault")
+		return 2
+	}
+	if o.sourceManifest != "" && o.fromFile != "" {
+		_, _ = fmt.Fprintln(stderr, "--source-manifest applies to a live run, not to --from-file: the record contains its own source manifest")
 		return 2
 	}
 	if o.fromFile == "" {
