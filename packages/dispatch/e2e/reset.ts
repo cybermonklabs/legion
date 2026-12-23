@@ -89,6 +89,8 @@ const tables = [
   // Durable receipts and recovery cursors have no foreign keys to the CI lane tables.
   "ci_receipt_debts",
   "ci_loss_recovery",
+  "ci_loss_interior_scan",
+  "pull_request_event_window_checks",
   // The issues whose check states are due to settle (migration 20261206090012_check_states). No
   // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
   // does not find it: a mark a row left would settle the next row's issue that takes the same key.
