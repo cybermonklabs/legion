@@ -10,9 +10,9 @@ mode=${6:-workspace}
 skeleton=${7:-}
 worker_drops=${8:-}
 case $mode in
-workspace | released | graph) ;;
+workspace | released | graph | sums) ;;
 *)
-  echo "$who: mode is workspace, released or graph, not $mode" >&2
+  echo "$who: mode is workspace, released, graph or sums, not $mode" >&2
   exit 2
   ;;
 esac
@@ -48,26 +48,36 @@ export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOO
   GOINSECURE= GOENV=off GOWORK= HOME="$work/home" GOPATH="$work/path"
 
 cd "$tree"
-if [ -f go.work ]; then
-  "$go" mod download "${download_args[@]}"
-fi
-if [ "$mode" = released ]; then
-  "$go" list -m -f '{{.Dir}}' > "$work/modules"
+if [ "$mode" = sums ]; then
+  mkdir -p "$work/sums-module"
+  printf 'module sums\n' > "$work/sums-module/go.mod"
+  cp "$work/sums" "$work/sums-module/go.sum"
+  awk 'NF >= 3 && $2 !~ /\/go\.mod$/ { print $1 "@" $2 }' "$work/sums" | LC_ALL=C sort -u > "$work/zip-versions"
+  awk 'NF >= 3 && $2 ~ /\/go\.mod$/ { sub("/go.mod$", "", $2); print $1 "@" $2 }' "$work/sums" | LC_ALL=C sort -u > "$work/mod-versions"
+  (cd "$work/sums-module" && GOWORK=off xargs -r "$go" mod download < "$work/zip-versions")
+  (cd "$work/sums-module" && GOWORK=off xargs -r "$go" list -m -json < "$work/mod-versions" > /dev/null)
 else
-  find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
-fi
-while IFS= read -r mod; do
-  (cd "$mod" && GOWORK=off "$go" mod download "${download_args[@]}")
-done < "$work/modules"
-if [ -n "$worker_drops" ]; then
-  (
-    cd "$work/worker"
-    mapfile -t drops < "$worker_drops"
-    "$go" work edit "${drops[@]}"
-    "$go" mod download all
-  )
-fi
+  if [ -f go.work ]; then
+    "$go" mod download "${download_args[@]}"
+  fi
+  if [ "$mode" = released ]; then
+    "$go" list -m -f '{{.Dir}}' > "$work/modules"
+  else
+    find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
+  fi
+  while IFS= read -r mod; do
+    (cd "$mod" && GOWORK=off "$go" mod download "${download_args[@]}")
+  done < "$work/modules"
+  if [ -n "$worker_drops" ]; then
+    (
+      cd "$work/worker"
+      mapfile -t drops < "$worker_drops"
+      "$go" work edit "${drops[@]}"
+      "$go" mod download all
+    )
+  fi
 
+fi
 download=$GOMODCACHE/cache/download
 if [ "$mode" = graph ]; then
   if [ -n "$skeleton" ]; then
@@ -95,10 +105,13 @@ else
     echo "$who: go mod download wrote the module files above; this tree is a released commit, so the sums it carries are the pins, and the zips are held to those" >&2
   fi
 
+  mkdir -p "$download"
   (cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
-  if bash "$pinned" "$work/sums" "$work/zips" > "$work/unpinned"; then
+  if [ "$mode" = sums ] && [ ! -s "$work/zips" ]; then
     :
-  elif [ "$mode" = workspace ] || [ ! -s "$work/unpinned" ]; then
+  elif bash "$pinned" "$work/sums" "$work/zips" > "$work/unpinned"; then
+    :
+  elif [ "$mode" != released ] || [ ! -s "$work/unpinned" ]; then
     echo "$who: the tree holds only modules the checked-in sums pin, so run go mod tidy where those modules are required and commit the sums" >&2
     exit 1
   else
@@ -112,7 +125,7 @@ fi
 mkdir -p "$out"
 cd "$download"
 find . -path ./sumdb -prune -o -type f \( -name '*.mod' -o -name '*.zip' \) -print0 |
-  xargs -0 cp --parents -t "$out"
+  xargs -0 -r cp --parents -t "$out"
 find . -path ./sumdb -prune -o -type f -name '*.info' -print | while IFS= read -r info; do
   version=$(sed -n 's/^{"Version":"\([^"]*\)".*/\1/p' "$info")
   [ -n "$version" ] || {
