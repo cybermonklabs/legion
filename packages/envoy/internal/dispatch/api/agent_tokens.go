@@ -631,7 +631,7 @@ func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	}
 	token.Expired = left <= 0
 	if !sent.IsZero() {
-		token.ExpiresBy = sent.Add(left)
+		token.ExpiresBy = read.After(left)
 	}
 	if token.ReadOnly {
 		token.Scopes = slices.DeleteFunc(token.Scopes, func(scope string) bool { return scope == model.ScopeRead })
