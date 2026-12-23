@@ -67,8 +67,6 @@ func delegationProfile(form url.Values) *Refusal {
 	return nil
 }
 
-// access-token actors are registered on the client for this profile alone. The library's client
-// registration cannot express a permitted pair of actor and subject types.
 type exchangeAccessTokenHandler struct {
 	*rfc8693.AccessTokenTypeHandler
 }
@@ -89,9 +87,7 @@ type registeredSessionHandler struct {
 	*rfc8693.ActorTokenValidationHandler
 	registry *identity.Registry
 	store    *oauthstore.Store
-	// introspectorsOf is ExchangeConfig.introspectorsOf: the accounts BROKER_EXCHANGE_INTROSPECTORS
-	// binds an entry to, which a delegated token of that entry's subject carries as its own trade's
-	// token would.
+
 	introspectorsOf func(principal string) []string
 }
 
@@ -107,8 +103,6 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	if !ok {
 		return oauth2.ErrServerError.WithDebug("The registered-session trade has no exchange session.")
 	}
-	// The library restored the actor token's row into prior, so prior's claims are the actor's, and
-	// built the actor token's claims map of it, of which only client_id and scope are read here.
 	actor := prior.GetActorToken()
 	token, read := restoredActorToken(prior, actor)
 	entry, account, ok := delegationDaemon(h.registry, token)
@@ -156,8 +150,6 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	if subject.Person == "" {
 		service = verified
 	}
-	// The claims are written now, where the library's act claim (SetClaimActor) finds them, and
-	// held as the decision (Decided) for the grant's checks.
 	session.Decided = oauthwire.Claims{
 		Session: name, Person: subject.Person, Service: service,
 		ProjectScope: oauthwire.ProjectScopeDelegated, Projects: []string{entry.Project},
@@ -444,10 +436,6 @@ func (p *Provider) writeDelegationError(w http.ResponseWriter, r *http.Request, 
 	p.writeError(ctx, w, request, err)
 }
 
-// DelegationLogSubject is the subject a registered-session delegation's refusal line names for
-// form: the session form names under the registered-session subject type when it is a valid
-// session name and no daemon's, "invalid" for any other name under that type, and "unavailable"
-// when form names no such subject, so a line never carries token bytes.
 func DelegationLogSubject(form url.Values) string {
 	types := form[FormSubjectTokenType]
 	if len(types) != 1 || types[0] != oauthwire.SubjectTokenTypeRegisteredSession {

@@ -10,78 +10,25 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// validRepository reports whether repository is a GitHub repository as its token's `repository`
-// claim names it, <owner>/<name>, split at its first "/" (githubname.SplitEntry): the owner a
-// login (githubname.ValidLogin), which a managed user's, ending in `_<shortcode>`
-// (`mona-cat_octo`), is too, and the name a repository's own name
-// (githubname.ValidRepositoryName), neither . nor .., which name no repository in a path.
 func validRepository(repository string) bool {
 	owner, name, ok := githubname.SplitEntry(repository)
 	return ok && githubname.ValidLogin(owner) && githubname.ValidRepositoryName(name)
 }
 
-// workflowKey is the triple a workflow run is looked up by: every field of an entry is required,
-// so the key is the whole identity and no partial match exists.
 type workflowKey struct{ repository, workflow, ref string }
 
 func (k workflowKey) principal() string { return Principal(k.repository, k.workflow, k.ref) }
 
-// address is the workflow as an operator reads one, <repository>/<path>@<ref>: its principal
-// without the kind, and the service a job workflow's token names.
 func (k workflowKey) address() string { return k.repository + "/" + k.workflow + "@" + k.ref }
 
-// resultKey is a workflow the result entries list, by its repository and its path: the session
-// and the principal every run of it writes under (ResultSession, resultKey.principal), whatever the
-// ref of the run and the pattern that takes it.
 type resultKey struct{ repository, workflow string }
 
-// principal is the result workflow's principal, workflow-results: and its repository and path:
-// every ref of it is one holder, and a repository holds exactly one "/", so no two pairs spell it
-// alike. Dispatch stores it as the recorder of a result, so the two spell one string with one
-// definition (oauthwire.ResultPrincipal).
 func (k resultKey) principal() string { return oauthwire.ResultPrincipal(k.repository, k.workflow) }
 
-// Principal is a workflow's spelling of a principal, <repository>/<path>@<ref> led by its kind, as
-// an operator reads one elsewhere. A path or ref carrying "@" could make two entries spell one
-// string, and New refuses that pair rather than let one's runs hold the other's names. Every run
-// of one workflow is one holder of a session name. Postgres holds this spelling in
-// oauth_session_bindings.principal, so it never changes.
 func Principal(repository, workflow, ref string) string {
 	return "workflow:" + workflowKey{repository, workflow, ref}.address()
 }
 
-// workflow answers the claims for a continuous-integration workflow run's GitHub token, from the
-// claims GitHub puts in it: `repository`, `workflow_ref`, `job_workflow_ref` and `ref`, and, for
-// a run of a result entry's workflow, the run's own claims (readCIRun).
-//
-// The identity is the repository, the workflow file's path and the ref. The path is the
-// workflow_ref without the repository and without "@" and the ref (oauthwire.WorkflowPath), since
-// a workflow file's name and a branch's name can each hold an "@"; a workflow_ref that is not of
-// that form is refused, naming it and the ref. An entry that lists the workflow on that exact ref
-// answers a token that writes its project, and refuses a run whose job comes from a reusable
-// workflow other than the one the run started in: `job_workflow_ref` names the workflow file the
-// job is written in and `workflow_ref` the one the run entered through, and where they differ the
-// code that is running is not the code the entry names.
-//
-// A run no such entry lists is looked for among the result entries by the workflow its job is
-// written in, `job_workflow_ref`, and not by `workflow_ref` (resultRun). A result entry takes its
-// workflow at the repository's default branch, so the workflow on the run's branch, which the
-// run entered through and whoever pushes the branch may edit, is the entry's only as the caller
-// of that copy, and a job written in the branch's own copy of the file is no entry's run.
-//
-// GitHub's token of a job that is written directly in its workflow holds `job_workflow_ref` equal
-// to `workflow_ref` (measured on real runs on 2026-11-16, and Sigstore's Fulcio requires the claim
-// of every GitHub Actions token, https://github.com/sigstore/fulcio/blob/main/docs/oidc.md#github),
-// and the token of a job a reusable workflow holds names that workflow at the ref its caller's
-// `uses:` names, so a token with no such claim is refused (exchange.ErrClaimMissing).
-//
-// The principal is that listed workflow, not the run: every run of it is one holder, so the next
-// run of a release workflow keeps writing under the name the run before it held, however soon
-// after it starts.
-//
-// A job entry's runs are answered with a token that names the workflow as its service,
-// <repository>/<path>@<ref>, which is its principal without the kind, and no person, with the
-// entry's scope and whole list whatever the request names (exchange.Claims.Grant).
 func (p *Provider) workflow(token map[string]any, session string, projects []string) (exchange.Claims, error) {
 	read, err := ReadWorkflowClaims(token)
 	if err != nil {
@@ -111,11 +58,6 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 	return claims, nil
 }
 
-// resultRun answers a run on ref of repository whose job is written in jobRef, its
-// job_workflow_ref, and which entered through workflowRef, whose path is workflow. The entries
-// that take exactly jobRef must belong to the run's repository. Of them, the one whose pattern
-// matches ref gives the person and project. The session and principal name the entry's workflow,
-// and the run carries jobRef and its commit, never the branch's own copy of the file.
 func (p *Provider) resultRun(token map[string]any, repository, workflow, workflowRef, jobRef, ref, session string, projects []string) (exchange.Claims, error) {
 	entries, listed := p.results[jobRef]
 	if !listed {
@@ -161,8 +103,6 @@ func (p *Provider) resultRun(token map[string]any, repository, workflow, workflo
 	}, nil
 }
 
-// noResultEntry refuses an unlisted job, naming the trusted ref when its path belongs to a
-// result entry. A path may hold an "@", so the longest matching workflow path wins.
 func (p *Provider) noResultEntry(repository, workflow, workflowRef, jobRef, ref string) error {
 	at, longest := "", 0
 	for key, taken := range p.resultRefs {
@@ -180,19 +120,10 @@ func (p *Provider) noResultEntry(repository, workflow, workflowRef, jobRef, ref 
 	return fmt.Errorf("%w: no entry lists the workflow %s of %s on %s", exchange.ErrNoEntry, workflow, repository, ref)
 }
 
-// WorkflowClaims are a workflow run's verified GitHub token as every entry reads it: the
-// repository, the workflow the run entered through, the workflow file the job is written in and
-// the ref, each the non-empty string the captured corpus holds
-// (internal/cipherclient/testdata/github-actions-token.json, run 45247120378). They are read out of
-// the claim map of a token the exchange's verifier has already checked
-// (rfc8693.CustomJWTTypeHandler, the library's handler of a JWT subject token, with the key the
-// token type's oauth.keyFunc looks up on the issuer's key set); nothing here parses a token.
 type WorkflowClaims struct {
 	Repository, WorkflowRef, JobWorkflowRef, Ref string
 }
 
-// ReadWorkflowClaims reads token's WorkflowClaims, refusing one that carries any of them as no
-// non-empty string (exchange.ErrClaimMissing, exchange.ClaimString).
 func ReadWorkflowClaims(token map[string]any) (WorkflowClaims, error) {
 	var read WorkflowClaims
 	if err := readClaimStrings(token, []claimString{
@@ -203,16 +134,10 @@ func ReadWorkflowClaims(token map[string]any) (WorkflowClaims, error) {
 	return read, nil
 }
 
-// ResultClaims are the seven claims a result entry's run carries beside its WorkflowClaims, each
-// the string the captured corpus holds: the commit of the job's workflow file, the commit the run
-// tested, its event, its run, attempt and runner, and the check run that is the job's identity.
 type ResultClaims struct {
 	JobWorkflowSHA, SHA, EventName, RunID, RunAttempt, RunnerEnvironment, CheckRunID string
 }
 
-// ReadResultClaims reads token's ResultClaims, refusing one that carries any of them as no
-// non-empty string (exchange.ErrClaimMissing): a token with no check run names no job, so no
-// result grant is minted for it.
 func ReadResultClaims(token map[string]any) (ResultClaims, error) {
 	var read ResultClaims
 	if err := readClaimStrings(token, []claimString{
@@ -225,16 +150,11 @@ func ReadResultClaims(token map[string]any) (ResultClaims, error) {
 	return read, nil
 }
 
-// claimString is one claim a typed reader reads as a non-empty string, and the field it reads
-// into.
 type claimString struct {
 	name string
 	into *string
 }
 
-// readClaimStrings reads each of claims out of token in order, refusing at the first that token
-// carries as no non-empty string (exchange.ClaimString). The one loop of ReadWorkflowClaims and
-// ReadResultClaims.
 func readClaimStrings(token map[string]any, claims []claimString) error {
 	for _, claim := range claims {
 		value, err := exchange.ClaimString(token, claim.name)

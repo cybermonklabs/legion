@@ -69,13 +69,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stderr io.Writer) 
 	name := args[0]
 	m, ok := modes[name]
 	if !ok {
-		// The word is not printed: a token pasted in the wrong place is never repeated.
 		usage(stderr)
 		return exitUsage
 	}
 	var in input
 	flags := flag.NewFlagSet("captureclaims "+name, flag.ContinueOnError)
-	// flag's parse errors can repeat a pasted credential, even in a boolean value.
 	flags.SetOutput(io.Discard)
 	m.flags(flags, &in)
 	flags.StringVar(&in.out, "out", "", "write the sanitized claims to `file`, which must not exist")

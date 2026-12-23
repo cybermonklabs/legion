@@ -47,7 +47,6 @@ const captureAudience = "capture-audience-7d2e"
 // signed by the trusted issuer for the audience are written, from a file and from standard input.
 func TestCaptureRefusesAnUnverifiedPayload(t *testing.T) {
 	// Not parallel: its issuers' Close, at its end, closes http.DefaultTransport's idle
-	// connections, which the command's verifiers of other tests would be reading through.
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "cluster-key")
 	stranger := oidctest.New(t)
@@ -137,7 +136,6 @@ func TestCaptureRefusesAnUnverifiedPayload(t *testing.T) {
 // The exponent-form iat and alternate string email_verified are explicitly derived controls.
 func TestCaptureWritesOnlySanitizedClaims(t *testing.T) {
 	// Not parallel: t.Setenv (GCE_METADATA_HOST, the sign-in client's variables), and
-	// cipherclient.SetTransport, which every client cipherclient.HTTPClient makes reads.
 	t.Run("kubernetes", func(t *testing.T) {
 		issuer := oidctest.New(t)
 		key := issuer.PublishKey(t, "cluster-key")
@@ -377,7 +375,6 @@ func TestCaptureWritesOnlySanitizedClaims(t *testing.T) {
 // last row runs the command: a refused shape writes nothing.
 func TestCaptureRefusesAVerifiedTokenOfAnotherShape(t *testing.T) {
 	// Not parallel: its issuer's Close, at its end, closes http.DefaultTransport's idle
-	// connections, which the command's verifiers of other tests would be reading through.
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "issuer-key")
 	verifier, err := oidc.New(testwait.Context(t), issuer.URL(), captureAudience)
@@ -497,8 +494,6 @@ func podClaims(issuer *oidctest.Issuer) map[string]any {
 	claims["jti"] = "capture-jti-8f2c"
 	claims["kubernetes.io"] = map[string]any{
 		"namespace": "capture-ns-4q7",
-		// The extra key/value are derived controls of nested allowlist filtering, not a
-		// Kubernetes observation.
 		"node": map[string]any{
 			"name": "capture-node-9x2", "uid": "a0c3e2f4-0b1d-4c2d-9e8f-0123456789ab",
 			"capture-private-node-key": "capture-private-node-value",

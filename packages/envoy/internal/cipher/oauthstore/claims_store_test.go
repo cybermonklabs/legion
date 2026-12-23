@@ -363,7 +363,6 @@ func TestANewClaimsWriterIsReadByTheExistingStoredShape(t *testing.T) {
 	ctx = pinIssuer(t, s, ctx)
 	write := func(t *testing.T, signature, thumbprint string, extra map[string]any) {
 		t.Helper()
-		// The shapes name this launcher credential, and a token row's credential_id must be one.
 		if _, err := pool.Exec(ctx, `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at)
 			values ('11111111-2222-4333-8444-555555555555', 'ada@example.com', 'example-host', 'thumbprint-of-the-shapes-credential', '{}'::jsonb, now() + interval '30 days')
 			on conflict (id) do nothing`); err != nil {
@@ -427,8 +426,6 @@ func TestANewClaimsWriterIsReadByTheExistingStoredShape(t *testing.T) {
 	})
 	t.Run("a sign-in's revoke ends the writer's token by its person", func(t *testing.T) {
 		signIn := existingShapes()[2].typed
-		// person_signins holds a key's RFC 7638 thumbprint: 43 base64url characters
-		// (0025_person_signins's check).
 		const boxKey = "signInBoxKeyThumbprint00000000000000000000A"
 		write(t, "written-sign-in", boxKey, signIn.Extra())
 		ended := revokeSignIn(t, ctx, pool, signIn.Person, boxKey)

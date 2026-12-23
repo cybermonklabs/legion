@@ -1,6 +1,3 @@
-// metadata_test.go drives GET /.well-known/oauth-authorization-server, the broker's RFC 8414
-// authorization server metadata, in both states a deployment can be in: one that serves the
-// device grant and one that does not, which is a broker started with no BROKER_MACHINE_LOGIN_URL.
 package api_test
 
 import (
@@ -18,12 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// deviceCodeGrant is RFC 8628's grant type, which the library spells in a package its users
-// cannot import.
 const deviceCodeGrant = "urn:ietf:params:oauth:grant-type:device_code"
 
-// wireMetadata is the document as a client reads it, declared here rather than shared with the
-// broker's own type: a test that read the server's struct would pass whatever the server wrote.
 type wireMetadata struct {
 	Issuer                            string   `json:"issuer"`
 	TokenEndpoint                     string   `json:"token_endpoint"`
@@ -37,7 +30,6 @@ type wireMetadata struct {
 	SubjectTokenTypesSupported        []string `json:"subject_token_types_supported"`
 }
 
-// metadata reads the document with no credential at all, as a client that holds none does.
 func (ts *testServer) metadata(t *testing.T) wireMetadata {
 	t.Helper()
 	resp, err := http.Get(ts.URL + "/.well-known/oauth-authorization-server")
@@ -55,10 +47,6 @@ func (ts *testServer) metadata(t *testing.T) wireMetadata {
 	return document
 }
 
-// TestTheMetadataDocumentNamesTheBrokersOwnEndpoints: the document is public, its issuer is the
-// broker's own public URL, every endpoint it names is built from that URL, and it says the
-// device grant, the refresh grant and the token exchange are served, that a client presents no
-// credential at the token endpoint, and which subject tokens the exchange takes.
 func TestTheMetadataDocumentNamesTheBrokersOwnEndpoints(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -98,11 +86,6 @@ func TestTheMetadataDocumentNamesTheBrokersOwnEndpoints(t *testing.T) {
 	}
 }
 
-// TestTheMetadataNamesNoJWKSURI: the broker's tokens are opaque HMACs under keys it never
-// publishes, and they stay so across a rotation of those keys, so the document names no jwks_uri
-// and no other member of a key set or a token signature, beside the DPoP proof's algorithms, which
-// sign a client's proof and no token of the broker's. A resource server reads a token back at the
-// introspection endpoint, which the document names.
 func TestTheMetadataNamesNoJWKSURI(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -120,10 +103,6 @@ func TestTheMetadataNamesNoJWKSURI(t *testing.T) {
 		t.Errorf("introspection_endpoint = %q, want %q: a resource server reads each token back there", got, ts.URL+"/v1/oauth/introspect")
 	}
 }
-
-// withoutTheDeviceGrant wires the OAuth provider with no verification URL, which is what a
-// broker started with no BROKER_MACHINE_LOGIN_URL builds: the same provider in every other way,
-// on the same database.
 func withoutTheDeviceGrant(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) {
 		store := oauthstore.New(d.MachineLogin.Store.Pool)
@@ -147,10 +126,6 @@ func withoutTheDeviceGrant(t *testing.T) func(*api.Deps) {
 	}
 }
 
-// TestWithNoDeviceGrantTheRouteIsGoneAndTheDocumentSaysSo: the two observable halves of a broker
-// that serves no device grant — the device authorization route is not mounted at all, so its
-// path is a 404, and the metadata names neither the device code nor the device authorization
-// endpoint — while the token endpoint, introspection and revocation are mounted as ever.
 func TestWithNoDeviceGrantTheRouteIsGoneAndTheDocumentSaysSo(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withoutTheDeviceGrant(t))
@@ -179,8 +154,6 @@ func TestWithNoDeviceGrantTheRouteIsGoneAndTheDocumentSaysSo(t *testing.T) {
 	}
 }
 
-// TestWithNoProviderThereIsNoMetadata: a broker wired with no OAuth provider serves neither the
-// OAuth routes nor a document that would name them.
 func TestWithNoProviderThereIsNoMetadata(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) { d.OAuth = nil })

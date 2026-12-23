@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 )
 
-// daemonAnswer's answer holds for the broker's whole eight seconds
-// (ciphertoken.Introspection.ValidFor): the listener's verifier refuses an answer that names no
-// validity as a broker it could not reach, so every answer built from this one states it.
 func daemonAnswer(project, person, jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,

@@ -1,9 +1,3 @@
-// broker_moved_log_test.go holds the operator's line for each pending request Create ends because
-// its record is signed for another broker address (RequestEndedBrokerMovedMessage), and the
-// grant-log line of the same end: each is written once per ended request, after the transaction
-// that ended it has committed, names the request the session is referred to now, and holds no
-// secret value and no request object. A request signed for this broker writes neither. The cases
-// are broker_moved_test.go's, whose helpers these tests share.
 package requests
 
 import (

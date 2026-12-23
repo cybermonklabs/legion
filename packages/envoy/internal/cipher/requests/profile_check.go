@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/requests/profile_check.go
-// profile_check.go is the check mint Machine.Create makes of each GitHub profile a request names
-// before it writes a row or asks anybody to approve the request, so a profile the broker cannot
-// mint costs nobody an approval. The same verdict is made again at release (Machine.Values,
-// machine_read.go), which is where it stays for a grant that is released a second time; this file
-// is only about reaching it earlier. It is a file of its own because machine_state.go, which holds
-// Create, is long already and nothing here is a state transition: the check reads, asks GitHub and
-// decides, and writes nothing at all.
 package requests
 
 import (

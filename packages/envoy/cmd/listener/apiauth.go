@@ -363,11 +363,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			}
 		}
 		if auth.brokers != nil && presented {
-			// The writer answers the whole request from here on: the broker-token check's refusals,
-			// among them those after the proof was spent, which come from the second answer Verify
-			// asks for when the first ran out while the proof was recorded, and the route the request
-			// is admitted to. Only a first status of 503 gives a spent proof back: the held refusal
-			// (401) and the edge's refusal (403) keep it spent.
 			if r.ContentLength == 0 && (len(auth.edgeProjects) > 0 || viaTrustedProxy) {
 				spend := &proofSpend{}
 				r = r.WithContext(withProofSpend(r.Context(), spend))
@@ -530,20 +525,6 @@ func newDirectRefusals(met *metrics.Registry) *metrics.Counter {
 		"Requests /v1 refused because they came from a peer outside ENVOY_TRUSTED_PROXY_RANGES without a broker token, on a listener whose only credential is a broker token it requires, by route")
 }
 
-// An answer that named no validity this listener reads, or that ran out before the request was
-// admitted (ciphertoken.Exhausted), is a 503, as a broker that gave no answer is
-// (ciphertoken.ErrBrokerUnreachable). An answer whose not-held deadline has passed
-// (ciphertoken.ErrStandingLapsed) is that 503 in its own words, BROKER_UNAVAILABLE with
-// Retry-After 60 (refuseLapsedBrokerToken).
-//
-// One 503 here comes after the proof is spent. An answer that ran out while the spent-proof store
-// recorded the proof has ciphertoken.Verifier.Verify ask the broker once more and decide the
-// request on that answer, so the 503 comes only where that second ask fails too: the broker gave
-// no answer, its answer ran out on its way, or its person's not-held deadline has passed. An edge
-// listener gives a body-less request's proof back on it, as on a route's 503
-// (proofReleasingWriter), so the retry Google's load balancer sends is judged afresh; on every
-// other listener, and for a request with a body, the retry with that proof meets it as a replay,
-// and the client's own retry signs a fresh one.
 func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, brokers *brokerTokens, err error) {
 	reason := brokerTokenReason(err)
 	logger.Warn("listener: broker token rejected",

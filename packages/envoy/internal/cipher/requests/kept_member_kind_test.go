@@ -1,9 +1,3 @@
-// kept_member_kind_test.go holds the request machine's half of the rule that while Dispatch cannot
-// be asked a person last answered a full member is served as one: the machine reads its person's
-// member kind through a client that keeps each answer in the machine's own store
-// (projectaccess.Client.Keep), as the broker's does, and each read below is made by a client of a
-// broker process restarted since Dispatch went down, so the kept row, and nothing in memory,
-// decides it.
 package requests
 
 import (

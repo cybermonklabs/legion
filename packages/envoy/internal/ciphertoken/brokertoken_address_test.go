@@ -1,9 +1,3 @@
-// brokertoken_address_test.go drives the source address's introspection bucket
-// (DefaultAddressLimit) of the broker-token check: that it bounds a flood of tokens the broker
-// never issued before the broker, that its refusal is its own outcome, that a burst on one cold
-// token takes one request of it, that only the broker's answer that a token is live gives the
-// request back, stamped with the verifier's own clock (R11, Verifier.known), and that a caller that
-// spends nothing is never answered the refusal of a flight it joined.
 package ciphertoken_test
 
 import (

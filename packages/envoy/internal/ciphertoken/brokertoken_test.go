@@ -1456,8 +1456,6 @@ func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
 	if _, err := rig.verifier.Verify(t.Context(), longReq); err != nil {
 		t.Fatalf("Verify long token: %v", err)
 	}
-	// Read the kept end a second after the introspection's send: an instant counted from the
-	// reading, or from the answer's arrival, lands a second late.
 	moved := time.Second
 	rig.clock.advance(moved)
 	longValidity := time.Duration(*longAnswer.ValidFor) * time.Second

@@ -584,8 +584,7 @@ var metadataRows = []metadataRow{
 	{name: "AUTO_JWT", secretType: policy.TypeGitHubApp, slots: []string{requests.SlotValue}, proxyRead: true},
 	{
 		name: "INSTALLED_READ", secretType: policy.TypeGitHubInstallations,
-		slots: []string{requests.GitHubSlot(otherOwner), requests.GitHubSlot(standInOwner)},
-		// policytest.GitHubInstallationsValue's installations: 41 on acme and 42 on ada.
+		slots:     []string{requests.GitHubSlot(otherOwner), requests.GitHubSlot(standInOwner)},
 		document:  installationsDocument(map[string]int64{otherOwner: 41, standInOwner: 42}),
 		proxyRead: true, installations: map[string]secrets.Installation{
 			requests.GitHubSlot(otherOwner):   {Account: otherOwner, ID: 41},
@@ -839,8 +838,6 @@ func TestAReleaseOfAnAirlockNameCallsNoMinter(t *testing.T) {
 		t.Fatal("the pod's proxy holds a value generation of a grant no call used and no check minted for")
 	}
 
-	// A broker that has not listed the App yet - another pod - and a listing GitHub does not
-	// answer, or answers in the organization endpoint's shape.
 	other := r.pod(t)
 	for _, trouble := range []listingTrouble{listingUnavailable, listingMalformed} {
 		r.listsWith(trouble)
@@ -900,7 +897,6 @@ func TestACheckThatMintsHandsItsTokenToTheProxy(t *testing.T) {
 		}
 		pod.callsAtOnce(t, r.trust, released, "AUTO_PROOFS", 4)
 		r.requireMints(t, before, 1, 0, "after four first calls at once")
-		// The stand-in answers a repository read only under a token it minted, and it minted one.
 		credentials := r.repositoryCredentials()
 		if distinct := slices.Compact(slices.Sorted(slices.Values(credentials))); len(credentials) != 4 || len(distinct) != 1 {
 			t.Fatalf("the calls reached the repository %d times under %d credentials; want four reads, each under the check's one token", len(credentials), len(distinct))
@@ -1089,7 +1085,6 @@ func TestAnAirlockGrantMintsOnceForEachPodAndGeneration(t *testing.T) {
 	podB.callsAtOnce(t, r.trust, released, "AUTO_READ", 8)
 	r.requireMints(t, before, 3, 0, "after eight more calls through the second pod, whose generation the reread on the first did not touch")
 
-	// The check's token stays on the pod whose release minted it.
 	before = r.count()
 	checked := r.ask(t, podA.Machine, "AUTO_PROOFS")
 	proofs := r.release(t, podA.Machine, checked, "AUTO_PROOFS")

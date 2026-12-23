@@ -59,8 +59,6 @@ func (m *memPG) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	}
 }
 
-// Query answers List's query: `logical <> $1` keeps every row but the key given, and
-// `left(logical, length($1)) = $1` every row whose key begins with it.
 func (m *memPG) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
 	arg := args[0].(string)
 	var keys []string

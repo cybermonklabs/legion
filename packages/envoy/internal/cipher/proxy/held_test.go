@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxy/held_test.go
-//
-// The hold at the airlock: a grant whose enrollment acts for a person Dispatch holds opens no new
-// connection and carries no further request on a connection opened before the hold, and the calls
-// it already carries - a joined connection, a streamed answer - are cut at the watch's next read,
-// while the grants of a person Dispatch does not hold go on. Each row runs a real hold.Gate over a
-// Dispatch stand-in (projectaccesstest) and a real broker store, with the clock the gate and its
-// Dispatch client read moved by hand past the client's 30-second cache (projectaccess.UseClock).
 package proxy
 
 import (

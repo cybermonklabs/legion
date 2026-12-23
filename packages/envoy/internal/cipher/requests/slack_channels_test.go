@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/requests/slack_channels_test.go
-// #t-d-12's release half: the airlock hands the proxy the channels a private project's
-// credential may post to, and the limit is a flag, never a non-nil list.
 package requests
 
 import (

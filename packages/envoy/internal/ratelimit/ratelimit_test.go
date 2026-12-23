@@ -287,12 +287,10 @@ func TestATakeStampedBeforeTheLastTakeRefillsNoTimeTwice(t *testing.T) {
 		for range limit.Burst - 1 {
 			k.AllowAt("a", t0)
 		}
-		// 1 request left at t0 and 4 at t0+3s, which this take leaves at 3.
 		later := t0.Add(3 * time.Second)
 		if !k.AllowAt("a", later) {
 			t.Fatal("the take at t0+3s was refused")
 		}
-		// A caller that read the clock a second earlier and won the lock second spends one more.
 		if !k.AllowAt("a", later.Add(-time.Second)) {
 			t.Fatal("the take stamped t0+2s was refused")
 		}
@@ -304,8 +302,6 @@ func TestATakeStampedBeforeTheLastTakeRefillsNoTimeTwice(t *testing.T) {
 			t.Fatalf("at t0+3s a's bucket allowed %d more requests, want 2: a take stamped before the last one refilled its second again", taken)
 		}
 	})
-	// SetRatesAt reads the clock before the lock too (the reread limiter passes time.Now()), so a
-	// rate change stamped before the bucket's last take keeps that take's update as well.
 	t.Run("a rate change stamped before the last take", func(t *testing.T) {
 		limit := Limit{Every: time.Second, Burst: 60}
 		k, shared := NewKeyed(limit), NewBucket(limit)
@@ -325,9 +321,6 @@ func TestATakeStampedBeforeTheLastTakeRefillsNoTimeTwice(t *testing.T) {
 			t.Fatalf("at t0+3s a's bucket allowed %d more requests, want 3: a rate change stamped before the last take refilled its second again", taken)
 		}
 	})
-	// Rounds 100 ms apart of 20 takes each, stamped in turn at the round's moment and 50 ms before
-	// it, as callers whose clock reads cross at the lock while a burst drains. The bucket allows at
-	// most its burst plus its refill over the span of the stamps, whichever bucket holds the limit.
 	limit := PerSecond(10, 1000)
 	for _, row := range []struct {
 		name string

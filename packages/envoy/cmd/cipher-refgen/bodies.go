@@ -213,11 +213,6 @@ func (g *graph) writeFields(b *strings.Builder, ref structRef, path string) erro
 	return g.writeFieldsBelow(b, ref, path, map[string]string{})
 }
 
-// writeFieldsBelow is writeFields under listed, the path each type above ref on its path is listed
-// at, keyed by its package directory and name. A field whose object is a type already listed above
-// it on its path, as a recursive type's own field is (an RFC 8693 act claim nests an act of the
-// same shape), gets one line naming the table that lists that type's fields: a table of its own
-// would hold the same field again, without end.
 func (g *graph) writeFieldsBelow(b *strings.Builder, ref structRef, path string, listed map[string]string) error {
 	fields, err := g.fields(ref)
 	if err != nil {

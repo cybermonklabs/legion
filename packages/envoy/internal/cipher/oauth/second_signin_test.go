@@ -17,14 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// secondSignInType is the subject token type of the stand-in below: a second provider whose
-// trades mint a person's sign-in credential, as Google's do today. The URN is of no deployment;
-// what matters is that no code outside its provider knows it.
 const secondSignInType = "urn:example:params:oauth:token-type:second-sign-in"
 
-// secondSignIn is a provider of one token type that mints a person's sign-in credential
-// (identity.LauncherSignIn). It decides nothing and lists nothing: the rules under test read a
-// type's launcher off the registry, and a provider that declares one is all they need.
 type secondSignIn struct{}
 
 func (secondSignIn) Kind() identity.Kind { return "second-sign-in" }
@@ -47,11 +41,6 @@ func (secondSignIn) ReadSubject(string) (identity.Subject, bool) { return identi
 
 func (secondSignIn) Principal(address string) string { return "second-sign-in:" + address }
 
-// TestASecondSignInProviderIsHeldToTheHolderRule: the DPoP-Holder rule and the approve grant ask
-// the registry what a token type mints, not whether the type is Google's. A second provider whose
-// trades mint a person's sign-in credential is held to both the day it is registered: its read
-// trade without a DPoP-Holder proof is refused with the sign-in's own words, and its sign-in is
-// the one kind of trade the approve capability answers.
 // If this test fails because it is brittle, delete it.
 func TestASecondSignInProviderIsHeldToTheHolderRule(t *testing.T) {
 	t.Parallel()
@@ -102,14 +91,8 @@ func TestASecondSignInProviderIsHeldToTheHolderRule(t *testing.T) {
 	})
 }
 
-// approveTypeRefusal is the words of grantApprove's refusal of a trade that is no person's
-// sign-in.
 const approveTypeRefusal = "Only a person's sign-in is traded for the approve capability's proxy placeholder"
 
-// TestALauncherSubjectIsNeverEmpty: a provider that writes an empty launcher subject is refused,
-// not stored. A launcher credential is keyed by its subject, so one keyed by "" would be every
-// such credential's; the registry refuses a launcher type whose provider writes no subject at
-// all (identity.NewRegistry), and this is the provider that writes one and leaves it empty.
 // If this test fails because it is brittle, delete it.
 func TestALauncherSubjectIsNeverEmpty(t *testing.T) {
 	t.Parallel()
@@ -124,8 +107,6 @@ func TestALauncherSubjectIsNeverEmpty(t *testing.T) {
 	}
 }
 
-// describe is what an operator reads of a refusal: its hint and its debug text, which an
-// RFC 6749 error keeps apart from its code.
 func describe(err error) string {
 	var refusal *oauth2.RFC6749Error
 	if !errors.As(err, &refusal) {

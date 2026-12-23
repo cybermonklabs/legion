@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/github.go
-// The GitHub stand-in a Service answers as: the App endpoints, routes that mint and revoke
-// installation tokens, and routes that answer by the repositories and permissions a token holds.
-// It records what it was asked and installs its Answer on a Service (Service.AnswerWith), so
-// it can be a host of its own in the command or the bound host of a test's existing service.
 package proxyrulestest
 
 import (

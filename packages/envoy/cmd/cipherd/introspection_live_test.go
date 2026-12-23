@@ -52,8 +52,6 @@ func TestTheBinarySeparatesIntrospectionFromApprovalTraffic(t *testing.T) {
 				fail(err)
 				return
 			}
-			// Parsing a malformed bearer is cheap. The pre-verification bucket must still
-			// charge it, without a signature check or a database query for each admitted call.
 			req.Header.Set("Authorization", "Bearer not-a-jws")
 			for ctx.Err() == nil {
 				res, err := client.Do(req)
@@ -107,8 +105,6 @@ func TestTheBinarySeparatesIntrospectionFromApprovalTraffic(t *testing.T) {
 	}
 	stillExhausted()
 
-	// Keep the flood running, and observe more real 429s before and after the controls.
-	// Stopping at the first refusal lets a shared account bucket refill and hides the bug.
 	controlTransport := &http.Transport{}
 	t.Cleanup(controlTransport.CloseIdleConnections)
 	control := &http.Client{Transport: controlTransport}

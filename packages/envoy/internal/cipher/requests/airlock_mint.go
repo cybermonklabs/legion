@@ -179,8 +179,6 @@ func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked gran
 	}
 	released = releasedName{name: g.name, secretType: served.Type(), gitHubValue: gitHubValueOf(served)}
 	if metadata.CheckMints && (m.AirlockPod == nil || !m.AirlockPod.HoldsValues(grantID)) {
-		// The listing the metadata read made, if it made one, is the mint's own, so this release
-		// lists the App's installations once.
 		request.Listed = metadata.Listed
 		released, err = m.mintForCheck(ctx, grantID, checked, released, request, scope, version, way)
 		return released, true, err

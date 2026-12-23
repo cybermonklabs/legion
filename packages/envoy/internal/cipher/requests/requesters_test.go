@@ -1,9 +1,3 @@
-// requesters_test.go drives a secret whose requesters tag names who may ask for it through the
-// request machine: what a refused session is told, what becomes of a live grant the list drops
-// the session from — by a retag, or by an account mapping that stops proving the pod's service
-// — what an approval of such a request records, even when another of its names would be refused
-// first, what a secret's own max-grant bounds its grants to, and what the list decides on its
-// own for a type whose rules make a service's pod wait for the secret's one person owner.
 package requests
 
 import (

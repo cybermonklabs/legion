@@ -1,14 +1,3 @@
-// packages/envoy/internal/cipher/proxy/anthropic_kind_test.go
-//
-// The anthropic kind behind the proxy, end to end in one process: a real requests.Machine whose
-// profiles file declares the kind as the spec writes it, two stored anthropic-federation secrets
-// behind it by their proxy tag, the production minter (secrets.AnthropicFederation) reading each
-// secret's Google identity token at a stand-in of IAM and trading it at a stand-in of Anthropic's
-// token exchange, and the rig's stand-in service answering as api.anthropic.com. Secret N is
-// narrowed by its one profile, which holds ANTHROPIC_ADMIN_HDO's three allow rows; secret K has no
-// profile, so only the kind's allow bounds it. What the rows read is what each layer did: the
-// policy's rules, the identity tokens IAM was asked for, the exchanges Anthropic was sent, what
-// reached the API and what the broker logged.
 package proxy
 
 import (
@@ -347,7 +336,6 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 				}
 			}
 
-			// The session's release reads the secret's metadata and mints nothing.
 			identities := k.iam.Requests()[askedBefore:]
 			exchanged := asked[len(exchangedBefore):]
 			if len(exchanged) != 1 || len(identities) != len(exchanged) {

@@ -1,10 +1,3 @@
-// dormant_approval_test.go holds what a person's approval owes a session whose box has gone. An
-// approval of a request the session's ended enrollment still holds grants onto that dormant row,
-// so the enrollment the session enrols on next adopts the grant rather than the session asking
-// again; an approval on a row whose lease has lapsed whilst no end is written against it yet
-// grants too, when the end the sweep is about to write would leave that row dormant; an approval
-// of a request on an enrollment ended for good is denied as it always was; and an approval that
-// races the adoption grants to the enrollment the request names now (dispatch://INFRA-1167).
 package requests
 
 import (

@@ -1,9 +1,3 @@
-// pod_person_test.go drives a person's pod of a role namespace (podperson), enrolled under its
-// login as the person its owner label named. An enrolled pod's calls prove its enrollment key
-// alone, never its login, so each decision here asks again whether the pod acts for its person:
-// while the roster group of its namespace lists them in a fresh read, it does, and from the call
-// after the roster drops them, or its read goes stale, it acts for no person, though it enrolled
-// before.
 package requests
 
 import (

@@ -1,19 +1,3 @@
-// restricted_approver_test.go holds the rule that a person Dispatch calls a restricted member is
-// no approver of a secret, nor of a service's machine login. The broker's approval page signs in
-// only its own domain and refuses such a person as a decider too; and the routes Dispatch relays
-// for its signed-in people, the pending list (PendingForApprover), the grant list
-// (GrantsForApprover), the revoke (RevokeByApprover) and the dismissal (Dismiss), show them no
-// secret request or grant as its approver and let them end or dismiss none, whichever arm would
-// make them its approver: a Google group that owns the secret and lists them, the secret's own
-// owner, or anyone, for a shared secret. What is theirs as a person stays theirs: their own machine
-// login, and the grants of the sessions that act for them, and nothing else a list holds; a
-// service's machine login is never theirs, even one that names them. While Dispatch cannot say
-// what kind of member a person is, the lists leave the approver rows off and the dismissal and the
-// decision are refused, while the revoke of the person a grant names as its approver goes ahead as
-// long as Dispatch does not answer at all, since a revoke only takes access away; every revoke
-// through a group or as anyone is refused then, whatever session holds the grant, and a revoke as
-// the session's operator asks nothing. Every such read ends before Dispatch stops waiting for the
-// route.
 package requests
 
 import (

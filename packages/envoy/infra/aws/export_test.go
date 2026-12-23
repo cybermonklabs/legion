@@ -10,17 +10,12 @@ func (args *WebhookListenerArgs) Validate() error {
 	return err
 }
 
-// RdsHostRegion is rdsHostRegion, which decides whether a bootstrap verifies its database server.
 var RdsHostRegion = rdsHostRegion
 
-// RegionCABundle is regionCABundle, the RDS roots of one region that a bootstrap writes.
 var RegionCABundle = regionCABundle
 
-// RdsGlobalBundle is the RDS CA bundle the components embed, which regionCABundle reads.
 var RdsGlobalBundle = rdsGlobalBundle
 
-// ClusterNameOf is clusterNameOf, the cluster name the no-running-task alarm's dimension takes.
 var ClusterNameOf = clusterNameOf
 
-// DispatchImageShape is dispatchImageShape, an image reference pinned by digest.
 var DispatchImageShape = dispatchImageShape

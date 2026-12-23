@@ -36,24 +36,14 @@ import (
 
 const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code"
 
-// userCodePattern is the shape of every user code the provider mints.
 var userCodePattern = regexp.MustCompile(`^[0-9A-Z]{4}-[0-9A-Z]{4}$`)
 
-// fixture is a provider on a fresh schema (dsn names it), mounted alone on an httptest.Server:
-// its device authorization endpoint at /device_authorization and its token endpoint at /token.
-// onRequest records each user code it is given and answers refuse (nil by default); the token
-// hooks record what they saw and answer before (nil by default).
 type fixture struct {
 	url      string
 	dsn      string
 	pool     *pgxpool.Pool
 	provider *oauth.Provider
-	// store is the store the provider runs on, for a test that sets what a deployment sets on it
-	// before the broker serves (SetSessionPairs).
-	store *oauthstore.Store
-	// enrolled is the enrollment service over pool, as cmd/cipherd builds it: the reuse revoke the
-	// store runs (oauthstore.Store.Reused) and each end of a sign-in or a credential cancel pending
-	// requests through the requests package's PendingEnder (enrollments).
+	store    *oauthstore.Store
 	enrolled *enroll.Service
 
 	mu        sync.Mutex
@@ -70,14 +60,11 @@ func newFixture(t *testing.T) *fixture {
 	return newFixtureWith(t, func(*oauth.Config) {})
 }
 
-// newFixtureWith is newFixture with adjust applied to the provider's Config.
 func newFixtureWith(t *testing.T, adjust func(*oauth.Config)) *fixture {
 	t.Helper()
 	return newFixtureOn(t, storetest.URL(t), adjust)
 }
 
-// newFixtureOn is newFixtureWith on the database dsn names rather than a fresh one, which is how a
-// test starts a second broker process beside a first.
 func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture {
 	t.Helper()
 	pool, err := testpool.NewPool(context.Background(), dsn)
@@ -142,8 +129,6 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 	return f
 }
 
-// post posts form to path with a DPoP proof signed by key for that path (none when key is nil),
-// and decodes the JSON answer.
 func (f *fixture) post(t *testing.T, path string, form url.Values, key *ecdsa.PrivateKey) (int, http.Header, map[string]any) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, f.url+path, strings.NewReader(form.Encode()))
@@ -166,13 +151,11 @@ func (f *fixture) post(t *testing.T, path string, form url.Values, key *ecdsa.Pr
 	return resp.StatusCode, resp.Header, body
 }
 
-// dpopProof is an RFC 9449 proof of key for a POST to htu.
 func dpopProof(t *testing.T, key *ecdsa.PrivateKey, htu string) string {
 	t.Helper()
 	return dpopProofAt(t, key, htu, time.Now())
 }
 
-// dpopProofAt is dpopProof issued at iat.
 func dpopProofAt(t *testing.T, key *ecdsa.PrivateKey, htu string, iat time.Time) string {
 	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key},
@@ -204,7 +187,6 @@ func thumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	return jkt
 }
 
-// authorize starts a device login bound to key, answering its device and user codes.
 func (f *fixture) authorize(t *testing.T, key *ecdsa.PrivateKey) (deviceCode, userCode string) {
 	t.Helper()
 	status, _, body := f.post(t, "/device_authorization", url.Values{
@@ -218,8 +200,6 @@ func (f *fixture) authorize(t *testing.T, key *ecdsa.PrivateKey) (deviceCode, us
 	return deviceCode, userCode
 }
 
-// poll asks the token endpoint for the device code's tokens with a proof of key. The poll's
-// last-checked time is cleared first, so a test's back-to-back polls are not slow_down.
 func (f *fixture) poll(t *testing.T, deviceCode string, key *ecdsa.PrivateKey) (int, map[string]any) {
 	t.Helper()
 	if _, err := f.pool.Exec(context.Background(), `update oauth_device_codes set request = request - 'last_checked'`); err != nil {
@@ -239,7 +219,6 @@ func (f *fixture) refresh(t *testing.T, refreshToken string, key *ecdsa.PrivateK
 	return status, body
 }
 
-// newCredential inserts a launcher credential for a session to name, as an approval mints one.
 func (f *fixture) newCredential(t *testing.T) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -250,8 +229,6 @@ func (f *fixture) newCredential(t *testing.T) string {
 	return id
 }
 
-// newSignInCredential inserts a Dispatch sign-in's launcher credential holding scopes, as an
-// approval mints one (its dispatch_scopes is written once, at the insert).
 func (f *fixture) newSignInCredential(t *testing.T, scopes []string) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -262,7 +239,6 @@ func (f *fixture) newSignInCredential(t *testing.T, scopes []string) string {
 	return id
 }
 
-// login runs a device login with key to its first token pair, answering its refresh token.
 func (f *fixture) login(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	deviceCode, userCode := f.authorize(t, key)
@@ -331,7 +307,6 @@ func TestDeviceAuthorizationOmitsTheCompleteURI(t *testing.T) {
 	}
 }
 
-// A request onRequest refuses is answered with its broker code and stores no device code.
 // If this test fails because it is brittle, delete it.
 func TestARefusedDeviceRequestStoresNothing(t *testing.T) {
 	t.Parallel()
@@ -401,9 +376,6 @@ func TestTheTokenEndpointWaitsUntilTheCodeIsApproved(t *testing.T) {
 	}
 }
 
-// TestAPollThatReadThePendingCodeBeforeTheApprovalKeepsTheApproval: the library records a pending
-// poll's time by writing back the device code it read. That write landing after an approval
-// committed leaves the approval in place, so the next poll is issued its tokens.
 func TestAPollThatReadThePendingCodeBeforeTheApprovalKeepsTheApproval(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -431,9 +403,6 @@ func TestAPollThatReadThePendingCodeBeforeTheApprovalKeepsTheApproval(t *testing
 	}
 }
 
-// TestATokenRequestsDPoPSkewIsTheBrokersProofSkew: the token endpoint accepts a proof from a
-// clock as far off as BROKER_PROOF_SKEW_SECONDS allows every other broker proof, not the library's
-// ten seconds, and refuses one past it.
 // If this test fails because it is brittle, delete it.
 func TestATokenRequestsDPoPSkewIsTheBrokersProofSkew(t *testing.T) {
 	t.Parallel()
@@ -538,8 +507,6 @@ func TestARefreshRotatesAndTheOldTokenIsRefusedAfterItsGrace(t *testing.T) {
 	}
 }
 
-// shiftGrace moves every rotated token's grace earlier by elapsed, as if elapsed had passed since
-// its rotation.
 func (f *fixture) shiftGrace(t *testing.T, elapsed time.Duration) {
 	t.Helper()
 	if _, err := f.pool.Exec(context.Background(), `update oauth_refresh_tokens set grace_until = grace_until - make_interval(secs => $1) where grace_until is not null`, elapsed.Seconds()); err != nil {
@@ -547,9 +514,6 @@ func (f *fixture) shiftGrace(t *testing.T, elapsed time.Duration) {
 	}
 }
 
-// TestALostRefreshAnswerRetriedTwoMinutesLaterKeepsTheLogin: a rotated token stays redeemable for
-// five minutes, so a helper whose answer was lost and whose retries back off past a minute still
-// keeps its login, and the token it is answered refreshes on.
 func TestALostRefreshAnswerRetriedTwoMinutesLaterKeepsTheLogin(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -573,9 +537,6 @@ func TestALostRefreshAnswerRetriedTwoMinutesLaterKeepsTheLogin(t *testing.T) {
 	}
 }
 
-// TestTwoRedemptionsWithinTheGraceLeaveOneBranch: redeeming a rotated token again within its
-// grace ends the tokens its earlier redemption issued, so the family never forks into two live
-// branches; the earlier branch's token, presented afterwards, is a reuse.
 func TestTwoRedemptionsWithinTheGraceLeaveOneBranch(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -624,8 +585,6 @@ func TestReusingARotatedTokenEndsTheLogin(t *testing.T) {
 	}
 }
 
-// TestReusingARotatedTokenEndsTheLoginAfterASweep: a family whose newest token is live keeps its
-// rotated rows through a sweep, so a replay is still found and still revokes the family.
 func TestReusingARotatedTokenEndsTheLoginAfterASweep(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -668,9 +627,6 @@ func TestBeforeCanRefuse(t *testing.T) {
 	}
 }
 
-// TestABeforeFailureIsAServerError: only ErrLoginEnded refuses invalid_grant, which a client
-// takes as the login's end; any other Before error (a lost database connection) is a 500
-// server_error the client retries, and the refresh token stays redeemable.
 func TestABeforeFailureIsAServerError(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -689,8 +645,6 @@ func TestABeforeFailureIsAServerError(t *testing.T) {
 	}
 }
 
-// TestNewRefusesAConfigurationItCouldNotServe: every lifetime and the proof skew must be
-// positive, and an issuer named must be named whole. Ring key validation belongs to the store.
 // If this test fails because it is brittle, delete it.
 func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 	t.Parallel()

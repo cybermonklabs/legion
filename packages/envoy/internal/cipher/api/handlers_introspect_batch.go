@@ -85,7 +85,6 @@ func readIntrospectionBatchBody(w http.ResponseWriter, r *http.Request, body *in
 	r.Body = http.MaxBytesReader(w, r.Body, oauthwire.MaxIntrospectionBatchBytes)
 	read, err := decodeIntrospectionBatchBody(json.NewDecoder(r.Body))
 	if err != nil {
-		// Do not let HTTP/1 drain the unread remainder after an early over-count refusal.
 		w.Header().Set("Connection", "close")
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "body must be one JSON object with a tokens array of at most 50000 strings and at most 33554432 bytes")
 		return false

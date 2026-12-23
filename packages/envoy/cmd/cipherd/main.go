@@ -374,8 +374,6 @@ func main() {
 		approveSettings = approve.settings(cfg.AirlockProxyURL, airlockCA.ReleaseRoots)
 	}
 	enr.Sessions = oauthStore
-	// Secret makes the issuer key ring's first key on a database that has none, and the provider is
-	// given no key: each request reads the ring's committed signer itself (oauthstore.Store.PinIssuer).
 	secretCtx, cancelSecret := context.WithTimeout(serving, oauthSecretReadTimeout(cfg))
 	_, err = oauthStore.Secret(secretCtx)
 	cancelSecret()
@@ -421,22 +419,17 @@ func main() {
 		}
 		slog.Info("session handovers", "state", "on", "sessions", strings.Join(sessions, " "))
 	}
-	// The clock an introspection answer's valid_for is counted on: the system's, or the local
-	// stack's, moved by BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE (introspectionClock), which
-	// refuseAirlockTestSettingsInProduction refused above on a production start.
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,
 		AccessLifetime:  time.Duration(cfg.AccessTokenSeconds) * time.Second,
 		RefreshLifetime: credentialLifetime, VerificationURL: cfg.MachineLoginURL,
-		ProofSkew:      time.Duration(cfg.ProofSkewSeconds) * time.Second,
-		Exchange:       exchangeConfig,
-		Airlock:        resultAirlock(cfg, fileRules, entryDigest, airlockCA),
-		Approve:        approveSettings,
-		DispatchSignIn: cfg.DispatchSignIn,
-		// The local stack's clock ahead of its holders' (introspectionNow above), nil for the
-		// system's.
+		ProofSkew:        time.Duration(cfg.ProofSkewSeconds) * time.Second,
+		Exchange:         exchangeConfig,
+		Airlock:          resultAirlock(cfg, fileRules, entryDigest, airlockCA),
+		Approve:          approveSettings,
+		DispatchSignIn:   cfg.DispatchSignIn,
 		IntrospectionNow: introspectionNow,
 	}, oauthStore)
 	fatal(err)
@@ -544,22 +537,16 @@ func main() {
 			Grants: oauthStore.ResultGrants(), EntryDigest: entryDigest,
 		})
 		proxyServer = proxy.New(proxy.Options{
-			Grants:  reqMachine,
-			Hold:    holdGate,
-			DPoPKey: podKey,
-			CA:      airlockCA,
-			Idle:    time.Duration(cfg.AirlockIdleSeconds) * time.Second,
-			Log:     slog.Default(),
-			Answers: answers,
-			// broker_airlock_value_entries, the grants whose real values the proxy holds on
-			// this pod, on the registry the metrics port serves.
-			ValueEntries: proxy.NewValueEntries(registry),
-			// broker_airlock_carried_calls and broker_airlock_carried_grants, the calls the proxy
-			// carries on this pod and the grants they depend on, each read once per watch interval.
-			CarriedCalls:  proxy.NewCarriedCalls(registry),
-			CarriedGrants: proxy.NewCarriedGrants(registry),
-			// broker_airlock_github_calls_total, the calls the proxy forwards to the GitHub API host
-			// by installation, profile and repeat status: this pod's one registration of it.
+			Grants:           reqMachine,
+			Hold:             holdGate,
+			DPoPKey:          podKey,
+			CA:               airlockCA,
+			Idle:             time.Duration(cfg.AirlockIdleSeconds) * time.Second,
+			Log:              slog.Default(),
+			Answers:          answers,
+			ValueEntries:     proxy.NewValueEntries(registry),
+			CarriedCalls:     proxy.NewCarriedCalls(registry),
+			CarriedGrants:    proxy.NewCarriedGrants(registry),
 			GitHubCalls:      proxy.NewGitHubCalls(registry),
 			ClusterRanges:    cfg.AirlockClusterRanges,
 			PrivateUpstreams: proxyDestinations(cfg.ProxyPrivateUpstreams),
@@ -573,9 +560,6 @@ func main() {
 			GitHubAPIHost:    cfg.AirlockTestGitHubAPIHost,
 		})
 		airlockProxy.Store(proxyServer)
-		// A session's release on this pod hands the proxy here the value it minted for a check
-		// that must mint, as the grant's first value generation on this pod, rather than giving
-		// it back; the API serves no release before this is set.
 		reqMachine.AirlockPod = proxyServer
 	}
 	var edgeServer *http.Server
@@ -1353,9 +1337,6 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // decisions, revokes and lists and its chain check ask who is a member of a group.
 func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Current, secretStore secretstore.Store, replay func(context.Context, string, time.Time) (bool, error), ca *proxy.Authority, retry *secrets.Retry, kms *secrets.KMS, dispatch *judge.Dispatch, groupReader record.Directory) *requests.Machine {
 	githubApp := newGitHubApp(cfg, retry, kms)
-	// The installations listing every GitHub App release behind the airlock reads its slots from
-	// (secrets.GitHubApp.Metadata, MetadataKMS), one for the process, held ten minutes and read again
-	// at a release that names an account it does not show.
 	githubApp.Listings = &secrets.InstallationListings{}
 	slackLogin := &secrets.SlackLogin{Retry: retry}
 	if st != nil {
@@ -1365,8 +1346,6 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		slackLogin.Sealer = (&kmssign.Client{}).Sealer(cfg.SlackChainKMSKey)
 	}
 	sourcePrefix, secondSourcePrefix := cfg.Secrets.SourcePrefixes()
-	// Each type's metadata reader comes from the same minter: what a session's release of a name
-	// behind the airlock reads in place of a mint.
 	minters := typeMinters(
 		githubApp,
 		secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},

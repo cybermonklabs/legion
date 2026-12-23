@@ -1,6 +1,3 @@
-// resultstoken_test.go drives the verifier with the token a result entry of the broker mints (a
-// results token): which verifier serves one, the caller it answers, and each other shape of the
-// token it refuses. The signer and the rig are brokertoken_test.go's.
 package ciphertoken_test
 
 import (

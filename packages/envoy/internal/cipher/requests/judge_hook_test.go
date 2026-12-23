@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/judge_hook_test.go
-// The two seams the broker's model judge reaches the request machine through, against the real
-// database: Machine.Judge, the hook Create hands a request it has just written pending, and
-// Machine.JudgePolicy, the policy question a run asks again before it decides.
 package requests
 
 import (

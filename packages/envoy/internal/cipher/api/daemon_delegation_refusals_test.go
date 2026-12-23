@@ -112,8 +112,6 @@ func delegationEvidence(t *testing.T, r *ciphertest.Rig, session string) string 
 	return evidence
 }
 
-// delegationRefusalLines is each line capture holds after its first seen that carries the
-// registered-session delegation refusal line's fields, an actor and a subject, with its message.
 func delegationRefusalLines(capture *logtest.Recorder, seen int) []map[string]any {
 	var lines []map[string]any
 	for _, record := range capture.Records()[seen:] {
@@ -197,11 +195,6 @@ func TestDaemonDelegationRefusals(t *testing.T) {
 		refuse(t, ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken), f.Daemon.Key,
 			"DELEGATION_ACTOR_NOT_A_DAEMON", "unverified", "daemon")
 	})
-	// A daemon token whose stored service claim is a number, a form the broker never writes it in,
-	// is no daemon's: the actor's claims are read through the one reader, which refuses it, rather
-	// than by key, which would read the number as no service and admit the token.
-	// Control: read every actor's service by a type assertion on its claims map, as the grant and
-	// the registered-session handler both did before; the trade is admitted.
 	t.Run("malformed_actor_claim", func(t *testing.T) {
 		delegationExec(t, f.Broker, `update oauth_access_tokens set request = jsonb_set(request, '{session,extra,service}', '7')
 			where request #>> '{session,extra,session}' = $1`, ciphertest.DelegationDaemonSession)
@@ -670,12 +663,6 @@ func TestDaemonDelegationRegistrationChangesBeforeLock(t *testing.T) {
 	assertDaemonDelegationIdentity(t, f, changed, response, time.Now())
 }
 
-// TestDaemonDelegationRegistrationIssuerChangesBeforeLock: issuance compares the issuer of the
-// registration it locks with the one the delegation's checks admitted, as it compares the
-// account. A registration of the same account's pod by a token of the second cluster, written
-// while the delegation waits on the subject's project, is refused 503 temporarily_unavailable
-// with no token, and the next trade is refused DELEGATION_SUBJECT_ISSUER_NOT_NAMED, since the
-// account's entry names the first cluster alone.
 // If this test fails because it is brittle, delete it.
 func TestDaemonDelegationRegistrationIssuerChangesBeforeLock(t *testing.T) {
 	t.Parallel()

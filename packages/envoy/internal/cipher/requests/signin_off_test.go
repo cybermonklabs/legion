@@ -1,8 +1,3 @@
-// signin_off_test.go drives a request machine whose broker signs nobody in (BROKER_SIGNIN=off,
-// Machine.SignInOff): a name whose answer would be a person's approval is denied the moment it
-// is asked for, by name and naming the setting, because nobody could ever approve it, every name
-// the policy grants at once is granted as on any broker, and the sweep denies what a run with
-// sign-in on left pending, under the committed policy head alone and recording its revision.
 package requests
 
 import (

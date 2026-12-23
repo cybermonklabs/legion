@@ -196,12 +196,6 @@ func TestEachAdapterNormalizesItsPrincipal(t *testing.T) {
 		t.Errorf("a page request with no live sign-in normalizes to %#v, want unauthenticated and no person", got)
 	}
 
-	// sessionAuth's caller as the server proves it: proof.Verifier checks a real proof's
-	// signature, method and URL against the enrollment row its Lookup reads (in the broker,
-	// enroll.Service.Lookup, the one read), and sessionCaller normalizes that row under the
-	// settings the broker booted with (requests.Machine.ProvedSession) and reads nothing more. The
-	// pod acts for its operator while BROKER_POD_OPERATORS maps its account to them, and asks as
-	// the service BROKER_SERVICES binds that account to.
 	t.Run("sessionAuth through a real proof", func(t *testing.T) {
 		const publicURL, path = "https://broker.example", "/v1/enrollments/self"
 		key, err := proof.NewKey()

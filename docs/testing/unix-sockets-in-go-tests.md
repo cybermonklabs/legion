@@ -19,9 +19,7 @@ With a long test name and a socket under it, or under a directory made from it (
   `Without` and `WithoutAccepting` choose paths that omit characters their tools cannot take.
   [A test names its temporary paths as its tool reads them](a-test-names-its-temporary-paths-as-its-tool-reads-them.md) describes when to use them.
 
-- Two kinds of site keep a directory of their own on purpose.
-  `packages/daemon/internal/shim/socketpath_test.go`'s `roleTempDir` builds a deliberately long one, as long as the `TMPDIR` a Legion role is told, so that its test proves sockets still bind where a role runs;
-  a short directory would take the proof away.
+- One kind of site keeps a directory of its own on purpose.
   The once-per-binary directories a package's `TestMain` owns (the build directories of `internal/daemon`, `internal/stream` and `internal/runtime/tmux`, the jj configuration directory of `cmd/legion/main_test.go` and the home of `internal/workspace/workspace_test.go` in the daemon module;
   the sign-in secret directory of `internal/cipher/config`, the overlay directory of the exec rows' hooked `agent-secrets` build in `cmd/cipher` (`exec_wait_test.go`), the certificate directory of `infra/seed/main_test.go`, the counted build directory of `internal/dispatch/pmdoc/counted_work_test.go` and the untouched initdb data directory of `internal/cipher/store/storetest/main_test.go` in the envoy module) bind no socket, so they need no byte budget, and no `*testing.T` outlives them, so they keep `os.MkdirTemp("", …)` and a removal in that `TestMain`.
   A once-per-binary directory that does bind a socket comes from `testtmp.Place`, as above.

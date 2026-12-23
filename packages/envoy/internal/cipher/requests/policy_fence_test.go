@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/policy_fence_test.go
-// Each decision, reuse and release commits only under the committed policy head: every fenced
-// transaction reads the head for share before it decides or writes, and holds the operation to the
-// one set it captured at its start (fence). These rows run two policy.Current values, two replicas
-// of one broker, over one Postgres and one store: the one a row drives, behind the head, and the
-// other, whose loads commit each change the row makes to the store.
 package requests
 
 import (

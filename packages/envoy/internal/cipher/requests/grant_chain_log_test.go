@@ -1,14 +1,3 @@
-// grant_chain_log_test.go holds the operator's line for each release that finds a grant's approval
-// chain fails (GrantChainInvalidMessage): the session's release (at=values), the airlock proxy's
-// read (at=airlock) and Create's reuse of a live grant (at=reuse), each written once per failed
-// chain with the grant, its record, the enrollment, the place and the reason, and none for a
-// chain that verifies or a database that failed. It also holds reuse's order: newest grant
-// first, a grant whose chain fails passed over for the next.
-//
-// A grant whose chain fails is made as a broker of another BROKER_PUBLIC_URL that shares the
-// database makes one: m.Audience is set to anotherBroker around the Create and the ApplyDecision,
-// while m.Chain, which newFixture built for testAudience, still verifies for this broker, so the
-// record's request object fails here with "aud does not match", as a moved session's grant does.
 package requests
 
 import (

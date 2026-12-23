@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/slack_test.go
-//
-// #t-d-12's proxy half (dispatch://INFRA-3862): a private project's grant of the Legion Slack bot
-// token spends it only on POST /api/chat.postMessage, carrying channel, thread_ts and text, to a
-// channel its project's owner named (slackPostAllowed). The first test drives every request shape
-// through the rig's fake grants, and the three ways a list comes back empty through the real
-// request machine; the three after it put that machine behind the proxy, on a store and a stand-in
-// Dispatch of their own, so what they read is what the broker answers once an owner changes the
-// list, a person loses the project, or a project the session names turns private.
 package proxy
 
 import (

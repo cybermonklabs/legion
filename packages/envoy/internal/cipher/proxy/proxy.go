@@ -1,24 +1,3 @@
-// Package proxy is the broker's proxy port: the airlock itself. A command the broker
-// released a name behind the airlock to holds a placeholder where the secret would be and
-// points its HTTPS_PROXY here; this port holds the real value and puts it into each request the
-// rules allow, as that request leaves.
-//
-// One connection is one live grant. The proxy's password is a placeholder of that grant
-// (requests.Machine.AirlockConnection), and the connection may carry every airlock name the
-// grant holds that its operator has not withheld. A CONNECT to a host one of those names is
-// bound to is answered with a certificate this proxy's own authority signs, so each request on
-// it is read: the decision and the swap are internal/cipher/proxyrules's Decide and Rewrite, which
-// a Lean model is proved against and a differential fuzz test ties to. Two checks outside the
-// model only refuse: before rewriting, the proxy holds an App's JSON Web Token to GET and HEAD
-// under /app on the GitHub API host; after rewriting, it holds a Limited name to posts to its
-// private project's Slack channels (slack.go). A CONNECT to any other host is a plain tunnel:
-// the proxy opens no TLS, reads nothing, and copies bytes.
-//
-// What this package adds to those two functions is everything around them: who the connection
-// is (the grant), where it may dial (address.go), what the request looks like as a
-// proxyrules.Request, which (name, slot) pair of a grant one request is handled for, where the
-// real values come from, how long they are held and what ends them, and the line each call to a
-// bound host logs.
 package proxy
 
 import (

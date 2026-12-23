@@ -34,8 +34,6 @@ func newStore(t *testing.T) (*oauthstore.Store, *pgxpool.Pool) {
 	return oauthstore.New(pool), pool
 }
 
-// newCredential inserts a live launcher credential and answers its id, which every token session
-// names.
 func newCredential(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -46,8 +44,6 @@ func newCredential(t *testing.T, pool *pgxpool.Pool) string {
 	return id
 }
 
-// tokenRequest is a token session for requestID carrying credentialID ("" for none) in its
-// session's extra claims, its tokens expiring in an hour.
 func tokenRequest(t *testing.T, s *oauthstore.Store, requestID, credentialID string) *oauth2.Request {
 	t.Helper()
 	client, err := s.GetClient(context.Background(), oauthwire.ClientID)
@@ -68,9 +64,6 @@ func tokenRequest(t *testing.T, s *oauthstore.Store, requestID, credentialID str
 	return request
 }
 
-// TestATokenSessionMustNameItsCredential: a token is issued only after an approval, which names
-// the credential, so a session naming none (or not as a string) is refused rather than stored
-// with no credential a revoke could end it by.
 func TestATokenSessionMustNameItsCredential(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
@@ -87,8 +80,6 @@ func TestATokenSessionMustNameItsCredential(t *testing.T) {
 	}
 }
 
-// TestReadingIntoAnotherSessionTypeIsRefused: the store keeps *oauth2.DefaultSession sessions, so
-// a read into any other session type is an error, never a silent partial decode.
 func TestReadingIntoAnotherSessionTypeIsRefused(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -100,7 +91,6 @@ func TestReadingIntoAnotherSessionTypeIsRefused(t *testing.T) {
 	}
 }
 
-// otherSession is an oauth2.Session that is not an *oauth2.DefaultSession.
 type otherSession struct{ oauth2.DefaultSession }
 
 func TestDeviceCodeRoundTripsAndIsFoundByUserCode(t *testing.T) {
@@ -208,9 +198,6 @@ func TestARotatedRefreshTokenIsRedeemableOnlyWithinItsGrace(t *testing.T) {
 	}
 }
 
-// TestRevokeRefreshTokenEndsTheWholeFamily: the library revokes a family on a reuse, and on a
-// revocation request presenting one of its refresh tokens, so the store ends the family's tokens
-// and hands its credential to Reused, in that caller's transaction.
 func TestRevokeRefreshTokenEndsTheWholeFamily(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -299,10 +286,6 @@ func TestEndCredentialEndsItsTokensAndNoOthers(t *testing.T) {
 	}
 }
 
-// TestARowNamingAnUnregisteredClientIsNotNotFound: a stored token whose row names a client the
-// provider does not register is a row the store cannot decode, not a token it does not have. The
-// library reads oauth2.ErrNotFound from a token read as "no such token", so the error must not
-// carry it, or an introspection would answer a token it failed to read as simply not live.
 func TestARowNamingAnUnregisteredClientIsNotNotFound(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -319,9 +302,6 @@ func TestARowNamingAnUnregisteredClientIsNotNotFound(t *testing.T) {
 	}
 }
 
-// liveTokenRows stores n live access-token rows naming credential, access-1 to access-n, each
-// holding request-1 to request-n: one stored token's row, the seed's, copied in one statement under
-// a signature and a request id of its own.
 func liveTokenRows(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool, credential string, n int) {
 	t.Helper()
 	ctx := context.Background()
@@ -337,25 +317,12 @@ func liveTokenRows(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool, creden
 	}
 }
 
-// batchPosition is one position of a GetAccessTokenSessions call and what it must answer: the
-// request its row holds ("" for none), the sentinel its error wraps (nil for none), or, for a row
-// the store cannot decode, a phrase of that row's own error.
 type batchPosition struct {
 	signature, request string
 	err                error
 	decode             string
 }
 
-// TestEveryPositionOfABatchReadAnswersItsOwnRowInInputOrder: GetAccessTokenSessions decodes its
-// rows on min(GOMAXPROCS, 8) goroutines, and each position still answers its own signature. The
-// call names 300 live tokens, the last stored first, then every third of them again in the other
-// order, among signatures no row holds, an inactive row, a row naming a client the provider does
-// not register and a row that does not decode, and the last three once more at the end. Each
-// position answers its own row's request, decoded into a request and a session no other position
-// holds, or its own error.
-//
-// Control: a read that hands each decoded row to the position of its arrival, not the position
-// its row names, fails here, since the signatures no row holds move every later row.
 func TestEveryPositionOfABatchReadAnswersItsOwnRowInInputOrder(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -444,16 +411,6 @@ func TestEveryPositionOfABatchReadAnswersItsOwnRowInInputOrder(t *testing.T) {
 	}
 }
 
-// TestADecodeThatPanicsIsItsOwnPositionsError: GetAccessTokenSessions decodes on goroutines of its
-// own, where no HTTP server recovers a panic, so a decode that panics must end its own position
-// and nothing else. The session factory hands the first row it is called for a nil
-// *ExchangeSession, whose decode panics in hydrate, which fills the session's DefaultSession. A
-// session type of the test's own whose UnmarshalJSON panicked would never be decoded: hydrate
-// refuses every session type but the two the store writes, with an error
-// (TestReadingIntoAnotherSessionTypeIsRefused). One position answers an error naming the panic,
-// with no request; every other position answers its own row; and the test binary lives on.
-//
-// Control: the decode without its recover ends the test binary with the panic.
 func TestADecodeThatPanicsIsItsOwnPositionsError(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -463,7 +420,7 @@ func TestADecodeThatPanicsIsItsOwnPositionsError(t *testing.T) {
 	for i := range signatures {
 		signatures[i] = fmt.Sprintf("access-%d", i+1)
 	}
-	// newSession is called on the reading goroutine alone, once a row.
+
 	made := 0
 	newSession := func() oauth2.Session {
 		made++
@@ -493,11 +450,6 @@ func TestADecodeThatPanicsIsItsOwnPositionsError(t *testing.T) {
 		t.Fatal("no position answers the panic of its row's decode")
 	}
 }
-
-// TestLockCredentialHoldsOnlyALiveCredential: a live credential is locked in the caller's
-// transaction, so another transaction's lock of the same row cannot be had until it ends; a
-// revoked, a lapsed and an unknown credential are ErrCredentialEnded; and outside a transaction,
-// where the lock would end with its statement, it refuses.
 func TestLockCredentialHoldsOnlyALiveCredential(t *testing.T) {
 	ctx := context.Background()
 	_, pool := newStore(t)
@@ -555,14 +507,6 @@ func TestADPoPProofIsUsedOnce(t *testing.T) {
 	}
 }
 
-// A DPoP proof the replay table cannot hold is ErrUnstorableText and records nothing: a jti holding
-// a control character (PostgreSQL stores no U+0000 in text), and a jti and htu longer together than
-// the store's bound of 2,048 bytes (the primary key's btree takes no tuple over 2,704). A key of
-// exactly 2,048 bytes is recorded. The htu is random text (rand.Text), which PostgreSQL cannot
-// compress inside the index row.
-//
-// Controls in store.go: each arm of the guard dropped (the NUL fails the insert with SQLSTATE
-// 22021, and the long key with SQLSTATE 54000, neither ErrUnstorableText).
 func TestADPoPProofTheTableCannotHoldIsRefusedBeforeTheWrite(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -611,8 +555,6 @@ func TestADPoPNonceIsValidUntilItExpires(t *testing.T) {
 	}
 }
 
-// TestSweepDeletesOnlySpentState pins each of Sweep's rules against a row it must delete and one
-// it must keep.
 func TestSweepDeletesOnlySpentState(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -658,8 +600,6 @@ func TestSweepDeletesOnlySpentState(t *testing.T) {
 	}
 }
 
-// TestSweepDeletesABacklogOfSeveralBatches: a backlog of several batches, within the per-call cap,
-// is all deleted in one Sweep, and a live family survives it.
 func TestSweepDeletesABacklogOfSeveralBatches(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -688,9 +628,6 @@ func TestSweepDeletesABacklogOfSeveralBatches(t *testing.T) {
 	}
 }
 
-// TestSweepWorkIsBoundedPerCall: one Sweep runs at most sweepMaxBatches batches of each kind and
-// leaves the rest to the next; a refresh token family larger than a batch is deleted row by row
-// over several Sweeps, and a live family is never touched.
 func TestSweepWorkIsBoundedPerCall(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -726,10 +663,6 @@ func TestSweepWorkIsBoundedPerCall(t *testing.T) {
 	}
 }
 
-// TestSweepExaminesALiveFamilyOncePerPass: the refresh sweep walks the table with a cursor, so a
-// tick examines rows the last tick did not, a live family's rows are read once per pass over the
-// table rather than every tick, and a family that dies after the cursor passed its rows loses
-// them on the next pass.
 func TestSweepExaminesALiveFamilyOncePerPass(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -780,12 +713,6 @@ func TestAuthorizeCodeSessionsAreRefused(t *testing.T) {
 	}
 }
 
-// TestTheExchangeClientIsConfidentialAndNarrow: the library refuses a public client at the
-// token-exchange grant, so that client must never read as public; it may present exactly the
-// registered subject kinds, ask for an access token or the proxy placeholder and nothing else,
-// and present the machine's Google identity token or a daemon's broker access token as actor.
-// The handlers enforce the allowed subject/actor pairs. Only it may exchange a machine login's
-// token, and external authorization decides delegation where the subject has no may_act.
 // If this test fails because it is brittle, delete it.
 func TestTheExchangeClientIsConfidentialAndNarrow(t *testing.T) {
 	ctx := context.Background()
@@ -852,8 +779,6 @@ func TestTheExchangeClientIsConfidentialAndNarrow(t *testing.T) {
 	}
 }
 
-// A transaction the caller passes with WithTx spans the store's writes, and the library's own
-// BeginTX/Commit inside it neither nests a transaction nor commits the caller's.
 func TestBeginTXJoinsTheCallersTransaction(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)

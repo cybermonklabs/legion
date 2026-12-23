@@ -1,15 +1,3 @@
-// packages/envoy/internal/cipher/proxy/grant_read_bound_test.go
-//
-// The bound on the airlock's grant reads, the line a read that did not happen writes, and how its
-// answer is counted. A read whose caller went away first (context.Canceled) writes the proxy's
-// caller-ended line at INFO and no ERROR, and its answer is counted cancelled, since that is the
-// caller's leaving and no failure of the broker's; a read that outlasts its bound (grantReads,
-// wire.ReleaseDeadline) writes the ERROR line and is answered 503, counted failed. Each row
-// stalls one read until its context ends, as a store that does not answer does: a grant read of a
-// proxied request (serveBound), the hold check of a CONNECT (serveProxy), the reads and the hold
-// check of a watch read for carried calls (readCarried, carryHold), and the read of a leftover
-// placeholder's grant (placeholderGrant). Every row's proxy writes through a logger and counts on
-// a registry of its own, so the rows run in parallel.
 package proxy
 
 import (

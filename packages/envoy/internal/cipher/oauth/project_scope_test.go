@@ -14,42 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// TestEveryProjectScopeIsWrittenAsItsOwnWordAndNoOtherIsWritten holds writeProjectScope, the one
-// switch decide writes a token's project scope through, to one word per value of
-// exchange.ProjectScope, and one narrowed word per value a trade may narrow for a trade that asked
-// for the scope read. Each known value writes its word and its list of projects, the one project
-// under the legacy claim only for a named token that is not narrowed, the run only for a results
-// token, the OAuth scope read only for the none scope and for every narrowed trade, person beside
-// read only for a narrowed person token that names its person, and results only for the results
-// scope; each session starts holding projects and a run from an earlier decision, so a scope that
-// names none is seen to drop them. A value the switch does not know, the zero value and one past
-// the last included, is a server error that names the value, whether the trade asked for read or
-// not, and so are a run beside any scope but results and a results decision with no run; a results
-// decision whose trade asked for read is refused invalid_scope, since no results token is
-// narrowed. After each refusal the session is left as it was: no project scope, no projects, no
-// run and no scope granted. No path through decide can hand it an unknown value or a misplaced
-// run today (ExchangeConfig.Policy is a concrete *exchange.Set, every decision of which sets one
-// of the four values, and a run exactly beside results), so this test is the only thing that
-// reaches those refusals, and it is what stops one from falling back to the person scope as the
-// switch did before the none scope existed.
-// exchange.ProjectScope, and one narrowed word per value but the public one for a trade that
-// asked for the scope read. Each known value writes its word and its list of projects, the one
-// project under the legacy claim only for a named token that is not narrowed, the OAuth scope
-// read only for the none scope and for every narrowed trade, and person beside read only for a
-// narrowed person token that names its person: a public token, a job's, writes its whole list and
-// none of the other three. Each session starts holding projects from an earlier decision, so a
-// scope that names none is seen to drop them. A named token whose claims carry LegionStatus, a
-// Legion daemon's own, is written as every named token is and is granted the OAuth scope
-// legion-status alone, and narrowed it is granted read alone. A value the switch does not know,
-// the zero value and one past the last included, is a server error that names the value, and the
-// session is left as it was: no project scope, no projects and no scope granted, whether the
-// trade asked for read or not; so is a narrowed trade of the public scope, which has no narrowed
-// word and which decide refuses before it comes this far. No path through decide can hand it such
-// a value today (every identity provider's decision and exchange.Set.Machine set one of the
-// four), so this test is the only thing that reaches the refusal, and it is what stops it from
-// falling back to the person scope as the switch did before the none scope existed.
-// LegionStatus beside any scope but named, the unset one included, is a server error that names
-// legion-status and the scope, and it too writes and grants nothing.
 // If this test fails because it is brittle, delete it.
 func TestEveryProjectScopeIsWrittenAsItsOwnWordAndNoOtherIsWritten(t *testing.T) {
 	t.Parallel()
@@ -60,15 +24,13 @@ func TestEveryProjectScopeIsWrittenAsItsOwnWordAndNoOtherIsWritten(t *testing.T)
 		RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
 	}
 	for _, c := range []struct {
-		name         string
-		scope        exchange.ProjectScope
-		legionStatus bool
-		read         bool
-		person       string
-		projects     []string
-		word         string
-		// stored is the projects claim as stored (oauthwire.JoinProjects), and legacy the legacy
-		// project claim, empty for absent.
+		name           string
+		scope          exchange.ProjectScope
+		legionStatus   bool
+		read           bool
+		person         string
+		projects       []string
+		word           string
 		stored, legacy string
 		run            *oauthwire.CIRun
 		granted        []string

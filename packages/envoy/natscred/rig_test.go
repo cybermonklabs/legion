@@ -142,7 +142,6 @@ func thumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	return base64.RawURLEncoding.EncodeToString(sum)
 }
 
-// liveFor's answer holds for oauthwire.MaxValidFor from its send.
 func liveFor(jkt string, tokens func(string) bool) func(context.Context, string) (oauthwire.Introspection, error) {
 	return func(_ context.Context, token string) (oauthwire.Introspection, error) {
 		if !tokens(token) {

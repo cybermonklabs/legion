@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/proxy/scope_token_test.go
-// The proxy in front of grants of one GitHub scope: two agent sessions' grants of one value-token
-// profile for one target, read through the profile rig's real requests.Machine, whose github-app
-// minter mints at the GitHub stand-in. The broker holds one token for the scope and serves every
-// release of it from that token, while each grant's read at the proxy is still a release of its
-// own, with every check a release makes.
 package proxy
 
 import (

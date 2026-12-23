@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/policy_age_test.go
-// Approvals and releases need the committed head's shared full-validation observation, of the
-// head's revision and younger than PolicyAgeLimit by the machine's clock. Create and denials are
-// exempt from that bound alone. Every row runs the machine and its policy on one fake clock
-// (clocktest.Fake, through policy.NewCurrentOn), as cmd/cipherd gives both one clock, so an age
-// is exactly what the row moves the clock by.
 package requests
 
 import (

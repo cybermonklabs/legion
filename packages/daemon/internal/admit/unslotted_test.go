@@ -22,32 +22,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A root waiting for its slot that a person or an outside session moves to a status only a running
-// tree has (in_progress, testing, needs_review, retro) leaves the line, and no slot would ever reach
-// it again. It leaves the workflow as a parked root does: its phase is done and its tree
-// lingers, and Legion starts nothing for it, so a slot that frees later goes elsewhere and never
-// starts a second copy of someone else's work. The controller is told nothing: its skill re-admits
-// nothing for such a root, and it reads the root from the state, at phase done beside a status only
-// a running tree has (#4065). Set back to todo with the label, it is queued again and takes the
-// next slot. A root a hand-over carried into a phase past admitted waits in the line the same way,
-// and leaves it the same way. A root whose key an operator's tree holds leaves the same way but
-// lingers no tree, since the tree under its key is the operator's (workflow's leave,
-// leaveUnderOperator): its phase is done with no linger, the controller is told nothing either, and
-// a todo with the label admits it again. With a slot free it then waits while the operator's tree
-// is open (treelifecycle.ErrAuthorityHeld), and no architect starts.
 func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, actor, status string
 		phase               phase.Phase
-		// handedOverFrom is the tree a root carried its run out of: a root past admitted waits
-		// in the line only as a tree another tree handed over, since a root's own record is
-		// what says its generation has still to run (record.Waiting). generation is the one it
-		// waits at, 0 for the 1 seedWaiting writes: a hand-over's re-admission opens one past the
-		// generation the root ran at in the tree it left (readmit), so a carried root is at 2 at
-		// least.
-		handedOverFrom string
-		generation     uint64
+		handedOverFrom      string
+		generation          uint64
 	}{
 		{name: "a person's in_progress", status: "in_progress", phase: phase.Admitted},
 		{name: "an outside session's in_progress", actor: "ses-outsider", status: "in_progress", phase: phase.Admitted},
@@ -81,15 +62,12 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 				t.Fatalf("controller notices = %#v, want none: the root's phase done beside its %s is what the controller reads", notices, tc.status)
 			}
 
-			// The running tree finishes: its slot frees, and the released root does not take it.
 			apply(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
 			assertSlots(t, pool, nil)
 			if started := architectStarts(t, pool, "LEGION-5"); started != 0 {
 				t.Fatalf("architect starts for LEGION-5 = %d, want none: Legion runs nothing someone else took", started)
 			}
 
-			// Set back to todo with the label, it is queued again at its next generation and takes
-			// the free slot.
 			apply(t, pool, admission, "queued-again", intake.DispatchIssue{Key: "LEGION-5", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "LEGION-5", Rank: "B", HandedOver: true}, engine)
 			next := waiting.Generation + 1
 			if got := issue(t, pool, "LEGION-5"); got.Phase != phase.Admitted || got.Generation != next || got.LingerUntil != nil || got.Status != "in_progress" {
@@ -128,9 +106,6 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 			t.Fatalf("controller notices = %#v, want none: %s at phase done beside its in_progress is what the controller reads", notices, key)
 		}
 
-		// The running tree finishes, freeing its slot; then the root is set back to todo with the
-		// label: it is admitted again and waits behind the operator's tree, so the free slot stays
-		// free and no architect starts.
 		apply(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
 		apply(t, pool, admission, "queued-again", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: key, Rank: "B", HandedOver: true}, engine)
 		if got := issue(t, pool, key); got.Phase != phase.Admitted || got.Generation != 2 || got.LingerUntil != nil || got.Status != "todo" {
@@ -147,10 +122,6 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 	})
 }
 
-// A boot listing behind the Dispatch consumer may already show the status that takes a waiting
-// root out of its line. Until the consumer reaches its captured position, neither promotion nor
-// unslotted repair acts on that snapshot. Release applies it first, then repairs the root without
-// ever starting it.
 func TestReleaseAppliesAHeldRunningStatusBeforeUnslottedRepair(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -187,9 +158,6 @@ func TestReleaseAppliesAHeldRunningStatusBeforeUnslottedRepair(t *testing.T) {
 	}
 }
 
-// A status write the daemon queued before the move — a todo still on its way to Dispatch, say —
-// would land over the status someone else set and put the root back in the line beside their work.
-// Releasing the root drops it, as every move out of the workflow drops the daemon's queued writes.
 func TestReleasingAnUnslottedRootDropsTheStatusWritesQueuedBeforeIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -219,9 +187,6 @@ func TestReleasingAnUnslottedRootDropsTheStatusWritesQueuedBeforeIt(t *testing.T
 	}
 }
 
-// Admission's unslotted repair is narrow: the running-tree statuses are the only statuses where
-// a slotless root has definitely left its queue. An unknown Dispatch status must remain recorded
-// for its own handler rather than being silently taken out of Legion's workflow.
 func TestAnUnknownStatusDoesNotReleaseAnUnslottedRoot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -253,14 +218,6 @@ func controllerNotices(t *testing.T, pool *pgxpool.Pool) []effect {
 	return got
 }
 
-// A root recorded in the workflow at a status only a running tree has, whose tree nothing will
-// open again — the state dispatch://INFRA-129 reported, which an earlier release left — is
-// released at the boot read, even with a slot free: nothing starts for it, and the controller is
-// told nothing, since it reads the released root from the state. Its tree holds no lifecycle,
-// which is what says a tree runs now: a root of a tree that does run can hold no slot while it
-// waits on another issue (it gave its slot back, releaseSlotsForWaits), and the net must leave
-// every one of those alone. A running root, one taken out of the line by its label (a pause the
-// label ends), and another project's root in the same store are left as they are.
 func TestTheBootReadReleasesARootThatHeldNoSlotAndWaitedForNone(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"in_progress", "testing", "needs_review", "retro"} {

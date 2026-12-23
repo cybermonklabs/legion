@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/requests/release_give_back_test.go
-// A release that fails after it minted a GitHub App token for one of the grant's names hands that
-// token to nobody, so it gives it back to GitHub (Machine.GiveBacks): driven against the airlock's
-// GitHub stand-in through the broker's real github-app minter, with the fixture of
-// profile_check_test.go's helpers.
 package requests_test
 
 import (
@@ -187,10 +182,6 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 		{name: "a release that succeeds", live: 1},
 		{name: "a release that succeeds with APP_KEY behind the airlock", rules: appBehind, nothingMinted: true},
 		{name: "the proxy's release that succeeds", rules: appBehind, airlockRelease: true, live: 1},
-		// The check's token goes to this pod's proxy as the grant's first value generation there,
-		// and a broker with no airlock proxy holds none, so it goes back. The installations form
-		// mints a token of the grant's own; a value-token profile's check is its scope's token,
-		// which no give-back takes.
 		{name: "a release whose check minted, with no proxy to hand the token to", rules: appBehind, profile: checkProfile(githubname.ValueInstallations)},
 		{name: "a release whose check minted and whose grant.used row cannot be written", rules: appBehind, profile: checkProfile(githubname.ValueInstallations), want: errAnyFailure,
 			breakIt: func(t *testing.T, f *giveBackFixture) { renameTable(t, f, "audit") }},

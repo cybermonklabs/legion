@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/project_access.go
-// project_access.go is the request machine's half of a private project's secrets: what a
-// credential names, and what Dispatch holds of each project a requested secret is tagged with,
-// resolved on the pool before any transaction begins and handed to policy.Set.Evaluate as plain
-// data. No call to Dispatch is made inside a transaction, under a row lock or under an advisory
-// lock, and none at all for a request, release or airlock connection that holds no tagged secret.
 package requests
 
 import (

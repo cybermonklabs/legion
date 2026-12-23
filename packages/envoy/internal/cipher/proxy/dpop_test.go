@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxy/dpop_test.go
-//
-// The rows of a host bound by a dpop block: a capability the broker mints and holds
-// (requests.MintedKind). The command holds the minted grant's placeholder alone and sends it as
-// its one Authorization header, DPoP <placeholder>; the proxy swaps in the grant's token, signs a
-// DPoP proof of the pod's own key for the bound host's origin, and sends the request without the
-// command's forwarding headers. The rig is rig_test.go's, with the fake grant source holding one
-// minted grant.
 package proxy
 
 import (

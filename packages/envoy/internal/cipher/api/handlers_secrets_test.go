@@ -27,8 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// wireSettings is GET /v1/settings's answer as the CLI reads it, with approver_fields as Dispatch
-// reads it.
 type wireSettings struct {
 	Store          string `json:"store"`
 	SecretsPrefix  string `json:"secrets_prefix"`
@@ -41,7 +39,6 @@ type wireSettings struct {
 	ApproverFields bool   `json:"approver_fields"`
 }
 
-// wireReread is POST /v1/secrets/{name}/reread's answer.
 type wireReread struct {
 	Name   string `json:"name"`
 	Served bool   `json:"served"`
@@ -49,12 +46,6 @@ type wireReread struct {
 	Type   string `json:"type"`
 }
 
-// TestSettingsAnswersTheNamespaceAndKey pins GET /v1/settings for a broker on AWS Secrets
-// Manager: the store, the prefix, the key ARN with its account and region, secret_type_tag,
-// which says this broker reads a secret's type from the type tag, so agent-secrets writes a typed
-// secret through it (a broker from before the tag sends no such field), and approver_fields,
-// which says this broker takes the approver fields in a machine login's approve (a broker from
-// before them answers no such field and refuses them).
 // If this test fails because it is brittle, delete it.
 func TestSettingsAnswersTheNamespaceAndKey(t *testing.T) {
 	t.Parallel()
@@ -73,9 +64,6 @@ func TestSettingsAnswersTheNamespaceAndKey(t *testing.T) {
 	}
 }
 
-// TestSettingsAnswersTheGCPStore pins GET /v1/settings for a broker on Google Secret Manager: the
-// store's name, the prefix, the Cloud KMS key's name and the project number cut from the prefix,
-// with none of the AWS fields, and secret_type_tag and approver_fields, as on AWS.
 // If this test fails because it is brittle, delete it.
 func TestSettingsAnswersTheGCPStore(t *testing.T) {
 	t.Parallel()
@@ -112,14 +100,6 @@ func TestSettingsAnswersTheGCPStore(t *testing.T) {
 	}
 }
 
-// rereadsFreely is the broker-wide bucket a row about what a reread *answers* mounts, so that
-// row never meets the production sizing of a bucket it is not about. The production figure is
-// the store's whole fleet budget divided by the pods the process counts (api.RereadOverallFor):
-// a burst of ten refilled one a second at two pods, and slower above that. It is sized for the
-// fleet rather than for a test: a row driving several rereads back to back, and any row that
-// later drives one more, would be answered by a limiter rather than by the handler it is
-// testing, and would go red on a sizing change that was correct. The rows that *are* about the
-// limiter inject a bucket of their own in the same way, with no tokens left in it.
 var rereadsFreely = ratelimit.Limit{Every: time.Millisecond, Burst: 100}
 
 func TestRereadServesANewSecretAndDropsADeletedOne(t *testing.T) {
@@ -156,11 +136,6 @@ func TestRereadServesANewSecretAndDropsADeletedOne(t *testing.T) {
 	}
 }
 
-// TestARereadNamesTheTypeItServes: a reread's answer names the type the broker serves the secret
-// as, and none for a stored secret, so a person who retags a secret to a type can tell a reread
-// that read the new tags from one that read them stale. It carries nothing else of the tags. A
-// profile of another name uses the secret, as a profile must for the broker to serve it as a
-// github-app one, and a reread answers the secret as the store holds it.
 // If this test fails because it is brittle, delete it.
 func TestARereadNamesTheTypeItServes(t *testing.T) {
 	t.Parallel()
@@ -241,7 +216,6 @@ func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 		ctx      context.Context
 		name     string
 		notifier *recordingNotifier
-		// notified is what the other pods were told: nothing for a reread that merged nothing.
 		notified []string
 	}{
 		{"its metadata read", mux, ctx, "NEW_KEY", notifier, nil},
@@ -272,8 +246,6 @@ func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 	}
 }
 
-// stallingDescriber is a store whose Describe answers only once its caller's context ends, as
-// Secrets Manager that does not answer does, and then fails with that end.
 type stallingDescriber struct{ secretstore.Store }
 
 func (stallingDescriber) Describe(ctx context.Context, _ string, _ secretstore.ReadOptions) (secretstore.Listing, error) {
@@ -364,14 +336,8 @@ func TestARereadOfAWordWhoseOwnReadFailsTellsThePeers(t *testing.T) {
 	}
 }
 
-// oneSessionBroker is the BROKER_PUBLIC_URL of a route a row mounts on a bare mux, which a
-// session's proof names (oneSession).
 const oneSessionBroker = "https://broker.example"
 
-// oneSession is a proof verifier that knows one live session and nothing else, and that
-// session's signer: what a route a row mounts on a bare mux, with no store behind it, needs to
-// answer a session's call. Every proof it is shown is fresh, since such a row signs each call
-// once.
 func oneSession(t *testing.T) (*proof.Verifier, func(method, url string) string) {
 	t.Helper()
 	const enrollmentID = "00000000-0000-4000-8000-00000000a11e"
@@ -396,9 +362,6 @@ func oneSession(t *testing.T) (*proof.Verifier, func(method, url string) string)
 	}
 }
 
-// abandoningDescriber is a caller that goes away while the reread's Describe is in flight: it
-// ends that caller's context and fails as the AWS SDK does once a context has ended. For a caller
-// whose context it does not hold, it fails as a throttled Secrets Manager does.
 type abandoningDescriber struct {
 	secretstore.Store
 	cancel context.CancelFunc
@@ -412,9 +375,6 @@ func (d abandoningDescriber) Describe(ctx context.Context, _ string, _ secretsto
 	return secretstore.Listing{}, errors.New("operation error Secrets Manager: DescribeSecret, ThrottlingException")
 }
 
-// abandoningReader is a caller that goes away while the reread's value read is in flight, its
-// Describe answered: it ends that caller's context and fails as the AWS SDK does once a context
-// has ended.
 type abandoningReader struct {
 	secretstore.Store
 	cancel context.CancelFunc
@@ -425,8 +385,6 @@ func (r abandoningReader) Read(ctx context.Context, _ string, _ secretstore.Read
 	return "", fmt.Errorf("operation error Secrets Manager: GetSecretValue, %w", ctx.Err())
 }
 
-// postReread sends one reread of name with headers, answering the status, headers and body: the
-// 429 each reread limit answers carries a Retry-After, which testServer.req does not give back.
 func postReread(t *testing.T, ts *testServer, name string, headers map[string]string) (int, http.Header, []byte) {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, ts.URL+"/v1/secrets/"+name+"/reread", nil)
@@ -448,33 +406,6 @@ func postReread(t *testing.T, ts *testServer, name string, headers map[string]st
 	return resp.StatusCode, resp.Header, body
 }
 
-// TestOneAddressNeverOutlastsTheSharedRereadBucket pins the ordering the whole fan-out leans on,
-// as a relation between the two buckets rather than as two numbers.
-//
-// POST /v1/secrets/{name}/reread takes no credential (routes_table.go: public), and
-// ratelimit.Keyed.AllowBothAt charges a refusal to neither bucket, so a caller that never floods
-// and merely keeps succeeding at the rate the broker-wide bucket refills holds that bucket at
-// zero for ever and is never refused itself. While it is empty no narrowing retag reaches any
-// pod before that pod's own five-minute reload, which is the one thing this fan-out exists to
-// prevent. So one address's own sustained rate has to be strictly less than the shared bucket's,
-// and by enough that holding it down takes more than one address: the rule is that the address
-// bucket refills at half the rate of the shared bucket THIS PROCESS MOUNTS.
-//
-// It has to be the mounted bucket and not a constant, because no constant is what a process
-// mounts: cmd/cipherd divides the Secret Manager fleet budget under gcp-secret-manager and the
-// default one otherwise, and each pod divides whichever it has by the pods it counts. An
-// address limit derived from the Google figure alone makes every AWS deployment pay a fourfold
-// tightening for a Secret Manager quota it never touches, one derived from the default figure
-// alone leaves a single address able to hold a Secret Manager fleet's budget at zero, and one
-// derived at a fixed replica count drifts from the bucket the process really runs as the count
-// moves.
-//
-// Retry-After is the observable: it carries the refusing bucket's own Every
-// (ratelimit.RetryAfterSeconds, which every bucket refusal of that package carries), so it says
-// which bucket refused and at what rate, which nothing else in the answer does. The mounted
-// shared bucket is given a depth no row here can reach, so the only refusal this can meet is the
-// address's own. The two rates it drives are the two stores' sizings at two pods; the relation
-// is the same at every count, since RereadRate moves both buckets together.
 // If this test fails because it is brittle, delete it.
 func TestOneAddressNeverOutlastsTheSharedRereadBucket(t *testing.T) {
 	t.Parallel()
@@ -506,10 +437,6 @@ func TestOneAddressNeverOutlastsTheSharedRereadBucket(t *testing.T) {
 	}
 }
 
-// TestRereadIsRateLimitedAcrossEveryAddress pins the broker-wide bound. Every reread takes the
-// policy's writer lock, so a flood spread over addresses that are each on their first reread —
-// well inside their own limit — is refused all the same, and names the broker-wide bucket's own
-// Retry-After.
 func TestRereadIsRateLimitedAcrossEveryAddress(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
@@ -527,9 +454,6 @@ func TestRereadIsRateLimitedAcrossEveryAddress(t *testing.T) {
 	}
 }
 
-// TestOneAddressFloodingItsLimitLeavesOthersTheirRereads pins the order the two buckets are taken
-// in: a reread its own address's bucket refuses spends nothing of the broker-wide one, so one
-// address flooding past its own limit does not refuse another address's first reread.
 func TestOneAddressFloodingItsLimitLeavesOthersTheirRereads(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
@@ -551,12 +475,6 @@ func TestOneAddressFloodingItsLimitLeavesOthersTheirRereads(t *testing.T) {
 	}
 }
 
-// recordingNotifier stands in for the Postgres fan-out cmd/cipherd wires into Deps.NotifyReread
-// (internal/cipher/reread's Notifier), recording the names it was asked to send. The handler
-// calls it on a context of its own rather than the request's, from the server's own goroutine, so
-// the names are taken under a mutex; a context already ended when the call arrives is recorded as
-// its own entry, so a fan-out wrongly riding the request's context fails the comparison rather
-// than passing unnoticed.
 type recordingNotifier struct {
 	mu    sync.Mutex
 	names []string
@@ -577,11 +495,6 @@ func (n *recordingNotifier) recorded() []string {
 	return slices.Clone(n.names)
 }
 
-// TestRereadNotifiesEveryOtherPodOnEvery200 pins the fan-out's decision that it fires on every
-// reread a session waits on and is answered 200: a name this broker now serves and a name it does
-// not are both changes a peer must learn of, and the handler cannot tell "unchanged" from
-// "changed" without a verdict RefreshOne does not report. A name no secret can carry rereads
-// nothing, so it notifies nobody.
 func TestRereadNotifiesEveryOtherPodOnEvery200(t *testing.T) {
 	t.Parallel()
 	notifier := &recordingNotifier{}
@@ -606,9 +519,6 @@ func TestRereadNotifiesEveryOtherPodOnEvery200(t *testing.T) {
 	}
 }
 
-// TestARereadTheLimiterRefusesNotifiesNobody pins that the 429 a drained bucket writes before any
-// work sends nothing either: no reread happened on this pod, so there is nothing for a peer to
-// copy, and a flood the limiter exists to stop must not reach the other pods through the fan-out.
 func TestARereadTheLimiterRefusesNotifiesNobody(t *testing.T) {
 	t.Parallel()
 	notifier := &recordingNotifier{}

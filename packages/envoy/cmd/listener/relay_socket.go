@@ -682,9 +682,6 @@ func (socket *relaySocket) subscribed() bool {
 	return true
 }
 
-// An answer that holds for no time because the token expires within the broker's margin
-// (ciphertoken.ErrExpiring), which a check in a token's last seconds reads, closes 4401 as an
-// expired token does.
 func (socket *relaySocket) verdict() (int, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), relaySocketCheckWait)
 	defer cancel()

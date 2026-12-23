@@ -425,10 +425,6 @@ func TestEdgeGivesBackOnlyItsOwnRequestsProof(t *testing.T) {
 	}
 }
 
-// slowSpentProofs is a spent-proof store whose next record, once armed, takes longer than the
-// broker's answer holds on the verifier's clock before the store it wraps answers: a NATS create
-// that waits out a reconnect while the answer's validity runs out. meanwhile, where set, runs once
-// that wait has passed, as whatever else happened during it.
 type slowSpentProofs struct {
 	store     rfc9449.DPoPReplayStorage
 	clock     *relaySocketClock
@@ -466,11 +462,9 @@ func TestAnEdgeGivesAProofBackWhenItsRanOutAnswerCannotBeAskedForAgain(t *testin
 		name               string
 		edge               bool
 		method, path, body string
-		// outage has the broker answer 503 to the introspection the ran-out answer is asked for
-		// again with, and answer as before from the retry on.
-		outage         bool
-		first, retried int
-		introspections int64
+		outage             bool
+		first, retried     int
+		introspections     int64
 	}{
 		{name: "an edge's body-less request asked again", edge: true, method: http.MethodGet, path: "/v1/sessions", first: http.StatusNoContent, retried: http.StatusUnauthorized, introspections: 2},
 		{name: "an edge's body-less request", edge: true, method: http.MethodGet, path: "/v1/sessions", outage: true, first: http.StatusServiceUnavailable, retried: http.StatusNoContent, introspections: 3},

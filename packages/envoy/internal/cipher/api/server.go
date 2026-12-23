@@ -1,5 +1,3 @@
-// Package api is the broker's HTTP surface: routes_table.go lists every route with the
-// authentication it needs, and this file authenticates callers and writes responses.
 package api
 
 import (
@@ -589,10 +587,6 @@ func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCo
 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", "this route needs a session proof, not a launcher proof")
 		return caller{}, false
 	}
-	// The session the proof's enrollment is, normalized as the policy reads it from the row the
-	// proof's own verification read (requests.Machine.ProvedSession): its actual Envoy session,
-	// person, service and projects, with no second read of the enrollment. The hold step asks
-	// about that row's operator column as it stands (refuseHeldProof), from the same read.
 	session := requests.SessionPrincipal{Enrollment: subject.EnrollmentID}
 	if s.deps.Machine != nil {
 		session = s.deps.Machine.ProvedSession(subject)

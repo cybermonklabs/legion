@@ -1,7 +1,3 @@
-// groups_test.go holds every decision site of the request machine for a secret a Google group
-// owns: a member decides, lists and revokes, a non-member and an outsider do none of them, and a
-// grant of the group's secret is re-checked at each release and reuse, so a stale group ends it
-// and a decider the group no longer lists is refused with one log line.
 package requests
 
 import (

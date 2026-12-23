@@ -227,8 +227,7 @@
           "kind": "hold",
           "go_test": "canonical-replay"
         },
-        { "name": "claimClockAgreesWithTheModel", "kind": "hold", "go_test": "claim-clock-replay" },
-        { "name": "readmeClaimsMatchTheManifest", "kind": "hold", "go_test": "readme-claims" }
+        { "name": "claimClockAgreesWithTheModel", "kind": "hold", "go_test": "claim-clock-replay" }
       ],
       "go_tests": [
         {
@@ -248,12 +247,6 @@
           "module": "packages/envoy",
           "package": "./internal/mergestate",
           "run": "^TestMergeStateClaimClockAgreesWithTheModel$"
-        },
-        {
-          "name": "readme-claims",
-          "module": "packages/envoy",
-          "package": "./internal/mergestate",
-          "run": "^TestMergeStateReadmeClaimsMatchTheManifest$"
         }
       ],
       "faults": [

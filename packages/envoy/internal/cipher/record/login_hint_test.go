@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 )
 
-// signRawRequest signs, as Sign does, a machine login's request object whose claims are the ones
-// Sign writes for audience followed by members, raw JSON text that may repeat a key or write one
-// in another case, which a claims struct cannot.
 func signRawRequest(t *testing.T, key *ecdsa.PrivateKey, audience, members string, now time.Time) string {
 	t.Helper()
 	thumbprint, err := proof.Thumbprint(&key.PublicKey)
@@ -50,15 +47,6 @@ func signRawRequest(t *testing.T, key *ecdsa.PrivateKey, audience, members strin
 	return compact
 }
 
-// TestTheGatesLoginHintIsTheOneTheVerifierReads holds the edge's ClaimedLoginHint pre-read to
-// the full request verifier's login_hint. The gate reads the hint with the compact parse alone,
-// without verifying the signature, so its hint authenticates nobody and can only refuse; the
-// device handler spends its buckets and verifies the request object in full. The two decode the
-// claims alike: case-insensitive keys, duplicate keys in either order and a missing hint must
-// agree, so no payload passes the Workspace gate as one person and is served as another.
-//
-// The named revert: decode the gate's hint with a reader of its own that matches the key's case
-// exactly, and the rows whose last key is written in capitals read another person.
 func TestTheGatesLoginHintIsTheOneTheVerifierReads(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -91,14 +79,6 @@ func TestTheGatesLoginHintIsTheOneTheVerifierReads(t *testing.T) {
 	}
 }
 
-// TestAStoredRecordIsReadBackWhateverTextItHolds: the store-text refusal is a new request's, made
-// before anything is written. A record the broker already stored is read back as it was signed,
-// so a machine login stored before the refusal existed, whose login_hint ends in a tab
-// (CanonicalLogin trims it, so it could be approved), still verifies through
-// VerifyStoredRequestObject, while the same object sent as a new request is refused.
-//
-// The named revert: run validateStoredText inside verifyRequestObject, and the stored read is
-// refused too.
 func TestAStoredRecordIsReadBackWhateverTextItHolds(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

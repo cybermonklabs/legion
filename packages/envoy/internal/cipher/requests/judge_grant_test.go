@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/judge_grant_test.go
-// The life of a grant the model judge decided, after the decision: what keeps releasing it — its
-// key's judge tag rather than any person — what ends it, who sees it on the Live grants page, and
-// who may end it there.
 package requests
 
 import (

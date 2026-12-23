@@ -1,5 +1,3 @@
-// grants_visibility_test.go pins who sees automatic grants on the Live grants page: a grant is
-// on the list of the person its session acts for now, and on no list where it acts for nobody.
 package requests
 
 import (

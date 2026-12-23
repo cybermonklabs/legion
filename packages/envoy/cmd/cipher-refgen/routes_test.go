@@ -674,12 +674,6 @@ func TestTheReleaseDocumentsEachNamesVariables(t *testing.T) {
 	}
 }
 
-// TestACallOfANameTwoDeclarationsShareIsRefused: refgen runs no type checker and resolves a call
-// by its name alone, so a package may declare one name on two types, as the API package declares
-// UnmarshalJSON on two request bodies, and refgen reads that package while it resolves no call of
-// that name. A handler calling a name declared once is read as before; a call of the shared name,
-// and a route row whose handler is that name, are each refused, naming both declarations, where
-// reading them would follow whichever declaration came first.
 func TestACallOfANameTwoDeclarationsShareIsRefused(t *testing.T) {
 	tree := map[string]string{
 		apiDir + "/bodies.go": `package api

@@ -1,9 +1,3 @@
-// roster_snapshot_test.go holds each decision about a person's pod of a role namespace to one
-// reading of its namespace's roster group. The group reader here answers a different freshness on
-// each reading, so a decision that reads the group twice answers from two rosters: the reading
-// that says the group has no fresh read says nothing about the person, and a decision that then
-// reads a fresh group, or the other way about, would answer a roster that could not say as a pod
-// that acts for nobody — a final refusal in place of the retryable one the stale reading earns.
 package requests
 
 import (
@@ -76,7 +70,6 @@ func newRolePod(t *testing.T, fresh []bool, listed bool) rolePod {
 	pod := personPod{person: fixtureOperator, service: podperson.LoginService, account: rolePodAccount}
 	enrollment, key := pod.enroll(t, m.Store, "pod-"+t.Name())
 	principal := fixturePrincipal(t, m, enrollment)
-	// Authentication is outside the decision whose roster reads this fixture counts.
 	roster.reads = 0
 	request, err := m.Create(t.Context(), principal, signRequest(t, m, key, "carried by the airlock", "AWS_KEY"), "")
 	if err != nil || request.GrantID == nil {
@@ -90,7 +83,6 @@ func newRolePod(t *testing.T, fresh []bool, listed bool) rolePod {
 	if roster.reads != 2 {
 		t.Fatalf("the request for AWS_KEY and its release read the roster %d times; want one reading each", roster.reads)
 	}
-	// Authentication needs a fresh roster; only the decision sees the requested freshness.
 	roster.listed = listed
 	principal = fixturePrincipal(t, m, enrollment)
 	roster.fresh, roster.reads = fresh, 0

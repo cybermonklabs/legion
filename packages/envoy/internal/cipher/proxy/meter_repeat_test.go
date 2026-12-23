@@ -325,7 +325,6 @@ func TestTheMeterCountsARepeatedGetOfOneURL(t *testing.T) {
 		if held := heldIdentities(r); held != 1 {
 			t.Fatalf("the proxy holds %d repeat identities after one URL's GETs; want 1", held)
 		}
-		// The hour's end discards its identities, with no call after it.
 		fake.Advance(time.Minute)
 		if held := heldIdentities(r); held != 0 {
 			t.Fatalf("the proxy holds %d repeat identities of the hour that ended; want none", held)
@@ -340,8 +339,6 @@ func TestTheMeterCountsARepeatedGetOfOneURL(t *testing.T) {
 		r, registry := newRepeatRig(t, Options{Clock: fake})
 		readA.hold(r, repeatToken, repeatInstallation)
 		a := readA.client(r, r.addr)
-		// The stand-in answers 304 only to the stored validator, and counts each 304 it sends, so
-		// the row cannot pass on a 200 that GitHub sent in its place.
 		var notModified atomic.Int64
 		r.answerWith(func(w http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
 			if request.Header.Get("If-None-Match") == etag {
@@ -353,7 +350,6 @@ func TestTheMeterCountsARepeatedGetOfOneURL(t *testing.T) {
 			io.WriteString(w, body)
 			return true
 		})
-		// Stored at 09:30, so the entry is still held at 10:00: it expires at 10:30.
 		fake.Advance(30 * time.Minute)
 		readA.get(t, r, a, repeatURL)
 		conditionalValidator(t, r, "", "")
@@ -396,7 +392,6 @@ func TestTheMeterCountsARepeatedGetOfOneURL(t *testing.T) {
 		a := readA.client(r, r.addr)
 		r.answerWith(stored(`"remint"`, "representation"))
 		readA.get(t, r, a, repeatURL)
-		// The grant's next value generation: another token, of another installation.
 		r.grants.setValues(readA.id, map[string]requests.AirlockSecret{readA.name: installationValue(reminted, remintedInstallation)})
 		r.proxy.DropName(readA.name)
 		readA.get(t, r, a, repeatURL)
@@ -558,8 +553,6 @@ func TestAGetAnsweredAfterTheShutdownKeepsNoRepeatIdentity(t *testing.T) {
 	fake := fakeClock()
 	r, registry := newRepeatRig(t, Options{Clock: fake})
 	readA.hold(r, repeatToken, repeatInstallation)
-	// Half an hour into the hour, so the hour's end is no moment the value cache's timer is armed
-	// at: that one is an hour after the grant's last use.
 	fake.Advance(30 * time.Minute)
 	hourEnds := fake.Now().UTC().Truncate(time.Hour).Add(time.Hour)
 	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"shutdown"`}}, "representation"))

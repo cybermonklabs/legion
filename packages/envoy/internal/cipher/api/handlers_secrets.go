@@ -257,7 +257,6 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The session's proof holds: the record names its normalized principal from here on.
 	recorder.NoteCaller(who.principal(authProof).record())
 	if s.refuseHeld(w, r, who.enrollmentOperator) {
 		return

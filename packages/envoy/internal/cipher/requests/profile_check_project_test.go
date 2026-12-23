@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/profile_check_project_test.go
-// Create's check mint before approval (profile_check.go) reads the same project facts Create
-// decides with (project_access.go): a GitHub profile of a private project's App is checked like
-// any other, and a request the project rule denies is denied, not checked.
 package requests_test
 
 import (

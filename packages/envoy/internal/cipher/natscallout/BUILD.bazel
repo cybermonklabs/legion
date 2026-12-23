@@ -536,8 +536,6 @@ go_test(
     }),
 )
 
-# The tests of natscallout_test's //go:build natslive files, in its build with that tag. They start
-# none of natscallout_test's servers: as an external target they keep the job's.
 # keep
 go_tagged_test(
     name = "natscallout_natslive_test",

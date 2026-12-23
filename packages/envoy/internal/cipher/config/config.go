@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/config/config.go
-// Package config reads the broker's BROKER_* environment. A missing required variable, an
-// unreadable or empty startup credential file, a value out of range or of the wrong form, or a
-// removed variable refuses to start naming the variable.
-//
-// Each Config field's doc comment opens with the variables it reads and a colon; the broker's
-// generated configuration reference (cmd/cipher-refgen) is built from those comments
-// and refuses a variable Load reads that no field documents.
 package config
 
 import (
@@ -58,14 +50,6 @@ import (
 )
 
 type Config struct {
-	// PolicyConfiguration is the resolved static policy descriptor (policy.Configuration) of the
-	// one parse that set the fields it describes (LoadPolicyInputs), and the one copy of each
-	// input it holds: the policy loader runs with it (policy.Loader.Configuration), the
-	// service-account minters read its bindings (BROKER_SERVICE_ACCOUNT_SECRETS), the request
-	// machine reads its sign-in switch and its GitHub-field switch and lists (BROKER_SIGNIN,
-	// BROKER_GITHUB_APP_FIELD and its two lists), and the request machine's azure-login gate and
-	// the azure-login minter read its azure-login secret (BROKER_AZURE_LOGIN_SECRET), so what its
-	// digest certifies is what the broker runs with. It holds no credential and no client.
 	PolicyConfiguration policy.Configuration
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
@@ -93,9 +77,6 @@ type Config struct {
 	// placeholder is refused, as BROKER_DATABASE_PASSWORD itself is. A URL holding an "@" after its
 	// user name and password is refused by the store, naming this variable alone (store.Open).
 	DatabaseURL string
-	// DatabaseIAM is whether the broker signs in to DatabaseURL with RDS IAM auth tokens: the URL
-	// names a user and an RDS endpoint host, pgx finds no password for it, and it verifies that
-	// host.
 	DatabaseIAM bool
 	// BROKER_PUBLIC_URL: the broker's own address as its callers reach it, an absolute http or
 	// https URL with no path. Required. Every signed proof and request object names it, so a client's
@@ -410,10 +391,6 @@ type Config struct {
 	// by a dpop block, every dpop block binds one destination's host alone, with a non-empty allow
 	// list, carried in Authorization alone, and no block of another kind binds it.
 	ProxyPrivateUpstreams []PrivateUpstream
-	// kubernetesServiceHost is KUBERNETES_SERVICE_HOST as Load read it, which Kubernetes sets in
-	// every container to the address of the cluster's kubernetes Service. It is no setting of the
-	// broker's, so the configuration reference leaves it out. RequireAirlock reads it once the boot
-	// knows whether the profiles file declares a kind or holds a dpop block (requireClusterRanges).
 	kubernetesServiceHost string
 	// BROKER_AIRLOCK_TEST_GITHUB_API_BASE: the base URL a github-app secret is minted against,
 	// in place of https://api.github.com, so a release of one mints at a stand-in GitHub
@@ -491,9 +468,6 @@ type Config struct {
 	// address given two ports. For the broker's local stack alone: a production start, one whose
 	// store (BROKER_SECRETS_STORE) is no development store, is refused naming it.
 	AirlockTestResolve map[string]netip.Addr
-	// ProxyTestDialPorts is the port each address of BROKER_AIRLOCK_TEST_RESOLVE whose entry
-	// named one is dialled at, whatever port the CONNECT named; an address whose entry named no
-	// port is not in it.
 	ProxyTestDialPorts map[netip.Addr]uint16
 	// BROKER_AIRLOCK_TEST_KEEP_VALUES: with it true, the airlock proxy keeps a grant's values
 	// across the reread of one of its names and past the five-minute margin before a minted
@@ -1014,22 +988,7 @@ type Config struct {
 	// holds. For the broker's local stack alone: a production start, one whose store
 	// (BROKER_SECRETS_STORE) is no development store, is refused naming it.
 	ResultGrantTestSeconds int
-	// Identity is each identity provider's own settings, loaded by its package
-	// (internal/cipher/identity/boot's Load): BROKER_K8S_OIDC_ISSUER, BROKER_K8S_OIDC_AUDIENCE,
-	// BROKER_EXCHANGE_K8S_AUDIENCE, BROKER_EXCHANGE_K8S_ISSUER, BROKER_EXCHANGE_ACCOUNTS,
-	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS,
-	// BROKER_EXCHANGE_ISSUE_CREATE_PODS and BROKER_POD_REGISTRATION_AUDIENCE (the kubernetes
-	// provider);
-	// BROKER_GOOGLE_OIDC_ISSUER, BROKER_GOOGLE_OIDC_AUDIENCE, BROKER_VM_SERVICES,
-	// BROKER_VM_PROJECTS, BROKER_VM_INSTANCES, BROKER_VM_EXCHANGE_ACCOUNTS,
-	// BROKER_VM_EXCHANGE_JOB_ACCOUNTS and BROKER_SIGNIN_DEVICE_AUDIENCE (the google provider);
-	// BROKER_EXCHANGE_GITHUB_ISSUER, BROKER_EXCHANGE_GITHUB_AUDIENCE, BROKER_EXCHANGE_WORKFLOWS,
-	// BROKER_EXCHANGE_JOB_WORKFLOWS and BROKER_EXCHANGE_RESULT_WORKFLOWS (the github provider);
-	// and the two NATS audiences, BROKER_NATS_K8S_AUDIENCE and BROKER_NATS_GOOGLE_AUDIENCE, each
-	// its own provider's. Each variable is documented on the Config field of the package that
-	// reads it, which cipher-refgen reads as it reads this struct's. Load keeps only the checks
-	// that span kinds and asks the registry the rest.
-	Identity boot.Settings
+	Identity               boot.Settings
 	// BROKER_PRIVATE_PROJECTS: the Dispatch projects the operator declares private,
 	// whitespace-separated project keys, such as PRIV ACME, each an uppercase letter, then 1 to 9
 	// uppercase letters or digits. A key that is not one, and a key named twice, refuse the
@@ -1268,8 +1227,6 @@ type Config struct {
 	TrustedProxyHeader string
 }
 
-// The four settings the broker's sign-in needs, each read by its own name: the provider's issuer,
-// the client's id, the file holding the client's secret, and the Workspace domain.
 const (
 	signInIssuerSetting       = "BROKER_SIGNIN_ISSUER"
 	signInClientIDSetting     = "BROKER_SIGNIN_CLIENT_ID"
@@ -1277,39 +1234,22 @@ const (
 	signInDomainSetting       = "BROKER_SIGNIN_DOMAIN"
 )
 
-// SignInSettings are those four settings, every one of them required unless BROKER_SIGNIN is
-// off. Every message that names them names them in this order.
 var SignInSettings = []string{signInIssuerSetting, signInClientIDSetting, signInClientSecretSetting, signInDomainSetting}
 
-// signInSwitchSetting is the one setting that turns the broker's person sign-in off, and
-// signInOffValue the one value it takes; unset, the broker signs people in.
 const (
 	signInSwitchSetting = "BROKER_SIGNIN"
 	signInOffValue      = "off"
 )
 
-// dispatchSignInSetting turns the broker's Dispatch sign-in on, and dispatchSignInOnValue is the
-// one value that does; unset, the broker opens no Dispatch sign-in.
 const (
 	dispatchSignInSetting = "BROKER_DISPATCH_SIGNIN"
 	dispatchSignInOnValue = "on"
 )
 
-// signInOffRefuses are the settings BROKER_SIGNIN=off refuses beside it, in the order every
-// message naming them uses: the four of the sign-in client, how long a sign-in lasts, the
-// audience a person's own device sign-in is traded at, which holds the person to the sign-in's
-// domain, and the Workspace's other domains, which are listed beside that domain.
 var signInOffRefuses = append(slices.Clone(SignInSettings), "BROKER_SIGNIN_SESSION_SECONDS", "BROKER_SIGNIN_DEVICE_AUDIENCE", workspaceDomainsSetting)
 
-// caPoolName is the shape of BROKER_PROXY_CA_POOL: a pool's resource name and nothing else, each
-// part one path segment with no space.
 var caPoolName = regexp.MustCompile(`^projects/[^/\s]+/locations/[^/\s]+/caPools/[^/\s]+$`)
 
-// The five settings the broker's model judge needs, each read by its own name: the endpoint it
-// calls its model at, the model's id, the audience of the identity token it presents there, the
-// Dispatch it reads an issue from, and the file holding its token for that Dispatch. The
-// protocol that endpoint speaks has a default, and the service account whose identity token the
-// judge presents is optional, so neither is one of them.
 const (
 	judgeModelURLSetting          = "BROKER_JUDGE_MODEL_URL"
 	judgeModelSetting             = "BROKER_JUDGE_MODEL"
@@ -1320,55 +1260,22 @@ const (
 	judgeModelAccountSetting      = "BROKER_JUDGE_MODEL_ACCOUNT"
 )
 
-// JudgeSettings are those five settings, all-or-none: none of them set is a broker with no
-// judge, and some of them set refuses the start naming the ones missing. Every message that
-// names them names them in this order.
 var JudgeSettings = []string{judgeModelURLSetting, judgeModelSetting, judgeModelAudienceSetting, judgeDispatchURLSetting, judgeDispatchTokenFileSetting}
 
-// judgeModelProtocols are the wire protocols BROKER_JUDGE_MODEL_PROTOCOL takes, in the order
-// every refusal naming them uses. They are agentloop's four Run kinds — AnthropicMessages,
-// OpenAIResponses, OpenAIChat and AzureAnthropic, the Kind constants of
-// packages/envoy/agentloop/agentloop.go, where SystemOne is Decide's kind and no Run's — written
-// out here rather than imported: agentloop carries the Anthropic, OpenAI, Google and gRPC client
-// libraries with it, and config, which every broker command loads before anything else, imports
-// none of them. A value added there is added here.
 var judgeModelProtocols = []string{"anthropic-messages", "openai-responses", "openai-chat", "azure-anthropic"}
 
-// noUIToken is why BROKER_UI_TOKEN and its file are gone: the routes it authenticated take the
-// caller's own Kubernetes ServiceAccount token now.
 const noUIToken = "the broker's approval routes take the calling service's own Kubernetes ServiceAccount token, verified against the issuer of BROKER_K8S_OIDC_ISSUER that the token names, so list that account in BROKER_API_ACCOUNTS instead of sharing a bearer with Dispatch's server"
 
-// noDispatchCredential is why the broker's five Dispatch variables are gone: they named a
-// Dispatch the broker asked and issued in, which it still does not do. What it reads there now it
-// reads under settings of its own: the model judge's read of whether an issue is open and whom a
-// Legion pod's issue is assigned to, the project access read of whether a person may see a
-// project, and the read of which repositories a project's issues resolve to. So a deployment that
-// still sets one of the five is configured for a Dispatch the broker never writes to and a
-// credential it never holds.
 const noDispatchCredential = "the broker opens no Dispatch ask and issues nothing in Dispatch; it reads there with projected ServiceAccount tokens of its own, and writes nothing: its model judge, whether an issue is open and whom a Legion pod's issue is assigned to, at BROKER_JUDGE_DISPATCH_URL (BROKER_JUDGE_DISPATCH_TOKEN_FILE), whether a person may see a project at BROKER_PROJECT_ACCESS_URL (BROKER_PROJECT_ACCESS_TOKEN_FILE), and which repositories a project's issues resolve to at BROKER_PROJECT_REPOSITORIES_URL (BROKER_PROJECT_REPOSITORIES_TOKEN_FILE)"
 
-// noDatabasePassword is why BROKER_DATABASE_PASSWORD and its placeholder are gone: BROKER_DATABASE_URL
-// alone says how the broker signs in.
 const noDatabasePassword = "the broker substitutes no password into BROKER_DATABASE_URL: on Amazon RDS it signs in by IAM token (https://cybermonklabs.github.io/legion/broker/operate/#signing-in-to-rds-by-iam-token), and any other database's password goes in the URL itself"
 
-// noRulesFile is why these three variables are gone. They named a file that said who owned each
-// secret and at what tier, which the secret's own tags say now. The broker does read a file of
-// its own again, BROKER_PROFILES_FILE, but it answers other questions — which profiles a caller
-// may ask for and where each one's value may go — so the reason names it rather than letting a
-// deployment point the old variables at it.
 const noRulesFile = "the broker reads each secret's owner and tier from the secret's own tags under BROKER_SECRETS_PREFIX; the profiles a caller asks for, and where each one's value may go, are BROKER_PROFILES_FILE, and no variable names any other rules file"
 
-// noGrantCap is why BROKER_MAX_GRANT_SECONDS is gone: a request chooses its lifetime with --ttl;
-// with none its grant lasts 12 hours, or until the requesting session ends when every requested
-// secret carries default-grant=session.
 const noGrantCap = "a request's --ttl chooses a shorter grant lifetime, otherwise its grant lasts 12 hours, or until the requesting session ends for a secret tagged default-grant=session"
 
-// noMintTargets is why BROKER_MINT_TARGETS is gone: each secret's type tag names its minter.
 const noMintTargets = "the broker no longer reads one list of mint targets; each secret's type tag names the minter it is served by"
 
-// removedVars are environment variables the broker no longer reads. A stale deployment still
-// setting one must fail loudly rather than silently running on configuration that means nothing
-// any more.
 var removedVars = []struct{ name, reason string }{
 	{"BROKER_DISPATCH_URL", noDispatchCredential},
 	{"BROKER_DISPATCH_TOKEN", noDispatchCredential},
@@ -1392,63 +1299,28 @@ var removedVars = []struct{ name, reason string }{
 	{"BROKER_LEASE_TEST_SECONDS", "its place is BROKER_TEST_SECOND, which only a broker built with -tags cipher_test_time_unit (the tests' build) takes; a local stack's broker is an ordinary build, so it runs on BROKER_LEASE_SECONDS and the floor that setting is held to"},
 }
 
-// ignoredVars are environment variables the broker no longer reads and still starts with, logging
-// a WARN line that names each one set. A setting is here, not in removedVars, while a deployment
-// may still set it: its release and the deployment change that takes it out land in either order,
-// and a broker of either release must start under either configuration. The change after that
-// deployment change moves the setting to removedVars.
 var ignoredVars = []struct{ name, reason string }{
 	{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", "replaced by BROKER_EXCHANGE_ISSUE_CREATE_PODS, <account>=<pod name> pairs: an account listed in the old setting holds no issue-create"},
 }
 
-// NATSCallout is the NATS auth service's settings: Config.NATS documents each.
 type NATSCallout struct {
 	URLs                                   []string
 	SeedFile, IssuerSeedFile, XKeySeedFile string
-	// Services is BROKER_NATS_SERVICES, each entry read once at load (ParseNATSServices): the
-	// one reading the auth service, the API's edge listeners and every check of Load take.
-	Services                    []NATSService
-	K8sAudience, GoogleAudience string
-	// HoldRead is BROKER_NATS_HOLD_READ: whether the auth service reads the writer hold's row at
-	// every decision.
-	HoldRead bool
-	// HoldSigningKeys is BROKER_NATS_HOLD_SIGNING_KEYS, in the list's order: the operator's public
-	// keys, retired ones kept verify-only among them, one of which must have signed every hold row,
-	// record and cutover row a route stores and the auth service reads.
-	HoldSigningKeys []ed25519.PublicKey
-	// HoldPoolSize is BROKER_NATS_HOLD_POOL_SIZE, the connections of the hold read's own pool.
-	HoldPoolSize int
-	// Account is BROKER_NATS_ACCOUNT as ParseNATSAccount reads it, GlobalNATSAccount when unset.
-	Account string
-	// ClickHouseIssuer is BROKER_NATS_CLICKHOUSE_ISSUER as ParseNATSClickHouseIssuer reads it, ""
-	// when unset.
-	ClickHouseIssuer string
+	Services                               []NATSService
+	K8sAudience, GoogleAudience            string
+	HoldRead                               bool
+	HoldSigningKeys                        []ed25519.PublicKey
+	HoldPoolSize                           int
+	Account                                string
+	ClickHouseIssuer                       string
 }
 
-// Enabled reports whether the broker runs the auth service.
 func (n NATSCallout) Enabled() bool { return len(n.URLs) > 0 }
 
-// noSharedEnvoyBearer is why BROKER_ENVOY_TOKEN and BROKER_ENVOY_TOKEN_FILE are gone.
 const noSharedEnvoyBearer = "set BROKER_ENVOY_ACCOUNT_TOKEN_FILE to the broker's own projected ServiceAccount token instead: the listener admits the account it names, and a bearer the broker shared with every other caller of the listener is no longer read"
 
-// serviceAccountEntry is one <service>=<ServiceAccount subject> entry of BROKER_SERVICES or
-// BROKER_SERVICE_LOGINS, with the issuer names a BROKER_SERVICE_LOGINS entry ends with ("" for
-// none, and for every BROKER_SERVICES entry) and its text as the setting gave it.
 type serviceAccountEntry struct{ service, subject, issuerNames, text string }
 
-// parseServiceAccounts reads setting's whitespace-separated <service>=<ServiceAccount subject>
-// entries, the form BROKER_SERVICES and BROKER_SERVICE_LOGINS share, in order, each ending, where
-// namesIssuers, as a BROKER_SERVICE_LOGINS entry may, with the names of the issuers its account's
-// token is taken from (cutIssuerNames), which Load reads once it holds the identity providers'
-// settings. A BROKER_SERVICES entry names none: a pod of a listed account enrolls with a token of
-// any issuer BROKER_K8S_OIDC_ISSUER names, so an entry ending in one is not of the form. It
-// refuses, naming the entry: one not of that form or naming the service policy.OwnerShared, an
-// entry ending in "=" with no issuer name after it among them; an account the pod provider refuses
-// (boot.ParsePodAccount: an address of another form, and a namespace's default account, which
-// every pod in that namespace whose spec names no account runs as); and an account given twice,
-// since each account proves one service: named for two services, the refusal names both; named
-// twice for the same service, it names the account and that service. A service named for several
-// accounts is allowed.
 func parseServiceAccounts(setting, value string, namesIssuers bool) ([]serviceAccountEntry, error) {
 	var entries []serviceAccountEntry
 	seen := map[string]string{}
@@ -1484,10 +1356,6 @@ func parseServiceAccounts(setting, value string, namesIssuers bool) ([]serviceAc
 	return entries, nil
 }
 
-// serviceLogins keys BROKER_SERVICE_LOGINS' entries by account, each answering its service and the
-// names of the issuers its token is taken from, read by the account's own provider
-// (boot.Settings.EntryIssuers) from the names the entry ends with. It refuses what that provider
-// refuses of them. No entry, no map: a setting left unset reads nil rather than an empty map.
 func serviceLogins(identities boot.Settings, entries []serviceAccountEntry) (map[string]enroll.ServiceLogin, error) {
 	if len(entries) == 0 {
 		return nil, nil
@@ -1508,13 +1376,6 @@ func serviceLogins(identities boot.Settings, entries []serviceAccountEntry) (map
 	return logins, nil
 }
 
-// cutIssuerNames splits an account entry's text into its <name>=<account> head and the issuer
-// names it ends with, =<issuer name>[,<issuer name>…], as the entry writes them, "" where it ends
-// with none. A ServiceAccount subject and a Google address hold no "=", so an entry's second "="
-// is where its names begin. ok is false for an entry that ends in that "=" and names nothing
-// after it. BROKER_API_ACCOUNTS, BROKER_SERVICE_LOGINS and BROKER_NATS_SERVICES (parseNATSService)
-// cut their entries here, and the account's own provider reads the names
-// (boot.Settings.EntryIssuers).
 func cutIssuerNames(text string) (head, names string, ok bool) {
 	fields := strings.SplitN(text, "=", 3)
 	switch {
@@ -1526,9 +1387,6 @@ func cutIssuerNames(text string) (head, names string, ok bool) {
 	return fields[0] + "=" + fields[1], fields[2], true
 }
 
-// servicesByAccount keys parseServiceAccounts' entries by account, each answering its service:
-// the shape Config.ServicesByAccount holds, and the logins' services parseServiceEnrollers reads.
-// No entry, no map: a setting left unset reads nil rather than an empty map.
 func servicesByAccount(entries []serviceAccountEntry) map[string]string {
 	if len(entries) == 0 {
 		return nil
@@ -1540,15 +1398,6 @@ func servicesByAccount(entries []serviceAccountEntry) map[string]string {
 	return byAccount
 }
 
-// parseServiceEnrollers reads setting's whitespace-separated <enroller service>=<pod service>
-// entries, the form BROKER_SERVICE_ENROLLERS takes, keyed by the enroller service, each answering
-// the pod services its entries list in the order given (Config.ServiceEnrollers). logins and
-// services are BROKER_SERVICE_LOGINS' and BROKER_SERVICES' accounts, each answering its service
-// (servicesByAccount). It refuses, naming the entry: one not of that form, such as one with no
-// "=" or with a second one; an enroller that no login logs in as; and a pod service that no
-// BROKER_SERVICES entry binds an account to. The enroller is read from the logins and not from
-// BROKER_SERVICES, since a launcher's service need own no pod account. A pair given twice is kept
-// once. No entry, no map: a setting left unset, empty or white space alone reads nil.
 func parseServiceEnrollers(setting, value string, logins, services map[string]string) (map[string][]string, error) {
 	entries := strings.Fields(value)
 	if len(entries) == 0 {
@@ -1581,9 +1430,6 @@ func parseServiceEnrollers(setting, value string, logins, services map[string]st
 	return enrollers, nil
 }
 
-// bindOnce records in seen that account proves service, refusing an account seen already, since
-// each account proves one service: named for two services, the refusal names both; named twice for
-// the same service, it names the account and that service.
 func bindOnce(seen map[string]string, setting, account, service string) error {
 	if other, twice := seen[account]; twice {
 		if other == service {
@@ -1595,15 +1441,6 @@ func bindOnce(seen map[string]string, setting, account, service string) error {
 	return nil
 }
 
-// parsePodRegistrars reads setting's whitespace-separated <registrar account>=<pod account>
-// entries, BROKER_POD_REGISTRARS, as the set of pairs the registration route admits. Both
-// accounts are ServiceAccount subjects held to the rule BROKER_SERVICE_LOGINS holds its accounts
-// to (boot.ParsePodAccount): the registrar is a login account and the
-// pod account the subject of a pod's projected token. It refuses, naming setting and the entry:
-// one without exactly one "=", an account of any other form (a google: one included), a
-// namespace's default account, and a pair given twice. A registrar with several pod accounts, a
-// pod account with several registrars and an account paired with itself are each allowed. No
-// entries answer nil, as an unset setting does.
 func parsePodRegistrars(setting, value string) (api.PodRegistrars, error) {
 	var registrars api.PodRegistrars
 	for _, text := range strings.Fields(value) {
@@ -1630,16 +1467,6 @@ func parsePodRegistrars(setting, value string) (api.PodRegistrars, error) {
 	return registrars, nil
 }
 
-// parseSessionAccountPairs reads setting's whitespace-separated <account>=<account> entries, the
-// pairs BROKER_SESSION_ACCOUNT_PAIRS lists, in order, each as its two ServiceAccount subjects in
-// the order the entry gives them. It refuses, naming the setting and the entry: one that is not
-// two accounts joined by one "=" (no "=", a second one, or an empty side); an account that is not
-// system:serviceaccount:<namespace>:<name>, or is a namespace's default account
-// (podAccountRefusal), since every pod of that namespace whose spec names no account runs as it
-// and so would take the names the other account holds; an account paired with itself, which
-// pairs nothing and so is a mistake in the setting, most likely the other account mistyped; and
-// a pair given twice, in either order, since a pair works both ways and the second entry says
-// nothing the first did not. An account may be in several pairs, each its own.
 func parseSessionAccountPairs(setting, value string) ([][2]string, error) {
 	var pairs [][2]string
 	seen := map[[2]string]string{}
@@ -1666,10 +1493,6 @@ func parseSessionAccountPairs(setting, value string) ([][2]string, error) {
 	return pairs, nil
 }
 
-// parseSessionHandovers reads setting's JSON list in its given order. Each field is read from
-// its exact key rather than a struct decoder, whose case-insensitive matching would admit a
-// misspelled key. Every entry refusal names its one-based position and compact JSON text, so an
-// operator can find the declaration without learning anything from a refused token exchange.
 func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -1741,23 +1564,6 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 	return handovers, nil
 }
 
-// parseServiceAccountSecrets reads setting's whitespace-separated <SECRET NAME>=<account email>
-// entries, the deployment's binding of each google-service-account, anthropic-federation and
-// userdata secret to the one Google service account the broker may mint for it, keyed by secret
-// name. The policy loader and those minters read the same policy.Configuration.ServiceAccounts.
-// Its grammar is its own and not parseServiceAccounts' <service>=<ServiceAccount subject>: the
-// name is an agent secret's, held to policy.NameToSlug exactly as BROKER_AZURE_LOGIN_SECRET is in
-// LoadPolicyInputs, and the value is a Google account address held to secrets.ValidServiceAccountEmail,
-// so a binding cannot name an address the minter would refuse with ErrMintNotBound at release.
-//
-// It refuses, naming setting and the whole entry text as the other parsers' refusals do: an
-// entry not of that form; a name that is no agent-secret name, quoting policy.NameToSlug's own
-// refusal; an account that is not a user-managed service account's address; a Google-managed
-// service agent (secrets.IsServiceAgent), refused as it is for BROKER_VM_SERVICES, since
-// Google's own services run as those accounts and the broker must not be able to impersonate
-// one; and one secret named twice, since each secret is bound to one account. One account bound
-// to two secrets is allowed, and stays allowed: two secrets may name one account, and only the
-// secret name is the key. No entries answer nil, which the configuration holds as no binding.
 func parseServiceAccountSecrets(setting, value string) (map[string]string, error) {
 	var bindings map[string]string
 	for _, text := range strings.Fields(value) {
@@ -1787,14 +1593,6 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 
 var slackChainKeyName = regexp.MustCompile(`^projects/[^/]+/locations/[^/]+/keyRings/[^/]+/cryptoKeys/[^/]+$`)
 
-// parseKMSAppSecrets reads setting's whitespace-separated <SECRET NAME>=<key version> entries, the
-// deployment's binding of each github-app-kms agent secret to the one Cloud KMS key version the
-// broker may sign with for it, and answers them keyed by secret name, as
-// parseServiceAccountSecrets does its own. The name is held to policy.NameToSlug and the version
-// to secrets.ValidKMSKeyVersion, the rule the value's decoder applies, so a binding never names a
-// version no value can hold. It refuses, naming setting and the whole entry text: an entry not of
-// that form, a name that is no agent-secret name, a version that is no key version's full name,
-// and one secret named twice. No entries answer nil, as an unset setting does.
 func parseKMSAppSecrets(setting, value string) (map[string]string, error) {
 	var bindings map[string]string
 	for _, text := range strings.Fields(value) {
@@ -1819,15 +1617,6 @@ func parseKMSAppSecrets(setting, value string) (map[string]string, error) {
 	return bindings, nil
 }
 
-// scopeAppRepositories reads setting's whitespace-separated <account>=<pattern>[,<pattern>…]
-// entries and gives each account of accounts, written as BROKER_API_ACCOUNTS writes it, the
-// repositories its App operations may name (api.Account.Repositories), each pattern owner/name or
-// owner/* (appops.ValidRepositoryPattern). It is keyed by account and not by caller name because
-// one name, legion-daemond, is every project's daemon, and each may name only its own project's
-// repositories. It refuses, naming setting and the whole entry: an entry not of that form, an
-// account no provider reads (ParseAccount), one BROKER_API_ACCOUNTS does not list, one whose
-// caller makes no App operation, an account named twice, and a pattern of another form, an empty
-// list among them. An account no entry names keeps its operations unscoped.
 func scopeAppRepositories(accounts map[identity.Account]api.Account, setting, value string) error {
 	scoped := map[identity.Account]bool{}
 	for _, text := range strings.Fields(value) {
@@ -1862,14 +1651,6 @@ func scopeAppRepositories(accounts map[identity.Account]api.Account, setting, va
 	return nil
 }
 
-// parseAppOperations reads setting's whitespace-separated <caller>=<SECRET NAME>:<App id> entries,
-// the deployment's binding of each caller of the App operations to the stored secret its
-// operations are signed as and the App id that secret must name, keyed by caller. It refuses,
-// naming setting and the whole entry: an entry not of that form; a caller the broker does not know
-// (api.AccountFor) or one that makes no App operation (api.AppOperationsOf), since its binding
-// would be read by nothing; a name that is no agent secret's, quoting policy.NameToSlug's refusal;
-// an App id that is not a run of ASCII digits; and a caller named twice, since each caller makes
-// its operations as one App. No entries answer nil, as an unset setting does.
 func parseAppOperations(setting, value string) (map[string]appops.Binding, error) {
 	var bindings map[string]appops.Binding
 	for _, text := range strings.Fields(value) {
@@ -1901,9 +1682,6 @@ func parseAppOperations(setting, value string) (map[string]appops.Binding, error
 	return bindings, nil
 }
 
-// apiAccountEntry is one entry of BROKER_API_ACCOUNTS: the caller's name, the account, the names
-// of the issuers its token is taken from (boot.Settings.EntryIssuers), and the entry's text as the
-// setting gave it.
 type apiAccountEntry struct {
 	caller  string
 	account identity.Account
@@ -1911,17 +1689,6 @@ type apiAccountEntry struct {
 	text    string
 }
 
-// parseAPIAccounts reads setting's whitespace-separated <caller>=<account>[=<issuer names>]
-// entries, in order. An account written google:<address> is a Google service account, looked up
-// by the email its identity token carries; any other is a Kubernetes service account, looked up by
-// the subject its projected token carries. Each entry's issuer names, the field after its account
-// (cutIssuerNames), are read by the identity provider of the account's kind
-// (boot.Settings.EntryIssuers). It refuses, naming the entry: one of neither form, an entry ending
-// in "=" with no issuer name after it among them; a namespace's default account, as
-// parseServiceAccounts does; a Google account the google provider refuses, which is the rule
-// BROKER_VM_SERVICES already holds every Google account to; what the account's provider refuses of
-// its issuer names; and an account given twice, since each account calls as one caller. Whether
-// the caller's name is one this broker knows is its own table's to answer (api.AccountFor).
 func parseAPIAccounts(setting, value string, identities boot.Settings) ([]apiAccountEntry, error) {
 	var entries []apiAccountEntry
 	seen := map[string]string{}
@@ -1954,18 +1721,10 @@ func parseAPIAccounts(setting, value string, identities boot.Settings) ([]apiAcc
 	return entries, nil
 }
 
-// ParseAccount reads account, written as a BROKER_API_ACCOUNTS entry writes one, by asking each
-// identity provider in rank order (boot.ParseAccount): the first that claims the text answers
-// it, with its own refusal for an account of its form that it does not take. An account no
-// provider claims is boot.AccountFormError. Every setting that names a caller's account reads it
-// here (BROKER_API_ACCOUNTS, and BROKER_NATS_SERVICES through ParseNATSServices), so no setting
-// admits an account another refuses.
 func ParseAccount(setting, text, account string) (identity.Account, error) {
 	return boot.ParseAccount(setting, text, account)
 }
 
-// apiAccountForm is the refusal of a BROKER_API_ACCOUNTS entry of no provider's form, which names
-// every form this build reads (boot.AccountForms).
 func apiAccountForm(setting, text string) error {
 	var forms []string
 	for _, form := range boot.AccountForms() {
@@ -1974,30 +1733,10 @@ func apiAccountForm(setting, text string) error {
 	return fmt.Errorf("%s must be %s entries, each caller lowercase letters, digits and hyphens, at most 64, got %q", setting, strings.Join(forms, " or "), text)
 }
 
-// NATSAuthReaderWord is the word a BROKER_EXCHANGE_INTROSPECTORS entry names this broker's own NATS
-// auth service by among the accounts that read its tokens back, and NATSAuthReader the reader that
-// service introspects a session's token as (cmd/cipherd's natsIntrospect). No identity provider
-// reads the kind nats, so no listed caller's account spells the same reader.
 const NATSAuthReaderWord = "nats"
 
-// NATSAuthReader is the reader NATSAuthReaderWord stands for. It is a function, not a variable, so
-// no package can change the reader the NATS auth service is held to.
 func NATSAuthReader() identity.Account { return identity.Account{Kind: "nats", Address: "auth"} }
 
-// parseIntrospectors reads setting's whitespace-separated <account>=<API account>[,<API account>…]
-// entries, BROKER_EXCHANGE_INTROSPECTORS, keyed by the account whose tokens each binds, each
-// answering the listed accounts that read them back, in the order given. Every account is written
-// as BROKER_API_ACCOUNTS writes one (ParseAccount), and the word nats (NATSAuthReaderWord) among
-// the accounts that read tokens back stands for the NATS auth service, read as NATSAuthReader;
-// whether this broker runs one is Load's to check, once it has read the service's settings
-// (natsAuthBindingRefusal). It refuses, naming setting and the entry: one with no "=", nothing
-// after it or an empty account among the accounts (introspectorsForm); an account no provider
-// reads, or one its provider refuses; a bound account no exchange setting of its provider lists
-// (identities.Mentions), whose tokens no binding could reach; an API account callers,
-// BROKER_API_ACCOUNTS, does not list, which reads no token back at all; one whose caller name
-// reads no token back (api.Account.ReadsTokensBack), which would leave the entry's tokens live to
-// nobody; an account bound twice; and an API account, or nats, named twice for one account. No
-// entry answers a nil map, as an unset setting does.
 func parseIntrospectors(setting, value string, identities boot.Settings, callers map[identity.Account]api.Account) (map[identity.Account][]identity.Account, error) {
 	var bindings map[identity.Account][]identity.Account
 	for _, text := range strings.Fields(value) {
@@ -2049,10 +1788,6 @@ func parseIntrospectors(setting, value string, identities boot.Settings, callers
 	return bindings, nil
 }
 
-// natsAuthBindingRefusal refuses, naming setting and the account whose tokens the binding is for,
-// a binding that names the NATS auth service (NATSAuthReader) on a broker that runs none
-// (NATSCallout.Enabled): no reader would ever answer as nats, so the operator meant a hub this
-// broker does not serve. It answers nil for every other binding.
 func natsAuthBindingRefusal(setting string, bindings map[identity.Account][]identity.Account, nats NATSCallout) error {
 	if nats.Enabled() {
 		return nil
@@ -2065,9 +1800,6 @@ func natsAuthBindingRefusal(setting string, bindings map[identity.Account][]iden
 	return nil
 }
 
-// introspectorAccount reads account, one side of setting's entry text, as BROKER_API_ACCOUNTS
-// reads one (ParseAccount): an account of no provider's form is introspectorsForm's refusal, and
-// one its provider refuses is that provider's.
 func introspectorAccount(setting, text, account string) (identity.Account, error) {
 	parsed, err := ParseAccount(setting, text, account)
 	if errors.Is(err, boot.ErrAccountForm) {
@@ -2076,30 +1808,15 @@ func introspectorAccount(setting, text, account string) (identity.Account, error
 	return parsed, err
 }
 
-// introspectorsForm is the refusal of a BROKER_EXCHANGE_INTROSPECTORS entry not of its form, which
-// names every account form this build reads (boot.AccountForms).
 func introspectorsForm(setting, text string) error {
 	return fmt.Errorf("%s must be <account>=<API account>[,<API account>…] entries, each account written as BROKER_API_ACCOUNTS writes one (%s), got %q", setting, strings.Join(boot.AccountForms(), " or "), text)
 }
 
-// podAccountRefusal refuses, naming setting and the entry text, an account no BROKER_POD_OPERATORS
-// entry, no side of a session account pair and no pod registrar may name: the pod provider's own
-// reading (boot.ParsePodAccount), in its words.
 func podAccountRefusal(setting, text, account string) error {
 	_, err := boot.ParsePodAccount(setting, text, account)
 	return err
 }
 
-// parsePodOperators reads setting's whitespace-separated <person>=<ServiceAccount subject>
-// entries, the accounts BROKER_POD_OPERATORS maps to a person. It answers them keyed by account,
-// each answering its person, which is the map Config.PodOperators holds. It cuts each entry at
-// its first "=", because the person comes first and no account holds an "=". Each refusal names
-// setting and the entry text. It refuses an entry with no "=". It refuses a person that is not a
-// lower-case email in record.CanonicalLogin's form, because every login comparison of the broker
-// reads that form. It refuses an account podAccountRefusal refuses. It refuses an account given
-// twice, because one account acts for one person. A person may have several accounts. No entry
-// gives a nil map, as an unset setting does. Load checks the mapped accounts against the other
-// settings (mappedAccountRefusal).
 func parsePodOperators(setting, value string) (map[string]string, error) {
 	var people map[string]string
 	for _, text := range strings.Fields(value) {
@@ -2124,17 +1841,8 @@ func parsePodOperators(setting, value string) (map[string]string, error) {
 	return people, nil
 }
 
-// personDomainPattern is a lowercase domain name of two or more labels, each of letters, digits
-// and inner hyphens: the part of a person's email after its @ as record.CanonicalLogin leaves it.
 var personDomainPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
-// parsePersonContainers reads BROKER_PERSON_CONTAINERS (policy.ParseContainerKinds) and
-// BROKER_PERSON_DOMAIN beside it; pods is whether BROKER_PERSON_ROSTER_GROUPS names a namespace.
-// A domain is required with kinds, since without it any person whose local part is a container's
-// namespace would own it, and with pods, since a pod's owner label names the local part of an
-// address of that domain; it is refused with neither, since it would then say the broker writes
-// containers it does not; one that is no lowercase domain name is refused, since no person's
-// canonical login would end in it.
 func parsePersonContainers(containers, domain string, pods bool) ([]policy.ContainerKind, string, error) {
 	kinds, err := policy.ParseContainerKinds("BROKER_PERSON_CONTAINERS", containers)
 	if err != nil {
@@ -2154,15 +1862,6 @@ func parsePersonContainers(containers, domain string, pods bool) ([]policy.Conta
 	return kinds, domain, nil
 }
 
-// parsePersonPods reads BROKER_PERSON_ROSTER_GROUPS (podperson.ParseRosters) and the cluster
-// settings that serve it: BROKER_PERSON_POD_ISSUER, which must name one issuer of
-// BROKER_K8S_OIDC_ISSUER (the pod provider's EntryIssuers); BROKER_PERSON_POD_API, an absolute
-// https URL with no path, or http to a loopback host; and BROKER_PERSON_POD_ACCOUNT, a
-// user-managed Google service account that is no service agent and that no secret binds, the rule
-// BROKER_DIRECTORY_ACCOUNT is held to. Each is required with the rosters, and so is
-// BROKER_DIRECTORY_ACCOUNT, since a roster group the broker cannot read admits nobody; each is
-// refused without them. Load calls it once the identity providers, BROKER_SERVICE_ACCOUNT_SECRETS
-// and the directory settings are read.
 func parsePersonPods(cfg *Config, getenv func(string) string) error {
 	const (
 		issuerSetting  = "BROKER_PERSON_POD_ISSUER"
@@ -2215,66 +1914,6 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 	return nil
 }
 
-// mappedAccountRefusal refuses an account that BROKER_POD_OPERATORS maps (cfg.PodOperators) when
-// another setting gives that account, or its login service, a role that a person's account must
-// not have. Load calls it after it reads each setting it checks. Each refusal names the account
-// and both settings, and says what to change. It examines the mapped accounts in sorted order, so
-// one configuration always gets the same refusal first.
-//
-// The class is every setting that gives a Kubernetes account a role of its own, a service, a
-// caller, a token of its own, a registrar's choice of session names or another account's session
-// names, since a mapped account acts for its person and for nothing else. The settings it checks
-// are BROKER_SERVICE_LOGINS, BROKER_SERVICES, BROKER_VM_SERVICES, BROKER_EXCHANGE_ACCOUNTS,
-// BROKER_POD_REGISTRARS, BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS,
-// BROKER_API_ACCOUNTS, BROKER_NATS_SERVICES, BROKER_SESSION_ACCOUNT_PAIRS and
-// BROKER_SESSION_HANDOVERS, in the order it checks them. personPodAccountRefusal keeps the account
-// every person's pod of a role namespace runs as out of the same class, but for the settings that
-// make an account their own.
-//
-// It refuses a mapped account that BROKER_SERVICE_LOGINS does not name, because a mapped account
-// logs in with its own token. It refuses a mapped account whose login service a BROKER_SERVICES
-// entry names, because a secret could then name that service as its owner. It refuses a mapped
-// account that a BROKER_SERVICES entry binds, because a launcher logged in as that service could
-// then enrol the person's pods as its own workers (enroll.Service.launches). It refuses a mapped
-// account whose login service a BROKER_VM_SERVICES entry names, because cmd/cipherd's serviceNames
-// gives the policy loader the services of BROKER_SERVICES and BROKER_VM_SERVICES alike. It refuses
-// a mapped account that a BROKER_EXCHANGE_ACCOUNTS entry maps to another person, after it writes
-// both people in record.CanonicalLogin's form, or lists with no person, whose tokens act as the
-// account itself. It refuses a mapped account that a BROKER_POD_REGISTRARS entry names as its
-// registrar (cfg.PodRegistrars), because a registrar chooses the session names that the pods it
-// registers exchange under, and each name stays bound to the registrar's account for good
-// (oauthstore.Store.RegisterPodSession), so the person's pod would choose the session names other
-// pods exchange under. The registration routes refuse a mapped account already (api's
-// serviceCaller, 403 PERSON_ACCOUNT), so such an entry could register nothing. A mapped account on
-// the pod side of an entry is not refused: a registration of its pod is admitted only under an
-// exchange entry that fixes no session (the pod-session policy's 409 SESSION_FIXED), every
-// BROKER_EXCHANGE_ACCOUNTS entry for the account names the same person (the refusal above), and
-// no BROKER_EXCHANGE_JOB_ACCOUNTS entry names it (the refusal below), so the pod acts for that
-// person alone. It refuses a mapped account that a BROKER_EXCHANGE_READ_ACCOUNTS entry names
-// (the pod provider's Mentions, ReadOnly), because the exchange would then mint the person's pod a
-// read-only token that names that entry's service and no person. It refuses a mapped account that
-// a BROKER_EXCHANGE_JOB_ACCOUNTS entry names (the pod provider's Mentions, Job), because the
-// exchange would then mint the person's pod a job's token that names the account as its service
-// and no person and reaches the entry's projects. It refuses a mapped account that a
-// BROKER_API_ACCOUNTS entry names (cfg.APIAccounts), because the named-caller routes it reaches
-// act on the caller's word:
-// the approval relays take the deciding person's name from the caller, so the person's pod could
-// decide any request in any person's name. It refuses a mapped account that a
-// BROKER_NATS_SERVICES entry names, because the person's pod would then be answered as that
-// entry's service: by the NATS auth service
-// (internal/cipher/natscallout) with that entry's service grant and, for an edge-listener entry, also by
-// GET /v1/project-repositories with the repositories of the projects the entry lists. It reads
-// each entry's account from cfg.NATS.Services, the one parse of that setting (ParseNATSServices),
-// which cuts off the issuer names an entry ends in and holds the account to ParseAccount's form.
-// It refuses a mapped account that either side of
-// a BROKER_SESSION_ACCOUNT_PAIRS pair names (cfg.SessionAccountPairs), because a pair lets one
-// account take the session names the other holds. A person's pod login enrols under no session
-// name (enroll.Service.podUnderTokenLogin), so a pair moves no enrollment of it, but the session
-// names the token exchange binds for the account would cross: the other account could take the
-// person's, and the person's pod the other account's.
-// It also refuses a mapped account that a BROKER_SESSION_HANDOVERS entry names as its to or,
-// when it is a pod principal, its from: a declared handover would cross the person's account's
-// session names with another principal's, as a pair would.
 func mappedAccountRefusal(cfg *Config) error {
 	const setting = "BROKER_POD_OPERATORS"
 	if len(cfg.PodOperators) == 0 {
@@ -2343,33 +1982,17 @@ func mappedAccountRefusal(cfg *Config) error {
 	return nil
 }
 
-// accountEntries is where the settings that give a Kubernetes account a role of its own name each
-// account, read once from cfg for the refusals that keep an account out of those roles
-// (mappedAccountRefusal, personPodAccountRefusal). Where several entries name one account, each
-// map keeps the one a refusal quotes, chosen the same way on every boot, so one configuration
-// always gets the same refusal.
 type accountEntries struct {
-	// nats is each account's BROKER_NATS_SERVICES entries, quoted, in the setting's order: one
-	// account may hold an entry for each CONNECT user (NATSService.User), and a refusal names every
-	// one, so one change of the setting clears it.
-	nats map[identity.Account][]string
-	// pairs is the first BROKER_SESSION_ACCOUNT_PAIRS pair that names each account, on either side.
-	pairs map[string]string
-	// registrars is each registrar's BROKER_POD_REGISTRARS entry, with the first pod account in
-	// sort order, and registered each pod account's, with the first registrar in sort order.
+	nats                   map[identity.Account][]string
+	pairs                  map[string]string
 	registrars, registered map[string]string
-	// handovers is the first BROKER_SESSION_HANDOVERS declaration that names each account, as its
-	// to before its from where one declaration names it both ways.
-	handovers map[string]handoverNaming
+	handovers              map[string]handoverNaming
 }
 
-// handoverNaming is a BROKER_SESSION_HANDOVERS declaration's session and the way it moves that
-// session's name for the account it names.
 type handoverNaming struct {
 	session, direction string
 }
 
-// readAccountEntries reads accountEntries from the settings Load has read into cfg.
 func readAccountEntries(cfg *Config) accountEntries {
 	entries := accountEntries{
 		nats:       make(map[identity.Account][]string, len(cfg.NATS.Services)),
@@ -2413,8 +2036,6 @@ func readAccountEntries(cfg *Config) accountEntries {
 	return entries
 }
 
-// natsEntriesNaming says that the BROKER_NATS_SERVICES entries quoted, one or more, name an
-// account, as a refusal's clause.
 func natsEntriesNaming(quoted []string) string {
 	if last := len(quoted) - 1; last > 0 {
 		return "the BROKER_NATS_SERVICES entries " + strings.Join(quoted[:last], ", ") + " and " + quoted[last] + " name it"
@@ -2422,29 +2043,6 @@ func natsEntriesNaming(quoted []string) string {
 	return "the BROKER_NATS_SERVICES entry " + quoted[0] + " names it"
 }
 
-// personPodAccountRefusal refuses a setting that gives a role namespace's session account a role
-// of its own: podperson.SessionAccount of each namespace BROKER_PERSON_ROSTER_GROUPS names
-// (cfg.PersonRosters), which every person's pod of that namespace runs as. Every member of the
-// role can run a pod as that account, with any owner label, so an entry naming it would give
-// every member's pod that entry's rights. Load calls it once the person pods' settings are read
-// (parsePersonPods), after every setting it checks. It examines the namespaces in sorted order,
-// so one configuration always gets the same refusal first, and each refusal names the account,
-// the setting and why.
-//
-// It refuses the account where BROKER_API_ACCOUNTS names it as a caller; where an identity
-// provider's exchange settings name it (boot.Settings.Mentions: BROKER_EXCHANGE_ACCOUNTS,
-// BROKER_EXCHANGE_READ_ACCOUNTS and BROKER_EXCHANGE_JOB_ACCOUNTS, so a setting a provider adds is
-// refused here with no change to this function; BROKER_EXCHANGE_ISSUE_CREATE_PODS names a pod of
-// a BROKER_EXCHANGE_ACCOUNTS entry, whose refusal is its); where a BROKER_NATS_SERVICES
-// entry names it; where a BROKER_POD_REGISTRARS entry names it as the registrar or as the pod
-// account; where either side of a BROKER_SESSION_ACCOUNT_PAIRS pair names it; and where a
-// BROKER_SESSION_HANDOVERS entry names it as its to or its from. It refuses each whatever issuer
-// the entry takes the account's token from: three of those settings name no issuer, and an
-// operator reads the account's name as the role's pods' wherever it appears.
-//
-// It does not refuse BROKER_POD_OPERATORS, BROKER_SERVICE_LOGINS or BROKER_SERVICES: an account
-// one of them names is that setting's and no person's pod's (podperson.Persons.Named), so naming
-// it there is how a deployment gives that account a role on purpose.
 func personPodAccountRefusal(cfg *Config) error {
 	if len(cfg.PersonRosters) == 0 {
 		return nil
@@ -2494,11 +2092,6 @@ func personPodAccountRefusal(cfg *Config) error {
 	return nil
 }
 
-// parseAirlockTestKubernetesAddress reads BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS, the stand-in
-// cluster API's <host>:<port>, trimmed; empty is unset. It refuses a value net.SplitHostPort does
-// not read, and one whose host or port is empty, since the minter's base URL would then name no
-// cluster. The refusal does not quote the value, so a URL with a password pasted there would not
-// print.
 func parseAirlockTestKubernetesAddress(value string) (string, error) {
 	address := strings.TrimSpace(value)
 	if address == "" {
@@ -2510,10 +2103,6 @@ func parseAirlockTestKubernetesAddress(value string) (string, error) {
 	return address, nil
 }
 
-// parseAirlockTestDialAllow reads BROKER_AIRLOCK_TEST_DIAL_ALLOW's whitespace-separated
-// <host>:<port> addresses, in order. It refuses, naming the entry: one that is no host and
-// port, and one whose port is not a number, since an address the proxy compares a CONNECT
-// target against has to be the exact string that target becomes.
 func parseAirlockTestDialAllow(value string) ([]string, error) {
 	const setting = "BROKER_AIRLOCK_TEST_DIAL_ALLOW"
 	var allowed []string
@@ -2530,12 +2119,6 @@ func parseAirlockTestDialAllow(value string) ([]string, error) {
 	return allowed, nil
 }
 
-// parseAirlockTestResolve reads BROKER_AIRLOCK_TEST_RESOLVE's whitespace-separated
-// <host>=<address> and <host>=<address>:<port> entries, and answers each host's address and each
-// address's port where its entry named one. It refuses, naming the entry: one not of that form,
-// one whose address is no IP address, one whose port is 0, and a host named twice, since a host
-// has one address here and the second would silently replace the first; and, naming the address,
-// an address given two ports, since the dial to it could not tell which one it means.
 func parseAirlockTestResolve(value string) (map[string]netip.Addr, map[netip.Addr]uint16, error) {
 	const setting = "BROKER_AIRLOCK_TEST_RESOLVE"
 	var hosts map[string]netip.Addr
@@ -2579,13 +2162,6 @@ func parseAirlockTestResolve(value string) (map[string]netip.Addr, map[netip.Add
 	return hosts, ports, nil
 }
 
-// ParseAirlockClusterRanges reads BROKER_AIRLOCK_CLUSTER_RANGES' comma-separated CIDR prefixes, in
-// order, each as its network; spaces around a comma are allowed, and a blank value is none. It
-// refuses, naming the element's position and never the element, which could be anything an
-// operator pasted: an empty element, one netip.ParsePrefix does not read, and an IPv4-mapped IPv6
-// prefix, which no address the proxy checks is ever inside, since the proxy reads every address as
-// the IPv4 address it holds. Load reads the setting with it, and `profiles check` its
-// --cluster-ranges argument, so both read one form.
 func ParseAirlockClusterRanges(value string) ([]netip.Prefix, error) {
 	const setting = "BROKER_AIRLOCK_CLUSTER_RANGES"
 	if strings.TrimSpace(value) == "" {
@@ -2610,15 +2186,6 @@ func ParseAirlockClusterRanges(value string) ([]netip.Prefix, error) {
 	return ranges, nil
 }
 
-// RequireAirlock is the check of the airlock's settings against the profiles file the boot read,
-// proxied naming what of it puts a credential behind the proxy: each kind it declares and each
-// dpop block, in the file's order (AirlockSubjects). A broker whose file names either but that
-// cannot proxy would hold back the value of every secret behind it and release nothing in its
-// place, so with any of them the proxy's URL and either the pool each pod gets its intermediate
-// from or the mounted pair are required, the refusal naming the ones missing and what needs them,
-// and, in a cluster, so are the cluster's own ranges, which no fixed rule of the proxy covers
-// (requireClusterRanges). With none, there is no proxy and nothing is required: a deployment that
-// serves GitHub Apps through profiles and declares no kind runs no airlock.
 func (c Config) RequireAirlock(proxied []string) error {
 	if len(proxied) == 0 {
 		return nil
@@ -2644,21 +2211,10 @@ func (c Config) RequireAirlock(proxied []string) error {
 	return requireClusterRanges(c.AirlockClusterRanges, c.kubernetesServiceHost)
 }
 
-// TimeUnit is the duration of one "second" for the broker's lease, sweep and boot OAuth secret
-// read: TestSecond when set in a test build, otherwise time.Second.
 func (c Config) TimeUnit() time.Duration {
 	return cmp.Or(c.TestSecond, time.Second)
 }
 
-// loadProxyChain holds the proxy chain's settings to their forms: the pool to its resource name,
-// the stand-in's URL to an absolute http or https URL, and the renewal margin (margin, which it
-// parses into cfg) to a duration of 0 or more. The stand-in and the margin need the pool, since
-// without one nothing asks a stand-in or renews. A broker in a cluster refuses each of the
-// local stack's four test settings, the proxy chain's three and the introspection clock's offset
-// file: KUBERNETES_SERVICE_HOST set to a non-empty value says it runs in one
-// (requireClusterRanges reads it the same way), and a cluster's broker that dialled a stand-in,
-// moved one of its own clocks or kept an intermediate to its end would be a deployment no
-// operator configured.
 func loadProxyChain(cfg *Config, margin string) error {
 	margin = strings.TrimSpace(margin)
 	if cfg.ProxyCAPool != "" && !caPoolName.MatchString(cfg.ProxyCAPool) {
@@ -2697,10 +2253,6 @@ func loadProxyChain(cfg *Config, margin string) error {
 	return nil
 }
 
-// AirlockSubjects names what of the profiles file's rules (policy.Profiles.FileRules) puts a
-// credential behind the proxy, for RequireAirlock and the boot's choice to bind a proxy port:
-// "kind <name>" for each kind, then "dpop block <profile>" for each dpop block, in the file's
-// order. A file of neither answers nil.
 func AirlockSubjects(rules proxyrules.Rules) []string {
 	var subjects []string
 	for _, k := range rules.Kinds {
@@ -2714,14 +2266,6 @@ func AirlockSubjects(rules proxyrules.Rules) []string {
 	return subjects
 }
 
-// requireClusterRanges is the check of BROKER_AIRLOCK_CLUSTER_RANGES against the cluster a broker
-// with the airlock on runs in. KUBERNETES_SERVICE_HOST, which Kubernetes sets in every container
-// to the ClusterIP of the cluster's kubernetes Service, says the broker runs in a cluster; empty
-// or unset, the broker runs outside one and the ranges are optional. Set to a non-empty value,
-// they are required and must hold that address: it is drawn from the cluster's Service range, so
-// a list that does not hold it has missed the one range the proxy's fixed rules cannot refuse.
-// Each refusal names both variables, and a KUBERNETES_SERVICE_HOST that is no address is not
-// quoted.
 func requireClusterRanges(ranges []netip.Prefix, serviceHost string) error {
 	if serviceHost == "" {
 		return nil
@@ -2746,31 +2290,13 @@ func requireClusterRanges(ranges []netip.Prefix, serviceHost string) error {
 		host, strings.Join(named, ", "))
 }
 
-// PrivateUpstream is one entry of BROKER_PROXY_PRIVATE_UPSTREAM: Host, the bound host whose
-// allowed requests go to the destination, and URL, the scheme and host (with its port) they go to.
 type PrivateUpstream struct {
 	Host string
 	URL  *url.URL
 }
 
-// privateUpstreamSetting is BROKER_PROXY_PRIVATE_UPSTREAM, which its checks name.
 const privateUpstreamSetting = "BROKER_PROXY_PRIVATE_UPSTREAM"
 
-// ParsePrivateUpstreams reads BROKER_PROXY_PRIVATE_UPSTREAM's whitespace-separated <host>=<url>
-// entries, in the order written, one private destination per bound host; a blank value is none.
-// Load reads the setting with it, and `profiles check --private-upstream` reads its flag with it,
-// so the two read one form. It refuses, naming the setting and the fault: a host named twice,
-// since each bound host has one destination; an entry with no host before its first = or no URL
-// after it; text before the first = that holds "/" (a scheme's "://" or a path) or "@" (a user),
-// which is a URL written with no <host>= before it rather than a host; a host rulehost.Refusal
-// refuses, a "*." pattern or a capital letter, since the proxy compares the host as written with
-// one lower-cased CONNECT host; and a URL that does not parse, carries a user, is not http or
-// https, names no host, names a port outside 1 to 65535, or has a path other than /, a query or a
-// fragment, since the proxy sends each request's own path and query to the URL's scheme, host and
-// port alone. No refusal quotes a part of the URL a credential can sit in - its user, its path,
-// its query or its fragment - or the URL whole, nor text before the first = that holds a URL's
-// user or path: a refusal names the URL's scheme at most, and the start writes it to the broker's
-// log.
 func ParsePrivateUpstreams(value string) ([]PrivateUpstream, error) {
 	var upstreams []PrivateUpstream
 	for _, entry := range strings.Fields(value) {
@@ -2788,7 +2314,6 @@ func ParsePrivateUpstreams(value string) ([]PrivateUpstream, error) {
 	return upstreams, nil
 }
 
-// parsePrivateUpstream reads one entry of BROKER_PROXY_PRIVATE_UPSTREAM (ParsePrivateUpstreams).
 func parsePrivateUpstream(entry string) (PrivateUpstream, error) {
 	const setting = privateUpstreamSetting
 	host, raw, _ := strings.Cut(entry, "=")
@@ -2826,27 +2351,11 @@ func parsePrivateUpstream(entry string) (PrivateUpstream, error) {
 	return PrivateUpstream{Host: host, URL: destination}, nil
 }
 
-// portInRange reports whether port, a URL's port as url.URL.Port answers it (decimal digits),
-// names a port from 1 to 65535.
 func portInRange(port string) bool {
 	number, err := strconv.ParseUint(port, 10, 16)
 	return err == nil && number != 0
 }
 
-// PrivateUpstreamDialable refuses, naming the setting, a private destination every dial of the
-// proxy refuses (proxy.Server.upstreamAddresses), so the broker does not start with a destination
-// no request can reach: a URL whose host is an address netaddr.DestinationRefusal refuses on a
-// broker of these cluster ranges (BROKER_AIRLOCK_CLUSTER_RANGES) - one in no range a destination
-// may be in (private, 100.64.0.0/10 or the ranges), or a loopback, link-local, unspecified,
-// multicast, broadcast, 0.0.0.0/8 or cloud metadata server's address, or an IPv6 address that
-// carries an IPv4 address - which is the dial's own rule, read here rather than written twice; or
-// localhost or a name under .localhost, with or without the root's trailing dot, which resolve to
-// loopback alone (RFC 6761, section 6.3). The one exception is the proxy's own:
-// BROKER_AIRLOCK_TEST_DIAL_ALLOW naming the URL's host and port, the local stack's way to reach a
-// stand-in on loopback, which a production start refuses. A name that resolves elsewhere is the
-// dial's to check, since it can resolve differently at each dial. Load runs it for each entry with
-// the broker's dial allow and cluster ranges, and `profiles check --private-upstream` through
-// it directly with the ranges it is given, or PrivateUpstreamRefusedOnEveryBroker without them.
 func PrivateUpstreamDialable(upstream PrivateUpstream, dialAllow []string, clusterRanges []netip.Prefix) error {
 	if upstream.URL == nil {
 		return nil
@@ -2871,16 +2380,6 @@ func PrivateUpstreamDialable(upstream PrivateUpstream, dialAllow []string, clust
 	return nil
 }
 
-// PrivateUpstreamRefusedOnEveryBroker is the part of the start's check of a private destination's
-// address (PrivateUpstreamDialable) that every broker holds whatever its cluster ranges, which
-// `profiles check --private-upstream` makes when it is given no ranges; given them, it makes the
-// start's whole check, PrivateUpstreamDialable, with those ranges and no dial exception. It
-// refuses, in the start's words and naming the setting, a URL whose host is localhost or a name
-// under .localhost, and one whose host is an address netaddr.DestinationNever names. An address
-// outside the ranges every broker takes (netaddr.DestinationPrivate) is a destination's only on a
-// broker whose BROKER_AIRLOCK_CLUSTER_RANGES hold it, so it answers that address as unjudged, and
-// no error, for the caller to say it did not judge the ranges. A host that is a name is the dial's
-// to check at each dial, as at the start, and answers nothing.
 func PrivateUpstreamRefusedOnEveryBroker(upstream PrivateUpstream) (unjudged netip.Addr, err error) {
 	addr, err := privateUpstreamAddress(upstream)
 	if err != nil || !addr.IsValid() {
@@ -2895,11 +2394,6 @@ func PrivateUpstreamRefusedOnEveryBroker(upstream PrivateUpstream) (unjudged net
 	return netip.Addr{}, nil
 }
 
-// privateUpstreamAddress is the part of the start's check of a destination's host that reads no
-// setting: the refusal of localhost and of a name under .localhost, with or without the root's
-// trailing dot, which resolve to loopback alone (RFC 6761, section 6.3); and the address of a URL
-// whose host is an address, as netaddr.Canonical reads it, or the zero address for no destination
-// and for a host that is a name, which is the dial's to check.
 func privateUpstreamAddress(upstream PrivateUpstream) (netip.Addr, error) {
 	if upstream.URL == nil {
 		return netip.Addr{}, nil
@@ -2914,21 +2408,8 @@ func privateUpstreamAddress(upstream PrivateUpstream) (netip.Addr, error) {
 	return netip.Addr{}, nil
 }
 
-// profilesFileSetting is BROKER_PROFILES_FILE, which the dpop block checks name as the file the
-// dpop blocks come from.
 const profilesFileSetting = "BROKER_PROFILES_FILE"
 
-// MintedEntryRules is every rule of the dpop blocks that the profiles file alone decides, over its
-// rules (policy.Profiles.FileRules), where each dpop block is a binding with an inline rule of way
-// dpop. Each such block is a capability the broker mints and holds (requests.MintedKind), whose
-// token goes to every host the block binds, with a DPoP proof of the broker's own key. So each
-// binds one exact host and no "*." name, has a non-empty allow list, the one list that holds every
-// request of its grant, none of whose entries names the path prefix "" or "/", which is every
-// path; is carried in the Authorization header alone (a block naming no headers carries the
-// default, Authorization); and no kind binds its host (proxyrules.HostBound, so a "*." host over it
-// counts), so that every request that reaches that host through the proxy is a minted grant's,
-// held to its allow list. Two dpop blocks may share one host, each its own capability. The boot
-// runs it through ProxyMintedRules, and `profiles check` runs it whatever its arguments.
 func MintedEntryRules(rules proxyrules.Rules) error {
 	for _, entry := range rules.Names {
 		block := entry.Inline
@@ -2959,19 +2440,6 @@ func MintedEntryRules(rules proxyrules.Rules) error {
 	return nil
 }
 
-// ProxyMintedRules is the start check of the dpop blocks: MintedEntryRules, then the private
-// destinations' part (BROKER_PROXY_PRIVATE_UPSTREAM). cmd/cipherd runs it on every broker with a
-// profiles file, whatever capabilities it grants itself: every broker with an airlock port serves
-// every minted grant of the database it shares and mints that grant's token, so a pod that grants
-// none still sends a token, and a DPoP proof of its own key, to every host a dpop block binds.
-//
-// A dpop block is held to the one place its service is named. No broker setting names a service's
-// public URL; a private destination names the service's address inside the cluster, and the proxy
-// sends every allowed request of that destination's host there and nowhere a name resolves to. So
-// every dpop block binds one destination's host, dpop blocks need a destination, and each
-// destination needs a dpop block that binds its host, since it takes such blocks' allowed requests
-// alone. With no destination and no dpop block, any rules pass. The refusal names the setting or
-// the profile and what is wrong. The caller reads the profiles file; Load reads none.
 func ProxyMintedRules(rules proxyrules.Rules, upstreams []PrivateUpstream) error {
 	if err := MintedEntryRules(rules); err != nil {
 		return err
@@ -3001,15 +2469,6 @@ func ProxyMintedRules(rules proxyrules.Rules, upstreams []PrivateUpstream) error
 	return nil
 }
 
-// ResultsEntryRules is the results capability's own part of the start check, beside
-// ProxyMintedRules, which holds its block as it holds every dpop block (one exact host, a private
-// destination's, an allow list, Authorization alone, no kind on its host): result entries
-// (BROKER_EXCHANGE_RESULT_WORKFLOWS, resultWorkflows) need the profile oauthwire.AirlockResultsName,
-// since each result entry's run is granted a placeholder its block carries. The refusal names
-// BROKER_PROFILES_FILE, the profile and BROKER_EXCHANGE_RESULT_WORKFLOWS. The profile's shape, a
-// name and a proxy block of kind dpop, is the profiles parser's one rule (policy.ParseProfiles),
-// which refuses any other shape before a rule is built, so no check here repeats it. cmd/cipherd
-// runs it before ProxyMintedRules.
 func ResultsEntryRules(rules proxyrules.Rules, resultWorkflows bool) error {
 	name := oauthwire.AirlockResultsName
 	if resultWorkflows && rules.Lookup(name) == nil {
@@ -3018,15 +2477,6 @@ func ResultsEntryRules(rules proxyrules.Rules, resultWorkflows bool) error {
 	return nil
 }
 
-// MintedEntryDigest is the digest a minted grant records of the entry it was made under and that a
-// broker compares with its own before it mints the grant's token (requests.MintedKind.EntryDigest):
-// the SHA-256, in hex, of the dpop block's own digest (policy.Profiles.Digest), a newline, and the
-// scheme and host of the private destination of the block's host as one URL prefix. It is in it because the
-// token goes to the destination's address, not the bound host's, so a broker on the same database
-// with the same block and another destination serves none of the grant. The URL holds no
-// credential (ParsePrivateUpstreams refuses a user, a path, a query and a fragment), and only the
-// hash is stored. It is "" for a block the profiles hold no digest of, or with no destination: a
-// broker whose kind has no digest serves no grant of it.
 func MintedEntryDigest(profileDigest string, upstream PrivateUpstream) string {
 	if profileDigest == "" || upstream.URL == nil {
 		return ""
@@ -3035,9 +2485,6 @@ func MintedEntryDigest(profileDigest string, upstream PrivateUpstream) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// parseAirlockTestHost reads a test-only host the proxy compares exactly against a request's
-// lower-case connection host. It refuses names an airlock rule cannot bind, wildcard names
-// that are not one host, and names with capital letters that would never compare equal.
 func parseAirlockTestHost(setting, value string) (string, error) {
 	host := strings.TrimSpace(value)
 	if host == "" {
@@ -3052,11 +2499,6 @@ func parseAirlockTestHost(setting, value string) (string, error) {
 	return host, nil
 }
 
-// onOffSetting reads an on/off setting: the local stack's test-only switches, the airlock's two
-// and the judge's one, and BROKER_HOLD_REQUIRES_DEADLINE. Unset is off, and anything
-// strconv.ParseBool does not read is refused rather than taken as off, since a misspelled value
-// would otherwise turn a negative control into the ordinary run it is meant to be compared
-// against, or serve an IAP deployment's people on answers that name no deadline.
 func onOffSetting(setting, value string) (bool, error) {
 	text := strings.TrimSpace(value)
 	if text == "" {
@@ -3069,9 +2511,6 @@ func onOffSetting(setting, value string) (bool, error) {
 	return on, nil
 }
 
-// parseTestDuration reads a test-only duration setting, name, whose value raw is set: a Go
-// duration, white space around it ignored, from 1ms to most, and anything else refused naming
-// the setting, both bounds and raw as given.
 func parseTestDuration(name, raw string, most time.Duration) (time.Duration, error) {
 	d, err := time.ParseDuration(strings.TrimSpace(raw))
 	if err != nil || d < time.Millisecond || d > most {
@@ -3080,25 +2519,10 @@ func parseTestDuration(name, raw string, most time.Duration) (time.Duration, err
 	return d, nil
 }
 
-// databasePasswordPlaceholder is the removed BROKER_DATABASE_PASSWORD's placeholder. Load refuses a
-// BROKER_DATABASE_URL that names it, as it refuses the variable, rather than sign in with it as a
-// literal password.
 const databasePasswordPlaceholder = "${BROKER_DATABASE_PASSWORD}"
 
-// rdsHostSuffix ends every Amazon RDS endpoint's host name, the hosts RDS IAM auth tokens sign in
-// to.
 const rdsHostSuffix = ".rds.amazonaws.com"
 
-// databaseIAM reports whether databaseURL signs in by RDS IAM auth tokens: a postgres:// URL that
-// names a user (in its user info or its query) and whose host is an RDS endpoint, for which pgx
-// finds no password, whether in the URL or beneath it, from PGPASSWORD or a passfile. Such a URL
-// is refused, naming the host and never the URL, unless pgx reads it as that one host alone,
-// verified: sslmode=verify-full, which checks the server's certificate and that it names the
-// host, against the roots an sslrootcert file holds. sslmode=require encrypts and verifies
-// nothing (pgx sets InsecureSkipVerify), and verify-ca checks no name, so either would hand a
-// 15-minute password to whoever answers on the path; sslrootcert=system verifies against the
-// system trust store, which holds no RDS CA, so every sign-in would fail. Every other URL
-// connects as given.
 func databaseIAM(databaseURL string) (bool, error) {
 	parsed, err := url.Parse(databaseURL)
 	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
@@ -3162,13 +2586,6 @@ func databaseIAM(databaseURL string) (bool, error) {
 	return true, nil
 }
 
-// secondPrefixRefusal refuses BROKER_SECRETS_SECOND_PREFIX, second, beside BROKER_SECRETS_PREFIX,
-// prefix, naming the setting and the rule it breaks, and answers nil for an empty one, the
-// default. The store's registry entry has already held both to the store's own rules
-// (Backend.ParseConfig): whether it reads a second prefix at all, and of what form. What is left
-// is what any store's two prefixes must keep: the second is not prefix itself, since a move goes
-// between two prefixes; and neither of the two starts with the other, since a secret under the
-// longer one is under both, so its source would count under either.
 func secondPrefixRefusal(prefix, second string) error {
 	if second == "" {
 		return nil
@@ -3182,11 +2599,6 @@ func secondPrefixRefusal(prefix, second string) error {
 	return nil
 }
 
-// httpURLSetting refuses a setting whose value is no absolute http or https URL, naming the
-// setting and quoting the value with its own credentials and query taken out (redact.URL). The
-// settings held to this form are a page a machine opens in a browser, a proxy a command dials,
-// and the two the judge calls — its model's endpoint and its Dispatch — and none of them works
-// at all as a bare host and port.
 func httpURLSetting(name, value string) error {
 	if parsed, err := url.Parse(value); err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return fmt.Errorf("%s must be an absolute http(s) URL: %q", name, redact.URL(value))
@@ -3194,10 +2606,6 @@ func httpURLSetting(name, value string) error {
 	return nil
 }
 
-// databasePlaceholderNamed refuses a BROKER_DATABASE_URL that names the removed
-// BROKER_DATABASE_PASSWORD's placeholder rather than signing in with it as a literal password.
-// Load and LoadDatabase share the refusal by name, so the broker and a subcommand refuse one
-// URL in one set of words.
 func databasePlaceholderNamed(databaseURL string) error {
 	if strings.Contains(databaseURL, databasePasswordPlaceholder) {
 		return fmt.Errorf("BROKER_DATABASE_URL names the removed %s placeholder; %s", databasePasswordPlaceholder, noDatabasePassword)
@@ -3205,8 +2613,6 @@ func databasePlaceholderNamed(databaseURL string) error {
 	return nil
 }
 
-// requiredSetting refuses a setting left empty or blank, in the words every required setting is
-// refused in.
 func requiredSetting(name, value string) error {
 	if strings.TrimSpace(value) == "" {
 		return fmt.Errorf("%s is required", name)
@@ -3214,13 +2620,6 @@ func requiredSetting(name, value string) error {
 	return nil
 }
 
-// LoadDatabase reads the one thing that says which database the broker uses and how it signs in
-// to it, BROKER_DATABASE_URL, and answers a Config carrying it and the DatabaseIAM it implies,
-// with every other field its zero value. It is what a subcommand that only reads and writes the
-// database runs on (cmd/cipherd's revoke-dispatch-signins, a rollback step an operator takes with
-// no sign-in, secret store or public URL setting to hand, signing in as the server does), and it
-// refuses that URL exactly as Load does: the removed password placeholder, an empty value, and an
-// RDS IAM URL that does not verify its one host (databaseIAM).
 func LoadDatabase(getenv func(string) string) (Config, error) {
 	cfg := Config{DatabaseURL: getenv("BROKER_DATABASE_URL")}
 	if err := databasePlaceholderNamed(cfg.DatabaseURL); err != nil {
@@ -3236,8 +2635,6 @@ func LoadDatabase(getenv func(string) string) (Config, error) {
 	return cfg, nil
 }
 
-// lookupStore is the store registry LoadPolicyInputs reads the store BROKER_SECRETS_STORE names
-// from (secretstore/backends). A test swaps it for a build without the default store.
 var lookupStore = backends.Lookup
 
 func Load(getenv func(string) string) (Config, error) {
@@ -3606,8 +3003,6 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	// BROKER_POD_OPERATORS is read after every setting mappedAccountRefusal checks it against, so
-	// a refusal added there reads a setting this function has already read.
 	if cfg.PodOperators, err = parsePodOperators("BROKER_POD_OPERATORS", getenv("BROKER_POD_OPERATORS")); err != nil {
 		return Config{}, err
 	}
@@ -3679,24 +3074,12 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("BROKER_LEASE_SECONDS (%d) must be greater than %d * BROKER_SWEEP_SECONDS (%d) when BROKER_TEST_SECOND is set",
 			cfg.LeaseSeconds, leasetime.NotServingSweeps, cfg.SweepSeconds)
 	}
-	// BROKER_PUBLIC_URL's scheme, http or https and nothing else: every proof, request object and
-	// metadata endpoint the broker names is under this URL, which its clients reach over HTTP.
-	// approval.New refuses any other scheme too, but a broker with BROKER_SIGNIN=off builds no
-	// page, so the rule is held here. It is Load's last check, so every other refusal comes first,
-	// in the order it always did, and only a configuration the page would have refused is refused
-	// here. The scheme alone is printed: it holds no credential.
 	if publicURL.Scheme != "https" && publicURL.Scheme != "http" {
 		return Config{}, fmt.Errorf("BROKER_PUBLIC_URL must be an http or https URL, got the scheme %q", publicURL.Scheme)
 	}
 	return cfg, nil
 }
 
-// parseSignInSwitch reads BROKER_SIGNIN: unset (or empty) is a broker that signs people in,
-// exactly off one that signs nobody in, and any other value, a word a person would read as off
-// included, refuses naming the setting and the value, so a misspelled off never starts a broker
-// whose sign-in its operator thought was off, nor one whose sign-in they thought they had kept.
-// It reads the switch alone: the shared policy parse (LoadPolicyInputs) reads no sign-in client
-// setting, and checkSignInOff refuses off beside one, in Load.
 func parseSignInSwitch(value string) (bool, error) {
 	switch value {
 	case "":
@@ -3707,11 +3090,6 @@ func parseSignInSwitch(value string) (bool, error) {
 	return false, fmt.Errorf("%s must be %s or unset, got %q", signInSwitchSetting, signInOffValue, value)
 }
 
-// checkSignInOff refuses off beside every setting signInOffRefuses lists that is set, naming each
-// one: a deployment that names a sign-in and turns sign-in off has said two things, and the broker
-// does not pick one for it. A setting holding only spaces counts as unset, as parseSignIn reads
-// it. It is Load's, never the shared policy parse's, since the settings it reads include the
-// sign-in client's secret.
 func checkSignInOff(getenv func(string) string, off bool) error {
 	if !off {
 		return nil
@@ -3733,9 +3111,6 @@ func checkSignInOff(getenv func(string) string, off bool) error {
 	return nil
 }
 
-// parseDispatchSignIn reads BROKER_DISPATCH_SIGNIN: unset or blank is off, exactly on is on, and
-// any other value, a word a person would read as on or off included, refuses naming the setting
-// and the value, so a misspelled switch never starts a broker that does the other thing.
 func parseDispatchSignIn(value string) (bool, error) {
 	switch strings.TrimSpace(value) {
 	case "":
@@ -3746,24 +3121,13 @@ func parseDispatchSignIn(value string) (bool, error) {
 	return false, fmt.Errorf("%s must be %s or unset, got %q", dispatchSignInSetting, dispatchSignInOnValue, value)
 }
 
-// gitHubAppFieldSetting turns off the answer to the github_app field of an earlier agent-secrets
-// (policy.Configuration.GitHubAppFieldOff).
 const gitHubAppFieldSetting = "BROKER_GITHUB_APP_FIELD"
 
-// gitHubAppFieldRequestersSetting and gitHubAppFieldSecretsSetting name whom the github_app
-// field is answered for and which stored secrets it hands over outside the airlock.
 const (
 	gitHubAppFieldRequestersSetting = "BROKER_GITHUB_APP_FIELD_REQUESTERS"
 	gitHubAppFieldSecretsSetting    = "BROKER_GITHUB_APP_FIELD_SECRETS"
 )
 
-// parseGitHubAppFieldRequesters reads BROKER_GITHUB_APP_FIELD_REQUESTERS, its entries separated
-// by commas or spaces: each a registered service's name (record.ValidService) or a person's
-// lowercase email (policy.ValidPersonOwner, the rule a secret's owner tag is held to). It answers
-// the entries, which policy.Configuration.GitHubAppFieldRequesters holds, and refuses the start
-// naming the setting and the entry for anything else, since an entry nobody matches would answer
-// that caller nothing with no message, in the middle of the incident this field exists for. Unset
-// or empty names nobody.
 func parseGitHubAppFieldRequesters(value string) ([]string, error) {
 	var entries []string
 	for entry := range strings.FieldsSeq(strings.ReplaceAll(value, ",", " ")) {
@@ -3776,11 +3140,6 @@ func parseGitHubAppFieldRequesters(value string) ([]string, error) {
 	return entries, nil
 }
 
-// parseGitHubAppFieldSecrets reads BROKER_GITHUB_APP_FIELD_SECRETS, its entries separated by
-// commas or spaces: each an agent-secret name, as a session asks for one. It answers the entries,
-// which policy.Configuration.GitHubAppFieldSecrets holds, and refuses the start naming the setting
-// and the entry for anything else. Unset or empty names no secret, so the field is answered for
-// none.
 func parseGitHubAppFieldSecrets(value string) ([]string, error) {
 	var entries []string
 	for entry := range strings.FieldsSeq(strings.ReplaceAll(value, ",", " ")) {
@@ -3792,9 +3151,6 @@ func parseGitHubAppFieldSecrets(value string) ([]string, error) {
 	return entries, nil
 }
 
-// parseGitHubAppField reads BROKER_GITHUB_APP_FIELD: unset (or empty) answers the field, exactly
-// off refuses it, and any other value refuses the start naming the setting and the value, so a
-// misspelled off never leaves the answer on.
 func parseGitHubAppField(value string) (bool, error) {
 	switch value {
 	case "":
@@ -3805,26 +3161,14 @@ func parseGitHubAppField(value string) (bool, error) {
 	return false, fmt.Errorf("%s must be off or unset, got %q", gitHubAppFieldSetting, value)
 }
 
-// uppercaseNamesSetting says whether the broker serves the uppercase names beside the dotted ones
-// (policy.Configuration.UppercaseNamesOff), and uppercaseNamesOnValue and uppercaseNamesOffValue
-// are the two values it takes; unset, it is on.
 const (
 	uppercaseNamesSetting  = "BROKER_UPPERCASE_NAMES"
 	uppercaseNamesOnValue  = "on"
 	uppercaseNamesOffValue = "off"
 )
 
-// uppercaseNamesDefault is this image's BROKER_UPPERCASE_NAMES when the setting is unset or "": on.
-// It is a variable only so that a test's build can give its image another default at link time
-// (-ldflags -X), as an image whose default changed would, and read that change in the policy
-// descriptor; no setting sets it.
 var uppercaseNamesDefault = uppercaseNamesOnValue
 
-// parseUppercaseNames reads BROKER_UPPERCASE_NAMES and answers whether the uppercase names are
-// off: unset is this image's default (uppercaseNamesDefault), exactly on leaves them served,
-// exactly off turns them off, and any other value refuses the start naming the setting and the
-// value. It trims no space, so a padded off is refused rather than read: a misspelled off never
-// leaves the uppercase names served, and a misspelled on never refuses them.
 func parseUppercaseNames(value string) (bool, error) {
 	if value == "" {
 		value = uppercaseNamesDefault
@@ -3838,12 +3182,6 @@ func parseUppercaseNames(value string) (bool, error) {
 	return false, fmt.Errorf("%s must be %s, %s or unset, got %q", uppercaseNamesSetting, uppercaseNamesOnValue, uppercaseNamesOffValue, value)
 }
 
-// parseSignIn reads the broker's sign-in client, its session lasting sessionLifetime, the
-// BROKER_SIGNIN_SESSION_SECONDS Load read. Load calls it unless BROKER_SIGNIN is off, and then
-// all four of the client's settings are required, since a broker that signs people in and that
-// nobody can sign in to is a broker on which no secret request is ever approved. It refuses: any
-// of them missing, naming each one; an issuer that is not an absolute https URL, or http to a
-// loopback host; and an unreadable or blank secret file. No refusal carries the secret.
 func parseSignIn(getenv func(string) string, sessionLifetime time.Duration) (approval.SignIn, error) {
 	signIn := approval.SignIn{SessionLifetime: sessionLifetime}
 	var secretPath string
@@ -3871,9 +3209,6 @@ func parseSignIn(getenv func(string) string, sessionLifetime time.Duration) (app
 	return signIn, nil
 }
 
-// signInIssuerOK reports whether issuer is an absolute https URL, or an http one whose host is
-// localhost or a loopback address: a sign-in's code exchange sends the client secret to it, which
-// only a local run may send in plain text, to its own machine.
 func signInIssuerOK(issuer string) bool {
 	parsed, err := url.Parse(issuer)
 	if err != nil || parsed.Host == "" {
@@ -3890,9 +3225,6 @@ func signInIssuerOK(issuer string) bool {
 	return false
 }
 
-// secretFile reads the trimmed contents of path, the file the variable setting names; an
-// unreadable or blank file is an error naming setting and why (fileerr.Class), never the path,
-// which can be a credential pasted where it goes, nor what the file holds.
 func secretFile(setting, path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
