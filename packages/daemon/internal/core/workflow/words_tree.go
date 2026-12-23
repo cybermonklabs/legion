@@ -162,7 +162,7 @@ func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild
 		back = fmt.Sprintf(" at %s, or at %s if its own pull request merged during the wait", startNamed(t, place), startNamed(t, t.At))
 	}
 	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
-		" Then %[1]s resumes automatically%[4]s. The task names each finished child whose own pull request merged during the wait. The return asks for no forward merge. Each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
+		" Then %[1]s resumes automatically%[4]s. The task names each finished child whose own pull request merged during the wait. Resuming does not require a separate merge of the base branch into the task branch. Each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
 		" %[3]s",
 		parent, waitingOnChildren, childrenLeave, back)

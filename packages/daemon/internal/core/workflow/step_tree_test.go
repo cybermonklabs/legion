@@ -69,7 +69,7 @@ func awaitingWords(held, cause, children, cycles, back string) string {
 	return "LEG-7 is in awaiting_children, holding the start of " + held + ": " + cause +
 		". No phase of LEG-7 starts while Dispatch shows an open child under it: " + children + "." + cycles +
 		" The wait ends when no child under LEG-7 is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under LEG-7 to an issue outside its tree or to no parent." +
-		" Then LEG-7 resumes automatically" + back + ". The task names each finished child whose own pull request merged during the wait. The return asks for no forward merge. Each testing round of LEG-7 runs on its head merged with the tip of the pull request's base branch." +
+		" Then LEG-7 resumes automatically" + back + ". The task names each finished child whose own pull request merged during the wait. Resuming does not require a separate merge of the base branch into the task branch. Each testing round of LEG-7 runs on its head merged with the tip of the pull request's base branch." +
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (WAITING_ON_CHILDREN)." +
 		" A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it." +
 		" A child you released and a child you did not release leave by the same status write. " + record.EndChildRule

@@ -18,7 +18,7 @@ These steps follow the steps above. A reviewer step in your task's `Steps:` line
 
 When work returns to you with findings, a red test or a red job, fix it with `skill://executing-plans`. Then do "read your whole diff before your handoff" and each step after it again. Make the tester's failing check pass, and change it only through the architect.
 
-At a retro, follow `skill://legion-retro`. The retro changes no code and returns no work.
+At a retro, follow `skill://legion-retro`. Leave the code unchanged. Report findings without moving the issue back to an earlier step.
 
 ## Working with Legion
 
