@@ -17,6 +17,7 @@ import Engine.Proofs.R12b2.Report
 import Engine.Proofs.R12b2.RetainedHistory
 import Engine.Proofs.R12b2.SilenceFair
 import Engine.Proofs.R12b2.SilenceRestart
+import Engine.Proofs.R12b2.SilenceInputs
 import Engine.Proofs.R12b2.StaleStart
 import Engine.Proofs.R12b2.Violations
 import Engine.Proofs.R12b2.WorkCommit
