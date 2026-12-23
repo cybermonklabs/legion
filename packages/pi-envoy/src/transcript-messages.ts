@@ -868,3 +868,92 @@ export function transcriptMessages(
     messages.push(step.value);
   }
 }
+
+/** The projection `keptBranchProjection` makes of a session's active branch, and keeps. */
+export interface KeptBranchProjection {
+  /** The kept projection, grown by the projection of the entries `branch` gained, else a projection
+   *  made again as its reader iterates it, a message at a time, and kept once read to its end: the
+   *  walk of the whole transcript then holds that work to its own slices of the event loop. */
+  readonly read: (
+    branch: readonly unknown[],
+    start: number,
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined
+  ) => Iterable<unknown>;
+  /** `read`'s messages in one call: the kept array, where `read` keeps one. */
+  readonly messages: (
+    branch: readonly unknown[],
+    start: number,
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined
+  ) => readonly unknown[];
+}
+
+/** A projection of a session's active branch from its history start that hands the same array, and
+ *  only appends to it, while the branch only grows at its tip from that start, as the agent stream's
+ *  page index needs: it walks only the rows an array gained since it last read that array. A branch
+ *  that moves, starts again, or gains an entry the whole branch places (`placedByWholeBranch`) is
+ *  projected again, and that projection is kept only once read to its end and only if it holds no
+ *  such entry. `noteDispatchFirst` hears whether the branch holds the Dispatch instructions marker
+ *  at the end of each projection made again, and hears it holds one when a growth gains one. */
+export function keptBranchProjection(
+  noteDispatchFirst: (hasDispatchFirst: boolean) => void
+): KeptBranchProjection {
+  let kept:
+    | { length: number; tip: unknown; readonly start: number; readonly messages: unknown[] }
+    | undefined;
+  function* projectAgain(
+    branch: readonly unknown[],
+    start: number,
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined
+  ): Generator<unknown, unknown[], undefined> {
+    const messages: unknown[] = [];
+    const stream = transcriptMessageStream(branch, branch.slice(start), legionOriginOf);
+    for (;;) {
+      const step = stream.next();
+      if (step.done === true) {
+        noteDispatchFirst(step.value.hasDispatchFirst);
+        if (!step.value.placedByWholeBranch) {
+          kept = { length: branch.length, messages, start, tip: branch.at(-1) };
+        }
+        return messages;
+      }
+      messages.push(step.value);
+      yield step.value;
+    }
+  }
+  const read = (
+    branch: readonly unknown[],
+    start: number,
+    legionOriginOf: (entry: unknown) => LegionTurnOrigin | undefined
+  ): unknown[] | Generator<unknown, unknown[], undefined> => {
+    const held = kept;
+    if (
+      held !== undefined &&
+      held.start === start &&
+      branch.length >= held.length &&
+      branch[held.length - 1] === held.tip
+    ) {
+      const added = branch.slice(held.length);
+      if (!added.some(placedByWholeBranch)) {
+        const grown = transcriptMessages(added, added, legionOriginOf);
+        if (grown.hasDispatchFirst) noteDispatchFirst(true);
+        for (const message of grown.messages) held.messages.push(message);
+        held.length = branch.length;
+        held.tip = branch.at(-1);
+        return held.messages;
+      }
+    }
+    kept = undefined;
+    return projectAgain(branch, start, legionOriginOf);
+  };
+  return {
+    read,
+    messages: (branch, start, legionOriginOf) => {
+      const projection = read(branch, start, legionOriginOf);
+      if (Array.isArray(projection)) return projection;
+      for (;;) {
+        const step = projection.next();
+        if (step.done === true) return step.value;
+      }
+    },
+  };
+}
