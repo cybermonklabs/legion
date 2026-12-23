@@ -2370,6 +2370,7 @@ describe("the dispatch CLI", () => {
         "echo &amp;acy1; &amp;pm1; &amp;kjcyb",
       ],
       ["references Go does not decode", "echo &nLt; &nGt;", "echo &amp;nLt; &amp;nGt;"],
+      ["numeric references as Go reads them", "echo &#4294967334; &#5 x", "echo &amp; &amp;#5 x"],
     ])("accepts %s", async (_, givenRun, storedRun) => {
       const given = check(`${surface} run="${givenRun}" ${tail}`);
       const stored = check(`${surface} run="${storedRun}" ${tail}`);
