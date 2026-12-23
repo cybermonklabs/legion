@@ -164,15 +164,53 @@ export function MenuCheckboxItem({ children, className, ...props }: MenuCheckbox
 export const MenuRadioGroup = BaseMenu.RadioGroup;
 export type MenuRadioGroupProps = BaseMenu.RadioGroup.Props;
 
-export type MenuRadioItemProps = Omit<BaseMenu.RadioItem.Props, "className"> & {
-  className?: string;
-};
-export function MenuRadioItem({ children, className, ...props }: MenuRadioItemProps) {
+export type MenuRadioItemProps = Omit<
+  BaseMenu.RadioItem.Props,
+  "className" | "render" | "value"
+> & { className?: string } & (
+    // The input exposes native radio semantics; the menu still handles arrows and activation.
+    | { nativeRadio: true; render?: never; value: string }
+    | {
+        nativeRadio?: false;
+        render?: BaseMenu.RadioItem.Props["render"];
+        value: BaseMenu.RadioItem.Props["value"];
+      }
+  );
+export function MenuRadioItem({
+  children,
+  className,
+  nativeRadio,
+  render,
+  value,
+  ...props
+}: MenuRadioItemProps) {
   return (
     <BaseMenu.RadioItem
       {...props}
       data-design-focus=""
       className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
+      render={
+        nativeRadio
+          ? ({ "aria-checked": _checked, children, className, role: _role, ...item }, state) => (
+              <label className="relative block">
+                <input
+                  {...item}
+                  checked={state.checked}
+                  className="peer absolute inset-0 size-full cursor-pointer opacity-0"
+                  readOnly
+                  type="radio"
+                  value={value}
+                />
+                <span
+                  className={`${className} peer-focus-visible:ring-2 peer-focus-visible:ring-focus ${state.highlighted ? "bg-surface-hover" : ""}`}
+                >
+                  {children}
+                </span>
+              </label>
+            )
+          : render
+      }
+      value={value}
     >
       <span className={LIST_MARK}>
         <BaseMenu.RadioItemIndicator>

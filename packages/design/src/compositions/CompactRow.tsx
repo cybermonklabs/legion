@@ -1,4 +1,4 @@
-import type { ComponentPropsWithRef, ReactNode } from "react";
+import type { ComponentPropsWithRef, ReactElement, ReactNode } from "react";
 import { Kind } from "../forms/Kind";
 import { Link } from "../forms/Link";
 import { Person, PersonAvatar } from "../forms/Person";
@@ -74,7 +74,8 @@ export interface CompactRowProps extends RowFrameProps {
   readonly priority?: PriorityValue;
   readonly priorityDataAttributes?: Readonly<Record<`data-${string}`, string>>;
   readonly approval?: RowApproval;
-  readonly time: TimeValue;
+  /** A native time supplied by the host for line one, or the design time for line two. */
+  readonly time: TimeValue | { readonly header: ReactElement };
   readonly timeTabIndex?: number;
   readonly selection?: RowSelection;
   readonly contextContent?: ReactNode;
@@ -249,6 +250,7 @@ export function CompactRow({
             <Urgency dataAttributes={priority.urgencyDataAttributes} value={priority.urgency} />
           )}
         </span>
+        {"header" in time ? time.header : null}
       </div>
       <div
         {...lineTwoDataAttributes}
@@ -276,9 +278,11 @@ export function CompactRow({
             {children ?? previewText}
           </span>
         </span>
-        <span className="shrink-0 whitespace-nowrap" data-row-part="age">
-          <Time compact tabIndex={timeTabIndex} value={time} />
-        </span>
+        {"header" in time ? null : (
+          <span className="shrink-0 whitespace-nowrap" data-row-part="age">
+            <Time compact tabIndex={timeTabIndex} value={time} />
+          </span>
+        )}
         {actions}
       </div>
     </div>

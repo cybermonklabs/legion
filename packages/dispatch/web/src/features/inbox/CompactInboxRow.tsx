@@ -7,9 +7,8 @@ import {
 import type { PersonValue } from "@legion/design/forms";
 import { type ReactNode, useRef } from "react";
 import type { DisplayTree, InboxThreadType, MyReplyRow } from "../../api/types";
-import { timeTitle, useRelativeTimeTick } from "../../components/list/age";
+import { CompactAge, Timestamp } from "../../components/list/age";
 import { InboxRowShell } from "../../components/list/InboxRowFrame";
-import { relativeTimeLabel } from "../../components/list/relative-time";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { gateStepLabel } from "../issue/gated-steps";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -117,6 +116,8 @@ interface CompactInboxRowProps extends RowPlacement {
 
 const LINE_ONE = { "data-inbox-row-head": "" } as const;
 const LINE_TWO = { "data-inbox-row-context": "" } as const;
+const AGE_CLASS = "shrink-0 whitespace-nowrap text-xs text-text-muted tabular-nums";
+const AGE_TIMING = "inbox-content";
 
 /** Dispatch supplies the row's records and writes; CompactRow supplies its two-line layout. */
 export function CompactInboxRow(props: CompactInboxRowProps): ReactNode {
@@ -169,10 +170,6 @@ function CompactInboxRowBody({
           ? { kind: "person", name: "You" }
           : { kind: "unknown", name: "Unknown writer" };
   const at = rowLastActivityAt(row);
-  useRelativeTimeTick(age === undefined);
-  const date = new Date(at);
-  const relative = age ?? relativeTimeLabel(date, Date.now(), "short") ?? at;
-  const timing = { "data-inbox-row-age": "", elementtiming: "inbox-content" };
   const priority = rowPriority(row);
   const urgency = rowUrgency(row);
   const unread = thread?.unread === true;
@@ -363,13 +360,13 @@ function CompactInboxRowBody({
               }
         }
         time={{
-          compact: relative,
-          dateTime: at,
-          full: timeTitle(date),
-          relative,
-          dataAttributes: timing,
+          header:
+            row.kind === "ask" ? (
+              <CompactAge at={at} className={AGE_CLASS} elementTiming={AGE_TIMING} words={age} />
+            ) : (
+              <Timestamp at={at} className={AGE_CLASS} elementTiming={AGE_TIMING} />
+            ),
         }}
-        timeTabIndex={-1}
         title={title}
         titleContent={titleContent}
         unread={unread}
