@@ -7,6 +7,7 @@
 
 import type { CheckResultRecorded } from "@legion/contracts";
 import { actorText } from "../actor-text";
+import { DispatchWriteLandedError } from "../dispatch-http";
 import { printableJson, printableLine, printableStrings } from "../runner-log";
 import { printsJson } from "./as-of";
 import { formatCheckResults, recorderPhrase } from "./check-results";
@@ -83,44 +84,62 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
           ],
         };
   const carriedFrom = optionalString(args, "carried_from");
+  // exactOptionalPropertyTypes distinguishes an omitted field from one set to undefined.
   const target = {
     actor,
     check: stringArg(args, "check"),
     commit: stringArg(args, "commit"),
-    ...defined("failed", optionalNumber(args, "failed")),
-    ...defined("skipped", optionalNumber(args, "skipped")),
-    ...defined("excluded", optionalNumber(args, "excluded")),
     ...defined("screenshots", optionalStringArray(args, "screenshots")),
   };
-  const input =
+  const request =
     carriedFrom === undefined
       ? {
-          ...target,
-          verdict: stringArg(args, "verdict") as "pass" | "fail",
-          ...defined("surface", optionalString(args, "surface")),
-          ...defined("run", optionalString(args, "run")),
-          ...defined("observed", optionalString(args, "observed")),
-          ...defined("negative_control", optionalString(args, "negative_control")),
+          kind: "fresh" as const,
+          input: {
+            ...target,
+            verdict: stringArg(args, "verdict") as "pass" | "fail",
+            ...defined("surface", optionalString(args, "surface")),
+            ...defined("run", optionalString(args, "run")),
+            ...defined("observed", optionalString(args, "observed")),
+            ...defined("negative_control", optionalString(args, "negative_control")),
+            ...defined("failed", optionalNumber(args, "failed")),
+            ...defined("skipped", optionalNumber(args, "skipped")),
+            ...defined("excluded", optionalNumber(args, "excluded")),
+          },
         }
       : {
-          ...target,
-          verdict: "pass" as const,
-          carried_from: carriedFrom,
-          reason: stringArg(args, "reason"),
+          kind: "carry" as const,
+          input: { ...target, carried_from: carriedFrom, reason: stringArg(args, "reason") },
         };
+  const unconfirmed = `Dispatch did not confirm the requested carry. Read the results with \`dispatch results --issue ${issue}\` before retrying.`;
   let recorded: CheckResultRecorded;
   try {
     if (context.input.dryRun === true) {
-      const dry = await client.dryRunResult(issue, input);
+      const dry =
+        request.kind === "carry"
+          ? await client.dryRunCarryResult(issue, request.input)
+          : await client.dryRunResult(issue, request.input);
       return {
         text: `Nothing was recorded: this is a dry run.\n\nResult line:\n${dry.line}\n\n${bodyNote(issue)}`,
-        details: { issue, check: input.check, verdict: input.verdict, line: dry.line },
+        details: {
+          issue,
+          check: target.check,
+          verdict: request.kind === "carry" ? "pass" : request.input.verdict,
+          line: dry.line,
+        },
         ...unsent,
       };
     }
-    recorded = await client.recordResult(issue, input);
+    recorded =
+      request.kind === "carry"
+        ? await client.carryResult(issue, request.input)
+        : await client.recordResult(issue, request.input);
   } catch (error) {
+    if (request.kind === "carry" && error instanceof DispatchWriteLandedError) {
+      throw new Error(unconfirmed, { cause: error });
+    }
     if (dispatchAnswered(error, 409)) {
+      // Both write attempts saw the check reworded; a new call resolves the check afresh.
       if (error.code === "CHECK_CONTENDED" && context.input.dryRun !== true) {
         throw refusalWithCode(
           error,
@@ -137,6 +156,9 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
   // stored with no role and what to do about it. Every string the server sent is printed as
   // printable text (printableStrings, printableLine).
   const stored = recorded.result;
+  if (request.kind === "carry" && stored.carried_from !== request.input.carried_from) {
+    throw new Error(unconfirmed);
+  }
   const shown = printableStrings(stored);
   const recorder = `as ${recorderPhrase(shown)}.`;
   const notice =

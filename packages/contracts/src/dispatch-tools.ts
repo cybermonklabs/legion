@@ -1115,6 +1115,9 @@ const RESULT_CARRY_REFUSED = [
   ["surface", "--surface"],
   ["observed", "--observed"],
   ["negative_control", "--negative-control"],
+  ["failed", "--failed"],
+  ["skipped", "--skipped"],
+  ["excluded", "--excluded"],
 ] as const;
 const RESULT_CARRY_REASON = `One nonblank line of at most ${RESULT_CARRY_REASON_MAX} characters.`;
 const RESULT_CARRY_RULE =
@@ -1207,6 +1210,7 @@ function deployProblem(value: unknown): string | undefined {
 
 function resultProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
+  // Destructuring works with noPropertyAccessFromIndexSignature without quoted keys.
   const { carried_from, project, reason, retract, verdict } = input;
   if (project !== undefined) {
     const others = RESULT_NOT_PROJECT_FIELDS.filter((field) => input[field] !== undefined);

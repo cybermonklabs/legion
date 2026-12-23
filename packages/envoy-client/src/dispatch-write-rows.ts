@@ -217,9 +217,9 @@ const actor = InboundActorSchema;
  *  `postFileRoundTrip`, parse and render the text and answer it, and call no store), the
  *  related-item check (`related`, `POST /api/v1/projects/{key}/related`: its
  *  handler's `answerRelated` runs `relatedCheck` with `record` unset, so no related_checks record
- *  is written), a result's dry run (`dryRunResult`, a validation-only preview,
- *  `POST /api/v1/issues/{key}/results/dry-run`: its handler, `dryRunCheckResult`, records nothing
- *  and appends no event), and a status change's dry run (`dryRunStatusChange`,
+ *  is written), the fresh result and carry previews (`dryRunResult`, `dryRunCarryResult`),
+ *  which return a line without recording a result or appending an event, and a status change's
+ *  dry run (`dryRunStatusChange`,
  *  `POST /api/v1/issues/{key}/status-change` with `dry_run`: `changeIssueStatusFrom` answers it
  *  from the plan its planning transaction made, which it rolls back, and runs no step). */
 const STORE_NOTHING = new WeakSet<z.ZodType>();
@@ -278,6 +278,19 @@ const updatedIssue = writeObject({
 
 /** The members of an issue update's answer the blocker commands read beside the issue's own. */
 export type IssueNeedsAnswer = Pick<z.infer<typeof updatedIssue>, "needs" | "needs_change">;
+
+const checkResultRecorded = writeObject({
+  line: z.string(),
+  result: z.looseObject({
+    id: z.string(),
+    verdict: z.string(),
+    role: z.string(),
+    check_block_id: z.string(),
+    check_issue_key: z.string(),
+    commit_sha: z.string(),
+  }),
+});
+const checkResultDryRun = storesNothing(z.looseObject({ line: z.string() }));
 
 export const WRITE_ROWS = {
   /** `issueCommand` reads `project` on a created issue's check lines (`relatedCheckLines`, which
@@ -402,18 +415,10 @@ export const WRITE_ROWS = {
     reason: z.string().nullable(),
     actor,
   }),
-  recordResult: writeObject({
-    line: z.string(),
-    result: z.looseObject({
-      id: z.string(),
-      verdict: z.string(),
-      role: z.string(),
-      check_block_id: z.string(),
-      check_issue_key: z.string(),
-      commit_sha: z.string(),
-    }),
-  }),
-  dryRunResult: storesNothing(z.looseObject({ line: z.string(), result: z.unknown() })),
+  recordResult: checkResultRecorded,
+  dryRunResult: checkResultDryRun,
+  carryResult: checkResultRecorded,
+  dryRunCarryResult: checkResultDryRun,
   retractResult: writeObject({
     result_id: z.string(),
     reason: z.string(),

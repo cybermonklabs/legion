@@ -334,11 +334,13 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":   {succeeds: true, body: map[string]any{"summary": "The spec, named."}},
 	"POST /api/v1/projects/{key}/artifacts/{slug}/versions": {succeeds: true, body: map[string]any{"summary": "The project document, named by its slug."}},
 
-	"POST /api/v1/issues/{key}/claim":            noObject,
-	"POST /api/v1/issues/{key}/results":          noObject,
-	"POST /api/v1/issues/{key}/results/dry-run":  noObject,
-	"POST /api/v1/issues/{key}/handoffs/{phase}": noObject,
-	"POST /api/v1/results/{id}/retract":          noObject,
+	"POST /api/v1/issues/{key}/claim":                 noObject,
+	"POST /api/v1/issues/{key}/results":               noObject,
+	"POST /api/v1/issues/{key}/result-carries":         noObject,
+	"POST /api/v1/issues/{key}/result-carries/dry-run": noObject,
+	"POST /api/v1/issues/{key}/results/dry-run":       noObject,
+	"POST /api/v1/issues/{key}/handoffs/{phase}":      noObject,
+	"POST /api/v1/results/{id}/retract":               noObject,
 	// The reasoning nodes, a node's state and the pre-mortem conversion:
 	// each writes nodes and tuples of the store alone and no row of a project-owned table, and the
 	// fixture's paths name no node of the issue under {id} and no pre-mortem under {slug}, so each

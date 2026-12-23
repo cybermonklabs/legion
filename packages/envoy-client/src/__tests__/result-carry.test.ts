@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
+import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
@@ -10,11 +11,13 @@ const commit = "1111111111111111111111111111111111111111";
 const source = "2222222222222222222222222222222222222222";
 const reason = "Only an unrelated guide changed.";
 const line = `carried from ${source}: ${reason}`;
-const route = "/api/v1/issues/DSP-1/results";
+const freshRoute = "/api/v1/issues/DSP-1/results";
+const route = "/api/v1/issues/DSP-1/result-carries";
 const carry = ["result", "--issue", "DSP-1", "--check", "k1", "--commit", commit];
 const argv = [...carry, "--carried-from", source, "--reason", reason];
 const requests: { method: string; path: string; body: unknown }[] = [];
-let conflict = false;
+let refusal: "conflict" | "not offered" | undefined;
+let acknowledgedSource: string | null | undefined;
 const conflictCode = "CARRY_SOURCE_HAS_NO_PASS";
 const conflictMessage = `Check k1 has no standing pass at ${source}.`;
 
@@ -29,16 +32,42 @@ const server = Bun.serve({
         path: pathname,
         body: text === "" ? undefined : JSON.parse(text),
       });
+      if (request.method === "POST" && pathname === `${freshRoute}/dry-run`) {
+        return Response.json({ line: "Fresh result preview." });
+      }
+      if (request.method === "POST" && pathname === freshRoute) {
+        return Response.json(
+          {
+            line: "Fresh result recorded.",
+            result: {
+              id: "fresh-result",
+              verdict: "pass",
+              role: "tester",
+              check_block_id: "k1",
+              check_issue_key: "DSP-1",
+              commit_sha: commit,
+            },
+          },
+          { status: 201 }
+        );
+      }
       if (request.method !== "POST" || (pathname !== route && pathname !== `${route}/dry-run`)) {
         return Response.json(
           { error: `Unexpected ${request.method} ${pathname}` },
           { status: 500 }
         );
       }
-      if (conflict) {
+      if (refusal === "not offered") {
+        return Response.json(
+          { code: "NOT_FOUND", error: `${NO_ROUTE_MESSAGE_PREFIX}POST ${pathname}` },
+          { status: 404 }
+        );
+      }
+      if (refusal === "conflict") {
         return Response.json({ code: conflictCode, error: conflictMessage }, { status: 409 });
       }
       if (pathname === `${route}/dry-run`) return Response.json({ line });
+      if (acknowledgedSource === null) return Response.json({}, { status: 201 });
       return Response.json(
         {
           line,
@@ -50,7 +79,7 @@ const server = Bun.serve({
             check_block_id: "k1",
             check_issue_key: "DSP-1",
             commit_sha: commit,
-            carried_from: source,
+            carried_from: acknowledgedSource,
             observed: line,
           },
         },
@@ -64,7 +93,8 @@ const server = Bun.serve({
 afterAll(() => server.stop(true));
 beforeEach(() => {
   requests.length = 0;
-  conflict = false;
+  refusal = undefined;
+  acknowledgedSource = source;
 });
 
 async function run(args: readonly string[]) {
@@ -109,7 +139,6 @@ for (const dryRun of [false, true]) {
           actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
           check: "k1",
           commit,
-          verdict: "pass",
           carried_from: source,
           reason,
         },
@@ -120,13 +149,20 @@ for (const dryRun of [false, true]) {
   });
 }
 
-test("dispatch result forwards ordinary optional fields when carrying a pass", async () => {
-  const screenshot = "dispatch://ACME-1/artifact/proof";
-  const { code, stdout } = await run([...argv, "--failed", "0", "--screenshot", screenshot]);
-  expect(code, stdout).toBe(0);
-  expect(requests).toHaveLength(1);
-  expect(requests[0]?.body).toMatchObject({ failed: 0, screenshots: [screenshot] });
-});
+for (const dryRun of [false, true]) {
+  test(`dispatch result sends screenshots when it ${dryRun ? "previews" : "records"} a carry`, async () => {
+    const screenshot = "dispatch://DSP-1/artifact/proof";
+    const { code, stdout } = await run([
+      ...argv,
+      "--screenshot",
+      screenshot,
+      ...(dryRun ? ["--dry-run"] : []),
+    ]);
+    expect(code, stdout).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.body).toMatchObject({ screenshots: [screenshot] });
+  });
+}
 
 for (const [flag, value] of [
   ["--verdict", "pass"],
@@ -134,6 +170,9 @@ for (const [flag, value] of [
   ["--surface", "CLI"],
   ["--observed", "12 pass"],
   ["--negative-control", "Removed the guard"],
+  ["--failed", "0"],
+  ["--skipped", "0"],
+  ["--excluded", "0"],
 ] as const) {
   test(`dispatch result refuses ${flag} with --carried-from before sending anything`, async () => {
     const { code, stdout } = await run([...argv, flag, value]);
@@ -158,12 +197,42 @@ for (const [problem, extra] of [
 
 for (const dryRun of [false, true]) {
   test(`dispatch result prints the code and message of a carry refusal${dryRun ? " in a dry run" : ""}`, async () => {
-    conflict = true;
+    refusal = "conflict";
     const { code, stdout, stderr } = await run(dryRun ? [...argv, "--dry-run"] : argv);
     expect(code, stdout).toBe(1);
     expect(`${stdout}${stderr}`).toContain(`${conflictCode}: ${conflictMessage}`);
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       `POST ${dryRun ? `${route}/dry-run` : route}`,
     ]);
+  });
+}
+
+for (const dryRun of [false, true]) {
+  test(`dispatch result never falls back to a fresh result if Dispatch does not offer carry${dryRun ? " preview" : ""}`, async () => {
+    refusal = "not offered";
+    const { code, stdout, stderr } = await run(dryRun ? [...argv, "--dry-run"] : argv);
+    expect(code, stdout + stderr).toBe(1);
+    expect(stdout + stderr).toContain("does not offer");
+    expect(stdout).not.toContain("Result line:");
+    expect(requests.length).toBeGreaterThan(0);
+    expect(new Set(requests.map(({ method, path }) => `${method} ${path}`))).toEqual(
+      new Set([`POST ${dryRun ? `${route}/dry-run` : route}`])
+    );
+  }, 15_000);
+}
+
+for (const [problem, ack] of [
+  ["omits the carry source", undefined],
+  ["changes the carry source", commit],
+  ["omits the entire result", null],
+] as const) {
+  test(`dispatch result does not report success if the write answer ${problem}`, async () => {
+    acknowledgedSource = ack;
+    const { code, stdout, stderr } = await run(argv);
+    expect(code, stdout + stderr).toBe(1);
+    expect(stdout + stderr).toContain("did not confirm");
+    expect(stdout + stderr).not.toMatch(/nothing was (recorded|written)/i);
+    expect(stdout).not.toContain("Result line:");
+    expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([`POST ${route}`]);
   });
 }

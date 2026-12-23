@@ -137,9 +137,6 @@ func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
 		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
-		{Condition: apicode.CarrySourceWithoutStandingPass, Code: apicode.CarrySourceHasNoPass},
-		{Condition: apicode.CarryCommitsNotOnSamePullRequest, Code: apicode.CarrySourceNotInPullRequest},
-		{Condition: apicode.CarryOfLiveCheck, Code: apicode.CheckCannotBeCarried},
 		{Condition: apicode.ResultCommitUnheld, Code: apicode.ResultCommitUnknown},
 		{Condition: apicode.ResultPassWithoutNegativeControl, Code: apicode.NegativeControlRequired},
 	}...), more...)
@@ -1231,7 +1228,7 @@ func (s *server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.recordCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.recordCheckResultFrom(w, r, resultWrite{checkResultInput: v2Body[checkResultInput](r)})
 }
 
 // dryRunIssueResultV2 answers POST /api/v2/issues/{key}/results/dry-run: the dry run POST
@@ -1240,7 +1237,7 @@ func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.dryRunCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.dryRunCheckResultFrom(w, r, resultWrite{checkResultInput: v2Body[checkResultInput](r)})
 }
 
 // listIssueSubscribersV2 answers GET /api/v2/issues/{key}/subscribers: one page of the sessions GET

@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as the record refuses it before it writes, and otherwise answered 200 line, the result line the record would answer, with nothing recorded and no event appended. The line marks each run of consecutive dropped words with one … in its place. A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone. 404 ISSUE_NOT_FOUND.\n\nTo carry a pass, send carried_from (the earlier commit), reason (one nonblank line of at most 300 characters), and verdict pass. Omit run, surface, observed and negative_control. Dispatch refuses malformed carries with 400 RESULT_INPUT. Both distinct commits must be heads or former heads of the same open or merged pull request of the issue (409 CARRY_SOURCE_NOT_IN_PULL_REQUEST). The earlier commit must have a standing pass at the current check revision (409 CARRY_SOURCE_HAS_NO_PASS). A CI job check is 409 CHECK_PROVED_BY_CI, and a live check is 409 CHECK_CANNOT_BE_CARRIED. Unlike a fresh result, a carry uses only Dispatch's stored pull request and result records, not GitHub, and copies the earlier pass's run, surface and negative control. Dispatch records an ordinary pass at commit, with carried_from and the observed text carried from \u003cearlier commit\u003e: \u003creason\u003e.",
+    "description": "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as the record refuses it before it writes, and otherwise answered 200 line, the result line the record would answer, with nothing recorded and no event appended. The line marks each run of consecutive dropped words with one … in its place. A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone. 404 ISSUE_NOT_FOUND.",
     "operationId": "postApiV2IssuesByKeyResultsDryRun",
     "parameters": [
       {
@@ -81,10 +81,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
-      "CARRY_SOURCE_HAS_NO_PASS": 409,
-      "CARRY_SOURCE_NOT_IN_PULL_REQUEST": 409,
       "CHECK_AMBIGUOUS": 409,
-      "CHECK_CANNOT_BE_CARRIED": 409,
       "CHECK_PROVED_BY_CI": 409,
       "DOCUMENT_UNLOADABLE": 409,
       "DOC_NEWER_CONTENT": 409,

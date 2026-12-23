@@ -49,8 +49,7 @@ export interface WriteRoute {
 /**
  * Each write route a `dispatch` command sends, with the commands that send it, the first of which
  * `dispatch proxy`'s 405 for that write names (dispatch-proxy.ts, `methodRefusal`). A route that
- * writes nothing has a row too, naming the command that sends it: `markdown/round-trip`,
- * `markdown/file-round-trip`, `related`, `delivery-rank` and `results/dry-run`. A write method of
+ * writes nothing has a row too, naming the command that sends it. A write method of
  * `DispatchClient` that no command calls has no row, and neither has `sendRoute`, which sends the
  * route its caller names: `dispatch-api-routes.test.ts` names each in its `NO_COMMAND`, and holds
  * the table to every write `DispatchClient` sends.
@@ -114,6 +113,8 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   },
   { method: "POST", pattern: "/api/v1/issues/{key}/results", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/results/dry-run", commands: ["result"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/result-carries", commands: ["result"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/result-carries/dry-run", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/results/{id}/retract", commands: ["result"] },
   // A CI job's result of a check of the spec files (`dispatch result --project`).
   { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },

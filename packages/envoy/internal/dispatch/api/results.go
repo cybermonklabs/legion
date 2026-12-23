@@ -104,12 +104,16 @@ type checkResultInput struct {
 	Commit          string       `json:"commit" required:"true"`
 	NegativeControl *string      `json:"negative_control"`
 	Verdict         string       `json:"verdict" required:"true"`
-	CarriedFrom     *string      `json:"carried_from" description:"An earlier head of the same pull request where the pass still stands."`
-	Reason          string       `json:"reason" description:"One nonblank line explaining why the pass still holds, required with carried_from."`
 	Failed          int          `json:"failed"`
 	Skipped         int          `json:"skipped"`
 	Excluded        int          `json:"excluded"`
 	Screenshots     []string     `json:"screenshots"`
+}
+
+type resultWrite struct {
+	checkResultInput
+	CarriedFrom *string
+	Reason      string
 }
 
 // checkResultRecorded is the body POST /api/v1/issues/{key}/results and POST
@@ -136,7 +140,7 @@ type checkResultDryRun struct {
 // pull-request body line keeps words by.
 type resultRequest struct {
 	issueKey         string
-	input            checkResultInput
+	input            resultWrite
 	actor            model.Actor
 	check            resolvedCheck
 	repo             *string
@@ -157,12 +161,12 @@ func (s *server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.recordCheckResultFrom(w, r, input)
+	s.recordCheckResultFrom(w, r, resultWrite{checkResultInput: input})
 }
 
 // recordCheckResultFrom is the record both versions of POST results make of the body each has
 // read.
-func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput) {
+func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input resultWrite) {
 	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
 		return
@@ -276,12 +280,12 @@ func (s *server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.dryRunCheckResultFrom(w, r, input)
+	s.dryRunCheckResultFrom(w, r, resultWrite{checkResultInput: input})
 }
 
 // dryRunCheckResultFrom is the dry run both versions of POST results/dry-run make of the body each
 // has read.
-func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput) {
+func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input resultWrite) {
 	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
 		return
@@ -318,7 +322,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 // absent, empty or whitespace alone. The dry run asks it of the resolved check, and the record
 // asks it again under its locks, after the closed-issue refusal, against the check version those
 // locks confirm.
-func refuseMissingNegativeControl(blockID, when string, input checkResultInput) error {
+func refuseMissingNegativeControl(blockID, when string, input resultWrite) error {
 	if input.CarriedFrom == nil && input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(deref(input.NegativeControl)) == "" {
 		return errorf(apicode.NegativeControlRequired,
 			"negative_control is required: a pass of %s, a before_merge check, states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
@@ -329,7 +333,7 @@ func refuseMissingNegativeControl(blockID, when string, input checkResultInput) 
 // readResultRequest judges a result's body, as the route's version decoded it, as far as the
 // record goes before it opens its transaction, for the record and its dry run alike. A refusal is
 // written to w and answers false.
-func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input checkResultInput) (resultRequest, bool) {
+func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input resultWrite) (resultRequest, bool) {
 	refused := func(err error) (resultRequest, bool) {
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
@@ -524,7 +528,7 @@ type recordedCheckResult struct {
 // repository refuseUnknownCommit answered, or nil. A redo writes the same one, since it is the
 // commit's answer and no rewording of the check moves it.
 func (s *server) recordResultWithFreshWords(
-	ctx context.Context, issueKey string, check resolvedCheck, input checkResultInput,
+	ctx context.Context, issueKey string, check resolvedCheck, input resultWrite,
 	linkedCommitRepo *string, actor model.Actor,
 ) (recordedCheckResult, error) {
 	refusal := errorf(apicode.CheckContended,
@@ -568,7 +572,7 @@ func (s *server) recordResultWithFreshWords(
 // digest the locks found come back beside it, for the redo to read the words of.
 func (s *server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey string, check checkBlockRef, resolved checkResolution,
-	input checkResultInput, linkedCommitRepo *string, actor model.Actor,
+	input resultWrite, linkedCommitRepo *string, actor model.Actor,
 ) (recordedCheckResult, indexedCheck, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -862,9 +866,6 @@ func (input checkResultInput) refusal() error {
 	}
 	if !commitid.Valid(input.Commit) {
 		return errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
-	}
-	if err := input.refuseCarryInput(); err != nil {
-		return err
 	}
 	for _, count := range []struct {
 		name  string

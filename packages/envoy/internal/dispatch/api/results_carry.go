@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"unicode/utf8"
 
@@ -16,45 +17,75 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-const resultCarryDescription = "To carry a pass, send carried_from (the earlier commit), reason (one nonblank line of at most 300 characters), and verdict pass. Omit run, surface, observed and negative_control. Dispatch refuses malformed carries with 400 RESULT_INPUT. " +
+const resultCarryDescription = "Record a pass carried from an earlier commit. Send check, commit, carried_from, reason (one nonblank line of at most 300 characters), and optionally actor and screenshots. Other members and malformed carries are 400 RESULT_INPUT. " +
 	"Both distinct commits must be heads or former heads of the same open or merged pull request of the issue (409 CARRY_SOURCE_NOT_IN_PULL_REQUEST). " +
 	"The earlier commit must have a standing pass at the current check revision (409 CARRY_SOURCE_HAS_NO_PASS). " +
 	"A CI job check is 409 CHECK_PROVED_BY_CI, and a live check is 409 CHECK_CANNOT_BE_CARRIED. " +
 	"Unlike a fresh result, a carry uses only Dispatch's stored pull request and result records, not GitHub, and copies the earlier pass's run, surface and negative control. " +
 	"Dispatch records an ordinary pass at commit, with carried_from and the observed text carried from <earlier commit>: <reason>."
 
-func (input checkResultInput) refuseCarryInput() error {
-	if input.CarriedFrom == nil {
-		if input.Reason != "" {
-			return errorf(apicode.ResultInput, "reason requires carried_from on a result write")
+type carryCheckResultInput struct {
+	Actor       *model.Actor `json:"actor"`
+	Check       string       `json:"check" required:"true"`
+	Commit      string       `json:"commit" required:"true"`
+	CarriedFrom string       `json:"carried_from" required:"true" description:"An earlier head of the same pull request where the pass still stands."`
+	Reason      string       `json:"reason" required:"true" description:"One nonblank line explaining why the pass still holds."`
+	Screenshots []string     `json:"screenshots"`
+}
+
+func (s *server) carryResultHandler(dryRun bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+			return
 		}
-		return nil
-	}
-	if !commitid.Valid(*input.CarriedFrom) || *input.CarriedFrom == input.Commit {
-		return errorf(apicode.ResultInput, "carried_from must differ from commit and must be a full commit: "+commitid.Words)
-	}
-	if input.Verdict != "pass" {
-		return errorf(apicode.ResultInput, "verdict must be pass with carried_from")
-	}
-	for _, field := range []struct {
-		name  string
-		value *string
-	}{{"run", input.Run}, {"surface", input.Surface}, {"observed", input.Observed}, {"negative_control", input.NegativeControl}} {
-		if field.value != nil {
-			return errorf(apicode.ResultInput, "%s must be omitted with carried_from", field.name)
+		input := v2Body[carryCheckResultInput](r)
+		write, err := input.resultWrite(v2BodyBytes(r))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
+		if dryRun {
+			s.dryRunCheckResultFrom(w, r, write)
+			return
+		}
+		s.recordCheckResultFrom(w, r, write)
+	}
+}
+
+func (input carryCheckResultInput) resultWrite(raw []byte) (resultWrite, error) {
+	if unknown := undeclaredMembers(&input, raw); len(unknown) > 0 {
+		return resultWrite{}, errorf(apicode.ResultInput, "the carry does not take: %s", strings.Join(unknown, ", "))
+	}
+	if !commitid.Valid(input.CarriedFrom) || input.CarriedFrom == input.Commit {
+		return resultWrite{}, errorf(apicode.ResultInput, "carried_from must differ from commit and must be a full commit: "+commitid.Words)
 	}
 	if strings.TrimSpace(input.Reason) == "" || strings.ContainsAny(input.Reason, "\r\n\u0085\u2028\u2029") || utf8.RuneCountInString(input.Reason) > contracts.ResultCarryReasonMax {
-		return errorf(apicode.ResultInput, "reason must be one nonblank line of at most %d characters", contracts.ResultCarryReasonMax)
+		return resultWrite{}, errorf(apicode.ResultInput, "reason must be one nonblank line of at most %d characters", contracts.ResultCarryReasonMax)
 	}
-	return nil
+	return resultWrite{
+		checkResultInput: checkResultInput{Actor: input.Actor, Check: input.Check, Commit: input.Commit, Verdict: "pass", Screenshots: input.Screenshots},
+		CarriedFrom:      &input.CarriedFrom,
+		Reason:           input.Reason,
+	}, nil
+}
+
+func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(documentRefusals([]apicode.Refusal{
+		undeclaredKeyRefusal, issueMissingRefusal, resultInputInvalidRefusal,
+		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
+		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
+		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
+		{Condition: apicode.CarrySourceWithoutStandingPass, Code: apicode.CarrySourceHasNoPass},
+		{Condition: apicode.CarryCommitsNotOnSamePullRequest, Code: apicode.CarrySourceNotInPullRequest},
+		{Condition: apicode.CarryOfLiveCheck, Code: apicode.CheckCannotBeCarried},
+	}...), more...)
 }
 
 // prepareResultCarry uses only stored evidence, so the record can check it under the same locks
 // that protect the check revision and retractions. The dry run uses the same rule without locks.
-func prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, input *checkResultInput) (*string, error) {
+func prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, input *resultWrite) (*string, error) {
 	if docs.CarriesCICheck(check.Attributes) {
-		return nil, errorf(apicode.CheckProvedByCI, "check %s names CI run %q; record fresh CI evidence at %s", check.BlockID, check.Attributes.CICheck, input.Commit)
+		return nil, errorf(apicode.CheckProvedByCI, "check %s names CI job %q, so its pass does not carry; obtain a new result at %s", check.BlockID, check.Attributes.CICheck, input.Commit)
 	}
 	if check.Attributes.Subject == "production" || check.Attributes.Subject == "graph" {
 		return nil, errorf(apicode.CheckCannotBeCarried, "check %s reads a live system; run it again and record a new result", check.BlockID)

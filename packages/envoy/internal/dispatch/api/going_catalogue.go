@@ -79,6 +79,7 @@ type goingToolRoute struct {
 	// WhenArgument and WhenValue pick this row among the tool's: a claim and its release are
 	// one tool and two rows, told apart by `release`. An empty WhenArgument is a row nothing
 	// guards.
+	// A nil WhenValue matches a supplied argument and forwards that argument to the route.
 	WhenArgument string
 	WhenValue    any
 	// Relations are the graph relations this row's write makes, each a structural edge kind
@@ -346,6 +347,10 @@ var goingToolRoutes = map[string][]goingToolRoute{
 			Path: map[string]string{"id": "retract"},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/result-carries",
+			Path: map[string]string{"key": "issue"}, WhenArgument: "carried_from",
+		},
+		{
 			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/results",
 			Path: map[string]string{"key": "issue"},
 		},
@@ -573,6 +578,10 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 		{
 			Method: http.MethodPut, Pattern: "/api/v2/results/{id}/state",
 			Path: map[string]string{"id": "retract"}, Body: map[string]any{"state": "retracted"},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/result-carries",
+			Path: map[string]string{"key": "issue"}, WhenArgument: "carried_from",
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/results",
@@ -979,9 +988,9 @@ func (e GoingArgumentError) Error() string {
 // takes. Every action of the catalogue writes, so every request Do sends names the caller's Run,
 // where it has one.
 //
-// On the /api/v2 catalogue an argument that picks among an action's rows (WhenArgument) is sent
-// to none of them: the row it picked, its method and its fixed body, already says what the
-// argument said. The /api/v1 rows are sent every argument their
+// On the /api/v2 catalogue an argument that picks a fixed value among an action's rows is not
+// sent: the row it picked, its method and its fixed body, already says what the argument said.
+// An argument whose presence picks the row goes in its body. The /api/v1 rows are sent every argument their
 // path does not take, as they always were.
 //
 // remove_external_link is CLI-only: that command reads, filters and fences the remaining set.
@@ -1013,7 +1022,7 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	}
 	if c.Catalogue.version == apiV2 {
 		for _, row := range entry.Routes {
-			if row.whenArgument != "" {
+			if row.whenArgument != "" && row.whenValue != nil {
 				unsent[row.whenArgument] = true
 			}
 		}
@@ -1078,8 +1087,11 @@ func checkGoingOneOf(action string, arguments map[string]any) string {
 // alone takes the document's.
 func chooseGoingRoute(entry GoingAction, arguments map[string]any, session string) (GoingRoute, string, bool) {
 	for _, route := range entry.Routes {
-		if route.whenArgument != "" && arguments[route.whenArgument] != route.whenValue {
-			continue
+		if route.whenArgument != "" {
+			value, present := arguments[route.whenArgument]
+			if !present || value == nil || (route.whenValue != nil && value != route.whenValue) {
+				continue
+			}
 		}
 		path, filled := route.Pattern, true
 		for placeholder, argument := range route.path {

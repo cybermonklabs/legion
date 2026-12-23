@@ -766,6 +766,25 @@ describe("dispatchToolSpecs", () => {
     ]);
   });
 
+  test("dispatch_result carry takes screenshots but refuses run counters", () => {
+    const schema = schemaFor("dispatch_result");
+    const carry = {
+      issue: "DSP-1",
+      check: "k1",
+      commit: "1".repeat(40),
+      carried_from: "2".repeat(40),
+      reason: "Only an unrelated guide changed.",
+      screenshots: ["dispatch://DSP-1/artifact/proof"],
+    };
+    expect(schema.safeParse(carry).success).toBe(true);
+    expect(schema.safeParse({ ...carry, verdict: "pass" }).success).toBe(false);
+    for (const counter of ["failed", "skipped", "excluded"]) {
+      expect(
+        schema.safeParse({ ...carry, [counter]: 0 }).error?.issues.map((issue) => issue.message)
+      ).toEqual([`--carried-from cannot be used with --${counter}.`]);
+    }
+  });
+
   // A retarget names the far end the pointer moves from, and no other action names one; the
   // refusal is the one rule, whichever half of it the call broke, and it names both halves.
   test("dispatch_pointer takes from with a retarget alone, and refuses a call that breaks either half", () => {

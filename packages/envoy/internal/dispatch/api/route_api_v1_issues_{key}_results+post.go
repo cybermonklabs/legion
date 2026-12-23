@@ -17,8 +17,7 @@ var _ = declareRoute(routeDecl{
 		linkedPullRequestReads, checkResultReadingRunes, resultLinePunctuation) +
 		"\n\n" +
 		"The result request is {check, role?, verdict, commit, surface?, run?, observed?, negative_control?, " +
-		"failed?, skipped?, excluded?, screenshots?, actor?, carried_from?, reason?}.\n\n" +
-		resultCarryDescription + "\n\n" +
+		"failed?, skipped?, excluded?, screenshots?, actor?}.\n\n" +
 		"A closed issue answers 409 ISSUE_CLOSED before Dispatch asks for the negative_control of a fresh " +
 		"before_merge pass. A row stored with an empty negative_control reads back as it was stored.\n\n" +
 		"For a fresh result, Dispatch checks for a CI-proved check before it asks GitHub about the commit. It checks again inside " +

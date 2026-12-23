@@ -14,7 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"the result line the record would answer, with nothing recorded and no event appended. " +
 			resultLineMarksText + " A closed issue, " +
 			"a screenshot and a check reworded while the record writes are refused by the record alone. " +
-			"404 ISSUE_NOT_FOUND.\n\n" + resultCarryDescription,
+			"404 ISSUE_NOT_FOUND.",
 		Handler:  s.dryRunIssueResultV2,
 		Resource: "dry-run", Kind: kindComputation,
 		Body:  requestBody{Kind: bodyJSON, Type: checkResultInput{}},

@@ -124,6 +124,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/issues/{key}/nodes/{id}/state",
 	// A result's dry run, which writes nothing: dispatch_result's record row is the write.
 	"POST /api/v1/issues/{key}/results/dry-run",
+	"POST /api/v1/issues/{key}/result-carries/dry-run",
 	// The Legion daemon's marked status write: a status write its consumer tells by the UUID the
 	// write stores on its event, which no agent's command makes.
 	"POST /api/v1/issues/{key}/status-writes",
@@ -586,6 +587,31 @@ func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 	}
 	if len(doer.requests) != 0 {
 		t.Fatalf("the caller sent %d request(s) for a call no row takes", len(doer.requests))
+	}
+}
+
+func TestAGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T) {
+	t.Parallel()
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		catalogue, err := buildGoingCatalogue((&server{}).routes(), version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doer := &countingDoer{}
+		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+		if _, err := caller.Do(t.Context(), "dispatch_result", map[string]any{
+			"issue": "ACME-1", "check": "k1", "commit": formerB, "carried_from": formerA, "reason": "the tests still pass",
+		}); err != nil {
+			t.Fatalf("carry at v%d: %v", version, err)
+		}
+		want := versionPrefix(version) + "/issues/ACME-1/result-carries"
+		if len(doer.requests) != 1 || doer.requests[0].URL.Path != want {
+			t.Fatalf("carry at v%d sent %v, want only %s", version, doer.requests, want)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil || body["carried_from"] != formerA || len(body) != 4 {
+			t.Fatalf("carry at v%d sent %v (decode error %v), want the four carry fields", version, body, err)
+		}
 	}
 }
 

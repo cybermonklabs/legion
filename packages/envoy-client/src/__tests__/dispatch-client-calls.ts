@@ -22,6 +22,13 @@ export type ClientMethod = Exclude<
 const actor = { kind: "session" as const, id: "session-1" };
 const file = { name: "notes.md", file: new Blob(["# Notes"], { type: "text/markdown" }), actor };
 const inline = { name: "notes.md", content: "# Notes", actor };
+const carry = {
+  actor,
+  check: "k1",
+  commit: "1".repeat(40),
+  carried_from: "2".repeat(40),
+  reason: "Only an unrelated guide changed.",
+};
 
 /** The cut a read of a route that answers `as_of` sends (`AsOfRead`): each such method is called
  *  with it, so its read at a cut goes through the same request function. */
@@ -111,6 +118,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
       verdict: "pass",
       commit: "1111111111111111111111111111111111111111",
     }),
+  carryResult: (client) => client.carryResult("DSP-1", carry),
+  dryRunCarryResult: (client) => client.dryRunCarryResult("DSP-1", carry),
   issueResults: (client) => client.issueResults("DSP-1", undefined, AT),
   retractResult: (client) =>
     client.retractResult("result-1", { reason: "The run read a stale build.", actor }),

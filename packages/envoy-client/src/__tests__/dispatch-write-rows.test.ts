@@ -38,6 +38,13 @@ import { rowStores, WRITE_ROWS } from "../dispatch-write-rows";
 
 const actor = { kind: "session", id: "session-rows" } as Actor;
 const content = { name: "notes.md", content: "# Notes\n", actor };
+const carry = {
+  actor,
+  check: "probe",
+  commit: "c8".repeat(20),
+  carried_from: "c9".repeat(20),
+  reason: "Only an unrelated guide changed.",
+};
 
 interface WriteRowCase {
   /** The `DispatchClient` method, the key of its row in `WRITE_ROWS`. */
@@ -92,6 +99,11 @@ const CASES: readonly WriteRowCase[] = [
         commit: "1".repeat(40),
         actor,
       }),
+  },
+  {
+    method: "dryRunCarryResult",
+    route: "POST /api/v1/issues/{key}/result-carries/dry-run",
+    call: (client) => client.dryRunCarryResult("ACME-1", carry),
   },
   {
     method: "updateIssue",
@@ -195,6 +207,11 @@ const CASES: readonly WriteRowCase[] = [
         verdict: "pass",
         commit: "c8".repeat(20),
       } as Parameters<DispatchClient["recordResult"]>[1]),
+  },
+  {
+    method: "carryResult",
+    route: "POST /api/v1/issues/{key}/result-carries",
+    call: (client) => client.carryResult("ACME-1", carry),
   },
   {
     method: "retractResult",

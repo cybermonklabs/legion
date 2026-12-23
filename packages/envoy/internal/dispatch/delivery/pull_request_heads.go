@@ -1164,10 +1164,10 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 	return applied, nil
 }
 
-// rekeyAndDropHead deletes the row (dropped, number) in tx, once its lifetime bounds and its former
-// heads have moved onto the surviving row (survivingRepo, number), the exact key the write landed
-// on (check_states_rekey_former_heads), under the surviving row's lock (refs.PullRequestHeadLock),
-// which every write of that row takes before it reads the bounds a former head is kept by.
+// rekeyAndDropHead moves the lifetime bounds and former heads to the exact key that survives
+// before deleting the dropped row. A merge preserves the former heads of its lifetime;
+// a reopen or an unmerged close still bounds which ones belong to that lifetime.
+// The move takes the surviving row's advisory lock, which every head write takes.
 //
 // Where the dropped row credits another issue than the surviving row, it appends, through broker,
 // the move of the pull request from the dropped row's issue to the surviving row's

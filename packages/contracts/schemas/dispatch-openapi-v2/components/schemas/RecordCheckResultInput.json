@@ -10,13 +10,6 @@
         }
       ]
     },
-    "carried_from": {
-      "description": "An earlier head of the same pull request where the pass still stands.",
-      "type": [
-        "null",
-        "string"
-      ]
-    },
     "check": {
       "type": "string"
     },
@@ -40,10 +33,6 @@
         "null",
         "string"
       ]
-    },
-    "reason": {
-      "description": "One nonblank line explaining why the pass still holds, required with carried_from.",
-      "type": "string"
     },
     "role": {
       "type": "string"

@@ -13,6 +13,7 @@ const carryIssue = "ACME-1"
 const carrySession = "ses-carry-tester"
 const carryReason = "merge of main only"
 const carryPath = "/api/v1/issues/" + carryIssue + "/results"
+const carryWritePath = "/api/v1/issues/" + carryIssue + "/result-carries"
 
 func newCarryRig(t *testing.T, verification string) *marksRig {
 	t.Helper()
@@ -26,7 +27,7 @@ func newCarryRig(t *testing.T, verification string) *marksRig {
 func carryBody(from, to string) map[string]any {
 	return map[string]any{
 		"actor": map[string]string{"kind": "session", "id": carrySession},
-		"check": "k1", "verdict": "pass", "commit": to, "carried_from": from, "reason": carryReason,
+		"check": "k1", "commit": to, "carried_from": from, "reason": carryReason,
 	}
 }
 
@@ -78,7 +79,7 @@ func requireCarryAt(t *testing.T, handler http.Handler, commit, id string) {
 
 func TestACarriedPassIsStoredAsAPassAtTheNewCommit(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{carryPath, "/api/v2/issues/" + carryIssue + "/results"} {
+	for _, path := range []string{carryWritePath, "/api/v2/issues/" + carryIssue + "/result-carries"} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			r := newCarryRig(t, twoChecks)
@@ -135,7 +136,7 @@ func TestACarryFromAnotherPullRequestIsRefused(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			res := bearerRequest(t, r.handler, http.MethodPost, carryPath, carryBody(source, formerB))
+			res := bearerRequest(t, r.handler, http.MethodPost, carryWritePath, carryBody(source, formerB))
 			requireCarryRefusal(t, res, http.StatusConflict, "CARRY_SOURCE_NOT_IN_PULL_REQUEST", source, formerB)
 			r.requireNoCarryWrite(t)
 		})
@@ -164,7 +165,7 @@ func TestACarryFromACommitWithoutAPassIsRefused(t *testing.T) {
 				uploadDocument(t, r.handler, "/api/v1/issues/"+carryIssue, "verification.md", siblingChecksReworded)
 			}
 			r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerA, formerB, 10))
-			res := bearerRequest(t, r.handler, http.MethodPost, carryPath, carryBody(formerA, formerB))
+			res := bearerRequest(t, r.handler, http.MethodPost, carryWritePath, carryBody(formerA, formerB))
 			requireCarryRefusal(t, res, http.StatusConflict, "CARRY_SOURCE_HAS_NO_PASS", formerA, row.state)
 			r.requireNoCarryWrite(t)
 		})
@@ -182,7 +183,9 @@ func TestACIOrLiveCheckCannotBeCarried(t *testing.T) {
 			t.Parallel()
 			r := newCarryRig(t, ":::check{#k1 "+row.attributes+"}\nThe check passes.\n:::\n")
 			if row.name == "CI job" {
-				// Seed the source without using the manual route, which won't write it.
+				// Let the declaration settle before seeding the result that the
+				// manual route would not allow against a CI check.
+				awaitSettledDocuments(t, r.database)
 				check := readResults(t, r.handler, carryIssue).Checks[0]
 				seedExec(t, r.database, "the CI source pass", `
 					insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id,
@@ -193,7 +196,7 @@ func TestACIOrLiveCheckCannotBeCarried(t *testing.T) {
 				r.carrySourceResult(t, formerA, "pass")
 			}
 			r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerA, formerB, 10))
-			res := bearerRequest(t, r.handler, http.MethodPost, carryPath, carryBody(formerA, formerB))
+			res := bearerRequest(t, r.handler, http.MethodPost, carryWritePath, carryBody(formerA, formerB))
 			requireCarryRefusal(t, res, http.StatusConflict, row.code, "k1")
 			r.requireNoCarryWrite(t)
 		})
@@ -202,19 +205,27 @@ func TestACIOrLiveCheckCannotBeCarried(t *testing.T) {
 
 func TestACarryTakesOneLineOfReasonAndNothingToCopy(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ name, field, value string }{
+	for _, row := range []struct {
+		name, field string
+		value       any
+	}{
 		{"empty reason", "reason", " "}, {"two lines", "reason", "first\nsecond"}, {"too long", "reason", strings.Repeat("é", 301)},
 		{"caller run", "run", "go test"}, {"caller surface", "surface", "cli"}, {"caller reading", "observed", "ok"}, {"caller control", "negative_control", "control"},
-		{"fail verdict", "verdict", "fail"}, {"same commit", "carried_from", formerB},
+		{"explicit verdict", "verdict", "pass"}, {"same commit", "carried_from", formerB},
+		{"caller counter", "failed", 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newCarryRig(t, twoChecks)
 			body := carryBody(formerA, formerB)
 			body[row.field] = row.value
-			res := bearerRequest(t, r.handler, http.MethodPost, carryPath, body)
-			requireCarryRefusal(t, res, http.StatusBadRequest, "RESULT_INPUT", row.field)
-			r.requireNoCarryWrite(t)
+			for _, path := range []string{carryWritePath, "/api/v2/issues/" + carryIssue + "/result-carries"} {
+				for _, suffix := range []string{"", "/dry-run"} {
+					res := bearerRequest(t, r.handler, http.MethodPost, path+suffix, body)
+					requireCarryRefusal(t, res, http.StatusBadRequest, "RESULT_INPUT", row.field)
+					r.requireNoCarryWrite(t)
+				}
+			}
 		})
 	}
 }
@@ -225,11 +236,21 @@ func TestACarryAfterTheMergeIsTaken(t *testing.T) {
 	r.carrySourceResult(t, formerA, "pass")
 	r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerA, formerB, 10))
 	r.writeHead(t, marksOwnRepo, 70, carryIssue, prEventOf("merged", formerB, 20))
-	res := bearerRequest(t, r.handler, http.MethodPost, carryPath, carryBody(formerA, formerB))
+	res := bearerRequest(t, r.handler, http.MethodPost, carryWritePath, carryBody(formerA, formerB))
 	if res.Code != http.StatusCreated {
 		t.Fatalf("carry to merged head = HTTP %d %s, want 201", res.Code, res.Body)
 	}
-	requireCarryAt(t, r.handler, formerB, decodeBody[recordedResult](t, res).Result.ID)
+	id := decodeBody[recordedResult](t, res).Result.ID
+	requireCarryAt(t, r.handler, formerB, id)
+	check := checkOf(t, readResults(t, r.handler, carryIssue), "k1")
+	stands := check.PassStands
+	if stands.Answer != "yes" || len(stands.Subjects) != 1 {
+		t.Fatalf("carry %s does not stand in the results read after the merge: %+v", id, stands)
+	}
+	subject := stands.Subjects[0]
+	if !subject.Basis.Merged || subject.Basis.Commit != formerB || subject.Answer != "yes" || len(subject.Results) != 1 || subject.Results[0] != id {
+		t.Fatalf("carry %s does not stand at the merged head %s: %+v", id, formerB, subject)
+	}
 }
 
 func TestALookalikeObservedTextIsNoCarry(t *testing.T) {
@@ -252,5 +273,19 @@ func TestALookalikeObservedTextIsNoCarry(t *testing.T) {
 	}
 	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &read) != nil || len(read.Checks) == 0 || len(read.Checks[0].Results) != 1 || read.Checks[0].Results[0]["carried_from"] != nil {
 		t.Fatalf("ordinary observed text is not carry provenance: %s", res.Body)
+	}
+	for _, path := range []string{carryPath, "/api/v2/issues/" + carryIssue + "/results"} {
+		body := resultBody("k1", "pass", formerB, map[string]any{
+			"actor":        map[string]string{"kind": "session", "id": carrySession},
+			"carried_from": formerA,
+		})
+		recorded := bearerRequest(t, r.handler, http.MethodPost, path, body)
+		if recorded.Code != http.StatusCreated || strings.Contains(recorded.Body.String(), `"carried_from"`) {
+			t.Fatalf("fresh result naming carried_from at %s = HTTP %d %s, want a fresh result with no carry provenance", path, recorded.Code, recorded.Body)
+		}
+	}
+	var forged int
+	if err := r.database.Pool.QueryRow(t.Context(), `select count(*) from check_results where carried_from is not null`).Scan(&forged); err != nil || forged != 0 {
+		t.Fatalf("ordinary result writes stored %d carries: %v", forged, err)
 	}
 }
