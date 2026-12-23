@@ -1,14 +1,12 @@
 -- 20261222141718_ci_check_runs.up.sql
 --
--- Dispatch's CI record of check runs, and the CI-lane intake's own state. The CI-lane intake
--- (internal/dispatch/cievents, internal/dispatch/delivery's CI-lane intake) writes these tables,
--- from the GitHub deliveries the listener publishes on the CI lane and the repair and backfill
--- answers Dispatch publishes there. The operator's purge command, `envoy-dispatch ci-purge`
--- (cmd/dispatch/ci_purge.go), also writes a ci_event_gaps row for the pending CI messages it
--- finds, before it purges the stream. internal/lint/cirecordwriters reports a write of these
--- tables from any other non-test Go file. Every stream sequence is kept beside its stream epoch,
--- the stream's created time in microseconds since the Unix epoch (bus.StreamEpoch), and pairs
--- compare epoch first, so a stream created again never reads as one whose sequences went back.
+-- Dispatch's CI record of check runs, and the CI-lane intake's own state. Only the CI-lane intake
+-- writes these tables
+-- (internal/dispatch/cievents, internal/dispatch/delivery's CI-lane intake), from the GitHub
+-- deliveries the listener publishes on the CI lane and the repair and backfill answers Dispatch
+-- publishes there. Every stream sequence is kept beside its stream epoch, the stream's created time
+-- in microseconds since the Unix epoch (bus.StreamEpoch), and pairs compare epoch first, so a stream
+-- created again never reads as one whose sequences went back.
 --
 -- ci_check_runs: one row per check run, keyed by GitHub's check-run id.
 --   check_run_id         GitHub's id of the run.
@@ -20,8 +18,7 @@
 --   head_sha             the run's head commit.
 --   name, app_id, app_slug, check_suite_id, status, conclusion, started_at, completed_at,
 --   html_url             GitHub's fields of the run, as the newest state by cievidence.CompareRun
---                        holds them; '' and 0 (null for started_at and completed_at) where GitHub
---                        sent null or the row has not been told.
+--                        holds them; '' and 0 where GitHub sent null or the row has not been told.
 --   output_title, output_summary
 --                        the run's output title and summary, cut together to 2,000 characters
 --                        (cievidence.CutOutput).
@@ -43,12 +40,12 @@
 --                        the run's read point: the boundary (the stream's last sequence and epoch
 --                        when the read began) and the read time of the newest read answer that took
 --                        the run's state or found it equal, null until one does. A read with no body
---                        leaves the read point as it is.
+--                        moves read_at alone.
 --   stream_seq, stream_epoch
 --                        the stream position at which the run's state was last observed: the
 --                        position of the newest delivery that gave or confirmed it (a replay keeps
 --                        the parked message's own), or the boundary of the read answer it was taken
---                        from; while the run is body_omitted, never before the marker's position.
+--                        from; a marker's position while the run is body_omitted.
 --   delivery             the claim of the message that set that position: a delivery's
 --                        X-GitHub-Delivery, a repair answer's message id.
 --
@@ -60,10 +57,9 @@
 --   the stream; sequence bounds are a marker when the number of lost messages is unknown.
 --
 -- New tables and their indexes: nothing existing is read, locked or rewritten, and the release
--- before this one neither reads nor writes them, so it rolls beside this one
--- (internal/dispatch/store/README.md, "Rolling releases"). Rolling back past it is an image
--- rollback alone: an earlier build ignores the tables.
--- replaces: 20261222141718_ci_check_runs.up.sql sha256:0ae0af498808818dd70deeafec24bd20c9639bf6dbf277d3c9b8d8cba223b477
+-- before this one neither reads nor writes them, so it rolls beside this one (cmd/dispatch/README.md,
+-- "Database migrations"). Rolling back past it is an image rollback alone: an earlier build ignores
+-- the tables.
 create table ci_check_runs (
     check_run_id bigint primary key,
     repository_id bigint not null,

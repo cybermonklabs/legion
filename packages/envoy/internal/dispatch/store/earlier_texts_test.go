@@ -43,11 +43,11 @@ func TestTheEmbeddedSetRecordsTheEarliestTextWithItsStatements(t *testing.T) {
 	}
 	for _, m := range set {
 		switch m.Version {
-		case 20261201141645, 20261202072449, 20261203165018, 20261205112557:
+		case 20261202072449, 20261203165018, 20261205112557:
 			if m.AppliedChecksum() == m.Replaces[0].Checksum || m.AppliedChecksum() == m.Checksum {
 				t.Errorf("%s records %s, want a later text of its chain than its first, and not its own", m.Name, m.AppliedChecksum())
 			}
-		case 20261204090404:
+		case 20261201141645, 20261204090404:
 			if m.AppliedChecksum() != m.Checksum {
 				t.Errorf("%s records %s, want its own text %s, whose statements no earlier text has", m.Name, m.AppliedChecksum(), m.Checksum)
 			}

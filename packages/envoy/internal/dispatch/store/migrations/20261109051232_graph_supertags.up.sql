@@ -1,14 +1,11 @@
 -- 20261109051232_graph_supertags.up.sql
 -- replaces: 20261109051232_graph_supertags.up.sql sha256:343caf256b3771cbcbb09056f16a9011692fd7d08a5c24ba903d150d487ca151
--- replaces: 20261109051232_graph_supertags.up.sql sha256:46a171b9076552dd67bd1b778e3611e76d6fe8d52756f622749fe1aedf96c6c6
 --
 -- A type becomes data. Every supertag of the closed list is a node of the store, and every
 -- attribute a supertag holds is a node of its own, tied to its supertag by an `attribute_of`
 -- tuple. The server reads these nodes at start and installs the block schema it builds from
--- them (internal/dispatch/pmdoc/schemanodes), so the typed blocks of `pmdoc/schema/blocks.json`
--- are the seed of these rows, and the file is no longer the only place a type exists. The file
--- stays the build's embedded manifest: the process installs it before it reads the store, and
--- pmdoc.Install takes the Proof schema's nodes and marks from it. No route and no
+-- them (internal/dispatch/pmdoc/schemanodes), so `pmdoc/schema/blocks.json` is the seed of these
+-- rows and nothing more: the file is no longer the only place a type exists. No route and no
 -- command writes one of these nodes; a type changes by a migration, in the release of the binary
 -- that handles its version.
 --
@@ -24,37 +21,18 @@
 -- is the order a typed block's opening line writes its attributes in. `json` keeps the text as
 -- written, so `json_each ... with ordinality` reads that order back.
 --
--- Run again right after its first run, this file writes the same rows: the node upsert moves
--- every column but `made_at` and `made_by`, as the store's own writer does, to the value the node
--- already holds, and each tuple insert appends only a fact the node does not already carry. Run
--- after a later type migration, the upsert puts the seed's values back on every node it writes:
--- callout, ask, requirement, plan_task and check go back to version 3 and lose what later
--- migrations added to them, such as 20261115130000's `since` and `creatable_since`; decision and
--- reading, which 20261129151022 made block types, go back to supertags that declare none; and each
--- of the seed's attribute nodes loses what later migrations changed on it, such as the
--- `issue_tree_creatable_since` that 20261222135742 sets on plan_task/needs.
--- TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes runs this file, 20261113230000 and
--- 20261115130000 again, in that order, over the store as they left it (openAtTheBackfill), where
--- the two later files write back what this one's second run takes off. The seed records no event,
--- so every tuple it writes carries the `source_event` sentinel 0, whose rows the two repeat keys
--- of 20261109013400 leave alone.
+-- Running this file again writes the same rows: the node upsert moves every column but `made_at`
+-- and `made_by`, as the store's own writer does, and each tuple insert appends only a fact the
+-- node does not already carry. The seed records no event, so every tuple it writes carries the
+-- `source_event` sentinel 0, whose rows the two repeat keys of 20261109013400 leave alone.
 --
--- Each later change to a type is a migration of its own, which the store applies after this one,
--- in version order (Store.Migrate).
---
--- The body's comment above the seed's insert into graph_nodes (`with seed as`) is out of date in
--- two places. It cites "pmdoc/schemanodes/schemanodestest.StoreName": the function is
--- pmdoc/schemanodes.StoreName, and no package schemanodestest exists. It names "the two base
--- attributes every node carries, `visibility` and `state` (graphstore.IsBaseAttribute)":
--- graphstore.IsBaseAttribute names every base attribute (graphstore's baseAttributes), not only
--- those two, and StoreName keeps a store name off each of them. `block_attributes` renames only
--- `visibility` and `state`, and no attribute this seed declares has another base attribute's
--- name, so the store names it writes are the ones StoreName answers for these types.
+-- Each later change to a type is a migration of its own. The store applies pending migrations
+-- in version order, and each type migration names the earlier type migration it requires.
 
 -- The channel a change to these nodes announces itself on at commit, which each server's
 -- reinstall waits on (pmdoc/schemanodes.Channel). A notification carries no payload: the reader
 -- reads the whole schema back, and Postgres delivers one notification per channel and payload
--- however many rows a transaction changed, so the seed's 46 node rows wake each process once.
+-- however many rows a transaction changed, so a seed of 48 rows wakes each process once.
 create or replace function block_schema_changed() returns trigger language plpgsql as $$
 begin
   perform pg_notify('dispatch_block_schema', '');

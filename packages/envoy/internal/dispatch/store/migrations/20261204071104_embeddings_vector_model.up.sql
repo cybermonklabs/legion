@@ -3,11 +3,9 @@
 -- vector, keyed by the identity that made it, so the coverage pass finds a vector of another
 -- identity from the first entry on either side of its own, built concurrently.
 --
--- Why it exists. At boot, and after each wait of embedqueue's identityRecheckInterval (plus up to
--- a tenth, duty.Jittered), the coverage loop asks whether any row of the five covered kinds holds
--- a vector another identity made or is dead under another identity (embedqueue's foreignRows). It
--- runs its identity steps (dropForeignVectors, readmitForeignDead) only where one does; the run's
--- other steps run whatever foreignRows answers. No index reads
+-- Why it exists. At boot and every ten minutes after it, the coverage pass asks whether any row of
+-- the five covered kinds holds a vector another identity made or is dead under another identity
+-- (embedqueue's foreignRows), and does more only where one does. No index reads
 -- `model is distinct from` the identity, so foreignRows asks the vector arm as three probes of
 -- this index: its first entry below the identity, its first above it, and its first with no
 -- model. Each is one descent of the index. 20261204071105_embeddings_dead_model is the dead
@@ -28,27 +26,21 @@
 -- a read of every row of their kind instead
 -- (docs.TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey).
 --
--- Why it keys columns that change after insert. This index keys model and tests embedding, two
--- columns that change after a row's insert. Rule 3 of section 4 of Dispatch's data-architecture
--- document, which is outside this repository (dispatch://INFRA-4847/artifact/data-architecture-md),
--- says that a column that changes after insert is not a key or a predicate of an index, so that an
--- update of it stays HOT. No update of these columns is HOT: each write of model also writes
--- embedding (the embed commit in embedqueue/queue.go writes the new vector, and
--- dropForeignVectors drops it). When this migration shipped, embeddings_cosine indexed embedding.
--- Since it was retired (store.RetiredIndexes), the per-kind HNSW graphs (20261206023335 to
--- 20261206023337) index it and embeddings_window_embedded_since's predicate tests it. model is
--- already a key of embeddings_window_embedded_since (20261124011836); kind is a key of the
--- primary key. Every column this index keys or tests is
+-- Why it keys columns that change after insert. Rule 3 of section 4 of
+-- dispatch://INFRA-4847/artifact/data-architecture-md says that a column that changes after insert
+-- is not a key or a predicate of an index, so that an update of it stays HOT. No update of these
+-- columns is HOT today. Each write of model also writes embedding (the embed commit in
+-- embedqueue/queue.go writes the new vector, and dropForeignVectors drops it), which
+-- embeddings_cosine indexes, and model is already a key of embeddings_window_embedded_since
+-- (20261124011836); kind is a key of the primary key. Every column this index keys or tests is
 -- one an index of embeddings already keys or tests, so it adds one entry to a write that already
 -- makes a new row version and an entry in each index of embeddings: it makes no HOT update
 -- non-HOT.
 --
--- What the build costs. With DISPATCH_MIGRATE_STEP off, the default, Dispatch applies this
--- migration before the process serves, so under a Kubernetes Deployment's `strategy: Recreate`,
--- which stops the old pods before it starts the new ones, the build's time is downtime. During a
--- rolling update, earlier pods can keep serving; strategy selection is in
--- packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go. With the step on, `envoy-dispatch
--- migrate` applies it before the rollout, while the old pods serve.
+-- What it costs at boot. Dispatch applies migrations before this process serves. Under a
+-- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
+-- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
 -- The build reads every heap page of embeddings in each of its two
 -- passes; `embedding is not null` is answered from a row's null bitmap, so it reads no vector out
 -- of the table's TOAST. It writes one entry for each covered row that holds a vector, deduplicated
@@ -60,19 +52,15 @@
 -- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
 -- runner's transaction. The build takes SHARE UPDATE EXCLUSIVE on embeddings,
 -- which no ordinary read or write of the table waits on; what it costs instead is two passes
--- over the table, each after a wait for every open transaction that has written the table, and
--- after the second pass a wait for every snapshot older than it (PostgreSQL's CREATE INDEX
--- documentation, "Building Indexes Concurrently").
+-- over the table and a wait for every older snapshot between them.
 -- replaces: 20261204071104_embeddings_vector_model.up.sql sha256:d903aca00d24d15fffacf5dc8a53c80e11d03858dfc68735136432eaaad7b8cc
--- replaces: 20261204071104_embeddings_vector_model.up.sql sha256:5ba31cbad8cd1ed68a177f01b1df08e1902ecc1346d8d042a2a5294e8ea06ecd
 --
 -- What a failed build leaves. CREATE INDEX CONCURRENTLY commits its catalog rows before it scans,
 -- so a build that fails, is cancelled or is killed leaves an index of this name marked invalid,
 -- which the planner ignores and Postgres still maintains on each write once the build reached its
 -- second phase. Nothing has to be repaired by hand: the version is recorded only after a build
--- that finished, so the next boot with DISPATCH_MIGRATE_STEP off, or the next `envoy-dispatch
--- migrate` with it on, runs this migration again, and the runner drops an invalid index of this
--- name on this table with DROP INDEX CONCURRENTLY and builds it again
+-- that finished, so the next boot runs this migration again, and the runner drops an invalid index
+-- of this name on this table with DROP INDEX CONCURRENTLY and builds it again
 -- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). While it is invalid,
 -- the vector arm's probes read the covered rows another way, and answer the same, slower.
 create index concurrently if not exists embeddings_vector_model

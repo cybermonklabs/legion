@@ -1,10 +1,9 @@
 // Package pgmigrate holds what Envoy's two PostgreSQL migration runners share:
 // Dispatch's (internal/dispatch/store) and the secrets broker's (internal/cipher/store).
-// Both record applied migrations by version and file identity, apply pending versions in
-// numeric order, and bound the waits for locks that can hold up reads and writes. Dispatch's
-// runner starts a database that records no version from its set's baseline instead, as Baselines
-// below says, and Dispatch's serving start (Store.MigrateForServing) leaves its optional index
-// builds until the server serves (Store.MigrateDeferredIndexes).
+// Both record applied migrations by version and file identity, apply every pending version
+// in numeric order, and bound the waits for locks that can hold up reads and writes. Dispatch's
+// starts a database that records no version from its set's baseline instead, as Baselines below
+// says.
 //
 // # Loading a migration set
 //
@@ -35,8 +34,7 @@
 // Both stores embed with all:, which includes names starting with an underscore or a dot.
 // An embedded editor swap file therefore fails the load until it is removed and the binary is
 // rebuilt. Symlinks, .git and names that Go's embed rules exclude never reach the loader;
-// Dispatch's store checks for them with pgmigratetest.CheckEmbedsEveryFile
-// (TestEveryMigrationFileIsEmbedded), and no test of the broker's store does.
+// the stores check those separately with pgmigratetest.CheckEmbedsEveryFile.
 //
 // # Baselines
 //
@@ -45,9 +43,7 @@
 // next two lines name the commit of main whose files it was cut from (-- pgmigrate:from) and the
 // release its proof migrates first (-- pgmigrate:release), and each -- pgmigrate:covers line after
 // them names one file it covers, in version order, with the identity and applied text a runner
-// records of that file ([CoveredRecord]). The files it covers stay in the set, and an edit of one
-// that the edit rule permits (Checking edits before merge, below) keeps its pinned identity and
-// applied text accepted, though the edited file's own record can then differ. The baseline names
+// records of that file ([CoveredRecord]). The files it covers stay in the set, unchanged: it names
 // them, never a range of versions, so a file merged later with a lower version stays an ordinary
 // file it does not cover. [Load] refuses a header out of that form, any of its directives on
 // another line of any file, a covered file the set lacks or whose file refuses its pinned identity
@@ -91,9 +87,8 @@
 // holds only the checksums its replaces lines name, not those texts, so the store says which text
 // has the file's statements. Dispatch's pre-merge check refuses an edit of a landed migration that
 // changes a statement (StatementRule, below), so its runner records each edited file's first text,
-// but for the few files whose statements differ from their first text, such as
-// 20261204090404_message_send_request_key, which it lists with the earliest text of their chain
-// whose statements they hold. The broker's check keeps the replaces rule
+// but for the few files edited in a statement before that rule, which it lists with the earliest
+// text of their chain whose statements they hold. The broker's check keeps the replaces rule
 // alone, so its runner records a file's own text but where it lists an earlier one.
 //
 // Under the runner's advisory lock, the runner creates the version table if missing.
@@ -149,10 +144,7 @@
 // earlier schema and preserving every earlier reader and writer. Accepting a checksum supplies
 // none of that schema: without such support a database that ran the earlier text must be reset.
 // Roll production back only to a release that ran against it. Dispatch's auto-deployer returns
-// to the previous image only if the set of applied versions is still the one that image ran
-// against; where its record of that image's schema is a bare max(version), the one change it sees
-// is a version applied above that max (deploy/scripts/autodeploy.sh, roll_back_or_stop,
-// schema_changed).
+// to the previous image only if no version changed (deploy/scripts/autodeploy.sh, roll_back_or_stop).
 //
 // For an intentional rename or edit that changes no statement (a comment, or the space between
 // tokens), put the line the refusal names at the start of a line of its own, outside every literal
@@ -174,12 +166,11 @@
 // The Bazel test //packages/envoy:edited_migrations runs the Bazel-built
 // ./internal/pgmigrate/cmd/edited-migrations with --base-state, the change-base repository that
 // holds each store's files at the base commit (bazel/change_base.bzl). [CheckEdits] compares the
-// base and head files of each version in Dispatch's store, the broker's and the event store,
-// whose migrations ClickHouse runs. It refuses a removed version or a changed file whose
-// replaces lines do not begin with the base's lines in order followed by the base file's own
-// name and checksum. This includes a comment edit or its revert: a database may already have
-// applied the edited text. The built command exits 2 if it could not check; go run reports that
-// as exit 1.
+// base and head files of each version in each store. It refuses a removed version or a changed
+// file whose replaces lines do not begin with the base's lines in order followed by the base
+// file's own name and checksum. This includes a comment edit or its revert: a database may already
+// have applied the edited text. The built command exits 2 if it could not check; go run reports
+// that as exit 1.
 //
 // Dispatch's store is held to the statement rule there ([StatementRule]): a head file that
 // changes a statement of the base's file, token for token as Postgres reads it (a string, a quoted
@@ -191,27 +182,24 @@
 // although the runner reads both as marked: it reads line 1 up to its line feed less one carriage
 // return (nonTransactionalHeader), so a second carriage return, or another byte after one on that
 // line, makes it read the file as unmarked. The broker's store keeps the replaces rule alone
-// ([ReplacesRule]), so an edit there passes with its replaces lines.
+// ([ReplacesRule]), so an edit there passes with its replaces lines. Edits of Dispatch migrations
+// that changed a statement and took replaces lines, such as
+// 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
 //
 // .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first
 // parent of the commit the run tests. In the merge queue it is the merge base of the group's head
 // with main, not the head of the entry ahead, so the comparison covers every entry included
 // between that base and the group's head. On the bypass check's run at main's tip
-// (main-bypass-check.yaml, whose push can carry several commits) it is ci.yaml's migration-base
-// input. The bypass check sets that input to the head of the newest bypass run of ci.yaml that
-// started, where that head is an ancestor of the push's head other than that head, and otherwise
-// to the commit main pointed at before that push. A bypass run is a workflow_dispatch of ci.yaml
-// on main by github-actions[bot], the account the check dispatches as; one that started is in
-// progress or ended in success, failure or a timeout. A dispatch on main that names no base fails
-// the check; on a dispatch of another branch that names none, the base is the branch's merge base
-// with main.
+// (main-bypass-check.yaml, whose push can carry several commits) it is the commit main pointed at
+// before that push, passed as ci.yaml's migration-base input. A dispatch on main that names no base
+// fails the check; on a dispatch of another branch that names none, the base is the branch's merge
+// base with main.
 //
 // CI also runs packages/envoy/scripts/squawk-migrations.sh against that base. It selects only
 // added .up.sql files under packages/envoy migrations directories, outside testdata,
 // not existing edits or .down.sql files. The first line selects the transaction mode
 // or marks a baseline dump to skip. The script refuses control characters in added
-// file names before invoking Squawk. The repository's .squawk.toml holds Squawk's configuration:
-// the PostgreSQL version and the rules it excludes.
+// file names before invoking Squawk. The repository's .squawk.toml owns the lint rules.
 //
 // # Limits of identity checking and the versions command
 //
@@ -253,10 +241,8 @@
 // TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds the scanner to refusing each shape
 // libpg_query's reading refuses that it lists.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
-// it holds a session advisory lock on an owned connection through the statement and the separate
-// version insert, then frees the key and closes the connection: the migration key for a required
-// migration, and a key of its own for an optional index build that its serving start leaves until
-// the server serves (dispatch's deferredIndexKey). Both admitted statements are idempotent,
+// it holds the migration key's session advisory lock on an owned connection through the
+// statement and separate version insert, then closes it. Both admitted statements are idempotent,
 // so a successful statement whose version record failed can safely run again.
 // The broker also applies marked statements outside a transaction. It commits each contiguous
 // transactional batch before the next concurrent statement, then records that statement's version
@@ -299,11 +285,9 @@
 // concurrent build or drop, including the drop of a build's leftover. The former is transaction-local;
 // the latter is a session setting restored on return. Concurrent operations take no first lock.
 // A concurrent build waits for older snapshots, and a concurrent drop for transactions holding
-// locks on the table, as ShareLock waits on virtual transaction IDs. [IndexBuildLockTimeout]
-// bounds each such wait, not the attempt, which can wait more than once, and a transaction it
-// waits for that outlasts the bound makes the build or drop give up. The concurrent operations do
-// not block plain reads or writes on the table, but can make vacuum, ANALYZE, other builds and DDL
-// wait.
+// locks on the table, as ShareLock waits on virtual transaction IDs. These waits do not bound whole
+// transactions or attempts. The concurrent operations do not block plain reads or writes on
+// the table, but can make vacuum, ANALYZE, other builds and DDL wait.
 //
 // [Locking.ExecNonTransactionalWaiting] keeps this bound for leftover drops, but runs the
 // optional CREATE without lock_timeout and reports its holders while it waits.
@@ -319,9 +303,7 @@
 // indexes, and the tables referenced by foreign keys of a dropped table.
 // It skips new tables, tables for which the login lacks all of UPDATE, DELETE and TRUNCATE,
 // and tables that a CASCADE reaches only through an inbound foreign key. DML alone takes no
-// first lock. ALTER INDEX can wait on a vacuum of its table, so every form that names an index
-// gets the first lock on that index's table; ALTER INDEX ALL IN TABLESPACE names none, and the
-// tables whose indexes it moves get no first lock from it.
+// first lock. ALTER INDEX can wait on a vacuum of its table, so all its forms get the first lock.
 //
 // The first lock conflicts with vacuum, ANALYZE (including Dispatch's graphcensus backfill),
 // index builds and some DDL, not plain reads or writes. If [FirstLockTimeout] exceeds
@@ -350,10 +332,7 @@
 // including a concurrent build's waits for older snapshots and a concurrent drop's waits.
 // The watch never cancels another session. A lock granted between its read and cancel
 // can let the cancel interrupt the statement's work instead; a transactional attempt
-// rolls back. A watch reading that fails before it sends its query, as one whose dial fails does,
-// cancels nothing, so the wait stays under its own bound unless a later reading cancels it. A
-// reading from the cut on whose query fails may have cancelled the wait, so it counts as a watch
-// cancellation.
+// rolls back. A failed watch read leaves the wait under its own bound.
 // A watch cancellation returns [LockTimeoutError] with RunDeadline, spends the attempt's
 // time and ends the retries. A statement timeout without a watch cancellation is not
 // retried. The budget is not a whole-boot deadline: successful attempts spend none,
@@ -379,11 +358,10 @@
 // https://cybermonklabs.github.io/legion/dispatch/reference/limits/;
 // lock.go owns the other bounds, including [MigrationStatementTimeout].
 //
-// An exhausted retry fails the boot. [LockTimeoutError] reports the migration, the lock_timeout
-// the wait ran under, the run's retry budget where its cut rather than that lock_timeout ended the
-// wait, and, when observed, the lock, the holders and their diagnoses. Its pg_stat_activity query
-// can miss a prepared transaction whose locks carry no PID. Let the holder finish or end it, then
-// start the server again.
+// An exhausted retry fails the boot. [LockTimeoutError] reports the migration, the diagnostic
+// bound and, when observed, the lock, the holders and their diagnoses. Its pg_stat_activity query
+// can miss a prepared transaction whose locks carry no PID. Let the holder finish or end it,
+// then start the server again.
 //
 // # Text settings, name resolution and session cleanup
 //

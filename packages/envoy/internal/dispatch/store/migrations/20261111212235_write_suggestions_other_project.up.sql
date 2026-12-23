@@ -18,23 +18,21 @@
 -- The new check keeps `decision`, so every row already written stays valid. No release after this
 -- one writes a new row of that role, because the check no longer claims that an earlier answer
 -- settles the write, but the stored rows of that role are the record of what earlier checks
--- offered: the outcome sweep reads them as before, and the records route counts `other_project`
--- rows alone.
+-- offered, and the sweep and the counts read them as before.
 --
 -- No row is backfilled and no row is rewritten: the role of a stored row is what the check that
 -- wrote it offered.
 --
 -- The add records the check in the catalog and scans no stored row (`not valid`), which is the
 -- rule for a constraint a migration adds to a table that already has rows
--- (`internal/dispatch/store/README.md`): the statement takes ACCESS EXCLUSIVE on write_suggestions
--- and holds it until the migration's transaction commits with its version record, and since it
--- scans no row its hold does not grow with the table. The check still refuses every row written or
--- updated after it, which is what the new role needs. No release validates it: the check it
--- replaces is narrower, so every stored row already satisfies the new one. Its identifier is the
--- UTC moment it was written, as `migrationid` requires of every migration past the numbered
--- series, which closed at 0161 (`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/README.md`): the statement takes ACCESS
+-- EXCLUSIVE on write_suggestions for the catalog write alone, so its hold does not grow with the
+-- table. The check still refuses every row written or updated after it, which is what the new
+-- role needs. No release validates it: the check it replaces is narrower, so every stored row
+-- already satisfies the new one. Its identifier is the UTC moment it was written, as
+-- `migrationid` requires of every migration past the numbered series, which closed at 0161
+-- (`internal/dispatch/store/README.md`).
 -- replaces: 20261111212235_write_suggestions_other_project.up.sql sha256:e255606c31f3376918b74f06fc6114c93c25d46cf90144b19b03cc6a14585dc4
--- replaces: 20261111212235_write_suggestions_other_project.up.sql sha256:907797aa1b2b0022b56c2a3c581a5dcdfd0b731183c959cf605d1ad9ba1d3214
 alter table write_suggestions
     drop constraint write_suggestions_role_check,
     add constraint write_suggestions_role_check check (role in ('related', 'decision', 'other_project')) not valid;

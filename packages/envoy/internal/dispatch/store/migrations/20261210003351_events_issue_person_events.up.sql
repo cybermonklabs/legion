@@ -1,6 +1,5 @@
 -- pgmigrate:non-transactional
 -- replaces: 20261210003351_events_issue_person_events.up.sql sha256:c5f84a6220f1143e0589f128f76ef573e45b5b301ab586025ddfd14a4b07cbe2
--- replaces: 20261210003351_events_issue_person_events.up.sql sha256:730c6c5930a8c058545d63b9939610050b0fb1e398e042c426a4c255a00a4422
 -- 20261210003351_events_issue_person_events.up.sql
 --
 -- Serves the first half of a session write's advice, session_writes_since_human
@@ -31,9 +30,7 @@
 -- with DROP INDEX CONCURRENTLY and builds again on the next attempt. The count stays correct
 -- until then, and slower.
 -- The combined insert-cost measurement and dated production population for this and
--- 20261210003352 are in that migration's header. Both apply before Dispatch serves: a boot with
--- DISPATCH_MIGRATE_STEP off applies them before it listens, and with the step on a process stays
--- unready until `envoy-dispatch migrate` has applied them (readiness.Check).
+-- 20261210003352 are in that migration's header. Boot applies both before serving.
 create index concurrently if not exists events_issue_person_events
     on events (issue_key, id)
     where actor->>'kind' = 'user' and issue_key is not null;

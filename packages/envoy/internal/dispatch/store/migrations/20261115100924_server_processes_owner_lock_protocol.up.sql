@@ -1,26 +1,22 @@
 -- 20261115100924_server_processes_owner_lock_protocol.up.sql
 -- replaces: 20261115100924_server_processes_owner_lock_protocol.up.sql sha256:5d6704a7e1348a50496e6f083a8ae8872bcc9aa33fc19fdb5ddd1e120ac98d42
--- replaces: 20261115100924_server_processes_owner_lock_protocol.up.sql sha256:ec9d45b745c39da5278fc7252fdd4fe4998bddf77e358919e000f4b73de747f4
 -- INFRA-636: which owner lock protocol each registered server process (migration 0135,
 -- internal/dispatch/processes) serialises an owner's writers by, so a process of the build that
--- serialises on the owner's advisory lock could tell when a process of an earlier build, which
--- serialises on the owner's row, served the same database.
+-- serialises on the owner's advisory lock knows while a process of an earlier build, which
+-- serialises on the owner's row, serves the same database.
 --
 -- owner_lock_protocol 1 is a build that takes the owner's advisory lock (store.LockOwner) before
 -- it reads what a write decides on, and the owner's row only in its write phase
 -- (store.OwnerLockProtocol). 0, the default, is a row of a build before this one, which writes no
 -- such column: that build takes the owner's row `for no key update` (its Inbox `for share`) first
--- and holds it for its whole transaction, and takes no advisory lock. While any live row read 0,
--- every read-phase owner lock of a build at 1 also took the owner's row, right after the advisory
--- lock and before the read it guards, so the two builds' writers of one owner excluded each other.
--- Since 20261221082654_owner_lock_gate_retired a registration at 0 is refused, and a read phase
--- takes the advisory owner lock alone.
+-- and holds it for its whole transaction, and takes no advisory lock. While any live row reads 0,
+-- every read-phase owner lock of a build at 1 also takes the owner's row, right after the advisory
+-- lock and before the read it guards, so the two builds' writers of one owner exclude each other.
 --
 -- One column with a constant default: Postgres records the default in the catalog and rewrites no
--- row. The ALTER takes ACCESS EXCLUSIVE on server_processes and holds it until the migration's
--- transaction commits with its version record. The release before this one names its columns in
--- every insert and select it makes on the table, so it neither reads nor writes this one and its
--- rows read 0, which is what a rolling update requires of a migration
--- (`internal/dispatch/store/README.md`).
+-- row, so the ALTER takes ACCESS EXCLUSIVE on server_processes only for the catalog write. The
+-- release before this one names its columns in every insert and select it makes on the table, so
+-- it neither reads nor writes this one and its rows read 0, which is what a rolling update
+-- requires of a migration (`internal/dispatch/store/README.md`).
 alter table server_processes
   add column owner_lock_protocol integer not null default 0;

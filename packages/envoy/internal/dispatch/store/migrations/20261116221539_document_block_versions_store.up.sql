@@ -5,24 +5,20 @@
 -- release reads and writes it. The release before this one knows no store. When it indexes a
 -- version it deletes the document_blocks rows of the blocks the version drops and the block_refs
 -- rows of the links it drops, sets version, and states no node gone and retracts no tuple. And it
--- reads a null version as a debt of its own, so the null version this release leaves there beside
--- its own mark (docs' oweDocumentIndex, refs.RebuildAll) is drained by whichever release takes
--- the block-index lease first, and that release writes the rows and no tuple. Neither leaves this
--- release anything to read in version, so the store's standing is recorded beside it:
+-- reads a null version as a debt of its own, so a mark the backfill wrote there is drained by
+-- whichever release takes the block-index lease first, and that release writes the rows and no
+-- tuple. Neither leaves this release anything to read in version, so the store's standing is
+-- recorded beside it:
 --
 --   store_version   the version whose blocks this release's index pass last stated in the store
 --                   (refs.IndexBlocks, in the fence statement that sets version), and null where
 --                   no pass of this release has stated them. Where it is below the latest version
 --                   any release indexed, another release indexed the document after the store
 --                   last stated it, and the rows no longer name everything the store holds.
---   store_owed_at   when a build marked the document owed an index pass of its own: by the
---                   backfill (graphcensus.Backfill), by every place it leaves a version's blocks
---                   to a later pass, beside the null version (docs' oweDocumentIndex,
---                   refs.RebuildAll), or by the tick's marking of the documents its events name
---                   (docs' markVersionedDocuments); 20261120122600 records the mark's rule in
---                   store_owed_rule. The pass states every block's node, part_of tuple and
---                   parent_block_id, and clears the mark in the fence statement where the mark's
---                   rule is its own or a lower one (refs.IndexBlocks). Null where nothing is owed.
+--   store_owed_at   the backfill's mark: when it marked the document owed an index pass of this
+--                   release, which states every block's node, part_of tuple and parent_block_id
+--                   and clears the mark in the fence statement (graphcensus.Backfill,
+--                   refs.IndexBlocks). Null where nothing is owed.
 --
 -- The block-index reconciliation lists a document holding the mark as it lists a document whose
 -- version is null (docs' owedDocuments), through the partial index below, as
@@ -37,11 +33,9 @@
 -- this migration is an image rollback alone; the columns and the index left behind are read by
 -- nothing that release runs.
 --
--- The ALTER takes ACCESS EXCLUSIVE on document_block_versions and the CREATE INDEX SHARE. The
--- migration's transaction holds both until it commits with its version record, after the catalog
--- write and the empty build, over the table 20261108070000 altered the same way: 9,881 rows on the
--- load-test deployment and fewer in production.
--- replaces: 20261116221539_document_block_versions_store.up.sql sha256:36e2c5dcd1727c5092b80c34b91a86c497b4192a290e81589251eb8de7d11443
+-- The ALTER takes ACCESS EXCLUSIVE on document_block_versions and the CREATE INDEX SHARE, both
+-- held only for the catalog write and the empty build, over the table 20261108070000 altered the
+-- same way: 9,881 rows on the load-test deployment and fewer in production.
 alter table document_block_versions add column store_version integer, add column store_owed_at timestamptz;
 
 create index document_block_versions_store_owed

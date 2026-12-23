@@ -1,7 +1,6 @@
 -- 20261113230000_graph_supertags_check_ci_check.up.sql
 -- replaces: 20261113230000_graph_supertags_check_ci_check.up.sql sha256:6671853856fd5aef73e593402824c31f14884add4b2ce82897b32511e4c346f8
 -- replaces: 20261113230000_graph_supertags_check_ci_check.up.sql sha256:0361e57efe296e4bb340adb9b25774e91d8f3539724d1fe0aeb2e468d306d69a
--- replaces: 20261113230000_graph_supertags_check_ci_check.up.sql sha256:f3b0a09ffa3a35fb9a98d8119fb6330ae7fd6393f26ef7c1fe8db8341f4bbdb4
 --
 -- The block schema moves to version 4. `pmdoc/schema/blocks.json` on main gave the `check` type a
 -- sixth attribute, `ci_check`, a string declared after `negative_control`, and raised the file's
@@ -14,28 +13,20 @@
 --
 -- The change is stated here as rows rather than read from the file, for the reason the seed
 -- copies its text in: a migration states what the database held at one version and must not
--- change when the file does. What it left was what the seed would build from the file as it
--- stood at version 4. TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the store that
--- the whole migration set leaves, this migration included, to the file as it stands, field by
--- field.
+-- change when the file does. What it leaves is what the seed would build from the file as it
+-- stands at version 4, and TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the two
+-- together field by field.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attribute and the new version together, or neither. The
 -- triggers of 20261109051232 announce the change once, at that commit, however many rows it
 -- writes, and every running server installs the schema the nodes then build.
 --
--- Run again right after its first run, this file writes the same rows, as running the seed again
--- does: the node upsert moves every column but `made_at` and `made_by` to the value it already
--- holds, each tuple insert appends only a fact the node does not already carry, and the version is
--- set to the 4 each block type already holds. Run after 20261115130000, the upsert sets the node's
--- attributes back to this file's, without the `since` and `creatable_since` that migration adds;
--- run after a later type migration, the update also sets every block type's version back to 4.
--- TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes runs the seed, this file and 20261115130000
--- again, in that order, over the store as they left it (openAtTheBackfill), and holds every node
--- and tuple to what their first run left. The migration records no event, so the node and every
--- tuple it inserts carry the `source_event` sentinel 0 and a writer of their own, so a reader of
--- the store can tell them from the seed's. A type node whose version it updates keeps the
--- `made_at`, `made_by` and `source_event` it had.
+-- Running this file again writes the same rows, as running the seed again does: the node upsert
+-- moves every column but `made_at` and `made_by`, each tuple insert appends only a fact the node
+-- does not already carry, and the version is set to the value it already holds. The migration
+-- records no event, so every row it writes carries the `source_event` sentinel 0, and its rows
+-- carry a writer of their own, so a reader of the store can tell them from the seed's.
 --
 -- This is the first type change after the seed (`20261109051232`), which must be applied first.
 

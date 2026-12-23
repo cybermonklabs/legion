@@ -16,12 +16,10 @@
 -- 20261222175308's, then 20261222175307's, then 20261222175306's.
 --
 -- It drops the table, and with it 20261222175305's index on the table, and deletes the version rows
--- of 20261209152803, 20261222175305 and the seed, 20261222175309. So a release that carries them
--- applies them again at its next `envoy-dispatch migrate` with DISPATCH_MIGRATE_STEP on, or at its
--- next boot with the step off, which builds the index once it serves: it creates the table again,
--- empty, builds the index again and runs the seed again, which owes every issue, since no count
--- has a stamp any more; the task progress loop then counts each issue it owes. It is one
--- statement, so the check, the drop and the delete are one transaction
+-- of 20261209152803, 20261222175305 and the seed, 20261222175309. So the next boot of a release that
+-- carries them creates the table again, empty, builds the index again and runs the seed again, which
+-- owes every issue, since no count has a stamp any more; the task progress loop then counts each
+-- issue it owes. It is one statement, so the check, the drop and the delete are one transaction
 -- however it is run.
 do $$
 declare

@@ -1,17 +1,23 @@
 -- replaces: 20261206162945_handoffs_check_states_serial.up.sql sha256:54edcec5be7d23ff8c5a17e5de7e0f18d59ff72a5b0852933b1344ea1f11140b
 -- replaces: 20261206162945_handoffs_check_states_serial.up.sql sha256:992f079e2dba400a96ac18ae682bc0cb036176636bf37e193db7f66eaf1872ec
 -- replaces: 20261206162945_handoffs_check_states_serial.up.sql sha256:864e10d31ac544981ceede2783ec2479cfcaa80e52d4c44eb4b57b33fea38707
--- replaces: 20261206162945_handoffs_check_states_serial.up.sql sha256:fdd65e65cb187d32195214be405a828b1e77597280a80b157f7ab050f4629bec
 -- 20261206162945_handoffs_check_states_serial.up.sql
 --
--- Adds handoffs.check_states_serial: the serial of its issue's check states (check_state_serials,
--- 20261206090012_check_states) that a `test` handoff was written after. Null for every other
--- phase, and for a handoff written before this column or by the release before it, which a reader
--- reads as no serial.
+-- Gives each handoff the serial of its issue's check states (check_state_serials,
+-- 20261206090012_check_states) that a `test` handoff was written after: the route first waits
+-- until every mark of the issue that was due when it began is settled (api/check_states_fence.go,
+-- awaitCheckStatesSettled), then reads the serial under the issue's owner lock in the transaction
+-- that writes the handoff and appends its handoff.recorded (api/handoffs.go, recordHandoff), so
+-- each check.state_changed event the tester's results caused has a serial at or below it. Null for
+-- every other phase, and for a handoff written before this column or by the release before it,
+-- which a reader reads as no serial.
 --
--- recordHandoff (api/handoffs.go) waits for no check state and stores no serial, so every handoff
--- it writes holds null. Its doc says why, and what a release that stores serials again must wait
--- for.
+-- A later release (PR #9655) appended no check.state_changed event (20261206090012): its `test`
+-- handoff waited for no mark and stored no serial, so every handoff it wrote held null.
+--
+-- A later release (PR #10060) appended check.state_changed again, but its `test` handoff still
+-- waited for no check state and stored no serial, so every handoff it wrote held null
+-- (api/handoffs.go, recordHandoff, says why).
 --
 -- A nullable column with no default, so the alter writes no row and the release before this one,
 -- which neither reads nor writes it, keeps inserting handoffs beside this one unchanged

@@ -2,13 +2,11 @@
 -- replaces: 20261101144855_block_pointer_links.up.sql sha256:28b5021e0cf353c37c278f3df0146918208bb85583a6cad142e29437699c102f
 --
 -- A typed block's `block[]` attribute is a link of the attribute's kind from the block to each
--- block it names, and the attribute can limit the types it points at. A link to a document's block
--- is listed only while that block has an allowed type, read at each listing, so retyping the
--- target hides or shows the link with no rewrite of the citing document's rows. block_ref_listed
--- reads document_blocks alone, so a pointer into a block of an ask, a comment or a message is
--- listed whatever that block's type. Additive while the previous build serves: a nullable column
--- it neither reads nor writes (its rows keep null: no limit), a function, and the view restated
--- with its block_refs arm filtered.
+-- block it names, and the attribute can limit the types it points at. The link is listed only
+-- while its target has an allowed type, read at each listing, so retyping the target hides or
+-- shows the link with no rewrite of the citing document's rows. Additive while the previous build
+-- serves: a nullable column it neither reads nor writes (its rows keep null: no limit), a
+-- function, and the view restated with its block_refs arm filtered.
 --
 -- This migration adds `block_refs.to_types text[]` with no default, so it rewrites no row.
 -- `block_ref_listed(to_types, to_id)` is true if `to_types` is null or no current `document_blocks`
@@ -20,13 +18,10 @@
 -- the view: a block index write and a reference read wait behind it. It refuses and rewrites no
 -- row.
 -- replaces: 20261101144855_block_pointer_links.up.sql sha256:7156dfbfb1cd5bdf64dde86897194484d879a22e212475804680da90756a2a4b
--- replaces: 20261101144855_block_pointer_links.up.sql sha256:4b1fd0243ec698993282144c3e621386129b4cb6889c6e171faa6df73f6a9114
 --
--- In the block schema (`pmdoc/schema/blocks.json`), `plan_task` declares `serves`, `needs`,
--- `attests` and `parent` as `block[]`, `check` declares `serves`, and `ask` and `decision` declare
--- `shaped`. A document using them can hold pointer rows. An older build that does not read
--- `to_types` lists them like every other `block_refs` row where it reads `block_refs` itself;
--- where it reads `graph_edges`, it gets the view this migration filters by `block_ref_listed`.
+-- The shipped `plan_task` declares `serves` and `needs` as `block[]`; `check` declares `serves`. A
+-- document using them can hold pointer rows, which an older build that does not read `to_types`
+-- lists like every other `block_refs` row.
 
 -- The block types the link may point at, the attribute's targets; null points at any block.
 alter table block_refs add column to_types text[];

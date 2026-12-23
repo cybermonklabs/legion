@@ -1,6 +1,5 @@
 -- replaces: 20261130181700_artifact_reviews_carries_version.up.sql sha256:daac10551ff1047e0e1d3edd053584564244ce9e9fbf09fc7ceeec09b115d268
 -- replaces: 20261130181700_artifact_reviews_carries_version.up.sql sha256:1a71e3774cac3e007ac0a781362270a6e7ae079e0f9b542a2b872569467d3846
--- replaces: 20261130181700_artifact_reviews_carries_version.up.sql sha256:662cfa3cbbcb91d849b7e375bec66dfe8e626709c6c87be1df3dc6b6d32b5c68
 -- 20261130181700_artifact_reviews_carries_version.up.sql — the version of the approval that a
 -- review Dispatch carried stands for, on the review's row.
 --
@@ -13,10 +12,9 @@
 -- among them by the rule below.
 --
 -- The column is nullable and added with no default and no check, so the ALTER writes only the
--- catalog: it reads no row and rewrites none. It takes artifact_reviews' ACCESS EXCLUSIVE lock,
--- which the migration's transaction holds through the statements after it until it commits with
--- its version record; the runner's lock_timeout (pgmigrate.LockTimeout) bounds the wait for the
--- lock. The default 0 is a second statement: set once the column exists, it changes
+-- catalog: it reads no row and rewrites none, and holds artifact_reviews' ACCESS EXCLUSIVE lock
+-- for the catalog write alone; the runner's lock_timeout (pgmigrate.LockTimeout) bounds the
+-- wait for the lock. The default 0 is a second statement: set once the column exists, it changes
 -- only what a later insert that leaves the column out writes, so every earlier row still reads
 -- null.
 --
@@ -91,12 +89,11 @@
 --
 -- Every statement here changes the catalog alone: add a column with no default, set its default,
 -- add a not valid check, create functions in sql and plpgsql, and create a trigger.
--- No existing row is read or rewritten; while the transaction holds the table's lock it writes the
--- catalog and its version record alone. A trigger runs only on later writes, never on the rows
--- already there. The migration is additive, so rolling Dispatch back past it is an image rollback
--- alone: the release before inserts over this schema unchanged, and the trigger fills every review
--- it writes. The identifier is the UTC moment this was written, as `migrationid` requires of every
--- migration past the numbered series.
+-- No existing row is read or rewritten; the table's lock covers catalog writes alone. A
+-- trigger runs only on later writes, never on the rows already there. The migration is additive,
+-- so rolling Dispatch back past it is an image rollback alone: the release before inserts over
+-- this schema unchanged, and the trigger fills every review it writes. The identifier is the UTC
+-- moment this was written, as `migrationid` requires of every migration past the numbered series.
 alter table artifact_reviews add column carries_version integer;
 alter table artifact_reviews alter column carries_version set default 0;
 alter table artifact_reviews add constraint artifact_reviews_carries_version_check

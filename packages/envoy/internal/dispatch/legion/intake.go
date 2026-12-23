@@ -208,12 +208,9 @@ const settingsKey = ""
 // messages, including the running one, may use that runner; judgeCrowded handles overflow beside
 // it and makes no read itself. cursor.readFor governs the message that holds an owed read,
 // including delays of at least holdAtLeast, and cursor.afterRead decides which skipped sequences
-// a snapshot covers. resetCursor and cursor.reset keep the holder for a write of the URL the
-// setting named already while a message holds the owed read, and release the holder
-// (releasedHolders) on any other write; a reset records or clears the prior store and URL
-// (previousStateID, previousStateURL) and empties the marks of foreign stores (foreignStateIDs).
-// StartIntake and delivery.HeldDurable describe shutdown; Dispatch stops this intake with the
-// GitHub intakes before pool closure.
+// a snapshot covers. resetCursor and cursor.reset preserve, replace or release the holder and
+// track prior and foreign stores as settings change. StartIntake and delivery.HeldDurable
+// describe shutdown; Dispatch stops this intake with the GitHub intakes before pool closure.
 type Intake struct {
 	pool    *store.Pool
 	durable *delivery.HeldDurable

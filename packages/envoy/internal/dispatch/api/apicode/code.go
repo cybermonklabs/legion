@@ -60,9 +60,7 @@ func (c Code) String() string {
 
 var all []Code
 
-// All is the codes codes.go declares, in declaration order: each code the API's error writers
-// render. The test hooks' TEST_HOOK_TIMEOUT and TEST_HOOK_UNAVAILABLE, a broker refusal that
-// /api/v1 relays as the broker wrote it, and the router's own codes are not among them.
+// All is the codes the API can answer, in declaration order.
 func All() []Code { return slices.Clone(all) }
 
 func declare(c Code) Code {

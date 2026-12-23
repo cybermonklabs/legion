@@ -9,8 +9,7 @@
 -- open, and comment an obligation a second time. So while either table holds a row this refuses,
 -- naming why, and changes nothing: rolling back past 20261217230838 is an image rollback alone
 -- (the .up.sql's header). On empty tables it drops both and deletes the migration's version row,
--- so a release that carries it applies it again at its next boot with DISPATCH_MIGRATE_STEP off,
--- or its next `envoy-dispatch migrate` with it on.
+-- so the next boot of a release that carries it applies it again.
 -- It is one statement, so the check, the drops and the delete are one transaction however it is
 -- run, and a refusal leaves both tables and the version row; the locks keep a row from landing
 -- between the check and the drops.

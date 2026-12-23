@@ -13,20 +13,17 @@
 --   required_reviewers                 whether any rule's required_reviewers entry asks at least
 --                                      one approval.
 --   reviews_read                       whether a complete read of this release wrote these
---                                      columns: false on each row that existed before this
---                                      migration, whose review columns hold only their defaults,
---                                      which the window takes as not read
---                                      (mergewindow.UnreadReviewRules). The
+--                                      columns: false on each row an older release wrote, whose
+--                                      review columns hold only their defaults, which the window
+--                                      takes as not read (mergewindow.UnreadReviewRules). The
 --                                      column is added false for the rows that exist, and its
 --                                      default is then true, so a row written later by a write
 --                                      that does not name it, a test's or an older release's
 --                                      insert of a new repository, counts as read.
 -- The other defaults are no rule's: the one approval the window requires of every pull request.
 --
--- merge_window_code_owners is, for a repository whose rules require a code owner's review in
--- review mode (approval is a standing approving review, not the approval check:
--- mergewindow.ApprovalCheck.CheckMode), the reconcile's last read of its CODEOWNERS file
--- (delivery.WindowReconcile.readCodeOwners), which check mode skips:
+-- merge_window_code_owners is, for a repository whose rules require a code owner's review, the
+-- reconcile's last read of its CODEOWNERS file (delivery.WindowReconcile.readCodeOwners):
 --   repo       the repository, as DISPATCH_MERGE_WINDOW_REPOS names it.
 --   base_sha   the default branch's head the file was read at.
 --   path       the first of .github/CODEOWNERS, CODEOWNERS and docs/CODEOWNERS that held a file
@@ -56,7 +53,6 @@
 -- writes any of them, and its writes of merge_window_repositories and pull_request_window_facts
 -- name their columns and leave the new ones as they are, so it rolls beside this one
 -- (internal/dispatch/store/README.md, "Rolling releases").
--- replaces: 20261219115016_merge_window_code_owners.up.sql sha256:786b76b9fe19926a39f72913b819585e9ea9a2f0098a53a77ee0ffd268bb92a4
 alter table merge_window_repositories
     add column required_approving_review_count bigint not null default 0,
     add column require_code_owner_review boolean not null default false,

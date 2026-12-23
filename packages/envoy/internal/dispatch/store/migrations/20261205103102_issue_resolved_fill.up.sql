@@ -1,6 +1,5 @@
 -- replaces: 20261205103102_issue_resolved_fill.up.sql sha256:1868e1937004a4dbed5401f02956b7ba5b0096fd0fddf111c8d9369f48742302
 -- replaces: 20261205103102_issue_resolved_fill.up.sql sha256:90ca1f6e48cdbda6997ddf75f1f4e4087cebc7df4ce73706dd422a8de7fb1253
--- replaces: 20261205103102_issue_resolved_fill.up.sql sha256:3109e285a6ba68c4d3b815ea3e8ab1865fa1ce571c3d1233738ddacbd9b3912d
 -- 20261205103102_issue_resolved_fill.up.sql — the single progress row for the batched boot fill
 -- of `issue_resolved` (store.FillIssueResolved).
 --
@@ -17,8 +16,6 @@
 --      therefore strictly before `migration_xid`. Waiting until
 --      `pg_snapshot_xmin(pg_current_snapshot()) > migration_xid` before filling guarantees every
 --      such transaction has ended before the first fill batch reads any row.
---   2. Catalog-only trigger migrations: the progress row is the one row these three migrations
---      write, so it lives here, and 20261205103100 and 20261205103101 write the catalog alone.
 -- This migration touches only the new table `issue_resolved_fill` and locks no existing table.
 --
 -- `cursor` is the last `issues.key` the fill processed in keyset order (empty before the first
@@ -34,9 +31,8 @@
 -- `migration_xid`, and each batch is one short transaction that takes `priority_members_lock`,
 -- then the progress row `for update`, recomputes the next 500 issues above the cursor
 -- (`store.IssueResolvedBatch`), moves the cursor and commits.
--- store.IssueResolvedFill (CursorFill.Run) owns the fill's start, progress, completion, waiting
--- and nothing-owed log lines; api.RunIssueResolvedFill logs a failed pass, a failed read of
--- whether the fill is done, and a progress row that is gone.
+-- api.RunIssueResolvedFill owns the fill's start, progress, completion, waiting and nothing-owed
+-- log lines.
 -- A failed pass is logged at ERROR and runs again about 30 s later; a progress row that is gone
 -- stops it for good.
 
