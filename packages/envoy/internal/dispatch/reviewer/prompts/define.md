@@ -12,7 +12,7 @@ Return one JSON object with a "definitions" array. Write one definition per item
 
 - "words": Copy the item from the "words" tag exactly.
 - "meaning": Explain the words in one to three sentences. Use the reader's words and others the reader can understand. If the sources do not explain the words, say so in one sentence.
-- "links": Copy the exact links from {{template "sources" .}} to places that define the words. Use `[]` if there are none.
+- "links": Copy each link in the record to a place that defines the words. Copy it exactly.{{if .Answer}} Skip links found only in the writer's answer.{{end}} Use `[]` if the record has no such link.
 
 {{template "rules" .}}
 {{end}}
