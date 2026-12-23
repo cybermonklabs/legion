@@ -105,7 +105,9 @@ test("the card's first word with the real model, twenty questions", async ({ bro
       "Which day does the quasar team retry a missed session",
       "What does the quasar log say about rain",
     ];
-    for (const question of questions) {
+    for (const [index, question] of questions.entries()) {
+      // Pace the shared gateway outside the interval measured from the keypress.
+      if (index > 0) await sleep(20_000);
       const press = await askAtLastKey(page, question);
       if (press.outcome === "shown" && (await page.getByTestId("going-answer-replaced").count())) {
         replaced++;
