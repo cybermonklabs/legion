@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Every call sends the bearer when the client holds one and no Authorization header when it holds
-// none, whichever route it calls.
 func TestEveryCallSendsTheBearerOnlyWhenThereIsOne(t *testing.T) {
 	var mu sync.Mutex
 	headers := map[string][]string{}

@@ -1816,13 +1816,21 @@ That forward is stored only: one copy on the holder's agent subject under its ow
 reached on the stream's acknowledgement of the copy and on nothing else, with no receipt from
 any holder, since the holder reads the copy from its own session consumer; a forward the stream
 did not acknowledge stays pending in the outbox and is retried.
-The listener's role lane names its own forward by the same rule with one exception
-(`roleForward.msgID`): the forward's dedupe key and the agent subject when the original
-envelope's dedupe key, before the forward's `envoy.role.forward.` prefix is added, names its
-event, and the envelope's `event_id` and the agent subject otherwise, since two distinct
-envelopes can share a key their sender chose.
+The listener's role lane names its own forward (`roleForward.msgID`) by that rule when the
+original envelope's dedupe key, before the forward's `envoy.role.forward.` prefix is added, names
+its event. When the key begins with `legion-outbox:`, the Legion daemon's outbox key space, the
+forward is named by the forward's dedupe key together with a hash of the envelope's
+`payload_summary` and `payload` (`bus.MsgIDKey`) and the agent subject: the daemon republishes a
+row's same bytes after a crash, which this names as one message, while outbox ids restart with a
+new daemon store and a caller can choose such a key, which this keeps apart. Any other forward is
+named by the envelope's `event_id` and the agent subject, since two distinct envelopes can share a
+key their sender chose.
 So the stream stores one copy of a message per recipient however often it is forwarded, and
-two messages under one key as two.
+two messages under one key as two. Upgrade every Legion daemon before the listener: a daemon that
+composes a retried notice again sends other bytes under the same key where the text's source
+changed between tries, which this listener names as another message and can deliver again, where a
+listener that names an outbox message by its key alone drops the retry
+([Contract discipline](../../../docs/kubernetes/contract-discipline.md#contract-discipline)).
 
 When a role delivery has no holder, or the stream stored no forward for the holder it found,
 Envoy emits an envelope on `notifications.envoy.exceptions.<original-topic>`. So does a role-lane

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// wantNamedNotPrinted fails t unless text names each of named and holds none of secrets.
 func wantNamedNotPrinted(t *testing.T, what, text string, named []string, secrets ...string) {
 	t.Helper()
 	for _, secret := range secrets {
@@ -30,8 +29,6 @@ func wantNamedNotPrinted(t *testing.T, what, text string, named []string, secret
 	}
 }
 
-// underAFile is a path whose parent directory is a regular file, so every call on it fails
-// "not a directory".
 func underAFile(t *testing.T, dir, name string) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -44,7 +41,6 @@ func underAFile(t *testing.T, dir, name string) string {
 	return filepath.Join(file, name)
 }
 
-// captureStderr runs run with os.Stderr a pipe, and answers what it wrote there.
 func captureStderr(t *testing.T, run func()) string {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -88,7 +84,6 @@ func TestClaimMachineFileNamesTheSettingNeverThePath(t *testing.T) {
 	}
 	wantNamedNotPrinted(t, "the directory error", err.Error(), []string{"AGENT_SECRETS_MACHINE_FILE", "not a directory"}, secret)
 
-	// The control: once the first claim is released, the same path is claimed again.
 	first.Close()
 	again, err := claimMachineFile(path)
 	if err != nil {
@@ -104,7 +99,6 @@ func TestClaimMachineFileNamesTheSettingNeverThePath(t *testing.T) {
 func TestAMachineFileLockThatCannotBeOpenedNamesTheSetting(t *testing.T) {
 	const secret = "hunter2pw-lock-R4m8"
 	path := filepath.Join(t.TempDir(), secret, "machine.json")
-	// A directory where the lock goes, which no open for writing takes.
 	if err := os.MkdirAll(path+".lock", 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +161,6 @@ func TestMigrateRecordsLogsNoPath(t *testing.T) {
 	wantNamedNotPrinted(t, "the migration's line", out.String(),
 		[]string{"could not move the session records", "AGENT_SECRETS_STATE_FILE", "AGENT_SECRETS_HELPER_SOCK", "not a directory"}, legacySecret, stateSecret)
 
-	// The control: a migration to a path it can write moves the records and logs nothing.
 	out.Reset()
 	durable := filepath.Join(t.TempDir(), stateSecret, "sessions.json")
 	migrateRecords(config{LegacyStatePath: legacy, StatePath: durable}, log)
@@ -198,15 +191,14 @@ func TestInstallRefusesAValueWithoutPrintingIt(t *testing.T) {
 			t.Errorf("a refused install wrote the unit: %v", err)
 		}
 	}
-	// The control: an absolute path is written into the unit as it is.
 	r := newInstallRig(t)
 	clean := filepath.Join(r.dir, "machine.json")
 	r.env["AGENT_SECRETS_MACHINE_FILE"] = clean
 	if err := r.run("--url", "https://secrets.example"); err != nil {
 		t.Fatal(err)
 	}
-	if data, _ := os.ReadFile(r.unit); !strings.Contains(string(data), "\nEnvironment=AGENT_SECRETS_MACHINE_FILE="+clean+"\n") {
-		t.Errorf("the unit lacks the machine file:\n%s", data)
+	if got := installedEnvironment(t, r)["AGENT_SECRETS_MACHINE_FILE"]; got != clean {
+		t.Errorf("the unit's helper reads AGENT_SECRETS_MACHINE_FILE=%q, want %q", got, clean)
 	}
 }
 
@@ -224,14 +216,9 @@ func TestInstallFlagErrorsPrintNoArgument(t *testing.T) {
 		{[]string{"--https://" + fixtureUserinfo("B2") + "@broker.invalid"}, []string{"--url", "--restart-with-sessions"}},
 		{[]string{"---url=https://" + fixtureUserinfo("C3") + "@broker.invalid"}, []string{"--url", "--restart-with-sessions"}},
 		{[]string{"--url"}, []string{"--url", "needs a value"}},
-		// A made-up secret given to the bool flag, whose text names the other flag after a quote:
-		// the flag that refused it is named, whatever its value says.
 		{[]string{"--restart-with-sessions=hunter2pw-flag-D4\" for -url: x"}, []string{"--restart-with-sessions", "was given a value it does not take"}},
-		// A flag install does not define whose name ends as a refused value's text does: it is no
-		// flag of install's, so neither flag is named as the one it was for.
 		{[]string{"--hunter2pw-flag-E5\" for -url: x"}, []string{"--url", "--restart-with-sessions", "neither"}},
 		{[]string{"-url"}, []string{"--url", "needs a value"}},
-		// --url last, after an argument the parse already stopped at, is not what failed.
 		{[]string{"--hunter2pw-flag-F6", "--url"}, []string{"--url", "--restart-with-sessions", "neither"}},
 	} {
 		r := newInstallRig(t)
@@ -245,43 +232,62 @@ func TestInstallFlagErrorsPrintNoArgument(t *testing.T) {
 			t.Errorf("install %q wrote to stderr: %q", c.args, stderr)
 		}
 	}
-	// The control: the flags install takes still parse.
 	r := newInstallRig(t)
 	if err := r.run("--url", "https://secrets.example", "--restart-with-sessions=false"); err != nil {
 		t.Fatalf("install with its own flags: %v", err)
 	}
 }
 
-// TestInstallNamesTheURLsSetting: the refusal of a broker URL a unit line cannot hold names where
-// the URL came from, --url or AGENT_SECRETS_URL, beside the URL as redact.URL prints it; a clean
-// URL is written into the unit whole.
+// TestInstallNamesTheURLsSetting: --url wins over AGENT_SECRETS_URL; the refusal of a broker URL
+// a unit line cannot hold names where the URL came from, --url or AGENT_SECRETS_URL, beside the
+// URL as redact.URL prints it; a clean URL is written into the unit whole.
 func TestInstallNamesTheURLsSetting(t *testing.T) {
+	const clean, other = "https://secrets.example", "https://other.example"
 	credentialed := "https://" + fixtureUserinfo("%40x") + "@broker.invalid"
-	r := newInstallRig(t)
-	err := r.run("--url", credentialed)
-	if err == nil {
-		t.Fatal("install of a URL that needs escaping = nil")
+	for _, c := range []struct {
+		name, flag, env, setting, unset string
+	}{
+		{name: "a --url", flag: credentialed, setting: "--url", unset: "AGENT_SECRETS_URL"},
+		{name: "an AGENT_SECRETS_URL", env: credentialed, setting: "AGENT_SECRETS_URL", unset: "--url"},
+		{name: "a --url beside a clean AGENT_SECRETS_URL", flag: credentialed, env: clean, setting: "--url", unset: "AGENT_SECRETS_URL"},
+	} {
+		r := newInstallRig(t)
+		if c.env != "" {
+			r.env["AGENT_SECRETS_URL"] = c.env
+		}
+		var args []string
+		if c.flag != "" {
+			args = []string{"--url", c.flag}
+		}
+		err := r.run(args...)
+		if err == nil {
+			t.Fatalf("install of %s that needs escaping = nil", c.name)
+		}
+		wantNamedNotPrinted(t, "the refusal of "+c.name, err.Error(), []string{c.setting, redact.NotPrinted}, "hunter2pw", "tokuser9f3", c.unset)
 	}
-	wantNamedNotPrinted(t, "the --url refusal", err.Error(), []string{"--url", redact.NotPrinted}, "hunter2pw", "tokuser9f3")
 
-	r = newInstallRig(t)
-	r.env["AGENT_SECRETS_URL"] = credentialed
-	err = r.run()
-	if err == nil {
-		t.Fatal("install of a URL that needs escaping = nil")
-	}
-	wantNamedNotPrinted(t, "the AGENT_SECRETS_URL refusal", err.Error(), []string{"AGENT_SECRETS_URL", redact.NotPrinted}, "hunter2pw", "tokuser9f3")
-
-	// The control: a clean URL goes into the unit as it is.
-	r = newInstallRig(t)
-	if err := r.run("--url", "https://secrets.example"); err != nil {
-		t.Fatal(err)
-	}
-	if data, _ := os.ReadFile(r.unit); !strings.Contains(string(data), "\nEnvironment=AGENT_SECRETS_URL=https://secrets.example\n") {
-		t.Errorf("the unit lacks the URL:\n%s", data)
+	for _, c := range []struct {
+		name, flag, env, want string
+	}{
+		{name: "a --url", flag: clean, want: clean},
+		{name: "an AGENT_SECRETS_URL", env: clean, want: clean},
+		{name: "a --url beside another AGENT_SECRETS_URL", flag: clean, env: other, want: clean},
+	} {
+		r := newInstallRig(t)
+		if c.env != "" {
+			r.env["AGENT_SECRETS_URL"] = c.env
+		}
+		var args []string
+		if c.flag != "" {
+			args = []string{"--url", c.flag}
+		}
+		if err := r.run(args...); err != nil {
+			t.Fatalf("install of %s: %v", c.name, err)
+		}
+		if got := installedEnvironment(t, r)["AGENT_SECRETS_URL"]; got != c.want {
+			t.Errorf("install of %s gives the unit's helper AGENT_SECRETS_URL=%q, want %q", c.name, got, c.want)
+		}
 	}
 }
 
-// fixtureUserinfo is a made-up user name and password for a URL probe, joined here rather than
-// written as one URL literal, so no line of this file reads as a URL carrying a credential.
 func fixtureUserinfo(tag string) string { return "tokuser9f3" + ":" + "hunter2pw-flag-" + tag }

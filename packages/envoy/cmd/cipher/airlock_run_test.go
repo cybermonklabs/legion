@@ -105,8 +105,6 @@ func newCipherStandIn(t *testing.T) *cipherStandIn {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(release)
 	})
-	// The handlers read s.srv.URL, so s.srv is assigned before the server serves: Start, which
-	// sets the URL, runs after the assignment and before the goroutine that serves.
 	s.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.calls = append(s.calls, r.Method+" "+r.URL.Path)
@@ -352,8 +350,6 @@ func (e releaseEntry) edit(t *testing.T, held json.RawMessage) json.RawMessage {
 	}
 	edited := mustJSON(t, entry)
 	if e.placeholder != "" {
-		// The placeholder as a JSON string's content, so a newline, a NUL or a carriage return in
-		// it is served escaped, as the broker's encoder writes one.
 		quoted := mustJSON(t, e.placeholder)
 		return filledPlaceholder.ReplaceAllLiteral(edited, quoted[1:len(quoted)-1])
 	}
