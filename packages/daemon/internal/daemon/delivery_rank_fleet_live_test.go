@@ -299,7 +299,7 @@ func (p *deliveryRankProof) branchStamped() string {
 // through go build's -overlay.
 const (
 	rankCutoverHoldTimeout = "const statementTimeout = 3 * time.Second\n"
-	rankCutoverHoldAnchor  = "\t\t\t\tif committed, err = a.deps.Agreed(ctx, tx); err != nil {\n\t\t\t\t\treturn false, fmt.Errorf(\"act on every live server process serving %s: %w\", commit, err)\n\t\t\t\t}\n"
+	rankCutoverHoldAnchor  = "\tif err := tx.Commit(ctx); err != nil {\n\t\treturn announced{}, err\n"
 	rankCutoverHoldFunc    = `
 // deliveryRankCutoverHold is the delivery-rank proof's hold of the cutover's transaction
 // (delivery_rank_fleet_live_test.go).
@@ -328,7 +328,7 @@ func (p *deliveryRankProof) branchHooked() string {
 		rankPatch(t, original, copied, rankCutoverHoldFunc,
 			"import (\n", "import (\n\t\"os\"\n\t\"path/filepath\"\n",
 			rankCutoverHoldTimeout, "const statementTimeout = 2 * time.Minute\n",
-			rankCutoverHoldAnchor, rankCutoverHoldAnchor+"\t\t\t\tif committed != nil {\n\t\t\t\t\tdeliveryRankCutoverHold()\n\t\t\t\t}\n")
+			rankCutoverHoldAnchor, "\tif committed != nil {\n\t\tdeliveryRankCutoverHold()\n\t}\n"+rankCutoverHoldAnchor)
 		overlay, err := json.Marshal(map[string]map[string]string{"Replace": {original: copied}})
 		if err != nil {
 			t.Fatal(err)
