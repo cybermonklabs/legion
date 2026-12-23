@@ -1,0 +1,97 @@
+import Engine.Proofs.R9A.ReceiptProgress
+
+namespace Engine.V7.Contracts.Proofs.R9ADelivery
+
+open Engine.V6 TimedFleet
+
+private theorem serviceFor (r : Runner Original) (service : DaemonService r) (duty : DutyId) (attempt : SessionId) :
+    DutyService r duty.native attempt := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, work, refusal, _, parent, _⟩ := service
+  cases duty with
+  | work id => exact work id attempt
+  | refusal id => exact refusal id attempt
+  | parent id => exact parent id attempt
+
+private theorem lawfulExactOffer (r : Runner Original) (boot : Boots r) {m : Nat} {key : EscalationKey}
+    {duty : DutyId} {attempt : SessionId}
+    (owed : DutyOpen (r.state m) key duty) (current : (timed (r.state m)).current key)
+    (reader : (world (r.state m)).currentArchitect key attempt)
+    (active : ActiveDeliveryReader (r.state m) key attempt)
+    (intake : NativeDuties.Intake (r.state m).native.duties (timed (r.state m)) duty.native attempt)
+    (quiet : (r.state m).native.pendingInput = none) : DutyDeliveryEnabled r m duty.native attempt := by
+  have exactDuty : NativeDuties.Open (timed (r.state m)) key duty.native := by cases duty <;> exact owed
+  obtain ⟨row, found, _⟩ := current
+  have keeps := R9A.existingIssueKeepsMode r boot m key.issue row found
+  have deliverKeeps : (r.state m).keepsMode (NativeDuties.deliver (timed (r.state m)) duty.native attempt) := by
+    cases duty <;> exact keeps
+  refine ⟨⟨_, _, _, .delivery _ _ _ _ _ key exactDuty current reader intake, deliverKeeps, ?_⟩, ?_⟩
+  · intro observed saved
+    have eq : key = observed := Option.some.inj (by simpa [put] using saved)
+    subst observed
+    exact active
+  · have uniform : r.policy m = Original := by simp [Runner.policy]
+    rw [uniform]
+    exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
+
+/-- If the exact architect remains accountable, an admitted-wait flag is not
+needed to manufacture a service opportunity: the native intake guard reads
+only the current, open duty and its exact unread reader. Closure remains a
+separate outcome, not an intake receipt. -/
+private theorem stableUnreadReaderSettles (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (fair : DaemonService r)
+    (n : Nat) (key : EscalationKey) (duty : DutyId) (attempt : SessionId)
+    (stable : ∀ m ≥ n, (timed (r.state m)).current key ∧ (world (r.state m)).currentArchitect key attempt ∧
+      ActiveDeliveryReader (r.state m) key attempt ∧
+      NativeDuties.Intake (r.state m).native.duties (timed (r.state m)) duty.native attempt) :
+    DeliveryOutcome r (project r input) n key duty := by
+  by_cases closed : ∃ m ≥ n, ¬ DutyOpen (r.state m) key duty
+  · obtain ⟨m, after, missing⟩ := closed
+    exact Or.inr ⟨m, after, Or.inr (Or.inr missing)⟩
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+  apply R9A.recurringAccountableDutyDelivered r input n key duty attempt (serviceFor r fair duty attempt)
+  intro k later
+  obtain ⟨m, afterward, quiet⟩ := R9.nextQuietSample r input.limits k
+    (fun j => (r.configurationIsImmutable j).trans configured)
+  have after := Nat.le_trans later afterward
+  obtain ⟨current, reader, accountable, intake⟩ := stable m after
+  have openHere : DutyOpen (r.state m) key duty := Classical.byContradiction (fun no => closed ⟨m, after, no⟩)
+  exact ⟨m, afterward, lawfulExactOffer r boot openHere current reader accountable intake quiet⟩
+
+private theorem firstFailure {holds : Nat → Prop} {start finish : Nat}
+    (later : start ≤ finish) (no : ¬ holds finish) :
+    ∃ m ≥ start, ¬ holds m ∧ ∀ k, start ≤ k → k < m → holds k := by
+  induction finish using Nat.strongRecOn with
+  | ind finish prior =>
+    by_cases before : ∃ k, start ≤ k ∧ k < finish ∧ ¬ holds k
+    · obtain ⟨k, after, earlier, missing⟩ := before
+      exact prior k earlier after missing
+    · exact ⟨finish, later, no, fun k after earlier =>
+        Classical.byContradiction (fun missing => before ⟨k, after, earlier, missing⟩)⟩
+
+/-- If no delivery outcome occurs, there is a first cut where the exact
+native reader's intake is not available. The cut can be the initial cut
+itself, for example when a duty first becomes executable during a fence. -/
+theorem deliveryOrFirstReaderCut (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (fair : DaemonService r)
+    (n : Nat) (key : EscalationKey) (duty : DutyId) (attempt : SessionId) :
+    let intact := fun m =>
+      (timed (r.state m)).current key ∧ (world (r.state m)).currentArchitect key attempt ∧
+      ActiveDeliveryReader (r.state m) key attempt ∧
+      NativeDuties.Intake (r.state m).native.duties (timed (r.state m)) duty.native attempt
+    DeliveryOutcome r (project r input) n key duty ∨
+      ∃ m ≥ n, ¬ intact m ∧ ∀ k, n ≤ k → k < m → intact k := by
+  dsimp only
+  by_cases delivered : DeliveryOutcome r (project r input) n key duty
+  · exact Or.inl delivered
+  refine Or.inr ?_
+  by_cases bad : ∃ m ≥ n, ¬ ((timed (r.state m)).current key ∧
+      (world (r.state m)).currentArchitect key attempt ∧ ActiveDeliveryReader (r.state m) key attempt ∧
+      NativeDuties.Intake (r.state m).native.duties (timed (r.state m)) duty.native attempt)
+  · obtain ⟨m, after, missing⟩ := bad
+    exact firstFailure after missing
+  · exact (delivered (stableUnreadReaderSettles r input boot causal fair n key duty attempt
+      (fun m after => Classical.byContradiction (fun h => bad ⟨m, after, h⟩)))).elim
+
+#print axioms deliveryOrFirstReaderCut
+
+end Engine.V7.Contracts.Proofs.R9ADelivery
