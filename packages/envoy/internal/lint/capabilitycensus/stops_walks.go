@@ -272,10 +272,10 @@ var resolutionWrites = []ResolutionWrite{
 	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "Rollback", Ordinal: 1}},
 }
 
-// resolutionTriggers are the triggers the migrations leave on the tables of resolutionWrites
-// (Census.Triggers).
+// resolutionTriggers name the triggers, the rules and the child tables the migrations leave that
+// run where a write of resolutionWrites runs (Census.Triggers).
 var resolutionTriggers = map[string]Trigger{
-	"people.people_signin_epoch_advance": {Code: "9240371e4dcd8cac",
+	"trigger people.people_signin_epoch_advance": {Code: "9240371e4dcd8cac",
 		Reason: "it fires before an update that writes signed_in_at or signin_epoch, which no entry of resolutionWrites writes, and only sets NEW.signin_epoch, " +
 			"a column of the row the update writes, to one past OLD.signin_epoch (20261208222018_browser_principals.up.sql)"},
 }
