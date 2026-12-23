@@ -12,9 +12,8 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
-import { settled } from "@legion/test-fixtures/wait"
+import { printToExit } from "./claude-print"
 import { buildPlugin } from "./plugin-build"
-import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const claude = process.env["LEGION_TEST_CLAUDE"]
@@ -217,49 +216,15 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
     }
   }
 
-  async function runPrint(
+  function runPrint(
     setup: { readonly work: string; readonly env: Record<string, string> },
     args: readonly string[],
   ): Promise<void> {
-    const run = Bun.spawn(
-      [
-        binary(),
-        "--plugin-dir",
-        plugin,
-        "--permission-mode",
-        "bypassPermissions",
-        "-p",
-        "--output-format",
-        "json",
-        ...args,
-      ],
-      {
-        cwd: setup.work,
-        env: setup.env,
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      },
+    return printToExit(
+      [binary(), "--plugin-dir", plugin, "--permission-mode", "bypassPermissions"],
+      setup,
+      args,
     )
-    const stdout = collected(run.stdout)
-    const stderr = collected(run.stderr)
-    let exitCode: number
-    try {
-      exitCode = await settled(`claude ${args.join(" ")}`, run.exited)
-    } catch (error) {
-      run.kill("SIGKILL")
-      throw new Error(
-        `${error instanceof Error ? error.message : String(error)}\nstdout: ${stdout.text()}\nstderr: ${stderr.text()}`,
-        { cause: error },
-      )
-    }
-    const [out, err] = await settled(
-      "claude stdout and stderr",
-      Promise.all([stdout.ended, stderr.ended]),
-    )
-    if (exitCode !== 0) {
-      throw new Error(`claude ${args.join(" ")} exited ${exitCode}\nstdout: ${out}\nstderr: ${err}`)
-    }
   }
 
   test("a 25-hour ask continues the turn once with its age, makes no read on stop_hook_active, stays quiet at T+24h-1s and prompts again at T+24h", async () => {
