@@ -400,9 +400,9 @@ func lockIssueOwnersAndRead(ctx context.Context, tx pgx.Tx, key string, others [
 // locks it: the first, and one redo for a parent a concurrent reparent changed in between.
 const parentLockAttempts = 2
 
-// lockPatchOwners takes the owner locks of the issue and of the issues in named (a proposed parent,
-// rank neighbours) in one lock order, for a PATCH that appends no event to the issue's current
-// parent.
+// lockPatchOwners takes the owner locks of the issue and any named issues in one order.
+// Issue patches name proposed parents and rank neighbours; work decisions name original task
+// sources. Neither uses this helper to append an event to the issue's current parent.
 func lockPatchOwners(ctx context.Context, tx pgx.Tx, key string, named ...string) error {
 	_, err := lockIssueOwners(ctx, tx, key, named...)
 	return err
