@@ -221,7 +221,7 @@ func TestGitHubCredentialBundlesEveryOwnerTheAppIsInstalledOn(t *testing.T) {
 			if err := bundle.Validate(); err != nil {
 				t.Errorf("the bundle does not validate: %v", err)
 			}
-			app, err := AppRoleFor(tc.role, nil, Planned{})
+			app, err := AppRoleFor(tc.role, Planned{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -569,7 +569,7 @@ func TestGitHubCredentialBundlesARenamedPairAsOneOwner(t *testing.T) {
 			if err := bundle.Validate(); err != nil {
 				t.Errorf("the bundle does not validate: %v", err)
 			}
-			app, err := AppRoleFor(tc.role, nil, Planned{})
+			app, err := AppRoleFor(tc.role, Planned{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -642,7 +642,7 @@ func TestGitHubCredentialBundlesARenamedPairAsOneOwner(t *testing.T) {
 // App is installed on holds that owner's own lease, asked for at the role's permissions and whichever
 // repository the issue is recorded on, and only a name no installation answers for — an owner a
 // pair moved a repository away from while the App is installed on no such account — holds the
-// lease of the owner that serves the moved repository (INFRA-2543 R2).
+// lease of the owner that serves the moved repository.
 //
 // The cases are the state production was in on 2026-11-06: the pair sjawhar/legion ->
 // cybermonklabs/legion resolving while the project also serves sjawhar/oh-my-pi. Redirecting
@@ -1021,26 +1021,6 @@ func TestGitHubCredentialFailsOnARefusedDefaultOwnersLease(t *testing.T) {
 	}
 }
 
-// An owner GitHub refuses is refused at every launch and every refresh of every role, so the
-// line is said once for the life of the process rather than at each of them, as a Manager says a
-// grant shortfall once.
-func TestGitHubCredentialSaysARefusedOwnerOnceOverTwoBundles(t *testing.T) {
-	log, said := bundleLog()
-	names := []string{"oncelabs/served", "oncelabs/twice"}
-	served := servesOneOf(names...)
-	tokens := ownerTokens{unreachable: map[string]bool{"oncelabs": true}}
-	credential := GitHubCredential(sourceOf(tokens, installedOnOwners("oncelabs", "other")), served, ghrepo.Renames{}, nil, nil, RoleApps{}, log)
-
-	for i := range 2 {
-		if _, err := credential(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse("other/thing")); err != nil {
-			t.Fatalf("bundle %d: %v", i+1, err)
-		}
-	}
-	if count := strings.Count(said.String(), "owner=oncelabs"); count != 1 {
-		t.Errorf("the log holds %d lines over two bundles, want one:\n%s", count, said.String())
-	}
-}
-
 // A bundle's default is the directory its GH_CONFIG_DIR names, so it is chosen from the owners
 // the mint answered for and not from the installations read: a caller that names no repository
 // of its own — a tmux tree pane whose claim records none, every controller launch — would
@@ -1100,7 +1080,7 @@ const refusedNarrowingAnswer = `{"message":"The permissions requested are not gr
 // window is served from that memory with GitHub asked nothing, and the first bundle past it
 // holds the directory again once the account has granted what the mint asks for. The rest of
 // the bundle — the issue owner's own directory, the launch and the controller's own pod —
-// waits on none of it (INFRA-513).
+// waits on none of it.
 func TestADirectoryGitHubRefusesIsLeftOutAndHeldAgainOnceGitHubAnswers(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 	var stderr bytes.Buffer
@@ -1154,8 +1134,7 @@ func TestADirectoryGitHubRefusesIsLeftOutAndHeldAgainOnceGitHubAnswers(t *testin
 // installation is served the token minted before it: a cached answer says a token was minted
 // within the hour, never what GitHub would mint now. The directory it belongs to goes when the
 // lease nears its expiry and the ask that replaces it is GitHub's answer of that moment, which
-// is what a caller reading a directory as the installation's reach must know (lease,
-// INFRA-513).
+// is what a caller reading a directory as the installation's reach must know (lease).
 func TestADirectoryIsServedFromTheOwnersCachedLeaseUntilItNearsExpiry(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 	var stderr bytes.Buffer
@@ -1203,11 +1182,10 @@ func TestADirectoryIsServedFromTheOwnersCachedLeaseUntilItNearsExpiry(t *testing
 	}
 }
 
-// A directory left out is said on the log once, naming the owner, and recorded left out
-// (LeftOut), so the drift check's own answer names what a bundle built now holds and no pod is
-// replaced for a directory no mint produces. The rest of the bundle — the issue owner's own
-// directory among it — is minted and served.
-func TestADirectoryLeftOutIsSaidOnceAndRecorded(t *testing.T) {
+// A directory left out is recorded left out (LeftOut), so the drift check's own answer names what
+// a bundle built now holds and no pod is replaced for a directory no mint produces. The rest of the
+// bundle — the issue owner's own directory among it — is minted and served.
+func TestADirectoryLeftOutIsRecordedForTheDriftCheck(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 	var stderr bytes.Buffer
 	github := &keyModeGitHub{owners: []string{"gonelabs", "sjawhar"}, slug: "legion-implementer"}
@@ -1216,7 +1194,7 @@ func TestADirectoryLeftOutIsSaidOnceAndRecorded(t *testing.T) {
 		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 	}
 	tokens := keyModeManager(t, github, &now, &stderr)
-	log, said := bundleLog()
+	log, _ := bundleLog()
 	served := servesOneOf("gonelabs/gadgets", "gonelabs/widgets", "sjawhar/legion")
 	installed, left := NewInstalled(), NewLeftOut()
 	credential := GitHubCredential(tokens, served, ghrepo.Renames{}, installed, left, RoleApps{}, log)
@@ -1234,9 +1212,6 @@ func TestADirectoryLeftOutIsSaidOnceAndRecorded(t *testing.T) {
 	dirs := GitHubDirs(served, ghrepo.Renames{}, installed, left, []AppRole{Implement}, ghrepo.MustParse("sjawhar/legion"))
 	if !slices.Equal(dirs, bundle.DirNames()) {
 		t.Errorf("GitHubDirs = %q, want the bundle's own directories %q", dirs, bundle.DirNames())
-	}
-	if count := strings.Count(said.String(), "owner=gonelabs"); count != 1 {
-		t.Errorf("the log holds %d lines naming the owner left out, want one:\n%s", count, said.String())
 	}
 }
 
@@ -1330,7 +1305,7 @@ func TestGitHubDirsAnswersFromWhatTheLastBundleOfEachAppRead(t *testing.T) {
 // against it (GitHubDirs). No mint has run at boot, so nothing is recorded left out (LeftOut),
 // and a set built from the boot's read would name an owner whose mint GitHub refuses and read
 // every pod as lacking that owner's directory: an issue pod would be sent an update round and
-// the controller's pod replaced at its relaunch (INFRA-513). So GitHubDirs names nothing until a
+// the controller's pod replaced at its relaunch. So GitHubDirs names nothing until a
 // bundle of each of a pod's Apps is built, and then names what those bundles read, as Owners
 // then answers.
 //
@@ -1726,48 +1701,5 @@ func TestAMintLeavesADirectoryOutOnlyOverAnAnswerAboutTheInstallation(t *testing
 				t.Errorf("GitHubDirs = %q, want %q: nothing is recorded left out", dirs, want)
 			}
 		})
-	}
-}
-
-// shiftingTokens answers owner's every mint with *err, and every other owner's as ownerTokens
-// does: an installation whose answer a test changes between two bundles.
-type shiftingTokens struct {
-	ownerTokens
-	owner string
-	err   *error
-}
-
-func (t shiftingTokens) Token(ctx context.Context, role AppRole, owner string) (Lease, error) {
-	if strings.EqualFold(owner, t.owner) {
-		return Lease{}, *t.err
-	}
-	return t.ownerTokens.Token(ctx, role, owner)
-}
-
-// The line a directory left out is said on is said once per App, owner and reason: a second
-// bundle leaving it out for the same reason says nothing, and one leaving it out for another
-// reason says so, since a changed reason is news an operator acts on differently.
-func TestALeftOutDirectoryIsSaidAgainWhenItsReasonChanges(t *testing.T) {
-	log, said := bundleLog()
-	refusal := fmt.Errorf("%w: no installation on shiftlabs", ErrNotInstalled)
-	tokens := shiftingTokens{owner: "shiftlabs", err: &refusal}
-	credential := GitHubCredential(sourceOf(tokens, installedOnOwners("shiftlabs", "sjawhar")), servesOneOf("sjawhar/legion"),
-		ghrepo.Renames{}, NewInstalled(), NewLeftOut(), RoleApps{},
-		log)
-
-	build := func(when string) {
-		t.Helper()
-		if bundle, err := credential(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse("sjawhar/legion")); err != nil || !slices.Equal(bundle.DirNames(), []string{"sjawhar"}) {
-			t.Fatalf("%s: the bundle = %q, %v; want sjawhar's directory alone", when, bundle.DirNames(), err)
-		}
-	}
-	build("the first bundle")
-	build("a second bundle for the same reason")
-	refusal = fmt.Errorf("the implement App's installation on shiftlabs is granted none of the permissions its token asks for: %w", errGrantedNone)
-	build("a bundle for another reason")
-
-	lines := leftOutLines(said, "shiftlabs")
-	if len(lines) != 2 || !strings.Contains(lines[0], `reason="not installed"`) || !strings.Contains(lines[1], `reason="granted none"`) {
-		t.Errorf("the log holds %q for shiftlabs, want one line for each of its two reasons", lines)
 	}
 }

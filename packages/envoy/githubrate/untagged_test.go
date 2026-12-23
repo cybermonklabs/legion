@@ -13,8 +13,6 @@ import (
 	"time"
 )
 
-// untaggedLines makes counter log its untagged-path lines (SetUntaggedLog) as JSON into a buffer,
-// and answers a reader of the records written since its last read.
 func untaggedLines(t *testing.T, counter *Counter) func() []map[string]any {
 	t.Helper()
 	var out bytes.Buffer
@@ -37,8 +35,6 @@ func untaggedLines(t *testing.T, counter *Counter) func() []map[string]any {
 	}
 }
 
-// readPullUntagged and listIssuesUntagged are two code paths that call GitHub with no caller
-// kind, each a frame the line for its path names.
 func readPullUntagged(t *testing.T, client *http.Client, base string) {
 	t.Helper()
 	call(t, client, base+"/repos/acme/widgets/pulls/1", "Bearer ghs_first", "")
@@ -49,8 +45,6 @@ func listIssuesUntagged(t *testing.T, client *http.Client, base string) {
 	call(t, client, base+"/repos/acme/widgets/issues", "Bearer ghs_first", "")
 }
 
-// wantUntaggedLine fails t unless record is the line of one untagged path: its message, WARN, the
-// request's method and path, the installation it counted under, and a stack naming frame.
 func wantUntaggedLine(t *testing.T, record map[string]any, path, installation, frame string) {
 	t.Helper()
 	if record["msg"] != UntaggedMsg || record["level"] != "WARN" || record["method"] != http.MethodGet ||
@@ -76,8 +70,6 @@ func wantUntaggedLine(t *testing.T, record map[string]any, path, installation, f
 	}
 }
 
-// fakePath is the path of the fake GitHub's URL, base: a fake of githubtest.Serve has a path of
-// its own, which the request's path, and so an untagged-path line's, starts with.
 func fakePath(t *testing.T, base string) string {
 	t.Helper()
 	parsed, err := url.Parse(base)
@@ -87,16 +79,12 @@ func fakePath(t *testing.T, base string) string {
 	return parsed.Path
 }
 
-// observingTransport is a transport around another, as a program wraps the Counter's transport
-// to watch each request (Dispatch's githubapp client does).
 type observingTransport struct{ next http.RoundTripper }
 
 func (o observingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	return o.next.RoundTrip(request)
 }
 
-// readPullThroughAWrapper calls GitHub with no caller kind through a transport that wraps the
-// Counter's.
 func readPullThroughAWrapper(t *testing.T, client *http.Client, base string) {
 	t.Helper()
 	call(t, client, base+"/repos/acme/widgets/pulls/3", "Bearer ghs_first", "")
@@ -121,9 +109,6 @@ func TestAnUntaggedLineSkipsAWrappingTransport(t *testing.T) {
 	wantUntaggedLine(t, got[0], fakePath(t, server.URL)+"/repos/acme/widgets/pulls/3", "101", "readPullThroughAWrapper")
 }
 
-// funcTransport is a RoundTripper made of a function, as Dispatch's REST client builds its
-// transports (githubapp's restTransport): the function's own frame, a closure, runs between the
-// RoundTrip method and the transport it wraps.
 type funcTransport func(*http.Request) (*http.Response, error)
 
 func (f funcTransport) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
@@ -211,8 +196,6 @@ func TestAnUntaggedCallLogsItsPathOnce(t *testing.T) {
 	lines := untaggedLines(t, counter)
 	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
-	// Each round calls from the same lines, so a path the first round logged is the same path in
-	// the second, which logs only the two paths the first round did not take.
 	for round := range 2 {
 		readPullUntagged(t, client, server.URL)
 		call(t, client, server.URL+"/repos/acme/widgets/pulls/2", "Bearer ghs_first", "api")
@@ -239,9 +222,6 @@ func TestAnUntaggedCallLogsItsPathOnce(t *testing.T) {
 	wantCounts(t, "the App's calls", counter.AppJWT(), map[string]int{Other: 1})
 }
 
-// nestedUntagged calls GitHub with no caller kind through bits frames below itself, each frame
-// calling the next from one of two lines as the next bit of path says, so each path below
-// 1<<bits is a code path of its own.
 func nestedUntagged(t *testing.T, client *http.Client, url string, path, bits int) {
 	t.Helper()
 	switch {
@@ -264,7 +244,7 @@ func TestUntaggedPathsStopAtTheirLimit(t *testing.T) {
 	counter.Register("ghs_first", "101")
 	lines := untaggedLines(t, counter)
 	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
-	const bits = 7 // 128 paths, past the limit
+	const bits = 7
 
 	for path := range UntaggedPathLimit {
 		nestedUntagged(t, client, server.URL+"/repos/acme/widgets", path, bits)

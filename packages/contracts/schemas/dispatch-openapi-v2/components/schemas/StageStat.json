@@ -1,0 +1,57 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ended": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "hours": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "issue_type": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "p50_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "p90_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "segment": {
+      "type": "string"
+    },
+    "share": {
+      "type": [
+        "null",
+        "number"
+      ]
+    }
+  },
+  "required": [
+    "project",
+    "issue_type",
+    "kind",
+    "segment",
+    "ended",
+    "p50_minutes",
+    "p90_minutes",
+    "hours",
+    "share"
+  ],
+  "type": "object"
+}

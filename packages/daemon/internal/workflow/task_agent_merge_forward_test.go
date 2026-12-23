@@ -1,16 +1,5 @@
 package workflow
 
-// Each reader of a role's claim that a merge forward of one task's pull request sends to reads the
-// stored worker of that role's step of that task, never the claim the role's phases row names now,
-// which runs whichever task's step entered last: the ask again at a launch (askAgain), the ask
-// again at the reopen (askAtReopen), the ask of a merge forward (mergeForward), the word that an
-// ask was withdrawn (withdrawUnowed), the word that the merge landed (mergeForwardLanded), the
-// completion's fence (the workflow core's mergedForwardRefusal), the notice of a confirmed conflict of that pull
-// request (tellConfirmedConflict) and the word of a merge forward a wait on children dropped
-// (awaitChildren). An agent that works no open step still selects the task of its latest stored
-// run (agentTask). Each test stands on twoAgentTasks, where each role's row now names task a's
-// agent, and acts for task b.
-
 import (
 	"context"
 	"reflect"
@@ -26,11 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoAgentTasks seeds an issue at generation 1 with a and b running `implementer tester
-// reviewer` at the step of at, and c waiting for both. Each reached step has a stored run under
-// its own agent; b's runs raise entry 1 and a's raise entry 2. Earlier runs are ended, and each
-// current step's run stays open. a owns #42 on the issue branch and b owns #45 on its task branch,
-// both confirmed conflicting with main. #45 holds ask, if non-nil. The fixture returns the engine.
 func twoAgentTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, bAgents []claim.Agent, ask *record.MergeForward) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, at)
@@ -80,8 +64,6 @@ func twoAgentTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, bAgents []c
 	return returnEngine()
 }
 
-// mergeForwardMessagesOf is every merge-forward message of step the outbox holds, in the order
-// written (mergeForwardMessages).
 func mergeForwardMessagesOf(t *testing.T, pool *pgxpool.Pool, step record.MergeForwardStep) []record.MergeForwardMessage {
 	t.Helper()
 	var of []record.MergeForwardMessage
@@ -93,8 +75,6 @@ func mergeForwardMessagesOf(t *testing.T, pool *pgxpool.Pool, step record.MergeF
 	return of
 }
 
-// onTaskB runs act on the scope of the issue's task b (onTask), with b's pull request #45 as the
-// record holds it.
 func onTaskB(t *testing.T, pool *pgxpool.Pool, engine *Engine, act func(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error) {
 	t.Helper()
 	onTask(t, pool, engine, "LEGION-208", "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {

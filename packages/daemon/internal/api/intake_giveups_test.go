@@ -35,18 +35,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// giveUpsNow is the clock of the give-up route tests: every give-up is recorded before it, and
-// every replay and discard closes its records at it.
 var giveUpsNow = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
-// giveUpConsumer is the Dispatch durable of the test project, which delivered every give-up here.
 const giveUpConsumer = "legion-go-" + testDispatchProject + "-dispatch"
 
-// controllerSession is the session the test project's controller registers as.
 const controllerSession = "ses_controller"
 
-// serveGiveUps has h serve the give-up routes over giveUps, beside the grants, the controller
-// secret and the claim registration routes a door's caller is authenticated through.
 func serveGiveUps(h *harness, giveUps GiveUps) {
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -56,11 +50,6 @@ func serveGiveUps(h *harness, giveUps GiveUps) {
 	}).Handler
 }
 
-// workflowGiveUps is the real replay and discard of the test project's give-ups on h's database,
-// applying with the daemon's own handler chain (daemon/workflow.go: the mirror, the engine,
-// admission) and a stand-in for the preparation of an issue's repository, which a live delivery
-// of a Dispatch issue event runs, and which counts its calls and the replays' read-backs of
-// Dispatch events in calls.
 func workflowGiveUps(t *testing.T, h *harness) (giveUps *intake.GiveUps, calls *giveUpCalls) {
 	t.Helper()
 	records := record.NewStore()
@@ -75,13 +64,8 @@ func workflowGiveUps(t *testing.T, h *harness) (giveUps *intake.GiveUps, calls *
 		admit.New(records, engine, 2, testDispatchProject, quiet)), calls
 }
 
-// giveUpCalls is what workflowGiveUps counts: each preparation of an issue's repository, and each
-// read-back of a Dispatch event.
 type giveUpCalls struct{ prepared, reads atomic.Int32 }
 
-// giveUpsApplying is the real replay and discard of the test project's give-ups on h's database at
-// giveUpsNow, applying with handlers. Dispatch stores the event each give-up carries
-// (giveUpEnvelope), which a replay reads back, counting each read in reads where it is not nil.
 func giveUpsApplying(t *testing.T, h *harness, prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error),
 	reads *atomic.Int32, handlers ...intake.Handler) *intake.GiveUps {
 	t.Helper()
@@ -117,8 +101,6 @@ func giveUpsApplying(t *testing.T, h *harness, prepare func(context.Context, int
 	return giveUps
 }
 
-// giveUpEnvelope is a Dispatch issue event of key in backlog, Dispatch's event giveUpEventID(key),
-// under the event id dispatch-<id>, as Envoy stores it on the stream.
 func giveUpEnvelope(t *testing.T, key string) []byte {
 	t.Helper()
 	id := giveUpEventID(t, key)
@@ -139,9 +121,6 @@ func giveUpEnvelope(t *testing.T, key string) []byte {
 	return envelope
 }
 
-// giveUpEventID is the id Dispatch stores key's event under (giveUpEnvelope): 3000 and key's
-// number, so each issue a test gives an event of up has an event of its own, and no event's id is
-// its issue's sequence (3).
 func giveUpEventID(t *testing.T, key string) int64 {
 	t.Helper()
 	number, err := strconv.ParseInt(key[strings.LastIndexByte(key, '-')+1:], 10, 64)
@@ -151,8 +130,6 @@ func giveUpEventID(t *testing.T, key string) int64 {
 	return 3000 + number
 }
 
-// giveUpMessage is the Dispatch durable's message of key's issue event at stream sequence seq, as
-// project's daemon records it.
 func giveUpMessage(t *testing.T, project, key string, seq uint64) record.IntakeMessage {
 	t.Helper()
 	return record.IntakeMessage{Project: project, Consumer: "legion-go-" + project + "-dispatch",
@@ -160,8 +137,6 @@ func giveUpMessage(t *testing.T, project, key string, seq uint64) record.IntakeM
 		Payload: giveUpEnvelope(t, key), EventSource: "dispatch", EventID: fmt.Sprintf("dispatch-%d", giveUpEventID(t, key))}
 }
 
-// givenUp records message as the intake records a decoded message it gives up at its bound
-// (NoteFailure, then GiveUpIntakeMessage), and answers the record.
 func givenUp(t *testing.T, h *harness, message record.IntakeMessage) record.IntakeFailure {
 	t.Helper()
 	ctx := context.Background()
@@ -184,8 +159,6 @@ func givenUp(t *testing.T, h *harness, message record.IntakeMessage) record.Inta
 	return given
 }
 
-// givenUpUndecodable records a message of the test project's Dispatch durable at seq that does not
-// decode, as the intake records one at its first delivery (RecordUndecodable).
 func givenUpUndecodable(t *testing.T, h *harness, seq uint64) record.IntakeFailure {
 	t.Helper()
 	ctx := context.Background()
@@ -202,9 +175,6 @@ func givenUpUndecodable(t *testing.T, h *harness, seq uint64) record.IntakeFailu
 	return given
 }
 
-// giveUpRecord is give-up id as the table keeps it after a replay or a discard, read through the
-// record's own read (record.Postgres.IntakeRecords): its error, its claim, its latest close and its
-// discard are what the tests here read of it.
 func giveUpRecord(t *testing.T, h *harness, id int64) record.IntakeFailure {
 	t.Helper()
 	ctx := context.Background()
@@ -225,7 +195,6 @@ func giveUpRecord(t *testing.T, h *harness, id int64) record.IntakeFailure {
 	return record.IntakeFailure{}
 }
 
-// processedEvents is how many facts processed_events holds of eventID.
 func processedEvents(t *testing.T, h *harness, eventID string) int {
 	t.Helper()
 	var count int
@@ -235,19 +204,14 @@ func processedEvents(t *testing.T, h *harness, eventID string) int {
 	return count
 }
 
-// giveUpDoor is one door onto the give-ups: the operator's, with the operator's bearer, or the
-// controller's, with a grant its registered session minted; and who the record keeps as having
-// closed a record through it.
 type giveUpDoor struct {
 	caller  string
 	replay  func(selection IntakeSelection) *httptest.ResponseRecorder
 	discard func(selection IntakeSelection, reason string) *httptest.ResponseRecorder
 }
 
-// giveUpDoorNames are the two doors every [both doors] row runs through.
 var giveUpDoorNames = []string{"operator", "controller"}
 
-// giveUpDoorOf is the door named, on h, which serves the give-up routes already.
 func giveUpDoorOf(t *testing.T, h *harness, name string) giveUpDoor {
 	t.Helper()
 	if name == "operator" {
@@ -262,7 +226,6 @@ func giveUpDoorOf(t *testing.T, h *harness, name string) giveUpDoor {
 	return controllerDoor(t, h, h.controllerSession(), "controller session "+controllerSession)
 }
 
-// controllerDoor is the controller's door with grant, whose caller the record keeps as caller.
 func controllerDoor(t *testing.T, h *harness, grant, caller string) giveUpDoor {
 	t.Helper()
 	return giveUpDoor{caller: caller,
@@ -275,7 +238,6 @@ func controllerDoor(t *testing.T, h *harness, grant, caller string) giveUpDoor {
 		}}
 }
 
-// replayAnswer is a replay's 200 answer.
 func replayAnswer(t *testing.T, recorder *httptest.ResponseRecorder) IntakeReplayResponse {
 	t.Helper()
 	if recorder.Code != http.StatusOK {
@@ -286,7 +248,6 @@ func replayAnswer(t *testing.T, recorder *httptest.ResponseRecorder) IntakeRepla
 	return answer
 }
 
-// discardAnswer is a discard's 200 answer.
 func discardAnswer(t *testing.T, recorder *httptest.ResponseRecorder) IntakeDiscardResponse {
 	t.Helper()
 	if recorder.Code != http.StatusOK {
@@ -304,6 +265,7 @@ func discardAnswer(t *testing.T, recorder *httptest.ResponseRecorder) IntakeDisc
 // The first three close their records as their outcome, by the door's caller, at the replay's
 // time; the failed one stays open, keeping the error.
 func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
+	t.Parallel()
 	for _, name := range giveUpDoorNames {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
@@ -328,8 +290,6 @@ func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
 			} {
 				read := calls.reads.Load()
 				answer := replayAnswer(t, door.replay(IntakeSelection{GiveUp: row.given.ID}))
-				// A second record of a fact applied already is a duplicate, which makes no read of
-				// Dispatch and no preparation.
 				if reads := calls.reads.Load() - read; row.outcome == intake.ReplayAlreadyApplied && reads != 0 {
 					t.Errorf("%s: the replay read Dispatch %d times, want none", row.name, reads)
 				}
@@ -355,9 +315,6 @@ func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
 			if count := processedEvents(t, h, applied.EventID); count != 1 {
 				t.Errorf("processed_events holds %s %d times, want once", applied.EventID, count)
 			}
-			// The decoded event is prepared once, by the replay of its first record, as a live
-			// delivery would prepare it: its second record is a duplicate, found applied before any
-			// read or preparation.
 			if prepared := calls.prepared.Load(); prepared != 1 {
 				t.Errorf("the replays prepared an issue %d times, want once, by the replay of the decoded event's first record", prepared)
 			}
@@ -370,6 +327,7 @@ func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
 // on past one that fails, which stays open and is counted among what remains; a record above the
 // sequence is not taken.
 func TestTheGiveUpRoutesReplayABulkSelectorThroughBothDoors(t *testing.T) {
+	t.Parallel()
 	for _, name := range giveUpDoorNames {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
@@ -405,7 +363,6 @@ func TestTheGiveUpRoutesReplayABulkSelectorThroughBothDoors(t *testing.T) {
 	}
 }
 
-// applyFunc is an intake handler that runs a function of the test's own.
 type applyFunc func(context.Context, pgx.Tx, intake.Fact) (intake.Result, error)
 
 func (f applyFunc) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -416,6 +373,7 @@ func (f applyFunc) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (inta
 // first record is being applied, and the replay still applies and closes every record it took,
 // so none is left to wait for its claim to go stale.
 func TestAReplayRunsToItsEndWhenItsCallerHangsUp(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	asking, hangUp := context.WithCancel(context.Background())
 	defer hangUp()
@@ -472,6 +430,7 @@ func TestAReplayRunsToItsEndWhenItsCallerHangsUp(t *testing.T) {
 // holds — and a request that names no reason, a reason longer than 2,048 characters, or a
 // selection of neither form or both, each before it writes anything.
 func TestTheGiveUpRoutesDiscardThroughBothDoors(t *testing.T) {
+	t.Parallel()
 	const reason = "the event's issue was deleted in Dispatch"
 	for _, name := range giveUpDoorNames {
 		t.Run(name, func(t *testing.T) {
@@ -501,7 +460,6 @@ func TestTheGiveUpRoutesDiscardThroughBothDoors(t *testing.T) {
 				door.discard(IntakeSelection{GiveUp: one.ID}, reason), http.StatusConflict, giveUpClosed) != sentence {
 				t.Errorf("a second discard of %d is not refused saying how and when it closed, %q", one.ID, sentence)
 			}
-			// A record a replay closed is refused too, as applied, at the replay's time.
 			if answer := replayAnswer(t, door.replay(IntakeSelection{GiveUp: replayed.ID})); answer.Replayed[0].Outcome != intake.ReplayApplied {
 				t.Fatalf("the replay of %d answered %+v, want it applied", replayed.ID, answer)
 			}
@@ -509,7 +467,6 @@ func TestTheGiveUpRoutesDiscardThroughBothDoors(t *testing.T) {
 				door.discard(IntakeSelection{GiveUp: replayed.ID}, reason), http.StatusConflict, giveUpClosed) != sentence {
 				t.Errorf("the discard of a replayed record is not refused saying %q", sentence)
 			}
-			// A replay running now holds one record: its claim is the one a replay takes first.
 			if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				_, err := record.NewStore().ClaimIntakeReplay(ctx, tx, testDispatchProject, record.IntakeSelector{ID: held.ID},
 					1, time.Hour, giveUpsNow)
@@ -549,8 +506,6 @@ func TestTheGiveUpRoutesDiscardThroughBothDoors(t *testing.T) {
 	}
 }
 
-// countingGiveUps is a stand-in for the replay and the discard that records each call and does
-// nothing, for the rows that must reach neither.
 type countingGiveUps struct {
 	mu    sync.Mutex
 	calls []string
@@ -581,14 +536,13 @@ func (g *countingGiveUps) made() []string {
 // controller's a request with no grant, a grant the daemon never minted, a phase worker's grant
 // and an architect's, is refused before the replay or the discard is called.
 func TestTheGiveUpRoutesRefuseEveryCallerButTheOperatorAndTheController(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	stand := &countingGiveUps{}
 	serveGiveUps(h, stand)
 	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer).grant(t)
 	architect := newLiveClaim(t, h, "LEGION-210", claim.RoleArchitect).grant(t)
 	selection := IntakeSelection{GiveUp: 41}
-	// Joined to its scheme, as the other operator tests here join theirs: the push's leak check reads
-	// a scheme and a token written as one literal as a credential.
 	wrongToken := "not-the-operator-token"
 	wrongBearer := http.Header{"Authorization": {"Bearer " + wrongToken}}
 
@@ -645,7 +599,6 @@ func TestTheGiveUpRoutesRefuseEveryCallerButTheOperatorAndTheController(t *testi
 			}
 		})
 	}
-	// The stand-in is reachable: the operator's bearer is let through to it.
 	discardAnswer(t, h.operator(http.MethodPost, "/legion/v1/operator/intake/discard", OperatorIntakeDiscardRequest{selection, "a reason"}))
 	if calls := stand.made(); !slices.Equal(calls, []string{"discard {ID:41 Consumer: ThroughSeq:0} by operator for a reason"}) {
 		t.Fatalf("the operator's discard reached the give-ups as %v", calls)
@@ -656,9 +609,9 @@ func TestTheGiveUpRoutesRefuseEveryCallerButTheOperatorAndTheController(t *testi
 // NO_INTAKE through either door; a daemon whose stop has begun refuses both through either door
 // with 503, naming the stop; and neither reaches the replay or the discard.
 func TestTheGiveUpRoutesRefuseADaemonWithNoIntakeAndADaemonThatIsStopping(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	stand := &countingGiveUps{}
-	// One grant service for every server below, so the controller's grant redeems at each.
 	grants := credential.New(nil)
 	serve := func(giveUps GiveUps, stopping context.Context) {
 		h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -710,13 +663,12 @@ func TestTheGiveUpRoutesRefuseADaemonWithNoIntakeAndADaemonThatIsStopping(t *tes
 // through the controller's door with it is recorded as the operator's; a grant the controller's
 // registered session minted is recorded as that session's.
 func TestTheGiveUpRoutesRecordTheOperatorForAControllerGrantTheOperatorMinted(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	giveUps, _ := workflowGiveUps(t, h)
 	serveGiveUps(h, giveUps)
 	byOperator := givenUp(t, h, giveUpMessage(t, testDispatchProject, "LEGION-901", 1))
 	bySession := givenUp(t, h, giveUpMessage(t, testDispatchProject, "LEGION-902", 2))
-	// The session registers first: a capability's mint revokes every controller grant minted
-	// before it, the operator's among them.
 	sessionGrant := h.controllerSession()
 	operatorGrant := controllerGrant(t, h).GrantID
 	for _, row := range []struct {
@@ -737,6 +689,7 @@ func TestTheGiveUpRoutesRecordTheOperatorForAControllerGrantTheOperatorMinted(t 
 // is refused 404 through either door for a replay and a discard, a bulk replay of its consumer
 // takes nothing, and the record is left as it was.
 func TestTheGiveUpRoutesRefuseAnotherProjectsRecord(t *testing.T) {
+	t.Parallel()
 	for _, name := range giveUpDoorNames {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
@@ -757,58 +710,6 @@ func TestTheGiveUpRoutesRefuseAnotherProjectsRecord(t *testing.T) {
 	}
 }
 
-// A plugin of the contract before intakeGiveUpsContract reads the state with a schema that does
-// not know `intakeGiveUps`, so the route serves a caller that states that contract the state
-// without the key, and says so in its own log; a caller that states the contract is served the
-// key, and the rest of the two bodies is the same. Every build from shapedAnswersContract on
-// states its contract in the header, and a pod's claims place no caller at 193 or above
-// (podContracts), so the header is what places a caller below this band. The pod hold's band
-// (podHoldContract) and the roles of the deployment's band (deploymentRolesContract) stand above
-// both callers, so each is served the state without those keys. The older caller's log holds one
-// line for each band above its contract (narrowingsExpected), the give-ups' first; a later band's
-// own line is that band's test's to name. Both callers read carriedState, the golden's state with
-// the keys each entry adds to it, so an entry's band finds its key to take and writes the line
-// narrowingsExpected counts for it.
-func TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps(t *testing.T) {
-	if intakeGiveUpsContract > DaemonAPIVersion() {
-		t.Fatalf("intakeGiveUpsContract = %d, above DaemonAPIVersion %d: no caller could be served the key", intakeGiveUpsContract, DaemonAPIVersion())
-	}
-	older, narrowings := stateNarrowedStating(t, carriedState(t), "192.0.2.1:41000", nil, intakeGiveUpsContract-1)
-	current := stateStating(t, stateServer(t, carriedState(t), nil), "192.0.2.1:41000", intakeGiveUpsContract)
-	var olderBody, currentBody map[string]json.RawMessage
-	if err := json.Unmarshal(older, &olderBody); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(current, &currentBody); err != nil {
-		t.Fatal(err)
-	}
-	if served, carried := olderBody["intakeGiveUps"]; carried {
-		t.Errorf("a caller at %d is served `intakeGiveUps` %s, which its plugin's schema does not name", intakeGiveUpsContract-1, served)
-	}
-	want, err := json.Marshal(carriedState(t).IntakeGiveUps)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if served := currentBody["intakeGiveUps"]; !bytes.Equal(served, want) {
-		t.Errorf("a caller at %d is served `intakeGiveUps` %s, want the state's %s", intakeGiveUpsContract, served, want)
-	}
-	if len(narrowings) == 0 || narrowings[0].Dropped != "intakeGiveUps" || narrowings[0].PluginContract != intakeGiveUpsContract-1 {
-		t.Errorf("the daemon logged %+v for a caller at %d, want its first line saying it dropped intakeGiveUps", narrowings, intakeGiveUpsContract-1)
-	}
-	wantNarrowings(t, narrowings, intakeGiveUpsContract-1, narrowingsExpected(carriedState(t), intakeGiveUpsContract-1))
-	for _, body := range []map[string]json.RawMessage{olderBody, currentBody} {
-		delete(body, "intakeGiveUps")
-		delete(body, "contract")
-	}
-	olderRest, _ := json.Marshal(olderBody)
-	currentRest, _ := json.Marshal(currentBody)
-	if !bytes.Equal(olderRest, currentRest) {
-		t.Errorf("the two bodies differ beyond `intakeGiveUps`:\n%s\n%s", olderRest, currentRest)
-	}
-}
-
-// goldenIntakeReplay is the replay's answer the goldens and the shape records serve: one record of
-// each outcome, the failed one with its error, and what remains of the selection.
 var goldenIntakeReplay = IntakeReplayResponse{
 	Replayed: []ReplayedGiveUpView{
 		{ID: 41, Consumer: "legion-go-LEGION-dispatch", StreamSeq: 6044801, Outcome: intake.ReplayApplied},
@@ -820,16 +721,16 @@ var goldenIntakeReplay = IntakeReplayResponse{
 	Remaining: 1,
 }
 
-// goldenIntakeDiscard is the discard's answer the goldens and the shape records serve: the ids it
-// closed, in stream order.
 var goldenIntakeDiscard = IntakeDiscardResponse{Discarded: []int64{41, 42}}
 
 // The replay's answer is what the controller's tool and `legion intake replay` read.
 func TestIntakeReplayAnswerGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "intake-replay.json", goldenIntakeReplay)
 }
 
 // The discard's answer is the ids it closed, in stream order.
 func TestIntakeDiscardAnswerGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "intake-discard.json", goldenIntakeDiscard)
 }

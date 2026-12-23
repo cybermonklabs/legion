@@ -754,7 +754,7 @@ class DeepRow {
     });
     if (cold) {
       // A new context's cache is empty until its first page fills it; Chromium's own switch
-      // keeps it off for the whole load, as `inbox-cold-loads.e2e.ts` makes a cold load.
+      // keeps it off for the whole load.
       const cdp = await context.newCDPSession(page);
       await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
     }

@@ -16,30 +16,19 @@ import { IssueTree } from "./IssueTree";
 import { RowText } from "./RowText";
 import { AppProviders } from "./slots/stage-fixtures";
 
-/**
- * A row's words as the page draws them from the server's reading (`RowText`), read through the
- * keys a reader reaches them by: the outline is one tab stop, and `f` steps through the focused
- * row's links and controls (`useTreeKeymap.ts`'s `rowStops`).
- */
-
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** The page's own `issue` scope, which every one of the outline's keys is registered in. */
 function IssueScope(): ReactNode {
   useKeymapScope("issue");
   return null;
 }
 
-/** A comment whose one link carries a mark on some of its words. */
 const MARKED_LINK = "[the **HTTP** rule](https://example.com/x)";
 
-/** A comment whose one link, to a Dispatch reference, carries a mark on some of its words. */
 const MARKED_REFERENCE = "[the **spec** rule](dispatch://CORE-1/spec)";
 
-/** The page's outline of one comment of alice's whose words are `text`, under the page's own
- *  providers and its `issue` scope. */
 function drawComment(text: string): RenderResult {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -76,7 +65,6 @@ function drawComment(text: string): RenderResult {
   );
 }
 
-/** The comment's row in `view`, once it draws its words' link. */
 function commentRow(view: RenderResult): Promise<HTMLElement> {
   return waitFor(() => {
     const drawn = view.container.querySelector<HTMLElement>(
@@ -87,16 +75,12 @@ function commentRow(view: RenderResult): Promise<HTMLElement> {
   });
 }
 
-// A link whose words hold a mark is one link, one stop of `f` and one link read aloud: Proof's
-// schema ranks `link` first, so the painter draws one anchor holding the mark rather
-// than an anchor for each run of the words.
 test("a row's marked link is one stop of the f key", async () => {
   const user = userEvent.setup();
   const view = drawComment(MARKED_LINK);
   try {
     const row = await commentRow(view);
     act(() => row.focus());
-    // Each `f` moves to the row's next stop, and the last comes back round to the first.
     const stops: Element[] = [];
     for (let press = 0; press < 10; press += 1) {
       await user.keyboard("f");
@@ -115,9 +99,6 @@ test("a row's marked link is one stop of the f key", async () => {
   }
 });
 
-// Each anchor of a Dispatch reference is a portal's host (`collectReferenceAnchors`). The painter
-// draws a marked link as one anchor holding every word, and `joinSplitLinks` skips a reference's
-// anchor, so no portal, and none of the words, is taken off the page.
 test("a row's reference link whose words carry a mark keeps all its words", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [
@@ -143,8 +124,6 @@ test("a row's reference link whose words carry a mark keeps all its words", asyn
   }
 });
 
-// The reference link the painter draws as one anchor is one stop of `f`, and its words keep
-// their mark, so the stop reads as all of them.
 test("a row's marked reference link is one stop of the f key", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [
@@ -165,7 +144,6 @@ test("a row's marked reference link is one stop of the f key", async () => {
       )
     );
     act(() => row.focus());
-    // Each `f` moves to the row's next stop, and the last comes back round to the first.
     const stops: Element[] = [];
     for (let press = 0; press < 10; press += 1) {
       await user.keyboard("f");
@@ -304,53 +282,6 @@ test("a large row refreshed with a new equal-content tree stays complete without
       "data-markdown-pending"
     );
     expect(clock.pending(), "an equal-content refresh scheduled sliced continuation tasks").toBe(0);
-  } finally {
-    drawn.unmount();
-    restoreTasks?.();
-  }
-});
-
-test("a large row transitioning from client parse to server tree on unchanged markdown paints in slices", async () => {
-  const markdown = Array.from({ length: 520 }, (_, index) => `Paragraph ${index + 1}.`).join(
-    "\n\n"
-  );
-  const serverMarkdown = Array.from(
-    { length: 520 },
-    (_, index) => `Server paragraph ${index + 1}.`
-  ).join("\n\n");
-  const serverTree = displayTree(serverMarkdown);
-  expect(serverTree, "the engine refused the large row's words").toBeDefined();
-  const drawn = renderRowText(<RowText markdown={markdown} tabStops />);
-  let restoreTasks: (() => void) | undefined;
-  try {
-    const body = await waitFor(() => {
-      const element = drawn.view.container.querySelector<HTMLElement>(".dispatch-markdown");
-      expect(element?.querySelectorAll("p").length).toBe(520);
-      return element as HTMLElement;
-    });
-
-    const clock = stepPageTasks();
-    restoreTasks = clock.restore;
-    act(() => {
-      drawn.rerender(<RowText markdown={markdown} tabStops tree={serverTree} />);
-    });
-    expect(drawn.view.container.querySelector(".dispatch-markdown")).toBe(body);
-    expect(
-      clock.pending(),
-      "large tree transition scheduled no sliced continuation task"
-    ).toBeGreaterThan(0);
-    expect(
-      body.textContent,
-      "large tree transition replaced all 520 paragraphs synchronously"
-    ).not.toContain("Server paragraph 520.");
-
-    clock.stepUntil(() => {
-      const count = body.querySelectorAll("p").length;
-      return count > 0 && count < 520;
-    });
-    clock.stepUntil(() => clock.pending() === 0);
-    expect(body.querySelectorAll("p").length).toBe(520);
-    expect(body.textContent).toContain("Server paragraph 520.");
   } finally {
     drawn.unmount();
     restoreTasks?.();

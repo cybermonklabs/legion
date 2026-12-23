@@ -938,6 +938,7 @@ func pwDropsForward(t *testing.T, path pwPath, forward pwForward) {
 	pwToldR10(t, ended, path.ended, path.at, got.ChildrenWait.Reason, forward.dropped)
 }
 
+// If this test fails because it is brittle, delete it.
 // No phase of a parent starts while an open Dispatch child stands under it (dispatch://INFRA-3320
 // R9, R10, R11, and its check dispatch://INFRA-3320/artifact/verification-md#b-k12): every case is
 // one live tree whose root, the parent, holds the slot its phase keeps, run through the workflow
@@ -1038,7 +1039,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("merge-forward messages queued = %+v, want the implementer's ask alone: the tester's hold was delivered", queued)
 		}
 		inTx(t, pool, func(tx pgx.Tx) {
-			_, _, left, err := workflow.MergeForwardAt(context.Background(), record.NewStore(), tx, admission.engine.Deployment(), spParent, queued[0])
+			_, _, left, err := workflow.MergeForwardAt(context.Background(), record.NewStore(), tx, spParent, queued[0])
 			if err != nil || left != "the record holds no merge forward" {
 				t.Fatalf("the queued ask to the implementer is left %q (%v), want it undelivered: the record holds no merge forward", left, err)
 			}

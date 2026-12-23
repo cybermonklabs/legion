@@ -13,19 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// returnedMember is the member of LEGION-208's tree whose merger sent its work back in the tests
-// of a tree that lingers, at generation 3 (retroRig.member).
 const returnedMember = "LEGION-209"
 
-// configLinger is the linger of a project that names none (config's default `linger_hours`), longer
-// than the retro's bound (RetroAfterCloseBound).
 const configLinger = 72 * time.Hour
 
-// memberSentBack seeds returnedMember under the root LEGION-208, which stands in implementing, and
-// runs it on the default steps into merging. With oldLine set, the retro runs as a phase before
-// the merge (runTodaysLineTo); otherwise it runs beside the merge. An hour later the merger
-// sends the work back to implementing. A retro beside the merge stays open; a retro that ran
-// before the merge has already completed.
 func memberSentBack(t *testing.T, r *retroRig, oldLine bool) {
 	t.Helper()
 	r.root(t, phase.Implementing)
@@ -39,12 +30,6 @@ func memberSentBack(t *testing.T, r *retroRig, oldLine bool) {
 	mergerSendsBack(t, r)
 }
 
-// memberHeldForChildren seeds returnedMember on `implementer reviewer` under the root LEGION-208,
-// which stands in implementing. The member's review passes with no children, and the member reaches
-// merging (after completing the retro first if oldLine is set). An hour later the merger sends
-// the work back without ending an open retro. LEGION-210 then enters the workflow beneath it.
-// The next review pass, two hours after the first, holds the member for its child: from merging
-// when the retro beside the merge stays open, or from retro when no retro is open.
 func memberHeldForChildren(t *testing.T, r *retroRig, oldLine bool) {
 	t.Helper()
 	r.root(t, phase.Implementing)
@@ -72,7 +57,6 @@ func memberHeldForChildren(t *testing.T, r *retroRig, oldLine bool) {
 	}
 }
 
-// mergerSendsBack is returnedMember's merger moving its work back to implementing.
 func mergerSendsBack(t *testing.T, r *retroRig) {
 	t.Helper()
 	if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: returnedMember, Requester: claim.RoleMerger, To: phase.Implementing,
@@ -82,17 +66,12 @@ func mergerSendsBack(t *testing.T, r *retroRig) {
 	issueStandsIn(t, r.pool, returnedMember, phase.Implementing)
 }
 
-// lingerEndComesDue is the linger_close row of the root LEGION-208 at generation 1 coming due, as
-// the outbox applies it, under its event (LingerEventID), so the end of a retro of the tree after
-// it reads the linger's end as applied (closeTreeAfterRetros); it answers the fact's error.
 func lingerEndComesDue(r *retroRig) error {
 	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", LingerEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1},
 		r.engine, admissionStub{})
 	return err
 }
 
-// rootParks is a person's backlog on the root LEGION-208, which lingers its tree, as the rows of
-// the outbox show it newer than the mark it answers.
 func rootParks(t *testing.T, r *retroRig) int64 {
 	t.Helper()
 	mark := lastOutboxID(t, r.pool)
@@ -103,9 +82,6 @@ func rootParks(t *testing.T, r *retroRig) int64 {
 	return mark
 }
 
-// assertSuspendedByTheLinger fails unless the rows newer than mark suspend every claim of
-// returnedMember once, its implementer among them, and take its pod with one IssueSuspend: what
-// the linger's start does for a member with no spared claim.
 func assertSuspendedByTheLinger(t *testing.T, r *retroRig, mark int64) {
 	t.Helper()
 	supervises := supervisesSince(t, r.pool, returnedMember, mark)
@@ -119,9 +95,6 @@ func assertSuspendedByTheLinger(t *testing.T, r *retroRig, mark int64) {
 	}
 }
 
-// assertTreeClosesMember fails unless the rows newer than mark close returnedMember as the close
-// of its tree does (closeTreeRows), where closed is set: a tree_close of each of its roles and the
-// removal of its workspace, once each; and none of them where closed is unset.
 func assertTreeClosesMember(t *testing.T, r *retroRig, mark int64, closed bool) {
 	t.Helper()
 	want := 0
@@ -144,8 +117,6 @@ func assertTreeClosesMember(t *testing.T, r *retroRig, mark int64, closed bool) 
 	}
 }
 
-// assertNoRetroOfTheRunOpen fails unless no retro of no phase of returnedMember is open, nor was
-// ever bound: the old line's run had its retro as a phase before its merge.
 func assertNoRetroOfTheRunOpen(t *testing.T, r *retroRig) {
 	t.Helper()
 	for _, row := range runRetrosOf(t, r.pool, returnedMember) {
@@ -158,8 +129,6 @@ func assertNoRetroOfTheRunOpen(t *testing.T, r *retroRig) {
 	}
 }
 
-// retroLines is each line a run of these tests walks: the line of the retro beside the merge, and
-// the line of the release before, whose row of run_retros holds retro_beside_merge false.
 var retroLines = []struct {
 	name    string
 	oldLine bool

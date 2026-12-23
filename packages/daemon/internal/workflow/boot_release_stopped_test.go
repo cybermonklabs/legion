@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// seedReleaseStopped seeds the claim of role on issue, a member of LEGION-208's tree, as the
-// project release leaves it: suspended by `project_release`, its session kept, given entry given.
-// The controller's claim is on no issue and no tree.
 func seedReleaseStopped(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, given int64) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken("LEGION")
@@ -38,8 +35,6 @@ func seedReleaseStopped(t *testing.T, pool *pgxpool.Pool, issue string, role cla
 	return token
 }
 
-// seedReleaseStoppedToken is seedReleaseStopped of the claim token on issue, in tree, stored on
-// role: a keyed agent's claim among them.
 func seedReleaseStoppedToken(t *testing.T, pool *pgxpool.Pool, issue, tree string, token claim.Token, role claim.Role, given int64) {
 	t.Helper()
 	project, err := claim.ProjectToken("LEGION")
@@ -284,8 +279,6 @@ func TestTheBootStartsARootArchitectTheProjectReleaseStoppedAtTheTreesRun(t *tes
 	}
 }
 
-// deliverRetroAfterClose stands for the outbox having run the start of key's retro after its
-// close, which the close queued: the start's row is gone, as the outbox deletes a row it ran.
 func deliverRetroAfterClose(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	tag, err := pool.Exec(t.Context(), `delete from outbox where kind = 'supervise' and issue = $1
@@ -307,12 +300,8 @@ func deliverRetroAfterClose(t *testing.T, pool *pgxpool.Pool, key string) {
 func TestTheBootStartsTheAgentOfARetroAfterACloseTheProjectReleaseStopped(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// started runs the child into implementing before its close, so the close opens its
-		// retro; a child closed before its first phase owes none.
-		started bool
-		// delivered stands for the outbox having run the retro's start before the release, and
-		// ended for the retro's report before the boot.
+		name             string
+		started          bool
 		delivered, ended bool
 		stopped          claim.Role
 		starts           bool
@@ -442,13 +431,10 @@ func TestTheBootStartsTheRetroBesideTheHeldLookOfAClaimTheProjectReleaseStoppedT
 func TestTheBootStartsTheRootArchitectOfAClosedTreeTheProjectReleaseStoppedWhileItTakesARetrosWake(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// started runs the child into implementing before its close, so the close opens its
-		// retro, and the root's close opens the root's own, whose run started with the child's.
+		name    string
 		started bool
-		// ended, when not zero, reports both retros and moves the clock that far past them.
-		ended  time.Duration
-		starts bool
+		ended   time.Duration
+		starts  bool
 	}{
 		{name: "a retro after a close of the tree is open", started: true, starts: true},
 		{name: "the tree's last retro ended over an hour ago", started: true, ended: time.Hour + time.Minute},
@@ -520,9 +506,7 @@ func TestTheBootStartsTheRootArchitectOfAClosedTreeTheProjectReleaseStoppedWhile
 func TestAMessageToARootArchitectTheProjectReleaseStoppedAndTheBootStartItOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// closed moves the root to done once the child closed, which closes the tree; the tree
-		// runs on where it is false.
+		name   string
 		closed bool
 	}{
 		{name: "the tree runs, a retro after the close of a child open in it"},
@@ -616,8 +600,6 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands
 	if now := entryOf(t, pool, root.Key, claim.RoleImplementer); runStep(now) != (rowStep{"a", 1}) || now.Entry.Entry != retro.Entry.Entry {
 		t.Fatalf("the implementer's entry now = %+v, want its step's run, level with its retro run on entry %d", now, retro.Entry.Entry)
 	}
-	// The outbox ran the starts the moves queued, and the release stopped the implementer before
-	// the retro's task reached it.
 	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`, root.Key); err != nil {
 		t.Fatalf("delete the starts the moves queued: %v", err)
 	}
@@ -636,13 +618,13 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands
 	}
 }
 
-// A claim of a role the deployment defines, which the project release stopped while its step ran,
-// is started by the next boot as the owner of its issue's phase. Every such role runs as the phase
-// step, which no role of Legion's works (phase.RoleFor), so the boot takes the phase's owner from
-// suspendedPhaseOwners (OpenStepsOf and StepWorker, by token): the claim level with the entry its
-// step's run names starts with the phase's resume task, and the claim behind that entry is sent
-// the entry's work, as a phase owner of Legion's own role is.
-func TestTheBootStartsADeploymentRolesClaimTheProjectReleaseStopped(t *testing.T) {
+// A claim of a role the issue's plan defines, which the project release stopped while its step
+// ran, is started by the next boot as the owner of its issue's phase. Every such role runs as the
+// phase step, which no role of Legion's works (phase.RoleFor), so the boot takes the phase's owner
+// from suspendedPhaseOwners (OpenStepsOf and StepWorker, by token): the claim level with the entry
+// its step's run names starts with the phase's resume task, and the claim behind that entry is
+// sent the entry's work, as a phase owner of Legion's own role is.
+func TestTheBootStartsAPlanRolesClaimTheProjectReleaseStopped(t *testing.T) {
 	t.Parallel()
 	const work = "Check the widget against its spec."
 	for _, tc := range []struct {
@@ -663,7 +645,7 @@ func TestTheBootStartsADeploymentRolesClaimTheProjectReleaseStopped(t *testing.T
 			token := seedReleaseStopped(t, pool, key, deploymentChecker, tc.given)
 			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: deploymentChecker, Claim: token, StepTask: "a", StepPlace: 2})
 			seedEntry(t, pool, key, deploymentChecker, record.RunEntry{Entry: seededEntry, Task: work}, seededRaisedAt)
-			engine := withDeployment(testEngine(config.DesignGateRootIssues, nil))
+			engine := testEngine(config.DesignGateRootIssues, nil)
 
 			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the boot: %v", err)
@@ -718,7 +700,6 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 			return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
 		})
 		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: worker, StepTask: "a", StepPlace: 2})
-		// The keyed agent works the tester's step on its open run, which carries the step's entry.
 		seedRunAt(t, pool, key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, worker,
 			record.RunEntry{Entry: seededEntry, Task: work}, seededRaisedAt, true)
 		standAsRows(t, pool, key)
@@ -742,8 +723,6 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 			t.Fatal(err)
 		}
 		seedKeyedPlan(t, pool, worker, claim.Agent("worker-a"))
-		// The claim's stored role is its earlier step's (implementer), while its token works the
-		// open tester step.
 		seedStopped(t, pool, worker, claim.RoleImplementer, seededEntry-1)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 
@@ -786,11 +765,6 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 		}
 	})
 
-	// The keyed agent's run of the tester's step is read apart from its run of its stored role,
-	// and narrowed to the rows that stand for its claim (ofClaim) as that run is: a queued start
-	// of the tester's own token, which names no claim, stands for that token alone. Its control:
-	// that run read whole, which counts the own token's start as the keyed agent's and leaves the
-	// keyed agent no start.
 	t.Run("a keyed agent working a step of another role starts beside a queued start of that role's own token", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
@@ -847,8 +821,6 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 			t.Fatal(err)
 		}
 		seedKeyedPlan(t, pool, worker, claim.Agent("worker-a"))
-		// tester-2's stored role matches the open step's role (tester), yet worker-a works that
-		// step, so tester-2 works no open step and starts as a member.
 		seedStopped(t, pool, other, claim.RoleTester, seededEntry-1)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 
@@ -924,27 +896,30 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBesideAQueuedStartOfIts
 // A claim the project release stopped on the step of a task the task's stop holds is left to the
 // task's restart (LeftToTaskRestart): that step's role starts again only when its task does, so
 // the boot writes no start of it, whatever stopped the task: its architect's stop_task, before the
-// boot or while the release ran, or the boot itself, whose deployment no longer defines the step's
-// role (stopLostRoles). LEGION-208 stands at step 2 of `implementer checker`, and the release
-// stopped its checker and its implementer. After the boot the issue is held from step for the
-// stopped task, whose stop stopped the checker (step_stop); the checker has no start, and the
+// boot or while the release ran, or the boot itself, whose deployment no longer lists the model of
+// the step's role (stopLostRoles). LEGION-208 stands at step 2 of `implementer checker`, and the
+// release stopped its checker and its implementer. After the boot the issue is held from step for
+// the stopped task, whose stop stopped the checker (step_stop); the checker has no start, and the
 // implementer, the role of no stopped step, gets the member start every other claim gets.
 func TestTheBootLeavesAClaimTheProjectReleaseStoppedOnAStoppedTasksStepToTheTasksRestart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		engine func() *Engine
-		// stop is whether the architect stops the task before the boot; the boot stops it otherwise.
-		stop bool
+		stop   bool
+		lose   bool
 	}{
-		{name: "a task its architect stopped", engine: deploymentEngine, stop: true},
-		{name: "a task the boot stops for a role the deployment lost", engine: lostChecker},
+		{name: "a task its architect stopped", engine: returnEngine, stop: true},
+		{name: "a task the boot stops for a role whose model the deployment no longer lists", engine: lostChecker, lose: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := tc.engine()
 			root := checkerAtStep2(t, pool)
+			if tc.lose {
+				loseCheckersModel(t, pool, root.Key)
+			}
 			seedReleaseStopped(t, pool, root.Key, deploymentChecker, seededEntry)
 			seedReleaseStopped(t, pool, root.Key, claim.RoleImplementer, seededEntry)
 			if tc.stop {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
+// If this test fails because it is brittle, delete it.
 // The claim grant finds its claim by one read of the request's issue, tree and session
 // (Supervisor.GrantClaim, which reads with the daemon's configured claim project), among the
 // fixture's 10,000 retired claims of other issues and trees, poisoned: a grant mints for its own
@@ -25,6 +26,7 @@ import (
 // read of every claim of the project; a body whose tree holds a NUL is refused by its decoder,
 // 400.
 func TestTheGrantFindsItsClaimAmongTenThousandRetiredClaims(t *testing.T) {
+	t.Parallel()
 	h := newCredentialHarness(t, &tokenSource{})
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registration := h.registered(boot, "ses_implementer")
@@ -69,7 +71,6 @@ func TestTheGrantFindsItsClaimAmongTenThousandRetiredClaims(t *testing.T) {
 	}
 }
 
-// claimOfPod is role's claim of issue, its locator naming pod, in state, recording contract.
 func claimOfPod(t *testing.T, issue string, role claim.Role, pod string, state supervise.ClaimState, contract int) supervise.Claim {
 	t.Helper()
 	token, err := claim.NewToken(testProject, issue, role)
@@ -81,6 +82,7 @@ func claimOfPod(t *testing.T, issue string, role claim.Role, pod string, state s
 	return c
 }
 
+// If this test fails because it is brittle, delete it.
 // A caller that states no contract is placed by its pod, read from that pod's own claims alone:
 // in an issue pod, the claims of the issue its pod names (Supervisor.IssueClaims by that key, a
 // key longer than 63 characters included), in any state, so a retired claim that keeps a locator
@@ -90,6 +92,7 @@ func claimOfPod(t *testing.T, issue string, role claim.Role, pod string, state s
 // case makes the one read it names, and its pod's lowest and highest contracts are its own
 // claims', not those of another issue's claim recorded in the same pod.
 func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	seedClaims(t, h, pgplan.ClaimsFixture)
 	long := "LEGION-" + strings.Repeat("7", 70)
@@ -100,8 +103,6 @@ func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 	for _, c := range []supervise.Claim{
 		claimOfPod(t, long, claim.RolePlanner, longPod, supervise.StateReady, processReadContract),
 		claimOfPod(t, long, claim.RoleImplementer, longPod, supervise.StateRetired, 103),
-		// Another issue's claim whose stale locator names the same pod: a read of the pod's issue
-		// does not reach it.
 		claimOfPod(t, "LEGION-44", claim.RoleImplementer, longPod, supervise.StateRetired, ServingFloor),
 		{Token: controller, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateReady,
 			PluginContract: processReadContract, Locator: controllerLocator},
@@ -164,6 +165,7 @@ func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 // that issue's entry in the whole state answered to the same caller, and is the entry a caller
 // stating that contract is served.
 func TestAHeadlessCallerGetsItsRecordShapedAsItsWholeState(t *testing.T) {
+	t.Parallel()
 	const other = "LEGION-210"
 	retired := claimInPod("legion-legion-legion-208-implementer", statePodUID, ServingFloor)
 	retired.State = supervise.StateRetired

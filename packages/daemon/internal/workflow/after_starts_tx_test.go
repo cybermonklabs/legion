@@ -10,16 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// savepoint is the transaction of a move a joined write made (store.TransactWith's join): the join
-// releases it, and so closes it, before the fact settles. A read on it once released answers
-// pgx.ErrTxClosed, as pgx answers it.
 type savepoint struct {
 	noTx
 	released bool
 }
 
-// gateReads is a record of an empty tree that keeps each transaction a read of its design gates was
-// asked on, and answers a read on a released savepoint with pgx.ErrTxClosed.
 type gateReads struct {
 	record.Store
 	reads *[]pgx.Tx
@@ -81,7 +76,6 @@ func TestAMovesCheckHeldForTheFactsStartReadsOnTheSettlesTransaction(t *testing.
 				t.Fatalf("the move's check of owed news: %v", err)
 			}
 			move.released = true
-			// The settle has given the core the start it held, so the parts that waited for it run.
 			dropHandOffs(ctx, issue.Key, "a")
 			if err := engine.giveStarts(ctx, settle, runs, ""); err != nil {
 				t.Fatalf("the settle's parts held for its starts: %v", err)
