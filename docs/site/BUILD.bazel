@@ -155,4 +155,17 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+# keep
+filegroup(
+    name = "coverage_corpus_markdown",
+    srcs = glob(
+        ["**/*.md"],
+        exclude = [
+            "**/.*/**",
+            "**/node_modules/**",
+        ],
+    ),
+    visibility = ["//:__pkg__"],
+)
+
 all_files()

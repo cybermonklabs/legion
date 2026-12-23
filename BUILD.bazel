@@ -132,6 +132,22 @@ filegroup(
 
 # keep
 filegroup(
+    name = "coverage_corpus_markdown",
+    srcs = glob(
+        ["docs/**/*.md"],
+        exclude = [
+            "docs/**/.*/**",
+            "docs/**/node_modules/**",
+        ],
+    ) + [
+        "//docs/site:coverage_corpus_markdown",
+        "//skills:coverage_corpus_markdown",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/embedqueue:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "all_files",
     srcs = glob(
         ["**"],

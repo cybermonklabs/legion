@@ -22,3 +22,16 @@ exports_files(
     ["dispatch-first/SKILL.md"],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
+
+# keep
+filegroup(
+    name = "coverage_corpus_markdown",
+    srcs = glob(
+        ["**/*.md"],
+        exclude = [
+            "**/.*/**",
+            "**/node_modules/**",
+        ],
+    ),
+    visibility = ["//:__pkg__"],
+)
