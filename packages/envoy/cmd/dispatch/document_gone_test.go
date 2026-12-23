@@ -6,23 +6,139 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type goneRequests interface {
+	call(t *testing.T, method, path, body string, status int) []byte
+	send(t *testing.T, method, path, body string, header http.Header) httpAnswer
+}
+
+type goneHandler struct{ http.Handler }
+
+const goneOrigin = "http://dispatch.test"
+
+func (h goneHandler) send(t *testing.T, method, path, body string, header http.Header) httpAnswer {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), method, goneOrigin+path, strings.NewReader(body))
+	if header != nil {
+		req.Header = header.Clone()
+	}
+	req.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, req)
+	return httpAnswer{status: response.Code, header: response.Header(), body: response.Body.Bytes()}
+}
+
+func (h goneHandler) call(t *testing.T, method, path, body string, status int) []byte {
+	t.Helper()
+	answer := h.send(t, method, path, body, asUser(dispatchTestLogin))
+	if answer.status != status {
+		t.Fatalf("%s %s: answered %s, want status %d", method, path, answer, status)
+	}
+	return answer.body
+}
+
+func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
+	t.Helper()
+	boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(map[string]string{
+		"DATABASE_URL":                      database.Pool.Config().ConnString(),
+		"DISPATCH_AGENT_TOKEN":              dispatchTestAgentToken,
+		"DISPATCH_NATS_DISABLED":            "1",
+		"DISPATCH_SIGNING_KEY":              previousBuildSigningKey,
+		"DISPATCH_TEST_HOOKS":               "1",
+		"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1",
+		"DISPATCH_TEST_SETTLE_DELAY":        oneAnswerSettleDelay.String(),
+	})))
+	if err != nil {
+		t.Fatalf("resolve the held candidate's settings: %v", err)
+	}
+	people, signingKey, err := openPeople(boot, t.TempDir(), database.Pool, nil)
+	if err != nil {
+		t.Fatalf("open the held candidate's people store: %v", err)
+	}
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
+	cache := identity.NewCache(clock.Real())
+	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, nil, cache)
+	broker := events.NewBroker()
+	documents, _ := newDocumentService(boot, goneOrigin, docs.Deps{
+		Store: database, Events: broker, Identity: requestIdentity, BuildCommit: headBuildStamp,
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	var waitRoutes func()
+	stop := sync.OnceFunc(func() {
+		cancel()
+		if err := documents.Shutdown(testwait.Context(t)); err != nil {
+			t.Errorf("shut down the held candidate's document service: %v", err)
+		}
+		if waitRoutes != nil {
+			testwait.Returns(t, "the held candidate's route work to finish", waitRoutes)
+		}
+	})
+	t.Cleanup(stop)
+	step := docs.NewDecisionStep(database, headBuildStamp, nil)
+	if err := releasePasses[decisionsReleasePass].run(ctx, releasePassEnv{
+		Database: database, Build: headBuildStamp, DecisionStep: step, HoldDecisionsStep: boot.HoldDecisionsStep,
+	}); err != nil {
+		t.Fatalf("run the held candidate's decisions release pass: %v", err)
+	}
+	step.UseDocuments(documents)
+	app, err := routes.BuildAppContext(appContextOptions(boot, routes.AppContextOptions{
+		Lifetime: ctx, Store: database, BuildCommit: headBuildStamp, ServerURL: goneOrigin,
+		Docs: documents, Events: broker, Identity: requestIdentity, IdentityCache: cache,
+		People: people, SigningKey: signingKey, Sessions: sessions,
+	}))
+	if err != nil {
+		t.Fatalf("build the held candidate's routes: %v", err)
+	}
+	router, background := routes.New(app)
+	waitRoutes = background.Wait
+	handler := goneHandler{dispatchHandler(router, metrics.New(), database, nil, clock.Deadline{},
+		natsHealth{}, nil, nil, headBuildStamp, nil, step, issuers{}, nil)}
+	if answer := handler.send(t, http.MethodGet, "/healthz", "", nil); answer.status != http.StatusOK {
+		t.Fatalf("the held candidate is not healthy: %s", answer)
+	}
+	return handler, stop
+}
+
+func createGoneBareIssue(t *testing.T, candidate goneRequests) string {
+	t.Helper()
+	created := candidate.call(t, http.MethodPost, "/api/v1/issues",
+		`{"project":"GONE","title":"No decisions document","spec":"# Plan\n\nNothing is decided here.\n","force":true}`, http.StatusCreated)
+	var issue struct {
+		Key               string `json:"key"`
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
+	if err := json.Unmarshal(created, &issue); err != nil || issue.Key == "" || issue.PrimaryArtifactID == "" {
+		t.Fatalf("create the issue with no decisions document: %v: %s", err, created)
+	}
+	return issue.Key
+}
 
 type goneDecisions struct {
 	Entries []struct {
@@ -57,7 +173,7 @@ type goneDecisions struct {
 	} `json:"decisions"`
 }
 
-func readGoneDecisions(t *testing.T, p *dispatchProcess, issue string) goneDecisions {
+func readGoneDecisions(t *testing.T, p goneRequests, issue string) goneDecisions {
 	t.Helper()
 	var read goneDecisions
 	if err := json.Unmarshal(p.call(t, http.MethodGet, "/api/v1/issues/"+issue+"/decisions", "", http.StatusOK), &read); err != nil {
@@ -66,7 +182,7 @@ func readGoneDecisions(t *testing.T, p *dispatchProcess, issue string) goneDecis
 	return read
 }
 
-func issueDecisionsArtifactID(t *testing.T, p *dispatchProcess, issue string) string {
+func issueDecisionsArtifactID(t *testing.T, p goneRequests, issue string) string {
 	t.Helper()
 	var read struct {
 		DecisionsArtifactID string `json:"decisions_artifact_id"`
@@ -77,7 +193,7 @@ func issueDecisionsArtifactID(t *testing.T, p *dispatchProcess, issue string) st
 	return read.DecisionsArtifactID
 }
 
-func listedSteps(t *testing.T, p *dispatchProcess) map[string][]string {
+func listedSteps(t *testing.T, p goneRequests) map[string][]string {
 	t.Helper()
 	var projects []struct {
 		Key        string   `json:"key"`
@@ -102,7 +218,7 @@ func storedSteps(t *testing.T, ctx context.Context, database *pgx.Conn, project 
 	return steps
 }
 
-func healthzMembers(t *testing.T, p *dispatchProcess) map[string]any {
+func healthzMembers(t *testing.T, p goneRequests) map[string]any {
 	t.Helper()
 	answer := p.send(t, http.MethodGet, "/healthz", "", nil)
 	var members map[string]any
@@ -112,7 +228,7 @@ func healthzMembers(t *testing.T, p *dispatchProcess) map[string]any {
 	return members
 }
 
-func headingSection(t *testing.T, p *dispatchProcess, document, heading, last string) (string, string) {
+func headingSection(t *testing.T, p goneRequests, document, heading, last string) (string, string) {
 	t.Helper()
 	var read struct {
 		Markdown string `json:"markdown"`
@@ -148,7 +264,7 @@ func headingSection(t *testing.T, p *dispatchProcess, document, heading, last st
 	return headingID, read.Markdown[start:end]
 }
 
-func keepAnswer(t *testing.T, p *dispatchProcess, document, block, sum string) httpAnswer {
+func keepAnswer(t *testing.T, p goneRequests, document, block, sum string) httpAnswer {
 	t.Helper()
 	body, err := json.Marshal(map[string]string{"text_sha256": sum})
 	if err != nil {
@@ -197,7 +313,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the run's database: %v", err)
 	}
-	defer migrated.Pool.Close()
+	t.Cleanup(migrated.Pool.Close)
 	if err := migrated.Migrate(ctx); err != nil {
 		t.Fatalf("apply this build's migrations: %v", err)
 	}
@@ -218,9 +334,8 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Fatalf("after this branch's migrations the stored steps read %v and %v, want them as the base release published them", a, b)
 	}
 
-	held := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
-	held.waitHealthy(t)
+	installedNumbersOf(t, ctx, migrated.Pool)
+	held, closeHeld := heldGoneRoutes(t, migrated)
 	if member, present := healthzMembers(t, held)["decisions_step_owed"]; present {
 		t.Fatalf("/healthz answers decisions_step_owed %v while the step is held, want no such member", member)
 	}
@@ -285,23 +400,20 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if !slices.Equal(listed["GSA"], []string{"criteria", "spec"}) || !slices.Equal(listed["GSB"], []string{"spec"}) {
 		t.Fatalf("before the step runs this build reads the stored steps as %v and %v, want [criteria spec] and [spec]", listed["GSA"], listed["GSB"])
 	}
-	stopProcess(t, held)
+	closeHeld()
 
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL": "100ms"}})
+		Env: map[string]string{
+			"DISPATCH_TEST_HOOKS":                   "1",
+			"DISPATCH_TEST_DECISIONS_STEP_INTERVAL": "100ms",
+			"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": "1",
+		}})
 	current.waitHealthy(t)
-	owed := -1.0
-	for deadline := time.Now().Add(3 * time.Minute); ; time.Sleep(time.Second) {
-		if member, present := healthzMembers(t, current)["decisions_step_owed"].(float64); present {
-			owed = member
-			if owed == 0 {
-				break
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("/healthz answers decisions_step_owed %v three minutes after the unheld boot, want 0 once a pass has found nothing owed", owed)
-		}
-	}
+	testwait.Until(t, "/healthz to report zero decisions owed", func() (any, bool) {
+		member := healthzMembers(t, current)["decisions_step_owed"]
+		owed, present := member.(float64)
+		return member, present && owed == 0
+	})
 	t.Logf("/healthz answers decisions_step_owed 0 after the step's passes")
 	var retired bool
 	if err := database.QueryRow(ctx, `select a.role, exists (select 1 from artifact_retirements r where r.artifact_id = a.id) from artifacts a where a.id = $1::uuid`, decisions).Scan(&role, &retired); err != nil || role != nil || !retired {
@@ -361,33 +473,31 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Fatalf("after the conversion the Decisions read answers %d decision nodes and the kept one at %q, want the two sections as nodes", agentEntries, keptNodeBlock)
 	}
 	stopProcess(t, current)
-	current = startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
-	current.waitHealthy(t)
-	if member, present := healthzMembers(t, current)["decisions_step_owed"]; present {
+	afterRoutes, _ := heldGoneRoutes(t, migrated)
+	if member, present := healthzMembers(t, afterRoutes)["decisions_step_owed"]; present {
 		t.Fatalf("/healthz answers decisions_step_owed %v while the step is held for the route checks, want no such member", member)
 	}
-	if retiredKeep := keepAnswer(t, current, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); retiredKeep.status != http.StatusNotFound || retiredKeep.code() != "TARGET_NOT_FOUND" {
+	if retiredKeep := keepAnswer(t, afterRoutes, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); retiredKeep.status != http.StatusNotFound || retiredKeep.code() != "TARGET_NOT_FOUND" {
 		t.Fatalf("a Keep on a heading of the retired document answered %s, want 404 TARGET_NOT_FOUND", retiredKeep)
 	}
-	if nodeKeep := keepAnswer(t, current, keptNodeDocument, keptNodeBlock, keptNodeSum); nodeKeep.status != http.StatusOK {
+	if nodeKeep := keepAnswer(t, afterRoutes, keptNodeDocument, keptNodeBlock, keptNodeSum); nodeKeep.status != http.StatusOK {
 		t.Fatalf("a Keep on the decision node answered %s, want 200", nodeKeep)
 	}
 
-	bare, _ := createCensusIssue(t, current, "GONE", "No decisions document", "# Plan\n\nNothing is decided here.\n")
+	bare := createGoneBareIssue(t, afterRoutes)
 	for _, target := range []string{issue, bare} {
 		for _, name := range []string{"decisions.md", "decisions-md"} {
 			body, _ := json.Marshal(map[string]string{"name": name, "content": "# Decisions\n\nOne.\n"})
-			refused := current.send(t, http.MethodPost, "/api/v1/issues/"+target+"/artifacts", string(body), asUser(dispatchTestLogin))
+			refused := afterRoutes.send(t, http.MethodPost, "/api/v1/issues/"+target+"/artifacts", string(body), asUser(dispatchTestLogin))
 			if refused.status != http.StatusConflict || refused.code() != "DECISIONS_ARE_NODES" ||
 				!strings.Contains(string(refused.body), "`decision` block") || !strings.Contains(string(refused.body), "spec") {
 				t.Fatalf("a new document named %s on %s answered %s, want 409 DECISIONS_ARE_NODES saying to write a `decision` block in the spec", name, target, refused)
 			}
 		}
 	}
-	current.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", `{"name":"notes.md","content":"# Notes\n\nOne.\n"}`, http.StatusCreated)
+	afterRoutes.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", `{"name":"notes.md","content":"# Notes\n\nOne.\n"}`, http.StatusCreated)
 
-	compat := readGoneDecisions(t, current, issue)
+	compat := readGoneDecisions(t, afterRoutes, issue)
 	var specRefKey string
 	if err := database.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, spec).Scan(&specRefKey); err != nil {
 		t.Fatalf("read the spec's ref_key: %v", err)
@@ -430,7 +540,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if compat.Document != nil {
 		t.Errorf("after the retirement the old document member reads %q, want null", *compat.Document)
 	}
-	if id := issueDecisionsArtifactID(t, current, issue); id != "" {
+	if id := issueDecisionsArtifactID(t, afterRoutes, issue); id != "" {
 		t.Errorf("after the retirement the issue read names decisions_artifact_id %q, want \"\"", id)
 	}
 

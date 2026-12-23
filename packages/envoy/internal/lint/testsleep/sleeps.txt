@@ -230,7 +230,7 @@ packages/envoy/cmd/dispatch/attribute_removal_test.go 1 pending
 packages/envoy/cmd/dispatch/connection_budget_test.go 1 pending
 packages/envoy/cmd/dispatch/decision_census_test.go 3 pending
 packages/envoy/cmd/dispatch/defect_causes_test.go 1 pending
-packages/envoy/cmd/dispatch/document_gone_test.go 2 pending
+packages/envoy/cmd/dispatch/document_gone_test.go 1 pending
 packages/envoy/cmd/dispatch/graph_cost_test.go 1 pending
 packages/envoy/cmd/dispatch/main_test.go 3 pending
 packages/envoy/cmd/dispatch/memory_harness_test.go 1 pending

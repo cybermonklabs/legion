@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -27,8 +26,9 @@ func (a deliveryAttempt) String() string {
 
 func settledAttempts(t *testing.T, builds *twoBuilds, what, query, id string) []deliveryAttempt {
 	t.Helper()
+	ctx := testwait.Context(t)
 	return testwait.Until(t, what+" to settle", func() ([]deliveryAttempt, bool) {
-		rows, err := builds.database.Pool.Query(context.Background(), query, id)
+		rows, err := builds.database.Pool.Query(ctx, query, id)
 		if err != nil {
 			t.Fatalf("read %s: %v", what, err)
 		}
@@ -165,8 +165,12 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	env := map[string]string{"ENVOY_URL": listener.URL}
-	previous := builds.startPrevious(t, env)
 	current := builds.startCurrent(t, env)
+	testwait.Until(t, "the current build to hold the outbox lease before the previous build starts", func() (string, bool) {
+		publishing, err := storedTwoBuildPublishing(current)
+		return fmt.Sprintf("outbox_publisher=%t, error=%v", publishing, err), err == nil && publishing
+	})
+	previous := builds.startPrevious(t, env)
 
 	project := uniqueProjectKey(t, "HAND")
 	previous.createProject(t, project, "A stopped Legion agent")
