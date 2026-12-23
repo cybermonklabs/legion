@@ -91,7 +91,7 @@ private theorem author (merge : OpaqueMerge.State) (faulty : Bool) :
         trivial trivial) trivial trivial
   apply liftFleet faulty move rfl rfl trivial (Or.inl rfl)
   · cases faulty <;> exact ⟨trivial, ask, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩,
-      originalSlot merge, ⟨rfl, rfl⟩⟩
+      originalSlot merge, ⟨rfl, rfl⟩, Or.inl ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩
   · refine ⟨stable rfl, ?_, ?_⟩
     · rintro i ⟨kind, id⟩ effect captured
       cases kind <;> try cases captured
@@ -144,7 +144,7 @@ private theorem declare (merge : OpaqueMerge.State) (faulty : Bool) :
         trivial trivial) trivial trivial
   apply liftFleet faulty move rfl rfl trivial (Or.inl rfl)
   · cases faulty <;> exact ⟨trivial, ask, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩,
-      originalSlot merge, ⟨rfl, rfl⟩⟩
+      originalSlot merge, ⟨rfl, rfl⟩, Or.inl ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩
   · refine ⟨stable rfl, ?_, ?_⟩
     · rintro i ⟨kind, id⟩ effect captured
       cases kind <;> cases captured
