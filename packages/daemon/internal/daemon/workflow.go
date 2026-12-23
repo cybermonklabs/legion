@@ -857,6 +857,19 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 	return "", nil
 }
 
+// waitsOnChildren answers supervise's Deps.WaitsOnChildren from the issue record: whether key
+// waits on its open Dispatch children (record.Issue.WaitsOnChildren), in which wait the end of a
+// process of a role other than its architect retires that role's claim, unless it holds work the
+// issue still holds, rather than relaunching it. An issue the daemon does not record waits on
+// nothing.
+func (w *workflowRuntime) waitsOnChildren(ctx context.Context, key string) (bool, error) {
+	issue, err := w.recordedIssue(ctx, key)
+	if err != nil {
+		return false, fmt.Errorf("read %s for its wait on its open children: %w", key, err)
+	}
+	return issue != nil && issue.WaitsOnChildren(), nil
+}
+
 // reconcile takes Dispatch's bounded boot read to admission. Only admission acts on a snapshot:
 // a move a human made while the daemon was down carries its own event, which the durable stream
 // consumer still holds and delivers with the actor that made it, so nothing here re-derives one.

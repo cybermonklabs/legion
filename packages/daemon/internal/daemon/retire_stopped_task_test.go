@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -129,5 +130,158 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 		if !strings.Contains(prompt.Message, "merge forward") || strings.Contains(prompt.Message, "a review asked for changes") {
 			t.Fatalf("prompts = %+v, want the return's task alone", conn.Prompts())
 		}
+	}
+}
+
+// The supervisor reads an issue's wait on its open children from the record
+// (supervise.Deps.WaitsOnChildren, workflowRuntime.waitsOnChildren): true for an issue at
+// awaiting_children with its wait recorded, false for the same issue moved back to implementing
+// with no wait, and false for a key the daemon does not record.
+func TestWaitsOnChildrenReadsTheIssuesWaitFromTheRecord(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-208", Title: "Parent", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+	putOutboxIssue(t, pool, records, issue)
+	waiting := issue
+	waiting.Phase = phase.AwaitingChildren
+	waiting.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Continue Parent.", Reason: "a child is open", Since: time.Now()}
+	w := &workflowRuntime{pool: pool, records: records}
+	for _, tc := range []struct {
+		name string
+		seed *record.Issue
+		key  string
+		want bool
+	}{
+		{"an issue at awaiting_children with its wait recorded", &waiting, issue.Key, true},
+		{"the same issue moved back to implementing with no wait", &issue, issue.Key, false},
+		{"a key the daemon does not record", nil, "LEGION-999", false},
+	} {
+		if tc.seed != nil {
+			putOutboxIssue(t, pool, records, *tc.seed)
+		}
+		got, err := w.waitsOnChildren(context.Background(), tc.key)
+		if err != nil || got != tc.want {
+			t.Fatalf("waitsOnChildren(%s) for %s = %v, %v; want %v", tc.key, tc.name, got, err, tc.want)
+		}
+	}
+}
+
+// A parent's implementer whose process dies while the parent waits on its open children is
+// retired, its session kept, and nothing starts it, with the record's answers wired as the daemon
+// wires them (workflowRuntime.waitsOnChildren, workflowRuntime.stepStands). Once the wait is over,
+// the return's start, run through the outbox's start of a retired claim, launches it again in that
+// session: one Resume, and no Spawn beside the first.
+func TestAWaitingParentsImplementerIsRetiredAtItsDeathAndTheReturnLaunchesIt(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	ctx := context.Background()
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-208", Title: "Parent", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+	putOutboxIssue(t, pool, records, issue)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	w := &workflowRuntime{pool: pool, records: records}
+	sup.deps.StepStands, sup.deps.WaitsOnChildren = w.stepStands, w.waitsOnChildren
+	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
+	if err != nil {
+		t.Fatalf("claim token: %v", err)
+	}
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
+		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
+	}, "")
+	if err != nil {
+		t.Fatalf("create the implementer claim: %v", err)
+	}
+	runner := &outbox{
+		pool: pool, records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		log: quietLogger(),
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
+	}
+	const stopped = "Continue Parent. Issue: LEGION-208. Phase: implementing. Reason: a review asked for changes."
+	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1, Task: stopped,
+	}, time.Now())); err != nil {
+		t.Fatalf("start the implementer on its phase: %v", err)
+	}
+
+	// The parent moves into awaiting_children, and its row retires the stopped phase's task.
+	waiting := issue
+	waiting.Phase = phase.AwaitingChildren
+	waiting.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: stopped, Reason: "a child is open", Since: time.Now()}
+	putOutboxIssue(t, pool, records, waiting)
+	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+		Op: "retire_task", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1,
+	}, time.Now())); err != nil {
+		t.Fatalf("run the retirement: %v", err)
+	}
+
+	// The implementer comes up holding nothing, and its process dies while the parent waits.
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	generation := machine.Claim().Generation
+	for _, ev := range []supervise.Event{
+		supervise.StreamHello{Claim: token, Generation: generation},
+		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl"},
+		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-impl"},
+	} {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("handle %T: %v", ev, err)
+		}
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+	spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume"))
+	if err := machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: time.Now()}}); err != nil {
+		t.Fatalf("end the implementer's process: %v", err)
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+	if c := machine.Claim(); c.State != supervise.StateRetired || c.Session != "ses-impl" || c.Locator != nil || c.Budgets != (supervise.Budgets{}) {
+		t.Fatalf("the implementer after its death is %s over the session %q, recording %+v, with budgets %+v; want it retired over ses-impl with no process and nothing charged",
+			c.State, c.Session, c.Locator, c.Budgets)
+	}
+	if gotSpawns, gotResumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")); gotSpawns != spawns || gotResumes != resumes {
+		t.Fatalf("the runtime's Spawn and Resume calls after the death are %d and %d, want %d and %d: nothing relaunches the implementer",
+			gotSpawns, gotResumes, spawns, resumes)
+	}
+
+	// The wait ends: the return stays in the issue's generation, opens a new step run and raises
+	// entry 2, as ReturnFromChildren does, and its start reaches the retired claim.
+	const back = "Continue Parent. Issue: LEGION-208. Phase: implementing. LEGION-208 waited on its children: merge forward."
+	returnedAt := time.Now()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		task := storedTaskID(t, tx, records, issue.Key, issue.Generation, "default")
+		_, err := records.StartRun(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.RunStart{
+			Claim: token, StartedAt: returnedAt, Entry: record.RunEntry{Entry: 2, Task: back, Given: back, From: phase.AwaitingChildren, MovedBack: true},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(issue.Key, issue.Generation, ref.Place(), ref.Starts()),
+					Task: "default", Kind: record.PlaceStep, Step: 2, Role: string(claim.RoleImplementer),
+					Agent: string(token), Generation: issue.Generation, StartedAt: &returnedAt}
+			},
+		})
+		if err != nil {
+			return err
+		}
+		_, err = seedIssueAt(ctx, tx, records, issue, phase.Implementing)
+		return err
+	}); err != nil {
+		t.Fatalf("open the return's run and entry: %v", err)
+	}
+	if waits, err := w.waitsOnChildren(ctx, issue.Key); err != nil || waits {
+		t.Fatalf("waitsOnChildren(%s) after the return = %v, %v; want false", issue.Key, waits, err)
+	}
+	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 2, Task: back,
+	}, time.Now())); err != nil {
+		t.Fatalf("run the return's start: %v", err)
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+	if gotSpawns, gotResumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")); gotSpawns != spawns || gotResumes != resumes+1 {
+		t.Fatalf("the runtime's Spawn and Resume calls after the return's start are %d and %d, want %d and %d: one Resume of the kept session",
+			gotSpawns, gotResumes, spawns, resumes+1)
 	}
 }

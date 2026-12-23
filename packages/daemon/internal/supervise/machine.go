@@ -1651,6 +1651,14 @@ type Deps struct {
 	// and read as no phase worker, so the start waits in the order of claim.Roles. nil is a daemon
 	// with no workflow, where no role is the phase worker.
 	PhaseRole func(ctx context.Context, issue string) (claim.Role, error)
+	// WaitsOnChildren says whether issue waits on its open Dispatch children, a wait in which only
+	// its architect is relaunched: the end of another role's process retires that role's claim
+	// rather than relaunching it, unless the claim holds a task of work its issue still holds
+	// (endsWhileChildrenWait), and the start that the wait's end writes launches it again. It is
+	// internal/daemon's workflowRuntime.waitsOnChildren, over record.Issue.WaitsOnChildren, false
+	// for an issue the daemon does not record; an error is logged and read as no wait. nil is a
+	// daemon with no workflow, where no issue waits.
+	WaitsOnChildren func(ctx context.Context, issue string) (bool, error)
 	// Secrets is the secrets broker's enrollment routes for the runtime's pods. nil
 	// deploys with no broker: no identity is kept, and nothing is enrolled or revoked.
 	Secrets Enroller
@@ -6738,6 +6746,49 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 	return nil
 }
 
+// endsWhileChildrenWait is whether the end of the claim's process ends the claim rather than
+// relaunching it: its issue waits on its open children (Deps.WaitsOnChildren), during which only
+// the issue's architect is relaunched, and the claim holds no task of work its issue still holds
+// (pendingWorkHolds). That task is read after the end's take-back, so one whose turn the end cut
+// off counts. Such a claim has nothing to do until the wait ends, and the start the wait's end
+// writes launches it again by its token. The project controller, which works no issue, is
+// relaunched, and a claim under a held suspension ends in that suspension (endHeld). A read that
+// fails is logged and answers false, so the claim is relaunched.
+func (m *Machine) endsWhileChildrenWait(ctx context.Context) bool {
+	if m.claim.Role == claim.RoleArchitect || m.claim.Role == claim.RoleController ||
+		m.held != nil || m.deps.WaitsOnChildren == nil {
+		return false
+	}
+	waits, err := m.deps.WaitsOnChildren(ctx, m.claim.Issue)
+	if err != nil {
+		m.log.Warn("supervise: the read of whether the claim's issue waits on its open children failed; relaunching the claim", "error", err)
+		return false
+	}
+	if !waits {
+		return false
+	}
+	holds, err := m.pendingWorkHolds(ctx)
+	if err != nil {
+		m.log.Warn("supervise: the read of whether the task the claim holds is still its issue's work failed; relaunching the claim", "error", err)
+		return false
+	}
+	return !holds
+}
+
+// retireWhileChildrenWait retires the claim where the end of its process ends it
+// (endsWhileChildrenWait), as a worker's exit retires it (exit), and answers whether it did, with
+// the retirement's error. It is asked once the end is recorded and its task taken back, which
+// that decision reads, and before anything of the end is charged (chargeDeath, chargeRelaunch,
+// Claim.DeathCharged), since the retirement charges nothing. The retirement's write carries the
+// end's record, so it records nothing more (noEnd).
+func (m *Machine) retireWhileChildrenWait(ctx context.Context) (bool, error) {
+	if !m.endsWhileChildrenWait(ctx) {
+		return false, nil
+	}
+	m.log.Info("supervise: the process of a claim of an issue that waits on its open children ended, and only the architect is relaunched; the claim is retired with its session, nothing charged")
+	return true, m.retire(ctx, noEnd, releaseOwed)
+}
+
 // died is the claim's process found gone — or found to be some other process — while it was
 // live: one launch failure, and the same session relaunched after it, or failed when the budget
 // is spent. The runtime's account of the death is kept on the claim (Claim.LastDeathCause) before
@@ -6747,8 +6798,10 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 // than left to read the daemon's log. A task whose turn the process was running goes back to
 // waiting (interrupted), for the relaunch to send, and a death with work outstanding is counted
 // as one (chargeDeath), failing the claim at the limit. A process that dies while a suspension is
-// held leaves the claim suspended instead (endHeld). A process that ended with a pod the daemon
-// itself replaced is not a death at all (displaced).
+// held leaves the claim suspended instead (endHeld), and one of a claim whose issue waits on its
+// open children retires it charged nothing, unless the claim is an architect's or holds work its
+// issue still holds (retireWhileChildrenWait). A process that ended with a pod the daemon itself
+// replaced is not a death at all (displaced).
 //
 // Two deaths of a claim that records a session and no file name an outcome of their own
 // (endOutcome), which the policy charges nothing (Charges): that of a process an earlier release
@@ -6851,6 +6904,9 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	}
 	if m.held != nil {
 		return m.endHeld(ctx, false, stopSent)
+	}
+	if retired, err := m.retireWhileChildrenWait(ctx); retired {
+		return err
 	}
 	o := m.endOutcome(runtime.OutcomeProcessDied, "died")
 	if m.claim.DeathCharged {
@@ -6958,12 +7014,14 @@ func (m *Machine) relaunchDeath(raise func() error) error {
 // pass placed the relaunch parks its own place behind every place the pass took in its queue, and
 // the relaunch would otherwise lose its owed place. Moving a wake that already waits launches
 // nothing a hold would forbid that the wake would not launch at its own let-out, so the move asks
-// nothing of a hold.
+// nothing of a hold. Past those, it retires rather than relaunches a claim whose issue now waits on
+// its open children, where the end's next report would retire it (retireWhileChildrenWait).
 //
 // It writes one line for each claim whose relaunch it raises or moves, which is what the boot's
-// count of recorded deaths is read against; endedFromOutside on that line says whether the end
-// it relaunches is one from outside the pod. The line of such an end carries no lastDeathCause:
-// the claim's last death cause is none, or an older death's, and names nothing of this end.
+// count of recorded deaths is read against, and a claim it retires writes the retirement's line
+// instead; endedFromOutside on the relaunch's line says whether the end it relaunches is one
+// from outside the pod. The line of such an end carries no lastDeathCause: the claim's last death
+// cause is none, or an older death's, and names nothing of this end.
 func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 	recorded := ev.(RecordedDeath)
 	outside := m.claim.decidedFromOutside()
@@ -6987,6 +7045,9 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Info("supervise: the recorded death already has its relaunch, or a held suspension that its report ends; the boot raises nothing",
 			"launchWaiting", m.launchMet(), "heldSuspension", m.held != nil)
 		return nil
+	}
+	if retired, err := m.retireWhileChildrenWait(ctx); retired {
+		return err
 	}
 	relaunching()
 	if outside {
@@ -7442,8 +7503,9 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 // owed (afterRecord): the process's capability is revoked and its session's registration stopped.
 // released says where the runtime's release of the claim comes. The operator's stop, the tree's,
 // the issue's and the operator's close released it before the retirement (releaseMade, end), and a
-// release the runtime refused ended those decisions with nothing changed. A worker's exit releases
-// it after the retirement (releaseOwed), best effort: the runtime is asked to let go of everything
+// release the runtime refused ended those decisions with nothing changed. A worker's exit, and the
+// end of a process whose issue waits on its open children (retireWhileChildrenWait), release it
+// after the retirement (releaseOwed), best effort: the runtime is asked to let go of everything
 // it holds for the claim — the process the claim recorded, saved before letGo cleared it, when one
 // ran — and a release it refuses then is logged and the claim stays retired (stopRecorded). A
 // retirement the store refuses acts on none of it, and the claim is built again over its row.
@@ -7455,7 +7517,8 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 // background work it ended are told to that session's next turn (relaunchSentence). The tree's
 // or the issue's close and the agent's own exit pass noEnd: each ends the claim's work on
 // purpose, so a record left on it would tell a later start of the claim that work it ended on
-// purpose was lost.
+// purpose was lost. The end of a process whose issue waits on its open children passes noEnd
+// too, since the decision on that end recorded what it ended (retireWhileChildrenWait).
 //
 // A launch the claim's issue pod's gate holds leaves it as this retirement's at the end of the
 // decision, so the start the gate grants next names a retirement as what ended its wait
@@ -7502,7 +7565,8 @@ func (m *Machine) writeLeavingRound(ctx context.Context, drops bool) error {
 }
 
 // releaseMade and releaseOwed are retire's released: the decision released the claim through the
-// runtime before its record (end), or the release follows the record (a worker's exit).
+// runtime before its record (end), or the release follows the record (a worker's exit,
+// retireWhileChildrenWait).
 const (
 	releaseMade = true
 	releaseOwed = false
@@ -8313,10 +8377,10 @@ func (m *Machine) forgetSend() {
 // Store.AdmitClaim and Store.CheckLaunch keep today's behaviour and take no deadline: what they
 // wait on is an advisory lock another transaction holds, so a deadline there would fail a launch
 // that was only queued behind its predecessor. So do the reads of the record — StepStands,
-// RetroWakeHolds, RetroAfterCloseHolds, RootHears, RootTask, DesignNews, TreeClosable — which
-// decide what the next write will say rather than hold the row, and whose failure costs the
-// decision and nothing after it. The deadline is what keeps a database that has stopped answering
-// from holding the machine's lock for the length of the outage.
+// RetroWakeHolds, RetroAfterCloseHolds, RootHears, RootTask, DesignNews, TreeClosable,
+// WaitsOnChildren — which decide what the next write will say rather than hold the row, and whose
+// failure costs the decision and nothing after it. The deadline is what keeps a database that has
+// stopped answering from holding the machine's lock for the length of the outage.
 //
 // A call the deadline cut short after the database was handed it, while the decision's own context
 // still runs, is made once more, at once, under a fresh deadline (claimWriteTries, cutByBound): one

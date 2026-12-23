@@ -83,7 +83,10 @@ func (m *Machine) holdRepoint(observation runtime.Observation) {
 // so wherever the end is recovered.
 //
 // Every claim the runtime observes is recovered this way, the project controller's included: what
-// decides the recovery is the cause of the end and never the kind of pod or the role in it.
+// decides the recovery is the cause of the end and never the kind of pod. The one exception is a
+// claim of an issue that waits on its open children, where only the architect is relaunched:
+// another role's claim that holds no work its issue still holds is retired instead, charged
+// nothing (retireWhileChildrenWait).
 //
 // What the displacement ended is recorded first, as a death's is (died): the process is gone
 // whatever the replacement goes on to do, and the take-back it begins with changes the task the
@@ -118,6 +121,9 @@ func (m *Machine) displaced(ctx context.Context, observation runtime.Observation
 	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
 		return err
 	}
+	if retired, err := m.retireWhileChildrenWait(ctx); retired {
+		return err
+	}
 	// The uncharged judgement must survive a restart even when the launch queues no task or its
 	// lifecycle check refuses it. As for an outside end, write after the take-back and before the
 	// replacement; a failed write follows the existing owed/refused rule.
@@ -128,7 +134,8 @@ func (m *Machine) displaced(ctx context.Context, observation runtime.Observation
 
 // recordDisplaced records the line and what the end cut off (recordGoneEnd), before either
 // displaced or endedFromOutside takes the task back and persists its judgement. Each then
-// replaces the process (replaceProcess), with the stored claim carrying this record.
+// replaces the process (replaceProcess) or retires the claim (retireWhileChildrenWait), with the
+// stored claim carrying this record.
 // cause is who ended the process, in the daemon's words, and fromOutside whether that was
 // something outside the pod, which the record carries from its making (EndedWork.FromOutside),
 // and otherwise that displaced judged it (EndedWork.Displaced): endDisplaced and false for
@@ -235,14 +242,15 @@ func roundHoldReleased(m *Machine, ctx context.Context, ev Event) error {
 // recorded as an end from outside the pod (endFromOutside, EndedWork.FromOutside) and never as
 // the daemon's replacement of it, and charged nothing — neither a death nor a launch failure —
 // however often it comes, whatever the claim's agent was doing and whether it was ready or still
-// starting. Nothing the role in the pod can do fixes a cause outside it, and stopping the role
-// fixes a cause that stays no better: a charge at some count would only turn a loop of restarts
-// into a stall. An end the runtime read neither way, of a process whose end the claim holds no
-// record of as one from outside the pod, is charged as a death (died), as it always was, but
-// where the claim records that end as displaced's over no death died judged first: judge sends
-// such a report to displaced (recordedDisplaced), as the displacement again. Three of the
-// kubelet's evictions are such ends: the eviction of a pod over a limit of its own, which
-// carries no DisruptionTarget condition, and the two of a node under pressure whose message
+// starting, unless its issue waits on its open children, where the claim is retired as displaced
+// retires it (retireWhileChildrenWait). Nothing the role in the pod can do fixes a cause outside
+// it, and stopping the role fixes a cause that stays no better: a charge at some count would only
+// turn a loop of restarts into a stall. An end the runtime read neither way, of a process whose
+// end the claim holds no record of as one from outside the pod, is charged as a death (died), as
+// it always was, but where the claim records that end as displaced's over no death died judged
+// first: judge sends such a report to displaced (recordedDisplaced), as the displacement again.
+// Three of the kubelet's evictions are such ends: the eviction of a pod over a limit of its own,
+// which carries no DisruptionTarget condition, and the two of a node under pressure whose message
 // names a container over its memory or ephemeral-storage request, which carry it
 // (runtime.DeathMemoryRequest, runtime.DeathDiskRequest; sandbox's clusterEndedReasons and
 // evictedOverRequest say why).
@@ -288,10 +296,10 @@ func roundHoldReleased(m *Machine, ctx context.Context, ev Event) error {
 // uncharged only where the daemon read it as one from outside the pod before died judged it, so
 // an end decided on entry (Claim.DeathCharged) is one this decided (decidedFromOutside).
 //
-// With the task back, over an end not decided yet (Claim.DeathCharged false on entry), it
-// records three things, before the relaunch, because a parked relaunch writes nothing until its
-// turn; a write the store would not take is owed and the relaunch goes on under it (died states
-// why):
+// With the task back, over an end not decided yet (Claim.DeathCharged false on entry) of a claim
+// it does not retire (retireWhileChildrenWait), it records three things, before the relaunch,
+// because a parked relaunch writes nothing until its turn; a write the store would not take is
+// owed and the relaunch goes on under it (died states why):
 //
 //   - the end of the turn the end cut off (Claim.LastTurnEnd), as a charged death records it
 //     (chargeDeath), for the reason chargeDeath gives: the agent that turn belonged to is gone
@@ -317,14 +325,18 @@ func roundHoldReleased(m *Machine, ctx context.Context, ev Event) error {
 // backoff, and a next process told that the process died.
 //
 // Each end writes one line for the claim saying what it got (continuedFromOutsideLine) before
-// recordDisplaced writes displaced's. The runtime's line for the pod's end is written before any
-// claim is decided and names every role the end ended, so this line, one per claim, is what says
-// what each role got.
+// recordDisplaced writes displaced's, and a claim retired after its take-back writes the
+// retirement's line after both. The runtime's line for the pod's end is written before any claim
+// is decided and names every role the end ended, so a claim's own lines are what say what each
+// role got.
 func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Observation) error {
 	decided := m.claim.decidedFromOutside()
 	m.log.Info(continuedFromOutsideLine, "starting", slices.Contains(unready, m.claim.State), "detail", observation.Detail)
 	m.recordDisplaced(ctx, observation, endFromOutside, true)
 	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
+		return err
+	}
+	if retired, err := m.retireWhileChildrenWait(ctx); retired {
 		return err
 	}
 	var written error
@@ -545,11 +557,11 @@ func (c Claim) judgedDeath() bool {
 }
 
 // continuedFromOutsideLine is the line, at Info, of an end from outside the claim's pod: the
-// claim's own session is resumed and nothing is charged (endedFromOutside). It carries
-// `starting`, whether the claim's agent was still starting when its pod ended, and the `detail`
-// of the reading. It is pinned as a constant because an operator and a production check read it
-// whole beside the runtime's line for the pod's end: that line says what ended, and each claim's
-// line says what that claim got.
+// claim's own session is resumed and nothing is charged (endedFromOutside), unless the line of a
+// retirement follows it (retireWhileChildrenWait). It carries `starting`, whether the claim's
+// agent was still starting when its pod ended, and the `detail` of the reading. It is pinned as a
+// constant because an operator and a production check read it whole beside the runtime's line for
+// the pod's end: that line says what ended, and each claim's line says what that claim got.
 const continuedFromOutsideLine = "supervise: the claim's pod ended from outside it; continued in its own session and charged nothing"
 
 // ProcessEnd is what a replacement did to the claim's process (replaceProcess): the end the

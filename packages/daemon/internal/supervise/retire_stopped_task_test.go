@@ -5,10 +5,13 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -290,4 +293,151 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 			t.Fatalf("prompt after the return = %+v, want the return's task alone", sent)
 		}
 	})
+}
+
+// waitingParentClaim is the queued claim of role on the issue the harness's claims are of.
+func waitingParentClaim(role claim.Role) Claim {
+	c := queuedClaim()
+	c.Token, c.Role = claim.Token("legion-legion-legion-209-"+string(role)), role
+	return c
+}
+
+// childrenWaitHarness is a harness over c whose machine reads its issue's wait on its open
+// children from waits and holds the step of every task (Deps.WaitsOnChildren, Deps.StepStands),
+// both set before the machine is built, as the daemon sets them. A paced harness puts its
+// launches in the wake pacing (pacedDeps), where the relaunch a death raises can wait and be
+// lost with a restart.
+func childrenWaitHarness(t *testing.T, c Claim, waits *atomic.Bool, paced bool) *harness {
+	t.Helper()
+	h := newBareHarness(t)
+	if paced {
+		h.pace = pacedDeps(wakeRate)
+		h.pace(&h.deps)
+	}
+	h.deps.WaitsOnChildren = func(context.Context, string) (bool, error) { return waits.Load(), nil }
+	stands := true
+	stepStandsAnswering(&stands, nil)(&h.deps)
+	h.token = c.Token
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	return h
+}
+
+// While an issue waits on its open children, only its architect is relaunched when its process
+// ends. The end of its implementer's or planner's process retires that claim, its session kept and
+// nothing charged, at each recovery of an ended process: a death, an end from outside the pod, a
+// displacement, and the boot's replay of a death decided before the wait began. The start the
+// wait's end writes (RequestRetry, as the outbox's start of a retired claim makes it) launches the
+// claim again in that session. Every role is relaunched where the issue does not wait, and so is a
+// waiting issue's implementer whose turn the end cut off on a task of work its issue still holds.
+//
+// The negative control is endsWhileChildrenWait answering false: every row of a waiting issue's
+// implementer or planner is relaunched.
+func TestOnlyTheArchitectOfAnIssueThatWaitsOnItsChildrenIsRelaunched(t *testing.T) {
+	t.Parallel()
+	ends := []struct {
+		name  string
+		paced bool
+		// decided is what comes before the end the row judges, with the issue not yet waiting.
+		decided func(t *testing.T, h *harness)
+		end     func(h *harness)
+	}{
+		{name: "a death", end: func(h *harness) { h.observe(runtime.Gone) }},
+		{name: "an end from outside the pod", end: func(h *harness) { h.observePodEnd(runtime.Gone, runtime.PodEndNotOurs) }},
+		{name: "a displacement", end: func(h *harness) { h.observeDisplaced(runtime.Gone) }},
+		{name: "the boot's replay of a death decided before the wait", paced: true,
+			decided: func(t *testing.T, h *harness) {
+				// Another claim's wake waits ahead, so the death's relaunch waits in the pacing and
+				// the restart loses it, leaving the death decided in the store for the replay.
+				queueAhead(h, 1)
+				h.observe(runtime.Gone)
+				h.wantWaitingWake(WakeLaunch)
+				h.restart()
+				if c := h.claim(); !c.DeathCharged || c.Locator == nil {
+					t.Fatalf("the restored claim reads deathCharged %v over the process %+v, want the death decided over its process", c.DeathCharged, c.Locator)
+				}
+			},
+			end: func(h *harness) { h.must(RecordedDeath{Claim: h.token, Generation: h.claim().Generation}) }},
+	}
+	for _, end := range ends {
+		for _, tc := range []struct {
+			name    string
+			role    claim.Role
+			waiting bool
+			// working is a turn on a task of work the issue still holds when the end comes.
+			working bool
+			// retired is the end retiring the claim; work is the phase the return's start is of.
+			retired bool
+			work    phase.Phase
+		}{
+			{name: "a waiting issue's architect", role: claim.RoleArchitect, waiting: true},
+			{name: "a waiting issue's implementer", role: claim.RoleImplementer, waiting: true, retired: true, work: phase.Implementing},
+			{name: "a waiting issue's planner", role: claim.RolePlanner, waiting: true, retired: true, work: phase.Planning},
+			{name: "the architect of an issue that does not wait", role: claim.RoleArchitect},
+			{name: "the implementer of an issue that does not wait", role: claim.RoleImplementer},
+			{name: "the planner of an issue that does not wait", role: claim.RolePlanner},
+			{name: "the control: a waiting issue's implementer in a turn on work its issue still holds", role: claim.RoleImplementer,
+				waiting: true, working: true},
+		} {
+			t.Run(end.name+"/"+tc.name, func(t *testing.T) {
+				var waits atomic.Bool
+				h := childrenWaitHarness(t, waitingParentClaim(tc.role), &waits, end.paced)
+				if tc.working {
+					h.reach(StateReady)
+					h.must(RequestDeliver{Claim: h.token, Task: "carry the implementation on", ID: "outbox:7", Row: 7,
+						Phase: phase.Implementing, Generation: 1})
+					h.must(StreamTurnStart{Claim: h.token})
+					h.wantState(StateWorking)
+				} else {
+					h.reach(StateIdle)
+				}
+				if end.decided != nil {
+					end.decided(t, h)
+				}
+				waits.Store(tc.waiting)
+				starts, budgets := h.starts(h.token), h.budgets()
+
+				end.end(h)
+
+				if !tc.retired {
+					h.wantStarts(h.token, starts+1)
+					h.wantState(StateLaunching)
+					return
+				}
+				h.wantStarts(h.token, starts)
+				c := h.claim()
+				if c.State != StateRetired || c.Session != session || c.Locator != nil {
+					t.Fatalf("the claim after the end is %s over the session %q, recording the process %+v; want it retired, its session %q kept and no process recorded",
+						c.State, c.Session, c.Locator, session)
+				}
+				if c.Budgets != budgets || c.DeathCharged {
+					t.Fatalf("the claim's budgets after the end are %+v and deathCharged %v, want %+v and false: the retirement charges and decides nothing",
+						c.Budgets, c.DeathCharged, budgets)
+				}
+				if stored := h.store.load(h.token); stored.State != StateRetired || stored.Session != session || stored.Budgets != budgets || stored.DeathCharged {
+					t.Fatalf("the stored claim is %s over the session %q with budgets %+v and deathCharged %v, want it retired over %q with %+v and false",
+						stored.State, stored.Session, stored.Budgets, stored.DeathCharged, session, budgets)
+				}
+				if w := h.m.View().WakeWaiting; w != nil {
+					t.Fatalf("the machine's waiting wake after the end is %+v, want none: nothing relaunches the retired claim", w)
+				}
+
+				// The wait ends, and its return's start brings the claim back in its kept session.
+				waits.Store(false)
+				h.must(RequestRetry{Claim: h.token, Start: StartWork{Phase: tc.work, Generation: 1}})
+				h.wantStarts(h.token, starts+1)
+				var resumes []fake.Call
+				for _, call := range h.calls("Resume") {
+					if call.Spec.Claim == h.token {
+						resumes = append(resumes, call)
+					}
+				}
+				if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != sessionFile {
+					t.Fatalf("the claim's Resume calls after the return's start are %+v, want one resuming its kept session file %q", resumes, sessionFile)
+				}
+			})
+		}
+	}
 }

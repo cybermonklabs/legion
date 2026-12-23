@@ -5670,12 +5670,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		case supervise.StateRetired:
 			// A retired claim was closed with its issue (a child closed as done) or with its tree
 			// (whose linger also removed the workspace), its agent reported its own exit (a phase
-			// worker or a child's own architect, which supervise's exit retires), or an operator
-			// stopped it. So the workspace is provisioned, which brings back one a linger removed,
-			// before the agent is launched again on the kept session (a new one once supervise's
-			// Machine.forgetSession has dropped it). A check start and a retro's start relaunch so
-			// the role their record names, in a tree past its linger in the lifecycle reopened
-			// above.
+			// worker or a child's own architect, which supervise's exit retires), its process ended
+			// while its issue waited on its open children (supervise's retireWhileChildrenWait), or
+			// an operator stopped it. So the workspace is provisioned, which brings back one a linger
+			// removed, before the agent is launched again on the kept session (a new one once
+			// supervise's Machine.forgetSession has dropped it). A check start and a retro's start
+			// relaunch so the role their record names, in a tree past its linger in the lifecycle
+			// reopened above.
 			retry := startRetry(token, payload, work)
 			if err := r.provisionWorkspace(ctx, issue); err != nil {
 				return err
