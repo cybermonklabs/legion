@@ -507,6 +507,9 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 				})
 			}}
 		})
+		// The hook makes the second claim inside the route's read of the target's session, so the
+		// route's bounds run to the test's give-up: that claim's own time must not end the read.
+		taken.observer.clock = heldToTheGiveUp(t)
 		post := keepFrameRoutes(t, taken.observer)
 
 		response := post("send", map[string]any{
