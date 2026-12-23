@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A row the core changed is written back to the record row it was read from: a role's row of no
-// step, which stands for its step's row until the step's entry moves it there, stays the row of no
-// step, and no row of the step is made beside it.
 func TestARowReadAsTheRowOfNoStepIsWrittenBackThere(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
@@ -33,9 +30,6 @@ func TestARowReadAsTheRowOfNoStepIsWrittenBackThere(t *testing.T) {
 	}
 }
 
-// A task the step starts gets its branch first, as the engine's start of a ready task gives it: the
-// one task of the plan, waiting with no branch, takes the issue's own branch when the step starts
-// it waiting for its join.
 func TestATaskTheStepStartsGetsItsBranch(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Planning, nil)

@@ -87,8 +87,6 @@ func stopProcessGroup(ctx context.Context, pgid int) error {
 				continue
 			}
 			stopped = false
-			// Stopping a pre-exec vfork child can strand its parent in the
-			// kernel. Stop each parent before signaling its group children.
 			i, found := slices.BinarySearchFunc(members, member.parent, func(a groupMember, pid int) int { return a.pid - pid })
 			if found && !members[i].stopped {
 				continue
@@ -109,8 +107,6 @@ func stopProcessGroup(ctx context.Context, pgid int) error {
 				return err
 			}
 		}
-		// A fork can land during the first scan. Require the same fully
-		// stopped group on two successive observations.
 		if stopped && slices.Equal(previous, members) {
 			return nil
 		}

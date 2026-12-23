@@ -25,13 +25,9 @@ import (
 )
 
 type Config struct {
-	StateDir string `json:"-"`
-	// CgroupRoot optionally names a delegated cgroup v2 directory. On Linux, an
-	// empty value tries the caller's own cgroup before using process groups.
-	CgroupRoot string              `json:"cgroup_root"`
-	Templates  map[string]Template `json:"templates"`
-	// Workers maps a slot name to its labels. Nil supplies the slot "local";
-	// an empty map supplies no workers.
+	StateDir          string                       `json:"-"`
+	CgroupRoot        string                       `json:"cgroup_root"`
+	Templates         map[string]Template          `json:"templates"`
 	Workers           map[string]map[string]string `json:"workers"`
 	TerminationBudget time.Duration                `json:"-"`
 }

@@ -106,6 +106,7 @@ describe("sessionSettings", () => {
     expect(withToken(settings.envoy)).toMatchObject({ enabled: true, token: listenerToken });
   }, 30_000);
 
+  // If this test fails because it is brittle, delete it.
   test("a missing file turns both sections off with its notice", async () => {
     const file = path.join(tempDir(), "envoy.json");
     expect(await sessionSettings({ path: file, error: null }, {}, { cwd: tempDir() })).toEqual({
@@ -123,6 +124,7 @@ describe("sessionSettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a missing file beside a checkout that enables Dispatch: Dispatch on, Envoy off", async () => {
     const cwd = tempDir();
     const repoToken = fixtureSecret("repo");
@@ -143,6 +145,7 @@ describe("sessionSettings", () => {
     expect(settings.notice).toBe(`no envoy.json at ${missing}: Envoy is off`);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("with a missing file and a variable that turns Envoy on, the notice names Dispatch alone", async () => {
     const file = path.join(tempDir(), "envoy.json");
     const settings = await sessionSettings(
@@ -154,6 +157,7 @@ describe("sessionSettings", () => {
     expect(settings.notice).toBe(`no envoy.json at ${file}: Dispatch is off`);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("DISPATCH_TOKEN_FILE with no DISPATCH_URL: the start notice names the lost DISPATCH_URL", async () => {
     const lost =
       "DISPATCH_TOKEN_FILE is set and DISPATCH_URL is not, so Dispatch is off: this shell lost the DISPATCH_URL it started with. Export DISPATCH_URL again, set to the Dispatch server that token is for";
@@ -181,6 +185,7 @@ describe("sessionSettings", () => {
     ).toBe(lost);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a section's error is the notice, beside a section that is on", async () => {
     const file = path.join(tempDir(), "envoy.json");
     const settings = await sessionSettings(
@@ -208,6 +213,7 @@ describe("sessionSettings", () => {
     expect(envoyError.notice).toStartWith("Envoy is off: ENVOY_TOKEN_FILE");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a checkout's envoy section is said, and neither section is touched by it", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
       dispatch: dispatchOn,
@@ -228,6 +234,7 @@ describe("sessionSettings", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a checkout's askNudge section is said only in the startup notice", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
       dispatch: dispatchOn,
@@ -255,6 +262,7 @@ describe("sessionSettings", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a checkout's file that cannot be used is Dispatch's error, or said as not read while DISPATCH_URL replaces it", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
       dispatch: dispatchOn,
@@ -293,6 +301,7 @@ describe("sessionSettings", () => {
     ).toBeNull();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("says once at the start which setting makes links print as references", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), { envoy: envoyOn });
     const secret = "pw-4c7e19";
@@ -323,6 +332,7 @@ describe("sessionSettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an Envoy with no NATS server says inbound messages are off, unless the caller opens no NATS connection", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
       dispatch: dispatchOn,
@@ -344,6 +354,7 @@ describe("sessionSettings", () => {
     expect(noNats.notice).toBeNull();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a refused NATS seed turns off inbound messages alone, and the notice says why", async () => {
     const listenerToken = fixtureSecret("listener");
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
@@ -368,6 +379,7 @@ describe("sessionSettings", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an ENVOY_PASS_DEADLINE_MS raised to the heartbeat is said, naming both values", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), { envoy: envoyOn });
     const settings = await sessionSettings(
@@ -381,6 +393,7 @@ describe("sessionSettings", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a pass deadline at or above the heartbeat, unusable, or unset says nothing", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), { envoy: envoyOn });
     const noticeFor = async (env: Record<string, string>): Promise<string | null> =>
@@ -434,6 +447,7 @@ describe("sessionDispatchSettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("returns what the read found beside Dispatch: the files it did not read, and a missing file", async () => {
     const cwd = tempDir();
     const old = writeFile(path.join(cwd, ".opencode", "envoy.json"), { dispatch: dispatchOn });
@@ -531,6 +545,7 @@ describe("sessionEnvoySettings", () => {
 });
 
 describe("the OpenCode-era file", () => {
+  // If this test fails because it is brittle, delete it.
   test("is not read in place of a missing neutral file: each section still off names the move", async () => {
     const home = tempDir();
     const marker = path.join(home, "old-token-ran");
@@ -578,6 +593,7 @@ describe("the OpenCode-era file", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a checkout's .opencode/envoy.json is named in the start notice, and nothing of it is used", async () => {
     const cwd = tempDir();
     const old = writeFile(path.join(cwd, ".opencode", "envoy.json"), {
@@ -613,6 +629,7 @@ describe("the OpenCode-era file", () => {
 });
 
 describe("old user file notices", () => {
+  // If this test fails because it is brittle, delete it.
   test("a profile's missing file stays off, tells every harness where the old file belongs, and never runs its token", async () => {
     const home = tempDir();
     const marker = path.join(home, "old-token-ran");

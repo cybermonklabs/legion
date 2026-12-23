@@ -119,7 +119,6 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 		if st.State == running {
 			return &ateapi.ResumeActorResponse{Actor: proto.CloneOf(a.record)}, nil
 		}
-		// A worker may be relabeled, drained or deleted while a fault holds Resume.
 		slot := s.chooseWorker(a)
 		if slot == nil {
 			a.setState(suspended)
@@ -259,7 +258,6 @@ func (s *Server) RevertActor(ctx context.Context, r *ateapi.RevertActorRequest) 
 		keepMemory := a.proc != nil && a.proc.frozen && st.WorkerAssignment == nil && st.Crash == nil && isDurable(latestLocal(st))
 		switch {
 		case keepMemory:
-			// The frozen process represents the completed memory snapshot.
 		case node.gone && a.hasLiveExecution():
 			s.orphanActor(a)
 		default:
